@@ -41,7 +41,11 @@ from harness_core.memories import (
 )
 from harness_core.memories.recall import memory_ref
 from harness_core.memories.recall_tool import RecallMemoriesTool
-from harness_core.testing.contracts.memories import MemorySourceContract, MemoryWorld
+from harness_core.testing.contracts.memories import (
+    FROM_RECORD,
+    MemorySourceContract,
+    MemoryWorld,
+)
 from harness_core.testing.run_spec import minimal_run_spec
 from harness_engines.claude_code.launch import FIXED_ENV
 from harness_engines.codex.launch import FEATURES_OFF
@@ -64,13 +68,11 @@ ORG = "org-contract"
 SESSION = "ses-memory"
 LOG = HarnessLog.named("tests.memories")
 PREF = RecalledMemory("mem_pref", "user", "preference", "Prefers German.", {"complete": True, "sources": []})
-FROM_RECORD = RecalledMemory(
-    "mem_rec", "user", "fact", "The Q3 plan names Dana.", {"complete": True, "sources": [{"kind": "indexed", "recordId": "r1"}]}
-)
 
 
 class _NodeWorld:
-    """Memories as Node stores them (accepted, the run's actor's, in this session), a run whose spec pins them."""
+    """Memories as Node stores them (accepted, the run's actor's, in this session), a run whose spec pins them.
+    ``unnamed_reads``: what each says of reads its label does not name; None, nothing, as one stored before they did."""
 
     def __init__(self, server: _NodeServer) -> None:
         self.control = server.control
@@ -80,7 +82,12 @@ class _NodeWorld:
         self.runs = 0
 
     async def source(
-        self, recalled: Sequence[RecalledMemory], write_scopes: Sequence[MemoryScope], *, created_at: object = None
+        self,
+        recalled: Sequence[RecalledMemory],
+        write_scopes: Sequence[MemoryScope],
+        *,
+        unnamed_reads: bool | None = False,
+        created_at: object = None,
     ) -> MemorySource:
         for i, memory in enumerate(recalled):
             _ = self.control.post(
@@ -91,6 +98,7 @@ class _NodeWorld:
                     "kind": memory.kind,
                     "content": memory.content,
                     "label": dict(memory.label),
+                    **({} if unnamed_reads is None else {"unnamedReads": unnamed_reads}),
                     "status": "accepted",
                     "agentKey": None,
                     "sessionId": SESSION,
@@ -144,12 +152,24 @@ class TestNodeMemorySource(MemorySourceContract):
         return _NodeWorld(node_server)
 
 
-async def test_a_pinned_memory_whose_record_the_person_cannot_read_is_withheld(node_server: _NodeServer) -> None:
+async def test_a_pinned_memory_with_sources_is_only_looked_up_and_only_where_the_person_can_read_them(
+    node_server: _NodeServer,
+) -> None:
     unreadable = RecalledMemory(
         "mem_other", "user", "fact", "The Q4 plan names Lee.", {"complete": True, "sources": [{"kind": "indexed", "recordId": "r2"}]}
     )
     source = await _NodeWorld(node_server).source([PREF, unreadable, FROM_RECORD], ["user"])
-    assert [m.memory_id for m in await source.recall()] == ["mem_pref", "mem_rec"]
+    assert [m.memory_id for m in await source.recall()] == ["mem_pref"]
+    assert [m.memory_id for m in await source.search("Who does the plan name?")] == ["mem_rec"]
+
+
+@pytest.mark.parametrize("unnamed_reads", [True, None], ids=["may-rest-on-one", "stored-before-it-was-said"])
+async def test_a_memory_not_known_to_be_learned_from_nothing_is_looked_up_by_its_owner_never_given(
+    node_server: _NodeServer, unnamed_reads: bool | None,
+) -> None:
+    source = await _NodeWorld(node_server).source([PREF], ["user"], unnamed_reads=unnamed_reads)
+    assert list(await source.recall()) == []
+    assert [m.memory_id for m in await source.search("German")] == ["mem_pref"]
 
 
 async def test_py3_a_proposal_reaches_node_pending_with_the_run_s_actor_and_session(node_server: _NodeServer) -> None:
@@ -162,6 +182,28 @@ async def test_py3_a_proposal_reaches_node_pending_with_the_run_s_actor_and_sess
     assert stored["status"] == "pending" and stored["label"] is None
     assert stored["ownerId"] == "actor-contract" and stored["sessionId"] == SESSION
     assert stored["runId"] == "run-memory-1" and stored["content"] == "Likes tea."
+
+
+@pytest.mark.parametrize("accepted", [True, False], ids=["journal-accepts", "older-journal"])
+@pytest.mark.parametrize("said", [{"unnamedReads": True}, {"unnamedReads": False}, {}], ids=["yes", "no", "not-said"])
+async def test_what_node_says_of_a_memory_s_unnamed_reads_goes_with_its_label_where_the_journal_accepts_it(
+    said: dict[str, bool], accepted: bool,
+) -> None:
+    item = {"memoryId": "m", "scope": "user", "kind": "fact", "content": "x", "label": {"complete": True, "sources": []}, **said}
+    response = SimpleNamespace(status_code=200, json=lambda: {"memories": [item]})
+
+    async def get(*_: object, **__: object) -> SimpleNamespace:
+        return response
+
+    source = NodeMemorySource(cast("Any", SimpleNamespace(get=get, log=lambda _: LOG)), unnamed_reads=accepted)
+    label = {"complete": True, "sources": [], **(said if accepted else {})}
+    for found in (await source.recall(), await source.search("x")):
+        assert [dict(m.label) for m in found] == [label]
+    slot = await MemoryRecallStep(source, log=LOG).run("hi")
+    data = recalled_data({MEMORY_SLOT: slot})
+    assert data is not None
+    _ = validate_contract(PipeshubMemoryRecalledData, data)
+    assert data["entries"][0]["label"] == label  # type: ignore[index, call-overload]
 
 
 async def test_b3_an_unreadable_policy_makes_memory_unavailable_for_the_run(node_server: _NodeServer) -> None:

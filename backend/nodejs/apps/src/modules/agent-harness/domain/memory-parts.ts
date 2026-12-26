@@ -197,8 +197,9 @@ export interface PartSource {
 /** The metadata key a copied turn, or a question edited by another person, keeps its author under, for the registry alone. */
 export const PART_AUTHOR_FIELD = 'partAuthorId';
 
-const notedAuthorOf = (message: PartSource): string | undefined => {
-  const { metadata } = message;
+/** Who a stored message's note names as having said it (`PART_AUTHOR_FIELD`); undefined: it names nobody. */
+export const notedAuthorOf = (message: object): string | undefined => {
+  const { metadata } = message as { metadata?: unknown };
   if (typeof metadata !== 'object' || metadata === null) return undefined;
   const value: unknown =
     metadata instanceof Map
@@ -206,6 +207,12 @@ const notedAuthorOf = (message: PartSource): string | undefined => {
       : (metadata as Record<string, unknown>)[PART_AUTHOR_FIELD];
   return typeof value === 'string' && value !== '' ? value : undefined;
 };
+
+/** A row read as saying that whose words it holds is not known (`asOfItsOwner`), whoever its other fields name. */
+export const saysNobody = (message: object): boolean =>
+  (message as { metadata?: Record<string, unknown> | null }).metadata?.[
+    PART_AUTHOR_FIELD
+  ] === null;
 
 const PART_KINDS: Record<string, PartKind> = {
   user_query: 'user',
@@ -259,7 +266,8 @@ export function registrationOf(
   // The note says it first: an edited question's other fields name who asked it before the edit.
   const named = notedAuthorOf(message) ?? byFields;
   // Whose words it holds is not known, and a wrong author is worse than none: also what it was registered with goes.
-  if (named === undefined && message.copied === true) return null;
+  if (message.copied === true && (named === undefined || saysNobody(message)))
+    return null;
   const authorId = named ?? state.registeredAuthor ?? ownerId;
   const text = message.content;
   const contentHash = contentHashOf(message);

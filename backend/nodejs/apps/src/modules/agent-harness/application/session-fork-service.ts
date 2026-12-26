@@ -1,10 +1,12 @@
 import { performance } from 'perf_hooks';
+import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
 import {
   HarnessConflictError,
   HarnessNotFoundError,
   HarnessUnavailableError,
 } from '../domain/errors';
 import { TERMINAL_RUN_STATUSES } from '../domain/execution';
+import { withToldAction } from '../domain/started-actions';
 import {
   ForkCitationLink,
   ForkCounts,
@@ -12,8 +14,11 @@ import {
   ForkKey,
   ForkOutcome,
   ForkResult,
+  answerOfChecked,
   answersToOthers,
   foreignAnswers,
+  foreignEarlier,
+  ForkSourceMessage,
   forkTranscript,
   indexesOf,
   SESSION_FORK_ARTIFACT_PAGE,
@@ -36,6 +41,7 @@ import {
   artifactVersionKey,
   MarkerArtifactRef,
   markerArtifactRefs,
+  NEUTRAL_FILE_NAME,
   rewriteArtifactMarkers,
 } from '../projection/artifact-access';
 import { checkedSources } from '../projection/citation-source';
@@ -49,7 +55,11 @@ import { CitationViewer, SharedCitationService } from './shared-citations';
 import type { SessionWorkspaceService } from './session-workspace-service';
 import { SharedArtifactService } from './shared-artifacts';
 import { WorkspaceObjectResealer } from './workspace-object-resealer';
+import { type ActionJournal, actionToldToCopy } from './started-actions';
 import { WorkspaceService } from './workspace-service';
+
+/** Runs of a source asked at once whether they ran an action. */
+const RUNS_ASKED = 8;
 
 export interface ForkRequest {
   orgId: string;
@@ -73,6 +83,8 @@ export interface SessionForkServiceOptions<Tx> {
   store: SessionForkStore<Tx>;
   runs: SessionRunLookup;
   journal: Pick<JournalStore<Tx>, 'lastSeq'>;
+  /** Says whether a copied answer ran an action. Absent: an answer that names a run tells that nobody could say. */
+  actions?: ActionJournal<Tx>;
   recorder: SessionParticipantRecorder<Tx>;
   citations: SharedCitationService;
   /**
@@ -202,17 +214,19 @@ export class SessionForkService<Tx> {
         ? new Set<string>()
         : await this.options.citations.passingAnswers(
             forker,
-            foreignAnswers(
-              source.messages,
-              request.actorId,
-              source.participants.ownerId,
+            [foreignAnswers, foreignEarlier].flatMap((turnsOf) =>
+              turnsOf(
+                source.messages,
+                request.actorId,
+                source.participants.ownerId,
+              ),
             ),
           );
     const passing = new Set(
-      [...labelled].filter((index) => shown?.has(index) ?? true),
+      [...labelled].filter((id) => shown?.has(answerOfChecked(id)) ?? true),
     );
     const transcript = forkTranscript(
-      source.messages,
+      await this.tellingActions(request.orgId, source.messages),
       request.actorId,
       source.participants.ownerId,
       passing,
@@ -268,6 +282,12 @@ export class SessionForkService<Tx> {
       return {
         ...message,
         content: rewriteArtifactMarkers(message.content, copies),
+        ...(message.earlier !== undefined && {
+          earlier: message.earlier.map((part) => ({
+            ...part,
+            content: rewriteArtifactMarkers(part.content, copies),
+          })),
+        }),
         citations: kept,
       };
     });
@@ -350,6 +370,28 @@ export class SessionForkService<Tx> {
     return { ...result, replayed: false };
   }
 
+  /** The source's messages, each answer with what its copy has to tell of an action it ran. */
+  private tellingActions(
+    orgId: string,
+    messages: readonly ForkSourceMessage[],
+  ): Promise<ForkSourceMessage[]> {
+    return mapWithConcurrency(messages, RUNS_ASKED, async (message) =>
+      message.stored === undefined
+        ? message
+        : {
+            ...message,
+            fields: withToldAction(
+              message.fields,
+              await actionToldToCopy(
+                this.options.actions,
+                orgId,
+                message.stored,
+              ),
+            ),
+          },
+    );
+  }
+
   private async assertNoActiveRun(request: ForkRequest): Promise<void> {
     const runs = await this.options.runs.runsOf(
       request.orgId,
@@ -393,12 +435,17 @@ export class SessionForkService<Tx> {
     const copies = new Map<string, ArtifactCopyRef>();
     if (refs.length === 0) return copies;
     let wanted = refs;
+    const unnamed = new Set<string>();
     if (viewer !== null) {
       const access = await this.options.artifacts.decide(
         viewer,
         refs.map((ref) => ref.artifactId),
       );
-      wanted = refs.filter((ref) => access.shows(ref.artifactId));
+      wanted = refs.filter((ref) => access.shows(ref.artifactId, ref.version));
+      // Named with its first version, as the copy's own record is.
+      for (const { artifactId } of wanted) {
+        if (!access.shows(artifactId, 1)) unnamed.add(artifactId);
+      }
     }
     if (wanted.length === 0) return copies;
     const copier = this.options.copier;
@@ -419,7 +466,10 @@ export class SessionForkService<Tx> {
       });
       for (const outcome of outcomes) {
         if (outcome.copy !== null) {
-          copies.set(artifactVersionKey(outcome), outcome.copy);
+          copies.set(artifactVersionKey(outcome), {
+            ...outcome.copy,
+            ...(unnamed.has(outcome.artifactId) && { name: NEUTRAL_FILE_NAME }),
+          });
         }
       }
     }
@@ -528,4 +578,10 @@ const dedupe = (refs: readonly MarkerArtifactRef[]): MarkerArtifactRef[] => [
 ];
 
 const refsOf = (messages: readonly ForkedMessage[]): MarkerArtifactRef[] =>
-  dedupe(messages.flatMap((message) => markerArtifactRefs(message.content)));
+  dedupe(
+    messages.flatMap((message) =>
+      [message, ...(message.earlier ?? [])].flatMap(({ content }) =>
+        markerArtifactRefs(content),
+      ),
+    ),
+  );

@@ -37,11 +37,23 @@ import {
 } from './fork-artifacts';
 import { detachCopiedRuns } from './copied-runs';
 import {
+  actionToldToCopy,
+  type ActionJournal,
+} from '../../agent-harness/application/started-actions';
+import {
+  withFailedTries,
+  withToldAction,
+  type StoredAnswer,
+  type ToldAction,
+} from '../../agent-harness/domain/started-actions';
+import {
   messageActor,
+  newReadable,
   othersFiltersFor,
   othersReferencesFor,
   referenceIdsOf,
   sourceIdsOf,
+  turnLabelMayLack,
   withoutOthersSteps,
 } from './viewer-redaction';
 import type { SourcesForCopier } from '../../agent-harness/ports/session-forks';
@@ -51,6 +63,7 @@ import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import {
   PART_AUTHOR_FIELD,
   PART_MESSAGE_TYPES,
+  saysNobody,
 } from '../../agent-harness/domain/memory-parts';
 import {
   harnessVersionOf,
@@ -68,6 +81,7 @@ import {
   unlabelledAnswers,
   visibilityDeps,
   visibleRows,
+  withEarlierReplies,
   withheldCardAnswer,
   withoutQuote,
   type ReaderRow,
@@ -395,21 +409,21 @@ function withOwnAuthor(
 
 /**
  * The copy of a turn keeps who said it, for the memory parts registry only (`metadata.partAuthorId`): the fields a
- * reader is judged by name the copier or nobody. An author already recorded (a hand-over, a copy of a copy) stays.
+ * reader is judged by name the copier or nobody. An author already recorded (a hand-over, a copy of a copy) stays. Null:
+ * who said it is not known, so the copy is nobody's.
  */
 function withPartAuthor(
   message: IMessage,
   saidBy: string | undefined,
 ): IMessage {
   if (
-    saidBy === undefined ||
     message.metadata?.partAuthorId != null ||
     !PART_MESSAGE_TYPES.includes(message.messageType)
   )
     return message;
   return {
     ...message,
-    metadata: { ...message.metadata, [PART_AUTHOR_FIELD]: saidBy },
+    metadata: { ...message.metadata, [PART_AUTHOR_FIELD]: saidBy ?? null },
   };
 }
 
@@ -424,7 +438,8 @@ export const saidByOf = (
   ownerId: string | undefined,
 ): string | undefined => {
   const copied = (row as { copied?: unknown }).copied === true;
-  if (copied && row.messageType === 'user_query') return undefined;
+  if (copied && (row.messageType === 'user_query' || saysNobody(row)))
+    return undefined;
   return rowAuthorOf(
     row,
     idOfValue(row.senderId) ?? (copied ? undefined : ownerId),
@@ -443,6 +458,26 @@ const isForkersOwn = (
     rowAuthorOf(row, idOfValue(row.senderId) ?? ownerId) === forker
   );
 };
+
+/** What the copy of a stored row has to tell of an action its answer ran; undefined for any other row. */
+const toldOfRow = async (
+  row: { _id?: unknown; messageType?: unknown },
+  failures: Parameters<typeof withFailedTries>[1],
+  orgId: string,
+  runJournal: ActionJournal<Tx> | undefined,
+  tx: Tx | undefined,
+): Promise<ToldAction | undefined> =>
+  row.messageType === 'bot_response' || row.messageType === 'error'
+    ? actionToldToCopy(
+        runJournal,
+        orgId,
+        withFailedTries(
+          row as unknown as StoredAnswer & { _id: unknown },
+          failures,
+        ),
+        tx,
+      )
+    : undefined;
 
 export interface ForkSessionFields {
   sessionType: 'chat' | 'agent';
@@ -755,6 +790,8 @@ export async function copySessionUpToMessage(
   rowFilter: EditionRowFilter = {},
   /** The forker's request, which checks of what they may use (an agent behind an answer) call out as. */
   identity?: CallerIdentity,
+  /** Says whether a copied answer's run acted: the copy names no run. */
+  runJournal?: ActionJournal<Tx>,
 ): Promise<ForkChatSessionResult> {
   const repo = getConversationRepository();
   const unit = tx ?? undefined;
@@ -830,6 +867,7 @@ export async function copySessionUpToMessage(
     unknownCopied: false,
     readCopied: new Set<string>(),
   };
+  const told = new Map<string, ToldAction | undefined>();
   const append = async (rows: object[]): Promise<void> => {
     if (rows.length === 0) return;
     const copied = rows.map((row) =>
@@ -840,8 +878,11 @@ export async function copySessionUpToMessage(
               withPartAuthor(
                 withOwnAuthor(
                   detachCopiedRuns(
-                    stripMessageForCopy(
-                      row as unknown as Record<string, unknown>,
+                    withToldAction(
+                      stripMessageForCopy(
+                        row as unknown as Record<string, unknown>,
+                      ),
+                      told.get(String((row as ReaderRow)._id)),
                     ),
                   ),
                   isForkersOwn(row as ReaderRow, ownerId, userId)
@@ -889,9 +930,27 @@ export async function copySessionUpToMessage(
       }
       // Each copy keeps its answer's label; the append binds it to the copy's own version and text.
       const batch = await withLabelFields(page, orgId, repo);
-      const kept = answered.take(
-        await forkerMaySee(source, forkId, batch, userId, orgId, identity),
+      const seen = await forkerMaySee(
+        source,
+        forkId,
+        batch,
+        userId,
+        orgId,
+        identity,
       );
+      // One at a time: they share the transaction. By the stored row, whose steps another person's copy leaves out.
+      for (const { stored } of seen)
+        told.set(
+          String(stored._id),
+          await toldOfRow(
+            stored,
+            source.conversationErrors,
+            orgId,
+            runJournal,
+            unit,
+          ),
+        );
+      const kept = answered.take(seen);
       await append(kept);
       afterSeq = page[page.length - 1]?.dto.seq;
     }
@@ -1037,14 +1096,15 @@ async function forkerMaySee<R extends object>(
   identity?: CallerIdentity,
 ): Promise<Array<ForkRow<R>>> {
   // Without the forker's identity an agent behind their own answer cannot be checked, and the answer would stay behind.
+  const known = newReadable();
   const verdicts = await visibleRows(
     { userId, orgId, member: true, ...(identity && { identity }) },
     source,
     batch,
-    { member: true, fresh: true, chatsRead: [forkId] },
+    { member: true, fresh: true, chatsRead: [forkId], known },
   );
   const ownerId = idOfValue(source.initiator) ?? idOfValue(source.userId) ?? '';
-  const kept = batch.flatMap((row) => {
+  const kept = batch.flatMap((row): Array<ForkRow<R>> => {
     const r = row as unknown as ReaderRow;
     const judged = verdicts.get(String(r._id));
     const mine = rowAuthorOf(r, ownerId) === idOfValue(userId);
@@ -1077,15 +1137,26 @@ async function forkerMaySee<R extends object>(
       },
     ];
   });
+  // What another person's run answered before its last reply goes where the forker may read it, with who asked for it.
+  const replied = await withEarlierReplies(
+    { userId, orgId },
+    kept.map((row) => row.stored),
+    kept.map((row) => row.view),
+    { ownerId, known },
+  );
+  const repliedOf = new Map(kept.map((row, i) => [row, replied[i]]));
   const theirs = kept.filter(
     ({ stored }) => !isForkersOwn(stored, ownerId, userId),
   );
   const views = await withSourcesFor(
     { userId, orgId },
-    theirs.map(({ view }) => view),
+    theirs.map((row) => repliedOf.get(row) ?? row.view),
   );
   const viewOf = new Map(theirs.map((row, i) => [row, views[i]]));
-  return kept.map((row) => ({ ...row, view: viewOf.get(row) ?? row.view }));
+  return kept.map((row) => ({
+    ...row,
+    view: viewOf.get(row) ?? repliedOf.get(row) ?? row.view,
+  }));
 }
 
 /** Another person's row as a copy holds it: their own words alone, with nothing they quoted or replied to. */
@@ -1173,22 +1244,35 @@ class QuestionsWithAnswers {
 const opensTurn = (row: ReaderRow): boolean =>
   row.messageType === 'user_query' && !answersACard(row);
 
-/** `authorId`: the person the row is the own of, who stays its author in the copy (`withOwnAuthor`); `saidBy`: whose it is. */
+/**
+ * `authorId`: the person the row is the own of, who stays its author in the copy (`withOwnAuthor`); `saidBy`: whose it
+ * is; `told`: whether its answer ran an action.
+ */
 const copyOf = (
   row: MessageRow,
   authorId: string | undefined,
   saidBy: string | undefined,
-): NewMessage =>
-  withPartAuthor(
+  told: ToldAction | undefined,
+): NewMessage => {
+  const copy = withPartAuthor(
     withOwnAuthor(
       withExpiredApprovals(
-        stripMessageForCopy(row.dto as unknown as Record<string, unknown>),
+        withToldAction(
+          stripMessageForCopy(row.dto as unknown as Record<string, unknown>),
+          told,
+        ),
       ),
       authorId,
       row.dto,
     ),
     saidBy,
-  ) as unknown as NewMessage;
+  );
+  // A row that does not say whose it is reads as the chat owner's unless it is marked as a copy (`registrationOf`).
+  return (PART_MESSAGE_TYPES.includes(copy.messageType) &&
+  copy.metadata?.partAuthorId == null
+    ? { ...copy, copied: true }
+    : copy) as unknown as NewMessage;
+};
 
 /** Whose a row of the caller's chat is, as its Compare branch copies it and a question is asked again. */
 export const compareAskerOf = (
@@ -1198,6 +1282,43 @@ export const compareAskerOf = (
   // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
   rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId);
 
+/** `row` without its run's label where the steps of the row it stands for used what that does not name: the copy may have lost them. */
+const withoutShortLabel = (
+  row: MessageRow,
+  stored: object | undefined,
+): MessageRow => {
+  if (stored !== undefined && !turnLabelMayLack(stored)) return row;
+  const { label: _label, ...dto } = row.dto as typeof row.dto & {
+    label?: unknown;
+  };
+  return { ...row, dto: dto as typeof row.dto };
+};
+
+/**
+ * The rows of a page as Compare copies them. They keep the run they name, whose journal answers for them there as well;
+ * the failed tries, and the steps of another person's answer, stay behind.
+ */
+const copiesFor = (
+  from: ChatSessionDto,
+  rows: readonly MessageRow[],
+  copy: (row: MessageRow, told: ToldAction | undefined) => NewMessage,
+): Promise<NewMessage[]> =>
+  Promise.all(
+    rows.map(async (row) => {
+      const stored = { ...row.dto, runId: null };
+      return copy(
+        row,
+        await toldOfRow(
+          stored,
+          from.conversationErrors,
+          from.orgId,
+          undefined,
+          undefined,
+        ),
+      );
+    }),
+  );
+
 /**
  * A row of the caller's chat as its Compare branch copies it. The chat is theirs and shared with nobody now, but
  * others may have written in it while it was: another person's answer to a card goes as they read it, that it was
@@ -1205,7 +1326,7 @@ export const compareAskerOf = (
  */
 const compareCopyOf =
   (ownerId: string | undefined, userId: string) =>
-  (row: MessageRow): NewMessage => {
+  (row: MessageRow, told: ToldAction | undefined): NewMessage => {
     const dto = row.dto as unknown as ReaderRow;
     const asker = compareAskerOf(dto, ownerId);
     const theirs = asker !== userId;
@@ -1232,6 +1353,7 @@ const compareCopyOf =
       shown,
       theirs ? undefined : userId,
       standsIn ? undefined : saidByOf(dto, ownerId),
+      told,
     );
   };
 
@@ -1362,9 +1484,18 @@ export async function createCompareBranch(
     )) {
       thread.push(...batch);
     }
-    const copied = (
-      await compareRowsFor(source, thread, ownerId, { userId, orgId }, identity)
-    ).map(compareCopyOf(ownerId, userId));
+    const shown = await compareRowsFor(
+      source,
+      thread,
+      ownerId,
+      { userId, orgId },
+      identity,
+    );
+    const copied = await copiesFor(
+      source,
+      shown.map((row, i) => withoutShortLabel(row, thread[i]?.dto)),
+      compareCopyOf(ownerId, userId),
+    );
     for (let at = 0; at < copied.length; at += FORK_COPY_BATCH_SIZE) {
       const batch = copied.slice(at, at + FORK_COPY_BATCH_SIZE);
       await repo.appendMessages(conversation._id, orgId, batch, unit);
@@ -1560,13 +1691,16 @@ export async function replaceTurnWithBranch(
       await repo.appendMessages(
         target._id,
         orgId,
-        rows.map(
-          (r) =>
+        await copiesFor(
+          branch,
+          rows,
+          (r, told) =>
             pointMessageAtCopies(
               copyOf(
                 r,
                 isOwnersRow(r.dto, branch.userId) ? branch.userId : undefined,
-                saidByOf(r.dto as unknown as ReaderRow, branch.userId),
+                saidByOf(r.dto, branch.userId),
+                told,
               ) as unknown as IMessage,
               copies,
             ) as unknown as NewMessage,

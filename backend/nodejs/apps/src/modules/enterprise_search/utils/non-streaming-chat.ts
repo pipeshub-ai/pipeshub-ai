@@ -263,12 +263,15 @@ export const completeTurn = async (
       // Aborting the call also stops the run: the AI service checks for a gone client between frames.
       timeoutMs: nonStreamingRunDeadlineMs(),
     });
-    response = await aliveDuring(
-      call.execute(),
-      conversation._id,
-      undefined,
-      options.run?.lease,
-    );
+    // Beside another run, a sign of life would be taken for that run's.
+    response = await (options.run?.beside
+      ? call.execute()
+      : aliveDuring(
+          call.execute(),
+          conversation._id,
+          options.run?.hold?.runId,
+          options.run?.lease,
+        ));
   } catch (error: unknown) {
     // Our own signal stopped the call because the client left: nobody is waiting, and nothing failed on our side.
     const clientLeft = options.signal?.aborted === true;

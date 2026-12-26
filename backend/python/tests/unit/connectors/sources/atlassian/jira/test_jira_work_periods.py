@@ -125,7 +125,7 @@ class Store:
         self.deleted.append(record_id)
         self.records = {k: v for k, v in self.records.items() if v.id != record_id}
 
-    def note_kept_records(self, _connector_id: str, ids: list[str]) -> None:
+    def note_kept_records(self, _connector_id: str, ids: list[str], *, access_read: bool = False) -> None:
         self.kept.extend(ids)
 
     def full_sync_running(self, _connector_id: str) -> bool:

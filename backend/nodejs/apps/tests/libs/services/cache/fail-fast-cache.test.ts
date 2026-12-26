@@ -7,6 +7,7 @@ import {
   FailFastCache,
 } from '../../../../src/libs/services/cache/fail-fast-cache';
 import { ICacheService } from '../../../../src/libs/services/cache/cacheService.interface';
+import { classifyError } from '../../../../src/libs/utils/error-class';
 
 const never = <T>(): Promise<T> => new Promise<T>(() => {});
 
@@ -148,7 +149,9 @@ describe('FailFastCache', () => {
     inner.increment.returns(never());
     const result = cache.increment('c').catch((e: unknown) => e);
     await clock.tickAsync(FAIL_FAST_CACHE_TIMEOUT_MS);
-    expect(((await result) as Error).message).to.match(/timed out after 250 ms/);
+    const error = await result;
+    expect((error as Error).message).to.match(/timed out after 250 ms/);
+    expect(classifyError(error)).to.equal('timeout');
   });
 
   it('warns at most once every 30 s, however many calls fail', async () => {

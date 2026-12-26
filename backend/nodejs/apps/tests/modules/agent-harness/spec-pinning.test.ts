@@ -570,6 +570,7 @@ describe('P-8: pinned spec upcasters', () => {
   const serving = (stored: Record<string, unknown>) => {
     const store = {
       readClaimSubject: async () => ({ ...subject(), pinned: { spec: stored } }),
+      now: async () => Date.now(),
       claim: async () => ({
         run: run(),
         journal: { lastSeq: {} },

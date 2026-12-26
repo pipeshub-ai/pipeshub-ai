@@ -14,6 +14,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
+from app.connectors.core.base.content_cache.access import access_stamp
 from app.connectors.core.base.content_cache.content_fetch import BlobTooLarge
 from app.connectors.core.base.content_cache.types import RepoKey
 from app.connectors.core.code_file_limits import (
@@ -21,7 +22,12 @@ from app.connectors.core.code_file_limits import (
     too_large_reason,
 )
 from app.connectors.sources.gitlab import git_content as gc
-from app.connectors.sources.gitlab.git_sync import EMPTY_BLOB, GitLabGit, GitReady
+from app.connectors.sources.gitlab.git_sync import (
+    EMPTY_BLOB,
+    GitLabGit,
+    GitReady,
+    account_key,
+)
 from app.connectors.sources.gitlab.repos import KEEP_SETTLED_PACKS, BlobFact, ReposSync
 from app.models.entities import CodeFileRecord
 from harness_core.repos import git_cli
@@ -399,6 +405,12 @@ async def test_a_git_rate_limit_pauses_the_connector_and_never_reads_raw() -> No
 # --------------------------------------------------------------------------------------------------------------------
 # Whose cache it is
 # --------------------------------------------------------------------------------------------------------------------
+def _fetched_as(git: GitLabGit, cache, account: str) -> None:
+    """Records whose the cached copies are, as the run that fetched them did: a copy of nobody's is dropped at the first look."""
+    stamp = access_stamp(account_key(git._base(), account, "conn1"), "OAUTH")
+    (cache / "org1" / "conn1" / ".access").write_text(f"{stamp} settled", "ascii")
+
+
 class TestCacheAccess:
     def _git(self, tmp_path, account: str | None = "42", token: str = "tok-1") -> tuple[GitLabGit, RepoKey]:
         c = make_mock_connector()
@@ -410,6 +422,8 @@ class TestCacheAccess:
         git._token = lambda: token  # type: ignore[method-assign]
         key = git.key_of(7)
         (tmp_path / "org1" / "conn1" / "7" / "content.git").mkdir(parents=True, exist_ok=True)
+        if account is not None and not (tmp_path / "org1" / "conn1" / ".access").exists():
+            _fetched_as(git, tmp_path, account)
         return git, key
 
     def _held(self, tmp_path) -> bool:
@@ -1010,6 +1024,7 @@ class TestTheCheckFailsClosedWhateverWentWrong(TestCacheAccess):
         from app.connectors.core.base.content_cache.access import CacheAccess
 
         git, _ = self._git(tmp_path, "42")
+        git.c._token_account_id = "43"  # not the account of the state: the check is needed
         monkeypatch.setattr(CacheAccess, "check", lambda self, *a: (_ for _ in ()).throw(RuntimeError("x")))
         repos, _raw = _world(_Cache({A: b"cached"}))
         repos.git.lease = git.lease
@@ -1323,6 +1338,7 @@ class TestTheLeaseIsHeldWhileGitIsUsed(TestCacheAccess):
         repos.c.data_entities_processor.org_id = "org1"
         repos.c.connector_id = "conn1"
         repos.c._token_account_id = "42"
+        _fetched_as(real, tmp_path, "42")
         stub = repos.git.content
 
         async def evict_packs(k, names) -> None:

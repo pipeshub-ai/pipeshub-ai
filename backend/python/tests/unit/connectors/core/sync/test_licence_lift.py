@@ -15,6 +15,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    LicenceNotCheckedError,
+)
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync import licence_lift
 from app.connectors.core.sync.licence_lift import (
@@ -147,7 +150,7 @@ async def test_a_sync_that_starts_between_the_read_and_the_write_keeps_its_statu
     assert tries == {}, "no full sync was queued by this pass"
 
 
-async def _run_watch(licensed: list[bool], queue: AsyncMock, lapse: AsyncMock | None = None) -> None:
+async def _run_watch(licensed: list[bool | Exception], queue: AsyncMock, lapse: AsyncMock | None = None) -> None:
     """Drive watch_licence through one check per answer in ``licensed``."""
     sleeps = 0
 
@@ -257,7 +260,7 @@ def _named(key: str, **kw: object) -> dict:
 @pytest.mark.asyncio
 async def test_published_states_list_gated_connectors_only_with_limit_and_status() -> None:
     apps = [
-        _named("a"),                                   # limited
+        _named("a"),                                   # limited, and comes back by itself once licensed
         _named("b", limit=None, status="SYNCING"),     # copies access, not limited
         _named("s3", type_="S3", limit=None),          # storage: never listed
         {**_named("p"), "scope": "personal"},          # personal: never listed
@@ -267,11 +270,26 @@ async def test_published_states_list_gated_connectors_only_with_limit_and_status
     published = await licence_lift.publish_connector_states(config, gp, _LOG, None)
     assert published == {"connectors": [
         {"id": "a", "orgId": "org-1", "name": "Conn a", "type": "JIRA", "createdBy": "u-1", "accessLimit": "CREATOR",
-         "status": "IDLE"},
+         "status": "IDLE", "restores": True},
         {"id": "b", "orgId": "org-1", "name": "Conn b", "type": "JIRA", "createdBy": "u-1", "accessLimit": None,
-         "status": "SYNCING"},
+         "status": "SYNCING", "restores": True},
     ]}
     config.set_config.assert_awaited_once_with(licence_lift.LICENCE_CONNECTORS_KEY, published)
+
+
+@pytest.mark.parametrize(("fields", "restores"), [
+    ({}, True),
+    ({"isAuthenticated": None}, True),                 # a type that keeps no sign-in state
+    ({"isActive": False}, False),                      # switched off: it never syncs
+    ({"isAuthenticated": False}, False),               # signed out: it cannot sync
+    ({"accessLimitKept": None}, True),
+    ({"accessLimitKept": True}, False),                # its last full sync left it limited
+    ({"failedSyncsInARow": 2}, True),
+    ({"failedSyncsInARow": 3}, False),                 # its syncs keep failing
+])
+def test_only_a_connector_a_sync_can_lift_is_published_as_coming_back(fields: dict, restores: bool) -> None:
+    app = {**_named("a"), "isActive": True, "isAuthenticated": True, **fields}
+    assert licence_lift.connector_states({"org-1": [app]})["connectors"][0]["restores"] is restores
 
 
 @pytest.mark.asyncio
@@ -353,6 +371,19 @@ async def test_an_unlicensed_first_check_runs_one_limiting_pass() -> None:
     lapse = AsyncMock(return_value=True)
     await _run_watch([False, False], AsyncMock(return_value=True), lapse)
     lapse.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [True, False])
+async def test_a_licence_not_checked_yet_neither_queues_nor_limits_until_it_is(answer: bool) -> None:
+    queue, lapse = AsyncMock(return_value=True), AsyncMock(return_value=True)
+    not_yet = LicenceNotCheckedError("not yet")
+    await _run_watch([not_yet, not_yet], queue, lapse)
+    queue.assert_not_awaited()
+    lapse.assert_not_awaited()
+
+    await _run_watch([not_yet, answer], queue, lapse)
+    assert (queue.await_count, lapse.await_count) == ((1, 0) if answer else (0, 1))
 
 
 @pytest.mark.asyncio

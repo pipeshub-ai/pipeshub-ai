@@ -472,6 +472,8 @@ class OpenSearchService(IVectorDBService):
                 "ssl_show_warn": cfg.ssl_show_warn,
                 "timeout": cfg.timeout,
             }
+            if cfg.ca_certs:
+                kwargs["ca_certs"] = cfg.ca_certs
             # Only attach credentials when both are provided; omitting http_auth
             # is correct when the OpenSearch security plugin is disabled.
             if cfg.username and cfg.password:

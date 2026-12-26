@@ -28,6 +28,7 @@ import {
   ConversationDeletedError,
   HarnessNotFoundError,
   HarnessUnavailableError,
+  HistoryUncheckedError,
   JournalPayloadMissingError,
   JournalRejectedError,
   PayloadStoreUnavailableError,
@@ -95,7 +96,9 @@ import {
 import { RunTranscript } from '../ports/conversation-writer';
 import { runTranscript } from '../projection/transcript';
 import {
+  AttemptMarks,
   joinLabels,
+  mayLackReads,
   MAX_LABEL_CHILD_DEPTH,
   memoryHolders,
   runLabel,
@@ -104,17 +107,24 @@ import {
 } from '../domain/turn-labels';
 import { leftInputs } from '../domain/steering';
 import {
+  labelWithRead,
   SourcesRead,
+  namesARead,
   readNothingOf,
   sourcesReadOfRun,
+  withAllNamed,
+  withCallsCounted,
 } from '../domain/sources-read';
+import { broughtSources } from '../domain/sources-given';
 import {
   assertControlCurrent,
   requestedInteractions,
   resolutionJournalEvents,
   runAsksKey,
 } from '../domain/interactions';
-import { isWorkingJob } from '../domain/run-lists';
+import { isWorkingJob, listedCarry } from '../domain/run-lists';
+import { withTimeout } from '../../../libs/services/cache/fail-fast-cache';
+import { knowledgeLimitOf } from '../../../libs/context/request-context';
 import {
   APPROVAL_NOT_POSSIBLE_MESSAGE,
   notApprovableAsks,
@@ -180,7 +190,11 @@ import type { RunHistoryContent } from './run-history-content';
 import { RunInputSeal, UNSEALED_RUN_INPUT } from './run-input-seal';
 import { RunJournalReader } from './run-journal-reader';
 import { engineImageDigests, EngineImageSource } from './engine-image-pin';
-import type { HistoryTurnEntry } from '../domain/session-audience';
+import {
+  HISTORY_CHANGED_ERROR,
+  HISTORY_CHANGED_MESSAGE,
+  type HistoryTurnEntry,
+} from '../domain/session-audience';
 import {
   elapsedMs,
   harnessLogMeta,
@@ -189,6 +203,8 @@ import {
   silentHarnessLogger,
 } from './harness-log';
 import { ENGINE_OFF_ERROR, type EngineEligibility } from './engine-eligibility';
+import { checkGivenHistory, type GivenHistoryVerdict } from './given-history';
+import type { SenderHistoryCheck } from './sender-history';
 
 /** The job a claim's per-run phase is bound as (the run's org, from the cross-org pick or the attempt's claims). */
 export const CLAIM_JOB = 'agent-harness.claim';
@@ -202,6 +218,25 @@ export const CLAIM_NEXT_CANDIDATES = 5;
 export const WAITING_SCAN_LIMIT = 20;
 /** How long a run waits in the queue after the payload store failed it. */
 export const PAYLOAD_STORE_BACKOFF_MS = 30_000;
+
+/** How long a run waits in the queue after the check of what it was given could not answer. */
+export const HISTORY_CHECK_BACKOFF_MS = 30_000;
+/** The longest one such check may take: a worker waits 10 s for its claim. */
+const HISTORY_CHECK_TIMEOUT_MS = 5000;
+/** A claim-next that has spent this long starts no other candidate, so its last check still ends in time. */
+export const CLAIM_NEXT_BUDGET_MS = 3000;
+/** A first claim this long after the admission asks again what the admission had checked. */
+export const ADMISSION_CHECK_HOLDS_MS = 60_000;
+
+/** A claim refused because the check of what the run was given could not answer: the run is put off. */
+class HistoryUnansweredError extends HarnessConflictError {
+  constructor() {
+    super(
+      'RUN_NOT_CLAIMABLE',
+      'What the run was given of its chat could not be checked',
+    );
+  }
+}
 
 /** Journal page size for the run tree's skipped connects (WP-64). */
 const SKIP_SCAN_PAGE = 500;
@@ -426,6 +461,8 @@ export interface ExecutionServiceOptions {
    * actor's groups; one an admin turned off fails `engine_off` instead. Absent: not checked.
    */
   engineEligibility?: Pick<EngineEligibility, 'check'> | null;
+  /** The conversation module's check of a run's earlier turns, asked again when it goes on after a wait; looked up then. */
+  senderHistory?: () => SenderHistoryCheck | undefined;
 }
 
 export class ExecutionService {
@@ -460,6 +497,7 @@ export class ExecutionService {
   private readonly budgets: Pick<BudgetLedgerStore, 'account'> | null;
   private readonly floor: ClaimFloor;
   private readonly engineEligibility: Pick<EngineEligibility, 'check'> | null;
+  private readonly senderHistory: () => SenderHistoryCheck | undefined;
 
   constructor(options: ExecutionServiceOptions) {
     this.store = options.store;
@@ -482,6 +520,7 @@ export class ExecutionService {
     this.children = options.children ?? null;
     this.engineImages = options.engineImages ?? null;
     this.engineEligibility = options.engineEligibility ?? null;
+    this.senderHistory = options.senderHistory ?? (() => undefined);
     this.budgets = options.budgets ?? null;
     this.floor = new ClaimFloor(
       options.claimFloorEvery ?? DEFAULT_CLAIM_FLOOR_EVERY,
@@ -755,6 +794,7 @@ export class ExecutionService {
     await this.refuseEngineOff(subject, pinning);
     // Before the claim: a store that cannot answer leaves the run unclaimed.
     const early = await this.admittedHistory(subject);
+    await this.refuseChangedHistory(subject, early);
     const taken = await this.store.claim(command, pinning);
     const claimed = withHistory(
       { ...taken, run: await this.inputs.open(taken.run) },
@@ -856,6 +896,148 @@ export class ExecutionService {
   }
 
   /**
+   * A run that goes on after a wait (an approval, a child, a lost worker) reads the earlier turns it was admitted with
+   * again: once one of them may not be told to its actor any more, the run ends and they ask again. A check that can't
+   * answer puts it off, so the queue moves on to other runs, until its deadline ends it. A first claim soon after the
+   * admission follows the admission's own check; a child's admission has none, so one that goes on from an earlier
+   * engine's state is always asked about.
+   */
+  private async refuseChangedHistory(
+    subject: ClaimSubject,
+    history: HistoryTurnEntry[] | 'not_visible' | null,
+  ): Promise<void> {
+    const { run } = subject;
+    // One that waits for a person is no claim's to end; one without its history is failed for that.
+    if (
+      (run.fence === 0 &&
+        this.clock.now() - run.createdAt < ADMISSION_CHECK_HOLDS_MS &&
+        listedCarry(subject.pinned?.spec) === null) ||
+      history === 'not_visible' ||
+      (run.status !== 'queued' && !WORKER_OWNED_RUN_STATUSES.has(run.status))
+    )
+      return;
+    // One that is not due (a hold for its admitted-history check, a yield) is no claim's yet: nothing is asked.
+    if (
+      run.status === 'queued' &&
+      (run.notBefore ?? 0) > (await this.store.now(run.orgId))
+    )
+      throw new HarnessConflictError('RUN_NOT_CLAIMABLE', 'Run is not due');
+    const started = performance.now();
+    const verdict = await withTimeout(
+      this.givenHistory(subject, history),
+      HISTORY_CHECK_TIMEOUT_MS,
+    ).catch((): GivenHistoryVerdict => 'unknown');
+    if (verdict === 'same') return;
+    if (verdict === 'unknown') {
+      const isPutOff = await this.store.putOff(
+        run.orgId,
+        run.runId,
+        run.revision,
+        HISTORY_CHECK_BACKOFF_MS,
+      );
+      this.logger.warn(
+        'run.history_unchecked',
+        harnessLogMeta('run.history_unchecked', {
+          ...runLogFields(run),
+          ms: elapsedMs(started),
+          outcome: isPutOff ? 'put_off' : 'left',
+        }),
+      );
+      throw new HistoryUnansweredError();
+    }
+    await this.endForChangedHistory(run);
+    throw new HarnessConflictError(
+      'RUN_NOT_CLAIMABLE',
+      'What the run was given of its chat changed',
+    );
+  }
+
+  /**
+   * A child is given no turns of the chat. One that starts from an earlier engine's state (`engineCarry`) holds what
+   * that engine was told, so it is judged by what the run that started it was given.
+   */
+  private async givenHistory(
+    subject: ClaimSubject,
+    history: HistoryTurnEntry[] | null,
+  ): Promise<GivenHistoryVerdict> {
+    const { run, audience } = subject;
+    if (run.parent !== undefined) {
+      if (listedCarry(subject.pinned?.spec) === null) return 'same';
+      const above = await this.store.readClaimSubject(
+        run.orgId,
+        run.parent.runId,
+      );
+      if (above === null) return 'changed';
+      const parent = { ...above, run: await this.inputs.open(above.run) };
+      if (parent.run.parent !== undefined) return 'same';
+      const given = await this.admittedHistory(parent);
+      return given === 'not_visible'
+        ? 'unknown'
+        : this.givenHistory(parent, given);
+    }
+    return checkGivenHistory(this.senderHistory(), {
+      run,
+      turns: history ?? run.input?.previousConversations ?? [],
+      audience,
+    });
+  }
+
+  private async endForChangedHistory(
+    run: HarnessRun,
+    holder?: string,
+  ): Promise<void> {
+    const failed = await this.failRun(run, HISTORY_CHANGED_ERROR, holder);
+    this.logger.info(
+      'run.history_changed',
+      harnessLogMeta('run.history_changed', {
+        ...runLogFields(run),
+        outcome: failed ? 'failed' : 'left_to_holder',
+      }),
+    );
+  }
+
+  /**
+   * Before a person's decision sets a run going: the same check, with `othersPass` for the other participants' answers
+   * the run was given, which only the person's own credential answers in full. A changed one ends the run, held by a
+   * worker or not (its next commit is refused), and the decision with it; a check that can't answer refuses the
+   * decision, and the ask stays open. A decision made with a token limited to some knowledge is not asked about here:
+   * what that token leaves out says nothing of what the person may open, and the run's next claim asks as the person.
+   */
+  async recheckHistory(
+    orgId: string,
+    runId: string,
+    othersPass?: (runIds: readonly string[]) => Promise<boolean>,
+  ): Promise<void> {
+    const read = await this.store.readClaimSubject(orgId, runId);
+    if (
+      read === null ||
+      TERMINAL_RUN_STATUSES.has(read.run.status) ||
+      knowledgeLimitOf(read.run.actorId) !== undefined
+    )
+      return;
+    const subject = { ...read, run: await this.inputs.open(read.run) };
+    const history = await this.admittedHistory(subject);
+    if (history === 'not_visible') return;
+    let verdict = await this.givenHistory(subject, history);
+    const others = subject.audience?.visibleRuns ?? [];
+    if (
+      verdict === 'same' &&
+      othersPass !== undefined &&
+      others.length > 0 &&
+      !pinsHistory(subject.run) &&
+      !(await othersPass(others))
+    )
+      verdict = 'changed';
+    if (verdict === 'same') return;
+    if (verdict === 'unknown') throw new HistoryUncheckedError();
+    await this.endForChangedHistory(
+      subject.run,
+      subject.run.attemptId ?? undefined,
+    );
+    throw new HarnessConflictError('RUN_ENDED', HISTORY_CHANGED_MESSAGE);
+  }
+
+  /**
    * The history the run was admitted with, when its document names it
    * instead of holding it (QA22-F2). `not_visible`: a part is not there. The
    * run document was read as committed and the parts as majority-committed,
@@ -942,11 +1124,12 @@ export class ExecutionService {
         sightedFeatures(command.worker.features),
       );
     }
+    const started = performance.now();
     const order: ClaimOrder =
       command.aboveClass !== undefined
         ? { above: command.aboveClass }
         : { floor: this.floor.next() };
-    const candidates = await this.store.nextClaimable(
+    let candidates = await this.store.nextClaimable(
       command.role,
       T_CLAIM_MS,
       CLAIM_NEXT_CANDIDATES,
@@ -960,14 +1143,20 @@ export class ExecutionService {
     ) {
       await this.markWaiting(command, command.worker);
     }
-    for (const candidate of candidates) {
+    let hasPutOff = false;
+    for (
+      let candidate = candidates.shift();
+      candidate !== undefined;
+      candidate = candidates.shift()
+    ) {
+      const { orgId, runId } = candidate;
       try {
         // The per-run phase runs as the candidate's org, as the cross-org pick found it.
-        return await forEnumeratedOrg(candidate.orgId, CLAIM_JOB, () =>
+        return await forEnumeratedOrg(orgId, CLAIM_JOB, () =>
           this.claimRun(
             {
-              orgId: candidate.orgId,
-              runId: candidate.runId,
+              orgId,
+              runId,
               workerId: command.workerId,
               attemptId: command.attemptId,
               leaseDurationMs: command.leaseDurationMs,
@@ -980,10 +1169,12 @@ export class ExecutionService {
         );
       } catch (error) {
         if (!isSkippableClaimError(error)) throw error;
+        hasPutOff ||= error instanceof HistoryUnansweredError;
         this.logger.debug(
           'run.claim_next_skipped',
           harnessLogMeta('run.claim_next_skipped', {
-            ...candidate,
+            orgId,
+            runId,
             role: command.role,
             reason:
               error instanceof HarnessConflictError
@@ -994,6 +1185,18 @@ export class ExecutionService {
                     ? error.errorType
                     : 'not_found',
           }),
+        );
+      }
+      if (elapsedMs(started) >= CLAIM_NEXT_BUDGET_MS) return null;
+      // Runs put off held the places of others: read on, while the worker still waits for the answer.
+      if (hasPutOff && candidates.length === 0) {
+        hasPutOff = false;
+        candidates = await this.store.nextClaimable(
+          command.role,
+          T_CLAIM_MS,
+          CLAIM_NEXT_CANDIDATES,
+          command.worker,
+          order,
         );
       }
     }
@@ -1667,10 +1870,21 @@ export class ExecutionService {
     const events = [...prior, ...pending];
     const transcript = runTranscript(events, run.runId);
     if (transcript === null) return undefined;
-    const label = await this.turnLabel(run, events);
+    const work = await this.workLabel(run, events);
     // What the run's tools read, cited or not, goes on its answer as a classic turn's does, and on its failure.
-    const own =
-      (await this.sourcesRead(run, events)) ?? readNothingOf(events, run.runId);
+    const own = withCallsCounted(
+      withAllNamed(
+        (await this.sourcesRead(run, events)) ??
+          readNothingOf(events, run.runId),
+        run.sourcesGiven,
+        events,
+        run.runId,
+      ),
+      work,
+      events,
+      run.runId,
+    );
+    const label = labelWithRead(await this.turnLabel(run, events, work), own);
     const read =
       own !== undefined &&
       ((label.memories?.length ?? 0) > 0 ||
@@ -1792,25 +2006,44 @@ export class ExecutionService {
   private async turnLabel(
     run: HarnessRun,
     events: readonly JournalEvent[],
+    work?: TurnLabel,
+  ): Promise<TurnLabel> {
+    try {
+      return joinLabels([
+        work ?? (await this.workLabel(run, events)),
+        ...(pinsHistory(run) ? [] : await this.store.historyLabels(run)),
+      ]);
+    } catch (error) {
+      return this.unjoined(run, error);
+    }
+  }
+
+  /** The part of `turnLabel` that is the run's own: its work and its children's, without what earlier runs read. */
+  private async workLabel(
+    run: HarnessRun,
+    events: readonly JournalEvent[],
   ): Promise<TurnLabel> {
     try {
       return joinLabels([
         runLabel(events, run.runId),
         ...(await this.childLabels(run.orgId, events, run.runId, 0)),
-        ...(pinsHistory(run) ? [] : await this.store.historyLabels(run)),
       ]);
     } catch (error) {
-      // A label that cannot be joined is unknown; the run's ending never waits on it.
-      this.logger.warn(
-        'turn_labels.join_failed',
-        harnessLogMeta('turn_labels.join_failed', {
-          ...runLogFields(run),
-          errorType: error instanceof Error ? error.name : typeof error,
-          choice: 'unknown_label',
-        }),
-      );
-      return joinLabels([null]);
+      return this.unjoined(run, error);
     }
+  }
+
+  /** A label that cannot be joined is unknown; the run's ending never waits on it. */
+  private unjoined(run: HarnessRun, error: unknown): TurnLabel {
+    this.logger.warn(
+      'turn_labels.join_failed',
+      harnessLogMeta('turn_labels.join_failed', {
+        ...runLogFields(run),
+        errorType: error instanceof Error ? error.name : typeof error,
+        choice: 'unknown_label',
+      }),
+    );
+    return joinLabels([null]);
   }
 
   private async childLabels(
@@ -2313,6 +2546,66 @@ export class ExecutionService {
         ...own.declined,
       ],
     };
+  }
+
+  /**
+   * Whether what `runId` was told may rest on reads its label does not name (`mayLackReads`, `AttemptMarks`): the session up to the
+   * run's end, whose turns it can have seen, and the children of its runs. Undefined: the journal does not say.
+   * `namesNothing`: the label names no source at all, so anything the journal, the question or the earlier answers
+   * name is a read it leaves out.
+   */
+  async unnamedReads(
+    orgId: string,
+    sessionId: string,
+    runId: string,
+    namesNothing = false,
+  ): Promise<boolean | undefined> {
+    if (namesNothing) {
+      const run = await this.get(orgId, runId);
+      if (run === null) return undefined;
+      if (broughtSources(run)) return true;
+    }
+    const last = (await this.runEvents(orgId, runId)).pop();
+    if (last?.streamId !== sessionId) return undefined;
+    const seen: JournalEvent[] = [];
+    const marks = new AttemptMarks();
+    for (let after = 0; after < last.seq;) {
+      const from = after;
+      const page = await this.journals.readResolved(() =>
+        this.journal.readStream(orgId, sessionId, from, MAX_JOURNAL_PAGE),
+      );
+      const read = page.filter((event) => event.seq <= last.seq);
+      if (read.length === 0) return undefined;
+      if (mayLackReads(read) || (namesNothing && namesARead(read))) return true;
+      marks.note(read);
+      seen.push(...read.filter((event) => event.type === 'child.spawned'));
+      after = read[read.length - 1]?.seq ?? last.seq;
+    }
+    return (
+      marks.lacking || this.childrenLackReads(orgId, seen, 0, namesNothing)
+    );
+  }
+
+  private async childrenLackReads(
+    orgId: string,
+    events: readonly JournalEvent[],
+    depth: number,
+    namesNothing: boolean,
+  ): Promise<boolean> {
+    for (const parent of new Set(events.flatMap(({ runId }) => runId ?? []))) {
+      for (const child of spawnedChildren(events, parent)) {
+        if (depth >= MAX_LABEL_CHILD_DEPTH) return true;
+        const own = await this.runEvents(orgId, child);
+        if (
+          mayLackReads(own) ||
+          (namesNothing && namesARead(own)) ||
+          new AttemptMarks().note(own).lacking ||
+          (await this.childrenLackReads(orgId, own, depth + 1, namesNothing))
+        )
+          return true;
+      }
+    }
+    return false;
   }
 
   /** A stream's whole journal, paged. */

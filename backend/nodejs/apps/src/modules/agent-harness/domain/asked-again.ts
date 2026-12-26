@@ -55,3 +55,13 @@ export function turnAskedAgain(
     },
   };
 }
+
+/** The records a question asked again names: what its asker brought to the agent with it (`brought`), before the rest. */
+export function withAskedAgainSources(
+  command: Pick<AdmitRunCommand, 'agentKey' | 'historySources'>,
+  brought: readonly string[],
+): Pick<AdmitRunCommand, 'historySources'> {
+  const { agentKey, historySources = [] } = command;
+  if (agentKey === undefined || agentKey === '') return command;
+  return { historySources: [...new Set([...brought, ...historySources])] };
+}

@@ -130,6 +130,12 @@ export const historySender = (senderId: string): string =>
 export const FOREIGN_TURN_STUB =
   '[A turn by another participant in this shared conversation is not shown to you.]';
 
+/** The run's error type when an earlier answer it was given is no longer shown to the person it runs for. */
+export const HISTORY_CHANGED_ERROR = 'history_changed';
+
+export const HISTORY_CHANGED_MESSAGE =
+  'An earlier answer in this chat is no longer available to you, so this task stopped. Send your message again to run it without that answer.';
+
 /** One `previousConversations` entry, as the history source writes it. */
 export type HistoryTurnEntry = Record<string, unknown>;
 

@@ -788,7 +788,30 @@ the raw daemon API with no policy in between, i.e. root on the node.
     {{- fail "config.sandboxMode is \"docker\" but no Docker daemon is configured, so run_code would fail at runtime. Pick one: (a) --set sandbox.dind.enabled=true to run a Docker-in-Docker sidecar behind the docker-proxy policy sidecar (needs a PRIVILEGED container - see sandbox.dind in values.yaml); (b) --set config.dockerHost=tcp://<host>:2375 to use a daemon you run, behind the same policy proxy (python -m app.docker_proxy_main); (c) --set config.sandboxMode=e2b with an E2B_API_KEY to execute off-cluster; (d) --set config.sandboxMode=local --set config.sandboxAllowLocal=true to run generated code as a subprocess of this pod - NO container isolation, acceptable only for single-tenant development clusters; or (e) --set config.sandboxMode=off to turn code execution off." }}
   {{- end }}
 {{- end }}
+{{- include "pipeshub-ai.dindInAppPodCheck" . }}
 {{- end }}
+
+{{/*
+Refuses a first install that would put the privileged DinD sidecar in the
+application pod only because config.sandboxMode was left empty: a container
+escape there lands on the node beside the app's secrets. An explicit
+sandboxMode=docker is the operator's choice and passes.
+
+An existing release keeps rendering what it runs (ADR-OPS-07), so this fires
+only when the render can see the cluster and the release is not on it.
+`helm template` and GitOps renderers without cluster access report an install
+on every sync and are left alone; so is a render of an installed release that
+reads the cluster but is not an upgrade (`helm template --dry-run=server`).
+*/}}
+{{- define "pipeshub-ai.dindInAppPodCheck" -}}
+{{- $unset := eq (.Values.config.sandboxMode | default "" | toString | trim) "" -}}
+{{- if and .Release.IsInstall .Values.sandbox.dind.enabled $unset (eq (include "pipeshub-ai.sandboxMode" .) "docker") -}}
+{{- /* The release's own Deployment first: whoever may get it but not list Deployments can still render a release that runs. */ -}}
+{{- if and (not (include "pipeshub-ai.live.appDeployment" . | fromJson)) (include "pipeshub-ai.live.cluster" .) -}}
+{{- fail "sandbox.dind.enabled=true with config.sandboxMode unset would run the PRIVILEGED Docker daemon inside the application pod, next to the app's secrets. A new install must choose: (a) --set hardened=true, the profile for new installs, which runs the daemon in the separate sandbox-broker pod; (b) --set config.sandboxMode=broker for that pod alone; or (c) --set config.sandboxMode=docker to accept the daemon in the application pod. (a) and (b) need an image whose image.capabilities lists sandbox-broker; for an older image use (c), or config.sandboxMode=off to turn code execution off. Nothing was installed." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 
 {{/*
 Container-runtime sockets on a node. Any of them is as good as the Docker API:
@@ -1259,6 +1282,15 @@ Named defines so a test can hand a check a chosen answer.
 
 {{- define "pipeshub-ai.live.appDeployment" -}}
 {{- lookup "apps/v1" "Deployment" .Release.Namespace (include "pipeshub-ai.fullname" .) | toJson -}}
+{{- end -}}
+
+{{/*
+"true" when this render can read the cluster. A list lookup answers with an `items` key even when nothing matches or the
+namespace does not exist yet; without a cluster, lookup answers an empty map. Deployments, because whoever installs the
+chart creates them and renameCheck already lists them on every upgrade.
+*/}}
+{{- define "pipeshub-ai.live.cluster" -}}
+{{- if hasKey (lookup "apps/v1" "Deployment" .Release.Namespace "") "items" -}}true{{- end -}}
 {{- end -}}
 
 {{- define "pipeshub-ai.live.appHpa" -}}
@@ -2930,14 +2962,15 @@ An extraEnv entry of the same name wins. */}}
                   optional: true
             {{- end }}
             {{- end }}
-            {{- if ne (include "pipeshub-ai.sandboxMode" .) "broker" }}
+            {{- /* Not docker or local: their sandboxes run in or beside the app, and nothing but a broker would end them. */}}
+            {{- if has (include "pipeshub-ai.sandboxMode" .) (list "e2b" "off") }}
             {{- $extraNames := list }}
             {{- range .Values.extraEnv }}
             {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
             {{- end }}
             {{- /* An empty value here would mask an address from extraEnvFrom, whose names the chart cannot see. */}}
             {{- if not (or .Values.extraEnvFrom (has "SANDBOX_BROKER_BACKEND" $extraNames)) }}
-            # Empty: this release runs no sandbox broker, so nothing waits for one.
+            # Empty: this release runs no sandbox broker and no sandbox of its own, so nothing waits for one.
             - name: SANDBOX_BROKER_BACKEND
               value: ""
             {{- end }}
@@ -3435,6 +3468,7 @@ An extraEnv entry of the same name wins. */}}
             {{- $composeEnv := dict
                   "HIDE_EMAIL" .Values.config.hideEmail
                   "JANITOR_ORG_PURGE_DRY_RUN" .Values.config.janitorOrgPurgeDryRun
+                  "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN" .Values.config.janitorConversationRecordRedactionDryRun
                   "QUERY_MAX_TURNS_PER_WORKER" .Values.config.queryMaxTurnsPerWorker
                   "SEARCH_CONTAINER_FILTER" .Values.config.searchContainerFilter
                   "RERANKER_URL" $reranker.url

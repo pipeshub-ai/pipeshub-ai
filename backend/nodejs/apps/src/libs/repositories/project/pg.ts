@@ -550,10 +550,11 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     orgId: string,
     userId: string,
     onRemoved?: (projectId: string) => void,
+    tx?: Tx,
   ): Promise<string[]> {
     const me = oidOf(userId);
     if (!me) return [];
-    const ids = await inUnit(undefined, { write: true }, async (k) => {
+    const ids = await inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ project_id: string }>(
         "/* pipeshub:content.project_remove_user */ DELETE FROM content.project_members WHERE org_id = $1 AND principal_type = 'user' AND principal_id = $2 RETURNING project_id",
@@ -581,13 +582,14 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     toUserId: string,
     onlyIds?: string[],
     signal?: AbortSignal,
+    tx?: Tx,
     onMemberDropped?: (projectId: string, role: ProjectMemberRole) => void,
   ): Promise<string[]> {
     const from = oidOf(fromUserId);
     const to = oidOf(toUserId);
     if (!from || !to) return [];
     let dropped: { project_id: string; role: ProjectMemberRole }[] = [];
-    const moved = await inUnit(undefined, { write: true }, async (k) => {
+    const moved = await inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       signal?.throwIfAborted();
       const { rows } = await k.query<{ id: string }>(

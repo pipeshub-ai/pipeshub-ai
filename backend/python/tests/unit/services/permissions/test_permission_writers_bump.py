@@ -159,7 +159,7 @@ AGENT = "agent and skill edges, not records: no viewer scope reads them"
 NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_sync_relation_edges": AGENT,
     "agents/agent_loop/skills/graph_store.py::remove_candidate": "a learning-loop candidate, which holds no edges",
-    "modules/agents/service/agent_service.py::update": "agent sharing edges, not records: no viewer scope reads them",
+    "modules/agents/service/agent_service.py::_update": "agent sharing edges, not records: no viewer scope reads them",
     "connectors/core/base/data_processor/data_source_entities_processor.py::_drop_shared_groups": SYNC,
     "connectors/core/sync/shares_outside_window.py::settle_shares_outside_window": SYNC,
     "connectors/core/registry/connector_registry.py::discard_connector_instance":
@@ -305,12 +305,12 @@ CREATE_NO_BUMP = {
     "services/principal_lifecycle/user_handover.py::write": "the writes of `_give_back_team`, which bumps after the commit, and `give_back_item`",
     "services/principal_lifecycle/user_handover.py::give_back_item": "its callers bump once the items are back, or when one failed: `give_back_handover`, and `give_to_project_owner` of the operator command",
     "services/principal_lifecycle/user_transfer.py::_give_team": "a deleted user's team going to an heir: `transfer_user_ownership` bumps after the commit",
-    "services/principal_lifecycle/user_transfer.py::write": "the write of `_give_team`: `transfer_user_ownership` bumps after the commit",
+    "services/principal_lifecycle/user_transfer.py::write": "the writes of `_give_team`, after which `transfer_user_ownership` bumps, and `_move_item`: process_event bumps after them",
     "api/routes/agent.py::clone_agent_template": AGENT,
     "api/routes/agent.py::create_agent_template": AGENT,
     "modules/agents/service/agent_service.py::_create_once": AGENT,
     "modules/agents/service/agent_service.py::open_agent": AGENT,
-    "modules/agents/service/agent_service.py::update": AGENT,
+    "modules/agents/service/agent_service.py::_update": AGENT,
     "modules/agents/service/agent_service.py::write_agent": AGENT,
     "services/chat_attachments/uploads.py::write_attachment_graph": NEW_RECORD,
     "api/routes/entity.py::write_team": HELPER,

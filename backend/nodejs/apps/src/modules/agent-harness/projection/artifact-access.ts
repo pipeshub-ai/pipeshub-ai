@@ -1,8 +1,11 @@
 /**
  * Which artifacts a reader who does not own a conversation may see (SS0,
- * ARCHITECTURE 4.9). An artifact is shown only when the authority found every
- * source in its provenance readable by the viewer; anything else, including
- * an artifact it was never asked about, is hidden. A hidden artifact leaves a
+ * ARCHITECTURE 4.9). A version of an artifact is shown only when the authority
+ * found every source in its provenance readable by the viewer; anything else,
+ * including an artifact it was never asked about, and one shown without its
+ * version while some version is hidden, is hidden. A file was named with its
+ * first version: a later one is shown without that name while the first is
+ * hidden. A hidden artifact leaves a
  * neutral placeholder that names nothing about it: `{unavailable: true}` for a
  * live card, `::artifact_unavailable` for a marker in the answer text.
  * Markers without a record id and `::download_conversation_task` links carry
@@ -37,18 +40,21 @@ export const cardArtifactId = (card: unknown): string | undefined =>
     ? (text(card['artifactId']) ?? text(card['recordId']))
     : undefined;
 
-/** Artifact ids named by the markers in `content`. */
-export function markerArtifactIds(content: unknown): string[] {
-  if (typeof content !== 'string' || !content.includes('::artifact[')) {
-    return [];
-  }
-  const ids: string[] = [];
-  for (const match of content.matchAll(MARKER)) {
-    const id = markerArtifactId(match[1] ?? match[2] ?? '');
-    if (id !== undefined) ids.push(id);
-  }
-  return ids;
+const cardVersion = (card: unknown): number | null => {
+  const version = isObject(card) ? card['version'] : undefined;
+  return typeof version === 'number' ? version : null;
+};
+
+/** The artifact version a live card names. */
+export function cardArtifactRef(card: unknown): MarkerArtifactRef | undefined {
+  const artifactId = cardArtifactId(card);
+  return artifactId === undefined
+    ? undefined
+    : { artifactId, version: cardVersion(card) };
 }
+
+/** What a shown file is called for a viewer its first version is hidden from. */
+export const NEUTRAL_FILE_NAME = 'Untitled file';
 
 /** An artifact version a marker shows; `version` null when the marker predates versions. */
 export interface MarkerArtifactRef {
@@ -85,6 +91,8 @@ export interface ArtifactCopyRef {
   artifactId: string;
   documentId: string;
   version: number;
+  /** What the copy is called, when it is not the name in the marker. */
+  name?: string;
 }
 
 /**
@@ -111,63 +119,96 @@ export function rewriteArtifactMarkers(
         artifactVersionKey({ artifactId, version: markerVersion(meta) }),
       );
       if (copy === undefined) return UNAVAILABLE_ARTIFACT_MARKER;
-      const name = /^::artifact\[([^\]]+)\]/.exec(marker)?.[1] ?? '';
+      const name =
+        copy.name ?? /^::artifact\[([^\]]+)\]/.exec(marker)?.[1] ?? '';
       const [mime = '', , , type = ''] = meta.split('|');
       return `::artifact[${name}](record:${copy.artifactId}){${mime}|${copy.documentId}|${copy.artifactId}|${type}|${String(copy.version)}}`;
     },
   );
 }
 
-/** Every artifact a conversation's messages name: in answer text, text parts and tool parts. */
-export function messageArtifactIds(messages: unknown): string[] {
+/** Every artifact version a conversation's messages name: in answer text, text parts and tool parts. */
+export function messageArtifactRefs(messages: unknown): MarkerArtifactRef[] {
   if (!Array.isArray(messages)) return [];
-  const ids: string[] = [];
+  const refs: MarkerArtifactRef[] = [];
   for (const message of messages as unknown[]) {
     if (!isObject(message)) continue;
-    ids.push(...markerArtifactIds(message['content']));
-    ids.push(...partArtifactIds(message['parts']));
+    refs.push(...markerArtifactRefs(message['content']));
+    refs.push(...partArtifactRefs(message['parts']));
   }
-  return ids;
+  return refs;
 }
 
-function partArtifactIds(parts: unknown): string[] {
+/** Every artifact a conversation's messages name. */
+export const messageArtifactIds = (messages: unknown): string[] =>
+  messageArtifactRefs(messages).map((ref) => ref.artifactId);
+
+function partArtifactRefs(parts: unknown): MarkerArtifactRef[] {
   if (!Array.isArray(parts)) return [];
-  const ids: string[] = [];
+  const refs: MarkerArtifactRef[] = [];
   for (const part of parts as unknown[]) {
     if (!isObject(part)) continue;
-    ids.push(...markerArtifactIds(part['content']));
-    const id = text(part['artifactId']);
-    if (id !== undefined) ids.push(id);
-    ids.push(...partArtifactIds(part['parts']));
+    refs.push(...markerArtifactRefs(part['content']));
+    const artifactId = text(part['artifactId']);
+    if (artifactId !== undefined) refs.push({ artifactId, version: null });
+    refs.push(...partArtifactRefs(part['parts']));
   }
-  return ids;
+  return refs;
 }
 
-export class ArtifactAccess {
-  private constructor(private readonly shown: ReadonlySet<string>) {}
+/** The versions of an artifact a viewer may see; none when it is hidden. */
+export type OpenVersions = 'every' | readonly number[];
 
-  /** The artifact ids the viewer may see; every other artifact is hidden. */
+export class ArtifactAccess {
+  private constructor(
+    private readonly open: ReadonlyMap<string, OpenVersions>,
+  ) {}
+
+  /** The versions of each artifact the viewer may see; every other artifact is hidden. */
+  static of(open: ReadonlyMap<string, OpenVersions>): ArtifactAccess {
+    return new ArtifactAccess(open);
+  }
+
+  /** The artifacts the viewer may see every version of; every other artifact is hidden. */
   static showing(artifactIds: Iterable<string>): ArtifactAccess {
-    return new ArtifactAccess(new Set(artifactIds));
+    return new ArtifactAccess(
+      new Map([...artifactIds].map((id) => [id, 'every'])),
+    );
   }
 
   /** Fail closed: every artifact hidden. */
   static hideAll(): ArtifactAccess {
-    return new ArtifactAccess(new Set());
+    return new ArtifactAccess(new Map());
   }
 
-  /** This access with `other`'s shown artifacts added (decisions made in batches). */
+  /** These artifacts hidden, over an earlier decision that showed one (`with`). */
+  static hiding(artifactIds: Iterable<string>): ArtifactAccess {
+    return new ArtifactAccess(new Map([...artifactIds].map((id) => [id, []])));
+  }
+
+  /** This access with `other`'s decisions added (made in batches); the later decision of an artifact holds. */
   with(other: ArtifactAccess): ArtifactAccess {
-    return new ArtifactAccess(new Set([...this.shown, ...other.shown]));
+    return new ArtifactAccess(new Map([...this.open, ...other.open]));
   }
 
-  shows(artifactId: string | undefined): boolean {
-    return artifactId !== undefined && this.shown.has(artifactId);
+  /** Whether the viewer may see `version` of the artifact; without one, whether they may see every version. */
+  shows(artifactId: string | undefined, version?: number | null): boolean {
+    if (artifactId === undefined) return false;
+    const open = this.open.get(artifactId);
+    if (open === undefined) return false;
+    if (open === 'every') return true;
+    return typeof version === 'number' && open.includes(version);
   }
 
   /** A live artifact card (`STATE_DELTA add /artifacts/-`). */
   card(card: unknown): unknown {
-    return this.shows(cardArtifactId(card)) ? card : { unavailable: true };
+    const ref = cardArtifactRef(card);
+    if (ref === undefined || !this.shows(ref.artifactId, ref.version)) {
+      return { unavailable: true };
+    }
+    return this.shows(ref.artifactId, 1)
+      ? card
+      : { ...(card as Json), fileName: NEUTRAL_FILE_NAME };
   }
 
   /** Answer text with every marker of a hidden artifact replaced by the placeholder. */
@@ -177,9 +218,20 @@ export class ArtifactAccess {
       MARKER,
       (marker: string, full?: string, noUrl?: string): string => {
         const meta = full ?? noUrl;
-        return meta !== undefined && this.shows(markerArtifactId(meta))
+        const artifactId =
+          meta === undefined ? undefined : markerArtifactId(meta);
+        if (
+          meta === undefined ||
+          !this.shows(artifactId, markerVersion(meta))
+        ) {
+          return UNAVAILABLE_ARTIFACT_MARKER;
+        }
+        return this.shows(artifactId, 1)
           ? marker
-          : UNAVAILABLE_ARTIFACT_MARKER;
+          : marker.replace(
+              /^::artifact\[[^\]]+\]/,
+              `::artifact[${NEUTRAL_FILE_NAME}]`,
+            );
       },
     );
   }
