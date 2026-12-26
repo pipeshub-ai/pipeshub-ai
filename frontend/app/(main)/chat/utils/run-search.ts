@@ -1,6 +1,7 @@
 import { useChatStore } from '@/chat/store';
 import { ChatApi } from '@/chat/api';
 import type { SearchRequest } from '@/chat/types';
+import { nothingOpenIn, nothingOpenText } from '@/chat/utils/open-scope';
 import { searchScopeOf } from '@/chat/utils/search-scope';
 import { isRequestCancelledError, isSearchNoAccessibleDocumentsNotFound } from '@/lib/api';
 import { i18n } from '@/lib/i18n';
@@ -42,6 +43,16 @@ export async function runSearch(query: string, refine = false): Promise<void> {
   const searchController = new AbortController();
   currentSearchAbort = searchController;
 
+  const scope = searchScopeOf(store, null);
+  // None of the picked sources can be opened any more: without them the search would run over everything.
+  if (!scope.projectId && nothingOpenIn(store.settings.filters, store.collectionMetaCache)) {
+    currentSearchAbort = null;
+    store.setSearchResults([], null, query);
+    store.setSearchError(nothingOpenText('picked'));
+    store.setIsSearching(false);
+    return;
+  }
+
   store.setIsSearching(true);
   // The query first, so the heading shows while loading and a closed search can be told apart.
   store.setSearchResults([], null, query);
@@ -51,7 +62,7 @@ export async function runSearch(query: string, refine = false): Promise<void> {
     limit: SEARCH_FETCH_LIMIT,
     // Inside a project, the project's sources and its id, as a chat question there sends them. Search mode is off in
     // an agent's chat, so no agent applies.
-    ...searchScopeOf(store, null),
+    ...scope,
     ...(refine ? { saveHistory: false } : {}),
   };
 

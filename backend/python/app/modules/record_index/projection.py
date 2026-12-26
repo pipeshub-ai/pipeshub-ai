@@ -19,8 +19,6 @@ What goes in:
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -68,6 +66,7 @@ from app.services.vector_db.record_index import (
     empty_attribute_part,
     fence_of,
 )
+from harness_core.contracts.canonical_json import canonical_sha256
 
 if TYPE_CHECKING:
     from app.modules.attributes.governance import Verdict
@@ -136,8 +135,7 @@ class RecordProjection:
 
 
 def _digest(value: Mapping[str, Any]) -> str:
-    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
-    return hashlib.sha256(text.encode()).hexdigest()[:32]
+    return canonical_sha256(value)[:32]
 
 
 def _attr_rev(node: Mapping[str, Any]) -> int:

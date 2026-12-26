@@ -42,6 +42,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # A throwaway stack on this runner: creating its first organisation sends this token back.
+  PIPESHUB_SETUP_TOKEN: ci-setup-token-${{ github.run_id }}
   PIPESHUB_BASE_URL: http://localhost:3000
   MESSAGE_BROKER: redis
   SUITE: ${{ github.event_name == 'schedule' && (github.event.schedule == '30 19 * * *' && 'smoke' || 'weekly') || github.event.inputs.suite }}
@@ -200,7 +202,7 @@ jobs:
         if: env.SUITE != 'tiers'
         run: |
           jq -n --arg email "$PIPESHUB_TEST_USER_EMAIL" --arg password "$PIPESHUB_TEST_USER_PASSWORD" \
-            '{accountType:"business",adminFullName:"Integration Test Admin",contactEmail:$email,password:$password,confirmPassword:$password,registeredName:"Integration Test Org",shortName:"INTTEST"}' \
+            '{accountType:"business", setupToken: $ENV.PIPESHUB_SETUP_TOKEN,adminFullName:"Integration Test Admin",contactEmail:$email,password:$password,confirmPassword:$password,registeredName:"Integration Test Org",shortName:"INTTEST"}' \
             | curl -sf "${PIPESHUB_BASE_URL}/api/v1/org" -H "Content-Type: application/json" --data-binary @- > /dev/null
           HEADERS=$(mktemp)
           jq -n --arg email "$PIPESHUB_TEST_USER_EMAIL" '{email: $email}' \

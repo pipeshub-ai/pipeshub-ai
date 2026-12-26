@@ -131,6 +131,8 @@ class Harness:
         self.source = FakeMariaDB()
 
         tx_store = AsyncMock()
+        tx_store.replace_record_refs = AsyncMock(return_value=[])
+        tx_store.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
         tx_store.get_record_by_external_id = AsyncMock(
             side_effect=lambda connector_id, external_id, **_: copy.deepcopy(self.stored.get(external_id))
         )
