@@ -74,6 +74,8 @@ from app.utils.embedding_model_name import normalize_embedding_model_name
 from app.utils.error_class import error_text, log_failure
 from app.utils.logging_fields import log_event
 
+# How long a periodic listing waits before it tries to rebuild a kept manifest entry again.
+_KEPT_RETRY_SECONDS = 600.0
 _EXISTENCE_CACHE_TTL_SECONDS = 60
 
 # Signature of the optional probe that answers "is this connector the last one
@@ -324,6 +326,9 @@ class CollectionRegistry:
         self._collection_config_factory = collection_config_factory
         self._manifest_store = manifest_store
         self._logger = logger
+        # When a kept manifest entry could last not be rebuilt, by collection: a periodic listing tries again only after
+        # _KEPT_RETRY_SECONDS (the manifest is listed every few seconds); a strict caller always tries.
+        self._kept_tried: dict[str, float] = {}
         self._liveness_probe = liveness_probe
         # Just the number, not the whole capabilities object: the registry has
         # no other reason to know what the provider supports.
@@ -409,7 +414,9 @@ class CollectionRegistry:
             # A strict read refuses an entry it cannot read. One that names its model is rebuilt first (with that model),
             # and only then is the refusal final: otherwise it would block deletes, rebuilds and model changes for good.
             await self._manifest_store.list(fresh=True)  # what the store holds, read leniently
-            if not await self._restore_kept_entries(strict=True):
+            # Anything else it could not use stands: a rebuild's write would repair it away, and a strict reader that
+            # then never saw that collection (an org erase, say) would leave its points behind.
+            if self._manifest_store.unusable_besides_kept() or not await self._restore_kept_entries(strict=True):
                 raise
             managed = await self._manifest_store.list(fresh=True, strict=True)
         else:
@@ -437,9 +444,13 @@ class CollectionRegistry:
         is gone, is left as it is: ``forget`` removes it with its collection.
         """
         restored = False
+        now = time.monotonic()
         for name, kept in self._manifest_store.kept().items():
             if not kept.collection_type:
                 continue
+            if not strict and now - self._kept_tried.get(name, -_KEPT_RETRY_SECONDS) < _KEPT_RETRY_SECONDS:
+                continue
+            self._kept_tried[name] = now
             try:
                 dimension = await self._existing_dimension(name)
                 if dimension is None:
@@ -449,7 +460,8 @@ class CollectionRegistry:
                         name=name,
                         collection_type=kept.collection_type,
                         embedding_dimension=dimension,
-                        strategy_name=self.strategy_name,
+                        # The strategy the entry names, so a retired strategy's collection is still dropped as one.
+                        strategy_name=kept.strategy_name or self.strategy_name,
                         embedding_model=kept.embedding_model,
                     ),
                     only_if_still=kept,
@@ -457,10 +469,11 @@ class CollectionRegistry:
             except Exception as e:
                 if strict:
                     raise
-                self._logger.warning("Could not rebuild an unreadable manifest entry: %s", error_text(e))
+                log_failure(self._logger, "vector.manifest.entry_rebuild_failed", e, level=logging.WARNING, collection=name)
                 continue
             if written:
                 restored = True
+                self._kept_tried.pop(name, None)
                 log_event(self._logger, "vector.manifest.entry_rebuilt", collection=name, embedding_model=kept.embedding_model)
         return restored
 

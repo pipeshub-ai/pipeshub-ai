@@ -106,15 +106,17 @@ def _entry_from(payload: object) -> ManagedCollection:
 
 
 def _kept_entry(name: str, payload: object) -> ManagedCollection | None:
-    """What an unreadable entry still says, when it names its model: the model and the collection type, which the name
-    ends with when the entry does not say it. It has no dimension or strategy, so it never equals a stored entry."""
+    """What an unreadable entry still says, when it names its model: the model, the collection type (which the name
+    ends with when the entry does not say it) and the strategy it names, if any. It has no dimension, so it never
+    equals a stored entry."""
     model = payload.get("embedding_model") if isinstance(payload, dict) else None
     if not isinstance(model, str) or not model:
         return None
     types = [t.value for t in CollectionType]
     stored = payload.get("collection_type")
     collection_type = stored if stored in types else next((t for t in types if f"_{name}".endswith(f"_{t}")), "")
-    return ManagedCollection(name, collection_type, 0, "", model)
+    strategy = payload.get("strategy_name")
+    return ManagedCollection(name, collection_type, 0, strategy if isinstance(strategy, str) else "", model)
 
 
 class CollectionManifestStore:
@@ -161,6 +163,11 @@ class CollectionManifestStore:
     ) -> ManagedCollection | None:
         """One entry. ``raise_if_unreadable`` raises when the store cannot be read: a caller that acts on absence needs it."""
         return (await self._read(fresh=fresh, raise_if_unreadable=raise_if_unreadable)).get(name)
+
+    def unusable_besides_kept(self) -> bool:
+        """Whether the last read found content it could not use other than kept entries: an unreadable entry that names
+        no model, or an unusable whole-map value. A strict reader must refuse on that, whatever is rebuilt."""
+        return bool(self._malformed) or self._legacy_unusable
 
     def kept(self) -> dict[str, ManagedCollection]:
         """The entries the last read could not read but that name their model (``_kept_entry``). ``get`` and ``list``

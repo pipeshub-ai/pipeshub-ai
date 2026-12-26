@@ -1318,3 +1318,55 @@ class TestAKeptEntryIsRebuiltWithItsModel:
         await registry.list_managed_collections(fresh=True)
 
         assert await config.get_config(MANIFEST_ENTRY_PREFIX + "records") == writer
+
+
+class TestAKeptEntryRebuildLeavesTheRestAlone:
+    """What a rebuild of a kept entry must not do: hide other unreadable content from a strict reader, change the
+    strategy the entry names, or probe the vector store on every listing."""
+
+    MODEL = "BAAI/bge-m3"
+
+    @pytest.mark.asyncio
+    async def test_a_strict_reader_still_refuses_on_other_unreadable_content_and_both_values_stay(self) -> None:
+        config = _make_config_service()
+        damaged = {"name": "records", "embedding_model": self.MODEL}
+        junk = {"name": "other", "junk": 1}  # unreadable and names no model
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", dict(damaged))
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "other", dict(junk))
+        registry = _make_registry(vector_db_service=_make_vdb(exists=True, dimension=1024), config_service=config)
+
+        with pytest.raises(ValueError):
+            await registry.list_managed_collections(fresh=True, strict=True)  # an org erase must not skip "other"
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "other") == junk
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "records") == damaged
+
+    @pytest.mark.asyncio
+    async def test_the_strategy_the_entry_names_is_kept(self) -> None:
+        config = _make_config_service()
+        await config.set_config(
+            MANIFEST_ENTRY_PREFIX + "records",
+            {"name": "records", "embedding_model": self.MODEL, "strategy_name": "per_connector_type"},
+        )
+        registry = _make_registry(vector_db_service=_make_vdb(exists=True, dimension=1024), config_service=config)
+
+        managed = await registry.list_managed_collections(fresh=True)
+
+        assert [(m.name, m.strategy_name) for m in managed] == [("records", "per_connector_type")]
+
+    @pytest.mark.asyncio
+    async def test_a_kept_entry_that_cannot_be_rebuilt_is_probed_once_per_retry_period(self) -> None:
+        config = _make_config_service()
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", {"name": "records", "embedding_model": self.MODEL})
+        # A readable entry too, so the listing is not empty and adoption (which probes on its own) does not run.
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "entities", {
+            "name": "entities", "collection_type": "entities", "embedding_dimension": 1024, "strategy_name": "single",
+        })
+        vdb = _make_vdb(exists=False)  # the kept entry's collection is gone: nothing to rebuild it from
+        registry = _make_registry(vector_db_service=vdb, config_service=config)
+
+        for _ in range(4):
+            await registry.list_managed_collections(fresh=True)
+        assert vdb.get_collection_info.await_count == 1
+        with pytest.raises(ValueError):
+            await registry.list_managed_collections(fresh=True, strict=True)  # a strict caller always tries
+        assert vdb.get_collection_info.await_count == 2
