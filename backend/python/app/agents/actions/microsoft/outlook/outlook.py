@@ -34,13 +34,18 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetCategory,
 )
 from app.connectors.core.registry.types import AuthField, DocumentationLink
-from app.connectors.sources.microsoft.common.outlook_constants import OutlookDocs
+from app.connectors.sources.microsoft.common.outlook_constants import (
+    OutlookDocs,
+    graph_error_status,
+)
 from app.modules.agents.qna.chat_state import ChatState
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.external.microsoft.outlook.outlook import (
     OutlookCalendarContactsDataSource,
+    OutlookCalendarContactsResponse,
 )
 from app.utils.error_class import error_text
+from app.utils.logging_fields import log_event
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +205,22 @@ def _response_data(response: object) -> Any:
     return _normalize_odata(_serialize_graph_obj(data))
 
 
+def _addresses(recipients: list[dict[str, Any]] | None) -> list[str]:
+    """The addresses of a Graph recipient list. One without an address is still listed, so nobody is left out."""
+    people = [recipient.get("emailAddress") or {} for recipient in recipients or []]
+    return [person.get("address") or person.get("name") or "(no address)" for person in people]
+
+
+# Every call goes to ``/me``, so whose mailbox or calendar is used is never a choice. Each tool that sends or creates
+# something says so, and what the others find says whose it is. Without it the assistant answered a mail as the person
+# when asked to answer as a shared mailbox, and gave the person's newest mail as the shared mailbox's.
+_OWN_ACCOUNT_ONLY = (
+    " Uses only the mailbox and calendar of the Outlook account that is signed in. It can't open a shared mailbox or "
+    "somebody else's, or send as them: when asked for that, say so instead of using the signed-in account."
+)
+_READ_FROM = "the signed-in person's own account, not a shared mailbox or anybody else's"
+
+
 def _outlook_message_label(message: dict) -> str:
     return message.get("subject") or message.get("id") or "(no subject)"
 
@@ -230,12 +251,14 @@ class SendMailInput(BaseModel):
 class ReplyToMessageInput(BaseModel):
     """Schema for replying to an email"""
     message_id: str = Field(description="ID of the message to reply to")
+    to_recipients: list[str] = Field(description="Email address the reply goes to")
     comment: str = Field(description="Reply comment / body text")
 
 
 class ReplyAllToMessageInput(BaseModel):
     """Schema for reply-all to an email"""
     message_id: str = Field(description="ID of the message to reply-all to")
+    to_recipients: list[str] = Field(description="Email addresses the reply goes to")
     comment: str = Field(description="Reply-all comment / body text")
 
 
@@ -762,7 +785,7 @@ class Outlook:
             "Supports to, cc, and bcc recipients with plain text or HTML body. "
             "Optionally attach PipesHub records (chat uploads, artifacts, KB files) via "
             "attachment_record_ids — if any attachment fails the draft is deleted and no "
-            "email is sent (atomicity guarantee)."
+            "email is sent (atomicity guarantee)." + _OWN_ACCOUNT_ONLY
         ),
         parameters=[
             ToolParameter(name="to_recipients", type=ParameterType.LIST, description="List of recipient email addresses", required=True),
@@ -877,12 +900,10 @@ class Outlook:
 
                 if failed:
                     # Delete the draft so no half-attached email exists.
-                    try:
-                        await self.client.me_messages_message_delete(message_id=message_id)
-                    except Exception as del_err:
-                        logger.warning("Failed to delete draft %s after attachment error: %s", message_id, error_text(del_err))
+                    left_over = await self._delete_draft(message_id)
                     return False, json.dumps({
-                        "error": "Attachment upload failed; email draft deleted to maintain atomicity.",
+                        "error": "Attachment upload failed; "
+                                 + (f"nothing was sent.{left_over}" if left_over else "email draft deleted to maintain atomicity."),
                         "failed_attachments": [r.to_dict() for r in failed],
                         "succeeded_attachments": [r.to_dict() for r in upload_results if r.success],
                     })
@@ -913,12 +934,69 @@ class Outlook:
         except Exception as e:
             return self._handle_error(e, "send email")
 
+    async def _delete_draft(self, draft_id: str) -> str:
+        """Delete an unsent draft. What to add to the answer when it is still there, else nothing."""
+        deleted = await self.client.me_delete_messages(message_id=draft_id)
+        if deleted.success:
+            return ""
+        log_event(logger, "outlook.draft_delete.failed", level=logging.WARNING, draft_id=draft_id)
+        return f" Its unsent draft could not be deleted and is still in the mailbox (message id {draft_id})."
+
+    async def _send_reply(
+        self, draft_response: OutlookCalendarContactsResponse, to_recipients: list[str] | None, what: str,
+    ) -> tuple[bool, str]:
+        """Send a reply Outlook has drafted, if it goes to the people the caller stated.
+
+        Outlook decides who a reply goes to: a reply-to address, or oneself when the message was one's own. Only its
+        draft says so, and the person approving the call sees ``to_recipients``, so the two have to match.
+        """
+        draft = _response_data(draft_response) if draft_response.success else None
+        if not isinstance(draft, dict) or not draft.get("id"):
+            return False, json.dumps({"error": draft_response.error or f"Failed to send {what}"})
+
+        sender = _addresses([draft.get("from") or {}])[0]
+        to, cc = _addresses(draft.get("toRecipients")), _addresses(draft.get("ccRecipients"))
+        others = [address for address in [*to, *cc] if address.lower() != sender.lower()]
+        stated = {address.strip().lower() for address in to_recipients or []} - {sender.lower()}
+        problem = None
+        if not others:
+            problem = (
+                f"Nothing was sent: this reply would only go back to {sender}, the account it is sent from. "
+                "To write to the people the message went to, use reply_all_to_message. If the reply was meant to come "
+                "from a shared mailbox, tell the user that this action can't do that."
+            )
+        elif stated != {address.lower() for address in others}:
+            problem = (
+                f"Nothing was sent: this reply goes to {', '.join(others)}, and to_recipients says something else. "
+                "Call again with exactly these addresses if they are who the user means."
+            )
+        if problem:
+            return False, json.dumps({"error": problem + await self._delete_draft(draft["id"])})
+
+        sent = await self.client.me_messages_message_send(message_id=draft["id"])
+        if not sent.success:
+            status = graph_error_status(sent.error) or 0
+            if status == 408 or not 400 <= status < 500:  # the answer was lost, so Outlook may have sent it
+                return False, json.dumps({"error": (
+                    f"Outlook did not confirm that the {what} was sent (message id {draft['id']}). It may have been: tell "
+                    "the user to look in Sent Items and Drafts, and don't send it again before they say it is not there."
+                )})
+            left_over = await self._delete_draft(draft["id"])
+            return False, json.dumps({"error": (sent.error or f"Failed to send {what}") + left_over})
+        return True, json.dumps({
+            "message": f"{what.capitalize()} sent successfully", "from": sender, "recipients": {"to": to, "cc": cc},
+        })
+
     @tool(
         path="/tools/outlook/reply_to_message",
         short_description="Reply to an Outlook email message",
-        description="Reply to a specific Outlook email message by its ID. Sends a reply only to the original sender.",
+        description=(
+            "Reply to a specific Outlook email message by its ID. The reply goes to its reply-to address, or to its sender when it has none."
+            + _OWN_ACCOUNT_ONLY
+        ),
         parameters=[
             ToolParameter(name="message_id", type=ParameterType.STRING, description="ID of the message to reply to", required=True),
+            ToolParameter(name="to_recipients", type=ParameterType.LIST, description="Who the reply goes to: the email addresses in the message's replyTo, or its sender's when it has none. The user sees it before approving, and nothing is sent if the reply would go to anyone else", required=True, items={"type": "string"}),
             ToolParameter(name="comment", type=ParameterType.STRING, description="Reply comment / body text", required=True),
         ],
         tags=[Tag(key="category", value="email"), Tag(key="type", value="destructive"), Tag(key="effect", value="write")],
@@ -927,26 +1005,25 @@ class Outlook:
         self,
         message_id: str,
         comment: str,
+        to_recipients: list[str] | None = None,
     ) -> tuple[bool, str]:
         """Reply to an Outlook email message."""
         try:
-            response = await self.client.me_messages_message_reply(
+            draft = await self.client.me_messages_message_create_reply(
                 message_id=message_id,
                 request_body={"comment": comment},
             )
-            if response.success:
-                return True, json.dumps({"message": "Reply sent successfully"})
-            else:
-                return False, json.dumps({"error": response.error or "Failed to send reply"})
+            return await self._send_reply(draft, to_recipients, "reply")
         except Exception as e:
             return self._handle_error(e, "reply to message")
 
     @tool(
         path="/tools/outlook/reply_all_to_message",
         short_description="Reply-all to an Outlook email message",
-        description="Reply to all recipients of an Outlook email message by its ID.",
+        description="Reply to all recipients of an Outlook email message by its ID." + _OWN_ACCOUNT_ONLY,
         parameters=[
             ToolParameter(name="message_id", type=ParameterType.STRING, description="ID of the message to reply-all to", required=True),
+            ToolParameter(name="to_recipients", type=ParameterType.LIST, description="Everyone the reply goes to: the email addresses in the message's replyTo, or its sender's when it has none, and of all its To and Cc recipients, without the signed-in account. The user sees them before approving, and nothing is sent if the reply would go to anyone else", required=True, items={"type": "string"}),
             ToolParameter(name="comment", type=ParameterType.STRING, description="Reply-all comment / body text", required=True),
         ],
         tags=[Tag(key="category", value="email"), Tag(key="type", value="destructive"), Tag(key="effect", value="write")],
@@ -955,24 +1032,22 @@ class Outlook:
         self,
         message_id: str,
         comment: str,
+        to_recipients: list[str] | None = None,
     ) -> tuple[bool, str]:
         """Reply-all to an Outlook email message."""
         try:
-            response = await self.client.me_messages_message_reply_all(
+            draft = await self.client.me_messages_message_create_reply_all(
                 message_id=message_id,
                 request_body={"comment": comment},
             )
-            if response.success:
-                return True, json.dumps({"message": "Reply-all sent successfully"})
-            else:
-                return False, json.dumps({"error": response.error or "Failed to send reply-all"})
+            return await self._send_reply(draft, to_recipients, "reply-all")
         except Exception as e:
             return self._handle_error(e, "reply-all to message")
 
     @tool(
         path="/tools/outlook/forward_message",
         short_description="Forward an Outlook email to one or more recipients",
-        description="Forward an existing Outlook email message to one or more recipients, with an optional comment.",
+        description="Forward an existing Outlook email message to one or more recipients, with an optional comment." + _OWN_ACCOUNT_ONLY,
         parameters=[
             ToolParameter(name="message_id", type=ParameterType.STRING, description="ID of the message to forward", required=True),
             ToolParameter(name="to_recipients", type=ParameterType.LIST, description="List of recipient email addresses to forward to", required=True),
@@ -1063,6 +1138,7 @@ class Outlook:
                 raw = (data.get("value") or data.get("results")) if isinstance(data, dict) else (data if isinstance(data, list) else [])
                 messages = raw if isinstance(raw, list) else []
                 return True, json.dumps({
+                    "read_from": _READ_FROM,
                     "messages": messages,
                     "count": len(messages),
                 })
@@ -1383,6 +1459,7 @@ class Outlook:
                 raw = (data.get("value") or data.get("results")) if isinstance(data, dict) else (data if isinstance(data, list) else [])
                 folders = raw if isinstance(raw, list) else []
                 return True, json.dumps({
+                    "read_from": _READ_FROM,
                     "folders": folders,
                     "count": len(folders),
                 })
@@ -1424,6 +1501,7 @@ class Outlook:
                 raw = (data.get("value") or data.get("results")) if isinstance(data, dict) else (data if isinstance(data, list) else [])
                 events = raw if isinstance(raw, list) else []
                 payload: Dict[str, Any] = {
+                    "read_from": _READ_FROM,
                     "results": events,
                     "count": len(events),
                     "start_datetime": start_datetime,
@@ -1468,6 +1546,7 @@ class Outlook:
                 events = raw if isinstance(raw, list) else []
 
                 return True, json.dumps({
+                    "read_from": _READ_FROM,
                     "results": events,
                     "count": len(events),
                     "search": search,
@@ -1480,7 +1559,7 @@ class Outlook:
     @tool(
         path="/tools/outlook/create_calendar_event",
         short_description="Create a new calendar event in Microsoft Outlook",
-        description="Create a new calendar event in Microsoft Outlook. Supports attendees, location, online meeting links, and recurrence patterns.",
+        description="Create a new calendar event in Microsoft Outlook. Supports attendees, location, online meeting links, and recurrence patterns." + _OWN_ACCOUNT_ONLY,
         parameters=[
             ToolParameter(name="subject", type=ParameterType.STRING, description="Title/subject of the event", required=True),
             ToolParameter(name="start_datetime", type=ParameterType.STRING, description="Start datetime in ISO 8601 format (e.g. 2024-01-15T10:00:00)", required=True),
@@ -1821,6 +1900,7 @@ class Outlook:
             results = list(series_map.values())[:top]
 
             return True, json.dumps({
+                "read_from": _READ_FROM,
                 "results": results,
                 "count": len(results),
                 "total_occurrences": sum(len(series["occurrences"]) for series in results),
@@ -1912,6 +1992,7 @@ class Outlook:
 
             if not matched:
                 return True, json.dumps({
+                    "read_from": _READ_FROM,
                     "results": [], "count": 0,
                     "message": "No recurring events found.",
                     "range": {"end_after": range_start, "end_before": range_end},
@@ -1921,6 +2002,7 @@ class Outlook:
             results = matched[:top]
 
             return True, json.dumps({
+                "read_from": _READ_FROM,
                 "results": results,
                 "count": len(results),
                 "range": {"end_after": range_start, "end_before": range_end},

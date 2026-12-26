@@ -6,8 +6,11 @@ from datetime import UTC, datetime
 
 import pytest
 
+from app.agent_loop_lib.tools.decorators import TOOL_META_ATTR
+from app.agents.actions.google.gmail.gmail import Gmail
+from app.agents.actions.microsoft.outlook.outlook import Outlook
 from app.harness.citations import EVENT as CITATIONS_EVENT
-from app.harness.flow_destination import pipeshub_destination
+from app.harness.flow_destination import RECIPIENT_ARGS, pipeshub_destination
 from app.harness.labels import SessionSourceLedger
 from harness_core.contracts.generated.sink import SinkDescriptor
 from harness_core.effects.types import ToolEffect, tool_id_for
@@ -40,6 +43,23 @@ def where(**args: object) -> tuple[str, str] | None:
 def test_ar4_the_destination_as_a_person_names_it(args: dict[str, object], label: str) -> None:
     found = where(**args)
     assert found is not None and found[0] == label
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        Gmail.send_email,
+        Gmail.reply,
+        Outlook.send_email,
+        Outlook.reply_to_message,
+        Outlook.reply_all_to_message,
+        Outlook.forward_message,
+    ],
+)
+def test_ar4_a_tool_that_sends_mail_has_to_say_who_to(tool: object) -> None:
+    """An Outlook reply gave only the id of the message it answers: its card could not say who would get it."""
+    parameters = getattr(tool, TOOL_META_ATTR).parameters
+    assert RECIPIENT_ARGS & {parameter.name for parameter in parameters if parameter.required}
 
 
 def test_ar4_no_recognised_destination_is_none() -> None:
