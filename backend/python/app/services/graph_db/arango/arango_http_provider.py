@@ -8175,10 +8175,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         external_ids = list(dict.fromkeys(external_record_ids))
         if not external_ids or not connector_names:
             return []
-        # externalRecordId leads the persistent (externalRecordId, connectorId) index.
+        # externalRecordId leads the persistent (externalRecordId, connectorId) index; one seek an id, as get_records_by_connector_external_ids.
         query = f"""
+        FOR external_id IN @external_ids
         FOR doc IN {CollectionNames.RECORDS.value}
-            FILTER doc.externalRecordId IN @external_ids
+            FILTER doc.externalRecordId == external_id
             FILTER doc.orgId == @org_id
             FILTER doc.connectorName IN @connector_names
             FILTER doc.isDeleted != true
