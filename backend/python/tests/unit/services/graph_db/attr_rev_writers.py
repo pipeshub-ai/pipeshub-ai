@@ -77,7 +77,7 @@ NO_RECORD_WRITE = frozenset("""
     log_scope_deletion migrate_agent_hub_knowledge migrate_person_to_user name_knowledge_hub_parents organization_exists
     page_entity_index_source permission_hierarchy_view permission_stamp_graph purge_deletion_log purge_trash_kept_record_groups
     reap_stale_external_app_relations relink_classified_departments remove_authenticated_as remove_dangling_team_edges
-    remove_grants_on_records_owned_by remove_kb_permission remove_listed_authenticator_links
+    remove_grants_on_records_owned_by remove_kb_permission limit_project_files_access remove_listed_authenticator_links
     remove_user_access_to_connector remove_user_access_to_record
     replace_named_entity_values replace_record_permissions restore_external_memberships rollback_transaction
     set_connector_declaration set_directory_link split_link_edges stage_state_compare_and_set stage_state_create stage_state_get
@@ -85,7 +85,7 @@ NO_RECORD_WRITE = frozenset("""
     stage_states_unheld_revisions stamp_external_org_parents stamp_kh_children_order stash_external_memberships
     store_page_token store_time sweep_deleted_connector_writes take_back_kept_record_group trim_deletion_log update_agent
     update_agent_template update_drive_sync_state update_kb_permission update_knowledge_base update_user_sync_state
-    upsert_person_by_email upsert_person_by_source_key
+    upsert_person_by_email upsert_person_by_source_key mark_people_merged move_merged_person_relations delete_merged_person
 """.split())
 
 DOES_NOT_BUMP = frozenset("""

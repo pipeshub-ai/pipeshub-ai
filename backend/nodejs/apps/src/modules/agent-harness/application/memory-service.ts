@@ -109,6 +109,8 @@ export interface RecalledMemory {
   kind: MemoryKind;
   content: string;
   label: TurnLabel;
+  /** `MemoryEntry.unnamedReads`, beside the label: an older worker refuses a label with a field it does not know. */
+  unnamedReads?: boolean;
 }
 
 export interface MemoryProposal {
@@ -207,6 +209,11 @@ export interface ForgetOutcome {
   reason?: 'gone';
 }
 
+const saidOf = (entry: MemoryEntry): Pick<RecalledMemory, 'unnamedReads'> =>
+  typeof entry.unnamedReads === 'boolean'
+    ? { unnamedReads: entry.unnamedReads }
+    : {};
+
 const memoryNotFound = (): HarnessMemoryRefusedError =>
   new HarnessMemoryRefusedError('MEMORY_NOT_FOUND', 'Memory not found');
 
@@ -263,10 +270,16 @@ export interface MemoryServiceOptions {
   actors?: Pick<ActorAuthority, 'authorize'>;
   /**
    * The run's journal (ADR-MEM-04 D3): a forget is made only from the person's own approval journaled there. Absent:
-   * runs cannot forget.
+   * runs cannot forget. `unnamedReads`: what a settled memory says of reads its label does not name; absent, it says
+   * nothing.
    */
   journal?: {
     runEvents(orgId: string, runId: string): Promise<JournalEvent[]>;
+    unnamedReads?(
+      orgId: string,
+      sessionId: string,
+      runId: string,
+    ): Promise<boolean | undefined>;
   };
   logger?: HarnessLogger;
   now?: () => number;
@@ -572,6 +585,7 @@ export class MemoryService {
               kind: entry.kind,
               content: entry.content,
               label: entry.label,
+              ...saidOf(entry),
             },
           ],
     );
@@ -633,6 +647,7 @@ export class MemoryService {
         kind: entry.kind,
         content: entry.content,
         label: entry.label,
+        ...saidOf(entry),
       });
     }
     this.logger.info(
@@ -935,12 +950,12 @@ export class MemoryService {
 
   /**
    * A correction of a memory that changed meanwhile is not accepted: it waits for its owner (`target_changed`), naming
-   * the version current now, so it never sits current beside that version.
+   * the version current now, so it never sits current beside that version. `settled`: what its run's end says of it.
    */
   private async holdForChangedTarget(
     correction: MemoryEntry,
     now: number,
-    label: TurnLabel | null = correction.label,
+    settled?: Pick<MemoryChange, 'label' | 'unnamedReads'>,
   ): Promise<MemoryEntry | null> {
     return this.store.update(
       correction.orgId,
@@ -950,7 +965,7 @@ export class MemoryService {
         settleReason: 'target_changed',
         currentHead:
           (await this.versionReplacedBy(correction))?.memoryId ?? null,
-        label,
+        ...settled,
         updatedAt: now,
       },
       // Only over the review state it read: a hold written since names a newer version than this one may.
@@ -1036,6 +1051,11 @@ export class MemoryService {
       buried: 0,
       targetChanged: 0,
     };
+    // Only of a complete label: an incomplete one already says that something is not known.
+    const unnamedReads =
+      !off && label?.complete === true
+        ? await this.unnamedReads(run)
+        : undefined;
     const now = this.now();
     const accepted: MemoryEntry[] = [];
     const tombstoneIds = new Map(
@@ -1065,7 +1085,11 @@ export class MemoryService {
         continue;
       }
       const replaces = entry.replaces ?? null;
-      const change = { label, updatedAt: now };
+      const labelled = {
+        label,
+        ...(unnamedReads !== undefined ? { unnamedReads } : {}),
+      };
+      const change = { ...labelled, updatedAt: now };
       const updated =
         decided === 'accepted'
           ? await this.accept(
@@ -1082,7 +1106,7 @@ export class MemoryService {
               'pending',
             );
       if (updated === 'replaced_changed') {
-        const held = await this.holdForChangedTarget(entry, now, label);
+        const held = await this.holdForChangedTarget(entry, now, labelled);
         if (held === null) continue;
         counts.proposed += 1;
         counts.targetChanged += 1;
@@ -1106,6 +1130,29 @@ export class MemoryService {
         ...counts,
       }),
     );
+  }
+
+  /** What the run's memories say of reads their label does not name; undefined, not known, when it cannot be read. */
+  private async unnamedReads(run: HarnessRun): Promise<boolean | undefined> {
+    try {
+      return await this.journal?.unnamedReads?.(
+        run.orgId,
+        run.sessionId,
+        run.runId,
+      );
+    } catch (error) {
+      this.logger.warn(
+        'memory.reads_unknown',
+        harnessLogMeta('memory.reads_unknown', {
+          orgId: run.orgId,
+          sessionId: run.sessionId,
+          runId: run.runId,
+          errorType: error instanceof Error ? error.name : typeof error,
+          choice: 'not_known',
+        }),
+      );
+      return undefined;
+    }
   }
 
   /**

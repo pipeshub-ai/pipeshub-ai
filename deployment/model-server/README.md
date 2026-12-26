@@ -159,4 +159,5 @@ a certificate error; fix the bundle instead.
   a distribution's in its `runc` package, and not every host can get 1.6.0 from its packages yet. So every 5 minutes
   the server checks and, once part of it is in swap, logs `model_server.swapped`. Restart the service to apply the
   limit again. Once runc is 1.6.0 or later, restart it once more: a running container keeps what the older runc set
-  until it restarts. With `MEMORY_LIMIT=0` there is no limit to apply, and the warning appears right after a restart.
+  until it restarts. With `MEMORY_LIMIT=0` there is no limit to apply, so the warning can appear at any time, right after a restart
+  too.

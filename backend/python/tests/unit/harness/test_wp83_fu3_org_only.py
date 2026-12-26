@@ -9,6 +9,7 @@ unknown, so after such a read a send outside the organization asks (the flow car
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +22,12 @@ from app.agents.agent_loop.web_tool_adapter import WebToolAdapter
 from app.harness.citations import CitationJournal
 from app.harness.labels import call_provenance
 from app.harness.repositories import org_reachability
-from app.harness.web_reachability import ORG_ONLY_PAGE, PageReview
+from app.harness.web_reachability import (
+    ORG_ONLY_PAGE,
+    PageReview,
+    mark_org_only_reads,
+)
+from app.modules.agents.privacy.ledger import UNNAMED_STATE_KEY
 from app.utils.chat_helpers import CitationRefMapper
 from app.utils.citations import build_tiny_web_ref_url
 from app.web.errors import InvalidUrl
@@ -36,6 +42,7 @@ from harness_core.gateway.endpoint import (  # pyright: ignore[reportPrivateUsag
 from harness_core.journal.types import NewEvent
 from harness_core.kernel.core.messages import ToolCall
 from harness_core.kernel.durable import classify_tool_effect
+from harness_core.kernel.hooks.registry import HookRegistry
 from harness_core.provenance.rules import WEB_RULE
 from harness_core.provenance.stamp import PROVENANCE_EVENT, ProvenanceStamp
 from harness_core.repos.fetch import FetchConfig
@@ -257,9 +264,10 @@ class _Reader:
         return SimpleNamespace(value=page, served_by="builtin")
 
 
-async def _read(way: str, asked: str, pages: dict[str, tuple[str, str]], entries: list[str], refs: Any = None, landed: bool = True, image: LoadedImage | None = None, **shown: Any) -> Any:  # noqa: ANN401
+async def _read(way: str, asked: str, pages: dict[str, tuple[str, str]], entries: list[str], refs: Any = None, landed: bool = True, image: LoadedImage | None = None, noted: dict[str, Any] | None = None, **shown: Any) -> Any:  # noqa: ANN401
     """One ``fetch_url`` call through the run's port or the Tool Gateway's catalog, with the real tool, adapter,
-    citation journal and review: the execution and the provenance recorded with it."""
+    citation journal and review: the execution and the provenance recorded with it. ``noted``: the run's state, with the
+    hooks that note on it what was read from an address only the organization reaches."""
     context = make_context()
     if refs is not None:
         context.tool_state["citation_ref_mapper"] = refs
@@ -282,6 +290,13 @@ async def _read(way: str, asked: str, pages: dict[str, tuple[str, str]], entries
         review=PageReview(_of(entries)),
     )
 
+    hooks = HookRegistry()
+    if noted is not None:
+        mark_org_only_reads(hooks, PageReview(_of(entries)), noted)
+
+    def scope(_call: ToolCall) -> Any:  # noqa: ANN401
+        return SimpleNamespace(turn=SimpleNamespace(run=SimpleNamespace(runtime=SimpleNamespace(tool_registry=registry))))
+
     def cited(call_id: str) -> tuple[NewEvent, ...]:
         delta = citations.delta(call_id)
         return (NewEvent("x.pipeshub.citations.recorded", delta, critical=False),) if delta else ()
@@ -290,9 +305,9 @@ async def _read(way: str, asked: str, pages: dict[str, tuple[str, str]], entries
         async def present(call: ToolCall, _result: object) -> tuple[NewEvent, ...]:
             return cited(call.id)
 
-        served: Any = RegistryToolPort(registry, effects, present=present, provenance=stamp)
+        served: Any = RegistryToolPort(registry, effects, present=present, provenance=stamp, hooks=hooks, scope=scope)
     else:
-        served = _CitingCatalog(RegistryToolPort(registry, effects), cast(Any, SimpleNamespace(record=cited)), stamp)
+        served = _CitingCatalog(RegistryToolPort(registry, effects, hooks=hooks, scope=scope), cast(Any, SimpleNamespace(record=cited)), stamp)
     done = await served.execute(ToolCall(id="c1", name=adapter.name, arguments={"url": asked}), CTX)
     recorded = next(e for e in done.events if e.type == PROVENANCE_EVENT)
     return done, cast("dict[str, Any]", recorded.data["provenance"])
@@ -327,17 +342,22 @@ IMITATION = (
 async def test_a_page_is_reviewed_by_the_addresses_it_was_fetched_from(
     way: str, asked: str, final: str, text: str, readers: str
 ) -> None:
-    done, provenance = await _read(way, asked, {asked: (final, text)}, ORG_ONLY)
+    noted: dict[str, Any] = {}
+    done, provenance = await _read(way, asked, {asked: (final, text)}, ORG_ONLY, noted=noted)
     assert done.status == "ok" and text.split("\n")[0][:9] in str(done.content)
     assert (provenance["readers"], provenance["integrity"]) == (readers, "external")
+    # The run's own note goes by the same word.
+    assert noted == ({UNNAMED_STATE_KEY: True} if readers == "unknown" else {})
 
 
 @pytest.mark.parametrize("way", ["port", "gateway"])
 async def test_a_page_whose_reader_does_not_say_where_it_landed_is_public_only_when_nothing_is_declared(way: str) -> None:
     pages = {OPEN: (OPEN, "The tutorial.")}
     for entries, readers in ((ORG_ONLY, "unknown"), ([], "public")):
-        done, provenance = await _read(way, OPEN, pages, entries, landed=False)
+        noted: dict[str, Any] = {}
+        done, provenance = await _read(way, OPEN, pages, entries, landed=False, noted=noted)
         assert done.status == "ok" and provenance["readers"] == readers
+        assert bool(noted) is (readers == "unknown")
 
 
 @pytest.mark.parametrize("way", ["port", "gateway"])
@@ -446,6 +466,15 @@ async def test_wp83_fu3_11_cross_tenant_one_org_s_list_never_clears_or_holds_ano
         call, dataclasses.replace(CTX, org_id="org-2")
     )
     assert (a.public, b.public) == (False, True)
+
+
+def test_wp83_fu3_13_every_chat_run_marks_what_its_sub_agents_and_code_read_there() -> None:
+    from app.harness.assembly import assembler
+
+    wired = "mark_org_only_reads(sandbox.hooks.registry, review, env.context.tool_state)"
+    assert wired in inspect.getsource(assembler) and "review=page_review(policy, log)" in inspect.getsource(assembler)
+    assert PublicReachability.of(["intranet.acme.com"]).declares and PublicReachability.of(["203.0.113.0/24"]).declares
+    assert UNREADABLE.declares and not PublicReachability.of([]).declares
 
 
 # --- the vector both sides replay -------------------------------------------------------------------------------------

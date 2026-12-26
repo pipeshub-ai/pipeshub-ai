@@ -769,6 +769,11 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # write_resolved_values: the fixed rv_* properties (attr_rev.RESOLVED_VALUE_PROPERTIES), from rows ResolvedValuesRow checks for names and
     # types, plus the matchLock flag set and removed; the record schema lists every one of them
     'write_resolved_values',
+    # mark_people_merged: sets sourceKey (a namespace key the people merge job builds from stored keys, or a merged key built from ids),
+    # and updatedAtTimestamp of person nodes; no caller document
+    'mark_people_merged',
+    # move_merged_person_relations: copies each moved entity relationship's stored properties onto its replacement; no caller document
+    'move_merged_person_relations',
     # set_connector_declaration: sets one string on the connector's app node (connectorDeclaration, a string in the app schema), validated by
     # the connector before the call; no record field
     'set_connector_declaration',
@@ -786,6 +791,8 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     '_cypher_log_deletion',
     # log_scope_deletion: creates a deletion log node of a fixed scope, the given org and connector, and the store's clock
     'log_scope_deletion',
+    # _limit_project_files: a role of the model and the clock on grants it lowers (common.project_files_limit), no caller payload
+    '_limit_project_files',
     # _copy_relationships_of_type_fenced: copies the edges of one type from a record to another (the type, createdAtTimestamp and the spellings of the
     # source's own edges; no caller payload), and, in the fenced form, sets a record's id to the value it already holds to take its write lock
     '_copy_relationships_of_type_fenced',

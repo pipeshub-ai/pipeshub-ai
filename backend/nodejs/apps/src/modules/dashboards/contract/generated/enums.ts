@@ -42,7 +42,7 @@ export const MOMENT_FIELDS = Object.freeze(["created", "updated", "resolved", "c
 export type MomentField = (typeof MOMENT_FIELDS)[number];
 
 /** Conditions and fields the record query has and a definition does not: refused by name. */
-export const NOT_OFFERED = Object.freeze(["organization", "linked_to", "entity", "mentions", "inside", "text", "amount"] as const);
+export const NOT_OFFERED = Object.freeze(["organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state"] as const);
 export type NotOffered = (typeof NOT_OFFERED)[number];
 
 /** Fields that hold a number. A deal's amount is refused by name: beside another currency it filters, sorts and adds up wrongly. */
