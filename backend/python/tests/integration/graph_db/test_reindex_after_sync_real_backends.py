@@ -16,6 +16,9 @@ import pytest
 from tests.integration.graph_db.drive_reindex_after_sync_contract import (
     DRIVE_SCENARIOS,
 )
+from tests.integration.graph_db.dropbox_reindex_after_sync_contract import (
+    DROPBOX_SCENARIOS,
+)
 from tests.integration.graph_db.legacy_page_reindex_contract import SCENARIOS
 from tests.integration.real_graph import (
     ARANGO_PASSWORD,
@@ -66,6 +69,6 @@ async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             await provider.disconnect()
 
 
-@pytest.mark.parametrize("scenario", SCENARIOS + DRIVE_SCENARIOS, ids=lambda s: s.__name__)
+@pytest.mark.parametrize("scenario", SCENARIOS + DRIVE_SCENARIOS + DROPBOX_SCENARIOS, ids=lambda s: s.__name__)
 async def test_reindex_after_sync(graph: IGraphDBProvider, scenario: Callable) -> None:
     await scenario(graph)

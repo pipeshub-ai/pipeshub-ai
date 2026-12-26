@@ -37,6 +37,7 @@ from app.core.org_context import for_org
 from app.sources.external.google.admin.admin import GoogleAdminDataSource
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.integration.graph_db.outsider_reindex_support import Organizations
 from tests.support.in_memory_config import InMemoryConfigService
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "unit/connectors/sources/google/behaviour"))
@@ -247,9 +248,187 @@ async def control_a_reindex_of_a_group_shared_file_without_a_sync(graph: Any) ->
         await _reindex_of_a_file(graph, monkeypatch, split=True, sync_meanwhile=False)
 
 
+async def _reindex_of_a_folder(graph: Any, monkeypatch: pytest.MonkeyPatch, *, when: str | None) -> None:  # noqa: ANN401
+    """Two files of one folder, both shared with a person outside the Workspace, re-indexed together while a sync runs:
+
+    ``after_one``: once the first file's grant is saved, while the second is read;
+    ``between_batch_and_grant``: one file's content changed, so it is saved after the other's grant;
+    ``after_batch``: both changed and saved as one batch, then the sync;
+    ``before_any``: before anything is saved;
+    ``removed``: the same, and the sync takes the person off both files;
+    None: no sync."""
+    run = uuid.uuid4().hex[:8]
+    connector_id = f"drive-{run}"
+    mail = lambda name: f"{name}-{run}@example.com"  # noqa: E731
+    key = f"alice-{run}"
+    orgs = Organizations(graph, run, connector_id, {
+        "name": "Drive", "type": "Drive Workspace", "appGroup": "Google Workspace", "scope": "team", "isActive": True,
+        "createdBy": key})
+    org_id, outsider = orgs.org_id, orgs.outsider
+    http = FakeGoogleHttp()
+    http.install(monkeypatch)
+    world = DriveWorld(http)
+    world.admin_email, world.page_size = mail("admin"), 50
+    for name in ("admin", "alice"):
+        world.add_user(mail(name))
+    root = f"root-{mail('alice').split('@')[0]}"
+    world.add_item("d", "plans", parent=root, owner=mail("alice"), mime="application/vnd.google-apps.folder")
+    for file_id in ("a", "b"):
+        world.add_item(file_id, f"{file_id}.txt", parent="d", owner=mail("alice"))
+
+    config = InMemoryConfigService()
+    await config.set_config(f"/services/connectors/{connector_id}/config",
+                            {"auth": {"serviceAccountJson": json.dumps(_service_account()), "adminEmail": mail("admin")}})
+    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), config)
+    processor.org_id = org_id
+    send = AsyncMock(side_effect=lambda _topic, messages, **_: [True] * len(messages))
+    processor.messaging_producer = MagicMock(send_messages=send, send_message=AsyncMock(return_value=True))
+
+    async def connector() -> GoogleDriveTeamConnector:
+        made = GoogleDriveTeamConnector(logger, processor, processor.data_store_provider, config, connector_id, "team", key)
+        assert await made.init()
+        return made
+
+    problems: list[str] = []
+
+    async def sync(made: GoogleDriveTeamConnector) -> None:
+        with for_org(org_id, job="drive-reindex-it"):
+            try:
+                await run_sync_task(made, connector_id, graph, logger)
+            except Exception as e:
+                problems.append(f"{type(e).__name__}: {e}"[:200])
+
+    def share_quietly() -> None:
+        # Nothing in the change log, so a later sync does not bring it itself.
+        for file_id in ("a", "b"):
+            world.files[file_id].perms.append({"type": "user", "role": "reader", "emailAddress": outsider})
+
+    with for_org(org_id, job="drive-reindex-it"):
+        made: list[GoogleDriveTeamConnector] = []
+        try:
+            await orgs.make({key: mail("alice")})
+            if when == "removed":
+                share_quietly()
+            made.append(await connector())
+            await sync(made[0])
+            records = {f: await processor.get_record_by_external_id(connector_id, f) for f in ("d", "a", "b")}
+            assert all(records.values()), problems
+            ids = {f: records[f].id for f in ("a", "b")}
+            syncing = await connector()
+            made.append(syncing)
+            if when == "removed":
+                await orgs.check(processor, ids, ["a", "b"])
+            else:
+                share_quietly()
+            for file_id, changes in (("a", when == "after_batch"), ("b", when in ("after_batch", "between_batch_and_grant"))):
+                if changes:
+                    world._bump(file_id, headRevisionId=f"{file_id}-rev9")  # new content, unlogged too
+
+            ran: list[bool] = []
+            asked: list[str] = []
+            dropped: list[bool] = []
+
+            async def start_the_sync() -> None:
+                if processor_module._REINDEX_STAMP.get() is None or ran or when is None:
+                    return
+                ran.append(True)
+
+                async def meanwhile() -> None:
+                    if when == "removed":
+                        for file_id in ("a", "b"):
+                            world.unshare(file_id, outsider)
+                    await sync(syncing)
+                    if when == "removed":
+                        dropped.append(await orgs.drop_membership())
+
+                await asyncio.create_task(meanwhile(), context=contextvars.Context())
+
+            on_new_records = processor.on_new_records
+
+            async def saved(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+                if when == "between_batch_and_grant":
+                    await start_the_sync()
+                out = await on_new_records(*args, **kwargs)
+                if when == "after_batch":
+                    await start_the_sync()
+                return out
+
+            monkeypatch.setattr(processor, "on_new_records", saved)
+            permissions_list = GoogleDriveDataSource.permissions_list
+
+            async def listed(self: GoogleDriveDataSource, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+                answer = await permissions_list(self, *args, **kwargs)
+                file_id = kwargs.get("fileId")
+                if processor_module._REINDEX_STAMP.get() is not None and file_id in ("a", "b"):
+                    if file_id not in asked:
+                        asked.append(file_id)
+                    if len(asked) == (2 if when == "after_one" else 1) and when in ("after_one", "before_any", "removed"):
+                        await start_the_sync()
+                return answer
+
+            monkeypatch.setattr(GoogleDriveDataSource, "permissions_list", listed)
+
+            service = EventService(logger, SimpleNamespace(connectors_map={connector_id: made[0]}), graph)
+            assert await service._handle_reindex(
+                "drive workspace", {"connectorId": connector_id, "orgId": org_id, "recordId": records["d"].id, "depth": 1})
+            for task_key, task in list(reindex_task_manager._tasks.items()):
+                if connector_id in task_key:
+                    await asyncio.wait_for(asyncio.shield(task), 200)
+
+            assert problems == []
+            assert bool(ran) == (when is not None), "the sync did not start inside the re-index"
+            assert dropped == ([True] if when == "removed" else []), "the person was not removed before the re-index went on"
+            granted = {
+                "after_one": asked[:1], "between_batch_and_grant": ["a"], "after_batch": ["a", "b"],
+                "before_any": [], "removed": [], None: ["a", "b"],
+            }[when]
+            await orgs.check(processor, ids, granted)
+        finally:
+            for each in made:
+                with contextlib.suppress(Exception):
+                    await each.cleanup()
+            await orgs.remove()
+
+
+async def a_grant_saved_before_a_refused_write_comes_with_its_membership(graph: Any) -> None:  # noqa: ANN401
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await _reindex_of_a_folder(graph, monkeypatch, when="after_one")
+
+
+async def a_grant_saved_before_a_refused_batch_comes_with_its_membership(graph: Any) -> None:  # noqa: ANN401
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await _reindex_of_a_folder(graph, monkeypatch, when="between_batch_and_grant")
+
+
+async def a_grant_of_a_changed_file_comes_with_its_membership_when_a_sync_follows(graph: Any) -> None:  # noqa: ANN401
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await _reindex_of_a_folder(graph, monkeypatch, when="after_batch")
+
+
+async def a_refused_grant_gives_no_membership(graph: Any) -> None:  # noqa: ANN401
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await _reindex_of_a_folder(graph, monkeypatch, when="before_any")
+
+
+async def a_person_a_sync_removed_gets_neither_grant_nor_membership_back(graph: Any) -> None:  # noqa: ANN401
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await _reindex_of_a_folder(graph, monkeypatch, when="removed")
+
+
+async def control_a_reindex_of_a_folder_shared_outside_makes_the_member(graph: Any) -> None:  # noqa: ANN401
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await _reindex_of_a_folder(graph, monkeypatch, when=None)
+
+
 DRIVE_SCENARIOS = (
     a_sync_during_a_reindex_of_a_shared_file_is_kept,
     a_sync_during_a_reindex_of_a_group_shared_file_is_kept,
     control_a_reindex_of_a_shared_file_without_a_sync,
     control_a_reindex_of_a_group_shared_file_without_a_sync,
+    a_grant_saved_before_a_refused_write_comes_with_its_membership,
+    a_grant_saved_before_a_refused_batch_comes_with_its_membership,
+    a_grant_of_a_changed_file_comes_with_its_membership_when_a_sync_follows,
+    a_refused_grant_gives_no_membership,
+    a_person_a_sync_removed_gets_neither_grant_nor_membership_back,
+    control_a_reindex_of_a_folder_shared_outside_makes_the_member,
 )

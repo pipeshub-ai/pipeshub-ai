@@ -331,6 +331,21 @@ USER_LINK_MARK_TTL_MS = 120_000
 
 _REINDEX_STAMP: contextvars.ContextVar[SyncStamp | None] = contextvars.ContextVar("reindex_sync_stamp", default=None)
 
+_EXTERNAL_MEMBER: contextvars.ContextVar[Callable[[str], bool] | None] = contextvars.ContextVar("external_member", default=None)
+
+
+@contextlib.contextmanager
+def members_with_grants(is_external: Callable[[str], bool]) -> Iterator[None]:
+    """A record grant saved inside to a person for whom ``is_external(email)`` holds gives them their membership of the
+    connector's app in the same transaction. Saved afterwards, a refused write (:class:`ReindexSuperseded`) in between
+    would leave the grant without it."""
+    token = _EXTERNAL_MEMBER.set(is_external)
+    try:
+        yield
+    finally:
+        _EXTERNAL_MEMBER.reset(token)
+
+
 #: Most records a user's reindex may name and still go on the priority topic, ahead of the connectors' backlog.
 PRIORITY_REINDEX_MAX_RECORDS = 100
 _PRIORITY_REINDEX: contextvars.ContextVar[bool] = contextvars.ContextVar("priority_reindex", default=False)
@@ -3358,6 +3373,10 @@ class DataSourceEntitiesProcessor:
 
             if from_id and from_collection:
                 record_permissions.append(permission.to_arango_permission(from_id, from_collection, to_id, to_collection))
+                is_external = _EXTERNAL_MEMBER.get()
+                if (is_external and permission.entity_type == EntityType.USER.value and permission.email
+                        and is_external(permission.email)):
+                    await tx_store.ensure_app_membership(from_id, from_collection, record.connector_id, is_external=True)
 
         return record_permissions
 

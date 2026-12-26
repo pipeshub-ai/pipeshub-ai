@@ -17,6 +17,7 @@ from dropbox.files import FileMetadata
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
     ReindexSuperseded,
+    members_with_grants,
 )
 from app.connectors.sources.dropbox.connector import DropboxConnector
 from app.connectors.sources.dropbox.deletes import apply_out_of_scope_entry
@@ -25,6 +26,7 @@ from app.connectors.sources.google.drive.team import connector as drive_module
 from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
 from app.connectors.sources.linear.connector import LinearConnector
 from app.models.entities import RecordType
+from app.models.permission import EntityType, Permission, PermissionType
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -188,12 +190,24 @@ async def test_a_refused_app_membership_is_not_logged_and_dropped() -> None:
     with pytest.raises(ReindexSuperseded):
         await drive._flush_external_app_users({"outsider@other.test"})
 
-    dropbox = DropboxConnector.__new__(DropboxConnector)
-    dropbox.logger, dropbox.data_entities_processor, dropbox.connector_id = MagicMock(), processor, "c"
-    dropbox._team_emails = {"alice@example.com"}
-    dropbox._external_grant_emails = MagicMock(return_value={"outsider@other.test"})
-    with pytest.raises(ReindexSuperseded):
-        await dropbox._grant_external_membership([])
+
+@pytest.mark.asyncio
+async def test_a_grant_to_a_person_outside_writes_their_membership_in_the_same_transaction() -> None:
+    processor = DataSourceEntitiesProcessor.__new__(DataSourceEntitiesProcessor)
+    processor.logger, processor.org_id = MagicMock(), "org"
+    processor._account_principal = AsyncMock(return_value=None)
+    processor._resolve_principal = AsyncMock(side_effect=lambda email, *_, **__: (email.split("@")[0], "people"))
+    tx_store = MagicMock(ensure_app_membership=AsyncMock())
+    record = MagicMock(id="r", connector_id="c")
+    grants = [Permission(email=e, type=PermissionType.READ, entity_type=EntityType.USER)
+              for e in ("outsider@other.test", "alice@example.com")]
+
+    await processor._record_permission_edges(record, grants, tx_store)
+    tx_store.ensure_app_membership.assert_not_awaited()  # a sync gives membership at its end
+
+    with members_with_grants(lambda email: email.endswith("@other.test")):
+        await processor._record_permission_edges(record, grants, tx_store)
+    tx_store.ensure_app_membership.assert_awaited_once_with("outsider", "people", "c", is_external=True)
 
 
 def test_no_caller_holds_a_transaction_when_it_enters_the_grant_fence() -> None:
@@ -285,7 +299,7 @@ async def test_every_drive_reindex_handler_lets_a_refusal_through(monkeypatch: p
 
     loop = GoogleDriveTeamConnector.__new__(GoogleDriveTeamConnector)
     loop.logger, loop.drive_data_source, loop.data_entities_processor = MagicMock(), MagicMock(), MagicMock(org_id="o")
-    loop._check_and_fetch_updated_record = refused
+    loop._check_and_fetch_updated_record, loop._listing_cut = refused, False
     with pytest.raises(ReindexSuperseded):
         await loop.reindex_records([MagicMock()])
 
@@ -369,18 +383,25 @@ def test_no_reindex_path_records_a_refused_write_as_a_failure_of_the_sync() -> N
     assert not offenders
 
 
-def test_the_processor_makes_one_conditional_provider_write_of_two_fields() -> None:
+def test_the_processors_conditional_provider_writes_carry_no_scope_field() -> None:
     """``test_structural_writers`` allows ``update_nodes_if`` for the whole processor file on the ground that it writes no
-    field a vector point's scope or an access answer is made of. That holds for this one call: another one, or another field
-    in it, has to be judged again."""
+    field a vector point's scope or an access answer is made of. That holds for the calls listed here: another one, or
+    another field in one of them, has to be judged again."""
+    allowed = {"mark_records_as_blocks": ["'mimeType'", "'previewRenderable'"], "set_content_states": ["CONTENT_STATE_PROPERTY"]}
     tree = ast.parse(inspect.getsource(inspect.getmodule(DataSourceEntitiesProcessor)))
-    calls = [
-        (function.name, node) for function in ast.walk(tree) if isinstance(function, ast.AsyncFunctionDef)
-        for node in ast.walk(function)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "update_nodes_if"
-    ]
-    assert [name for name, _call in calls] == ["mark_records_as_blocks"]
-    (_name, call), = calls
-    assert isinstance(call.args[1], ast.DictComp) and isinstance(call.args[1].value, ast.Dict)
-    assert [key.value for key in call.args[1].value.keys] == ["mimeType", "previewRenderable"]
-    assert ast.unparse(call.args[1].value.values[0]) == "MimeTypes.BLOCKS.value"
+    found = {}
+    for function in (n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)):
+        assigned = {
+            t.id: n.value for n in ast.walk(function) if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)
+        }
+        for node in ast.walk(function):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "update_nodes_if":
+                updates = node.args[1]
+                if isinstance(updates, ast.Name):
+                    updates = assigned[updates.id]
+                assert function.name not in found and isinstance(updates, ast.DictComp) and isinstance(updates.value, ast.Dict)
+                found[function.name] = [ast.unparse(key) for key in updates.value.keys]
+                if function.name == "mark_records_as_blocks":
+                    assert ast.unparse(updates.value.values[0]) == "MimeTypes.BLOCKS.value"
+    assert "mark_records_as_blocks" in found
+    assert found == {name: allowed.get(name) for name in found}

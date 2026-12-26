@@ -373,8 +373,11 @@ async def _a_sync_starts_while_the_reindex_saves(graph: Any, *, before_the_write
         running: list[asyncio.Task] = []
         real_save, real_update = GraphTransactionStore.batch_upsert_records, w.graph.update_nodes_if
 
+        at_work = asyncio.Event()
+
         async def sync_restricts() -> None:
             async def work(_connector: ConfluenceConnector) -> None:
+                at_work.set()
                 await w.save_as_a_sync_does("101", restricted_to=("alice",))
             running.append(await w.sync(work))
 
@@ -385,12 +388,13 @@ async def _a_sync_starts_while_the_reindex_saves(graph: Any, *, before_the_write
                     return await real(*args, **kwargs)
                 if before_the_write:
                     syncing = asyncio.create_task(sync_restricts())
-                    await asyncio.sleep(2)
+                    # The sync has started (its start is stored) and is about to save.
+                    await asyncio.wait_for(at_work.wait(), 60)
                     out = await real(*args, **kwargs)
                 else:
                     out = await real(*args, **kwargs)
                     syncing = asyncio.create_task(sync_restricts())
-                    await asyncio.sleep(1)
+                    await asyncio.wait_for(at_work.wait(), 60)
                 running.append(syncing)
                 return out
             return write
