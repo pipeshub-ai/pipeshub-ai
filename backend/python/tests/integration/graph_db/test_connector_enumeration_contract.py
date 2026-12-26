@@ -29,7 +29,8 @@ from tests.integration.graph_db.test_connector_search_access import (  # noqa: F
     neo4j_provider,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+# Its own limit: each Neo4j seed runs six plan combinations, past pytest.ini's 30 s on a loaded host (CI runs it at 300 s).
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module"), pytest.mark.timeout(900)]
 
 LABELS = {"users": "User", "records": "Record", "recordGroups": "RecordGroup", "groups": "Group"}
 REL = {"permission": "PERMISSION", "inheritPermissions": "INHERIT_PERMISSIONS", "nodeRelations": "NODE_RELATION"}
@@ -184,34 +185,38 @@ class _Contract:
     seed = None
     clean = None
     bounds: list[WalkBounds | None] = [None]
+    join_mins: list[int | None] = [None]
 
     @pytest.mark.parametrize("seed", SEEDS)
     async def test_the_enumeration_equals_an_independent_walk(self, provider: Any, seed: int) -> None:  # noqa: ANN401
         w = build_world(seed)
         await type(self).seed(provider, w)
         try:
-            for bounds in self.bounds:
-                self.apply(provider, bounds)
-                assert await found(provider, w) == w.expected(), f"seed {seed} bounds {bounds}"
+            for join_min in self.join_mins:
+                for bounds in self.bounds:
+                    self.apply(provider, bounds, join_min)
+                    assert await found(provider, w) == w.expected(), f"seed {seed} bounds {bounds} join min {join_min}"
         finally:
             self.apply(provider, None)
             await type(self).clean(provider, w)
 
-    def apply(self, provider: Any, bounds: WalkBounds | None) -> None:  # noqa: ANN401
-        """The Neo4j provider bounds its statements; ArangoDB has no such knob."""
+    def apply(self, provider: Any, bounds: WalkBounds | None, join_min: int | None = None) -> None:  # noqa: ANN401
+        """The Neo4j provider bounds its statements and chooses its children plan by a threshold; ArangoDB has no such knob."""
 
 
 class TestNeo4jEnumerationContract(_Contract):
     seed = staticmethod(seed_neo4j)
     clean = staticmethod(clean_neo4j)
     bounds = [None, TINY, ONE]
+    join_mins = [None, 0]  # 0: every parent with children on both sides takes the set plan, which small worlds otherwise never reach
 
     @pytest.fixture
     def provider(self, neo4j_provider: Any) -> Any:  # noqa: ANN401, F811
         return neo4j_provider
 
-    def apply(self, provider: Any, bounds: WalkBounds | None) -> None:  # noqa: ANN401
+    def apply(self, provider: Any, bounds: WalkBounds | None, join_min: int | None = None) -> None:  # noqa: ANN401
         provider._enumeration_bounds = bounds or type(provider)._enumeration_bounds
+        provider._walk_join_min = type(provider)._walk_join_min if join_min is None else join_min
 
     async def test_a_leaf_under_two_parents_is_one_dated_row_and_one_map_entry(self, provider: Any) -> None:  # noqa: ANN401
         """Each parent's read returns the leaf again; the answer has it once, with or without dates."""
