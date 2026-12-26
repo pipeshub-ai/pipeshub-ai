@@ -65,7 +65,9 @@
        "output_tokens": 0,
        "cache_read_tokens": 0,
        "cache_write_tokens": 0,
-       "reasoning_tokens": 0
+       "reasoning_tokens": 0,
+       "cache_write_1h_tokens": 0,
+       "cache_reported": false
       },
       "stop_reason": "tool_use",
       "model": "scripted-model"
@@ -79,7 +81,7 @@
   {
    "request": {
     "call": "stream",
-    "digest": "7301a50312740c95aedf",
+    "digest": "43bb15f8629ddf23c688",
     "message_count": 5,
     "last_user": "Summarize what changed in project Atlas last week across Slack, Jira and Drive, as a 1-page brief.",
     "tools": [
@@ -122,7 +124,9 @@
        "output_tokens": 0,
        "cache_read_tokens": 0,
        "cache_write_tokens": 0,
-       "reasoning_tokens": 0
+       "reasoning_tokens": 0,
+       "cache_write_1h_tokens": 0,
+       "cache_reported": false
       },
       "stop_reason": "tool_use",
       "model": "scripted-model"
@@ -136,7 +140,7 @@
   {
    "request": {
     "call": "stream",
-    "digest": "20673a62f9f5869fc3ee",
+    "digest": "d6761270923605f05f87",
     "message_count": 7,
     "last_user": "Summarize what changed in project Atlas last week across Slack, Jira and Drive, as a 1-page brief.",
     "tools": [
@@ -177,7 +181,9 @@
        "output_tokens": 0,
        "cache_read_tokens": 0,
        "cache_write_tokens": 0,
-       "reasoning_tokens": 0
+       "reasoning_tokens": 0,
+       "cache_write_1h_tokens": 0,
+       "cache_reported": false
       },
       "stop_reason": "end_turn",
       "model": "scripted-model"

@@ -362,6 +362,7 @@
     "<anonymous>",
     "authenticate",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -841,6 +842,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -863,6 +865,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -875,6 +878,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -887,6 +891,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -912,6 +917,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -923,6 +929,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -934,6 +941,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -945,6 +953,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -967,6 +976,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -978,6 +988,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -989,6 +1000,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -999,9 +1011,10 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
-    "requireIdentifiedCaller",
     "requireAppSession",
     "requireScopes",
+    "requireUnlimitedKnowledge",
+    "requireIdentifiedCaller",
     "validateRequest"
    ]
   },
@@ -1013,6 +1026,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -1023,9 +1037,10 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
-    "requireIdentifiedCaller",
     "requireAppSession",
     "requireScopes",
+    "requireUnlimitedKnowledge",
+    "requireIdentifiedCaller",
     "validateRequest"
    ]
   },
@@ -1037,6 +1052,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -1048,6 +1064,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -1059,6 +1076,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -1070,6 +1088,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "requireIdentifiedCaller",
     "validateRequest"
    ]
@@ -1082,6 +1101,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -1093,6 +1113,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -1104,6 +1125,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -1115,6 +1137,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -1150,6 +1173,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -1161,6 +1185,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -1173,6 +1198,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -1184,6 +1210,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -1196,6 +1223,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -1222,6 +1250,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -3757,6 +3786,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -3779,6 +3809,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -3791,6 +3822,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -3803,6 +3835,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -3828,6 +3861,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -3839,6 +3873,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -3850,6 +3885,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -3861,6 +3897,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -3883,6 +3920,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -3894,6 +3932,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -3905,6 +3944,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -3915,9 +3955,10 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
-    "requireIdentifiedCaller",
     "requireAppSession",
     "requireScopes",
+    "requireUnlimitedKnowledge",
+    "requireIdentifiedCaller",
     "validateRequest"
    ]
   },
@@ -3929,6 +3970,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -3939,9 +3981,10 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
-    "requireIdentifiedCaller",
     "requireAppSession",
     "requireScopes",
+    "requireUnlimitedKnowledge",
+    "requireIdentifiedCaller",
     "validateRequest"
    ]
   },
@@ -3953,6 +3996,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -3964,6 +4008,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -3975,6 +4020,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -3986,6 +4032,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "requireIdentifiedCaller",
     "validateRequest"
    ]
@@ -3998,6 +4045,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -4009,6 +4057,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -4020,6 +4069,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -4031,6 +4081,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -4066,6 +4117,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -4077,6 +4129,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -4089,6 +4142,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },
@@ -4100,6 +4154,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -4112,6 +4167,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "<anonymous>",
     "validateRequest"
    ]
@@ -4138,6 +4194,7 @@
     "<anonymous>",
     "handler",
     "requireScopes",
+    "requireUnlimitedKnowledge",
     "validateRequest"
    ]
   },

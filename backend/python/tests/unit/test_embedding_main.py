@@ -635,9 +635,10 @@ class TestModelManager:
             await manager.warmup("warm-model")
         mock_get.assert_awaited_once_with("warm-model", trust_remote_code=False)
 
+    @pytest.mark.parametrize(("device", "batching"), [("cpu", {"batch_size": 4}), ("cuda", {})])
     @pytest.mark.asyncio
-    async def test_encode_returns_tolist_from_model(self):
-        manager = ModelManager(normalize_embeddings=True, max_concurrency=2)
+    async def test_encode_returns_tolist_from_model(self, device: str, batching: dict[str, int]) -> None:
+        manager = ModelManager(device=device, normalize_embeddings=True, max_concurrency=2)
         mock_model = MagicMock()
         mock_model.encode.return_value = np.array([[0.1, 0.2], [0.3, 0.4]])
 
@@ -655,6 +656,7 @@ class TestModelManager:
         assert result == [[0.1, 0.2], [0.3, 0.4]]
         mock_model.encode.assert_called_once_with(
             ["hello", "world"],
+            **batching,
             normalize_embeddings=True,
             convert_to_numpy=True,
             show_progress_bar=False,

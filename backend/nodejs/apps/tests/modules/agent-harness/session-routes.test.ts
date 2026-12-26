@@ -257,8 +257,11 @@ describe('agent harness session routes', () => {
             }),
           });
           expect(refused.status, `${token} ${path}`).to.equal(403);
+          // A decision is refused before that: whoever it is, this is not a person's own app session.
           expect(await refused.text(), `${token} ${path}`).to.contain(
-            'unidentified users',
+            path.includes('/interactions/')
+              ? 'APP_SESSION_REQUIRED'
+              : 'unidentified users',
           );
         }
       }
@@ -288,6 +291,8 @@ describe('agent harness session routes', () => {
       oauth: { ...person, isOAuth: true, principalKind: 'human', oauthClientId: 'client-9', oauthScopes: scopes },
       unscoped: { ...person, isOAuth: true, principalKind: 'human', oauthClientId: 'client-9', oauthScopes: [] },
       pat: { ...person, isOAuth: true, principalKind: 'human', oauthClientId: 'pat-system:org-1', oauthScopes: scopes },
+      // A client-credentials token: no person behind it.
+      app: { orgId: 'org-1', isOAuth: true, principalKind: 'app', oauthClientId: 'client-9', oauthScopes: scopes },
       run: { ...person, tokenClass: 'run' },
       unmarked: person,
     };
@@ -328,7 +333,7 @@ describe('agent harness session routes', () => {
             [`${run}/interactions/decisions`, { decision, interactionIds: ['i1'] }],
           ];
           for (const [path, body] of requests) {
-            for (const token of ['oauth', 'unscoped', 'pat', 'run', 'unmarked']) {
+            for (const token of ['oauth', 'unscoped', 'pat', 'app', 'run', 'unmarked']) {
               const refused = await post(token, path, body);
               expect(refused.status, `${token} ${path}`).to.equal(403);
               expect(await refused.text(), `${token} ${path}`).to.contain('APP_SESSION_REQUIRED');
