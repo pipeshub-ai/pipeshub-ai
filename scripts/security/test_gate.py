@@ -413,19 +413,149 @@ class PartEdgeTest(unittest.TestCase):
     def test_gitleaks_reads_its_ignore_file_from_the_code_owned_directory(self) -> None:
         # Not the default ./.gitleaksignore at the repository root, which any change could add.
         ctx = gate.Ctx(repo=Path("."), base="b" * 40)
-        seen: list[list[str]] = []
+        given: list[str] = []
 
         def fake_run(cmd: list[str], *_a: object, **_k: object) -> subprocess.CompletedProcess:
-            seen.append(cmd)
+            given.extend(Path(cmd[cmd.index("--gitleaks-ignore-path") + 1]).read_text(encoding="utf-8").splitlines())
             Path(cmd[cmd.index("--report-path") + 1]).write_text("[]")
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         with mock.patch.object(gate, "ensure_pinned_binary", return_value="gitleaks"), \
                 mock.patch.object(gate, "run", side_effect=fake_run):
             self.assertEqual(gate.part_gitleaks(ctx).status, "pass")
-        cmd = seen[0]
-        self.assertEqual(cmd[cmd.index("--gitleaks-ignore-path") + 1], str(HERE / "gitleaksignore"))
-        self.assertTrue((HERE / "gitleaksignore").is_file())
+        # What gitleaks is given is the code-owned list, plus the fingerprints of the overlay when there is one.
+        shared = (HERE / "gitleaksignore").read_text(encoding="utf-8").splitlines()
+        self.assertTrue(shared)
+        overlay = HERE / "overlay" / "gitleaksignore"
+        extra = [] if not overlay.exists() else [
+            line.strip(" \t") for line in overlay.read_bytes().decode("utf-8").split("\n")
+            if line.strip(" \t") and not line.lstrip(" \t").startswith("#")]
+        self.assertEqual(given, [*shared, *extra])
+
+    def _gitleaks_with(self, config_dir: Path, fingerprint: str) -> tuple[gate.Result, list[str]]:
+        """Run the part against a fake gitleaks that reports one finding unless its ignore file lists ``fingerprint``."""
+        ctx = gate.Ctx(repo=Path("."), base="b" * 40, config_dir=config_dir)
+        read: list[str] = []
+
+        def fake_run(cmd: list[str], *_a: object, **_k: object) -> subprocess.CompletedProcess:
+            ignores = Path(cmd[cmd.index("--gitleaks-ignore-path") + 1]).read_text(encoding="utf-8").splitlines()
+            read.extend(ignores)
+            finding = {"File": "a.json", "StartLine": 7, "RuleID": "generic-api-key", "Fingerprint": fingerprint}
+            Path(cmd[cmd.index("--report-path") + 1]).write_text(json.dumps([] if fingerprint in ignores else [finding]))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(gate, "ensure_pinned_binary", return_value="gitleaks"), \
+                mock.patch.object(gate, "run", side_effect=fake_run):
+            return gate.part_gitleaks(ctx), read
+
+    def _config_dir(self, root: Path, overlay: str | None) -> Path:
+        (root / "gitleaks.toml").write_text("[extend]\nuseDefault = true\n")
+        (root / "gitleaksignore").write_text("# shared\n" + "a" * 40 + ":x.py:generic-api-key:1\n")
+        if overlay is not None:
+            (root / "overlay").mkdir()
+            (root / "overlay" / "gitleaksignore").write_text(overlay)
+        return root
+
+    def test_a_fingerprint_in_the_optional_ignore_overlay_silences_its_finding(self) -> None:
+        fp = "c" * 40 + ":a.json:generic-api-key:7"
+        with tempfile.TemporaryDirectory() as tmp:
+            res, read = self._gitleaks_with(self._config_dir(Path(tmp), f"# reviewed\n{fp}\n"), fp)
+        self.assertEqual(res.status, "pass")
+        # The shared list still applies: the overlay adds to it, never replaces it.
+        self.assertIn("a" * 40 + ":x.py:generic-api-key:1", read)
+        self.assertIn(fp, read)
+
+    def test_without_the_overlay_the_shared_list_alone_applies(self) -> None:
+        fp = "c" * 40 + ":a.json:generic-api-key:7"
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(gate.GateError, "a.json:7 generic-api-key"):
+            self._gitleaks_with(self._config_dir(Path(tmp), None), fp)
+
+    def test_the_overlay_holds_only_fingerprints(self) -> None:
+        # Anything else (a path, a rule, a regex) would widen what the scan skips beyond one reviewed finding.
+        fp = "c" * 40 + ":a.json:generic-api-key:7"
+        refused = ("backend/config/x.json", "[allowlist]", "paths = ['.*']", "generic-api-key", "a.json:generic-api-key",
+                   # No commit: it would silence every later secret at that file, rule and line.
+                   "a.json:generic-api-key:7",
+                   f"{fp} # note", f"{fp}:9", "C" * 40 + ":a.json:generic-api-key:7", f"x{fp}")
+        for line in refused:
+            with self.subTest(line), tempfile.TemporaryDirectory() as tmp, \
+                    self.assertRaisesRegex(gate.GateError, "only fingerprints"):
+                self._gitleaks_with(self._config_dir(Path(tmp), line + "\n"), "c" * 40 + ":a.json:generic-api-key:7")
+
+    def test_gitleaks_is_given_the_shared_list_and_the_overlay_fingerprints_only(self) -> None:
+        fp = "c" * 40 + ":a.json:generic-api-key:7"
+        hidden = "d" * 40 + ":b.json:generic-api-key:3"
+        # Only "\n" ends a line: a form feed, CR, U+2028 or U+0085 inside a comment does not start a fingerprint.
+        overlay = "".join(f"# reviewed{sep}{hidden}\n" for sep in ("\f", "\r", "\u2028", "\u0085")) + f"  {fp}\t\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._config_dir(Path(tmp), overlay)
+            shared = (root / "gitleaksignore").read_text(encoding="utf-8").splitlines()
+            res, read = self._gitleaks_with(root, fp)
+        self.assertEqual(res.status, "pass")
+        self.assertEqual(read, [*shared, fp])
+
+    def _given_to_gitleaks(self, shared: bytes, overlay: bytes) -> list[str]:
+        """The lines gitleaks reads from its ignore file: it ends one at "\\n" and drops a "\\r" just before it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._config_dir(Path(tmp), "")
+            (root / "gitleaksignore").write_bytes(shared)
+            (root / "overlay" / "gitleaksignore").write_bytes(overlay)
+            work = root / "work"
+            work.mkdir()
+            merged = gate.gitleaks_ignores(root, work).read_bytes()
+        return [line.removesuffix(b"\r").decode("utf-8") for line in merged.split(b"\n")]
+
+    def test_an_overlay_with_windows_line_ends_is_read(self) -> None:
+        fp = "c" * 40 + ":a.json:generic-api-key:7"
+        hidden = "d" * 40 + ":b.json:generic-api-key:3"
+        given = self._given_to_gitleaks(b"# shared\n", f"# reviewed\r{hidden}\r\n\r\n{fp}\r\n".encode())
+        self.assertEqual([line for line in given if line], ["# shared", fp])
+        # A CR that ends no line is not a line end.
+        for odd in (f"\r{fp}\n", f"{fp}\r\r\n", f"{fp}\r"):
+            with self.subTest(odd), self.assertRaisesRegex(gate.GateError, "only fingerprints"):
+                self._given_to_gitleaks(b"# shared\n", odd.encode())
+
+    def test_a_lone_cr_in_a_shared_comment_starts_no_entry_when_there_is_an_overlay(self) -> None:
+        fp = "c" * 40 + ":a.json:generic-api-key:7"
+        hidden = "d" * 40 + ":b.json:generic-api-key:3"
+        for overlay in ("", f"{fp}\n"):
+            for end in ("\n", ""):
+                with self.subTest(overlay=overlay, end=end):
+                    given = self._given_to_gitleaks(f"# reviewed\r{hidden}{end}".encode(), overlay.encode())
+                    self.assertEqual([line for line in given if line], [f"# reviewed\r{hidden}", *overlay.split()])
+
+    def test_an_overlay_with_no_chart_profile_needs_only_an_empty_list_of_them(self) -> None:
+        # The charts part reads the same directory, so an overlay added for gitleaks alone must have a way to pass it.
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = Path(tmp) / "overlay"
+            overlay.mkdir()
+            (overlay / "gitleaksignore").write_text("")
+            with self.assertRaisesRegex(chart_scan.ScanError, "empty when it has none"):
+                chart_scan.overlay_required(overlay, Path(tmp) / "overlay-required")
+            (overlay / "required-profiles.txt").write_text("")
+            required = chart_scan.overlay_required(overlay, Path(tmp) / "overlay-required")
+            self.assertEqual(set(chart_scan.load_profiles(overlay=overlay, overlay_required=required)),
+                             set(chart_scan.load_profiles()))
+
+    def test_an_overlay_directory_that_is_a_symlink_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._config_dir(Path(tmp), None)
+            elsewhere = root / "elsewhere"
+            elsewhere.mkdir()
+            (elsewhere / "gitleaksignore").write_text("c" * 40 + ":a.json:generic-api-key:7\n")
+            (root / "overlay").symlink_to(elsewhere)
+            with self.assertRaisesRegex(gate.GateError, "symlink"):
+                self._gitleaks_with(root, "c" * 40 + ":a.json:generic-api-key:7")
+
+    def test_an_overlay_that_is_a_symlink_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._config_dir(Path(tmp), None)
+            (root / "overlay").mkdir()
+            target = root / "elsewhere"
+            target.write_text("c" * 40 + ":a.json:generic-api-key:7\n")
+            (root / "overlay" / "gitleaksignore").symlink_to(target)
+            with self.assertRaisesRegex(gate.GateError, "not a regular file"):
+                self._gitleaks_with(root, "c" * 40 + ":a.json:generic-api-key:7")
 
     def test_a_gitleaksignore_in_the_scanned_tree_fails_the_part(self) -> None:
         # gitleaks reads ./.gitleaksignore even with --gitleaks-ignore-path, so a change could hide a secret with one.
