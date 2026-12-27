@@ -53,6 +53,10 @@ explicit = true
 # for Python 3.12+ and does not build from source.
 [tool.uv]
 exclude-dependencies = ["cchardet"]
+# Same override as backend/python/pyproject.toml (uv applies only this project's, not the backend's): litellm 1.104 to
+# 1.105.x declare filelock<4.0, and every filelock advisory is fixed only in 4.3.0. The override replaces litellm's cap
+# with this floor; litellm's FileLock calls work unchanged on 4.x.
+override-dependencies = ["filelock>=4.3.0"]
 # torch has no Emscripten wheels, and the backend's mariadb[binary] none for Python 3.15
 # yet. CI runs 3.12.
 environments = ["python_full_version < '3.15' and sys_platform != 'emscripten'"]
