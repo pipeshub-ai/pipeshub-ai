@@ -8,7 +8,6 @@ import asyncio
 import contextlib
 import logging
 import statistics
-import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,8 +16,10 @@ import pytest
 from app.agents.actions.knowledge_graph.ops import fetch
 from app.agents.chat_modes import extent, setup
 from app.modules.agents.qna import chat_state
+from tests.support.cpu_budget import thread_cpu
 from tests.support.eventually import until
 from tests.support.log_capture import assert_text_free
+from tests.support.loop_clock import virtual_loop_time
 from tests.unit.agents.chat_modes import extent_worlds as worlds
 
 READ_SEED = 56  # a cpu turn that needs whole documents, whose target is shown in part and read
@@ -164,9 +165,10 @@ async def test_one_failing_judge_does_not_leave_another_running(monkeypatch: pyt
     failing, sleeper = Judge(raises=RuntimeError("x"), delay=0.01), Judge(delay=0.5)
     _judges(monkeypatch, {"failing": failing, "sleeper": sleeper})
     before = asyncio.all_tasks()
-    started = time.monotonic()
+    loop = _virtual_clock(monkeypatch)
+    started = loop.time()
     turn = await _judged(_spec(READ_SEED), deadline=0.2)
-    assert time.monotonic() - started < 0.5
+    assert loop.time() - started < 0.5, "the sleeper is cut at the deadline, not left to finish"
     assert sleeper.cancelled == 1 and asyncio.all_tasks() == before
     assert [v.split("/")[3] for v in turn["extent"][0]["verdicts"].split(",")] == ["error", "timeout"]
 
@@ -174,9 +176,10 @@ async def test_one_failing_judge_does_not_leave_another_running(monkeypatch: pyt
 async def test_a_judge_past_the_deadline_leaves_today(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = _spec(READ_SEED)
     _judges(monkeypatch, {"slow": Judge(extent.NO_READ_PART, delay=0.4)})
-    started = time.monotonic()
+    loop = _virtual_clock(monkeypatch)
+    started = loop.time()
     turn = await _judged(spec, deadline=0.2)
-    assert time.monotonic() - started < 0.4
+    assert loop.time() - started < 0.4
     assert turn["turn"] == (await _today(spec))["turn"]
 
 
@@ -184,6 +187,7 @@ async def test_a_returned_verdict_stands_when_another_judge_times_out(monkeypatc
     spec = _spec(READ_SEED)
     fast, slow = Judge(extent.NO_READ_PART, delay=0.5), Judge(extent.KEEP, delay=5)
     _judges(monkeypatch, {"fast": fast, "slow": slow})
+    _virtual_clock(monkeypatch)
     turn = await _judged(spec, deadline=0.6)
     _, slow_ms = _judge_ms(turn)
     # Measured by the seam per judge, so the rest of the turn on a loaded host does not blur it: the slow judge gets
@@ -191,6 +195,13 @@ async def test_a_returned_verdict_stands_when_another_judge_times_out(monkeypatc
     assert slow_ms < 350, slow_ms
     assert slow.cancelled == 1 and turn["turn"]["fetched"] == []
     assert turn["extent"][0]["final_reason"] == "fast.no_read_part"
+
+
+def _virtual_clock(monkeypatch: pytest.MonkeyPatch) -> asyncio.AbstractEventLoop:
+    """The test loop's clock moves only by the waits the code makes (`virtual_loop_time`): the judges' sleeps, the
+    deadline and the ms the seam logs are exact, whatever else the host is doing."""
+    virtual_loop_time(monkeypatch)
+    return asyncio.get_running_loop()
 
 
 def _judge_ms(turn: dict[str, Any]) -> list[int]:
@@ -201,11 +212,10 @@ async def test_the_deadline_is_absolute(monkeypatch: pytest.MonkeyPatch) -> None
     """One deadline from the seam's start: a 0.3 s judge, then a hanging one, under 0.4 s: the second gets about
     0.1 s, not 0.4 s (a fresh timeout per judge would let N judges take N deadlines)."""
     _judges(monkeypatch, {"a": Judge(extent.KEEP, delay=0.3), "b": Judge(delay=5)})
-    started = time.monotonic()
+    _virtual_clock(monkeypatch)
     turn = await _judged(_spec(READ_SEED), deadline=0.4)
     first_ms, second_ms = _judge_ms(turn)
     assert second_ms < 250 and first_ms + second_ms < 600, (first_ms, second_ms)
-    assert time.monotonic() - started < 2
 
 
 @pytest.mark.parametrize("needs_whole", [True, False], ids=["decided", "candidate"])
@@ -446,9 +456,10 @@ async def test_an_unreadable_arm_runs_no_judge_and_the_turn_goes_ahead(
     monkeypatch: pytest.MonkeyPatch, store: Store | None,
 ) -> None:
     assert extent.ARM_READ_TIMEOUT_S == 0.5
-    started = time.monotonic()
+    loop = _virtual_clock(monkeypatch)
+    started = loop.time()
     turn, judges = await _ab_turn(monkeypatch, store)
-    assert time.monotonic() - started < 0.9, "a hanging store costs the turn at most the 0.5 s read"
+    assert loop.time() - started < 0.9, "a hanging store costs the turn at most the 0.5 s read"
     assert turn["extent"][0]["arm"] == "none" and turn["extent"][0]["arm_source"] == "error"
     assert not judges["extent"].calls and not judges["title"].calls
     assert turn["turn"]["fetched"], "the turn reads as today"
@@ -482,6 +493,7 @@ async def test_the_arm_read_is_outside_the_judges_deadline(monkeypatch: pytest.M
         real(self, verdict, delay=0.05 if verdict == extent.NO_READ_PART else 0.0, **kwargs)
 
     monkeypatch.setattr(Judge, "__init__", slow_extent)
+    _virtual_clock(monkeypatch)
     turn, judges = await _ab_turn(monkeypatch, Slow(), deadline=0.3)
     assert turn["extent"][0]["final_reason"] == "extent.no_read_part" and judges["extent"].cancelled == 0
 
@@ -554,8 +566,9 @@ async def test_one_entry_point(monkeypatch: pytest.MonkeyPatch) -> None:
 # -- TC-18 --------------------------------------------------------------------------------------------------------
 
 async def test_the_seam_costs_nothing_without_judges(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """What the seam adds to a turn with no judge, measured alone (placement and the read stubbed out): ≤ 1 ms p95.
-    `_decide_extent`'s own cost on the same world is reported."""
+    """What the seam adds to a turn with no judge, measured alone (placement and the read stubbed out), as this
+    thread's CPU time with the collector paused (`cpu_budget`): ≤ 1 ms p95. `_decide_extent`'s own cost on the same
+    world is reported."""
     async def read(*_: object, **__: object) -> None:
         return None
 
@@ -566,15 +579,15 @@ async def test_the_seam_costs_nothing_without_judges(monkeypatch: pytest.MonkeyP
         patch.setattr(setup, "read_whole_target", read)
         samples = []
         for _ in range(1000):
-            started = time.perf_counter()
-            await setup.apply_and_read_prefetch(context, goal, prefetched, registry=None, log=logging.getLogger("t"))
-            samples.append((time.perf_counter() - started) * 1000)
+            with thread_cpu() as cpu:
+                await setup.apply_and_read_prefetch(context, goal, prefetched, registry=None, log=logging.getLogger("t"))
+            samples.append(cpu.seconds * 1000)
     p95 = statistics.quantiles(samples, n=20)[-1]
     decide = []
     for _ in range(200):
-        started = time.perf_counter()
-        setup._decide_extent(context, goal, prefetched)
-        decide.append((time.perf_counter() - started) * 1000)
+        with thread_cpu() as cpu:
+            setup._decide_extent(context, goal, prefetched)
+        decide.append(cpu.seconds * 1000)
     with capsys.disabled():
         print(f"\nextent seam without judges: p95 {p95:.3f} ms; _decide_extent p95 "
               f"{statistics.quantiles(decide, n=20)[-1]:.3f} ms")

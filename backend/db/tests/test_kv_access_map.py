@@ -181,6 +181,8 @@ _COMMON_NOT_READ = {
     "/services/licence/*": "the licence answer for copying permissions (permission_sync_gate.py): read only in the connectors service, by "
                            "the sync processor its factory initializes (connector_factory.py), the connector registry and the licence "
                            "watch (licence_lift.py::watch_licence)",
+    "/services/extentAb/*": "an evaluation run's arm per chat run id (chat_modes/extent.py::read_arm): read only by query's Private chat "
+                            "turns, and only with PIPESHUB_PRIVATE_EXTENT_AB=1; reachable here through shared chat-mode modules",
     "/services/mongodb": _ADMIN, "/services/smtp": _ADMIN, "/services/slackBot": _ADMIN, "/services/auth/*": _ADMIN, "crawl:*": _ADMIN,
 }
 NOT_READ = {

@@ -22,7 +22,6 @@ import asyncio
 import logging
 import os
 import threading
-import time
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, TypeVar
@@ -226,12 +225,14 @@ async def settle(request: ExtentRequest, context: Any) -> Settled:  # noqa: ANN4
     seconds = deadline_s(context)
     if request.kind == "none" or seconds is None:
         return settled
-    at = asyncio.get_running_loop().time() + seconds
+    loop = asyncio.get_running_loop()
+    at = loop.time() + seconds
     for role, names in (("applied", applied), ("shadow", shadow)):
         for name in names:
-            started = time.monotonic()
+            # On the loop's clock, the one the deadline is on.
+            started = loop.time()
             verdict = await _judged(JUDGES[name], request, at)
-            settled.entries.append(JudgeEntry(name, role, verdict, round((time.monotonic() - started) * 1000)))
+            settled.entries.append(JudgeEntry(name, role, verdict, round((loop.time() - started) * 1000)))
             if role == "applied" and settled.chosen is None and verdict.applies_to(request.kind):
                 settled.chosen = (name, verdict)
     return settled

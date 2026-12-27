@@ -30,6 +30,7 @@ from app.utils.error_class import provider_code
 from tests.support.ai_mode_world import ModeConfig
 from tests.support.eventually import until
 from tests.support.fake_llama import FakeLlama
+from tests.support.loop_clock import virtual_loop_time
 from tests.unit.ai_mode.test_local_wire import ENDPOINT, ENTRY, STATIC, _ctx, _world
 from tests.unit.ai_mode.test_timed_out_private_call_sent_once import SlowLlama
 
@@ -70,7 +71,7 @@ async def _busy_pool(client: httpx.AsyncClient) -> SlotLease:
 
 # -- TC-9 ---------------------------------------------------------------------------------------------------------
 
-async def test_a_busy_judge_call_is_refused_at_once() -> None:
+async def test_a_busy_judge_call_is_refused_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     server = FakeLlama(total_slots=2)
     _, client = await _world("cpu", server)
     await _busy_pool(client)
@@ -83,19 +84,21 @@ async def test_a_busy_judge_call_is_refused_at_once() -> None:
         # The first call builds the SDK's client; the second is what a judge pays on every busy turn.
         with pytest.raises(openai.InternalServerError):
             await model.ainvoke("hi")
-        times = []
+        # The loop's clock moves only by the waits the code makes: an SDK retry's backoff (0.5 s or more) moves it, a
+        # refusal answered at once does not, whatever else the host is doing.
+        virtual_loop_time(monkeypatch)
+        loop = asyncio.get_running_loop()
+        waited = []
         for _ in range(5):
             counting.attempts = 0
-            started = time.perf_counter()
+            started = loop.time()
             with pytest.raises(openai.InternalServerError) as raised:
                 await model.ainvoke("hi")
-            times.append((time.perf_counter() - started) * 1000)
+            waited.append(loop.time() - started)
             assert counting.attempts == 1, "x-should-retry: false: the SDK sends no retry"
     assert len(server.bodies) == sent, "nothing reached the server"
     assert provider_code(raised.value) == "model_busy"
-    # One send is the guard. Each call is still bounded: one SDK retry costs at least 0.5 s of backoff, so 100 ms fails
-    # a retrying client several times over and leaves a shared, loaded runner room.
-    assert max(times) <= 100, f"{sorted(times)} ms"
+    assert max(waited) < 0.1, f"the refusal waited {sorted(waited)} s of the loop's clock"
 
 
 async def test_a_busy_answer_the_sdk_may_retry_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
