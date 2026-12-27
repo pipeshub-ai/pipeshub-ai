@@ -28,6 +28,14 @@ const FORMS = [
 export const carriesThreadText = (query: unknown): boolean =>
   typeof query === 'string' && FORMS.some(([open]) => query.startsWith(open));
 
+/** The same of a line cut from one, its spaces folded: a title, or what a reply keeps. */
+export const opensWithThreadText = (line: string): boolean => {
+  const words = line.replace(/\s+/gu, ' ').trimStart();
+  return [THREAD_LINES_OPEN, `The block between ${THREAD_CONTEXT_OPEN}`].some(
+    (opening) => words.startsWith(opening),
+  );
+};
+
 /**
  * The words a person typed, without what their thread says. They follow the last mark: a thread can hold the mark
  * itself, so a question that types it loses its start, never the reverse. With no mark there are none.

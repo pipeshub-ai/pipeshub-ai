@@ -72,6 +72,10 @@ describe('what a turn of the Slack bot says it was given', () => {
       w.s.store.messages.find((row) => String(row._id) === answer)!.set('sourcesGiven', undefined)
       expect(answers()[0]!.sourcesGiven).to.equal(undefined)
     }
+    /** Its title as a version before this one gave it: the first 100 characters of its question. */
+    const titleWhole = (query: string): void => {
+      w.s.store.sessions.find((one) => String(one._id) === chatId())!.set('title', query.slice(0, 100))
+    }
     const share = (): void => {
       const session = w.s.store.sessions.find((one) => String(one._id) === chatId())!
       session.set('isShared', true)
@@ -87,7 +91,7 @@ describe('what a turn of the Slack bot says it was given', () => {
     const loseAnswers = (): void => {
       w.s.store.messages.splice(0, w.s.store.messages.length, ...w.s.store.messages.filter((m) => m.messageType === 'user_query'))
     }
-    return { sent, answers, labels, go, at, rows, keepWhole, unmark, share, read, loseAnswers }
+    return { sent, answers, labels, go, at, rows, keepWhole, titleWhole, unmark, share, read, loseAnswers }
   }
 
   for (const kind of ['chat', 'agent'] as const) {
@@ -170,6 +174,16 @@ describe('what a turn of the Slack bot says it was given', () => {
         const chat = await read('C')
         expect(chat.messages[0].content).to.equal('And now?')
         expect(JSON.stringify(chat)).to.not.contain('The price is 40.')
+      })
+
+      it(`${kind}: a chat titled by the words of a thread ${how} reads as untitled, until its question is changed`, async () => {
+        const { answers, go, at, read, share, titleWhole } = await chatOf(kind, [{ query, ...IN_CHANNEL }])
+        titleWhole(query)
+        share()
+        for (const reader of ['A', 'C'] as const) expect((await read(reader)).title, reader).to.equal('Untitled')
+        const edit = at(kind === 'agent' ? 'A4' : 'C11', { messageId: String(answers()[0]!._id) })
+        await go(edit, { query: 'What is the price now?', ...webTurn(kind) }, web)
+        for (const reader of ['A', 'C'] as const) expect((await read(reader)).title, reader).to.equal('What is the price now?')
       })
 
       for (const end of ['answered', 'failed', 'never answered'] as const)

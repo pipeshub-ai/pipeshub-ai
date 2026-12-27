@@ -1,3 +1,4 @@
+import { shownTitle } from '../../../libs/utils/quoted-selection';
 import { randomUUID } from 'node:crypto';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
 import {
@@ -3401,10 +3402,12 @@ async function regenerateAnswersInternal(
         deps,
         question: shownQuestion,
       });
-      // A chat titled before titles skipped a quoted excerpt has the question's first 100 characters.
+      // A chat titled before titles skipped a quoted excerpt has the question's first 100 characters. One shown as
+      // untitled (`shownTitle`) never got its name from its owner.
       if (
         existingConversation.title === titleOf(shownQuestion.content) ||
-        existingConversation.title === shownQuestion.content.slice(0, 100)
+        existingConversation.title === shownQuestion.content.slice(0, 100) ||
+        shownTitle(existingConversation.title) !== existingConversation.title
       ) {
         editedTitle = titleOf(editedQuery);
       }

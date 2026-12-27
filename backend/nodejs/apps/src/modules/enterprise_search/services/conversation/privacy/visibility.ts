@@ -93,10 +93,7 @@ import type { AppConfig } from '../../../../tokens_manager/config/config';
 import { knowledgeLimitOf } from '../../../../../libs/context/request-context';
 import { listsAllGiven } from '../../../../agent-harness/domain/sources-given';
 import { splitQuotedSelection } from '../../../utils/quoted-selection';
-import {
-  THREAD_CONTEXT_OPEN,
-  THREAD_LINES_OPEN,
-} from '../../../../../libs/utils/thread-text';
+import { opensWithThreadText } from '../../../../../libs/utils/thread-text';
 import {
   allItRead,
   filesBehindEarlier,
@@ -7712,12 +7709,16 @@ interface HiddenEarlier {
   byMemory?: boolean;
 }
 
-/** A message that holds words no later answer's list names the source of: it quotes an answer, or answers a card. */
+/**
+ * A message that holds words no later answer's list names the source of: it quotes an answer, answers a card, or was
+ * stored with what its Slack thread says.
+ */
 const quotesAnswer = (message: ReaderRow): boolean =>
   answersACard(message) ||
   (message.replyTo ?? null) !== null ||
   (typeof message.content === 'string' &&
-    message.content.trimStart().startsWith(QUOTE_HEADER));
+    (message.content.trimStart().startsWith(QUOTE_HEADER) ||
+      opensWithThreadText(message.content)));
 
 /** An answer whose run took in such a message: its row keeps what was added while it was written as parts of itself. */
 const tookInQuote = (row: ReaderRow): boolean =>
@@ -8494,11 +8495,10 @@ const QUOTE_HEADER = 'Quoted excerpt:\n"""\n';
 /** Whether a line cut from a question still opens with an excerpt it quotes, or with what its Slack thread says. */
 const opensWithOthersWords = (line: string): boolean => {
   const words = line.replace(/\s+/gu, ' ').trimStart();
-  return [
-    QUOTE_HEADER.replace(/\s+/gu, ' ').trim(),
-    THREAD_LINES_OPEN,
-    `The block between ${THREAD_CONTEXT_OPEN}`,
-  ].some((opening) => words.startsWith(opening));
+  return (
+    words.startsWith(QUOTE_HEADER.replace(/\s+/gu, ' ').trim()) ||
+    opensWithThreadText(words)
+  );
 };
 
 /**

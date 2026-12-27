@@ -1,4 +1,4 @@
-import { typedQuestion } from './thread-text';
+import { opensWithThreadText, typedQuestion } from './thread-text';
 
 // Keep equal to frontend/app/(main)/chat/utils/quoted-selection.ts
 export const QUOTED_SELECTION_HEADER = 'Quoted excerpt:\n"""\n';
@@ -48,4 +48,21 @@ export const conversationTitleFromQuery = (query: string): string => {
   const { quoted, question } = splitQuotedSelection(query);
   const title = question.replace(/\s+/g, ' ').trim().slice(0, 100);
   return quoted && title === '' ? UNTITLED_CHAT : title;
+};
+
+/** What the title of a copy opens with, before that of its original. */
+export const FORK_TITLE_PREFIX = 'Fork of ';
+
+/**
+ * A stored title as it is shown, to anyone: one taken from a question sent with what its Slack thread says is the
+ * thread's, not the person's, so its chat reads as untitled. So does a copy named after such a chat.
+ */
+export const shownTitle = <T extends string | null | undefined>(
+  title: T,
+): T | string => {
+  if (typeof title !== 'string') return title;
+  let own: string = title;
+  while (own.startsWith(FORK_TITLE_PREFIX))
+    own = own.slice(FORK_TITLE_PREFIX.length);
+  return opensWithThreadText(own) ? UNTITLED_CHAT : title;
 };

@@ -4,6 +4,7 @@
  * projections, sorts, lean/populate, options, call order). Ids come in as
  * strings and go out as strings; Mongoose casts them the way it always did.
  */
+import { shownTitle } from '../../../libs/utils/quoted-selection';
 import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { ChatSession } from '../../../modules/enterprise_search/schema/chat.session.schema';
@@ -4884,7 +4885,7 @@ export class MongoConversationRepository implements ConversationRepository {
       .select('title')
       .lean<Array<{ _id: unknown; title?: string }>>();
     for (const session of sessions)
-      found.set(String(session._id), session.title ?? '');
+      found.set(String(session._id), shownTitle(session.title) ?? '');
     return found;
   }
 

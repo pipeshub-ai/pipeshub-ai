@@ -11,6 +11,7 @@
  * parameters. Author-only message columns (tools, reasoning, parts, reference data) are projected per row inside
  * SQL, so another viewer's copy is never read from the table.
  */
+import { shownTitle } from '../../../libs/utils/quoted-selection';
 import { STEP_KEYS } from './message-label-fields';
 import { randomUUID } from 'crypto';
 import { pgRuntime, withJobsUow } from '../../db';
@@ -5470,7 +5471,7 @@ export class PgConversationRepository
           WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND NOT s.is_deleted`,
         [k.orgId, want],
       );
-      for (const row of rows) found.set(row.id, row.title ?? '');
+      for (const row of rows) found.set(row.id, shownTitle(row.title) ?? '');
       return found;
     });
   }

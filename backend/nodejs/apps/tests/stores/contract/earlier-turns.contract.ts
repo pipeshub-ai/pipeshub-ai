@@ -978,6 +978,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         const sent = await sentFor('follow-up', org, ann, chat, { channel: 'C0123456789', query: inThread('and now?') });
         expect(sent.query).to.contain('threadonly');
         const kept = await inOrg(org, () => repo.listMessages(chatId, { orgId: org } as never), ann);
+        const titled = await inOrg(org, async () => (await repo.setTitle(chatId, inThread('x').slice(0, 100)), repo.listTitles(org, [chatId])), ann);
+        expect(titled.get(chatId)).to.equal('Untitled');
         expect(kept.map(({ dto }) => dto).filter((row) => row.messageType === 'user_query').at(-1)!.content).to.equal('and now?');
         sinon.restore();
         const later = await sentFor('follow-up', org, ann, chat, {});

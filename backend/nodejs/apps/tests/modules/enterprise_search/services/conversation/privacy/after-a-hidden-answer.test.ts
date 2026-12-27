@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { runWithRequestContext, setContextIdentity, setContextKnowledgeLimit } from '../../../../../../src/libs/context/request-context';
+import { formatUntrustedThreadContextQuery } from '../../../../../../src/integrations/slack-bot/src/helpers';
 import { registerUpstreams } from '../../../../../../src/libs/http/upstream-call';
 import { setConversationRepository } from '../../../../../../src/libs/repositories/conversation';
 import { withSourcesLeft } from '../../../../../../src/modules/agent-harness/domain/sources-given';
@@ -465,6 +466,8 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
       for (const [what, question] of [
         ['quotes an answer', { content: 'Quoted excerpt:\n"""\nthe closed words\n"""\n\nsay it in French' }],
         ['quotes an answer after a blank line', { content: '\n  Quoted excerpt:\n"""\nthe closed words\n"""\n\nsay it in French' }],
+        ['was stored with what its Slack thread says', { content: 'Slack thread context:\nBot: the closed words\n\nCurrent slack message/query: say it in French' }],
+        ['was stored with what others said in its Slack thread', { content: formatUntrustedThreadContextQuery('say it in French', ['Bob: the closed words']) }],
         ['replies to an answer', { replyTo: { messageId: '2'.padStart(24, '0'), excerpt: 'the closed words' } }],
         ['answers a question card', { content: 'User selections:\nWhich one?: the closed words' }],
         ['decides an approval card', { content: 'Tool approval: allow' }],
