@@ -257,9 +257,12 @@ export async function scrollViewer(page: Page, to: 'top' | 'bottom'): Promise<vo
   }, to);
 }
 
-/** Signs out through the workspace menu: the footer's organisation button, then "Log out". */
-export async function logoutViaUi(page: Page, orgName: string): Promise<void> {
-  await page.getByText(orgName, { exact: true }).last().click();
+/** Signs out through the workspace menu: the sidebar footer's button, by its name, then "Log out". */
+export async function logoutViaUi(page: Page): Promise<void> {
+  // A preview beside the chat hides the sidebar for its room.
+  const showSidebar = page.getByRole('button', { name: 'Show sidebar', exact: true });
+  if (await showSidebar.isVisible()) await showSidebar.click();
+  await page.getByRole('button', { name: /workspace and account menu/i }).click();
   await page.getByText('Log out', { exact: true }).click();
   await page.waitForURL('**/login/**', { timeout: 20_000 });
 }

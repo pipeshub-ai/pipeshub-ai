@@ -2,12 +2,22 @@
 
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 
-/** How a streamed answer's new characters come in: blurred, then soft, then plain (globals.css `::highlight`). */
+/** How a streamed answer's new characters come in: blurred, then soft, then plain. */
 const STAGES = [
-  { name: 'stream-fresh-1', until: 100 },
-  { name: 'stream-fresh-2', until: 200 },
-  { name: 'stream-fresh-3', until: 320 },
+  { name: 'stream-fresh-1', until: 100, css: 'color: transparent; text-shadow: 0 0 6px var(--gray-a8);' },
+  { name: 'stream-fresh-2', until: 200, css: 'color: var(--gray-a11); text-shadow: 0 0 3px var(--gray-a8);' },
+  { name: 'stream-fresh-3', until: 320, css: 'color: var(--gray-a11); text-shadow: 0 0 1px var(--gray-a6);' },
 ] as const;
+
+let rulesAdded = false;
+/** The stages' rules, once per page. Not in globals.css: Turbopack cannot parse `::highlight`, which breaks `next dev`. */
+function addRules(): void {
+  if (rulesAdded || !('adoptedStyleSheets' in document)) return;
+  rulesAdded = true;
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(STAGES.map(({ name, css }) => `::highlight(${name}) { ${css} }`).join('\n'));
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+}
 
 type Arrival = { start: number; end: number; at: number };
 
@@ -76,6 +86,7 @@ export function useStreamFade(box: RefObject<HTMLElement | null>, streaming: boo
     }
     s.length = length;
     if (s.frame || s.arrivals.length === 0) return;
+    addRules();
     const paint = (now: number) => {
       const el = box.current;
       s.arrivals = s.arrivals.filter((a) => now - a.at < STAGES[STAGES.length - 1].until);

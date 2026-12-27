@@ -80,6 +80,30 @@ describe('useStreamFade', () => {
     vi.unstubAllGlobals();
   });
 
+  it('gives the page a rule for each stage it paints, once', async () => {
+    // jsdom has no constructable sheets: record what the hook would hand the browser. A fresh module has added nothing.
+    const sheets: string[] = [];
+    vi.stubGlobal('CSSStyleSheet', class { replaceSync(css: string) { sheets.push(css); } });
+    Object.defineProperty(document, 'adoptedStyleSheets', { value: [], writable: true, configurable: true });
+    vi.resetModules();
+    const { useStreamFade: freshFade } = await import('../use-stream-fade');
+    try {
+      const root = document.createElement('div');
+      root.textContent = 'Hello';
+      const { rerender } = renderHook(() => freshFade({ current: root }, true));
+      expect(sheets).toEqual([]);
+      for (const text of ['Hello big', 'Hello big world']) {
+        root.textContent = text;
+        rerender();
+      }
+      expect(sheets).toHaveLength(1);
+      expect(document.adoptedStyleSheets).toHaveLength(1);
+      for (const stage of ['stream-fresh-1', 'stream-fresh-2', 'stream-fresh-3']) expect(sheets[0]).toContain(`::highlight(${stage}) {`);
+    } finally {
+      Reflect.deleteProperty(document, 'adoptedStyleSheets');
+    }
+  });
+
   it('fades in what each render adds, then asks for no more frames', () => {
     const draw = mountAnswer();
     draw(['Hello']);
