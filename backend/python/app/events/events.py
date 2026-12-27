@@ -48,7 +48,7 @@ from app.modules.code_graph.connectors import (
     is_catalog_or_metrics,
     is_repo_file_without_points,
 )
-from app.modules.indexing import keep_old_copy, replay_set
+from app.modules.indexing import keep_old_copy, replay_set, run_copy
 from app.modules.indexing.connector_off_events import (
     SAME_BYTES_SKIP_RETRY_DELAY_S,
     SameBytesSkipPending,
@@ -1792,6 +1792,7 @@ class EventProcessor:
         # (see ``write_with_revision_rule``). A store-only run drops the status fields, so its attempt start is a plain write that carries the
         # revision too.
         sets_revision = "contentRev" in fields and not (attempt_start and "indexingStatus" in fields)
+        run = run_copy.held(record_id)
         left_vrid = doc.get("virtualRecordId") if "virtualRecordId" in fields else None
         leaving = bool(left_vrid) and left_vrid != fields["virtualRecordId"] and scope_fields_enabled()
         doc.update(fields)
@@ -1803,9 +1804,24 @@ class EventProcessor:
             async with leaving_vrid(self.graph_provider, record_id, left_vrid, self.logger) if leaving else contextlib.nullcontext():
                 with stage("graph.attempt_start" if attempt_start else "graph.record_write"):
                     if attempt_start and "indexingStatus" in fields:
-                        success = await self.graph_provider.write_attempt_start(record_id, fields)
+                        if run is None:
+                            success = await self.graph_provider.write_attempt_start(record_id, fields)
+                        else:
+                            success = await self.graph_provider.write_attempt_start(
+                                record_id, fields, expected=run.expected(),
+                            ) or await run_copy.raise_if_left(self.graph_provider, run, run.vrid)
                     elif sets_revision:
-                        success = await write_with_revision_rule(self.graph_provider, record_id, CollectionNames.RECORDS.value, fields)
+                        success = await write_with_revision_rule(
+                            self.graph_provider, record_id, CollectionNames.RECORDS.value, fields, run.expected() if run else None,
+                        )
+                        if run is not None:
+                            wrote = fields["virtualRecordId"] if "virtualRecordId" in fields else run.vrid
+                            success = success or await run_copy.raise_if_left(
+                                self.graph_provider, run, wrote, fields.get("indexingStatus"))
+                            if success:
+                                run_copy.moved(record_id, wrote)
+                    elif run is not None:
+                        success = await run_copy.write_while_held(self.graph_provider, record_id, fields)
                     else:
                         success = await self.graph_provider.update_node(
                             record_id,
@@ -1817,6 +1833,8 @@ class EventProcessor:
                 raise
             # The write landed, so a retry sees the new id and cannot redo this; the failed connector stays not current, and the caller still owes the old id's clean-up.
             self.logger.error("Could not register the records still sharing VRID %s after updating %s: %s", left_vrid, record_id, error_text(e))
+        if success and "indexingStatus" in fields:
+            run_copy.status_stored(record_id)
         if not success:
             self.logger.warning(
                 f"Failed to update record {record_id} fields {tuple(fields)}"
@@ -3003,9 +3021,7 @@ class EventProcessor:
             leaving = bool(left_vrid) and "virtualRecordId" in prior_identity and left_vrid != prior_identity["virtualRecordId"] and scope_fields_enabled()
             # The record leaves the virtual record it attached to: fenced like any other move off a shared one (see leaving_vrid)
             async with leaving_vrid(self.graph_provider, record_key, left_vrid, self.logger) if leaving else contextlib.nullcontext():
-                restored = await self.graph_provider.update_node(
-                    record_key, CollectionNames.RECORDS.value, prior_identity
-                )
+                restored = await run_copy.write_while_held(self.graph_provider, record_key, prior_identity)
             if not restored:
                 raise IndexingError("record no longer exists")
         except Exception as e:
@@ -3173,6 +3189,7 @@ class EventProcessor:
             # A retry repeats the original message, which still holds the id from
             # before its first attempt; the record holds the one that attempt saved.
             virtual_record_id = record.get("virtualRecordId") or virtual_record_id
+            run_copy.enter(record_id, record)  # the content was read before this read of the record
 
             doc: dict[str, Any] = dict(record)
             # Read here, from the node as it was before this event wrote anything: `doc` is rewritten

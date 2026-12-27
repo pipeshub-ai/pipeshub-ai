@@ -42,6 +42,7 @@ from app.services.graph_db.postgres.base import (
     PgBase,
     _arango,
     _doc,
+    _expected,
     _j,
     _node,
     _pgbool,
@@ -497,21 +498,29 @@ class RecordsMixin(PgBase):
                                         "relationshipType": relation_type, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
                                       CollectionNames.NODE_RELATIONS.value, transaction)
 
-    async def write_attempt_start(self, record_id: str, fields: dict[str, Any], now: int | None = None, transaction: str | None = None) -> bool:
+    async def write_attempt_start(self, record_id: str, fields: dict[str, Any], now: int | None = None, transaction: str | None = None, *,
+                                  expected: dict[str, Any] | None = None) -> bool:
         """See ``IGraphDBProvider.write_attempt_start``: one UPDATE, the run rule read from the stored document."""
         org = current_org_id()
         upd = {k: v for k, v in fields.items() if k not in ("_key", "_id", "id")}
         self._validator.validate_node_update(_RECORDS, upd)
         rev = upd.get("contentRev")
-        run = sql_patch("doc", WriteKind.ATTEMPT_START, now="$4::bigint", rev="$5::text" if rev is not None else None)
-        args: list[Any] = [org, record_id, _j(upd), now if now is not None else get_epoch_timestamp_in_ms()]
+        run = sql_patch("doc", WriteKind.ATTEMPT_START, now="$4::bigint", rev="$6::text" if rev is not None else None)
+        args: list[Any] = [org, record_id, _j(upd), now if now is not None else get_epoch_timestamp_in_ms(), _j(_expected(expected or {}))]
         if rev is not None:
             args.append(rev)
-        row = await self._q(lambda tx: tx.fetchval(with_run_patch(
-            """/* pipeshub:graph.write_attempt_start */ WITH u AS (UPDATE graph.nodes SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb)
-            FROM jsonb_each(doc || {RUN_PATCH} || $3::jsonb) AS _nv WHERE _nv.value <> 'null'::jsonb)
-            WHERE org_id = $1 AND coll = 'records' AND id = $2 RETURNING 1) SELECT count(*) FROM u""", run), *args), transaction, write=True)
-        return bool(row)
+
+        async def go(tx: Tx) -> int:
+            if expected:
+                # The row lock first, in a statement of its own: see update_node_fields_if_match.
+                await tx.execute("/* pipeshub:graph.lock_node */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3 FOR UPDATE", org, _RECORDS, record_id)
+            return await tx.fetchval(with_run_patch(
+                """/* pipeshub:graph.write_attempt_start */ WITH u AS (UPDATE graph.nodes SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb)
+                FROM jsonb_each(doc || {RUN_PATCH} || $3::jsonb) AS _nv WHERE _nv.value <> 'null'::jsonb)
+                WHERE org_id = $1 AND coll = 'records' AND id = $2 AND NOT EXISTS (SELECT 1 FROM jsonb_each($5::jsonb) f WHERE doc->f.key IS DISTINCT FROM f.value
+                    AND NOT (f.value = 'null'::jsonb AND doc->f.key IS NULL)) RETURNING 1) SELECT count(*) FROM u""", run), *args)
+
+        return bool(await self._q(go, transaction, write=True))
 
     async def compare_and_set_indexing_status(self, record_ids: list[str], expected: str, new_status: str, transaction: str | None = None) -> list[str]:
         """Set ``indexingStatus`` on each id that still holds ``expected``; returns the ids set. One statement: the update re-checks the status of a

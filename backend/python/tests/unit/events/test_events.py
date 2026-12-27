@@ -42,7 +42,7 @@ from app.services.parsing.interface import ParseErrorCode, UnsupportedFormatErro
 from app.utils.user_errors import to_user_reason, unsupported_file_type
 from tests.support.log_capture import failure_line
 from tests.support.raised import raised_from
-from tests.unit.attempt_start import attempt_start_via
+from tests.unit.attempt_start import attempt_start_via, held_write_via
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -62,6 +62,7 @@ def _make_event_processor():
     graph_provider = AsyncMock()
     graph_provider.update_node = AsyncMock(return_value=True)
     graph_provider.write_attempt_start = attempt_start_via(graph_provider)
+    graph_provider.update_node_fields_if_match = held_write_via(graph_provider)
     config_service = MagicMock()
 
     ep = EventProcessor(logger, processor, graph_provider, config_service)
