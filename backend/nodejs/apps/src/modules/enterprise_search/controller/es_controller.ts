@@ -1055,10 +1055,10 @@ const redactPageForViewer = async <M extends object>(
   // One settled read for the check and the provenance pass after it.
   const settled = newReadable();
   settled.storedSteps = new Map(
-    (stored as readonly ViewerMessage[]).map((m) => [
-      idOfValue(m._id) ?? '',
-      m.parts,
-    ]),
+    (stored as readonly ViewerMessage[]).flatMap((m) => {
+      const id = idOfValue(m._id);
+      return id === undefined ? [] : [[id, m.parts] as const];
+    }),
   );
   const { rows } = await readerView(
     readerOfRequest(req),

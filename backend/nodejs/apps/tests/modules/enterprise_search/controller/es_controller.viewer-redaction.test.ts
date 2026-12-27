@@ -2356,4 +2356,14 @@ describe("the page judges an answer's steps as they are stored", () => {
       const card = answerWith({ parts: [{ type: 'approval', interactionId: 'a-1', toolCallId: 't-1', status: 'approved' }, said] })
       for (const row of [counted, card]) expect(await shows(send, row, kind)).to.deep.equal({ asker: true, member: true })
     })
+
+  it('a row without an id is judged by its own steps', async () => {
+    const query = { type: 'tool_call', toolCallId: 't1', toolName: 'sql__execute_sql_query', status: 'completed', args: '{}' }
+    const first = answerWith({ _id: undefined, parts: [query, said] })
+    const last = { ...answerWith({ _id: undefined, parts: [{ ...said, content: 'Hello.' }] }), content: 'Hello.' }
+    sinon.restore()
+    stubAccess(['rec-ok'])
+    stubConversation([asked(), first, last])
+    expect(JSON.stringify(await page(VIEWER))).to.not.contain('CANARY-98765')
+  })
 })
