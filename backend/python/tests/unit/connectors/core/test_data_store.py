@@ -252,7 +252,7 @@ class ConcreteTransactionStore(TransactionStore):
     async def get_first_user_with_permission_to_node(self, node_id, node_collection):
         return None
 
-    async def get_existing_keys(self, collection, keys):
+    async def get_existing_keys(self, collection: str, keys: list[str]) -> set[str]:
         return set()
 
     async def batch_create_edges(self, edges, collection):
