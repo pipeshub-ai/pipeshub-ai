@@ -209,8 +209,10 @@ async def _among_other_organizations(graph: Neo4jProvider, org: str) -> None:
 
     async def sampled() -> bool:
         counts = (await run("CALL db.stats.retrieve('GRAPH COUNTS') YIELD data RETURN data"))[0]["data"]
-        known = {tuple(i["properties"]): i["estimatedUniqueSize"] for i in counts["indexes"] if i.get("labels") == ["Record"]}
-        return known[("orgId",)] >= OTHER_ORGS and known[("connectorId",)] >= OTHER_ORGS
+        known = {tuple(i["properties"]): i for i in counts["indexes"] if i.get("labels") == ["Record"]}
+        # Sampling runs on its own time: with updates left to count, the sizes are an earlier test's.
+        return all(known[(key,)]["updatesSinceEstimation"] == 0 and known[(key,)]["estimatedUniqueSize"] >= OTHER_ORGS
+                   for key in ("orgId", "connectorId"))
 
     assert await until(sampled, timeout=60), "Neo4j did not sample the record indexes"
     await run("CALL db.clearQueryCaches()")
