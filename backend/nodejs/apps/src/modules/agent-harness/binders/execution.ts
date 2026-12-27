@@ -353,6 +353,7 @@ function bindMemories(
     ...(dependencies.schedules?.actors !== undefined
       ? { actors: dependencies.schedules.actors }
       : {}),
+    ...(envFlag('HARNESS_MEMORY_STANDING') ? { holdForPerson: true } : {}),
     logger,
   });
   // MEM-V2-CIT-3b: memory citations are re-checked on record events and in the sweep, only while the org's memory is on.

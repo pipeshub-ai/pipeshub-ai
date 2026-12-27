@@ -31,7 +31,7 @@ from app.services.messaging.error_classifier import (
     is_expected_outcome,
 )
 from app.services.parsing.interface import ParseResult, ParserProvider
-from tests.unit.attempt_start import attempt_start_via
+from tests.unit.attempt_start import attempt_start_via, held_write_via
 
 # ---------------------------------------------------------------------------
 # Factories
@@ -95,6 +95,7 @@ def _make_event_processor(
         graph_provider.batch_update_nodes = AsyncMock(return_value=True)
         graph_provider.update_node = AsyncMock(return_value=True)
         graph_provider.write_attempt_start = attempt_start_via(graph_provider)
+        graph_provider.update_node_fields_if_match = held_write_via(graph_provider)
         graph_provider.find_duplicate_records = AsyncMock(return_value=[])
         graph_provider.accepts_owed_copy_fields = AsyncMock(return_value=True)
 
@@ -353,6 +354,7 @@ async def test_statuses_track_active_parse_and_index_phases() -> None:
         return True
 
     graph_provider.update_node = AsyncMock(side_effect=_capture_update)
+    graph_provider.update_node_fields_if_match = held_write_via(graph_provider)
 
     graph_provider.write_attempt_start = attempt_start_via(graph_provider)
 
@@ -561,6 +563,7 @@ async def test_apple_double_sidecar_does_not_complete_if_status_write_fails() ->
     graph_provider.batch_update_nodes = AsyncMock(return_value=True)
     graph_provider.find_duplicate_records = AsyncMock(return_value=[])
     graph_provider.update_node = AsyncMock(return_value=False)  # simulate write failure
+    graph_provider.update_node_fields_if_match = held_write_via(graph_provider)
 
     ep = _make_event_processor(
         parsing_client=parsing_client,

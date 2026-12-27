@@ -102,11 +102,19 @@ class MemoryProjector:
     # -- one wake-up -----------------------------------------------------------------------------------------
 
     async def catch_up(self, org_id: str, partition: PartitionKey) -> PassResult:
-        """Bring one partition up to the authority's current ``seq``: the changes since its watermark, or a full pass."""
+        """Bring one partition up to the authority's current ``seq``: the changes since its watermark, or a full pass.
+
+        A wake-up is a hint (unsigned while ENVELOPE_SIGN is off): a partition without a watermark that the authority never
+        marked (``seq`` 0) gets no pass and no state, so a forged key cannot make one. Node marks a partition before it sends
+        its first wake-up. Points held under such a key are the round's sweep's."""
+        mark = await self._watermarks.get(self._index.collection, org_id, partition)
+        if mark is None:
+            first = await self._authority.changes_since(org_id, partition, 0)
+            if first is not None and first.seq == 0:
+                return PassResult(complete=True)
         await self._index.ensure(org_id, self._embedder.dimension, self._embedder.model)
         fence = await self._index.fence()
         generation = await self._index.generation(org_id)
-        mark = await self._watermarks.get(self._index.collection, org_id, partition)
         if mark is None or mark.epoch != fence.token or mark.generation != generation:
             return await self.reconcile(org_id, partition)
         feed = await self._authority.changes_since(org_id, partition, mark.seq)

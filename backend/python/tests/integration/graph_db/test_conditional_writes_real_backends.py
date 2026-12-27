@@ -228,6 +228,39 @@ async def test_update_node_fields_if_match_can_expect_a_nested_value(graph) -> N
     await expect_a_nested_value_as_read(provider, f"{run}-nested")
 
 
+async def expect_the_key_it_reads_back(provider: IGraphDBProvider, key: str) -> None:
+    """An expected ``_key`` is the document's key, whatever name the store keeps it under."""
+    await _seed(provider, key)
+    node = {"id": key, "switchSeq": 1, "documentId": "node"}
+    for wrong in ({"_key": "other"}, {"_key": None}):
+        assert not await provider.update_node_fields_if_match(key, MAPPING, {"documentId": "stale"}, wrong)
+        assert await provider.update_nodes_fields_if_match(MAPPING, [(key, {"documentId": "stale"}, wrong)]) == []
+        assert not await provider.update_node_if_match(key, MAPPING, node, "switchSeq", 1, expected=wrong)
+        assert not await provider.delete_node_if_match(key, MAPPING, wrong)
+    assert (await _stored(provider, key))["documentId"] == "seed"
+    right = {"_key": key}
+    assert await provider.update_node_fields_if_match(key, MAPPING, {"documentId": "fields"}, right)
+    assert await provider.update_nodes_fields_if_match(MAPPING, [(key, {"documentId": "rows"}, right)]) == [key]
+    assert await provider.update_node_if_match(key, MAPPING, node, "switchSeq", 1, expected=right)
+    assert await provider.delete_node_if_match(key, MAPPING, right)
+    record = f"{key}-r"
+    await provider.batch_upsert_nodes([{
+        "id": record, "orgId": key, "recordName": "r", "externalRecordId": record, "recordType": "FILE", "origin": "CONNECTOR",
+        "connectorName": "NOTION", "connectorId": "c", "version": 0, "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        "indexingStatus": "QUEUED"}], CollectionNames.RECORDS.value)
+    try:
+        for wrong in ({"_key": "other"}, {"_key": None}):
+            assert not await provider.write_attempt_start(record, {"indexingStatus": "IN_PROGRESS"}, expected=wrong)
+        assert await provider.write_attempt_start(record, {"indexingStatus": "IN_PROGRESS"}, expected={"_key": record})
+    finally:
+        await provider.delete_nodes([record], CollectionNames.RECORDS.value)
+
+
+async def test_a_conditional_write_can_expect_the_key_it_reads_back(graph) -> None:
+    provider, run = graph
+    await expect_the_key_it_reads_back(provider, f"{run}-key")
+
+
 def _skill(run: str, key: str, generation: str | None, updated_at: int = 1) -> dict:
     node = {
         "orgId": run, "name": key, "description": "d", "content": "c", "status": "active",

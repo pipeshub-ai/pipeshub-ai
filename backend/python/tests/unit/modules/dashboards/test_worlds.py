@@ -217,8 +217,6 @@ async def test_a_file_has_no_status_and_does_not_say_its_labels(
     assert (await ask(monkeypatch, records, tile, request))[1].total == total
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "the record query says for each condition how many records it could not judge, not how many there are in all"))
 async def test_a_tile_over_the_record_query_says_how_many_records_two_conditions_could_not_judge() -> None:
     records = worlds.tickets("odd", 1, status=w.UNMAPPED_STATUS, category=None) + [w.as_file(r) for r in worlds.tickets("file", 1)]
     tile = t.Tile(t.NUMBER, ({"field": "state_category", "in": ["open"]}, {"not": {"field": "labels", "in": ["alpha"]}}))

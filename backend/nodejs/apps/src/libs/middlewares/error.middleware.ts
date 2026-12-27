@@ -6,6 +6,7 @@ import {
   ErrorMetadata,
   logMessageOf,
   withCause,
+  withLogMessage,
 } from '../errors/base.error';
 import {
   REASON_CODE_PATTERN,
@@ -17,9 +18,11 @@ import {
   ExpectedRefusalError,
   HttpError,
   LargePayloadError,
+  ServiceUnavailableError,
   UnsupportedMediaTypeError,
 } from '../errors/http.errors';
 import { DomainHttpError } from '../errors/domain-http.error';
+import { StoreRecordRefused } from '../config/store-record';
 import { publicFieldErrors } from '../utils/field-errors';
 import { isClientSafeError, isReaderWritten } from '../errors/reader-friendly';
 import { jsonResponse } from '../utils/error.middleware.utils';
@@ -127,6 +130,22 @@ function multipartError(error: Error): HttpError | null {
     : null;
 }
 
+const SETTINGS_REFUSED_MESSAGE =
+  "PipesHub cannot use this install's settings store right now. Please ask your admin for help: restarting PipesHub shows in its log what is wrong and what to do.";
+
+/**
+ * Maps a refusal of the settings store, reached while the app runs, to 503. Its message is written for whoever starts
+ * the app (settings to set, codes), so the client gets a fixed sentence and the log the first line.
+ */
+function settingsRefusedError(error: Error): HttpError | null {
+  if (!(error instanceof StoreRecordRefused)) return null;
+  const refusal = new ServiceUnavailableError(SETTINGS_REFUSED_MESSAGE);
+  return withLogMessage(
+    withCause(refusal, error),
+    error.message.split('\n', 1)[0] ?? '',
+  );
+}
+
 const omitAccessNotices = (
   metadata: ErrorMetadata | undefined,
 ): ErrorMetadata | undefined => {
@@ -227,6 +246,7 @@ export class ErrorMiddleware {
             : (bodyParserError(error) ??
               malformedPathError(error) ??
               multipartError(error) ??
+              settingsRefusedError(error) ??
               unansweredCallError(error));
         // Logged even when the response has started (a stream that failed
         // midway): controllers no longer log what they pass on.

@@ -65,6 +65,7 @@ import {
 import {
   advertisedNodeCapabilities,
   MEMORY_PACKET_FEATURE,
+  MEMORY_STANDING_FEATURE,
 } from '../../../src/modules/agent-harness/domain/node-capabilities';
 import type { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import { actorOnlyApprovers } from '../../../src/modules/agent-harness/ports/approver-directory';
@@ -282,6 +283,19 @@ describe('harness edition extension point', () => {
       const bound = new Container();
       bound.bind(AGENT_HARNESS_MEMORY_PACKET).toConstantValue({});
       expect(nodeCapabilitiesOf(bound).features).to.include(MEMORY_PACKET_FEATURE);
+    });
+
+    it('names memory_standing only while the deployment turned it on (memory v2 F)', () => {
+      const before = process.env.HARNESS_MEMORY_STANDING;
+      try {
+        delete process.env.HARNESS_MEMORY_STANDING;
+        expect(nodeCapabilitiesOf(new Container()).features).to.not.include(MEMORY_STANDING_FEATURE);
+        process.env.HARNESS_MEMORY_STANDING = 'true';
+        expect(nodeCapabilitiesOf(new Container()).features).to.include(MEMORY_STANDING_FEATURE);
+      } finally {
+        if (before === undefined) delete process.env.HARNESS_MEMORY_STANDING;
+        else process.env.HARNESS_MEMORY_STANDING = before;
+      }
     });
 
     it('binds no run placement and no model placement source by default', () => {

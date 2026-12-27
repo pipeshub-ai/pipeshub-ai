@@ -18,6 +18,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
+import { emulateTouchScreen } from '../helpers/touch.helper';
 
 const SESSION_ID = 'conv-bgui6';
 const REQUEST = 'run-bgui6-request';
@@ -219,6 +220,8 @@ async function mockBackend(page: Page): Promise<{ requestReads: number }> {
     window.localStorage.setItem('jwt_refresh_token', access);
   }, [token]);
   await page.route('**/api/**', (route) => json(route, {}));
+  // No licence notice: the catch-all's `{}` is not a notice, and the page's banner reads `connectors` from it.
+  await page.route('**/api/v1/license/notice', (route) => json(route, { error: { message: 'Not found' } }, 404));
   await page.route('**/socket.io/**', (route) => route.abort());
   await page.route('**/api/v1/configurationManager/platform/feature-flags/effective', (route) =>
     json(route, { featureFlags: {}, agentHarness: { useHarness: true, harnessMajor: 2, reason: 'enabled', resumeInFlightRuns: true, harnessOn: true } }),
@@ -304,6 +307,7 @@ const LOOKS = [
 
 async function look(page: Page, l: (typeof LOOKS)[number]): Promise<void> {
   await page.setViewportSize(l.viewport);
+  if (l.viewport.width < 500) await emulateTouchScreen(page);
   await page.emulateMedia({ colorScheme: l.dark ? 'dark' : 'light' });
   await page.addInitScript((d) => localStorage.setItem('pipeshub-theme-preference', d ? 'dark' : 'light'), l.dark);
 }

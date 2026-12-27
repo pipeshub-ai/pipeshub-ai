@@ -16,6 +16,7 @@ from app.agents.actions.knowledge_graph.ops import entity_filters, people
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
 from app.agents.actions.knowledge_graph.ops.people import execute_find_records_by_person
 from app.modules.retrieval.entity_permissions import EntityAccessContext, _person_ref
+from tests.support.cursor_config import cursor_config
 
 from .test_access import APP, rec
 from .test_access import w as w
@@ -63,7 +64,8 @@ async def world(w: World, pg_db, monkeypatch: pytest.MonkeyPatch) -> World:
 
 
 async def ask(world: World, who: str, **kw: Any) -> str:  # noqa: ANN401
-    ok, text = await execute_find_records_by_person({"org_id": world.org, "user_id": "u", "user_email": "me@acme.test", "graph_provider": world.p}, who, **kw)
+    state = {"org_id": world.org, "user_id": "u", "user_email": "me@acme.test", "graph_provider": world.p, "config_service": cursor_config()}
+    ok, text = await execute_find_records_by_person(state, who, **kw)
     assert ok, text
     return text
 

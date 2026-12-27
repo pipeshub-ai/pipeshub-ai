@@ -859,6 +859,10 @@ measured pilot cost.
 
 Not built in full. The decisions land as separate build PRs, one slice at a time; this section records them as they merge.
 
+- **D5, in part** (memory v2 F, behind `HARNESS_MEMORY_STANDING`): what may become standing, not the `profile` kind or
+  its bound. A run's proposals wait for the person before any later run is given them, and quoted or pasted text
+  cannot write one. Recorded under ADR-MEM-06, "As built".
+
 ## Deviations
 
 None yet.
