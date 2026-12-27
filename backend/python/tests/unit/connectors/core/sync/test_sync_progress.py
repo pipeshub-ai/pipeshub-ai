@@ -610,6 +610,34 @@ async def test_a_first_sync_is_announced_once_everything_is_searchable() -> None
     assert "1,200" in sent["message"]
 
 
+async def test_a_source_its_client_has_sent_nothing_to_is_announced_only_once_its_files_are_indexed() -> None:
+    from app.connectors.core.sync.first_sync_watch import check_first_syncs
+
+    empty, notifications = json.dumps({Keys.NOTHING_SENT_YET: True}), AsyncMock()
+    gp = _watch_provider(_ready_app(name="shop", **{Keys.LAST_SYNC_SUMMARY: empty}), {})
+    assert await check_first_syncs(gp, notifications, _LOG) == []
+    gp.update_node_fields_if_match.assert_not_awaited()  # still "being set up"
+    notifications.publish_notification.assert_not_awaited()
+
+    # The files arrive: the next run has no such summary. First they are indexed, then it is announced.
+    arrived = _ready_app(name="shop", **{Keys.LAST_SYNC_SUMMARY: None})
+    assert await check_first_syncs(_watch_provider(arrived, {"QUEUED": 3}), notifications, _LOG) == []
+    assert await check_first_syncs(_watch_provider(arrived, {}), notifications, _LOG) == ["c1"]
+    sent = notifications.publish_notification.await_args.kwargs
+    assert sent["title"] == "shop is ready"
+    assert sent["message"] == "1,200 items from shop are now searchable."
+
+
+async def test_a_finished_first_sync_with_nothing_searchable_is_still_announced() -> None:
+    """Another connector that finds nothing, or pushed files that all failed: nobody waits without a word."""
+    from app.connectors.core.sync.first_sync_watch import check_first_syncs
+
+    gp, notifications = _watch_provider(_ready_app(), {}), AsyncMock()
+    gp.count_connector_records_by_status = AsyncMock(return_value={})
+    assert await check_first_syncs(gp, notifications, _LOG) == ["c1"]
+    assert "found nothing to make searchable" in notifications.publish_notification.await_args.kwargs["message"]
+
+
 async def test_a_limited_connector_is_announced_to_its_creator_only() -> None:
     """Nobody else can search it, so nobody else is told that it is searchable."""
     from app.connectors.core.sync.first_sync_watch import check_first_syncs
