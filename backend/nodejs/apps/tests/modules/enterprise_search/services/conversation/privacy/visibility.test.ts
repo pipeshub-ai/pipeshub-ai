@@ -386,6 +386,38 @@ describe('the reader check: who may see an answer', () => {
       expect(bob.row.content).to.not.equal('From your tracker.')
     })
 
+    for (const threadText of ['own', 'after'] as const)
+      it(`an answer given from a thread stays with who asked, whichever way the page judges it (${threadText})`, async () => {
+        const rows = [
+          answer('From the thread.', { threadText }, {}),
+          answer('From the thread.', { threadText }, { complete: false, incomplete: ['harness_label_incomplete'] }),
+          answer('From the thread.', { threadText }, null),
+        ]
+        for (const row of rows) {
+          const carol = await viewOf(CAROL, row, false)
+          expect(carol.verdict).to.include({ verdict: 'hidden', reason: 'label_incomplete' })
+          expect(JSON.stringify(carol.row)).to.not.include('From the thread.')
+          const dana = await viewOf(DANA, row, false)
+          expect(dana.row.content).to.equal('From the thread.')
+        }
+        // With no label at all, the labels' own way of judging leaves it to the per-record view as well.
+        const old = await viewOf(CAROL, rows[2]!, true)
+        expect(old.verdict?.verdict).to.equal('hidden')
+      })
+
+    it('while what a row came with cannot be read, only who asked is shown it', async () => {
+      const row = answer('R says revenue grew.', { cited: [R] }, {})
+      const w = world([row])
+      w.deps.strictLabels = async () => false
+      w.deps.labels = async () => {
+        throw new Error('no read')
+      }
+      const seen = async (who: string) =>
+        (await readerView(reader(who), session, [row], { deps: w.deps, member: true, perRecordView: byCited(who), perRecordFor: unlabelledAnswers }))
+      expect((await seen(CAROL)).verdicts.get(String(row._id))?.verdict).to.equal('unchecked')
+      expect(((await seen(DANA)).rows[0] as { content?: string }).content).to.equal('R says revenue grew.')
+    })
+
     it('a stale label (text changed behind it) still hides it', async () => {
       const a = answer('Original.', { cited: [R] }, {})
       const carol = await viewOf(CAROL, { ...a, content: 'Changed by a write that bypassed the save.' }, false)

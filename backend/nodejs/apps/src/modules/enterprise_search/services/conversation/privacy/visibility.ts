@@ -293,6 +293,11 @@ export interface ReaderRow {
   answersCard?: unknown;
   /** The agents the row is kept to the users of (`agentUsersOnlyOf`). */
   agentUsersOnly?: unknown;
+  /**
+   * An answer to a question asked in a thread (`own`), or one given after such a question in the chat (`after`);
+   * `unread`: the read that says so failed. No store holds it: `VisibilityDeps.labels` sets it on what it read.
+   */
+  threadText?: 'own' | 'after' | 'unread';
   /** What the earlier answers its run was given used (`sources-given.ts`). */
   sourcesGiven?: unknown;
 }
@@ -2057,6 +2062,10 @@ class Judge {
         this.askerOf(row) === this.reader.userId
       )
         continue;
+      if (row.threadText !== undefined) {
+        this.legacyText.set(id, 'parent');
+        continue;
+      }
       wanted.set(id, row);
     }
     if (wanted.size === 0) return;
@@ -2521,6 +2530,16 @@ class Judge {
         : 'parent';
     }
     const { label, state, short } = versionAt(row, ver, own);
+    // An answer given from a thread, or after one, stays with who asked where its label is not what decides: the
+    // per-record view knows records only.
+    if (
+      !isAsker &&
+      own &&
+      row.threadText !== undefined &&
+      (state === 'legacy' ||
+        (this.opts.perRecordOthers === true && this.opts.forModel !== true))
+    )
+      return row.threadText === 'unread' ? 'unchecked' : 'label_incomplete';
     // With group chats off, another person's answer reads as before group chats: by the per-record view (the records
     // it cited and read), never by what its label says it used or built on. What a turn's model is given keeps the label.
     if (
@@ -4045,6 +4064,7 @@ const rowDigest = (row: ReaderRow, asker: string | undefined): string =>
     row.consent ?? null,
     row.consentTo ?? null,
     asker ?? null,
+    ...(row.threadText === undefined ? [] : [row.threadText]),
     // Its steps are in the hash above.
     row.sourcesRead ?? null,
   ]);
@@ -4076,6 +4096,7 @@ const withStoredLabel = (
         ...(stored.agentUsersOnly !== undefined && {
           agentUsersOnly: stored.agentUsersOnly,
         }),
+        threadText: stored.threadText,
         ...(isCopy(stored) && { sharedFrom: stored.sharedFrom }),
         // The stored text's own, like its label; both named, so none stored is known to be none.
         sourcesRead: stored.sourcesRead,
@@ -4105,7 +4126,10 @@ const storedLabelsOf = async (
       ...new Set(rows.map((r) => idOf(r._id) as string)),
     ]);
   } catch {
-    stored = new Map();
+    return rows.map((row) => ({
+      ...withStoredLabel(row, undefined),
+      threadText: 'unread' as const,
+    }));
   }
   return rows.map((row) =>
     withStoredLabel(row, stored.get(idOf(row._id) as string)),
