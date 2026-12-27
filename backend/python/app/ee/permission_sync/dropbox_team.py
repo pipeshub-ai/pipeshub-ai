@@ -1169,8 +1169,14 @@ class DropboxPermissionsMixin:
 
         self.logger.debug(f"Permissions updated for {record_update.record.record_name}")
         await self._handle_record_updates(record_update)
-        # A record in the trash may be left as it is by the write, and a restore brings back its stored grants.
-        return record_update.new_permissions is not None and is_live_record(record)
+        if record_update.new_permissions is None:
+            return False
+        # Asked after the write, which leaves a record in the trash as it is, also one put there meanwhile: a restore
+        # brings back its stored grants. One that is gone has none left to correct.
+        stored = await self.data_entities_processor.get_record_by_external_id(
+            self.connector_id, record.external_record_id, raise_on_error=True,
+        )
+        return stored is None or is_live_record(stored)
 
     async def _retry_owed_file_member_reads(self, file_ids: Iterable[str]) -> list[str]:
         """Read again the members of the files an earlier run could not re-read after a sharing event.

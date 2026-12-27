@@ -1663,7 +1663,13 @@ async def _run_on_mariadb(sql: str) -> tuple[dict, AsyncMock]:
     "SELECT 1 AS a /*!50000INTO OUTFILE '/tmp/x' */",
     "SELECT 1 AS a /*M!100000INTO OUTFILE '/tmp/x' */",
     "SELECT /*! 1 */ AS a",
-], ids=["versioned-comment", "mariadb-versioned-comment", "no-version"])
+    "SELECT 1 # '\n /*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 1 -- '\n /*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 1 /* ' */ /*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 'a\\' /*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 1--'x' /*!50000INTO OUTFILE '/tmp/x' */",
+], ids=["versioned-comment", "mariadb-versioned-comment", "no-version", "quote-in-hash-comment", "quote-in-line-comment",
+        "quote-in-block-comment", "backslash", "minus-minus"])
 async def test_mariadb_comment_that_runs_as_code_is_refused(sql: str) -> None:
     result, build = await _run_on_mariadb(sql)
     assert result["ok"] is False
@@ -1676,7 +1682,9 @@ async def test_mariadb_comment_that_runs_as_code_is_refused(sql: str) -> None:
     "SELECT a FROM t LIMIT 5",
     "SELECT a /* the name */ FROM t LIMIT 5",
     "SELECT `a#b` FROM `order-items` WHERE c = '#1' LIMIT 5",
-], ids=["plain", "plain-comment", "hash-in-quotes"])
+    "SELECT '/*!' AS marker",
+    "SELECT 1 -- see /*! in the manual",
+], ids=["plain", "plain-comment", "hash-in-quotes", "marker-in-quotes", "marker-in-comment"])
 async def test_mariadb_plain_reads_still_go_through(sql: str) -> None:
     _, build = await _run_on_mariadb(sql)
     build.assert_awaited_once()

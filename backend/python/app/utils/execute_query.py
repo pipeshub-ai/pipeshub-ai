@@ -322,13 +322,21 @@ def _is_query_safe(query: str) -> tuple[bool, str]:
     return True, ""
 
 
+# What MariaDB does not run: quoted text, line comments and plain block comments. Read in one pass, so that a quote inside
+# a comment, or a comment mark inside quotes, opens nothing.
+_MARIADB_INERT_RE = re.compile(
+    r"""'(?:[^']|'')*+'|"(?:[^"]|"")*+"|`(?:[^`]|``)*+`|\#[^\n]*|--(?=\s|$)[^\n]*|/\*(?!!|M!).*?\*/""", re.DOTALL,
+)
+
+
 def _has_versioned_comment(statement: str) -> bool:
     """Whether *statement* holds a comment that MariaDB runs as code (``/*! */``, ``/*M! */``).
 
-    ``_is_query_safe`` looks for whole words, and a version number right before a word hides it from that check.
+    ``_is_query_safe`` looks for whole words, and a version number right before a word hides it from that check. A
+    backslash can move the end of a quote, so text with one is judged as written.
     """
-    lowered = statement.lower()
-    return "/*!" in lowered or "/*m!" in lowered
+    code = statement if "\\" in statement else _MARIADB_INERT_RE.sub(" ", statement)
+    return "/*!" in code or "/*M!" in code
 
 
 def _results_to_markdown(columns: List[str], rows: List[tuple]) -> str:

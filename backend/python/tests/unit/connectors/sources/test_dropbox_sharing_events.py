@@ -206,6 +206,23 @@ class TestFileThatCouldNotBeReadAgain:
         assert not connector._health.complete
 
     @pytest.mark.asyncio
+    async def test_a_file_put_in_the_trash_during_the_read_stays_queued(self, connector, source, saved) -> None:
+        saved.update({"cursor": "c2", "pendingFileMemberReads": ["id:single"]})
+        processor = connector.data_entities_processor
+        stored = processor.get_record_by_external_id.return_value
+
+        async def trashed_meanwhile(_records: list) -> None:
+            # The write passes over a record in the trash without raising.
+            stored.is_deleted = True
+
+        processor.on_new_records.side_effect = trashed_meanwhile
+
+        await connector._sync_sharing_changes_with_cursor("key", "c2")
+
+        processor.on_new_records.assert_awaited_once()
+        assert saved["pendingFileMemberReads"] == ["id:single"]
+
+    @pytest.mark.asyncio
     async def test_a_member_who_can_still_open_it_is_found_after_those_who_cannot(self, connector, source, saved) -> None:
         saved.update({"cursor": "c2", "pendingFileMemberReads": ["id:single"]})
         connector.data_entities_processor.get_record_by_external_id.return_value.external_record_group_id = "ns-1"
