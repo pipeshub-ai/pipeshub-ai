@@ -175,13 +175,7 @@ def session_branch(session_id: str) -> str:
 
 
 def _destination(checkout: GitCheckout, access: GitAccess) -> EgressDestination:
-    return EgressDestination(
-        checkout.host,
-        (checkout.port,),
-        upstream=checkout.upstream,
-        git=access,
-        https=checkout.tls and checkout.port != 443,
-    )
+    return EgressDestination(checkout.host, (checkout.port,), upstream=checkout.upstream, git=access)
 
 
 async def phase_credential(checkout: GitCheckout, phase: GitPhaseName, placeholder: str) -> str | None:
