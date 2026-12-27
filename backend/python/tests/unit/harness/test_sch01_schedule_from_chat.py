@@ -471,7 +471,7 @@ def test_sch01_its_result_carries_no_record_content() -> None:
     assert tool_kind(SCHEDULE_CREATE_TOOL) == "none"
 
 
-# What Node's ``assertCron`` (cron-parser 5.10.7, five fields, minute/hour digits only, 50 slots at least five minutes
+# What Node's ``assertCron`` (cron-parser 5.10.1, five fields, minute/hour digits only, 50 slots at least five minutes
 # apart) answered for each expression: ``True`` it makes the schedule, ``False`` it refuses it. Recorded from Node; the
 # parity test below asks it again when the Node workspace is installed.
 NODE_CRON_VERDICTS: dict[str, bool] = {
