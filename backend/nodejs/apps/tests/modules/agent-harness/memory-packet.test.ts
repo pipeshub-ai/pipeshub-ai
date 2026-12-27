@@ -109,7 +109,7 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
     return contentKey;
   };
 
-  const service = (run: { agentKey?: string; owner?: string } = {}): MemoryPacketService => {
+  const service = (run: { agentKey?: string; owner?: string; publishedBy?: string } = {}): MemoryPacketService => {
     const gate = new MemoryServeGate({
       conversations,
       settings: { read: async () => policy },
@@ -141,7 +141,11 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
                 },
                 agentDefinition:
                   run.agentKey !== undefined
-                    ? { definitionVersion: 2, ...(run.owner !== undefined && { owner: run.owner }) }
+                    ? {
+                        definitionVersion: 2,
+                        ...(run.owner !== undefined && { owner: run.owner }),
+                        ...(run.publishedBy !== undefined && { publishedBy: run.publishedBy }),
+                      }
                     : null,
               } as never),
       },
@@ -234,12 +238,18 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
     expect(answer).to.deep.equal({ outcome: 'checked', seq: 7, parts: [] });
   });
 
-  it("the person's own saved agent is given their words: the gate is told who owns the agent", async () => {
+  it("the person's own saved agent is given their words: the gate is told who owns and who published it", async () => {
     const mine = said('m1', 'old-chat', 'mine to see');
-    const own = await service({ agentKey: 'travel-bot', owner: ALICE }).serve(ORG, 'run-1', [mine]);
+    const own = await service({ agentKey: 'travel-bot', owner: ALICE, publishedBy: ALICE }).serve(ORG, 'run-1', [mine]);
     expect(own.outcome === 'checked' && own.parts.map((p) => p.contentKey)).to.deep.equal([mine]);
-    const theirs = await service({ agentKey: 'travel-bot', owner: BOB }).serve(ORG, 'run-1', [mine]);
-    expect(theirs).to.deep.equal({ outcome: 'checked', seq: 7, parts: [] });
+    const empty = { outcome: 'checked', seq: 7, parts: [] };
+    expect(await service({ agentKey: 'travel-bot', owner: BOB, publishedBy: BOB }).serve(ORG, 'run-1', [mine])).to.deep.equal(empty);
+    // Handed over to alice: she owns it, but the running version is bob's.
+    expect(
+      await service({ agentKey: 'travel-bot', owner: ALICE, publishedBy: BOB }).serve(ORG, 'run-1', [mine]),
+      'inherited',
+    ).to.deep.equal(empty);
+    expect(await service({ agentKey: 'travel-bot', owner: ALICE }).serve(ORG, 'run-1', [mine]), 'no publisher').to.deep.equal(empty);
   });
 
   it('memory off for the org, the run\'s conversation or a refused person is off, never an empty serve', async () => {

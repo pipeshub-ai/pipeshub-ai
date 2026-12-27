@@ -121,6 +121,9 @@ export const agentRunDefinitionSchema = z.object({
   // The agent's owner by user id (CPD-7): what they put on the agent is shared with whoever runs it.
   // Absent from an older authority, or when the creator cannot be read: nothing is shared through it.
   owner: z.string().min(1).max(128).optional(),
+  // Who published this version, by user id (ADR-MEM-06 E7): the owner's memory reaches the agent only when they did.
+  // Absent for a migrated version and from an older authority: then only an opt-in lets it in.
+  publishedBy: z.string().min(1).max(128).optional(),
   // The model each sub-agent role calls (MA1); `default` is every role without its own entry.
   // Absent from an older authority: every child calls its parent's model.
   roleModels: z

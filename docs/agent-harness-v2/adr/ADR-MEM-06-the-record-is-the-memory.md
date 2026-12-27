@@ -346,8 +346,13 @@ Invariants, each checked at the moment of serving:
 - Export and the Memories page show a person their own statements and feed no model; there the author is enough.
   They are not run recall and never call the serve gate, which answers "off" for a paused person and needs the
   run's conversation: pause keeps a person's memories for them to see, edit and delete.
-- Person memory reaches a run of an agent the person did not author only if the person turned that on for the
-  agent. The built-in assistant is always allowed. Consent is asked again when someone other than the consented
+- Person memory reaches a run of an agent only if the person owns the agent and published the version that is
+  running, or turned that on for the agent as it is now; a version with no recorded publisher counts as published by
+  someone else. Owning alone is not enough: a member's removal hands their agents to an heir and publishes nothing,
+  so the heir's memory stays out of instructions they did not write. An owner whose running version names no
+  publisher (one migrated from before versions) gets their memory there once they publish a version of their own:
+  a save that changes the agent, since a save that changes nothing publishes no version (PR #9251). The built-in
+  assistant is always allowed. Consent is asked again when someone other than the consented
   author edits the agent's instructions.
 - A batched read of the conversation store (messages before sessions where they are separate reads, so a change
   between them is seen in its newer state) confirms that a holder's part version is current, in a
