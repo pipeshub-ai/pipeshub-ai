@@ -8976,8 +8976,13 @@ class DataSourceEntitiesProcessor:
                      If not provided, a new transaction will be created.
 
         Returns:
-            True when every grant of the group is now the user's (or it had none); False when the
-            user is not found in this org or a grant could not be moved, so the group must be kept.
+            True when the group may go: every grant of it whose node exists is now the user's (or it had none).
+            A grant is written only after its node, so one whose node is missing outlived a deletion: it opens
+            nothing and goes with the group (a record in the trash still has its node, and one made again is
+            written with the grants its source lists then). False when the user is not found in this org or a
+            grant could not be moved, so the group must be kept.
+
+        Raises when the grants, or which of their nodes exist, could not be read: nothing is moved then.
         """
         if await self.skips_permission_writes(connector_id):
             return False
@@ -9114,7 +9119,7 @@ class DataSourceEntitiesProcessor:
         new_permission_edges = [e for e in new_permission_edges if e["to_id"] in there[e["to_collection"]]]
         if gone := migrated_count - len(new_permission_edges):
             migrated_count -= gone
-            self.logger.info(f"Left out {gone} permission(s) of group {group_id}: what they were for is gone")
+            self.logger.info("Permissions into missing nodes were not moved", extra={"group_id": group_id, "skipped_count": gone})
 
         # Batch create all new permission edges
         if new_permission_edges:
@@ -9143,7 +9148,7 @@ class DataSourceEntitiesProcessor:
 
         This method:
         1. Finds the group by external ID
-        2. Migrates all permissions from group to user
+        2. Migrates all permissions from group to user (one into a node that is gone goes with the group)
         3. Deletes the group
         All in a single transaction.
 

@@ -573,6 +573,7 @@ class TestMigrateGroupPermissionsToUser:
         assert await proc.migrate_group_permissions_to_user("group-1", "alice@x.com", "conn-1", tx) is True
         (edges,), _ = tx.batch_create_edges.await_args
         assert [(e["to_collection"], e["to_id"]) for e in edges] == [(records, "there")]
+        proc.logger.info.assert_called_once_with("Permissions into missing nodes were not moved", extra={"group_id": "group-1", "skipped_count": 2})
 
     @pytest.mark.asyncio
     async def test_an_unread_node_list_moves_nothing(self) -> None:
