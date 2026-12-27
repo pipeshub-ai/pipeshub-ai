@@ -375,6 +375,8 @@ class Tx:
                 call.set_rows(result)
         except BaseException as e:  # a cancelled statement also aborts the transaction; it is no failed query and writes nothing
             self.failed = True
+            if _UNDO in sql:
+                self.statement_limit_ms = None      # the owed rollback may not have run: what it puts back is not known
             if isinstance(e, Exception):
                 mapped = self._db.map_error(e, self)
                 self._record(op, site, t0, mapped, getattr(e, "sqlstate", None))
@@ -481,13 +483,13 @@ class Tx:
         """
         if not _IDENT.fullmatch(name):
             raise ValueError(f"invalid savepoint name {name!r}")
+        if prelude is not None:
+            self._check_usage(prelude)      # a refusal must come before the owed rollback is taken: it would never be sent
         back = ""
         if self.owed is not None and not self.owed[1]:      # no values to bind: it goes in the same message
             back, self.owed = f"{self.owed[0]}; ", None
         if prelude is None:
             await self._run("execute", f"/* pipeshub:kernel.savepoint */ {back}SAVEPOINT {name}", internal=True)
-        else:
-            self._check_usage(prelude)
         mark, limit_ms = len(self.before_commit), self.statement_limit_ms      # the limit a rollback of the block puts back
         try:
             if prelude is not None:      # inside the block: a prelude that fails is rolled back to the savepoint, as a statement of the body is

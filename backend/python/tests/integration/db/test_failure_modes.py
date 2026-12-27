@@ -256,6 +256,22 @@ async def test_a_limit_a_deadline_set_in_a_released_block_stays_in_force(env, ma
             assert await _limit_ms(tx) == tx.statement_limit_ms == inside      # outside the deadline nothing sets it again
 
 
+async def test_a_refused_prelude_does_not_keep_an_undone_blocks_settings(env, make) -> None:
+    """The discarded block's rollback is owed to the next statement, and a savepoint refused before anything is sent must not lose it."""
+    db = await make("indexing")
+    sorts = "SELECT current_setting('enable_sort')"
+    with as_org(ORGS[0]), store_deadline(time.monotonic() + 60):
+        async with db.uow(timeout_ms=5_000, pool_wait_ms=30_000) as tx:
+            own, sort = await _limit_ms(tx), await tx.fetchval(sorts)
+            async with tx.savepoint("s1", discard=True):
+                await tx.execute("SELECT set_config('statement_timeout', '20s', true), set_config('enable_sort', 'off', true)")
+            with pytest.raises(UowUsageError):
+                async with tx.savepoint("s2", prelude="COMMIT", discard=True):
+                    pass
+            assert await _limit_ms(tx) == tx.statement_limit_ms == own <= 5_000
+            assert await tx.fetchval(sorts) == sort == "on"
+
+
 async def test_a_deadline_never_raises_a_shorter_limit_a_block_set(env, make) -> None:
     db = await make("indexing")
     with as_org(ORGS[0]):
