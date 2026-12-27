@@ -2165,6 +2165,58 @@ describe('Application', () => {
       }
     });
 
+    // an etcd that hangs is not one the operator has stopped: settings only it holds would be left behind for good
+    describe('an etcd that takes connections and never answers', () => {
+      const hangs = () => {
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype;
+        (proto.isEtcdAvailable as sinon.SinonStub).rejects(new kvMigrationModule.EtcdLost('no answer'));
+      };
+
+      it('stops a start on a Redis that has settings, and records nothing', async () => {
+        hangs();
+        const message = await refused();
+        expect(message).to.contain('does not answer').and.contain('no answer').and.contain('ETCD_URL').and.contain('kv-etcd');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      it('stops it where an earlier copy went outside the namespace', async () => {
+        process.env.REDIS_KEY_NAMESPACE = 'one';
+        etcd(true, false, true);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype;
+        (proto.isEtcdAvailable as sinon.SinonStub).rejects(new kvMigrationModule.EtcdLost('no answer'));
+        sandbox.stub(proto, 'copiedOutsideNamespace').resolves(true);
+        sandbox.stub(proto, 'isCopyUnfinished').resolves(false);
+        expect(await refused()).to.contain('does not answer');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      it('gives the code that leaves etcd where the record names etcd', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        hangs();
+        expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=');
+        expect(recorded()).to.contain('key-value=etcd');
+      });
+
+      it('says that a copy is unfinished where one is', async () => {
+        hangs();
+        sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(true);
+        expect(await refused()).to.contain('started and not finished');
+      });
+
+      it('says that the settings are still in etcd where Redis has none', async () => {
+        entry = null;
+        hangs();
+        expect(await refused()).to.contain('still in etcd');
+      });
+
+      it('is not asked once the copy is done', async () => {
+        hangs();
+        flagRead().resolves(true);
+        expect(await refused()).to.equal('');
+      });
+    });
+
     it('leaves a conflict to the one message the start stops with', async () => {
       sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isEtcdAvailable').resolves(true);
       flagRead();

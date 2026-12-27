@@ -13,6 +13,7 @@ import {
   checkAndMigrateIfNeeded,
   MIGRATION_FLAG_KEY,
   GENERATED_KEYS,
+  EtcdLost,
 } from '../../../../src/libs/keyValueStore/migration/kvStoreMigration.service'
 
 /**
@@ -205,6 +206,19 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
           expect(await service.isEtcdAvailable()).to.equal(false)
         })
 
+      // the call then ends at its time limit too, as with an etcd that hangs, but no connection is ever made
+      it('is false where a call ends at its limit and nothing takes a connection', async () => {
+        sinon.stub(etcd3, 'Etcd3').callsFake(
+          () =>
+            ({
+              maintenance: { status: sinon.stub().rejects(new etcd3.GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED')) },
+              close: sinon.stub(),
+            }) as any,
+        )
+        const service = new KVStoreMigrationService({ ...mockConfig, etcd: { host: '127.0.0.1', port: 1 } })
+        expect(await service.isEtcdAvailable()).to.equal(false)
+      })
+
       it('should return false when etcd is not available', async () => {
         sinon.stub(etcd3, 'Etcd3').callsFake(
           () =>
@@ -331,9 +345,18 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
           server.close()
         })
 
-        it('is not available', async () => {
-          expect(await hanging().isEtcdAvailable()).to.equal(false)
+        // "not available" lets a start go on with what Redis holds: this etcd may hold settings Redis lacks
+        it('is told apart from an etcd that is not there', async () => {
+          const error = await hanging().isEtcdAvailable().then(() => undefined, (e: unknown) => e)
+          expect(error).to.be.instanceOf(EtcdLost)
           expect(calls).to.be.greaterThan(0)
+        }).timeout(5000)
+
+        it('does not count as Redis being in use', async () => {
+          const service = hanging()
+          sinon.stub(service as any, 'redisSettings').resolves(['/a'])
+          const error = await service.isRedisInUse().then(() => undefined, (e: unknown) => e)
+          expect(error).to.be.instanceOf(EtcdLost)
         }).timeout(5000)
 
         it('ends the copy with an error', async () => {
@@ -709,6 +732,48 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(result.error).to.contain('/a').and.contain('pipeshub:kv:').and.contain('ETCD_URL')
       expect([...data]).to.deep.equal([[a, 'saved in Redis']])
     })
+
+    it('says that the comparison is not complete where etcd stops answering after a conflict', async () => {
+      const etcd = Object.fromEntries(['/a', '/b', '/c', '/d'].map((key) => [key, 'etcd']))
+      let reads = 0
+      const result = await start(new Map([[a, 'newer']]), etcd, {
+        beforeRead: async () => {
+          if (++reads > 2) throw new etcd3.GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED')
+        },
+      }).migrate()
+      expect(result.conflicts).to.deep.equal(['/a'])
+      expect(result.error)
+        .to.contain('2 more key(s) could not be read from etcd')
+        .and.contain('at least 1 of the keys')
+    })
+
+    it('counts the keys as they are where every one was compared', async () => {
+      const { error } = await start(new Map([[a, 'newer']]), { '/a': 'etcd', '/b': 'etcd' }).migrate()
+      expect(error).to.contain('Redis also lacks 1 of the keys').and.not.contain('could not be read')
+    })
+
+    // more names than one call takes as arguments
+    for (const [name, readable] of [['read', 0], ['copied', 200_000]] as const)
+      it(`reports every key that was not ${name}, however many`, async () => {
+        const etcd = Object.fromEntries(Array.from({ length: 200_000 }, (_, i) => [`/k/${String(i)}`, 'v']))
+        const service = start(new Map(), etcd)
+        const line = sinon.stub((service as any).logger, 'error')
+        let reads = 0
+        const real = fakeEtcd(etcd, [], async () => {
+          if (++reads > readable) throw new etcd3.GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED')
+        })
+        const connect = (service as any).connect
+        connect.callsFake(async () => {
+          ;(service as any).redisClient = { get: async () => null, eval: async () => 1, quit: async () => 'OK' }
+          ;(service as any).etcdClient = real
+        })
+        const result = await service.migrate()
+        expect(result.failedKeys).to.have.length(200_000)
+        expect(result.error).to.contain('200000 key(s) could not be copied')
+        const [message, fields] = line.firstCall.args as [string, Record<string, unknown>]
+        expect(message).to.equal(`etcd stopped answering: the remaining keys were not ${name}`)
+        expect(fields).to.include({ key: '/k/0', remaining_keys: 200_000 })
+      }).timeout(20_000)
 
     // Compose sets ETCD_URL itself, so "remove it" alone is advice some installs cannot follow
     it('says how to keep Redis in every kind of install', async () => {
