@@ -50,6 +50,7 @@ describe("another person's answer whose label names memories", () => {
   let world: MemoryHolderFixture;
   let labelReads: number;
   let recordsStall = false;
+  let recordChecks = 0;
   let isDown: boolean;
   /** The runs whose own journal says a memory reached them, and those it was asked of. */
   let given: Set<string>;
@@ -92,6 +93,7 @@ describe("another person's answer whose label names memories", () => {
     labelReads = 0;
     isDown = false;
     recordsStall = false;
+    recordChecks = 0;
     world = new MemoryHolderFixture();
     await world.keep(ORG, 'm-private', DANA, 'dana-private');
     await world.keep(ORG, 'm-settings', DANA, null);
@@ -118,11 +120,12 @@ describe("another person's answer whose label names memories", () => {
     registerAppUpstreams(appConfig);
     const backend = new FakeAIBackend();
     backend.install();
-    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) =>
-      isDown
+    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => {
+      recordChecks += 1;
+      return isDown
         ? { status: 503, body: {} }
-        : { status: 200, body: { accessible: (body.recordIds as string[]).filter((id) => id === 'rec-open'), deleted: [], published: [], accessibleUrls: [], unmatchedUrls: [] }, ...(recordsStall && { delayMs: Infinity }) },
-    );
+        : { status: 200, body: { accessible: (body.recordIds as string[]).filter((id) => id === 'rec-open'), deleted: [], published: [], accessibleUrls: [], unmatchedUrls: [] }, ...(recordsStall && { delayMs: Infinity }) };
+    });
     setConversationRepository({
       findHarnessSession: async () => ({ session: { userId: DANA, initiator: DANA, isShared: true, sharedWith: [{ userId: CAROL }] }, sessionType: 'chat', nextSeq: 999 }),
       listMessages: async (_id: string, q: { maxSeq?: number; afterSeq?: number; order?: string; limit?: number; withLabels?: boolean; messageTypes?: string[] }) => {
@@ -295,6 +298,27 @@ describe("another person's answer whose label names memories", () => {
     expect(reasons((out as unknown as Fields[]).slice(-1))).to.deep.equal(['access_check_unavailable']);
     expect(Date.now() - started).to.be.within(1900, 3000);
   });
+
+  for (const [what, verdict, reason] of [
+    ['open', { asked: ['i:rec-open'], ids: ['rec-open'] }, 'open'],
+    ['closed', { asked: ['i:rec-open'], ids: [] }, 'no_access'],
+    ['not checked', { asked: [], ids: [] }, 'access_check_unavailable'],
+  ] as const)
+    it(`when the memories took all the time, only what the read already knows of their records counts: ${what}`, async () => {
+      turn(naming('m-open-file'));
+      const service = new SharedCitationService(null, undefined, world.access);
+      configureHeldSources(async (reader, ids, deadline) => {
+        const held = await service.heldSources(reader, ids, deadline);
+        // Answers in the very moment the time is up.
+        while (Date.now() < deadline);
+        return held;
+      });
+      const known = { ...newReadable(), asked: new Set<string>(verdict.asked), ids: new Set<string>(verdict.ids) };
+      const out = await redactMessagesFor(appConfig, viewerOf(CAROL, ORG), rows.map(withoutLabel) as never[], () => DANA, { sessionId: CHAT, timeoutMs: 300, known });
+      expect(reasons((out as unknown as Fields[]).slice(-1))).to.deep.equal([reason]);
+      expect(recordChecks, 'no request').to.equal(0);
+      expect([...known.asked, ...(known.unsettled ?? [])], 'nothing is marked').to.deep.equal([...verdict.asked]);
+    });
 
   describe('kept before a label or a list named memories, so only its run can tell', () => {
     const old = (label: unknown): void => turn(label, { sourcesRead: none, sourcesGiven: undefined });
