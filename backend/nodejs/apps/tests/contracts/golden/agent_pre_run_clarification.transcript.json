@@ -128,6 +128,16 @@
       "followUpQuestions": [],
       "parts": [],
       "labelVer": "oid-6",
+      "sourcesRead": {
+        "recordIds": [],
+        "complete": true,
+        "callsCounted": true,
+        "memories": false
+      },
+      "sourcesGiven": {
+        "recordIds": [],
+        "complete": true
+      },
       "_id": "oid-7",
       "createdAt": "<timestamp>",
       "updatedAt": "<timestamp>",

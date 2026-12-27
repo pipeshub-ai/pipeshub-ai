@@ -68,6 +68,8 @@ export class PlatformFeatureFlags implements IFeatureFlags {
       this.lastGood = featureFlags;
     } catch (error) {
       logger.warn('Platform settings read failed; serving last good value', {
+        // False: nothing was read yet, so the flags answer their safe values.
+        has_last_good: this.lastGood !== null,
         error,
       });
     }

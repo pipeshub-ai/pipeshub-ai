@@ -10,6 +10,7 @@
  */
 import { archivedLabelHistory, labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import type { Reader, ReaderRow, ReaderSession, VisibilityDeps } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { isStoredClosure } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/closure'
 import { VerdictStore } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/verdict-store'
 
 export const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
@@ -375,7 +376,7 @@ export function makeWorld(seed: number): World {
     const parts: Array<Record<string, unknown>> = !holds
       ? [{ type: 'text', content }]
       : cards.chance(0.35)
-        ? [{ type: 'text', content }, { type: 'tool_call', toolCallId: `sub-${t}`, toolName: 'agent__ask', status: 'success', parts: [call] }]
+        ? [{ type: 'text', content }, { type: 'sub_agent', runId: `sub-${t}`, status: 'success', parts: [call] }]
         : [{ type: 'text', content }, call]
     const runId = `run-${t}`
     runs.push(runId)
@@ -555,7 +556,8 @@ export function memoryClosureStore(store: ReadonlyMap<string, Row>) {
     counts,
     get: async (_org: string, keys: readonly string[]) => {
       counts.gets += 1
-      return new Map(keys.flatMap((k) => (docs.has(k) ? [[k, structuredClone(docs.get(k))] as const] : []))) as never
+      // As `repositoryClosureStore`: a closure another build stored is not one.
+      return new Map(keys.flatMap((k) => (isStoredClosure(docs.get(k)) ? [[k, structuredClone(docs.get(k))] as const] : []))) as never
     },
     put: async (_org: string, closures: readonly unknown[]) => {
       counts.puts += 1

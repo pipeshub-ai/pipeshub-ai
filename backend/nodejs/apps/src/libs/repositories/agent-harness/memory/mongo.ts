@@ -169,6 +169,13 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
         ],
       });
     }
+    if (filter.fromNothing === true) {
+      all.push({
+        'label.complete': true,
+        'label.sources': { $size: 0 },
+        unnamedReads: false,
+      });
+    }
     if (filter.sessionOf !== undefined) {
       all.push({
         $or: [

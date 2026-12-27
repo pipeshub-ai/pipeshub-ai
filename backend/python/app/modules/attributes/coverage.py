@@ -130,6 +130,12 @@ class CoverageStore:
         return effective(_decode(await self._config.get_config(_key(org_id, connector_id), use_cache=False,
                                                                  raise_on_error=True)))
 
+    async def load_stored(self, org_id: str, connector_id: str) -> dict[str, str]:
+        """The values pass's own states, for a writer deciding what to change: what the projector's overlay hides now
+        answers again once its pass has ended. A store failure raises."""
+        return dict(_decode(await self._config.get_config(_key(org_id, connector_id), use_cache=False,
+                                                          raise_on_error=True)).keys)
+
     async def _rewrite(self, org_id: str, connector_id: str, change: Callable[[_Doc], _Doc]) -> _Doc:
         key = _key(org_id, connector_id)
         for attempt in range(MAX_CAS_RETRIES):

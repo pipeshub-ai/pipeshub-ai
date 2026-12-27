@@ -1,4 +1,5 @@
 import { getConversationRepository } from '../../conversation';
+import type { OwnedForHandover } from '../../conversation/types';
 import type { Tx } from '../../uow';
 import { getUserRepository, type UserDto } from '../../user';
 import { inBoundOrgUnit } from '../durable-transaction/bound-org';
@@ -15,6 +16,7 @@ const isLiveAdmin = (user: UserDto): boolean =>
  * their repositories. A call runs as the org its caller bound (`inBoundOrgUnit`).
  */
 export class PgOrgDeletionData implements OrgDeletionData {
+  /** In a transaction it reads in it: `inBoundOrgUnit` joins the unit open in this context. */
   async earliestActiveAdmin(
     orgId: string,
     except: string,
@@ -46,9 +48,10 @@ export class PgOrgDeletionData implements OrgDeletionData {
   ownedConversations(
     orgId: string,
     userId: string,
-  ): Promise<Array<{ sessionId: string; shared: boolean }>> {
+    tx?: Tx,
+  ): Promise<OwnedForHandover[]> {
     return inBoundOrgUnit(orgId, () =>
-      getConversationRepository().listOwnedForHandover(orgId, userId),
+      getConversationRepository().listOwnedForHandover(orgId, userId, tx),
     );
   }
 

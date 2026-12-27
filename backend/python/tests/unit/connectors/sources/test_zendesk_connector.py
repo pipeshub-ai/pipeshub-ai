@@ -4281,6 +4281,73 @@ class TestArticleSyncPoint:
         assert zendesk_connector._rebuild_article_edges is False
 
 
+class TestNoHelpCenter:
+    """Zendesk answers 404 for the Help Center of an account that has none."""
+
+    @staticmethod
+    def _refused(zendesk_connector, processor, status, stored_groups, stored_articles=()) -> None:
+        _ready(zendesk_connector).list_categories = AsyncMock(
+            return_value=_make_response(success=False, status_code=status, error="refused")
+        )
+        processor.get_nodes_by_filters = AsyncMock(
+            return_value=[{"externalGroupId": g} for g in stored_groups]
+        )
+        processor.get_records_by_record_type = AsyncMock(return_value=list(stored_articles))
+
+    async def test_an_account_without_one_was_read_in_full(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        self._refused(zendesk_connector, mock_data_entities_processor, 404, ["7"])
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is True
+        assert zendesk_connector._skipped_this_sync == []
+
+    @pytest.mark.parametrize(("status", "stored_groups"), [
+        (404, ["7", "category_5"]),
+        (404, ["section_9"]),
+        (403, []),
+    ])
+    async def test_anything_less_certain_counts_as_unread(
+        self, zendesk_connector, mock_data_entities_processor, status, stored_groups
+    ) -> None:
+        # Counted as read, a full sync would remove every stored article.
+        self._refused(zendesk_connector, mock_data_entities_processor, status, stored_groups)
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is False
+        assert zendesk_connector._skipped_this_sync == ["Help Center"]
+
+    async def test_an_article_stored_without_a_section_counts_as_unread(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        self._refused(zendesk_connector, mock_data_entities_processor, 404, ["7"], [MagicMock()])
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is False
+        assert zendesk_connector._skipped_this_sync == ["Help Center"]
+        mock_data_entities_processor.get_records_by_record_type.assert_awaited_once_with(
+            zendesk_connector.connector_id, RecordType.WEBPAGE
+        )
+
+    async def test_a_404_after_a_page_of_categories_counts_as_unread(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        self._refused(zendesk_connector, mock_data_entities_processor, 404, [])
+        zendesk_connector.data_source.list_categories.side_effect = [
+            _make_response(data={"categories": [{"id": 5}], "next_page": "p2"}),
+            _make_response(success=False, status_code=404, error="refused"),
+        ]
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is False
+        assert zendesk_connector._skipped_this_sync == ["Help Center"]
+
+
 class TestHelpCenterHierarchy:
     """Zendesk nests up to five section levels under a flat top-level category. Filed
     flat, a subsection's articles land under a group with no App edge and vanish."""
@@ -4586,6 +4653,8 @@ def _img_response(status=200, body=b"\x89PNG\r\n", content_type="image/png"):
 
 
 class TestInlineImages:
+    LISTED = [{"id": 1, "content_url": "https://acme.zendesk.com/attachments/token/a/?name=s.png"}]
+
     @staticmethod
     def _ds(connector, response=None):
         datasource = _ready(connector)
@@ -4598,10 +4667,35 @@ class TestInlineImages:
         self._ds(zendesk_connector)
         html = '<p>x</p><img src="https://acme.zendesk.com/attachments/token/a/?name=s.png">'
 
-        out = await zendesk_connector._inline_images_as_base64(html)
+        out = await zendesk_connector._inline_images_as_base64(html, self.LISTED)
 
         assert "data:image/png;base64," in out
         assert "attachments/token" not in out
+
+    @pytest.mark.parametrize("url", [
+        "https://acme.zendesk.com/attachments/token/other/?name=s.png",
+        "https://acme.zendesk.com/hc/article_attachments/999/plan.png",
+        "https://acme.zendesk.com/api/v2/users/1/photo.png",
+    ])
+    async def test_an_image_zendesk_does_not_list_is_fetched_without_the_credential(
+        self, zendesk_connector, url: str
+    ) -> None:
+        """Whoever wrote the text chose the address; the connector may open more than its readers."""
+        datasource = self._ds(zendesk_connector)
+        with patch("httpx.AsyncClient") as client_cls:
+            answer = MagicMock(status_code=200, content=b"<html>", headers={"content-type": "text/html"})
+            client_cls.return_value.__aenter__.return_value.get = AsyncMock(return_value=answer)
+            html = f'<img src="{url}">'
+            assert await zendesk_connector._inline_images_as_base64(html, self.LISTED) == html
+        datasource.http.execute.assert_not_awaited()
+
+    async def test_a_listed_image_is_fetched_by_the_address_zendesk_gave(self, zendesk_connector) -> None:
+        datasource = self._ds(zendesk_connector)
+        listed = [{"id": 77, "content_url": "https://acme.zendesk.com/hc/article_attachments/77/s.png"}]
+        out = await zendesk_connector._inline_images_as_base64(
+            '<img src="https://acme.zendesk.com/hc/en-us/article_attachments/77">', listed)
+        assert "data:image/png;base64," in out
+        assert datasource.http.execute.await_args.args[0].url == listed[0]["content_url"]
 
     async def test_cdn_image_is_embedded_without_credentials(self, zendesk_connector) -> None:
         """Skipping the CDN would lose the image outright, since an embedded image is
@@ -4620,7 +4714,7 @@ class TestInlineImages:
             response.headers = {"content-type": "image/png"}
             client.get = AsyncMock(return_value=response)
 
-            out = await zendesk_connector._inline_images_as_base64(html)
+            out = await zendesk_connector._inline_images_as_base64(html, self.LISTED)
 
         assert "data:image/png;base64," in out
         datasource.http.execute.assert_not_awaited()
@@ -4630,7 +4724,7 @@ class TestInlineImages:
         datasource = self._ds(zendesk_connector)
         html = '<img src="https://zendesk.com.evil.com/steal.png">'
 
-        out = await zendesk_connector._inline_images_as_base64(html)
+        out = await zendesk_connector._inline_images_as_base64(html, self.LISTED)
 
         assert out == html
         datasource.http.execute.assert_not_awaited()
@@ -4640,27 +4734,27 @@ class TestInlineImages:
         self._ds(zendesk_connector, big)
         html = '<img src="https://acme.zendesk.com/attachments/token/a/?name=s.png">'
 
-        assert await zendesk_connector._inline_images_as_base64(html) == html
+        assert await zendesk_connector._inline_images_as_base64(html, self.LISTED) == html
 
     async def test_non_image_content_type_is_skipped(self, zendesk_connector) -> None:
         self._ds(zendesk_connector, _img_response(content_type="text/html"))
         html = '<img src="https://acme.zendesk.com/attachments/token/a/?name=s.png">'
 
-        assert await zendesk_connector._inline_images_as_base64(html) == html
+        assert await zendesk_connector._inline_images_as_base64(html, self.LISTED) == html
 
     async def test_fetch_failure_leaves_url_for_the_pipeline(self, zendesk_connector) -> None:
         """A URL we cannot fetch stays put so the unauthenticated pipeline can retry."""
         self._ds(zendesk_connector, _img_response(status=404))
         html = '<img src="https://acme.zendesk.com/attachments/token/a/?name=s.png">'
 
-        assert await zendesk_connector._inline_images_as_base64(html) == html
+        assert await zendesk_connector._inline_images_as_base64(html, self.LISTED) == html
 
     async def test_repeated_url_fetched_once(self, zendesk_connector) -> None:
         datasource = self._ds(zendesk_connector)
         url = "https://acme.zendesk.com/attachments/token/a/?name=s.png"
         html = f'<img src="{url}"><p>y</p><img src="{url}">'
 
-        out = await zendesk_connector._inline_images_as_base64(html)
+        out = await zendesk_connector._inline_images_as_base64(html, self.LISTED)
 
         assert datasource.http.execute.await_count == 1
         assert out.count("data:image/png;base64,") == 2
@@ -4668,13 +4762,13 @@ class TestInlineImages:
     async def test_no_img_tag_skips_datasource_entirely(self, zendesk_connector) -> None:
         zendesk_connector.data_source = None
         zendesk_connector.external_client = None
-        assert await zendesk_connector._inline_images_as_base64("<p>text only</p>") == "<p>text only</p>"
+        assert await zendesk_connector._inline_images_as_base64("<p>text only</p>", self.LISTED) == "<p>text only</p>"
 
     async def test_existing_data_uri_untouched(self, zendesk_connector) -> None:
         datasource = self._ds(zendesk_connector)
         html = '<img src="data:image/png;base64,AAAA">'
 
-        assert await zendesk_connector._inline_images_as_base64(html) == html
+        assert await zendesk_connector._inline_images_as_base64(html, self.LISTED) == html
         datasource.http.execute.assert_not_awaited()
 
 
