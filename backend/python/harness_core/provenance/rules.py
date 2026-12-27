@@ -95,6 +95,11 @@ CONNECTOR_FAILED: Final = "connector_failed"
 CONNECTOR_REFUSED: Final = "connector_refused"
 # The platform's own tool whose result the platform cannot name (code a sandbox ran, a toolset tool no table names).
 OPAQUE_RULE: Final = Fixed("opaque", ResultProvenance("unknown", "first_party", ()))
+# The same of a platform tool's call whose result the platform cannot name: one that ran and failed. What approvals read
+# of it is unchanged; for what a run read, the call counts as one that names nothing.
+OPAQUE_FAILED: Final = "opaque_failed"
+# The same for one that never ran: refused, or called in a way it does not take.
+OPAQUE_REFUSED: Final = "opaque_refused"
 # A repository the worker fetched: outsiders write it; public only by the fetch's own claim (WP-83 D1, D4).
 REPOSITORY_RULE: Final = HostClaim("repository", _UNKNOWN_EXTERNAL)
 
@@ -114,6 +119,13 @@ def is_failed_connector_call(data: Mapping[str, object]) -> bool:
     provenance = data.get("provenance")
     readers = provenance.get("readers") if isinstance(provenance, dict) else None  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
     return data.get("rule") == CONNECTOR_FAILED or (data.get("rule") == CONNECTOR_RULE.name and readers != "unknown")
+
+
+def is_failed_opaque_call(data: Mapping[str, object]) -> bool:
+    """As ``is_failed_connector_call``, of a platform tool's call whose result the platform cannot name."""
+    provenance = data.get("provenance")
+    readers = provenance.get("readers") if isinstance(provenance, dict) else None  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+    return data.get("rule") == OPAQUE_FAILED or (data.get("rule") == OPAQUE_RULE.name and readers != "unknown")
 
 
 class UndeclaredProvenance(ValueError):
@@ -141,6 +153,8 @@ __all__ = [
     "DERIVED_RULE",
     "MCP_RULE",
     "NO_CONTENT_RULE",
+    "OPAQUE_FAILED",
+    "OPAQUE_REFUSED",
     "OPAQUE_RULE",
     "RECORDS_RULE",
     "REPOSITORY_RULE",
@@ -152,5 +166,6 @@ __all__ = [
     "ResultFacts",
     "UndeclaredProvenance",
     "is_failed_connector_call",
+    "is_failed_opaque_call",
     "require_rules",
 ]

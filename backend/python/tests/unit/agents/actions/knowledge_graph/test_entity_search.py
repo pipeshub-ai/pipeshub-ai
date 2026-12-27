@@ -247,7 +247,7 @@ async def test_all_with_a_name_that_did_not_link_searches_nothing(
     from app.modules.retrieval.entity_permissions import EntityRecordPage
 
     async def _list(graph: object, context: object, *, entity_id: str, entity_type: str, limit: int) -> EntityRecordPage:
-        return EntityRecordPage(records=[{"_key": f"r-{entity_id}", "virtualRecordId": f"v-{entity_id}"}], next_cursor=None)
+        return EntityRecordPage(records=[{"_key": f"r-{entity_id}", "virtualRecordId": f"v-{entity_id}"}], next_offset=None)
 
     monkeypatch.setattr(records_module, "list_accessible_entity_records", _list)
     searches: list[Any] = []

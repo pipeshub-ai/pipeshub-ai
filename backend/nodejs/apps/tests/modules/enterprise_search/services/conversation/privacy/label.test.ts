@@ -236,9 +236,9 @@ describe('answer label: archived versions', () => {
   })
 
   it('it keeps which tools the version called and what its list said of them, without what either named', () => {
-    const call = { type: 'tool_call', toolName: 'jira__search_issues', status: 'failed', args: { q: 'secret' }, resultPreview: 'secret' }
+    const call = { type: 'tool_call', toolName: 'jira__search_issues', status: 'failed', errorCode: 'invalid_call', args: { q: 'secret' }, resultPreview: 'secret' }
     const parts = [call, { type: 'sub_agent', parts: [call], content: 'secret' }, null]
-    const kept = { type: 'tool_call', toolName: 'jira__search_issues', status: 'failed' }
+    const kept = { type: 'tool_call', toolName: 'jira__search_issues', status: 'failed', errorCode: 'invalid_call' }
     const entryOf = (sourcesRead: unknown) => archivedLabelHistory(stored({ parts, sourcesRead }))?.[0]
     const entry = entryOf({ recordIds: ['secret'], complete: false, callsCounted: true })
     expect(entry?.steps).to.deep.equal([kept, { type: 'sub_agent', parts: [kept] }])

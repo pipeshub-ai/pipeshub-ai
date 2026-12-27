@@ -71,16 +71,14 @@ SITES = [
     {"key": "fin", "title": "Finance", "members": ["secgroup:fin"],
      "libraries": [{"key": "fin-docs", "name": "Documents", "url_name": "Shared Documents",
                     "tree": [{"file": "budget.xlsx", "key": "fin-budget"}]}]},
-    {"key": "alice-od", "title": "Alice OneDrive", "personal": True, "path": "/personal/alice_contoso_com",
-     "owners": ["user:alice"],
-     "libraries": [{"key": "alice-od-docs", "name": "Documents", "url_name": "Documents",
-                    "tree": [{"file": "private.docx", "key": "alice-private"}]}]},
 ]
+
+ONEDRIVES = [{"user": "alice", "tree": [{"file": "private.docx", "key": "alice-private"}]}]
 
 
 def base_tenant(**overrides: object) -> dict[str, Any]:
     tenant = {"seed": 7, "tenant": "contoso", "users": copy.deepcopy(USERS), "groups": copy.deepcopy(GROUPS),
-              "sites": copy.deepcopy(SITES)}
+              "sites": copy.deepcopy(SITES), "onedrives": copy.deepcopy(ONEDRIVES)}
     tenant.update(overrides)
     return tenant
 

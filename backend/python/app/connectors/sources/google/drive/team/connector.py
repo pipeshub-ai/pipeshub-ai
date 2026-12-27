@@ -3915,9 +3915,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         groups = await self.data_entities_processor.get_groups_with_permission_to_node(
             record.id, CollectionNames.RECORDS.value, raise_on_error=True
         )
-        holder_emails = {(u.email or "").lower() for u in holders} & await self._synced_user_emails()
-        # Everyone who may open it, listed or not: a cut user listing leaves some of them out of the people asked.
-        may_open = {(u.email or "").lower() for u in holders}
+        # Everyone who may open it, listed or not: a cut user listing leaves some of them out of the people asked. The
+        # members of another organization's drive too: the holders are read through eight folders at most.
+        may_open = {(u.email or "").lower() for u in holders} | await self._foreign_drive_members(record.external_record_group_id)
+        holder_emails = may_open & await self._synced_user_emails()
         audiences: list[str] = []
         for group in groups:
             if _is_audience_group(group.source_user_group_id):
@@ -6395,6 +6396,15 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         }
         return {drive_id: await self._foreign_drive_in_graph(drive_id, name) for drive_id, name in found.items()}
 
+    async def _foreign_drive_members(self, drive_id: str | None) -> set[str]:
+        """The stored members of another organization's drive; nobody for any other place. A failed read raises."""
+        if not drive_id or drive_id in self._listed_shared_drive_ids:
+            return set()
+        stored = await self.drive_delta_sync_point.read_sync_point(FOREIGN_SHARED_DRIVES_SYNC_POINT_KEY) or {}
+        raw = stored.get("drives")
+        drives = json.loads(raw) if isinstance(raw, str) else {}
+        return {e.lower() for e in (drives.get(drive_id) or {}).get("members") or []}
+
     async def _tracked_foreign_drive_ids(self) -> set[str]:
         """The other organizations' drives this deployment tracks: stored, or written as one. A failed read raises."""
         stored = await self.drive_delta_sync_point.read_sync_point(FOREIGN_SHARED_DRIVES_SYNC_POINT_KEY) or {}
@@ -6500,6 +6510,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         processor = self.data_entities_processor
         if shared_with_me is not None and await processor.record_in_group(record.id, shared_with_me.id):
             return
+        # An account withdrawn since opens nothing now, and must not open the file when it is listed again.
+        await processor.drop_withdrawn_grants(record.id, self.connector_id, lambda holder: holder == email)
         if email not in (await processor.get_roles_on_record(record.id))[0]:
             # No grant of theirs on it: nothing to remove, and nothing to ask Google.
             return
