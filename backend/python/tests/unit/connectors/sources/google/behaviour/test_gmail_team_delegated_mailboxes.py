@@ -239,6 +239,22 @@ async def test_the_mailboxes_filter_leaves_a_mailbox_out_with_no_access(ws: Harn
     assert not ws.http.calls("GET", f"/gmail/v1/users/{BOB}/settings/delegates")
 
 
+@pytest.mark.parametrize("full", [False, True])
+async def test_the_mailboxes_filter_closes_a_mailbox_whose_owner_a_cut_listing_leaves_out(ws: Harness, *, full: bool) -> None:  # noqa: F811
+    _helpdesk(ws, **{ALICE: "accepted"})
+    await ws.sync()
+    assert ALICE in {p.email for p in ws.records.record_group_permissions[f"mailbox:{HELPDESK}"]}
+
+    ws.config["filters"] = {"sync": {"values": {"users": {"operator": "in", "type": "list", "value": [BOB]}}}}
+    ws.directory.cut_user_listing, ws.directory.user_listing_stops_early = {HELPDESK}, True
+    if full:
+        ws.sync_points.prepare_full_sync()
+    await ws.sync()
+
+    assert ws.records.record_group_permissions[f"mailbox:{HELPDESK}"] == []
+    assert HELPDESK in ws.sync_points.value("mailboxes")["emails"]
+
+
 async def test_the_mailboxes_filter_lists_the_directory_and_finds_by_the_start_of_address_or_name(ws: Harness) -> None:  # noqa: F811
     ws.directory.add_user(HELPDESK, "IT Support")
     ws.directory.add_user("jstout@example.com", "Jessica Stout")

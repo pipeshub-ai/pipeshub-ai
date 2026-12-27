@@ -1869,16 +1869,19 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         if self._listing_may_leave_people_out():
             gone, looked_up_to = await self._accounts_google_does_not_find({e: known[e] for e in gone if known[e]}, looked_up_to)
         kept = known.keys() - current.keys() - gone
+        # The Mailboxes filter closes a mailbox whether or not this listing shows its owner.
+        excluded = {email for email in kept if not self._mailbox_selected(email)}
+        closing = gone | excluded
         stored: dict[str, str] | None = None
-        if gone:
+        if closing:
             try:        # by lower case: a group is stored under the address as Google wrote it
                 stored = {group_id.lower(): group_id for group_id in await self._stored_mailbox_groups()}
             except Exception as e:      # the grants are taken off by the address alone, and again next run
                 kept |= gone
                 log_skipped_part(self.logger, e, f"Could not read which mailboxes are stored: {e}")
                 self._sync_health.record("", e, "departed mailbox")
-        for email in sorted(gone):
-            self.logger.debug(f"{email} is no longer in the Workspace directory; removing their mailbox grant")
+        for email in sorted(closing):
+            self.logger.debug("Removing the grants of a mailbox whose owner is gone or that the filter leaves out")
             try:
                 group_id = await self._mailbox_record_group_id(email)
                 if stored is not None:
@@ -1888,10 +1891,10 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     await self._grant_mailbox_to_nobody(email, group_id)
             except Exception as e:
                 kept.add(email)         # still known, so the next run tries it again
-                log_skipped_part(self.logger, e, f"Could not take the grant off the mailbox of a departed user: {e}")
+                log_skipped_part(self.logger, e, f"Could not take the grant off a departed or left-out mailbox: {e}")
                 self._sync_health.record(email, e, "departed mailbox")
         await self._save_remembered_mailboxes({**{email: known[email] for email in kept}, **current}, looked_up_to, whole=whole)
-        await self._keep_mailboxes_left_out(kept)
+        await self._keep_mailboxes_left_out(kept - excluded)
         await self._remove_earlier_mailboxes(users)
 
     async def _remember_mailboxes_ahead(self, users: list[AppUser]) -> None:
