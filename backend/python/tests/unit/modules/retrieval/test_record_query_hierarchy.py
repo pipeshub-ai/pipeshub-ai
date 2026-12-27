@@ -53,7 +53,8 @@ OPEN = {"field": "state_category", "in": ["open", "in_progress", "not_started"]}
 
 @pytest.fixture(autouse=True)
 def _inside_registered(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(edition_config, "record_query_extensions", ("app.modules.retrieval.record_query.inside:INSIDE",))
+    monkeypatch.setattr(edition_config, "record_query_extensions", (
+        "app.modules.retrieval.record_query.inside:INSIDE", "app.modules.retrieval.record_query.attached:ATTACHED_TO"))
     extensions.registry.cache_clear()
     yield
     extensions.registry.cache_clear()
@@ -751,3 +752,44 @@ async def test_latest_months_below_a_record_whose_walk_stopped_come_with_a_stopp
     query.keep_latest_months()
     result = await run_record_query(_stories_by_month(), context("tracker"), query, walk_node_cap=10)
     assert result.total < 46 and (result.approximate, result.other_groups_at_least) == (True, True)
+
+
+# ---------------------------------------------------------------- attachments of a record
+
+
+async def test_attached_to_a_ticket_counts_its_files_and_not_its_sub_items() -> None:
+    q, result = await ask(tracker(), [{"attached_to": {"ids": ["E"]}}])
+    assert (result.total, ids(result), result.approximate) == (1, {"F"}, False)
+    assert "Attached to Checkout epic: 1 file found." in render(q, result)
+
+
+async def test_attached_to_leaves_out_a_file_the_asker_cannot_open() -> None:
+    g = tracker()
+    g.add(Node("HF", "secret.pdf", record_type="FILE", state=None), "E", readable=False)
+    q, result = await ask(g, [{"attached_to": {"ids": ["E"]}}])
+    assert (result.total, ids(result)) == (1, {"F"})
+    assert "secret" not in render(q, result)
+
+
+async def test_attached_to_a_record_the_asker_cannot_open_names_nothing() -> None:
+    g = tracker()
+    g.add(Node("HF2", "below hidden.pdf", record_type="FILE", state=None), "H")
+    q, result = await ask(g, [{"attached_to": {"ids": ["H"]}}])
+    assert (result.total, result.rows, result.notes) == (0, [], [])
+
+
+async def test_attached_to_and_parent_in_on_the_same_ticket_agree_on_its_file() -> None:
+    _, attached = await ask(tracker(), [{"attached_to": {"ids": ["E"]}}])
+    _, by_parent = await ask(tracker(), [{"field": "parent", "in": ["E"]}, {"field": "record_type", "in": ["FILE"]}])
+    # A work root's walk enters work records only, so parent in [E] never lists its file; attached_to does.
+    assert ids(attached) == {"F"} and ids(by_parent) == set()
+
+
+async def test_attached_to_a_record_that_carries_no_attachments_is_refused_with_a_pointer_to_inside() -> None:
+    with pytest.raises(QueryNotRunnable, match="use inside"):
+        await ask(tracker(), [{"attached_to": {"ids": ["F"]}}])
+
+
+async def test_attached_to_with_inside_is_one_walk_too_many() -> None:
+    with pytest.raises(QueryNotRunnable):
+        await ask(tracker(), [{"attached_to": {"ids": ["E"]}}, {"inside": {"id": "E", "depth": 1}}])

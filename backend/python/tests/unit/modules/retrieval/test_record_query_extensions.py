@@ -136,6 +136,7 @@ class Drive:
 
 
 INSIDE_ONLY = ("app.modules.retrieval.record_query.inside:INSIDE",)
+ATTACHED_TO_PATH = "app.modules.retrieval.record_query.attached:ATTACHED_TO"
 
 
 @pytest.fixture(autouse=True)
@@ -171,17 +172,22 @@ async def found(query: RecordQuery, drive: Drive | None = None) -> tuple[set[str
 # ---------------------------------------------------------------- what the model is offered
 
 
-def test_inside_registers_one_condition_and_no_aggregate() -> None:
-    assert list(extensions.registry().conditions) == ["inside"]
+def test_inside_and_attached_to_register_one_condition_each_and_no_aggregate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(edition_config, "record_query_extensions", (*INSIDE_ONLY, ATTACHED_TO_PATH))
+    extensions.registry.cache_clear()
+    assert list(extensions.registry().conditions) == ["inside", "attached_to"]
     assert aggregate_ops() == ["count", "sum", "min", "max", "avg"] and added_aggregates_text() == ""
 
 
-def test_inside_adds_one_short_item_to_the_where_description() -> None:
+def test_each_added_condition_is_one_short_item_of_the_where_description(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(edition_config, "record_query_extensions", (*INSIDE_ONLY, ATTACHED_TO_PATH))
+    extensions.registry.cache_clear()
     text = added_conditions_text()
     assert text.startswith('{"inside": {"id": record id')
-    # The where description goes out with every find_records offer; the condition explains the rest in
-    # its result line.
-    assert len(text) <= 140
+    # The where description goes out with every find_records offer; a condition explains the rest in its result line.
+    for condition in extensions.registry().conditions.values():
+        assert len(condition.description) <= 140, condition.name
+    assert len(text) <= 240
 
 
 def test_with_no_extension_registered_inside_is_an_unknown_condition(monkeypatch: pytest.MonkeyPatch) -> None:

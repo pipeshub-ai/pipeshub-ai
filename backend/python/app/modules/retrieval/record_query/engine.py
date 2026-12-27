@@ -234,7 +234,7 @@ async def run_record_query(
     if not connector_ids:
         logger.debug("record query %s: no connector in scope", qid)
         return RecordQueryResult(total=0, resolved_query=query, checked_all=True)
-    query = await resolve_people(graph_provider, context, query, query_id=qid)
+    query, outsiders = await resolve_people_and_outsiders(graph_provider, context, query, query_id=qid)
     query = await resolve_links(graph_provider, context, query)
     query = await resolve_mentions(
         graph_provider, context, query, connector_ids, scan_cap=scan_cap, query_id=qid, user_id=user_id,
@@ -384,6 +384,7 @@ async def run_record_query(
     if parents is not None:
         await parents.name_groups(result, query, deadline=deadline)
     if not result.total and not result.approximate:
+        result.notes += [policy.PERSON_NOT_MEMBER_ZERO.format(person_id=i) for i in outsiders[:policy.MAX_ZERO_GUARD_ROOTS]]
         try:
             result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,
                                                window=window, walk_node_cap=walk_node_cap, deadline=deadline,
@@ -970,19 +971,32 @@ async def resolve_links(
 async def resolve_people(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, *, query_id: str = "",
 ) -> RecordQuery:
-    """``query`` with each person condition naming every node of the people
+    """As ``resolve_people_and_outsiders``, the query alone."""
+    resolved, _ = await resolve_people_and_outsiders(graph_provider, context, query, query_id=query_id)
+    return resolved
+
+
+async def resolve_people_and_outsiders(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, *, query_id: str = "",
+) -> tuple[RecordQuery, list[str]]:
+    """The resolved query, and the asked ids that name no member: a person
+    only records name, or an id the org does not hold (out of date, or
+    never valid). The two are one list so that a note built from it cannot
+    tell the asker which ids exist.
+
+    ``query`` with each person condition naming every node of the people
     its ids name (``person_identity``), and ``me`` as the user asking. Ids
     are resolved inside the user's org only; one the org does not hold stays
     as given and matches nothing. A person named as an entity is a person
     condition in any role, so it names every node of that person too, as
     ``find_records_by_entity`` does."""
     if not any(isinstance(c, PersonCondition) or _person_entity(c) for c in walk_conditions(query.where)):
-        return query
+        return query, []
     resolved = query.model_copy(deep=True)
     resolved.where = _person_entities_as_people(resolved.where)
     conditions = [c for c in walk_conditions(resolved.where) if isinstance(c, PersonCondition) and not c.asks_missing]
     if not conditions:
-        return resolved
+        return resolved, []
     if any(not c.person.ids for c in conditions):
         # The tool resolves names first: the engine never guesses who a name is.
         raise QueryNotRunnable("a person condition reached the engine without ids")
@@ -1000,6 +1014,8 @@ async def resolve_people(
         logger.debug("record query id=%s people: node limit reached asked=%d", query_id, len(asked))
         raise QueryNotRunnable(TOO_MANY_PEOPLE_MSG)
     mates = {i: person.ids for person in people for i in person.ids}
+    members = {i for person in people if person.member for i in person.ids}
+    outsiders = [i for i in asked if i != context.user_key and i not in members]
     for cond in conditions:
         ids = named(cond.person.ids)
         cond.person.ids = list(dict.fromkeys([*ids, *(m for i in ids for m in mates.get(i, ()))]))
@@ -1007,7 +1023,7 @@ async def resolve_people(
         "record query id=%s people resolved: conditions=%d asked=%d people=%d nodes=%d",
         query_id, len(conditions), len(asked), len(people), len(mates),
     )
-    return resolved
+    return resolved, outsiders
 
 
 def _person_entity(cond: Condition) -> bool:

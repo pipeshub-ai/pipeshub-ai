@@ -38,6 +38,13 @@ LINKED_ZERO_GUARD = ("Record {record_id} has no links you can open; it has {n} s
                      "count within it.")
 INSIDE_ZERO_GUARD = ("Record {record_id} has no sub-items you can open; it links to {n} records you can open: use "
                      "linked_to to count those.")
+# A zero over a person id that names no member. The same line whether the id names a person only records name or
+# nothing at all, so the answer never says which ids exist; an id from an earlier turn can go stale when the person
+# becomes a member or is merged.
+NOT_A_CARRIER_MSG = ("attached_to reads the files a ticket, page, mail, message, deal, case, task or project carries; "
+                     "a {record_type} carries none: use inside for what it holds.")
+PERSON_NOT_MEMBER_ZERO = ("No record you can open names person {person_id}, which is not a member's id: if it came "
+                          "from an earlier answer, find the person again with search_entities.")
 
 # --- links ------------------------------------------------------------------------------------------------------------
 
@@ -140,6 +147,8 @@ __all__ = [
     "MAX_GROUP_KEYS",
     "MAX_ZERO_GUARD_ROOTS",
     "MIXED_MEMBERSHIP_MSG",
+    "PERSON_NOT_MEMBER_ZERO",
+    "NOT_A_CARRIER_MSG",
     "NO_READABLE_PARENT",
     "EITHER_DIRECTION",
     "OTHER_GROUP",
