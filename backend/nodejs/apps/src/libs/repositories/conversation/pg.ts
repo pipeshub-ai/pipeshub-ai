@@ -101,6 +101,7 @@ import type {
   MessageDto,
   ConversationChange,
   ConversationChangeKind,
+  AnswerQuestionRef,
   PartVersionDto,
   SessionStateDto,
   ConversationStateDto,
@@ -4435,6 +4436,8 @@ export class PgConversationRepository
           foreign_turn: boolean | null;
           copied: boolean | null;
           msg_metadata: Record<string, unknown> | null;
+          label: unknown;
+          memory_servable: unknown;
           removed: boolean;
         }
       >(
@@ -4442,7 +4445,7 @@ export class PgConversationRepository
         // replaces: its people and its teams are then read here as well.
         `/* pipeshub:conversation.current_part_versions */ SELECT m.id, m.session_id, m.content_rev, m.content, m.parts, m.message_type, m.created_at, m.sender_id,
             m.author_user_id, m.requested_by, (m.harness->>'foreignTurn')::boolean AS foreign_turn, (m.harness->>'copied')::boolean AS copied, m.metadata AS msg_metadata,
-            m.removed_at IS NOT NULL AS removed,
+            m.label, m.harness->'memoryServable' AS memory_servable, m.removed_at IS NOT NULL AS removed,
             s.is_deleted, s.is_temporary, s.memory_on, s.user_id, s.agent_key, s.project_id, s.project_visibility,
             s.is_shared, s.is_archived, s.session_type,
             ARRAY(SELECT w.user_id::text FROM conversation.session_members w
@@ -4472,9 +4475,47 @@ export class PgConversationRepository
         ...(r.parts !== null && r.parts !== undefined
           ? { parts: r.parts }
           : {}),
+        ...(r.label != null ? { label: r.label } : {}),
+        ...(r.memory_servable != null
+          ? { memoryServable: r.memory_servable }
+          : {}),
         removed: r.removed,
         session: conversationStateOf(r),
       }));
+    });
+  }
+
+  async markAnswerServable(
+    orgId: string,
+    sessionId: string,
+    runId: string,
+    question: AnswerQuestionRef,
+  ): Promise<boolean> {
+    const sid = oidOf(sessionId);
+    if (!sid || !oidOf(orgId)) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const changeRev = await takeChangeRevs(k, sid, 1);
+      // The revision is the row's own in the same statement: the mark never names other words than it holds.
+      const r = await k.query(
+        SQL(`/* pipeshub:conversation.mark_answer_servable */ UPDATE conversation.chat_messages m SET
+            harness = COALESCE(m.harness, '{}'::jsonb) || jsonb_build_object('memoryServable', jsonb_build_object(
+              'v', 1, 'contentRev', COALESCE(m.content_rev, 0), 'question', $4::jsonb)),
+            change_rev = $5
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.harness->>'runId' = $3::text
+            AND m.message_type = 'bot_response' AND @{LIVE}`),
+        [
+          k.orgId,
+          sid,
+          runId,
+          JSON.stringify({
+            messageId: question.messageId,
+            contentRev: question.contentRev,
+          }),
+          changeRev,
+        ],
+      );
+      return (r.rowCount ?? 0) === 1;
     });
   }
 

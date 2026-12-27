@@ -2021,6 +2021,8 @@
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-ranking.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-tombstones.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-scopes.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/memory-answers.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/answer-memory-marker.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/chat-records.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/chat-records.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/chat-nodes.ts",

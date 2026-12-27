@@ -33,10 +33,11 @@ from app.connectors.core.registry.filters import (
 )
 
 #: The registered names of the connectors whose run reads every saved filter strictly (a test scans the sources, so a connector cannot be left out).
-STRICT_FILTER_CONNECTORS = frozenset({"Github", "GitHub Teams", "Box", "SharePoint Online", "Notion"})
+STRICT_FILTER_CONNECTORS = frozenset({"Github", "GitHub Teams", "Box", "SharePoint Online", "Notion", "Box Personal"})
 #: The connectors the migration settles: a refused row was ignored or kept as the old read made it. Not Notion: its run stops on a stored
-#: refused row, since reading it as no filter would index what the admin switched off.
-LENIENT_BEFORE = STRICT_FILTER_CONNECTORS - {"Notion"}
+#: refused row, since reading it as no filter would index what the admin switched off. Not Box Personal: new since that release, it has read strictly
+#: from its first build.
+LENIENT_BEFORE = STRICT_FILTER_CONNECTORS - {"Notion", "Box Personal"}
 #: The lenient and strict reads log what they skip, and the pydantic text of a skip can quote the stored value: these reads get a logger that says nothing.
 _SILENT = logging.getLogger("strict_filter_rows.silent")
 _SILENT.disabled = True

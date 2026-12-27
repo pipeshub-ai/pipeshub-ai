@@ -3,8 +3,10 @@
  * request the run may be given, and their words. The index only nominates content keys; everything that decides is
  * read here, live: the parts registry, the conversation store and the serve gate on its `packet` path.
  *
- * - Only the run person's own partition (`person:<actor>`) and only their own words: an answer's label (the records it
- *   drew on) is not readable per part yet, so the gate's label check would refuse it anyway, and none is sent.
+ * - Only the run person's own partition (`person:<actor>`): their own words, and, for `recall_memories` alone and only
+ *   while the deployment serves them (`HARNESS_MEMORY_PACKET_ANSWERS`), the answers they were given that the gate's
+ *   rule for answers allows (`domain/memory-answers.ts`). An answer's label is the one stored on its row, joined over
+ *   its copies: one unknown makes it unknown, never empty. The pushed packet never carries an answer (ADR-MEM-06 E11).
  * - The words come from the conversation store, re-checked against the content key, never from the index.
  * - The answer names only what is served: a key denied, erased or unknown is left out alike, with no count (E10).
  * - Anything that cannot be read is `incomplete`, never "nothing served".
@@ -20,8 +22,13 @@ import {
 } from '../domain/memory-parts';
 import { indexLive } from '../domain/memory-index';
 import { pinsHistory } from '../domain/admission';
+import { answerMark } from '../domain/memory-answers';
 import { HarnessNotFoundError } from '../domain/errors';
-import type { TurnLabel } from '../domain/turn-labels';
+import {
+  joinLabels,
+  parseTurnLabel,
+  type TurnLabel,
+} from '../domain/turn-labels';
 import type { ExecutionStore } from '../ports/execution-store';
 import type { MemoryIndexFeed } from '../ports/memory-index-feed';
 import type { PartRegistry } from '../ports/part-registry';
@@ -73,6 +80,8 @@ export interface MemoryPacketDeps {
   gate: Pick<MemoryServeGate, 'gate'>;
   /** The run person's short-lived credential, for the gate's label check. */
   actors: Pick<ActorAuthority, 'authorize'>;
+  /** `HARNESS_MEMORY_PACKET_ANSWERS`: `recall_memories` may be served the person's answers. */
+  answers?: boolean;
   logger?: HarnessLogger;
 }
 
@@ -136,7 +145,11 @@ export class MemoryPacketService {
       asked: keys.length,
     };
     try {
-      const answer = await this.decide(subject, keys);
+      const answer = await this.decide(
+        subject,
+        keys,
+        via === 'tool' && this.deps.answers === true,
+      );
       this.logger.info(
         'memory.packet_served',
         harnessLogMeta('memory.packet_served', {
@@ -165,6 +178,7 @@ export class MemoryPacketService {
       Awaited<ReturnType<ExecutionStore['readClaimSubject']>>
     >,
     keys: readonly string[],
+    answers: boolean,
   ): Promise<PacketAnswer> {
     const { run } = subject;
     // As at admission (`MemoryStep`): a memory could carry what the pinned turns leave out.
@@ -177,7 +191,13 @@ export class MemoryPacketService {
     const candidates =
       keys.length === 0
         ? []
-        : await this.candidates(orgId, run.actorId, partitionKey, keys);
+        : await this.candidates(
+            orgId,
+            run.actorId,
+            partitionKey,
+            keys,
+            answers,
+          );
     let authorization: string | undefined;
     if (candidates.length > 0) {
       const actor = await read('actor', () =>
@@ -194,6 +214,7 @@ export class MemoryPacketService {
       path: 'packet',
       requestMessageId: run.userMessageKey,
       authorization,
+      answers,
       ...(subject.agentDefinition !== null && {
         agentDefinition: {
           definitionVersion: subject.agentDefinition.definitionVersion,
@@ -221,6 +242,7 @@ export class MemoryPacketService {
     actorId: string,
     partitionKey: string,
     keys: readonly string[],
+    answers: boolean,
   ): Promise<{ item: ServeItem; part: PacketPart }[]> {
     const rows = (
       await read('registry', () =>
@@ -230,7 +252,7 @@ export class MemoryPacketService {
       (row) =>
         row.partitionKey === partitionKey &&
         row.authorId === actorId &&
-        row.speaker === 'user' &&
+        (row.speaker === 'user' || answers) &&
         indexLive(row),
     );
     const messageIds = [
@@ -251,10 +273,10 @@ export class MemoryPacketService {
     const out: { item: ServeItem; part: PacketPart }[] = [];
     for (const row of rows) {
       const holders = row.holders.filter((h) => !h.suspended);
-      const text = holders
+      const matching = holders
         .map((h) => versions.get(h.messageId))
-        .find(
-          (v) =>
+        .filter(
+          (v): v is NonNullable<typeof v> =>
             v !== undefined &&
             !v.removed &&
             v.content.length > 0 &&
@@ -264,9 +286,22 @@ export class MemoryPacketService {
               saidAt: row.saidAt,
               text: v.content,
             }) === row.contentKey,
-        )?.content;
+        );
+      const text = matching[0]?.content;
       if (text === undefined) continue;
       const origin = partOrigin(row);
+      const answer = row.speaker === 'assistant';
+      // Every copy of the answer must pass: one stored without a label makes the join unknown.
+      const label = answer
+        ? joinLabels(matching.map((v) => parseTurnLabel(v.label)))
+        : OWN_WORDS;
+      // The questions its copies answer: the gate withdraws the answer when one is edited or gone.
+      const questions = answer
+        ? matching.flatMap((v) => {
+            const mark = answerMark(v.memoryServable);
+            return mark === null ? [] : [mark.question];
+          })
+        : [];
       out.push({
         item: {
           itemId: row.contentKey,
@@ -274,11 +309,11 @@ export class MemoryPacketService {
           partitionKey,
           scope: { kind: 'person', id: actorId },
           authorId: row.authorId,
-          label: OWN_WORDS,
+          label,
           status: 'kept',
           origin,
-          speaker: 'person',
-          integrity: 'first_party',
+          speaker: answer ? 'assistant' : 'person',
+          ...(label.integrity !== undefined && { integrity: label.integrity }),
           parts: [
             {
               authorId: row.authorId,
@@ -288,7 +323,10 @@ export class MemoryPacketService {
               })),
             },
           ],
-          references: [],
+          references: questions.map((question) => ({
+            authorId: actorId,
+            holders: [question],
+          })),
         },
         part: {
           contentKey: row.contentKey,
