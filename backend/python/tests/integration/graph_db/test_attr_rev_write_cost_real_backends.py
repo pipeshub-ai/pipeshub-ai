@@ -6,11 +6,13 @@ ArangoDB and a nested update per type row on PostgreSQL, which made the cost gro
 
 On ArangoDB and PostgreSQL the cost is time: each side is timed ``ROUNDS`` times, alternating, and the fastest of each is
 compared, so a busy host slows both alike. On Neo4j it is the database hits of the statements an upsert sends, at most
-``MAX_HITS_RATIO``, and no more statements than with the switch off. The hits hardly move between runs (104 a record and
-108 with the switch on, 1.04), so the bound can be close enough to fail on one more lookup a record (110, 1.06); the fastest of five timed rounds was over
-``MAX_RATIO`` in 1 of 9 comparisons of that same bump. Every off round must leave each record's ``attrRev`` where it was and
-every on round must move it by one; otherwise the ratio compares two runs of the same work and passes whatever the bump costs.
-Run on a quiet host before the release that turns the switch on.
+``MAX_HITS_RATIO``, and no more statements than with the switch off. The hits hardly move between runs (104 a record, and
+108 with the switch on: 1.04), so the bound can be close enough to fail on one more lookup a record (110: 1.06). The fastest
+of five timed rounds was over ``MAX_RATIO`` in 1 of 9 comparisons of that same bump.
+
+Every off round must leave each record's ``attrRev`` where it was and every on round must move it by one; otherwise the ratio
+compares two runs of the same work and passes whatever the bump costs. Run on a quiet host before the release that turns the
+switch on.
 
 Environment: NEO4J_IT_URI/NEO4J_IT_PASSWORD, ARANGO_IT_URL/ARANGO_IT_PASSWORD, PG_CORE_URL (scripts/prepare_pg_test_db.sh).
 """
