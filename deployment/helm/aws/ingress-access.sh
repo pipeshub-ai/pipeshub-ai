@@ -1,12 +1,13 @@
-# shellcheck shell=bash disable=SC2034 # INBOUND_CIDRS and INGRESS_ACCESS are read by the scripts that source this file
-# Who may reach the load balancer. Sourced by deploy.sh and install.sh. Requires die(), RELEASE and NAMESPACE.
+# shellcheck shell=bash disable=SC2034 # the variables that resolve_inbound_cidrs sets are read by the scripts that source this file
+# Who may reach the load balancer. Sourced by deploy.sh and install.sh. Requires die(), RELEASE and NAMESPACE, and helm.
 #
 # Until the first administrator exists, anyone who reaches a new install can create it. So a new internet-facing load
 # balancer needs the address ranges that may connect:
 #   PIPESHUB_INBOUND_CIDRS=203.0.113.0/24,...   becomes the annotation alb.ingress.kubernetes.io/inbound-cidrs
 #   PIPESHUB_ALLOW_PUBLIC_ACCESS=true           accepts the whole internet instead
-# A PIPESHUB_EXTRA_VALUES file may set the inbound-cidrs, security-groups or scheme annotation instead, one per line.
-# A release that already has an Ingress keeps the access it has.
+# A PIPESHUB_EXTRA_VALUES file may set the inbound-cidrs, security-groups or scheme annotation instead.
+# A release that already has an Ingress keeps the access it has, also when the values file that set it is not given again.
+# The load balancer controller ignores inbound-cidrs while security-groups is set, so the two are refused together.
 
 public_access_allowed() {
   case "$(printf '%s' "${PIPESHUB_ALLOW_PUBLIC_ACCESS:-}" | tr '[:upper:]' '[:lower:]')" in
@@ -15,20 +16,50 @@ public_access_allowed() {
   esac
 }
 
-# The value of one load balancer annotation in PIPESHUB_EXTRA_VALUES; the last file that sets it wins, as in Helm.
-extra_ingress_annotation() { # name without the alb.ingress.kubernetes.io/ prefix
-  local file line value=""
-  local -a files=()
+# Sets FILE_SCHEME, FILE_CIDRS and FILE_GROUPS, the annotations in the PIPESHUB_EXTRA_VALUES files. Helm reads and merges
+# the files, as it will for the install, so any YAML it accepts is understood. This renders locally and asks no cluster.
+FILE_SCHEME="" FILE_CIDRS="" FILE_GROUPS=""
+read_file_access() {
+  local file dir rendered
+  local -a files=() args=()
+  FILE_SCHEME="" FILE_CIDRS="" FILE_GROUPS=""
   IFS=':' read -r -a files <<<"${PIPESHUB_EXTRA_VALUES:-}"
   for file in ${files[@]+"${files[@]}"}; do
-    [[ -f "$file" ]] || continue
-    line="$(sed -n "s|^[[:space:]]*[\"']\{0,1\}alb\.ingress\.kubernetes\.io/$1[\"']\{0,1\}[[:space:]]*:[[:space:]]*|=|p" "$file" | tail -n 1)"
-    [[ -n "$line" ]] || continue
-    value="$(printf '%s\n' "${line#=}" | sed -e 's/^#.*$//' -e 's/^"\([^"]*\)".*$/\1/' -e "s/^'\([^']*\)'.*\$/\1/" \
-      -e 's/[[:space:]]#.*$//' -e 's/[[:space:]]*$//')"
-    case "$value" in null|"~") value="" ;; esac
+    [[ -n "$file" ]] || continue
+    [[ -f "$file" ]] || die "PIPESHUB_EXTRA_VALUES file not found: ${file}"
+    args+=(-f "$file")
   done
-  printf '%s' "$value"
+  [[ "${#args[@]}" -gt 0 ]] || return 0
+  dir="$(mktemp -d)"
+  mkdir "${dir}/templates"
+  printf 'apiVersion: v2\nname: ingress-access\nversion: 0.0.0\n' >"${dir}/Chart.yaml"
+  cat >"${dir}/templates/access.yaml" <<'EOF'
+{{- $annotations := (.Values.ingress | default dict).annotations | default dict }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ingress-access
+data:
+{{- range list "scheme" "inbound-cidrs" "security-groups" }}
+  {{ . }}: {{ get $annotations (printf "alb.ingress.kubernetes.io/%s" .) | default "" | toString | regexReplaceAll "\\s+" " " | trim | quote }}
+{{- end }}
+EOF
+  if ! rendered="$(trap - ERR; helm template ingress-access "$dir" "${args[@]}")"; then
+    rm -rf "$dir"
+    die "Helm cannot read the load balancer annotations in PIPESHUB_EXTRA_VALUES (${PIPESHUB_EXTRA_VALUES})"
+  fi
+  rm -rf "$dir"
+  FILE_SCHEME="$(sed -n 's/^  scheme: "\(.*\)"$/\1/p' <<<"$rendered")"
+  FILE_CIDRS="$(sed -n 's/^  inbound-cidrs: "\(.*\)"$/\1/p' <<<"$rendered" | tr -d '[:space:]')"
+  FILE_GROUPS="$(sed -n 's/^  security-groups: "\(.*\)"$/\1/p' <<<"$rendered")"
+}
+
+# The Ingress of the running release as name|scheme|inbound-cidrs|security-groups, or nothing. One read, so that the
+# parts belong together.
+read_live_access() {
+  helm status "$RELEASE" --namespace "$NAMESPACE" >/dev/null 2>&1 || return 0
+  kubectl get ingress -n "$NAMESPACE" -l "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/managed-by=Helm" \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{.metadata.annotations.alb\.ingress\.kubernetes\.io/scheme}{"|"}{.metadata.annotations.alb\.ingress\.kubernetes\.io/inbound-cidrs}{"|"}{.metadata.annotations.alb\.ingress\.kubernetes\.io/security-groups}{"\n"}{end}'
 }
 
 CIDR_OCTET='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
@@ -79,48 +110,67 @@ check_inbound_cidrs() { # comma-separated ranges, load balancer scheme
   fi
 }
 
-# Sets INBOUND_CIDRS, the ranges to pass to Helm (empty: pass none), and INGRESS_ACCESS, one line that says who can
-# connect. Stops when a new internet-facing load balancer would be open and nobody accepted that.
-INBOUND_CIDRS="" INGRESS_ACCESS=""
+# Sets what to pass to Helm (empty: pass nothing): INBOUND_CIDRS, and INGRESS_SCHEME and SECURITY_GROUPS when the running
+# release has them and no values file does, because the upgrade would drop them. INGRESS_ACCESS is one line that says who
+# can connect, LIVE_ACCESS what the running release had. Stops when a load balancer would become open to the internet and
+# nobody accepted that.
+INBOUND_CIDRS="" INGRESS_SCHEME="" SECURITY_GROUPS="" INGRESS_ACCESS="" LIVE_ACCESS=""
 resolve_inbound_cidrs() { # topology (dedicated or single-az), cluster state (live, or new when there is no cluster yet)
-  local given from_file scheme names="" live=""
-  INBOUND_CIDRS="" INGRESS_ACCESS=""
+  local given preset scheme ranges groups name live_scheme live_cidrs live_groups public_before=false
+  INBOUND_CIDRS="" INGRESS_SCHEME="" SECURITY_GROUPS="" INGRESS_ACCESS="" LIVE_ACCESS=""
   given="$(printf '%s' "${PIPESHUB_INBOUND_CIDRS:-}" | tr -d '[:space:]')"
-  from_file="$(extra_ingress_annotation inbound-cidrs | tr -d '[:space:]')"
-  scheme="$(extra_ingress_annotation scheme)"
-  if [[ -z "$scheme" ]]; then
-    # values-eks-single-az.yaml makes the load balancer internal; values-eks.yaml alone, internet-facing.
-    if [[ "$1" == single-az ]]; then scheme=internal; else scheme=internet-facing; fi
+  read_file_access
+  if [[ "$2" == live ]]; then
+    LIVE_ACCESS="$(trap - ERR; read_live_access)" \
+      || die "cannot read the Ingress of release ${RELEASE}, so who may reach its load balancer is unknown"
+  fi
+  IFS='|' read -r name live_scheme live_cidrs live_groups <<<"${LIVE_ACCESS%%$'\n'*}"
+  live_cidrs="$(printf '%s' "$live_cidrs" | tr -d '[:space:]')"
+  [[ "$live_scheme" != internet-facing ]] || public_before=true
+
+  # values-eks-single-az.yaml makes the load balancer internal; values-eks.yaml alone, internet-facing.
+  if [[ "$1" == single-az ]]; then preset=internal; else preset=internet-facing; fi
+  scheme="$FILE_SCHEME"
+  if [[ -z "$scheme" && -n "$name" ]]; then
+    scheme="${live_scheme:-internal}" # the controller's default
+    [[ "$scheme" == "$preset" ]] || INGRESS_SCHEME="$scheme"
+  fi
+  scheme="${scheme:-$preset}"
+
+  ranges="${given:-$FILE_CIDRS}"
+  groups="${FILE_GROUPS:-$live_groups}"
+  if [[ -n "$ranges" && -n "$groups" ]]; then
+    if [[ -z "$given" && "$ranges" == "$live_cidrs" && "$groups" == "$live_groups" ]]; then
+      echo "WARNING: the ranges ${ranges} have no effect: the load balancer uses the security groups ${groups}, and those decide who can connect" >&2
+      ranges=""
+    elif [[ -n "$FILE_GROUPS" ]]; then
+      die "the ranges ${ranges} would have no effect: PIPESHUB_EXTRA_VALUES sets alb.ingress.kubernetes.io/security-groups (${groups}), and the load balancer controller then ignores ranges. Limit access in those security groups and pass no ranges, or remove that annotation"
+    else
+      die "the ranges ${ranges} would have no effect: the load balancer of release ${RELEASE} uses the security groups ${groups}, and the controller then ignores ranges. Limit access in those security groups and pass no ranges, or replace them with the ranges in one step and run this again: kubectl annotate ingress -n ${NAMESPACE} ${name} --overwrite alb.ingress.kubernetes.io/security-groups- alb.ingress.kubernetes.io/inbound-cidrs=${ranges}"
+    fi
   fi
 
-  if [[ -n "$given" ]]; then
-    check_inbound_cidrs "$given" "$scheme"
+  if [[ -n "$ranges" ]]; then
+    # Ranges in a file that are already in use are kept as they are. Any other ones are a change, and are checked.
+    if [[ -n "$given" || "$ranges" != "$live_cidrs" ]] || [[ "$scheme" != internal && "$public_before" == false ]]; then
+      check_inbound_cidrs "$ranges" "$scheme"
+    fi
     INBOUND_CIDRS="$given"
-    INGRESS_ACCESS="${scheme} load balancer, open to ${given}"
-    return 0
-  fi
-
-  if [[ "$2" == live ]] && helm status "$RELEASE" --namespace "$NAMESPACE" >/dev/null 2>&1; then
-    names="$(trap - ERR; kubectl get ingress -n "$NAMESPACE" -l "app.kubernetes.io/instance=${RELEASE}" -o name)" \
-      || die "cannot read the Ingress of release ${RELEASE}, so its allowed address ranges are unknown"
-    live="$(trap - ERR; kubectl get ingress -n "$NAMESPACE" -l "app.kubernetes.io/instance=${RELEASE}" \
-      -o jsonpath='{range .items[*]}{.metadata.annotations.alb\.ingress\.kubernetes\.io/inbound-cidrs}{"\n"}{end}' \
-      | awk 'NF && !found {print; found = 1}' | tr -d '[:space:]')" \
-      || die "cannot read the allowed address ranges of release ${RELEASE}"
-  fi
-
-  if [[ -n "$from_file" ]]; then
-    [[ -n "$names" ]] || check_inbound_cidrs "$from_file" "$scheme"
-    INGRESS_ACCESS="${scheme} load balancer, open to ${from_file} (PIPESHUB_EXTRA_VALUES)"
-  elif [[ -n "$(extra_ingress_annotation security-groups)" ]]; then
+    INGRESS_ACCESS="${scheme} load balancer, open to ${ranges}"
+    [[ -n "$given" ]] || INGRESS_ACCESS+=" (PIPESHUB_EXTRA_VALUES)"
+  elif [[ -n "$FILE_GROUPS" ]]; then
     INGRESS_ACCESS="${scheme} load balancer, behind your own security groups (PIPESHUB_EXTRA_VALUES)"
-  elif [[ -n "$live" ]]; then
-    # The values files do not hold the ranges of an earlier run: without this the upgrade would drop them.
-    INBOUND_CIDRS="$live"
-    INGRESS_ACCESS="${scheme} load balancer, open to ${live} (kept from the running release)"
+  elif [[ -n "$live_groups" ]]; then
+    SECURITY_GROUPS="$live_groups"
+    [[ -n "$FILE_CIDRS" ]] || INBOUND_CIDRS="$live_cidrs"
+    INGRESS_ACCESS="${scheme} load balancer, behind the security groups ${live_groups} (kept from the running release)"
+  elif [[ -n "$live_cidrs" ]]; then
+    [[ "$scheme" == internal || "$public_before" == true ]] || check_inbound_cidrs "$live_cidrs" "$scheme"
+    INBOUND_CIDRS="$live_cidrs"
+    INGRESS_ACCESS="${scheme} load balancer, open to ${live_cidrs} (kept from the running release)"
   elif [[ "$scheme" == internal ]]; then
     INGRESS_ACCESS="internal load balancer, not reachable from the internet"
-  elif [[ -n "$names" ]]; then
+  elif [[ "$public_before" == true ]]; then
     INGRESS_ACCESS="${scheme} load balancer, open to the internet (unchanged)"
     echo "WARNING: the load balancer of release ${RELEASE} accepts connections from the whole internet. Its access is not changed. To limit it, re-run with deploy.sh --inbound-cidrs <ranges> (install.sh: PIPESHUB_INBOUND_CIDRS=<ranges>)" >&2
   elif public_access_allowed; then

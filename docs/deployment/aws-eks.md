@@ -25,9 +25,20 @@ You need AWS credentials (`aws sts get-caller-identity` works) and a hostname. I
   --inbound-cidrs 203.0.113.0/24,198.51.100.7/32
 ```
 
-`--inbound-cidrs` lists the address ranges that may reach the load balancer, for example your office and VPN. A new install with an internet-facing load balancer stops without it, before anything is created: with a release that does not ask for a [setup token](#setup-token), the default image included, anyone who reaches the load balancer before the first administrator exists can create it. Include the public address of the machine you run this from, or the last health check cannot pass. Ranges that cover the internet, such as `0.0.0.0/0`, are refused unless you add `--allow-public-access`; that flag alone also opens the load balancer to everyone. To open the site later, create the administrator first, then run the command again with `--allow-public-access --inbound-cidrs 0.0.0.0/0`.
+`--inbound-cidrs` lists the address ranges that may reach the load balancer, for example your office and VPN. A new install with an internet-facing load balancer stops without it, before anything is created: with a release that does not ask for a [setup token](#setup-token), the default image included, anyone who reaches the load balancer before the first administrator exists can create it. Include the public address of the machine you run this from, or the last health check cannot pass. Ranges that cover the internet, such as `0.0.0.0/0`, are refused unless you add `--allow-public-access`. On a new install that flag alone also opens the load balancer to everyone; on an existing one it changes nothing by itself.
 
-A later run without `--inbound-cidrs` keeps the ranges in use. An install made before this option existed keeps its open load balancer and gets a warning; pass `--inbound-cidrs` once to limit it.
+To change the ranges later, for example to open the site once the administrator exists, change only that annotation. This keeps everything else the release has, a [connector host](#9-connector-oauth) included (Helm 3.14 or later):
+
+```bash
+helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai -n pipeshub \
+  --reset-then-reuse-values \
+  --set-string 'ingress.annotations.alb\.ingress\.kubernetes\.io/inbound-cidrs=0.0.0.0/0' \
+  --wait --timeout 30m
+```
+
+Escape the comma between two ranges as `\,`. If a values file sets the annotation, change it there too, or the next `deploy.sh` run puts the old ranges back. `deploy.sh` with a new `--inbound-cidrs` works as well (`--allow-public-access --inbound-cidrs 0.0.0.0/0` to open the site), but it sets only the dashboard host: a connector host you added by hand is lost unless a values file in `PIPESHUB_EXTRA_VALUES` lists both hosts, the dashboard first.
+
+A later run without `--inbound-cidrs` keeps the ranges in use. An install made before this option existed keeps its open load balancer and gets a warning; pass `--inbound-cidrs` once to limit it. Your own security groups (`alb.ingress.kubernetes.io/security-groups`) and the load balancer's scheme are kept too. With your own security groups, ranges have no effect: AWS Load Balancer Controller ignores them, so the scripts refuse the two together. Limit access in those groups instead. A version of these scripts from before `--inbound-cidrs` does not keep the ranges; if you go back to one, set the annotation in a values file first.
 
 The app image is the slim image of the release named by `appVersion` in `deployment/helm/pipeshub-ai/Chart.yaml`, for example `pipeshubai/pipeshub-ai:1.3.0-slim`. Pass `--image` to use another public tag, such as `pipeshubai/pipeshub-ai:nightly`. A private image also needs a registry token. The token is stored only as a Kubernetes pull secret. It is not written into the chart and it is not printed.
 
@@ -452,7 +463,7 @@ export PIPESHUB_INBOUND_CIDRS=203.0.113.0/24   # the address ranges that may rea
 ./deployment/helm/aws/install.sh
 ```
 
-A new release with an internet-facing load balancer is refused without `PIPESHUB_INBOUND_CIDRS`. Ranges that cover the internet also need `PIPESHUB_ALLOW_PUBLIC_ACCESS=true`. A values file in `PIPESHUB_EXTRA_VALUES` that sets `alb.ingress.kubernetes.io/inbound-cidrs` or `alb.ingress.kubernetes.io/security-groups` counts too. If you run `helm install` with `values-eks.yaml` yourself, set the `inbound-cidrs` annotation: the chart refuses a first install without it. `helm upgrade` of a release you already have is not refused, and a renderer that does not ask the cluster (`helm template`, most GitOps tools) is not checked, so set the annotation there as well.
+A new release with an internet-facing load balancer is refused without `PIPESHUB_INBOUND_CIDRS`. Ranges that cover the internet also need `PIPESHUB_ALLOW_PUBLIC_ACCESS=true`. A values file in `PIPESHUB_EXTRA_VALUES` that sets `alb.ingress.kubernetes.io/inbound-cidrs` or `alb.ingress.kubernetes.io/security-groups` counts too. If you run `helm install` with `values-eks.yaml` yourself, set the `inbound-cidrs` annotation: the chart refuses a first install without it (an account that may not read namespaces gets a `Forbidden` error instead of the explanation). `helm upgrade` of a release you already have is not refused, and a renderer that does not ask the cluster (`helm template`, most GitOps tools) is not checked, so set the annotation there as well.
 
 The script checks the storage class, the EBS driver, the load balancer controller, and the node labels. It labels the namespace so the privileged sandbox can run, creates the Secret, then installs the chart and waits up to 30 minutes. The first install pulls large images; 10 to 15 minutes is normal.
 
@@ -793,7 +804,7 @@ The KMS key `alias/<cluster>-eks` is kept. Disks that are still attached are lef
 ## Security checklist
 
 - HTTP redirects to HTTPS. The ALB terminates TLS with an ACM certificate under the TLS policy `ELBSecurityPolicy-TLS13-1-2-Res-2021-06` (`values-eks.yaml`): TLS 1.3 preferred, TLS 1.2 only with ECDHE + AES-GCM ciphers. Without a policy AWS would accept TLS 1.0 and 1.1. For TLS 1.3 only, set `ALB_SSL_POLICY=ELBSecurityPolicy-TLS13-1-3-2021-06` before `install.sh`, which refuses a policy below TLS 1.2. Clients that cannot do TLS 1.2 with those ciphers can no longer connect. Add a WAFv2 web ACL with the `alb.ingress.kubernetes.io/wafv2-acl-arn` annotation if you want managed rules.
-- The load balancer admits only the ranges in `--inbound-cidrs` (`PIPESHUB_INBOUND_CIDRS`). An install made before that option existed stays open until you pass them once.
+- The load balancer admits only the ranges in `--inbound-cidrs` (`PIPESHUB_INBOUND_CIDRS`). If you set your own security groups on it, those decide instead, and you limit access there. An install made before that option existed stays open until you pass them once.
 - Create the first admin account right after install, and keep the setup token to yourself until then.
 - Node groups are in private subnets. IMDSv1 is off and pods cannot reach instance metadata. AWS access is only through the Pod Identity and IRSA roles in this guide.
 - Node IAM roles have no extra policies. The EBS driver, the load balancer controller, and S3 each use their own role.

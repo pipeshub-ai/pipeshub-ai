@@ -251,16 +251,23 @@ else
   if [[ -n "${ALB_SSL_POLICY:-}" ]]; then
     helm_args+=(--set-string "ingress.annotations.alb\\.ingress\\.kubernetes\\.io/ssl-policy=${ALB_SSL_POLICY}")
   fi
-  if [[ -n "${INBOUND_CIDRS}" ]]; then
-    # Helm splits --set-string at a bare comma.
-    inbound_escaped="$(printf '%s' "${INBOUND_CIDRS}" | sed 's/,/\\,/g')"
-    helm_args+=(--set-string "ingress.annotations.alb\\.ingress\\.kubernetes\\.io/inbound-cidrs=${inbound_escaped}")
-  fi
+  # What resolve_inbound_cidrs settled. Helm splits --set-string at a bare comma.
+  for access in "scheme=${INGRESS_SCHEME}" "inbound-cidrs=${INBOUND_CIDRS}" "security-groups=${SECURITY_GROUPS}"; do
+    [[ -n "${access#*=}" ]] || continue
+    helm_args+=(--set-string "ingress.annotations.alb\\.ingress\\.kubernetes\\.io/$(printf '%s' "$access" | sed 's/,/\\,/g')")
+  done
 fi
 if [[ ${#helm_image_args[@]} -gt 0 ]]; then
   helm_args+=("${helm_image_args[@]}")
 fi
 helm_args+=(--wait --timeout 30m)
+
+# The upgrade writes back what was read at the start: stop if somebody changed it meanwhile.
+if [[ "${PIPESHUB_INGRESS}" == true && -n "${LIVE_ACCESS}" ]]; then
+  access="$(read_live_access)" || die "cannot read the Ingress of release ${RELEASE} again. The release was not upgraded"
+  [[ "$access" == "$LIVE_ACCESS" ]] \
+    || die "who may reach the load balancer of release ${RELEASE} was changed while this script ran. The release was not upgraded. Run the script again"
+fi
 
 echo "install-eks: waiting up to 30 minutes for pods to become Ready"
 progress_stop="$(mktemp -u)"

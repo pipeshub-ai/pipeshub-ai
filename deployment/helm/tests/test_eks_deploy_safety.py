@@ -74,7 +74,7 @@ with open(os.environ["STUB_LOG"], "a") as handle:
 def note_unpinned():
     # A kubeconfig that only deploy.sh writes holds the word the update-kubeconfig stub puts there. Any other one is
     # the caller's, whose current context another session can switch at any moment.
-    if args[:1] in (["version"], ["repo"], ["show"], ["dependency"], ["config"]):
+    if args[:1] in (["version"], ["repo"], ["show"], ["dependency"], ["config"], ["template"]):
         return
     path = os.environ.get("KUBECONFIG", "")
     if os.path.isfile(path):
@@ -278,7 +278,11 @@ def kubectl():
         state.setdefault("k8s_annotations", {})[key] = value
         finish("secret annotated")
     if args[:2] == ["get", "ingress"] and any("inbound-cidrs" in a for a in args):
-        finish(state.get("inbound_cidrs", "") if state["release"] else "")
+        if state.get("access_changes_later") and any(c[:2] == ["helm", "dependency"] for c in map(
+                json.loads, open(os.environ["STUB_LOG"]))):
+            state["inbound_cidrs"] = state["access_changes_later"]
+        finish("|".join(["pipeshub-ai", state.get("live_scheme", "internet-facing"), state.get("inbound_cidrs", ""),
+                         state.get("live_groups", "")]) if state["release"] and state["alb"] else "")
     if args[:2] == ["get", "ingress"]:
         finish(state["alb"] if state["release"] and "-o" in args else "")
     if args[:2] == ["get", "deployment"] and args[2] == "pipeshub-ai":
@@ -294,8 +298,25 @@ def kubectl():
     finish()
 
 
+def ingress_annotations(path):
+    """The load balancer annotations of a JSON or a plainly indented values file. ValuesFiles runs the real Helm."""
+    text = open(path).read()
+    if text.startswith("{"):
+        return json.loads(text)["ingress"]["annotations"]
+    block = re.search(r"^ingress:\n  annotations:\n((?:    .*\n)*)", text, re.M)
+    pairs = re.findall(r'^    ([a-z./-]+): *"?([^"#\n]*?)"?(?: +#.*)?$', block.group(1) if block else "", re.M)
+    return dict(pairs)
+
+
 def helm():
     note_unpinned()
+    if args[0] == "template":
+        found = {}
+        for n, arg in enumerate(args):
+            if arg == "-f":
+                found.update(ingress_annotations(args[n + 1]))
+        finish("\n".join('  %s: "%s"' % (key, found.get("alb.ingress.kubernetes.io/" + key, ""))
+                         for key in ("scheme", "inbound-cidrs", "security-groups")))
     if args[0] == "version":
         finish("v4.3.2")
     if args[0] == "list":
@@ -1150,7 +1171,8 @@ class Bucket(EksCase):
         self.assertFalse(self.upgraded())
 
 
-INBOUND = "ingress.annotations.alb\\.ingress\\.kubernetes\\.io/inbound-cidrs="
+ANNOTATION = "ingress.annotations.alb\\.ingress\\.kubernetes\\.io/"
+INBOUND = ANNOTATION + "inbound-cidrs="
 
 
 class InboundRanges(EksCase):
@@ -1165,7 +1187,7 @@ class InboundRanges(EksCase):
         self.log_file.write_text("")
         if extra:
             values = self.tmp / "extra.yaml"
-            values.write_text("ingress:\n  annotations:\n" + extra)
+            values.write_text(extra if extra.startswith("{") else "ingress:\n  annotations:\n" + extra)
             env["PIPESHUB_EXTRA_VALUES"] = str(values)
         result = subprocess.run(
             ["/bin/bash", str(DEPLOY.parent / "install.sh")], capture_output=True, text=True, timeout=300,
@@ -1175,10 +1197,10 @@ class InboundRanges(EksCase):
         self.output = result.stdout + result.stderr
         return result
 
-    def passed(self):
-        """The ranges handed to `helm upgrade`, or None."""
+    def passed(self, name="inbound-cidrs"):
+        """The annotation handed to `helm upgrade`, by default the ranges, or None."""
         upgrade = next(c for c in self.calls if c[:2] == ["helm", "upgrade"])
-        found = [a[len(INBOUND):] for a in upgrade if a.startswith(INBOUND)]
+        found = [a[len(ANNOTATION + name) + 1:] for a in upgrade if a.startswith(ANNOTATION + name + "=")]
         return found[0] if found else None
 
     def assert_refused(self, result):
@@ -1250,6 +1272,82 @@ class InboundRanges(EksCase):
                 self.assert_ok(self.install(extra=key + line))
                 self.assertIsNone(self.passed(), "the file already sets it")
 
+    KEY = "    alb.ingress.kubernetes.io/"
+
+    def test_ranges_that_security_groups_would_override_are_refused(self):
+        groups, ranges = self.KEY + "security-groups: sg-1\n", self.KEY + "inbound-cidrs: 203.0.113.0/24\n"
+        self.assert_refused(self.install(extra=groups, PIPESHUB_INBOUND_CIDRS="203.0.113.0/24"))
+        self.assertIn("would have no effect", self.output)
+        self.assert_refused(self.install(extra=groups + ranges))
+        self.installed(KEY_A)
+        self.state["live_groups"] = "sg-1"
+        self.assertNotEqual(self.install(PIPESHUB_INBOUND_CIDRS="203.0.113.0/24").returncode, 0, self.output)
+        self.assertFalse(self.upgraded())
+        self.assertIn("security-groups- alb.ingress.kubernetes.io/inbound-cidrs=203.0.113.0/24", self.output)
+
+    def test_an_existing_release_with_both_is_told_that_the_groups_decide(self):
+        self.installed(KEY_A)
+        self.state.update(inbound_cidrs="203.0.113.0/24", live_groups="sg-1")
+        both = self.KEY + "security-groups: sg-1\n" + self.KEY + "inbound-cidrs: 203.0.113.0/24\n"
+        for extra in (both, self.KEY + "inbound-cidrs: 203.0.113.0/24\n", ""):
+            with self.subTest(extra):
+                self.assert_ok(self.install(extra=extra))
+                self.assertNotIn("open to 203.0.113.0/24", self.output)
+                self.assertIn("security groups", self.output)
+
+    def test_a_rerun_without_the_values_file_keeps_groups_and_scheme(self):
+        self.installed(KEY_A)
+        self.state.update(live_groups="sg-1, sg-2", live_scheme="internal")
+        self.assert_ok(self.install())
+        self.assertEqual(self.passed("security-groups"), "sg-1\\, sg-2")
+        self.assertEqual(self.passed("scheme"), "internal")
+        self.assertIn("internal load balancer, behind the security groups sg-1, sg-2", self.output)
+
+    def test_a_values_file_replaces_the_groups_and_scheme_in_use(self):
+        self.installed(KEY_A)
+        self.state.update(live_groups="sg-1", live_scheme="internal")
+        self.assert_ok(self.install(extra=self.KEY + "security-groups: sg-2\n" + self.KEY + "scheme: internet-facing\n"))
+        self.assertIsNone(self.passed("security-groups"))
+        self.assertIsNone(self.passed("scheme"))
+
+    def test_an_internal_load_balancer_does_not_become_public_unasked(self):
+        self.installed(KEY_A)
+        self.state["live_scheme"] = "internal"
+        public = self.KEY + "scheme: internet-facing\n"
+        for ranges in ("", "0.0.0.0/0"):
+            with self.subTest(ranges):
+                self.state["inbound_cidrs"] = ranges
+                self.assertNotEqual(self.install(extra=public).returncode, 0, self.output)
+                self.assertFalse(self.upgraded())
+        self.assert_ok(self.install(extra=public, PIPESHUB_INBOUND_CIDRS="203.0.113.0/24"))
+
+    def test_new_ranges_in_a_file_are_checked_on_an_existing_release(self):
+        self.installed(KEY_A)
+        self.state["inbound_cidrs"] = "203.0.113.0/24"
+        for ranges in ("0.0.0.0/0", "office"):
+            with self.subTest(ranges):
+                self.assertNotEqual(self.install(extra=self.KEY + "inbound-cidrs: " + ranges + "\n").returncode, 0)
+                self.assertFalse(self.upgraded())
+        self.assert_ok(self.install(extra=self.KEY + "inbound-cidrs: 0.0.0.0/0\n", PIPESHUB_ALLOW_PUBLIC_ACCESS="true"))
+        self.state["inbound_cidrs"] = "0.0.0.0/0"
+        self.assert_ok(self.install(extra=self.KEY + "inbound-cidrs: 0.0.0.0/0\n"))
+
+    def test_access_changed_during_the_run_is_not_written_back(self):
+        self.installed(KEY_A)
+        self.state.update(inbound_cidrs="203.0.113.0/24", access_changes_later="203.0.113.7/32")
+        self.assertNotEqual(self.install().returncode, 0, self.output)
+        self.assertFalse(self.upgraded())
+        self.assertIn("was changed while this script ran", self.output)
+
+    def test_a_json_values_file_is_read(self):
+        values = {"ingress": {"annotations": {"alb.ingress.kubernetes.io/inbound-cidrs": "203.0.113.0/24"}}}
+        self.assert_ok(self.install(extra=json.dumps(values)))
+        self.assertIsNone(self.passed(), "the file already sets it")
+
+    def test_a_missing_values_file_stops_before_anything_is_created(self):
+        self.assert_refused(self.install(PIPESHUB_EXTRA_VALUES=str(self.tmp / "absent.yaml")))
+        self.assertIn("not found", self.output)
+
     def test_deploy_stops_before_it_creates_a_cluster(self):
         self.state["cluster"] = False
         result = self.deploy(existing=False)
@@ -1266,6 +1364,52 @@ class InboundRanges(EksCase):
     def test_deploy_forwards_the_ranges(self):
         self.assert_ok(self.deploy("--inbound-cidrs", "10.0.0.0/8,192.168.0.0/16"))
         self.assertEqual(self.passed(), "10.0.0.0/8\\,192.168.0.0/16")
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class ValuesFiles(unittest.TestCase):
+    """ingress-access.sh reads the values files with the real Helm."""
+
+    def read(self, *files):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for number, text in enumerate(files):
+                paths.append(Path(tmp) / f"{number}.yaml")
+                paths[-1].write_text(text)
+            script = ('die() { echo "$*" >&2; exit 1; }; . "$0"; read_file_access; '
+                      'printf "%s|%s|%s" "$FILE_SCHEME" "$FILE_CIDRS" "$FILE_GROUPS"')
+            return subprocess.run(
+                ["/bin/bash", "-euc", script, str(DEPLOY.parent / "ingress-access.sh")], capture_output=True, text=True,
+                timeout=60, env={"PATH": os.environ["PATH"], "HOME": tmp, "TMPDIR": tmp, "KUBECONFIG": "/dev/null",
+                                 "PIPESHUB_EXTRA_VALUES": ":".join(map(str, paths))})
+
+    def assert_read(self, expected, *files):
+        result = self.read(*files)
+        self.assertEqual((result.returncode, result.stdout), (0, expected), result.stderr)
+
+    def test_every_way_to_write_an_annotation_is_read(self):
+        key = "alb.ingress.kubernetes.io/"
+        for text in ('{"ingress":{"annotations":{"%sinbound-cidrs":"203.0.113.0/24,10.0.0.0/8"}}}' % key,
+                     "ingress: {annotations: {%sinbound-cidrs: '203.0.113.0/24, 10.0.0.0/8'}}\n" % key,
+                     "ingress:\n  annotations:\n    ? %sinbound-cidrs\n    : 203.0.113.0/24,10.0.0.0/8 # office\n" % key,
+                     "ingress:\n  annotations:\n    %sinbound-cidrs: >-\n      203.0.113.0/24,\n      10.0.0.0/8\n" % key,
+                     "x: &a {%sinbound-cidrs: '203.0.113.0/24,10.0.0.0/8'}\ningress:\n  annotations: *a\n" % key):
+            with self.subTest(text):
+                self.assert_read("|203.0.113.0/24,10.0.0.0/8|", text)
+
+    def test_other_maps_do_not_count(self):
+        self.assert_read("||", "service:\n  annotations:\n    alb.ingress.kubernetes.io/inbound-cidrs: 203.0.113.0/24\n")
+        self.assert_read("||", "ingress:\n  enabled: true\n")
+
+    def test_files_are_merged_as_helm_merges_them(self):
+        first = ("ingress:\n  annotations:\n    alb.ingress.kubernetes.io/scheme: internal\n"
+                 "    alb.ingress.kubernetes.io/inbound-cidrs: 203.0.113.0/24\n")
+        second = "ingress:\n  annotations:\n    alb.ingress.kubernetes.io/%s\n"
+        self.assert_read("internal||", first, second % "inbound-cidrs: null")
+        self.assert_read("internal|203.0.113.0/24|sg-1, sg-2", first, second % 'security-groups: "sg-1, sg-2"')
+
+    def test_a_file_helm_cannot_read_stops(self):
+        self.assertNotEqual(self.read("ingress: [").returncode, 0)
 
 
 @unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")

@@ -222,10 +222,14 @@ if [[ "$ACTION" == deploy ]]; then
   fi
   [[ "${PIPESHUB_INGRESS:-true}" == true ]] \
     || die "PIPESHUB_INGRESS=false is for install.sh. deploy.sh creates the certificate and DNS record for the Ingress"
-  # Ranges given here need no cluster to be judged. Whether they are required is settled in the plan.
+  # Malformed ranges, and ones that open the internet, need no tool to be found. The plan settles the rest: a values file
+  # can make the load balancer internal, and reading it needs Helm.
   if [[ -n "$PIPESHUB_INBOUND_CIDRS" ]]; then
-    if $EXISTING_CLUSTER; then resolve_inbound_cidrs single-az new
-    else resolve_inbound_cidrs "${PIPESHUB_TOPOLOGY:-dedicated}" new; fi
+    likely_scheme=internet-facing
+    if $EXISTING_CLUSTER || [[ "${PIPESHUB_TOPOLOGY:-}" == single-az || -n "${PIPESHUB_EXTRA_VALUES:-}" ]]; then
+      likely_scheme=internal
+    fi
+    check_inbound_cidrs "$(printf '%s' "$PIPESHUB_INBOUND_CIDRS" | tr -d '[:space:]')" "$likely_scheme"
   fi
 fi
 
