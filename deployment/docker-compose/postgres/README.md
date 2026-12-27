@@ -45,7 +45,7 @@ Once an install holds an organisation, the app records which document store, gra
 
 A record that cannot be read is left as it is, logged, and not compared: check the store settings, delete the file, and the next start records them.
 
-While an install moves from etcd to Redis, `install.sh` keeps starting etcd (the `kv-etcd` profile) until the record says `redis`, then says how to remove the container, and keeps its volume. Where it can read no record, and `.env` named neither `kv-etcd` in `COMPOSE_PROFILES` nor `KV_STORE_TYPE=etcd` before the run, it does not start etcd and only warns: add `kv-etcd` to `COMPOSE_PROFILES` and run it again; with `docker compose` alone, leave `kv-etcd` in `COMPOSE_PROFILES` until then.
+While an install moves from etcd to Redis, `install.sh` keeps starting etcd (the `kv-etcd` profile) until the record says `redis`, then says how to remove the container, and keeps its volume. Where it can read no record, and `.env` named neither `kv-etcd` in `COMPOSE_PROFILES` nor `KV_STORE_TYPE=etcd` before the run, it does not start etcd and only warns. If the settings are still in etcd, add `kv-etcd` to `COMPOSE_PROFILES` and run it again, before PipesHub is used on Redis: once the record says `redis`, nothing is copied from etcd; with `docker compose` alone, leave `kv-etcd` in `COMPOSE_PROFILES` until then.
 
 The record holds kinds only. It does not notice a move to another, empty server of the same kind, it is not kept by an install without a persistent data volume, and an install that changes stores before its first start on a release with the record is not checked.
 

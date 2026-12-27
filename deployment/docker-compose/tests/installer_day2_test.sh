@@ -53,7 +53,7 @@ case "$*" in
   "cp appid:/data/pipeshub/stores.record "*) [[ -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
   "create "*_pipeshub_data:/data:ro*) echo recordid; exit 0 ;;
   "cp "*-store-record-reader:/data/stores.record" "*)
-    [[ -z "${KILL_READ:-}" ]] || { kill -TERM "$PPID"; exit 1; }
+    [[ -z "${KILL_READ:-}" ]] || { printf '%s' "${!#}" >"$DOCKER_LOG.copy"; kill -TERM "$PPID"; exit 1; }
     [[ -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
 esac
 [[ -z "${FLAG_PROBE:-}" || " $* " != *" up "* ]] || echo "env FLAG_NO_PULL=${FLAG_NO_PULL-unset}" >>"${DOCKER_LOG:-/dev/null}"
@@ -1093,11 +1093,45 @@ refute "and starts no container to read the record" "$(cat "$DOCKER_LOG")" "dock
 etcd_install leftover graph-neo4j,sandbox none; on_etcd --upgrade --yes
 check_exact "an etcd volume and no evidence: no etcd" "$rc $(has_etcd)" "0 no"
 check "but it is said" "$out" "There is an etcd volume"
+check "and until when adding kv-etcd still copies" "$out" "once PipesHub has recorded Redis, nothing is copied"
 work="$TMP_ROOT/etcd-always-redis"; new_install "$work"; HEALTHY=1 run_in "$work" --upgrade --yes
 check_exact "always on Redis: no etcd" "$rc $(has_etcd)" "0 no"
 refute "and nothing said about it" "$out" "etcd volume"
 work="$TMP_ROOT/etcd-new"; new_install "$work"; rm "$work/.env"; HEALTHY=1 run_in "$work" --yes
 check_exact "a new install: no etcd" "$rc $(has_etcd)" "0 no"
+
+echo "-- a line that refers to another is judged by what it says --"
+by_reference() { # args: KEY value -> the KEY line of $work/.env becomes a reference to REFERRED, set above it
+  grep -v "^$1=" "$work/.env" >"$work/.env.t"; printf "REFERRED='%s'\n%s=\${REFERRED}\n" "$2" "$1" >>"$work/.env.t"
+  mv "$work/.env.t" "$work/.env"
+}
+etcd_install refprofiles "$KEPT" none; by_reference COMPOSE_PROFILES "$KEPT"; on_etcd --upgrade --yes
+check "profiles by reference name kv-etcd: etcd is kept" "$rc $out" "until PipesHub has copied them"
+refute "and they are not rewritten without it" "$(cat "$work/.env")" "COMPOSE_PROFILES=graph-neo4j,sandbox"
+etcd_install refkv graph-neo4j,sandbox none; by_reference KV_STORE_TYPE redis; on_etcd --upgrade --yes
+check "KV_STORE_TYPE by reference says redis: no etcd" "$rc $out" "There is an etcd volume"
+etcd_install refimage "$KEPT" redis; pinned="$(val "$work" PIPESHUB_APP_PINNED)"; by_reference PIPESHUB_APP_PINNED "$pinned"
+NO_APP=1 on_etcd --upgrade --yes
+check "a pin by reference: the record is read through that image" "$(grep '^docker create' "$DOCKER_LOG")" "nocopy $pinned"
+
+echo "-- and what else is read from .env stays as it was: a tag by reference is refused over a pin, and nothing written --"
+etcd_install reftag "$KEPT" redis; by_reference IMAGE_TAG "$(val "$work" IMAGE_TAG)"; cp "$work/.env" "$work/.env.before"
+for opt in --reconfigure ""; do
+  on_etcd ${opt:+"$opt"} --yes
+  check "${opt:-a plain start}: a tag by reference over a pin is refused" "$rc $out" "Nothing was changed."
+  check_exact "${opt:-a plain start}: .env is as it was" "$(cmp -s "$work/.env" "$work/.env.before" && echo same || echo changed)" same
+  refute "${opt:-a plain start}: nothing is pulled" "$(cat "$DOCKER_LOG")" " pull"
+done
+for ref in "COMPOSE_PROFILES $KEPT yes" "KV_STORE_TYPE redis any" "KV_STORE_TYPE etcd yes"; do
+  read -r key value etcd <<<"$ref"
+  profiles_were=graph-neo4j,sandbox; [[ "$key" == COMPOSE_PROFILES ]] && profiles_were="$KEPT"
+  etcd_install "reconf-$key-$value" "$profiles_were" none; by_reference "$key" "$value"; on_etcd --reconfigure --yes
+  check_exact "--reconfigure with $key by reference ($value)" "$rc" 0
+  [[ "$etcd" == any ]] || check_exact "$key by reference ($value): etcd stays" "$(has_etcd)" "$etcd"
+  refute "$key: no reference is written back" "$(grep -E "^(COMPOSE_PROFILES|KV_STORE_TYPE)=" "$work/.env")" '$'
+  on_etcd --upgrade --yes
+  check_exact "$key: and the file written is read by the next run" "$rc" 0
+done
 
 echo "-- the record read as the app reads it; anything unknown is no record --"
 for rec in 'format=1\nkey-value=etcd\r\n' 'format=1\nkey-value = etcd  \n' 'format=1\nkey-value=etc\n' 'format=1\nkey-value=a-newer-store\n' \
@@ -1148,6 +1182,7 @@ check "without filling an empty volume" "$(grep '^docker create' "$DOCKER_LOG")"
 check_exact "one left by a stopped run is removed, then this one" \
   "$(grep -E "^docker (rm -v|create --name) $reader" "$DOCKER_LOG" | awk 'NR <= 3 {printf "%s ", $2}')" "rm create rm "
 etcd_install killed "$KEPT" redis; KILL_READ=1 NO_APP=1 on_etcd --upgrade --yes
+check_exact "and its temporary file" "$([[ -e "$(cat "$DOCKER_LOG.copy")" ]] && echo left || echo removed)" removed
 check_exact "a read stopped by a signal removes its container" \
   "$(sed -n "/^docker cp $reader/,\$p" "$DOCKER_LOG" | grep -c "^docker rm -v $reader" | sed 's/^[1-9].*/removed/')" removed
 
@@ -1234,14 +1269,22 @@ hostile_loader() { local n; for n in $used; do printf "%s='BASH_VERSINFO[\$(touc
 for opt in --upgrade --reconfigure --rotate-signing-secrets --print-env-only --stop --enable-engines --disable-engines; do
   etcd_install "loader$opt" "$KEPT" redis; m="$work/ran"; hostile_loader >>"$work/.env"; on_etcd "$opt" --yes
   check_exact "$opt: no loader name in .env runs anything" "$(ran)" ""
+  # --enable-engines then stops at its own check, as no app is running here: that is past the loading of .env.
+  if [[ "$opt" == --enable-engines ]]; then check "$opt: and the file is read" "$out" "PipesHub is not running"
+  else
+    check_exact "$opt: and the run goes through" "$rc" 0
+    refute "$opt: and the file is not refused" "$out" "Nothing was changed."
+  fi
 done
 etcd_install loaderextra "$KEPT" redis; m="$work/ran"; hostile_loader >"$work/extra.env"
 PIPESHUB_ENV_EXTRA="$work/extra.env" on_etcd --upgrade --yes
-check_exact "nor in PIPESHUB_ENV_EXTRA" "$(ran)" ""
+check_exact "nor in PIPESHUB_ENV_EXTRA" "$rc $(ran)" "0 "
+refute "which is not refused either" "$out" "Nothing was changed."
 etcd_install loadercaller "$KEPT" redis; m="$work/ran"
 (for n in $used; do case "$n" in IFS|LC_ALL|BASH_REMATCH) continue ;; esac; export "$n=BASH_VERSINFO[\$(touch $m.$n)0]"; done
-  on_etcd --upgrade --yes)
-check_exact "nor in the caller's environment" "$(ran)" ""
+  on_etcd --upgrade --yes; printf '%s' "$out" >"$work/out"; echo "$rc" >"$work/rc")
+check_exact "nor in the caller's environment" "$(cat "$work/rc") $(ran)" "0 "
+refute "nor is anything refused for it" "$(cat "$work/out")" "Nothing was changed."
 env_case stillread '_le_n=5' 'IFS=:' 'MINE=${_le_n}${IFS}' 'HEALTH_WAIT_SECS=900s' 'ALSO=${HEALTH_WAIT_SECS}'; on_etcd --upgrade --yes
 check_exact "a later line can still use such a line, and nothing is refused" "$rc" 0
 # Every name the script has in arithmetic is one a file cannot set, or one checked before it is used.

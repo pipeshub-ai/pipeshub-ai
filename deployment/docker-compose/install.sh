@@ -2232,29 +2232,42 @@ record_kv_store() { # args: file
     }' "$1"
 }
 
+# A .env value as the containers get it, references in it resolved; empty where no line sets it. env_unquoted gives the
+# text of the line.
+env_resolved() { # args: name
+  ([[ -f "$ENV_FILE" ]] || exit 0
+   load_env_file "$ENV_FILE" lenient >/dev/null 2>&1
+   [[ "$_ENV_SEEN" != *" $1 "* ]] || printf '%s' "${!1-}")
+}
+
 # The key-value store this install last ran on, from its store record; nothing when no record can be read. The app
 # writes the record to the data volume once an etcd install's settings are in Redis.
 recorded_kv_store() {
-  local id file volume="${PROJECT_NAME}_pipeshub_data" image reader
+  local id file volume="${PROJECT_NAME}_pipeshub_data" image reader="" pin repo tag
   file="$(mktemp)" || return 0
+  # This runs in a subshell of its own ($(...)), so the trap ends with it.
+  trap 'rm -f "${file:?}"; [[ -z "$reader" ]] || docker rm -v "$reader" >/dev/null 2>&1; builtin exit 130' INT TERM HUP
   id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
     --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | sed -n 1p)" || id=""
   # From the app's container, running or not. Without one, through a container made from the image .env names and never
   # started, so nothing from an image whose signature is not checked yet runs; none is made under --print-env-only.
   if [[ -z "$id" ]] || ! docker cp "${id}:/data/pipeshub/stores.record" "$file" >/dev/null 2>&1; then
     : >"$file"
-    image="${_PRE_APP_PIN:-${_PRE_IMAGE:-pipeshubai/pipeshub-ai}:${_PRE_TAG:-latest}}"
+    pin="$_PRE_APP_PIN"; repo="$_PRE_IMAGE"; tag="$_PRE_TAG"
+    # The text of the line is kept elsewhere; docker needs what it refers to.
+    [[ "$pin" != *'$'* ]] || pin="$(env_resolved PIPESHUB_APP_PINNED)"
+    [[ "$repo" != *'$'* ]] || repo="$(env_resolved PIPESHUB_IMAGE)"
+    [[ "$tag" != *'$'* ]] || tag="$(env_resolved IMAGE_TAG)"
+    image="${pin:-${repo:-pipeshubai/pipeshub-ai}:${tag:-latest}}"
     if ! ${FLAG_PRINT_ENV_ONLY:-false} && volume_exists "$volume"; then
       # nocopy: Docker would fill an empty volume from the image, read-only or not. Named, so that one a stopped run left
       # behind, which would hold the volume, is removed by the next read.
       reader="${PROJECT_NAME}-store-record-reader"
       docker rm -v "$reader" >/dev/null 2>&1 || true
-      trap 'docker rm -v "$reader" >/dev/null 2>&1; builtin exit 130' INT TERM HUP
       if docker create --name "$reader" --pull=never --network none -v "${volume}:/data:ro,nocopy" "$image" >/dev/null 2>&1; then
         docker cp "${reader}:/data/stores.record" "$file" >/dev/null 2>&1 || : >"$file"
         docker rm -v "$reader" >/dev/null 2>&1 || true
       fi
-      trap - INT TERM HUP
     fi
   fi
   record_kv_store "$file"
@@ -2281,7 +2294,7 @@ etcd_copy_state() {
       if [[ "$used" == true ]]; then ETCD_COPY_PENDING=true
       else
         warn "There is an etcd volume (${PROJECT_NAME}_etcd_data) and nothing says whether its settings were copied to Redis, so etcd is not started."
-        warn "If this install kept its settings in etcd and you have not seen them since it moved to Redis: add kv-etcd to COMPOSE_PROFILES in ${ENV_FILE} and run this again."
+        warn "If this install's settings are still in etcd: add kv-etcd to COMPOSE_PROFILES in ${ENV_FILE} and run this again. Do it before using PipesHub on Redis: once PipesHub has recorded Redis, nothing is copied from etcd."
       fi ;;
   esac
   if [[ "$ETCD_COPY_PENDING" == true ]]; then
@@ -5474,8 +5487,8 @@ fi
 # What the install runs before this run touches .env: a start that changes no version keeps these images.
 _PRE_TAG=""; _PRE_IMAGE=""; _PRE_APP_PIN=""; _PRE_SANDBOX_PIN=""; _PRE_KV=""; _PRE_PROFILES=""
 if $ENV_EXISTS; then
-  _PRE_KV="$(env_unquoted KV_STORE_TYPE)"
-  _PRE_PROFILES="$(env_unquoted COMPOSE_PROFILES)"
+  _PRE_KV="$(env_resolved KV_STORE_TYPE)"
+  _PRE_PROFILES="$(env_resolved COMPOSE_PROFILES)"
   _PRE_TAG="$(env_unquoted IMAGE_TAG)"
   _PRE_IMAGE="$(env_unquoted PIPESHUB_IMAGE)"
   _PRE_APP_PIN="$(env_unquoted PIPESHUB_APP_PINNED)"
