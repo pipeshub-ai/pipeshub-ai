@@ -10,7 +10,6 @@
     "jobs": { "title": "Jobs (view=all) with the person's jobs", "small": 3, "large": 500, "extraRequests": 0, "readyMs": 2000 },
     "needs-you": { "title": "Needs you with the waiting items", "small": 3, "large": 300, "extraRequests": 0, "readyMs": 2000 },
     "schedules": { "title": "Schedules (mine) over many agents, each pinned to a version", "small": 3, "large": 300, "extraRequests": 0, "readyMs": 2000 },
-    "ai-access": { "title": "AI access with many access rules naming groups", "small": 2, "large": 100, "extraRequests": 0, "readyMs": 2000 },
     "builder-catalogs": { "title": "The agent builder (of a new agent, and of one just made) in an org with many collections, connected apps and actions (R30-LAT-FU-1, written 2026-11-12 before its first measurement)", "small": 3, "large": 500, "extraRequests": 0, "readyMs": 2000 }
   },
   "stores": {

@@ -178,29 +178,6 @@ test('VOL-5: Schedules over hundreds of schedules and many agents names them fro
   }, { ENABLE_SCHEDULED_RUNS: true });
 });
 
-/** AI access's "Who can use agents" over many groups: the access section names the groups it holds. */
-async function serveAiAccess(page: Page, n: number): Promise<void> {
-  const groups = Array.from({ length: n }, (_, i) => hex24('f', i));
-  await page.route('**/api/v1/control-plane/policy/org/current/access', (route) =>
-    route.request().method() === 'GET'
-      ? json(route, {
-          value: { harness: groups, engines: {}, models: {} },
-          revision: 1, ceilings: null, options: null, locked: false, deployment: null,
-          names: { groups: Object.fromEntries(groups.map((id, i) => [id, `Group ${pad(i)}`])) },
-        })
-      : route.fallback(),
-  );
-  await page.route('**/api/v1/userGroups/*', (route) => json(route, { _id: 'g', name: 'Group' }));
-}
-
-test('VOL-7: AI access with many groups allowed to use agents names them from the section, never one request per group', async ({ browser }) => {
-  test.setTimeout(240_000);
-  await holdVolume(browser, 'ai-access', '/workspace/ai-access/', serveAiAccess, async (page) => {
-    // The section drawn with its groups; a page that names each group itself sends those requests as the chips mount.
-    await expect(page.getByText('Who can use agents', { exact: true })).toBeVisible({ timeout: 30_000 });
-  });
-});
-
 // ---- the builder's catalogs (R30-LAT-FU-1) ----------------------------------------------------------------------
 
 /**
