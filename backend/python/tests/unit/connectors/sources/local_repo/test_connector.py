@@ -102,6 +102,19 @@ async def test_only_a_sync_before_the_first_push_says_nothing_was_sent_yet(env, 
     assert env.c.last_sync_summary is None
 
 
+async def test_a_commit_between_the_pin_and_the_lease_counts_as_sent(env, monkeypatch):
+    monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
+    take = env.c._take_lease
+
+    async def commit_first():
+        push(env.repo, **{"a.py": "x = 1\n"})
+        await take()
+
+    monkeypatch.setattr(env.c, "_take_lease", commit_first)
+    await env.c.run_sync()
+    assert env.c.last_sync_summary is None
+
+
 async def test_a_push_right_after_registration_is_announced_once_and_only_when_it_is_indexed(env):
     """The readiness check falls between the empty sync that registration starts and the sync of the push."""
     app = {"_key": "c1", "name": "shop", "isActive": True, "status": "IDLE", "createdBy": "u1", "awaitingFirstSync": True}
