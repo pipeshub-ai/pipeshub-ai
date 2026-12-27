@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
 from harness_core.access.types import ModelApi
+from harness_core.artifacts.errors import ArtifactNotFinished
 from harness_core.artifacts.types import Derivation, OutputFile, PublishedArtifact
 from harness_core.budget.run_budget import (
     Allowance,
@@ -1238,6 +1239,12 @@ class _Turn:
             if log:
                 self.log.warning("engine.output.refused", reasonCode=refusal.reason_code)
 
+    def record_finished(self, paths: Iterable[str]) -> None:
+        """An output told as stored and not finished is not one any more."""
+        finished = {OutputRefusal(path, ArtifactNotFinished.reason_code) for path in paths}
+        self.refused = [refusal for refusal in self.refused if refusal not in finished]
+        self._seen_refusals -= finished
+
     async def _publish(self, manifest: WorkspaceManifest, outputs: list[OutputFile]) -> None:
         if not outputs:
             return
@@ -1249,6 +1256,7 @@ class _Turn:
             derivation=self.run.derivation(),
         )
         self.published.extend(report.published)
+        self.record_finished(p.path for p in report.published)
         # The publisher logs its own refusals.
         self.record_refusals(OutputRefusal(r.path, r.reason_code) for r in report.refused)
         await afailpoint("engine.turn.after_publish")
@@ -2446,6 +2454,7 @@ class EngineController:
             )
             checkpoint = await self._checkpoint(turn)
         if settled is not None:
+            turn.record_finished(card.name for card in settled.settled)
             turn.record_refusals(OutputRefusal(r.path, r.reason_code) for r in settled.refused)
         turn.log.info(
             "engine.turn.finished",

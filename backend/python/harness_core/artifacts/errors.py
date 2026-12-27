@@ -31,8 +31,9 @@ class ArtifactNotStorable(ArtifactPublishRefused):
 
 
 class ArtifactNotFinished(Exception):
-    """The version is stored, but what completes it (its lifecycle, what it was made from) is not: no refusal of the
-    file, since publishing it again completes it."""
+    """The version is stored, but what completes it (its lifecycle, what it was made from) is not: publishing the same
+    output again completes it. A version put back by a discard is not completed by another discard; until its file is
+    saved again only its owner is shown it."""
 
     reason_code = "artifact_not_finished"
 

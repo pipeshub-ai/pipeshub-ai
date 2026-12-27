@@ -12,6 +12,7 @@ artifact IDs/names are always untrusted input (see `models.Actor`).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import mimetypes
 import os
@@ -392,7 +393,8 @@ class ArtifactRegistryService:
             if not own_only:
                 raise
             return await create(), None
-        with finishing():
+        # One that held the content already is not written: a read that fails then is a failed read.
+        with contextlib.nullcontext() if version is not None and version.deduplicated else finishing():
             metadata = await self._reconcile_visibility(actor=actor, metadata=metadata, requested=visibility)
             if lifecycle_status is not None and version is not None and not version.deduplicated:
                 metadata = await self.set_lifecycle(
@@ -1311,8 +1313,13 @@ class ArtifactRegistryService:
         )
 
     async def _with_lineage(self, metadata: ArtifactMetadata) -> ArtifactMetadata:
-        with looking_up():
+        """With the program that made it, where that can be read: only shown, and nothing is decided by it, so a failed
+        read leaves it out and never fails a file that was read or saved."""
+        try:
             lineage = await self._lineage.get_lineage_for_output(metadata.artifact_id)
+        except Exception as exc:
+            logger.warning("artifacts.lineage_unread errorType=%s", type(exc).__name__)
+            return metadata
         if lineage is not None:
             metadata.derived_from_code_artifact_id = lineage.code_artifact_id
             metadata.derived_from_code_version = lineage.code_version

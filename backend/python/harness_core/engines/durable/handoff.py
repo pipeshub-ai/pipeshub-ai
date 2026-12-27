@@ -27,6 +27,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
+from harness_core.artifacts.errors import ArtifactNotFinished
 from harness_core.artifacts.types import OutputFile
 from harness_core.engines.outcome.deliverable import (
     TEXT_TYPES,
@@ -396,7 +397,11 @@ async def save_handoff(
         if output is not None
         else None
     )
-    return HandoffSaved(manifest, name if report is not None and report.published else None, report)
+    # Stored and not finished: the file is there, and the run's end finishes it.
+    stored = report is not None and (
+        report.published or any(r.reason_code == ArtifactNotFinished.reason_code for r in report.refused)
+    )
+    return HandoffSaved(manifest, name if stored else None, report)
 
 
 async def _engine_wrote(objects: BinaryObjectStore, scope: ObjectScope, entry: WorkspaceFile | None) -> bool:

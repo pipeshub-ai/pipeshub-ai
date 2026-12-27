@@ -12,6 +12,7 @@ is new to the session and goes through the store's ``register_output``.
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -92,6 +93,22 @@ def _card(stored: StoredArtifact, lifecycle: ArtifactLifecycle) -> ArtifactCard:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Save:
+    """One output as it is to be published."""
+
+    binding: RunBinding
+    version: WorkspaceManifest
+    output: OutputFile
+    draft: bool
+    derivation: Derivation
+    sources: frozenset[str] | None
+
+    @property
+    def intent_id(self) -> str:
+        return publish_intent_id(self.binding.run_id, self.output.path, self.output.content.content_hash)
+
+
 class WorkspaceArtifactPublisher:
     def __init__(
         self,
@@ -111,6 +128,11 @@ class WorkspaceArtifactPublisher:
         # Intents this publisher logged ahead of the bytes' commit (``prepare``), with the bytes read for
         # them: their publication follows in this process and is not a retry after a crash.
         self._prepared: dict[str, bytes] = {}
+        # Outputs whose version is stored and not finished: the run's next publish, or its end, finishes them. Another
+        # attempt of the run finds them by their intents (``publish_pending``).
+        self._unfinished: dict[str, _Save] = {}
+        # The intents whose version this publisher itself wrote.
+        self._wrote: set[str] = set()
 
     async def publish_changes(
         self,
@@ -121,36 +143,70 @@ class WorkspaceArtifactPublisher:
         draft: bool,
         derivation: Derivation,
     ) -> PublishReport:
-        log = self._bound(binding)
         ledger = _Ledger(self._log, binding, await self._log.history(binding))
         sources = await self._sources(binding, derivation)
+        saves = [_Save(binding, version, output, draft, derivation, sources) for output in outputs]
+        asked = {save.intent_id for save in saves}
+        # First what an earlier publish left unfinished: a newer version of the same file follows it.
+        earlier = [save for save in self._unfinished_of(binding) if save.intent_id not in asked]
+        return await self._publish_all(ledger, [*earlier, *saves])
+
+    def _unfinished_of(self, binding: RunBinding) -> list[_Save]:
+        return [save for save in self._unfinished.values() if save.binding == binding]
+
+    async def _publish_all(self, ledger: _Ledger, saves: Sequence[_Save]) -> PublishReport:
+        """Each on its own: one that is refused, or stored and not finished, leaves the others as they are. One not
+        finished is tried once more at the end, then told as such; a newer save of the same path waits for it, so that
+        what was there before is never written over what came after."""
+        log = self._bound(ledger.binding)
         published: list[PublishedArtifact] = []
         refused: list[PublishRefusal] = []
-        for output in outputs:
-            intent_id = publish_intent_id(binding.run_id, output.path, output.content.content_hash)
-            try:
-                result = await self._publish_one(
-                    ledger, version, output, intent_id, draft=draft, derivation=derivation, sources=sources
-                )
-            except ArtifactPublishRefused as exc:
-                refusal = _refusal(output, exc)
-                refused.append(refusal)
-                log.warning(
-                    "artifacts.publish_refused",
-                    reason=exc.reason_code,
-                    intentId=intent_id,
-                    artifactId=refusal.artifact_id,
-                )
-                continue
-            published.append(result)
-            log.info(
-                "artifacts.published",
-                intentId=intent_id,
-                artifactId=result.artifact_id,
-                version=result.version,
-                outcome=result.outcome,
-                lifecycle=result.lifecycle,
+
+        def refuse(save: _Save, exc: ArtifactPublishRefused | ArtifactNotFinished) -> None:
+            refusal = _refusal(save.output, exc)
+            refused.append(refusal)
+            log.warning(
+                "artifacts.publish_refused",
+                reason=exc.reason_code,
+                intentId=save.intent_id,
+                artifactId=refusal.artifact_id,
             )
+
+        left = list(saves)
+        for last in (False, True):
+            again: list[_Save] = []
+            for save in left:
+                intent_id = save.intent_id
+                if any(ahead.output.path == save.output.path for ahead in again):
+                    again.append(save)
+                    if last:
+                        refuse(save, ArtifactNotReadable("the version before it is not finished"))
+                    continue
+                try:
+                    result = await self._publish_one(ledger, save)
+                except (ArtifactPublishRefused, ArtifactNotFinished) as exc:
+                    # Stored by an earlier try, one that cannot be read now is still that: stored, not finished.
+                    unread = isinstance(exc, ArtifactNotReadable) and intent_id in self._unfinished
+                    if unread or isinstance(exc, ArtifactNotFinished):
+                        self._unfinished[intent_id] = save
+                        again.append(save)
+                        if last:
+                            refuse(save, ArtifactNotFinished())
+                    else:
+                        _ = self._unfinished.pop(intent_id, None)
+                        refuse(save, exc)
+                    continue
+                _ = self._unfinished.pop(intent_id, None)
+                published.append(result)
+                log.info(
+                    "artifacts.published",
+                    intentId=intent_id,
+                    artifactId=result.artifact_id,
+                    version=result.version,
+                    outcome=result.outcome,
+                    lifecycle=result.lifecycle,
+                )
+            left = again
         return PublishReport(tuple(published), tuple(refused))
 
     async def prepare(self, binding: RunBinding, outputs: Sequence[OutputFile]) -> None:
@@ -187,37 +243,44 @@ class WorkspaceArtifactPublisher:
         return await self.publish_changes(binding, version, pending, draft=draft, derivation=derivation)
 
     async def finalize(self, binding: RunBinding, *, keep_drafts: frozenset[str] = frozenset()) -> SettleReport:
-        history = await self._log.history(binding)
+        log = self._bound(binding)
+        history, refused = await self._finished(binding)
         settled: list[ArtifactCard] = []
         for run in history.open_drafts():
             if run.last.name in keep_drafts:
                 continue
-            current = await self._current_or_none(binding, run.last.artifact_id)
-            if current is not None and current.version == run.last.version:
-                await self._store.set_lifecycle(binding, current.artifact_id, "final")
+            try:
+                current = await self._current_or_none(binding, run.last.artifact_id)
+                if current is not None and current.version == run.last.version:
+                    # Not finished: it is final already, and could not be read back.
+                    with contextlib.suppress(ArtifactNotFinished):
+                        await self._store.set_lifecycle(binding, current.artifact_id, "final")
+            except ArtifactPublishRefused as exc:
+                # Its draft stays open, with no card that says it is final.
+                refused.append(_unsettled(run, exc))
+                log.warning("artifacts.finalize_refused", reason=exc.reason_code, artifactId=run.last.artifact_id)
+                continue
             card = run.last.with_lifecycle("final")
             await self._log.presented(binding, card)
             settled.append(card)
-        self._bound(binding).info("artifacts.drafts_settled", action="finalize", settled=len(settled), refused=0)
-        return SettleReport(tuple(settled))
+        log.info("artifacts.drafts_settled", action="finalize", settled=len(settled), refused=len(refused))
+        return SettleReport(tuple(settled), tuple(refused))
+
+    async def _finished(self, binding: RunBinding) -> tuple[PublicationHistory, list[PublishRefusal]]:
+        """The run's history once what its publishes left unfinished is tried again, and what still is not finished."""
+        ledger = _Ledger(self._log, binding, await self._log.history(binding))
+        report = await self._publish_all(ledger, self._unfinished_of(binding))
+        return ledger.history, list(report.refused)
 
     async def discard_drafts(self, binding: RunBinding) -> SettleReport:
         log = self._bound(binding)
-        history = await self._log.history(binding)
+        history, refused = await self._finished(binding)
         settled: list[ArtifactCard] = []
-        refused: list[PublishRefusal] = []
         for run in history.open_drafts():
             try:
                 settled.extend(await self._discard(binding, run))
             except (ArtifactPublishRefused, ArtifactNotFinished) as exc:
-                refusal = PublishRefusal(
-                    path=run.last.name,
-                    reason_code=exc.reason_code,
-                    artifact_id=run.last.artifact_id,
-                    expected_version=run.last.version,
-                    current_version=exc.current if isinstance(exc, ArtifactVersionConflict) else None,
-                )
-                refused.append(refusal)
+                refused.append(_unsettled(run, exc))
                 log.warning("artifacts.discard_refused", reason=exc.reason_code, artifactId=run.last.artifact_id)
         log.info("artifacts.drafts_settled", action="discard", settled=len(settled), refused=len(refused))
         return SettleReport(tuple(settled), tuple(refused))
@@ -225,15 +288,9 @@ class WorkspaceArtifactPublisher:
     async def _publish_one(
         self,
         ledger: _Ledger,
-        version: WorkspaceManifest,
-        output: OutputFile,
-        intent_id: str,
-        *,
-        draft: bool,
-        derivation: Derivation,
-        sources: frozenset[str] | None,
+        save: _Save,
     ) -> PublishedArtifact:
-        binding = ledger.binding
+        binding, output, intent_id = save.binding, save.output, save.intent_id
         done = ledger.history.publication(intent_id)
         if done is not None:
             return PublishedArtifact(
@@ -248,7 +305,7 @@ class WorkspaceArtifactPublisher:
         if intent is None:
             intent = await self._new_intent(ledger, output, intent_id, content)
             await ledger.intent(intent)
-        lifecycle: ArtifactLifecycle = "draft" if draft else "final"
+        lifecycle: ArtifactLifecycle = "draft" if save.draft else "final"
         target = output.edit_of or ledger.history.last_written(output.path)
         written: tuple[StoredArtifact, PublishOutcome] | None = None
         if target is not None:
@@ -260,14 +317,33 @@ class WorkspaceArtifactPublisher:
                 # The run's own file of this name is not its own any more: the output becomes a separate one.
                 if output.edit_of is not None:
                     raise
-        stored, outcome = written or await self._store.register_output(
-            binding, artifact_id=intent.artifact_id, name=output.path, mime_type=output.mime_type,
-            content=content, lifecycle=lifecycle,
-        )
+            except ArtifactNotFinished:
+                self._wrote.add(intent_id)
+                raise
+        try:
+            stored, outcome = written or await self._store.register_output(
+                binding, artifact_id=intent.artifact_id, name=output.path, mime_type=output.mime_type,
+                content=content, lifecycle=lifecycle,
+            )
+        except ArtifactNotFinished:
+            self._wrote.add(intent_id)
+            raise
+        if outcome != "unchanged":
+            self._wrote.add(intent_id)
         wrote = outcome != "unchanged" or retry
+        own = intent_id in self._wrote
+        if retry and outcome == "unchanged" and stored.lifecycle != lifecycle and (lifecycle == "final" or own):
+            # The earlier attempt stored the version and stopped before this. Only a version this publisher itself
+            # wrote is ever turned from final into a draft.
+            try:
+                await self._store.set_lifecycle(binding, stored.artifact_id, lifecycle)
+            except ArtifactNotReadable as exc:
+                raise ArtifactNotFinished(f"{output.path} was written, but not finished") from exc
+            stored = replace(stored, lifecycle=lifecycle)
         if wrote:
             await self._store.record_provenance(
-                binding, stored.artifact_id, stored.version, _provenance(binding, version, derivation, sources)
+                binding, stored.artifact_id, stored.version,
+                _provenance(binding, save.version, save.derivation, save.sources),
             )
         await ledger.published(PublicationRecord(intent_id, stored.artifact_id, stored.version))
         shown = lifecycle if wrote else ("final" if stored.lifecycle == "final" else None)
@@ -383,7 +459,17 @@ def _shown_lifecycle(history: PublicationHistory, artifact_id: str, version: int
     return "final"
 
 
-def _refusal(output: OutputFile, exc: ArtifactPublishRefused) -> PublishRefusal:
+def _unsettled(run: DraftRun, exc: ArtifactPublishRefused | ArtifactNotFinished) -> PublishRefusal:
+    return PublishRefusal(
+        path=run.last.name,
+        reason_code=exc.reason_code,
+        artifact_id=run.last.artifact_id,
+        expected_version=run.last.version,
+        current_version=exc.current if isinstance(exc, ArtifactVersionConflict) else None,
+    )
+
+
+def _refusal(output: OutputFile, exc: ArtifactPublishRefused | ArtifactNotFinished) -> PublishRefusal:
     if isinstance(exc, ArtifactVersionConflict):
         return PublishRefusal(output.path, exc.reason_code, exc.artifact_id, exc.expected, exc.current)
     target = output.edit_of

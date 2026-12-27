@@ -8,6 +8,7 @@ import pytest
 
 from app.harness.sandbox.receipts import RegistryExecutionReceipts
 from app.models.entities import ArtifactVisibility
+from app.services.artifact_registry.access import ArtifactLookupError
 from app.services.artifact_registry.models import Actor, ArtifactProvenance
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from harness_core.effects.receipts import ExecutionReceipt
@@ -81,7 +82,7 @@ async def test_a_receipt_that_cannot_be_looked_up_is_not_answered_as_none(
 
     with monkeypatch.context() as down:
         down.setattr(graph, "get_documents_paginated", away)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ArtifactLookupError):
             await receipts.get(KEY)
     found = await receipts.get(KEY)
     assert found is not None and found.state == "started"

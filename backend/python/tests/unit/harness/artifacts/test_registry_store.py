@@ -4,7 +4,8 @@ over ``ArtifactRegistryService`` with the registry's own fake graph and blob."""
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from hashlib import sha256
 from typing import TYPE_CHECKING
 
 import pytest
@@ -15,10 +16,10 @@ from app.models.entities import ArtifactType
 from app.services.artifact_registry.lineage import parse_provenance
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
-from harness_core.artifacts.errors import ArtifactNotFinished, ArtifactNotWritable
+from harness_core.artifacts.errors import ArtifactNotWritable
 from harness_core.artifacts.memory import InMemoryPublicationLog
 from harness_core.artifacts.publisher import WorkspaceArtifactPublisher
-from harness_core.artifacts.types import OutputFile, artifact_id_for
+from harness_core.artifacts.types import OutputFile, artifact_id_for, publish_intent_id
 from harness_core.interactions.ports import RunBinding
 from harness_core.testing.contracts.artifacts import (
     DERIVATION,
@@ -36,6 +37,7 @@ from tests.support.log_capture import assert_text_free, logged_line
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
+    from harness_core.artifacts.types import PublishReport, SettleReport
     from harness_core.journal.types import NewEvent
 
 MAX_BYTES = 1024
@@ -471,52 +473,122 @@ def test_an_answer_given_while_looking_up_stays_that_answer(answer: str) -> None
 
 
 GRAPH_READS = (
-    "get_document", "get_edge", "get_nodes_by_field_in", "get_edges_from_node", "get_edges_to_node",
-    "get_typed_records_batch",
+    "get_document", "get_documents_paginated", "get_edge", "get_nodes_by_field_in", "get_edges_from_node",
+    "get_edges_to_node", "get_typed_records_batch",
 )
+NAMES = ("a.md", "b.md", "c.md")
+# What the run did to the three files before, and what it does to them while one of them cannot be read.
+STEPS = {
+    "prepare": ("", "prepare"),
+    "save new files": ("", "save"),
+    "save over a version": ("version", "save"),
+    "save over a draft": ("draft", "save"),
+    "save a draft over a version": ("version", "save a draft"),
+    "publish what an earlier attempt left": ("intents", "publish pending"),
+    "publish what an earlier attempt left over a version": ("version intents", "publish pending"),
+    "make the drafts final": ("draft", "finalize"),
+    "discard new drafts": ("draft", "discard"),
+    "discard drafts over a version": ("version draft", "discard"),
+}
+
+
+@dataclass
+class ThreeFiles:
+    """A run that saves three files, over the registry with its fake graph and blob."""
+
+    world: RegistryWorld
+    told: bool
+    log: InMemoryPublicationLog = field(default_factory=InMemoryPublicationLog)
+    objects: InMemoryBinaryObjectStore = field(default_factory=InMemoryBinaryObjectStore)
+    scope: ObjectScope = field(default_factory=lambda: ObjectScope(TENANT, SCOPE))
+
+    def __post_init__(self) -> None:
+        self.attempt()
+
+    def attempt(self, *, run: bool = True) -> None:
+        """Another attempt of the run, or (`run` False) one whose log holds nothing yet."""
+        from app.modules.agents.context.told_files import ToldFiles
+
+        if not run:
+            self.log = InMemoryPublicationLog()
+        store = RegistryArtifactStore(
+            self.world.registry, Actor(org_id=TENANT, user_id=USER, run_id="run-1"),
+            told=ToldFiles(this_run_only=True, run_ids=frozenset({"run-1"})) if self.told else None,
+        )
+        self.publisher = WorkspaceArtifactPublisher(store, self.log, self.objects, object_scope=lambda _b: self.scope)
+
+    async def outputs(self, text: str, names: tuple[str, ...] = NAMES) -> list[OutputFile]:
+        return [
+            OutputFile(name, await self.objects.put(self.scope, f"{text} {name}".encode()), "text/markdown")
+            for name in names
+        ]
+
+    async def save(self, text: str, *, draft: bool = False, names: tuple[str, ...] = NAMES) -> PublishReport:
+        return await self.publisher.publish_changes(
+            binding(), manifest(), await self.outputs(text, names), draft=draft, derivation=DERIVATION,
+        )
+
+    async def before(self, before: str) -> None:
+        if "version" in before:
+            assert (await self.save("one")).refused == ()
+            self.attempt(run=False)
+        if "draft" in before:
+            assert (await self.save("two", draft=True)).refused == ()
+        if "intents" in before:
+            await self.publisher.prepare(binding(), await self.outputs("last"))
+            self.attempt()
+
+    async def act(self, act: str) -> PublishReport | SettleReport | None:
+        if act == "prepare":
+            return await self.publisher.prepare(binding(), await self.outputs("last"))
+        if act == "publish pending":
+            return await self.publisher.publish_pending(
+                binding(), manifest(), await self.outputs("last"), draft=False, derivation=DERIVATION,
+            )
+        if act == "finalize":
+            return await self.publisher.finalize(binding())
+        if act == "discard":
+            return await self.publisher.discard_drafts(binding())
+        return await self.save("last", draft=act == "save a draft")
+
+    def stored(self, name: str) -> tuple[int, str, list[int]] | None:
+        """The one file of the name: its version, its state, and the versions known to be made from something."""
+        nodes = self.world.graph.nodes
+        found = [(key, doc) for key, doc in nodes["artifacts"].items() if doc["name"] == name]
+        if not found:
+            return None
+        ((key, doc),) = found
+        state = "deleted" if nodes["records"][key].get("isDeleted") else doc["lifecycleStatus"]
+        return nodes["records"][key]["version"], state, [e.version for e in parse_provenance(key, doc.get("provenance"))]
+
+    async def ids_of(self, name: str) -> tuple[str, ...]:
+        """How a read of the file names it: by its name, its id, or the id it will have."""
+        (last,) = await self.outputs("last", (name,))
+        intent = publish_intent_id("run-1", name, last.content.content_hash)
+        known = [key for key, doc in self.world.graph.nodes["artifacts"].items() if doc["name"] == name]
+        return repr(name), artifact_id_for(intent), *known
 
 
 @pytest.mark.parametrize("told", [False, True])
-@pytest.mark.parametrize("step", ["discard a new draft", "discard a draft over a version", "save a new version"])
-async def test_whichever_read_of_one_file_fails_that_file_is_refused_and_the_others_go_on(
+@pytest.mark.parametrize("step", STEPS)
+async def test_whichever_read_of_one_file_fails_only_that_file_is_left_and_the_run_can_finish_it(
     monkeypatch: pytest.MonkeyPatch, step: str, told: bool,
 ) -> None:
-    """The first read of the file that fails is each one it takes in turn, and every read of it after fails too."""
-    from app.modules.agents.context.told_files import ToldFiles
-
+    """The first read of the file that fails is each one it takes in turn, and every read of it after fails too. None of
+    the five ends the call, and what is told of the file is what is stored of it."""
     monkeypatch.setattr("app.services.artifact_registry.lineage._READ_AGAIN_S", 0)
+    before, act = STEPS[step]
 
     async def with_reads_away_from(first: int) -> bool:
         """Whether that many reads of the file were made, so that one failed."""
-        world = served(registry_world(), monkeypatch)
-        store = RegistryArtifactStore(
-            world.registry, Actor(org_id=TENANT, user_id=USER, run_id="run-1"),
-            told=ToldFiles(this_run_only=True, run_ids=frozenset({"run-1"})) if told else None,
-        )
-        objects, scope = InMemoryBinaryObjectStore(), ObjectScope(TENANT, SCOPE)
-
-        def publisher() -> WorkspaceArtifactPublisher:
-            return WorkspaceArtifactPublisher(store, InMemoryPublicationLog(), objects, object_scope=lambda _b: scope)
-
-        async def save(by: WorkspaceArtifactPublisher, text: str, *, draft: bool):  # noqa: ANN202
-            return await by.publish_changes(binding(), manifest(), [
-                OutputFile(name, await objects.put(scope, f"{text} {name}".encode()), "text/markdown")
-                for name in ("a.md", "b.md", "c.md")
-            ], draft=draft, derivation=DERIVATION)
-
-        run = publisher()
-        if step != "discard a new draft":
-            assert (await save(run, "one", draft=False)).refused == ()
-            run = publisher()
-        if step != "save a new version":
-            assert (await save(run, "two", draft=True)).refused == ()
-        unread = next(key for key, doc in world.graph.nodes["artifacts"].items() if doc["name"] == "a.md")
-        reads = 0
+        files = ThreeFiles(served(registry_world(), monkeypatch), told)
+        await files.before(before)
+        ids, was, reads = await files.ids_of("a.md"), files.stored("a.md"), 0
 
         def failing(read):  # noqa: ANN202
             async def one(*args: object, **kwargs: object) -> object:
                 nonlocal reads
-                if unread in f"{args}{kwargs}":
+                if any(known in f"{args}{kwargs}" for known in ids):
                     reads += 1
                     if reads >= first:
                         raise ConnectionError("graph down")
@@ -526,36 +598,98 @@ async def test_whichever_read_of_one_file_fails_that_file_is_refused_and_the_oth
 
         with monkeypatch.context() as down:
             for name in GRAPH_READS:
-                down.setattr(world.graph, name, failing(getattr(world.graph, name)))
-            if step == "save a new version":
-                try:
-                    report = await save(run, "two", draft=False)
-                except ArtifactNotFinished:
-                    # The version is there and what it was made from is not: the save is tried again, and completes it.
-                    down.undo()
-                    assert world.graph.nodes["records"][unread]["version"] == 2
-                    assert (await save(run, "two", draft=False)).refused == ()
-                    entries = parse_provenance(unread, world.graph.nodes["artifacts"][unread]["provenance"])
-                    assert [entry.version for entry in entries] == [1, 2]
-                    return True
-                others = [p.path for p in report.published if p.path != "a.md"]
+                down.setattr(files.world.graph, name, failing(getattr(files.world.graph, name)))
+            report = await files.act(act)
+        refused = [(r.path, r.reason_code) for r in report.refused] if report is not None else []
+        unread, unfinished = [("a.md", "artifact_not_storable")], [("a.md", "artifact_not_finished")]
+        assert refused in ([], unread, unfinished), first
+        if refused == unread:
+            assert files.stored("a.md") == was, first
+        if refused == unfinished:
+            assert files.stored("a.md")[0] == (was[0] if was else 0) + 1, first
+        others = [files.stored(name) for name in NAMES[1:]]
+        newest = {"": 0, "intents": 0, "version draft": 2}.get(before, 1) + (
+            0 if act in ("prepare", "finalize") or step == "discard new drafts" else 1
+        )
+        state = {"save a draft": "DRAFT", "discard": "deleted" if before == "draft" else "PUBLISHED"}.get(act, "PUBLISHED")
+        whole = (newest, state, list(range(1, newest + 1)))
+        if act == "prepare":
+            assert others == [None, None] and len((await files.log.history(binding())).intents) == 3
+            assert (await files.save("last")).refused == ()
+            assert [files.stored(name) for name in NAMES] == [(1, "PUBLISHED", [1])] * 3
+        else:
+            assert others == [whole, whole], first
+        # The reads are back: the run's next step finishes the file, and nothing is left open.
+        if act == "save a draft":
+            if refused == unread:
+                assert (await files.save("last", draft=True)).refused == ()
             else:
-                settled = await run.discard_drafts(binding())
-                report, others = settled, sorted({c.name for c in settled.settled if c.name != "a.md"})
-        assert others == ["b.md", "c.md"], first
-        if reads < first:
-            assert report.refused == ()
-            return False
-        refused = [(r.path, r.reason_code) for r in report.refused]
-        codes = ["artifact_not_storable", *(["artifact_not_finished"] if step == "discard a draft over a version" else [])]
-        assert refused in ([], *([("a.md", code)] for code in codes)), first
-        if refused == [("a.md", "artifact_not_storable")]:
-            versions = {"discard a new draft": 1, "discard a draft over a version": 2, "save a new version": 1}
-            assert world.graph.nodes["records"][unread]["version"] == versions[step], first
-            assert not world.graph.nodes["records"][unread].get("isDeleted"), first
-        return True
+                assert (await files.save("other", draft=True, names=("d.md",))).refused == ()
+            assert files.stored("a.md") == whole, first
+        elif act in ("save", "publish pending"):
+            if refused == unread:
+                assert (await files.save("last")).refused == ()
+            else:
+                assert (await files.publisher.finalize(binding())).refused == ()
+            assert files.stored("a.md") == whole, first
+        elif act == "finalize":
+            left = [card.name for card in (await files.publisher.finalize(binding())).settled]
+            assert left == [path for path, _ in refused] and files.stored("a.md") == whole, first
+        elif refused == unread:
+            assert [c.name for c in (await files.publisher.discard_drafts(binding())).settled if c.lifecycle != "final"] == ["a.md"]
+            assert files.stored("a.md") == whole, first
+        return reads >= first
 
     first = 1
     while await with_reads_away_from(first):
         first += 1
-    assert first > 4
+    assert first > (1 if act == "prepare" else 4)
+
+
+@pytest.mark.parametrize("step", ["save over a version", "discard drafts over a version"])
+async def test_a_storage_outage_ends_the_call_and_the_next_one_goes_on(monkeypatch: pytest.MonkeyPatch, step: str) -> None:
+    from app.modules.transformers.blob_storage import TransientStorageError
+
+    before, act = STEPS[step]
+    files = ThreeFiles(served(registry_world(), monkeypatch), told=False)
+    await files.before(before)
+
+    async def outage(**_: object) -> dict[str, object]:
+        raise TransientStorageError("status: 503")
+
+    with monkeypatch.context() as down:
+        down.setattr(files.world.blob, "upload_artifact_version", outage)
+        with pytest.raises(TransientStorageError):
+            _ = await files.act(act)
+    files.attempt()
+    report = await files.act(act)
+    assert report is not None and report.refused == ()
+    newest = 3 if act == "discard" else 2
+    assert [files.stored(name) for name in NAMES] == [(newest, "PUBLISHED", list(range(1, newest + 1)))] * 3
+
+
+@pytest.mark.parametrize(("failures", "left"), [(2, 0), (3, 0), (9, 2)])
+async def test_a_newer_save_of_a_file_never_goes_under_the_one_before_it(
+    monkeypatch: pytest.MonkeyPatch, failures: int, left: int,
+) -> None:
+    """The first save is stored and not finished; it is finished, or waited for, before the next one is written."""
+    from harness_core.artifacts.errors import ArtifactNotFinished
+
+    files = ThreeFiles(served(registry_world(), monkeypatch), told=False)
+    record, tried = RegistryArtifactStore.record_provenance, 0
+
+    async def away(self: RegistryArtifactStore, *args: object) -> None:
+        nonlocal tried
+        tried += 1
+        if tried <= failures:
+            raise ArtifactNotFinished("down")
+        await record(self, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(RegistryArtifactStore, "record_provenance", away)
+    first = await files.save("one", names=("a.md",))
+    assert [r.reason_code for r in first.refused] == ["artifact_not_finished"]
+    second = await files.save("two", names=("a.md",))
+    ((_, doc),) = files.world.graph.nodes["artifacts"].items()
+    text = b"one a.md" if left else b"two a.md"
+    assert (len(second.refused), doc["contentHash"].removeprefix("sha256:")) == (left, sha256(text).hexdigest())
+    assert files.stored("a.md") == ((1, "PUBLISHED", []) if left else (2, "PUBLISHED", [1, 2]))

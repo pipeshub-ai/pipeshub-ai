@@ -140,7 +140,7 @@ def looking_up() -> Iterator[None]:
 
 
 class ArtifactUnfinishedError(Exception):
-    """The write is stored, and a read that was to finish it failed: the same write again finishes it. No
+    """The write is stored, and a read that was to finish it failed: the same save again finishes it. No
     `ArtifactLookupError`: whoever handles that one may say that nothing was written."""
 
 
