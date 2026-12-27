@@ -196,6 +196,19 @@ export function describeTokenIdentityOwnership(o: {
       expect([String(after?.createdBy), String(after?.tokenIdentityUserId)]).to.deep.equal([other, first]);
     });
 
+    it('keeps the account when an application with client_credentials and none before has a new owner', async () => {
+      const app = await make();
+      revoke.callsFake(async () => {
+        await o.repo.transferCreatedBy(org, creator, other);
+        throw new Error('token store down');
+      });
+
+      expect(await failure(choose(app._id, org, creator, false))).to.equal('token store down');
+
+      const after = await stored(app._id);
+      expect([String(after?.createdBy), String(after?.tokenIdentityUserId)]).to.deep.equal([other, account]);
+    });
+
     it('takes the account off again when the revocation fails and the application had none', async () => {
       const app = await make([OAuthGrantType.AUTHORIZATION_CODE]);
       revoke.rejects(new Error('token store down'));

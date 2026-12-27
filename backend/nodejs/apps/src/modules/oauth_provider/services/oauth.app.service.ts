@@ -506,9 +506,15 @@ export class OAuthAppService {
       // made since stands. And an app that had no account and no
       // client_credentials is not left without an account once an edit has
       // given it that grant, or its tokens would act as its creator. The
-      // owner is read again: the app may have passed to somebody else.
+      // owner is read again: the app may have passed to somebody else, and
+      // tokens of an app that had the grant but no account must not come to
+      // act as them.
       const current = await repo.findInOrg(orgId, appId);
-      if (current) {
+      const wouldActAsNewOwner =
+        !previousIdentity &&
+        hadClientCredentials &&
+        idOf(current?.createdBy) !== idOf(app.createdBy);
+      if (current && !wouldActAsNewOwner) {
         await repo.updateOwned(
           orgId,
           idOf(current.createdBy),
