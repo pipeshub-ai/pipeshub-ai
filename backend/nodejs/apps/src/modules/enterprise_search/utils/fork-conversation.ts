@@ -1307,7 +1307,7 @@ class ThreadsLeftOut {
   /** The source's rows, in order, before any of them is copied. */
   read(rows: readonly MessageDto[]): void {
     for (const row of rows) {
-      this.seqOf.set(String(row._id), row.seq);
+      this.seqOf.set(row._id, row.seq);
       if (cameWithThreadText(row)) this.open.push(row.seq);
     }
   }
