@@ -36,9 +36,14 @@ class ArtifactNotWritable(ArtifactPublishRefused):
     reason_code = "artifact_not_writable"
 
 
+class ArtifactOfAnotherTurn(ArtifactNotWritable):
+    """Writable, but another turn wrote to it last and this run is kept to its own files."""
+
+
 __all__ = [
     "ArtifactNotStorable",
     "ArtifactNotWritable",
+    "ArtifactOfAnotherTurn",
     "ArtifactPublishRefused",
     "ArtifactTooLarge",
     "ArtifactVersionConflict",

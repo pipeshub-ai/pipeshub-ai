@@ -14,15 +14,22 @@ from app.models.entities import ArtifactType
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from harness_core.artifacts.errors import ArtifactNotWritable
-from harness_core.artifacts.types import artifact_id_for
+from harness_core.artifacts.memory import InMemoryPublicationLog
+from harness_core.artifacts.publisher import WorkspaceArtifactPublisher
+from harness_core.artifacts.types import OutputFile, artifact_id_for
 from harness_core.interactions.ports import RunBinding
 from harness_core.testing.contracts.artifacts import (
+    DERIVATION,
+    SCOPE,
     TENANT,
     ArtifactPublisherContract,
     ArtifactStoreContract,
     PublicationLogContract,
     binding,
+    manifest,
 )
+from harness_core.workspace.memory import InMemoryBinaryObjectStore
+from harness_core.workspace.types import ObjectScope
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
@@ -120,6 +127,34 @@ async def test_a_run_kept_to_its_own_files_neither_finds_nor_writes_another_run_
     )
     assert outcome == "created" and made.artifact_id != earlier.artifact_id
     assert (await store.current(binding(), made.artifact_id)).artifact_id == made.artifact_id
+
+
+async def test_a_run_kept_to_its_own_files_publishes_anew_what_another_turn_wrote_to_meanwhile() -> None:
+    from app.modules.agents.context.told_files import ToldFiles
+
+    world = registry_world()
+    store = RegistryArtifactStore(
+        world.registry, Actor(org_id=TENANT, user_id=USER, run_id="run-1"),
+        told=ToldFiles(this_run_only=True, run_ids=frozenset({"run-1"})),
+    )
+    objects, scope = InMemoryBinaryObjectStore(), ObjectScope(TENANT, SCOPE)
+    publisher = WorkspaceArtifactPublisher(store, InMemoryPublicationLog(), objects, object_scope=lambda _b: scope)
+
+    async def publish(content: bytes) -> tuple[str, int, str]:
+        output = OutputFile("a.md", await objects.put(scope, content), "text/markdown")
+        report = await publisher.publish_changes(binding(), manifest(), [output], draft=False, derivation=DERIVATION)
+        assert report.refused == ()
+        return report.published[0].artifact_id, report.published[0].version, report.published[0].outcome
+
+    own, first, _ = await publish(b"one")
+    assert (first, await publish(b"two")) == (1, (own, 2, "versioned"))
+    _ = await world.registry.add_version(
+        actor=Actor(org_id=TENANT, user_id=USER, run_id="web-run"), artifact_id=own, content=b"theirs",
+    )
+    separate, first, outcome = await publish(b"three")
+    assert separate != own and (first, outcome) == (1, "created")
+    assert await publish(b"four") == (separate, 2, "versioned")
+    assert world.graph.nodes["records"][own]["version"] == 3
 
 
 async def test_an_artifact_of_another_conversation_is_not_editable() -> None:

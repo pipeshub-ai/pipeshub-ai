@@ -28,6 +28,7 @@ from app.config.constants.arangodb import (
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import (
+    ARTIFACT_VERSION_RUN_KEY,
     ArtifactType,
     ArtifactVersionWriter,
     ArtifactVisibility,
@@ -143,9 +144,10 @@ _FUZZY_RESOLVE_EXTENSIONS: tuple[str, ...] = (
 # and retry exactly once before surfacing the error to the caller. Content-
 # hash dedup in `add_version` makes the retry cheap when the racer wrote
 # byte-identical content.
-# A run kept to its own files looks for its own among this many of one name; not among them, it makes a new file.
-_OWN_NAME_WINDOW = 100
 _MAX_VERSION_CONFLICT_RETRIES = 1
+
+# A chat can hold several files of one name: they are read a page at a time, all of them.
+_NAME_PAGE = 100
 
 # A non-owner's read of a conversation artifact may need a remote decision per
 # artifact; check them in small concurrent windows rather than one at a time.
@@ -239,6 +241,15 @@ def _of_another_run(told: ToldFiles | None, artifact_doc: Mapping[str, Any], ver
     return writer is None or writer.run_id not in told.run_ids
 
 
+def _may_be_own(told: ToldFiles, artifact_doc: Mapping[str, Any]) -> bool:
+    """Whether a run `told` keeps to its own files picked this one or wrote any version of it: no other is worth a check
+    of who may open it."""
+    if (artifact_doc.get("_key") or artifact_doc.get("id")) in told.picked or artifact_doc.get("runId") in told.run_ids:
+        return True
+    written = deserialize_artifact_versions(artifact_doc.get("versions"))
+    return any(entry.get(ARTIFACT_VERSION_RUN_KEY) in told.run_ids for entry in written)
+
+
 def _without_first(metadata: ArtifactMetadata) -> ArtifactMetadata:
     """`metadata` for someone who may not be given the first version: without what was written with that one."""
     name = neutral_name(metadata.mime_type)
@@ -330,27 +341,42 @@ class ArtifactRegistryService:
         `artifact_id` names a new artifact (the publisher derives it from its
         intent, so a retry finds what it made); `lifecycle_status` is written
         on create and on a real (non-deduplicated) bump. `told` as in `resolve`:
-        a file the run is not told of is never the one bumped."""
+        a file the run is not told of is never the one bumped. A run kept to its
+        own files makes a separate one where it can't write to the one it has."""
         self._check_size(content)
+        own_only = told is not None and told.this_run_only
         existing = await self.resolve_by_logical_name(
             actor, name, conversation_id=conversation_id, writing=True, told=told,
         )
-        if existing is None:
-            created = await self._versions.create(
+
+        async def create() -> ArtifactMetadata:
+            new_id = artifact_id
+            if own_only and new_id and await self._graph_provider.get_document(new_id, CollectionNames.RECORDS.value):
+                # Named for a file that is there but isn't the run's to write to any more: never written over.
+                new_id = None
+            return await self._versions.create(
                 actor=actor, name=name, artifact_type=artifact_type, mime_type=mime_type,
                 content=content, conversation_id=conversation_id, description=description,
                 source_tool=source_tool, visibility=visibility, connector_name=connector_name,
-                artifact_id=artifact_id, lifecycle_status=lifecycle_status or LifecycleStatus.PUBLISHED,
-            )
-            return await self._reconcile_create_race(
-                actor=actor, name=name, conversation_id=conversation_id,
-                created=created, content=content, mime_type=mime_type, told=told,
+                artifact_id=new_id, lifecycle_status=lifecycle_status or LifecycleStatus.PUBLISHED,
             )
 
-        metadata, version = await self._bump_with_retry(
-            actor=actor, artifact_id=existing.artifact_id, content=content, mime_type=mime_type,
-            expected_version=existing.version, told=told,
-        )
+        if existing is None:
+            return await self._reconcile_create_race(
+                actor=actor, name=name, conversation_id=conversation_id,
+                created=await create(), content=content, mime_type=mime_type, told=told,
+            )
+
+        try:
+            metadata, version = await self._bump_with_retry(
+                actor=actor, artifact_id=existing.artifact_id, content=content, mime_type=mime_type,
+                expected_version=existing.version, told=told,
+            )
+        except _NOT_THEIRS:
+            # Another turn wrote to it since it was looked up, or the asker lost it.
+            if not own_only:
+                raise
+            return await create(), None
         metadata = await self._reconcile_visibility(actor=actor, metadata=metadata, requested=visibility)
         if lifecycle_status is not None and version is not None and not version.deduplicated:
             metadata = await self.set_lifecycle(
@@ -438,8 +464,7 @@ class ArtifactRegistryService:
         """Guards the "create-create" race: two concurrent `register_output`
         calls for a NEW logical name can both see `existing is None` and
         both `create()`, leaving two artifacts with the same `logicalName`
-        in one conversation. `resolve_by_logical_name`'s `limit=1` lookup
-        then arbitrarily and permanently shadows one of them.
+        in one conversation. The first made wins, so both agree which one.
 
         Re-resolving right after our own `create()` detects this: if a
         DIFFERENT artifact_id now wins the name lookup, we lost the race —
@@ -451,7 +476,7 @@ class ArtifactRegistryService:
         prevention — the window between `create()` and this re-resolve is
         real, if narrow."""
         winner = await self.resolve_by_logical_name(
-            actor, name, conversation_id=conversation_id, writing=True, told=told,
+            actor, name, conversation_id=conversation_id, writing=True, told=told, first_made=True,
         )
         if winner is None or winner.artifact_id == created.artifact_id:
             return created, None
@@ -750,25 +775,17 @@ class ArtifactRegistryService:
 
     async def resolve_by_logical_name(
         self, actor: Actor, name: str, *, conversation_id: str, writing: bool = False, told: ToldFiles | None = None,
+        first_made: bool = False,
     ) -> ArtifactMetadata | None:
-        """Backend-agnostic equality lookup via `get_documents_paginated`
-        (no raw AQL/Cypher — works unchanged on ArangoDB and Neo4j).
+        """The chat's file of this name: of several, the one written to last that is live and `actor` may open
+        (`first_made`: the one made first), the same on every graph store.
 
-        Fetches a small window (not just 1) and skips any candidate whose
-        `records` doc is `isDeleted` — the `ARTIFACTS` collection itself
-        carries no `isDeleted`/soft-delete flag (see
-        `ArtifactRecord.to_arango_artifact_record`), so a `logicalName`
-        that briefly had two documents from the "create-create" race (see
-        `_reconcile_create_race`) would otherwise nondeterministically
-        resolve to the deleted loser instead of the live winner. This is a
-        bounded mitigation, not a uniqueness guarantee: an unbounded number
-        of racers could still exceed the window. `writing` and `told` as in `resolve`."""
-        candidates = await self._graph_provider.get_documents_paginated(
-            CollectionNames.ARTIFACTS.value, skip=0,
-            limit=_OWN_NAME_WINDOW if told is not None and told.this_run_only else 5,
-            filters={"orgId": actor.org_id, "conversationId": conversation_id, "logicalName": name},
-        )
-        for artifact_doc in candidates:
+        A candidate whose `records` doc is `isDeleted` is skipped: the `ARTIFACTS` collection itself carries no such
+        flag (see `ArtifactRecord.to_arango_artifact_record`), and the loser of a "create-create" race (see
+        `_reconcile_create_race`) keeps its name. `writing` and `told` as in `resolve`; a run kept to its own files
+        takes one of its own before one the request picked, and when `writing` only one `actor` may write to."""
+        own_only = told is not None and told.this_run_only
+        for artifact_doc in await self._files_named(actor, name, conversation_id, told, first_made=first_made):
             artifact_id = artifact_doc.get("_key") or artifact_doc.get("id")
             # A tombstone (its source record was deleted) has no content: a run that writes the name again makes a
             # new artifact.
@@ -782,11 +799,52 @@ class ArtifactRegistryService:
                 continue
             if record.get("isDeleted") or await self.is_untold(told, artifact_doc, served):
                 continue
+            if writing and own_only:
+                try:
+                    await self._access.authorize_write(actor, artifact_id)
+                except _NOT_THEIRS:
+                    continue
             # Not found under a name its reader may not be told: it was written with the first version.
             if not writing and served != 1 and not await self._first_open(actor, artifact_id):
                 continue
             return _with_sources(await self._with_lineage(_metadata_at(record, artifact_doc, served)), artifact_doc)
         return None
+
+    async def _files_named(
+        self, actor: Actor, name: str, conversation_id: str, told: ToldFiles | None, *, first_made: bool,
+    ) -> list[dict]:
+        """Every file of the chat with this name that `told` leaves the run, in the order they are to be tried."""
+        docs: list[dict] = []
+        after: str | None = None
+        while True:
+            page = await self._graph_provider.get_documents_paginated(
+                CollectionNames.ARTIFACTS.value, limit=_NAME_PAGE, sort_field="_key", after_key=after,
+                filters={"orgId": actor.org_id, "conversationId": conversation_id, "logicalName": name},
+            )
+            docs += page
+            if len(page) < _NAME_PAGE:
+                break
+            after = page[-1].get("_key") or page[-1].get("id")
+        own_only = told is not None and told.this_run_only
+        if own_only:
+            docs = [doc for doc in docs if _may_be_own(told, doc)]
+        if len(docs) < 2:
+            return docs
+        ids = [doc.get("_key") or doc.get("id") for doc in docs]
+        # The files themselves keep no time of their first version where storage gave it no index; their records do.
+        records = {
+            record.get("_key") or record.get("id"): record
+            for record in await self._graph_provider.get_nodes_by_field_in(CollectionNames.RECORDS.value, "_key", ids)
+        }
+
+        def order(doc: dict) -> tuple[bool, int, str]:
+            key = doc.get("_key") or doc.get("id")
+            record = records.get(key) or {}
+            made = _ms(record.get("createdAtTimestamp")) or 0
+            written = _version_written_at(doc, record, int(record.get("version") or 1)) or made
+            return own_only and key not in told.picked, -made if first_made else written, key
+
+        return sorted(docs, key=order, reverse=True)
 
     async def _resolve_by_logical_name_fuzzy(
         self, actor: Actor, ref: str, *, conversation_id: str, told: ToldFiles | None = None,

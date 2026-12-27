@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from harness_core.artifacts.errors import (
+    ArtifactOfAnotherTurn,
     ArtifactPublishRefused,
     ArtifactVersionConflict,
 )
@@ -247,17 +248,20 @@ class WorkspaceArtifactPublisher:
             await ledger.intent(intent)
         lifecycle: ArtifactLifecycle = "draft" if draft else "final"
         target = output.edit_of or ledger.history.last_written(output.path)
-        stored: StoredArtifact
-        outcome: PublishOutcome
+        written: tuple[StoredArtifact, PublishOutcome] | None = None
         if target is not None:
-            stored, outcome = await self._edit(
-                binding, target, content, output.mime_type, intent.content.sha256, lifecycle
-            )
-        else:
-            stored, outcome = await self._store.register_output(
-                binding, artifact_id=intent.artifact_id, name=output.path, mime_type=output.mime_type,
-                content=content, lifecycle=lifecycle,
-            )
+            try:
+                written = await self._edit(
+                    binding, target, content, output.mime_type, intent.content.sha256, lifecycle
+                )
+            except ArtifactOfAnotherTurn:
+                # The run's own file of this name is not its own any more: the output becomes a separate one.
+                if output.edit_of is not None:
+                    raise
+        stored, outcome = written or await self._store.register_output(
+            binding, artifact_id=intent.artifact_id, name=output.path, mime_type=output.mime_type,
+            content=content, lifecycle=lifecycle,
+        )
         wrote = outcome != "unchanged" or retry
         if wrote:
             await self._store.record_provenance(

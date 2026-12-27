@@ -24,6 +24,7 @@ from app.services.artifact_registry.versioning import VersionConflictError
 from harness_core.artifacts.errors import (
     ArtifactNotStorable,
     ArtifactNotWritable,
+    ArtifactOfAnotherTurn,
     ArtifactTooLarge,
     ArtifactVersionConflict,
 )
@@ -229,9 +230,7 @@ class RegistryArtifactStore:
                 "dict[str, object]",
                 await self._registry.access.authorize_write(self._actor, artifact_id),  # pyright: ignore[reportUnknownMemberType]
             )
-            metadata = await self._registry.resolve(
-                actor=self._actor, ref=artifact_id, writing=True, told=self._told,
-            )
+            metadata = await self._registry.resolve(actor=self._actor, ref=artifact_id, writing=True)
         except (ArtifactNotFoundError, AccessDeniedError) as exc:
             raise ArtifactNotWritable(f"artifact {artifact_id} is not writable") from exc
         if (
@@ -240,6 +239,8 @@ class RegistryArtifactStore:
             or metadata.lifecycle_status == LifecycleStatus.SOURCE_REMOVED
         ):
             raise ArtifactNotWritable(f"artifact {artifact_id} is not writable")
+        if self._told is not None and await self._registry.is_untold(self._told, artifact_id, metadata.version):
+            raise ArtifactOfAnotherTurn(f"artifact {artifact_id} is another turn's")
         return metadata
 
     def _check(self, binding: RunBinding) -> None:
