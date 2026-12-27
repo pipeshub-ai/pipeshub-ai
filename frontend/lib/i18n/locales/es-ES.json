@@ -8825,6 +8825,7 @@
     "serverErrorDescription": "El servidor no pudo completar esto. Inténtalo de nuevo en unos momentos. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
     "timedOutDescription": "El servidor tardó demasiado en responder. Inténtalo de nuevo.",
     "somethingWentWrongDescription": "No ha funcionado. Inténtalo de nuevo. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
+    "somethingWentWrongAdminDescription": "No ha funcionado. Inténtalo de nuevo. Si sigue ocurriendo, revisa los registros del servidor.",
     "serverBusyDescription": "Espera un momento y vuelve a intentarlo.",
     "withReference": "{{message}} Referencia: {{requestId}}"
   },

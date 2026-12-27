@@ -8631,6 +8631,7 @@
     "serverErrorDescription": "Il server non è riuscito a completare l'operazione. Riprova tra poco. Se continua a succedere, contatta l'amministratore dell'area di lavoro.",
     "timedOutDescription": "Il server ha impiegato troppo tempo a rispondere. Riprova.",
     "somethingWentWrongDescription": "Non ha funzionato. Riprova. Se continua a succedere, contatta l'amministratore dell'area di lavoro.",
+    "somethingWentWrongAdminDescription": "Non ha funzionato. Riprova. Se continua a succedere, controlla i log del server.",
     "serverBusyDescription": "Attendi un momento, poi riprova.",
     "withReference": "{{message}} Riferimento: {{requestId}}"
   },

@@ -719,6 +719,7 @@ function KnowledgeBasePageContent() {
   const shownAllRecordsRef = useRef('');
   const shownTableRef = useRef('');
   const [allRecordsRefused, setAllRecordsRefused] = useState(false);
+  const [collectionRefused, setCollectionRefused] = useState(false);
   // A busy answer (503) is retried by itself, a few times, after the seconds the server asked for.
   const allRecordsBusyTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const allRecordsBusyTries = useRef(0);
@@ -1233,7 +1234,9 @@ function KnowledgeBasePageContent() {
           console.error('Failed to fetch table data:', error);
           // A view refused as too large (422) stays refused: it is said in place of the rows.
           if (status !== 422 && shownTableRef.current === listing && useKnowledgeBaseStore.getState().tableData) return;
-          setTableDataError('Failed to load items. Please try again.');
+          setCollectionRefused(status === 422);
+          const fallback = 'Failed to load items. Please try again.';
+          setTableDataError(status === 422 ? getUserFacingErrorMessage(error, fallback) : fallback);
           setTableData(null);
         }
       } finally {
@@ -1362,6 +1365,7 @@ function KnowledgeBasePageContent() {
       if (!refused && shownTableRef.current === view && useKnowledgeBaseStore.getState().tableData) return;
       // The error stands in the rows' place from here on: a later failure must not bring them back.
       shownTableRef.current = '';
+      setCollectionRefused(false);
       setTableDataError(
         getUserFacingErrorMessage(
           error,
@@ -3657,7 +3661,7 @@ function KnowledgeBasePageContent() {
               ? allRecordsTableError
               : (tableDataError ?? (showCollectionsListError ? t('kb.collectionsLoadFailed', { action: t('action.tryAgain') }) : null))
           }
-          errorRetryable={!(isAllRecordsMode && allRecordsRefused)}
+          errorRetryable={!(isAllRecordsMode ? allRecordsRefused : collectionRefused)}
           preparing={!!(isAllRecordsMode ? allRecordsTableData : tableData)?.preparing}
           pagination={isAllRecordsMode ? allRecordsTableData?.pagination : tableData?.pagination}
           permissions={isAllRecordsMode ? allRecordsTableData?.permissions : tableData?.permissions}

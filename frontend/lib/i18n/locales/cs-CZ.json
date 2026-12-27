@@ -8726,6 +8726,7 @@
     "serverErrorDescription": "Server to nedokázal dokončit. Zkuste to za chvíli znovu. Pokud se to opakuje, kontaktujte správce pracovního prostoru.",
     "timedOutDescription": "Server odpovídal příliš dlouho. Zkuste to znovu.",
     "somethingWentWrongDescription": "Nepovedlo se to. Zkuste to znovu. Pokud se to opakuje, kontaktujte správce pracovního prostoru.",
+    "somethingWentWrongAdminDescription": "Nepovedlo se to. Zkuste to znovu. Pokud se to opakuje, zkontrolujte protokoly serveru.",
     "serverBusyDescription": "Chvíli počkejte a zkuste to znovu.",
     "withReference": "{{message}} Reference: {{requestId}}"
   },

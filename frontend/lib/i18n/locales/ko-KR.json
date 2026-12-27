@@ -8668,6 +8668,7 @@
     "serverErrorDescription": "서버에서 이 작업을 완료하지 못했습니다. 잠시 후 다시 시도하세요. 계속 발생하면 워크스페이스 관리자에게 문의하세요.",
     "timedOutDescription": "서버 응답 시간이 너무 오래 걸렸습니다. 다시 시도하세요.",
     "somethingWentWrongDescription": "작업이 완료되지 않았습니다. 다시 시도하세요. 계속 발생하면 워크스페이스 관리자에게 문의하세요.",
+    "somethingWentWrongAdminDescription": "작업이 완료되지 않았습니다. 다시 시도하세요. 계속 발생하면 서버 로그를 확인하세요.",
     "serverBusyDescription": "잠시 기다린 후 다시 시도하세요.",
     "withReference": "{{message}} 참조: {{requestId}}"
   },

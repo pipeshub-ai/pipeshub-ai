@@ -8530,6 +8530,7 @@
     "serverErrorDescription": "The server couldn't finish this. Try again in a moment. If it keeps happening, contact your workspace admin.",
     "timedOutDescription": "The server took too long to respond. Try again.",
     "somethingWentWrongDescription": "That didn't work. Try again. If it keeps happening, contact your workspace admin.",
+    "somethingWentWrongAdminDescription": "That didn't work. Try again. If it keeps happening, check the server logs.",
     "serverBusyDescription": "Wait a moment, then try again.",
     "withReference": "{{message}} Reference: {{requestId}}"
   },
