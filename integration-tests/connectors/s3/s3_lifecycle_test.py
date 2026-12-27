@@ -26,7 +26,7 @@ from connectors.s3.s3_storage_helper import S3StorageHelper
 from helper.clients.agents_client import AgentsClient
 from helper.graph_provider import GraphProviderProtocol
 from helper.second_user import create_second_user, delete_second_user
-from helper.shared_bucket import files_to_count, record_changes
+from helper.shared_bucket import files_to_count, not_one_record, record_changes
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 
 logger = logging.getLogger("s3-lifecycle-test")
@@ -106,8 +106,11 @@ class TestS3Lifecycle:
         records = await graph_provider.fetch_record_external_ids(cid)
         unchanged = synced["files"] & _steady_since(s3_storage, synced["listed"])
         assert unchanged, "every file changed since the first sync, so there is nothing to compare the records with"
-        changes = record_changes(kept, records, files_to_count(kept, unchanged, _steady_since(s3_storage, listed)))
+        listed_throughout = _steady_since(s3_storage, listed)
+        changes = record_changes(kept, records, files_to_count(kept, unchanged, listed_throughout))
         assert not changes, f"re-enable changed how many records a file or folder has (before, after): {changes}"
+        wrong = not_one_record(listed_throughout, records)
+        assert not wrong, f"files in S3 throughout the sync that do not have one record (file: records): {wrong}"
         after = {file: await graph_provider.get_record_by_external_id(cid, file) for file in unchanged}
         assert all(r is not None and r.version == 0 for r in after.values())
         # Resumed from the saved checkpoint: objects older than it are not re-sent. Objects modified in

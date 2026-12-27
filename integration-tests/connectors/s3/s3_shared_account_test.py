@@ -25,7 +25,6 @@ import os
 import re
 import time
 import uuid
-from collections import Counter
 from itertools import takewhile
 from typing import Any
 from urllib.parse import quote
@@ -37,7 +36,7 @@ from botocore.exceptions import ClientError
 from connectors.s3.s3_storage_helper import S3StorageHelper
 from helper.graph_provider import GraphProviderProtocol
 from helper.graph_provider_utils import async_poll_until
-from helper.shared_bucket import files_to_count, in_run_folder, record_changes, steady_files
+from helper.shared_bucket import files_to_count, in_run_folder, not_one_record, record_changes, steady_files
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 
 logger = logging.getLogger("s3-shared-account-test")
@@ -150,8 +149,7 @@ class TestS3SharedAccount:
             f"a bucket the key cannot read must not get an empty group; groups {sorted(groups)}, "
             f"readable {sorted(shared_account['readable'])}"
         )
-        stored = Counter(await graph_provider.fetch_record_external_ids(cid))
-        wrong = {file: stored[file] for file in sorted(shared_account["synced_files"]) if stored[file] != 1}
+        wrong = not_one_record(shared_account["synced_files"], await graph_provider.fetch_record_external_ids(cid))
         assert not wrong, f"files in S3 throughout the sync that do not have one record (file: records): {wrong}"
 
     async def test_tc_shared_002_one_notice_names_the_skipped_buckets(
@@ -187,8 +185,11 @@ class TestS3SharedAccount:
         assert finished.get("lastSyncOutcome") == "succeeded", finished
         after = await graph_provider.fetch_record_external_ids(cid)
         unchanged = _steady_since(s3_storage, shared_account["readable"])
-        changes = record_changes(before, after, files_to_count(before, unchanged, _steady_since(s3_storage, listed)))
+        listed_throughout = _steady_since(s3_storage, listed)
+        changes = record_changes(before, after, files_to_count(before, unchanged, listed_throughout))
         assert not changes, f"the resync changed how many records a file or folder has (before, after): {changes}"
+        wrong = not_one_record(listed_throughout, after)
+        assert not wrong, f"files in S3 throughout the resync that do not have one record (file: records): {wrong}"
         for file in sorted(unchanged):
             record = await graph_provider.get_record_by_external_id(cid, file)
             assert record is not None and record.version == 0, (

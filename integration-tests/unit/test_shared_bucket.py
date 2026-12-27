@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from helper.run_folder import new_run_folder
-from helper.shared_bucket import files_to_count, in_run_folder, record_changes, steady_files
+from helper.shared_bucket import files_to_count, in_run_folder, not_one_record, record_changes, steady_files
 
 pytestmark = pytest.mark.unit
 
@@ -84,6 +84,10 @@ class TestFilesToCount:
 
     def test_a_file_uploaded_after_the_first_sync_may_get_its_record(self):
         assert self._changes(RECORDS, [*RECORDS, self.NEW]) == {}
+
+    @pytest.mark.parametrize("copies", [0, 1, 2], ids=["lost", "stored", "duplicated"])
+    def test_that_file_must_have_one_record_after_the_sync_it_was_there_for(self, copies):
+        assert not_one_record({*STEADY, self.NEW}, [*RECORDS, *[self.NEW] * copies]) == ({} if copies == 1 else {self.NEW: copies})
 
 
 def test_the_s3_listing_gives_each_objects_etag_and_time_across_pages():

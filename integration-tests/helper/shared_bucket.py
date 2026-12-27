@@ -38,6 +38,15 @@ def files_to_count(records: Iterable[str], since_first_sync: set[str], since_thi
     return since_first_sync | since_this_sync.intersection(records)
 
 
+def not_one_record(files: Iterable[str], records: Iterable[str]) -> dict[str, int]:
+    """File -> its number of records, for each of the ``files`` that does not have exactly one in ``records`` (external ids).
+
+    Every file that was in the bucket, unchanged, throughout a sync has one afterwards, also one that the syncs before it
+    never saw."""
+    held = Counter(records)
+    return {file: held[file] for file in sorted(files) if held[file] != 1}
+
+
 def in_run_folder(external_id: str) -> bool:
     """Whether the record is a suite's run folder, or something in one."""
     return external_id.partition("/")[2].startswith(RUN_FOLDER_PREFIX)
