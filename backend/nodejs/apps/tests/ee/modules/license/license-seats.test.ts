@@ -541,6 +541,29 @@ describe('licence seat limit', () => {
       expect(restored).to.deep.equal(['gone@example.com']);
     });
 
+    it('a restore refused because the last seat went meanwhile ends and records nothing for the person', async () => {
+      const recordMany = sinon.stub().resolves();
+      setActivityRepository({ recordMany } as never);
+      const endForRestore = ProjectFileAccessService.endForRestore as sinon.SinonStub;
+      await seatsFull(null, 4);
+      const limited = getSeatGuard();
+      let looks = 0;
+      // Free when the invite looks, taken by the moment it writes, and still taken when it looks again.
+      setSeatGuard({
+        ...limited,
+        check: async () => ({ ...(await limited.check()), room: looks++ === 0 ? 1 : 0 }),
+      });
+      expect((await invite(['gone@example.com'])).refused).to.deep.equal(['gone@example.com']);
+      expect(looks).to.be.greaterThan(2);
+      expect(endForRestore.called).to.equal(false);
+      expect(recordMany.called).to.equal(false);
+      setSeatGuard(limited);
+
+      expect((await invite(['gone@example.com'])).restored).to.equal(1);
+      expect(endForRestore.calledOnce).to.equal(true);
+      expect(recordMany.calledOnce).to.equal(true);
+    });
+
     it('only an admin brings a removed person back: a member\'s invite leaves them out and says why', async () => {
       await seatsFull(null, 9);
       const result = await invite(['gone@example.com', 'new1@example.com'], false);

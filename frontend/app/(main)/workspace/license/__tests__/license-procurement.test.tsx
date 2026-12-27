@@ -701,6 +701,41 @@ describe('License page: the subscription', () => {
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Seats changed.' }));
   });
 
+  it('keeps the link of a newer charge when a check for the earlier one answers late', async () => {
+    const reads = (seats: number, keyUpdated = false) => ({ subscription: sub({ seats }), revoked: false, keyUpdated });
+    const askFor = async (seats: string, url: string) => {
+      api.changeSeats.mockResolvedValueOnce({ paymentUrl: url });
+      type('Number of users', seats);
+      click('Change seats');
+      click('Change and pay');
+      await waitFor(() => expect(screen.getByRole('link', { name: 'Finish payment' }).getAttribute('href')).toBe(url));
+    };
+    api.subscription.mockResolvedValueOnce(reads(25));
+    renderPage();
+    await screen.findByText(/Renews on/);
+    await askFor('30', 'https://invoice.stripe.test/i/30');
+
+    // Two returns to the tab at once: the quicker one finds 30 paid and opens the panel anew.
+    let answerLate = (_: unknown) => {};
+    api.subscription.mockReturnValueOnce(new Promise((resolve) => (answerLate = resolve)));
+    api.subscription.mockResolvedValueOnce(reads(30, true)).mockResolvedValue(reads(30));
+    api.getStatus.mockResolvedValue(
+      view({ status: 'active', license: license({ type: 'pro', seats: 30, licenseId: 'lic_30' }) }),
+    );
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(api.subscription).toHaveBeenCalledTimes(4));
+    await screen.findByText('30 users, billed Yearly');
+    expect(screen.queryByRole('link', { name: 'Finish payment' })).toBeNull();
+
+    await askFor('35', 'https://invoice.stripe.test/i/35');
+    const loads = api.getStatus.mock.calls.length;
+    answerLate(reads(30));
+    // The late answer has been handled once it has loaded the license again.
+    await waitFor(() => expect(api.getStatus.mock.calls.length).toBeGreaterThan(loads));
+    expect(screen.getByRole('link', { name: 'Finish payment' }).getAttribute('href')).toBe('https://invoice.stripe.test/i/35');
+  });
+
   it('offers the page to finish an unpaid charge on, and shows the new count when the admin comes back', async () => {
     api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
     api.changeSeats.mockResolvedValue({ paymentUrl: 'https://invoice.stripe.test/i/1' });

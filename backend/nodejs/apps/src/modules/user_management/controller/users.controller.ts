@@ -3206,50 +3206,58 @@ export class UserController {
     }
 
     // Access to project files that an earlier removal left them. For all of them before any comes back: when one fails,
-    // nobody is restored and the invite can be sent again.
+    // nobody is restored and the invite can be sent again. Run once their seats are certain, so a refusal changes nothing.
     const stayRemoved = new Set<string>();
-    for (const removed of deletedUsers) {
-      await ProjectFileAccessService.endForRestore(
-        this.config,
-        orgId,
-        removed._id,
-        removed.purge,
-        readAt,
-      );
-      // A delete that stopped may not have come to these: whoever is invited back starts without the earlier ones. One
-      // for whom that fails stays removed, and keeps nobody else back.
-      try {
-        await endEarlierAccess(removed, this.config.rsAvailable === 'true');
-      } catch (error) {
-        this.logger.error('Earlier access of an invited user not ended', {
+    const prepareRestore = async (): Promise<typeof deletedUsers> => {
+      for (const removed of deletedUsers) {
+        await ProjectFileAccessService.endForRestore(
+          this.config,
           orgId,
-          userId: removed._id,
-          errorType: error instanceof Error ? error.name : typeof error,
-        });
-        stayRemoved.add(removed._id);
+          removed._id,
+          removed.purge,
+          readAt,
+        );
+        // A delete that stopped may not have come to these: whoever is invited back starts without the earlier ones. One
+        // for whom that fails stays removed, and keeps nobody else back.
+        try {
+          await endEarlierAccess(removed, this.config.rsAvailable === 'true');
+        } catch (error) {
+          this.logger.error('Earlier access of an invited user not ended', {
+            orgId,
+            userId: removed._id,
+            errorType: error instanceof Error ? error.name : typeof error,
+          });
+          stayRemoved.add(removed._id);
+        }
       }
-    }
-    const comingBack = deletedUsers.filter(({ _id }) => !stayRemoved.has(_id));
-
-    if (comingBack.length > 0) {
-      // Recorded before the accounts come back, and nothing is restored without it:
-      // it ends every token issued before the restore, including any minted while
-      // the deletion was still running.
-      await getActivityRepository().recordMany(
-        comingBack.map((user) => ({
-          orgId,
-          userId: user._id,
-          email: user.email,
-          activityType: userActivitiesType.ACCOUNT_RESTORED,
-          ipAddress: 'system',
-        })),
+      const comingBack = deletedUsers.filter(
+        ({ _id }) => !stayRemoved.has(_id),
       );
-    }
+
+      if (comingBack.length > 0) {
+        // Recorded before the accounts come back, and nothing is restored without it:
+        // it ends every token issued before the restore, including any minted while
+        // the deletion was still running.
+        await getActivityRepository().recordMany(
+          comingBack.map((user) => ({
+            orgId,
+            userId: user._id,
+            email: user.email,
+            activityType: userActivitiesType.ACCOUNT_RESTORED,
+            ipAddress: 'system',
+          })),
+        );
+      }
+      return comingBack;
+    };
 
     // Every write that can make an admin, with the role granted last in one
     // statement: without a replica set, a batch that fails partway has made
     // nobody an admin.
-    const grant = async (tx?: Tx): Promise<InviteGrant> => {
+    const grant = async (
+      comingBack: typeof deletedUsers,
+      tx?: Tx,
+    ): Promise<InviteGrant> => {
       // First, as the only write another invite can refuse: nothing else is done then.
       const created =
         emailsForNewAccounts.length > 0
@@ -3298,17 +3306,19 @@ export class UserController {
       }
     };
     const { restoredUsers, newUsers } = await addWithSeats(
-      emailsForNewAccounts.length + comingBack.length,
+      emailsForNewAccounts.length + deletedUsers.length,
       toldAs,
-      () =>
-        additionalAdmins > 0
+      async () => {
+        const comingBack = await prepareRestore();
+        return additionalAdmins > 0
           ? writeEnsuringAdminCap(
               orgId,
               this.config.rsAvailable === 'true',
-              grant,
+              (tx) => grant(comingBack, tx),
               undoGrant,
             )
-          : grant(),
+          : grant(comingBack);
+      },
     );
 
     // shortcut: the audit lines and mails below use what was read before the grant, so an account removed
