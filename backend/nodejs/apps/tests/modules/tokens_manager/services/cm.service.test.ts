@@ -25,7 +25,7 @@ import {
 import { envGuard } from '../../../helpers/env-guard'
 import * as organisationsModule from '../../../../src/libs/config/organisations'
 import {
-  claimEmptyStart,
+  appStart, claimEmptyStart,
   emptyStartCode,
   OTHER_START_WAIT,
 } from '../../../../src/libs/config/empty-redis-guard'
@@ -1161,6 +1161,7 @@ describe('tokens_manager/services/cm.service', () => {
         process.env.PIPESHUB_DATA_DIR = '/nonexistent'
         delete process.env.PIPESHUB_STORES_CHANGE
         orgs = sinon.stub(organisationsModule, 'countLiveOrganisations').resolves(1)
+        sinon.stub(appStart, 'env').value(process.env)
         mockKvStore.get.resolves(null)
       })
 

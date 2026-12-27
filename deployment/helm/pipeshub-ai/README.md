@@ -663,8 +663,8 @@ Do not change which store a running release uses without moving its data first.
 The app does not start an existing install on a Redis that holds none of its settings (no `/services/secretKeys`, while
 the database holds an organisation): a changed `REDIS_DB` or `REDIS_KV_PREFIX`, another Redis, settings still in an etcd
 that was not reached, lost Redis data, or a database restored without it. The log says how to go on in each case. To
-start with empty settings on purpose, set the printed `PIPESHUB_STORES_CHANGE=empty-...` through `extraEnv`, and remove
-it after that start: a pod that does not share the data volume accepts the same code again.
+start with empty settings on purpose, set the printed `PIPESHUB_STORES_CHANGE=empty-...` through `extraEnv` (where the
+store record says the settings are in etcd, the printed `move-...` code instead), and remove it after that start: a pod that does not share the data volume accepts the same code again.
 
 The app also records the stores it runs on in `stores.record` on its data volume, once an organisation exists, and
 refuses to start on others, printing a code. After moving the data, set `PIPESHUB_STORES_CHANGE` to that code through

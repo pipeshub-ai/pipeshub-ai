@@ -16,6 +16,8 @@ import {
   CHANGE_ENV,
   StoreRecordRefused,
   declinesEtcd,
+  etcdCopy,
+  pendingMoveCode,
   readRecord,
   recordPath,
   syncDirectory,
@@ -27,6 +29,12 @@ export const OTHER_START_WAIT = { attempts: 20, ms: 500 };
 interface Settings {
   get<T>(key: string): Promise<T | null | undefined>;
 }
+
+/**
+ * The environment of the app's own start (preInitMigration), the only caller that may make the entry of an existing
+ * install: it alone can go on to copy etcd or record the move a code accepts.
+ */
+export const appStart: { env?: NodeJS.ProcessEnv } = {};
 
 /**
  * Whether the settings store lacks the entry. Its value is not looked at: `recover regenerate` leaves an empty one to
@@ -75,8 +83,19 @@ function emptyStartCodes(env: NodeJS.ProcessEnv): {
 export const emptyStartCode = (env: NodeJS.ProcessEnv): string =>
   emptyStartCodes(env).code;
 
+/**
+ * Which code accepts empty settings on this install: where stores.record says they are in etcd, only the one for the
+ * move to Redis (declinesEtcd), else an empty- code.
+ */
+const moveDecides = (env: NodeJS.ProcessEnv): boolean =>
+  etcdCopy(env) === 'required';
+
+/** The code a refusal prints for the next start to accept. */
+export const printedCode = (env: NodeJS.ProcessEnv): string =>
+  moveDecides(env) ? pendingMoveCode(env) : emptyStartCode(env);
+
 export const emptyStartAccepted = (env: NodeJS.ProcessEnv): boolean =>
-  env[CHANGE_ENV]?.trim() === emptyStartCode(env);
+  !moveDecides(env) && env[CHANGE_ENV]?.trim() === emptyStartCode(env);
 
 const codeWasUsed = (env: NodeJS.ProcessEnv): boolean =>
   emptyStartCodes(env).used.includes(env[CHANGE_ENV]?.trim() ?? '');
@@ -102,7 +121,7 @@ export function claimEmptyStart(env: NodeJS.ProcessEnv): boolean {
   const code = env[CHANGE_ENV]?.trim();
   if (code !== undefined && claimedByThis(env, claimFile(env, code)))
     return true;
-  if (code !== emptyStartCode(env)) return false;
+  if (code === undefined || !emptyStartAccepted(env)) return false;
   const dir = path.dirname(recordPath(env));
   if (!fs.existsSync(dir)) return true;
   try {
@@ -184,26 +203,44 @@ export function emptyInstallRefusal(
       "- Redis lost its data, or only the database was restored from a backup: restore Redis's data from the same time.",
       '- A recovery run set them aside and left none: bring them back with `recover restore` and the run id that',
       `  "${RECOVER_COMMAND}" shows.`,
-      '- To start with empty settings on purpose (a seeded test database, a first set-up that was interrupted, or no copy',
-      `  of the settings exists): set ${CHANGE_ENV}=${emptyStartCode(env)} where the app runs (Helm: extraEnv),`,
-      '  and start the app. Nothing is copied from etcd on that start, unless stores.record says the settings are in etcd.',
+      ...(moveDecides(env)
+        ? [
+            '- To start on Redis with empty settings, without copying etcd (stores.record says the settings are there):',
+            `  set ${CHANGE_ENV}=${printedCode(env)} where the app runs (Helm: extraEnv), and start the app.`,
+          ]
+        : [
+            '- To start with empty settings on purpose (a seeded test database, a first set-up that was interrupted, or no copy',
+            `  of the settings exists): set ${CHANGE_ENV}=${printedCode(env)} where the app runs (Helm: extraEnv),`,
+            '  and start the app. Nothing is copied from etcd on that start.',
+          ]),
       '  Connectors, AI models and mail settings must be entered again, and everyone signs in again. Remove the setting',
       '  after that start.',
     ].join('\n'),
   );
 }
 
+/** For a tool or a service beside the app: it must not settle what only the app's start can. */
+const startTheAppFirst = (env: NodeJS.ProcessEnv): StoreRecordRefused =>
+  new StoreRecordRefused(
+    [
+      `PipesHub will not create the settings from here: this install has an organisation, but Redis (${prefixOf(env)})`,
+      `holds none of them (there is no ${configPaths.secretKeys}). Nothing was written. Start the app first: it says how`,
+      'to go on.',
+    ].join('\n'),
+  );
+
 /**
- * Refuses to make the entry from nothing for an existing install, unless a printed code accepts an empty one. False
- * where the start that used that code has made it meanwhile, so there is nothing to make.
+ * Refuses to make the entry from nothing for an existing install, unless this is the app's start and a printed code
+ * accepts an empty one. False where the start that used that code has made it meanwhile, so there is nothing to make.
  */
 export async function assertMayCreateSettings(
   env: NodeJS.ProcessEnv,
   store: Settings,
 ): Promise<boolean> {
-  if (declinesEtcd(env) || claimEmptyStart(env)) return true;
+  const starting = appStart.env === env;
+  if (starting && (declinesEtcd(env) || claimEmptyStart(env))) return true;
   await waitForOtherStart(env, store);
   if (!(await holdsNoSettings(store))) return false;
-  if (await isExistingInstall(env)) throw emptyInstallRefusal(env);
-  return true;
+  if (!(await isExistingInstall(env))) return true;
+  throw starting ? emptyInstallRefusal(env) : startTheAppFirst(env);
 }

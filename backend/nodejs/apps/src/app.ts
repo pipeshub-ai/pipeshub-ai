@@ -132,9 +132,10 @@ import {
   StoreRecordRefused,
 } from './libs/config/store-record';
 import {
+  appStart,
   emptyInstallRefusal,
   emptyStartAccepted,
-  emptyStartCode,
+  printedCode,
   claimEmptyStart,
   waitForOtherStart,
   holdsNoSettings,
@@ -1831,6 +1832,7 @@ export class Application {
    * Must be called before initialize().
    */
   async preInitMigration(): Promise<void> {
+    appStart.env = process.env;
     const logger = Logger.getInstance(loggerConfig);
     await loadPlugins();
     // The process monitor makes this check before it starts any service; a direct start of the API has only this one.
@@ -1883,12 +1885,8 @@ export class Application {
         (await isExistingInstall(process.env)));
 
     // The code asks for empty settings: nothing is copied, and no later start copies an etcd that comes back over what
-    // is saved from now on. Where the record says the settings are in etcd, its own code decides.
-    if (
-      lost &&
-      emptyStartAccepted(process.env) &&
-      etcdCopy(process.env) !== 'required'
-    ) {
+    // is saved from now on.
+    if (lost && emptyStartAccepted(process.env)) {
       // used before the flag, so that no stop in between leaves a code that counts over a copy that never will
       if (claimEmptyStart(process.env)) {
         await migration.markCompleted();
@@ -1914,7 +1912,7 @@ export class Application {
           migration,
           recorded,
           migrationConfig.redis.db,
-          stillLost ? emptyStartCode(process.env) : undefined,
+          stillLost ? printedCode(process.env) : undefined,
           etcdCopy(process.env) === 'required'
             ? pendingMoveCode(process.env)
             : undefined,

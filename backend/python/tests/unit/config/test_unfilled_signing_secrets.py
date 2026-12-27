@@ -3,6 +3,7 @@ other services can be up before it has: each reader must fail or wait, never sig
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -11,6 +12,9 @@ from app.config.configuration_service import ConfigurationService
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.core import envelope
 from app.core.signed_url import SignedUrlConfig
+
+if TYPE_CHECKING:
+    from collections.abc import Coroutine
 
 SECRET_KEYS = "/services/secretKeys"
 
@@ -25,10 +29,17 @@ async def test_no_url_is_signed_with_an_unfilled_entry() -> None:
 
 
 async def test_no_message_key_is_derived_from_an_unfilled_entry() -> None:
+    retries: list[str] = []
+
+    def not_run(retry: Coroutine[object, object, None], *, name: str) -> None:
+        retry.close()
+        retries.append(name)
+
     with patch.object(envelope, "configure") as configured, patch.object(envelope.asyncio, "sleep", AsyncMock()), \
-            patch.object(envelope.asyncio, "create_task"):
+            patch.object(envelope, "spawn_detached", not_run), patch.object(envelope, "_retry_task", []):
         await envelope.configure_from_config(_empty())
     assert [call.args for call in configured.call_args_list] == [(None,)]
+    assert retries == ["envelope-key-retry"]  # it waits for the key rather than give up on it
 
 
 async def test_the_entry_is_read_again_while_it_is_empty_although_no_notification_came() -> None:
