@@ -18,7 +18,7 @@ describe('sharing a search with a service token', () => {
     const chain = routeChains(router).find((r) => r.id === `PATCH /:searchId/${action}`)!.handlers as Handler[]
     const guard = chain.find((h) => h.name === 'refuseServiceTokens')
     const next = sinon.spy()
-    guard?.({ user } as never, {} as never, next)
+    void guard?.({ user } as never, {} as never, next)
     return next.firstCall?.args[0] as { statusCode: number } | undefined
   }
 
