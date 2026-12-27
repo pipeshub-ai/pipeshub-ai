@@ -21,6 +21,20 @@ import { useTextHighlighter } from '../use-text-highlighter';
  */
 export const MARKDOWN_PREVIEW_SANITIZE_SCHEMA: Schema = ANSWER_HTML_SCHEMA;
 
+/**
+ * Whether a link leaves the preview for the web. The browser decides, not the spelling: it also takes
+ * `https:/host` and `/\host` for web addresses.
+ */
+function opensWebAddress(href: string | undefined): boolean {
+  if (!href) return false;
+  try {
+    const { protocol, origin } = new URL(href, window.location.href);
+    return /^https?:$/.test(protocol) && (origin !== window.location.origin || /^\s*(?:https?:|[\\/]{2})/i.test(href));
+  } catch {
+    return false;
+  }
+}
+
 interface MarkdownRendererProps {
   fileUrl: string;
   fileName: string;
@@ -255,7 +269,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
                 href={href}
                 style={{ color: 'var(--accent-11)', textDecoration: 'underline' }}
                 {...props}
-                {...(/^(?:https?:)?\/\//i.test(href ?? '') ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                {...(opensWebAddress(href) ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
               />
             ),
             code: ({ node: _node, inline, ...props }: React.ComponentPropsWithoutRef<'code'> & { node?: unknown; inline?: boolean }) =>

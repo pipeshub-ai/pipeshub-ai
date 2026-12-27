@@ -33,14 +33,16 @@ describe('MarkdownRenderer — a link in a previewed file gets no hold of this t
     '<a href="https://other.example/" target="_blank" rel="opener">x</a>',
     '<a href="//other.example/" target="docs" rel="opener">x</a>',
     '[x](https://other.example/)',
+    '<a href="https:/other.example/" target="docs">x</a>',
+    '<a href="/\\other.example/" target="docs">x</a>',
   ])('opens %s in a tab of its own without an opener', async (link) => {
     const { container } = await renderFile(`Before\n\n${link}\n\nAfter`);
     const anchor = container.querySelector('a')!;
     expect([anchor.getAttribute('target'), anchor.getAttribute('rel')]).toEqual(['_blank', 'noopener noreferrer']);
   });
 
-  it('keeps a link inside the file in this tab', async () => {
-    const { container } = await renderFile('Before\n\n<a href="#part" target="docs">x</a>\n\nAfter');
+  it.each(['#part', './other.md', '/docs/other'])('keeps the link %s in this tab', async (href) => {
+    const { container } = await renderFile(`Before\n\n<a href="${href}" target="docs">x</a>\n\nAfter`);
     expect(container.querySelector('a')!.hasAttribute('target')).toBe(false);
   });
 });
