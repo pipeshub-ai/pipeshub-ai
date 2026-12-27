@@ -1959,6 +1959,9 @@ export class ExecutionService {
           null,
       );
     }
+    // A call that failed without a record counts as one that names nothing, like one with a record.
+    const own = events.filter((event) => event.runId === runId);
+    if (new AttemptMarks().note(own).failedUnrecorded) children.push(null);
     return sourcesReadOfRun(events, runId, children);
   }
 

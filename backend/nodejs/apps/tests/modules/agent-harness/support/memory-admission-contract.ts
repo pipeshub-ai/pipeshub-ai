@@ -733,9 +733,9 @@ export function describeMemoryAdmissionContract(
         expect((await keptAfter(call('error', undefined, [record('opaque_refused')]))).result, 'refused').to.deep.equal(GIVEN);
         expect((await keptAfter(call('error', 'pipeshub@coding_sandbox/run_code'))).result, 'accounted for').to.deep.equal(GIVEN);
         const { sessionId, result } = await keptAfter(call('error'));
-        expect(result, 'its worker died, or gave no record').to.deep.equal(HELD);
-        expect((await keptAfter([marksIt], sessionId)).result, 'a turn later').to.deep.equal(HELD);
-        expect((await keptAfter(call('timeout'))).result, 'out of time').to.deep.equal(HELD);
+        expect(result, 'its worker died, or gave no record').to.deep.equal(WAITS);
+        expect((await keptAfter([marksIt], sessionId)).result, 'a turn later').to.deep.equal(WAITS);
+        expect((await keptAfter(call('timeout'))).result, 'out of time').to.deep.equal(WAITS);
       });
 
       it('yes: the label names no source, yet the journal names something the turn was given, and so for a later turn', async () => {
