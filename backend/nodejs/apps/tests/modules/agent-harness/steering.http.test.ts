@@ -13,6 +13,10 @@ import { AgentAccessPolicy } from '../../../src/modules/agent-harness/ports/agen
 import { cameWithThreadText, THREAD_LINES_OPEN, TYPED_AFTER_LINES } from '../../../src/libs/utils/thread-text';
 import { foldTimeline } from '../../../src/modules/agent-harness/projection/timeline';
 import { inputParts } from '../../../src/modules/agent-harness/projection/transcript';
+import { setHostInputBasis, withHostBasis } from '../../../src/modules/agent-harness/application/host-answer-fields';
+import { RunInputSeal } from '../../../src/modules/agent-harness/application/run-input-seal';
+import { workerInput } from '../../../src/modules/agent-harness/domain/worker-input';
+import { dataKeyRing } from './support/data-protection';
 import { fixedRollout, HARNESS_ENABLED } from './support/rollout';
 import { agentDefinition } from './support/agent-definition';
 import {
@@ -74,6 +78,32 @@ describe('ST-1: steering a running task over HTTP', () => {
     expect(retried.body.admission.queued).to.deep.equal({ messageSeq: 1 });
     expect(retried.body.admission.created).to.equal(false);
     expect(await pendingOf(String(run.runId))).to.deep.equal([1]);
+  });
+
+  it('a run keeps what the build needs of its input for the answer, readable once the rest is sealed; no worker and no response has it', async () => {
+    const seal = new RunInputSeal(dataKeyRing().cipher);
+    const built = setHostInputBasis((input) => ({ words: input.query.length }));
+    try {
+      const admitted = await http.post('/agents/agent-1/runs', 'owner', admissionBody({ query: 'four' }));
+      expect(JSON.stringify(admitted.body)).to.not.include('hostBasis');
+      const run = (await store.get(ORG, String(admitted.body.admission.run.runId)))!;
+      expect(run.input?.hostBasis).to.deep.equal({ words: 4 });
+      const stored = await seal.seal(run);
+      expect(stored.input).to.not.have.property('query');
+      expect(stored.input?.hostBasis).to.deep.equal({ words: 4 });
+      expect(workerInput(run)).to.not.have.property('hostBasis');
+      expect(workerInput(run)).to.have.property('query', 'four');
+      // A maker that fails, or none, leaves nothing, whatever the input came with.
+      const sent = { ...run.input!, hostBasis: { words: 99 } };
+      setHostInputBasis(() => {
+        throw new Error('the maker failed');
+      });
+      expect(withHostBasis(sent)).to.not.have.property('hostBasis');
+      setHostInputBasis(undefined);
+      expect(withHostBasis(sent)).to.not.have.property('hostBasis');
+    } finally {
+      setHostInputBasis(built);
+    }
   });
 
   it('a message that came with what its thread says joins with all of it, so the saved answer tells that it did', async () => {

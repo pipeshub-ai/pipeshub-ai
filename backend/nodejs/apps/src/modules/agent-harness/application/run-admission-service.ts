@@ -23,6 +23,7 @@ import type { QuestionSources } from '../ports/question-sources';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'perf_hooks';
 import type { AdmissionCodingEngine } from './coding-engine-service';
+import { withHostBasis } from './host-answer-fields';
 import type { PinnedEngineProfile } from '../domain/engine-profiles';
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { runAttribution } from '../domain/principal';
@@ -1374,7 +1375,7 @@ export class RunAdmissionService {
       runId: this.newId(),
       dispatchCommandId: `dispatch:${prefix}`,
       absoluteDeadlineAt: now + request.deadlineMs,
-      input: structuredClone(request.input),
+      input: withHostBasis(structuredClone(request.input)),
       harnessMajor: rollout.harnessMajor,
       via: request.via ?? 'session',
       attribution: runAttribution({
