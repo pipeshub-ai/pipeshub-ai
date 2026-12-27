@@ -124,6 +124,7 @@ from app.sources.client.box.box import (
     BoxResponse,
     BoxStoredTokenConfig,
 )
+from app.sources.client.http.read_only import ReadOnlyGuard
 from app.sources.external.box.box import BoxDataSource
 from app.utils import error_class
 from app.utils.api_call import ApiCallError
@@ -390,6 +391,9 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         # Box users this connector was signed in as before: their records are removed by the next complete walk.
         self._previous_users: set[str] = set()
         self._refusals = _Refusals()
+        # Box Personal only reads Box, though its app holds the write scope Box ties downloads to: every client it
+        # builds sends through this guard, and a write refused while a sync, a reindex or a stream runs fails it.
+        self._read_only = ReadOnlyGuard("Box", self.logger)
         # The 403 budget of reindexing between two syncs: the platform reindexes in batches, one call each, and all of
         # them share one All Files check and one cap, or a reindex of everything could remove a share per batch.
         self._reindex_refusals = _Refusals()
@@ -429,7 +433,9 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         if not access_token:
             raise ConnectorInitError("This connector is not signed in to Box yet. Sign in on the Authorize tab.")
 
-        client = await BoxClient.build_with_config(BoxStoredTokenConfig(access_token, pool_size=BOX_THREADS + 2))
+        client = await BoxClient.build_with_config(
+            BoxStoredTokenConfig(access_token, pool_size=BOX_THREADS + 2, read_only=self._read_only)
+        )
         await client.get_client().create_client()
         if self.data_source is not None:
             self.data_source.close()
@@ -451,9 +457,7 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
     def _sent_token(self) -> str | None:
         """The token the client sends, which is what Box refuses on a 401. The keeper's copy is not used first: when
         it is unset or behind the client, renewing against it would adopt the very token Box just refused."""
-        holder = self.box_client.get_client() if self.box_client is not None else None
-        read = getattr(holder, "get_access_token", None)
-        sent = read() if callable(read) else None
+        sent = self.box_client.get_client().get_access_token() if self.box_client is not None else None
         return sent or (self.tokens.access_token if self.tokens is not None else None)
 
     async def _call(self, name: str, *args: object, **kwargs: object) -> BoxResponse:
@@ -521,7 +525,8 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
     async def run_sync(self) -> None:
         self._run_user = None
         try:
-            await self._sync()
+            with self._read_only.operation():
+                await self._sync()
         finally:
             self._run_user = None
 
@@ -1374,6 +1379,11 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         return str(response.data)
 
     async def stream_record(self, record: Record) -> StreamingResponse:
+        """A file's bytes. A refused write fails it, even one a caller caught."""
+        with self._read_only.operation():
+            return await self._stream_record(record)
+
+    async def _stream_record(self, record: Record) -> StreamingResponse:
         signed_url = await self.get_signed_url(record)
         if not signed_url:
             raise not_found_at_source(self.display_name)
@@ -1384,6 +1394,7 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
                 file_name=record.record_name,
                 connector=self.display_name,
                 public_only=public_only_for_scope(self.scope),
+                read_only=self._read_only,
             ),
             filename=record.record_name,
             mime_type=record.mime_type,
@@ -1400,7 +1411,8 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         if self.data_source is None:
             raise connector_not_ready(self.display_name)
         reindex = self._beside_sync()
-        await reindex._reindex(records)
+        with self._read_only.operation():
+            await reindex._reindex(records)
         if not self.box_user_id:
             self.box_user_id, self._confirmed_token = reindex.box_user_id, reindex._confirmed_token
 

@@ -1,8 +1,10 @@
 """READ_ONLY_SOURCES: a deployment whose sources PipesHub must never write to.
 
-The connectors that index Box and SharePoint only read (tests/unit/connectors/test_source_read_only_calls.py). The
-agent toolsets and MCP catalog servers for the same systems can create, change, move and delete there, so with this
-setting on they are not offered, and a server already made from one is not used by a run.
+The connectors that index Box (the team connector and Box Personal) and SharePoint only read: every client they build
+refuses a write (app/sources/client/http/read_only.py). The agent toolsets and MCP catalog servers for the same systems
+can create, change, move and delete there, so with this setting on they are not offered, and a server already made
+from one is not used by a run. A new tool for one of these systems joins the lists below
+(tests/unit/agents/test_read_only_sources.py::test_every_box_or_sharepoint_tool_is_hidden).
 """
 
 from __future__ import annotations
