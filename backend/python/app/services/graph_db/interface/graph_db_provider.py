@@ -5647,7 +5647,8 @@ class IGraphDBProvider(ABC):
         edges of the person ``from_id`` (marked into ``into_id`` by :meth:`mark_people_merged`), in either
         direction, are moved to ``into_id``: an edge ``into_id`` already has (same other end, direction and edge
         type, a missing edge type included) or one that would join ``into_id`` to itself is dropped instead.
-        Returns how many edges left ``from_id`` (0: none left), or None when ``from_id`` is not marked into
+        Returns how many edges left ``from_id`` (0: none left, or a store that skips records another writer holds
+        has skipped them all; ``from_id`` then keeps those edges for the next run), or None when ``from_id`` is not marked into
         ``into_id`` or ``into_id`` is no live person of the org, and then writes nothing."""
         pass
 

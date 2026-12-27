@@ -183,6 +183,13 @@ async def test_two_writers_on_a_folded_node_leave_one_edge_per_record(
     await cases.check_concurrent_writers(store, monkeypatch, _together, first, second)
 
 
+async def test_a_sync_and_a_drain_on_the_same_records_lose_nobody(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The drain never waits for a record while it holds one, so neither side is ended here."""
+    runs, moved = await cases.check_a_sync_and_a_drain_on_the_same_records(store, monkeypatch)
+    assert runs == 1
+    assert isinstance(moved, int), repr(moved)
+
+
 async def test_a_survivor_folded_later_takes_every_person_folded_into_it(store: cases.Store) -> None:
     await cases.check_repoint_is_paged(store)
 

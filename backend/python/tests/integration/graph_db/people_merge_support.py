@@ -429,10 +429,10 @@ async def check_concurrent_writers(store: Store, monkeypatch: pytest.MonkeyPatch
     assert await store.dangling(g, org) == 0
 
 
-async def check_a_sync_and_a_drain_on_the_same_records(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A sync's transaction saves r2, then r1, while a drain that moves r1 to r3 is under way, so each may hold what the
-    other waits for. Whichever the store ends is run again, the sync by the retry its save methods carry, and every
-    record names the account once."""
+async def check_a_sync_and_a_drain_on_the_same_records(store: Store, monkeypatch: pytest.MonkeyPatch) -> tuple[int, Any]:
+    """A sync's transaction saves r2, writes the person's name, then saves r1, while a drain that moves r1 to r3 is under
+    way, so each may hold what the other waits for. Whichever the store ends is run again, the sync by the retry its save methods carry, and every
+    record names the account once. Returns how often the sync ran and what the drain answered."""
     no_grace(monkeypatch)
     monkeypatch.setattr(graph_data_store, "_RETRY_BASE_DELAY", 0.05)
     g, org = store.graph, store.org
@@ -441,12 +441,14 @@ async def check_a_sync_and_a_drain_on_the_same_records(store: Store, monkeypatch
     await name(g, [(f"r{i}", "pC", "ASSIGNED_TO") for i in range(1, 4)], k)
     await g.mark_people_merged(org, k["pJ"], [k["pC"]], source_key=f"{NS}:acc-15", holder_id=None)
     drains: list[asyncio.Task[Any]] = []
+    runs: list[None] = []
 
     class Sync:
         data_store_provider = graph_data_store.GraphDataStore(logging.getLogger("people-merge"), g)
 
         @graph_data_store.retry_on_deadlock()
         async def save(self) -> None:
+            runs.append(None)
             async with self.data_store_provider.transaction(explicit=True) as tx:
                 for record in ("r2", "r1"):
                     await tx.replace_record_entity_relations(
@@ -454,6 +456,8 @@ async def check_a_sync_and_a_drain_on_the_same_records(store: Store, monkeypatch
                         [{"_from": f"{C.RECORDS.value}/{k[record]}", "_to": f"{C.PEOPLE.value}/{k['pJ']}",
                           "edgeType": "ASSIGNED_TO", "origin": "INFERRED", "source": k["jira"],
                           "createdAtTimestamp": 1, "updatedAtTimestamp": 1}])
+                    if record == "r2":
+                        await tx.batch_update_nodes([{"id": k["pJ"], "fullName": "Ann"}], C.PEOPLE.value)
                     if not drains:
                         drains.append(asyncio.create_task(g.move_merged_person_relations(org, k["pC"], k["pJ"], limit=10)))
                         await asyncio.wait(drains, timeout=1)
@@ -465,6 +469,7 @@ async def check_a_sync_and_a_drain_on_the_same_records(store: Store, monkeypatch
     await merge(store)
     assert sorted(await store.edges(g, org)) == [(k[f"r{i}"], "ASSIGNED_TO", k["pJ"]) for i in range(1, 4)]
     assert set(await store.persons(g, org)) == {k["pJ"]}
+    return len(runs), moved
 
 
 def g_is_conflict(*answers: object) -> bool:
