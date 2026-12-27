@@ -108,6 +108,12 @@ async def wait_out_timeout() -> None:
     await asyncio.sleep(_timeout_delay())
 
 
+async def wait_out_conflict() -> None:
+    """The wait before records that lost a write conflict are written again in a smaller transaction: the first of the
+    retry schedule, since it is the smaller transaction that gets through, not a longer wait."""
+    await asyncio.sleep(_retry_delay(0))
+
+
 def take_timeout_retry() -> bool:
     """Claim one retry of a timed-out write from the run's budget (or the outermost write's, outside a run)."""
     budget = current_timeout_budget()

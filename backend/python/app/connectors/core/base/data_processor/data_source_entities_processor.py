@@ -104,6 +104,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
     retries_timeouts,
     retry_on_deadlock,
     take_timeout_retry,
+    wait_out_conflict,
     wait_out_timeout,
     will_retry,
 )
@@ -4799,6 +4800,9 @@ class DataSourceEntitiesProcessor:
                     retried = False
                     continue
                 except Exception as e:
+                    if len(batch_slice) > 1 and is_write_conflict(e):
+                        size = await self._halve_after_conflict(len(batch_slice))
+                        continue
                     # The server rolled the slice back whole; the slices before it stay committed.
                     if not is_timeout(self, e, explicit=_SLICE_EXPLICIT) or not take_timeout_retry():
                         raise
@@ -5110,7 +5114,20 @@ class DataSourceEntitiesProcessor:
         # membership for a record that changed groups here.
         await self._publish_membership_sync(moved_virtual_record_ids)
 
-    @retry_on_deadlock()
+    async def _halve_after_conflict(self, count: int) -> int:
+        """The records to write per transaction from here on, after one of ``count`` lost an ArangoDB write conflict.
+
+        ArangoDB refuses a transaction that writes a document another writer changed after it began. Over records that
+        indexing is working through, a large batch meets such a change on every attempt, however long it waits between
+        them; a smaller one is open for less time over fewer documents. Neo4j and PostgreSQL make a writer wait for the
+        row instead, and never get here."""
+        size = (count + 1) // 2
+        self.logger.warning("Write conflict writing %d records; writing them again %d at a time", count, size)
+        await wait_out_conflict()
+        return size
+
+    # Not @retry_on_deadlock: a move already committed must not be applied again (its old id may by then name the record
+    # a later move put there), so each slice is retried on its own, in _move_records.
     async def on_records_moved(
         self,
         moves: list[tuple[str, Record, list[Permission]]],
@@ -5143,9 +5160,31 @@ class DataSourceEntitiesProcessor:
         found in the DB (e.g. dotfile that was never stored, or first sync after a
         force-push that cleared history).
         """
-        if not moves:
-            return
+        size = len(moves)
+        start = 0
+        while start < len(moves):
+            batch = moves[start:start + size]
+            # With a check the moves are written together or not at all. Otherwise smaller slices end as one would: each
+            # move looks its records up after the moves before it, and connectors already cut their moves into batches.
+            if await self._move_records(
+                batch, permissions_fetched=permissions_fetched, check=check, divisible=check is None and len(batch) > 1,
+            ):
+                start += len(batch)
+            else:
+                size = await self._halve_after_conflict(len(batch))
 
+    @retry_on_deadlock()
+    async def _move_records(
+        self,
+        moves: list[tuple[str, Record, list[Permission]]],
+        *,
+        permissions_fetched: bool,
+        check: Callable[[TransactionStore], Awaitable[None]] | None,
+        divisible: bool,
+    ) -> bool:
+        """One slice of ``on_records_moved``: its transaction, then the blobs and events it owes. False, with nothing
+        written, when a ``divisible`` slice lost an ArangoDB write conflict: the caller writes it again in smaller ones."""
+        moves_written = False
         records_to_reindex: list[Record] = []
         new_records_to_publish: list[Record] = []
         membership_vrids: list[tuple[str, str | None]] = []
@@ -5474,6 +5513,10 @@ class DataSourceEntitiesProcessor:
                             new_record, old_record, restored_from_trash=False, content_changed=True
                         )
 
+                # Past the moves' own writes a failure may leave them stored (the link work runs after the commit), so
+                # from here a conflict runs the slice again whole, as retry_on_deadlock does.
+                moves_written = True
+
             # Compute and attempt the storage move for every record that was
             # actually moved (not new) BEFORE publishing any Kafka event below
             # -- a downstream consumer reindexing off updateRecord must never
@@ -5579,8 +5622,11 @@ class DataSourceEntitiesProcessor:
                 await self._publish_delete_events(
                     {"payloads": duplicate_delete_payloads}
                 )
+            return True
 
         except Exception as e:
+            if divisible and not moves_written and is_write_conflict(e):
+                return False
             self._log_failure(f"on_records_moved failed: {e}", e, exc_info=True)
             raise
 

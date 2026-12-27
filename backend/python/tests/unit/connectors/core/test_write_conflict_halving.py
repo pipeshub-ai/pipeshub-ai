@@ -1,0 +1,194 @@
+"""A batch that loses an ArangoDB write conflict is written again in halves, and what committed is not written twice.
+
+ArangoDB refuses a transaction that writes a document another writer changed after it began. A batch of records that are
+being indexed met such a change on each of its six attempts, so a folder moved while its files were indexed failed the
+sync. A conflict of another store (a Neo4j deadlock) still runs the same batch again.
+"""
+from __future__ import annotations
+
+import contextlib
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.config.constants.arangodb import OriginTypes, ProgressStatus
+from app.connectors.core.base.data_store import graph_data_store
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from tests.unit.connectors.core.test_data_source_entities_processor import (
+    _make_code_record,
+    _make_old_record,
+    _make_tx_store,
+    _setup_proc_for_moved,
+)
+from tests.unit.connectors.core.test_dsp_run_stats import _batch, _records, _run, _Store
+from tests.unit.connectors.core.test_graph_write_timeout_retry import (
+    _deadlock,
+    _processor,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
+
+pytestmark = pytest.mark.asyncio
+
+
+def _conflict() -> Exception:
+    return Exception('Query failed (status=409): {"code":409,"error":true,"errorMessage":"AQL: write-write conflict","errorNum":1200}')
+
+
+def _over_arango(proc: DataSourceEntitiesProcessor) -> DataSourceEntitiesProcessor:
+    """Its store's failures are classified by the real ArangoDB provider."""
+    provider, old = ArangoHTTPProvider(MagicMock(), MagicMock()), proc.data_store_provider
+    proc.data_store_provider = store = MagicMock(spec=GraphDataStore)
+    store.is_transient_error = MagicMock(side_effect=provider.is_transient_error)
+    store.is_transaction_timeout = MagicMock(return_value=False)
+    store.get_existing_record_keys = old.get_existing_record_keys
+    store.compare_and_set_indexing_status = old.compare_and_set_indexing_status
+    return proc
+
+
+@pytest.fixture(autouse=True)
+def waits() -> MagicMock:
+    """No real sleep; counts the waits between tries."""
+    with patch.object(graph_data_store, "_retry_delay", MagicMock(return_value=0)) as delay:
+        yield delay
+
+
+class TestOnNewRecords:
+    async def test_a_slice_that_lost_a_conflict_is_written_again_in_halves(self) -> None:
+        """Slice 1 (t1) commits, slice 2 (t2) loses; its halves (t3, t4) commit. Slice 1 is not redone."""
+        proc = _over_arango(_processor())
+        store = _Store(proc, t2=_conflict())
+
+        with _run() as stats, patch.object(proc, "_write_records_slice", wraps=proc._write_records_slice) as slices:
+            saved = await proc.on_new_records(_batch(150))
+
+        assert [len(c.args[0]) for c in slices.await_args_list] == [100, 50, 25, 25]
+        assert len(saved) == len(store.committed) == 150
+        assert _records(stats) == {"new": 150}
+
+    async def test_a_record_that_loses_alone_waits_as_before(self, waits: MagicMock) -> None:
+        proc = _over_arango(_processor())
+        store = _Store(proc, t1=_conflict(), t2=_conflict())
+
+        with _run() as stats:
+            await proc.on_new_records(_batch(1))
+
+        assert store.opened == 3 and [c.args for c in waits.call_args_list] == [(0,), (1,)], "the growing backoff of retry_on_deadlock"
+        assert _records(stats) == {"new": 1}
+
+    async def test_a_deadlock_runs_the_same_slices_again(self) -> None:
+        proc = _processor()
+        _Store(proc, t2=_deadlock())
+
+        with _run(), patch.object(proc, "_write_records_slice", wraps=proc._write_records_slice) as slices:
+            await proc.on_new_records(_batch(150))
+
+        assert [len(c.args[0]) for c in slices.await_args_list] == [100, 50, 100, 50]
+
+
+class _Files:
+    """Stored files by external id. A transaction's moves are kept only when it commits; ``fails[n]`` ends the nth one."""
+
+    def __init__(self, *paths: str, fails: dict[int, Exception] | None = None) -> None:
+        self.stored = {p: f"id-{p}" for p in paths}
+        self.fails = fails or {}
+        self.transactions: list[list[str]] = []
+        self.tx_store = _make_tx_store()
+        self.proc = _over_arango(_setup_proc_for_moved(self.tx_store, old_record=None))
+        self.proc.data_store_provider.transaction = MagicMock(side_effect=lambda **_: self._transaction())
+
+    @contextlib.asynccontextmanager
+    async def _transaction(self) -> AsyncIterator[MagicMock]:
+        staged, wrote = dict(self.stored), []
+        self.transactions.append(wrote)
+        number = len(self.transactions)
+
+        async def lookup(*, external_id: str, **_: object) -> MagicMock | None:
+            if external_id not in staged:
+                return None
+            old = _make_old_record(record_id=staged[external_id], external_revision_id="sha")
+            old.external_record_id, old.parent_external_record_id = external_id, None
+            return old
+
+        async def upsert(records: list[MagicMock], **_: object) -> None:
+            for r in records:
+                for path in [p for p, key in staged.items() if key == r.id]:
+                    del staged[path]
+                staged[r.external_record_id] = r.id
+                wrote.append(r.external_record_id)
+            if number in self.fails and len(wrote) == self.size(number):
+                raise self.fails[number]
+
+        self.tx_store.get_record_by_external_id = AsyncMock(side_effect=lookup)
+        self.tx_store.batch_upsert_records = AsyncMock(side_effect=upsert)
+        yield self.tx_store
+        self.stored = staged
+
+    def size(self, number: int) -> int:
+        return self.sizes[number - 1]
+
+    async def move(self, *moves: tuple[str, str], sizes: list[int], **kwargs: object) -> None:
+        """``sizes``: how many moves each transaction is expected to hold; a failing one fails at its last write."""
+        self.sizes = sizes
+        records = []
+        for old, new in moves:
+            record = _make_code_record(record_id=f"fresh-{new}", external_record_id=new, external_revision_id="sha",
+                                       indexing_status=ProgressStatus.QUEUED.value)
+            record.origin = OriginTypes.CONNECTOR
+            records.append((old, record, []))
+        await self.proc.on_records_moved(records, **kwargs)
+
+
+class TestOnRecordsMoved:
+    async def test_moves_that_lost_a_conflict_are_applied_again_in_halves(self) -> None:
+        files = _Files("a1", "a2", "a3", fails={1: _conflict()})
+        await files.move(("a1", "b1"), ("a2", "b2"), ("a3", "b3"), sizes=[3, 2, 1])
+
+        assert files.transactions == [["b1", "b2", "b3"], ["b1", "b2"], ["b3"]]
+        assert files.stored == {"b1": "id-a1", "b2": "id-a2", "b3": "id-a3"}
+
+    async def test_a_committed_move_is_not_applied_again_when_a_later_one_loses(self) -> None:
+        """``b`` moves on to ``c`` and ``a`` takes its place. Applied twice, the first move would find what was ``a`` at
+        ``b`` and put it over the file that is now at ``c``."""
+        files = _Files("b", "a", "x", "y", fails={1: _conflict(), 3: _conflict()})
+        await files.move(("b", "c"), ("a", "b"), ("x", "x2"), ("y", "y2"), sizes=[4, 2, 2, 1, 1])
+
+        assert files.transactions == [["c", "b", "x2", "y2"], ["c", "b"], ["x2", "y2"], ["x2"], ["y2"]]
+        assert files.stored == {"c": "id-b", "b": "id-a", "x2": "id-x", "y2": "id-y"}
+
+    async def test_moves_made_with_a_check_stay_in_one_transaction(self) -> None:
+        files = _Files("a1", "a2", fails={1: _conflict()})
+        check = AsyncMock()
+        await files.move(("a1", "b1"), ("a2", "b2"), sizes=[2, 2], check=check)
+
+        assert files.transactions == [["b1", "b2"], ["b1", "b2"]]
+        assert check.await_count == 2, "in each transaction that wrote the moves"
+
+    async def test_a_deadlock_applies_the_same_moves_again(self) -> None:
+        files = _Files("a1", "a2", fails={1: _deadlock()})
+        await files.move(("a1", "b1"), ("a2", "b2"), sizes=[2, 2])
+
+        assert files.transactions == [["b1", "b2"], ["b1", "b2"]]
+
+    async def test_a_failure_that_is_no_conflict_is_raised_at_once(self) -> None:
+        files = _Files("a1", "a2", fails={1: RuntimeError("refused")})
+        with pytest.raises(RuntimeError, match="refused"):
+            await files.move(("a1", "b1"), ("a2", "b2"), sizes=[2])
+        assert files.stored == {"a1": "id-a1", "a2": "id-a2"}
+
+    @pytest.mark.parametrize("step", ["_run_link_work", "_publish_record_titles"])
+    async def test_a_conflict_after_the_commit_does_not_split_the_moves(self, step: str) -> None:
+        """What follows the commit writes to the graph too; its conflict must not read as "nothing was written"."""
+        files = _Files("a1", "a2")
+        setattr(files.proc, step, AsyncMock(side_effect=[_conflict(), None]))
+        with patch.object(files.proc, "_halve_after_conflict", AsyncMock()) as halve:
+            await files.move(("a1", "b1"), ("a2", "b2"), sizes=[2, 2])
+        halve.assert_not_awaited()
+        assert files.stored == {"b1": "id-a1", "b2": "id-a2"}
