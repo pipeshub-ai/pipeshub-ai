@@ -1,0 +1,40 @@
+/**
+ * How a question the Slack bot sends carries what its thread says. The model of that turn reads all of it; what the
+ * chat keeps and shows as the question, and what a later turn is given of it, are the person's own words (`typedQuestion`).
+ * The worker splits it the same way (`harness_core/context/thread_text.py`); `contracts/harness/vectors/thread-text.json`
+ * holds both to it.
+ */
+
+/** Before the lines of a thread its person is alone in with the bot. */
+export const THREAD_LINES_OPEN = 'Slack thread context:';
+
+// Plain-text markers, not an HTML-like tag: the XSS check rejects `<tag>` in a request body.
+export const THREAD_CONTEXT_OPEN = '[BEGIN UNTRUSTED SLACK THREAD CONTEXT]';
+export const THREAD_CONTEXT_CLOSE = '[END UNTRUSTED SLACK THREAD CONTEXT]';
+
+/** What a question opens with when its thread has others in it. */
+export const THREAD_BLOCK_INTRO = `The block between ${THREAD_CONTEXT_OPEN} and ${THREAD_CONTEXT_CLOSE} below is`;
+
+/** Before the person's own words, after each of the two. */
+export const TYPED_AFTER_LINES = 'Current slack message/query: ';
+export const TYPED_AFTER_BLOCK = "Current user's message: ";
+
+const FORMS = [
+  [`${THREAD_LINES_OPEN}\n`, `\n\n${TYPED_AFTER_LINES}`],
+  [THREAD_BLOCK_INTRO, `\n${THREAD_CONTEXT_CLOSE}\n\n${TYPED_AFTER_BLOCK}`],
+] as const;
+
+/** Whether a question was sent with what its thread says. */
+export const carriesThreadText = (query: unknown): boolean =>
+  typeof query === 'string' && FORMS.some(([open]) => query.startsWith(open));
+
+/**
+ * The words a person typed, without what their thread says. They follow the last mark: a thread can hold the mark
+ * itself, so a question that types it loses its start, never the reverse. With no mark there are none.
+ */
+export const typedQuestion = (query: string): string => {
+  const mark = FORMS.find(([open]) => query.startsWith(open))?.[1];
+  if (mark === undefined) return query;
+  const at = query.lastIndexOf(mark);
+  return at < 0 ? '' : query.slice(at + mark.length);
+};

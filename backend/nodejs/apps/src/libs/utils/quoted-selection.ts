@@ -1,3 +1,5 @@
+import { typedQuestion } from './thread-text';
+
 // Keep equal to frontend/app/(main)/chat/utils/quoted-selection.ts
 export const QUOTED_SELECTION_HEADER = 'Quoted excerpt:\n"""\n';
 export const QUOTED_SELECTION_FOOTER = '\n"""\n\n';
@@ -12,11 +14,15 @@ const endsWithMark = (text: string): boolean =>
  * with it), so the first mark is not where the excerpt ends; a question that types the mark loses its start instead,
  * never the reverse. A quote that never closes has no words of its own, nor has a message that ends with the mark: a
  * message is stored trimmed, which takes the blank line after it. `quoted` is false for a message with no quote.
+ * What a Slack thread says before a question of the bot's (`typedQuestion`) is left out alike.
  */
 export const splitQuotedSelection = (
   text: string,
 ): { quoted: boolean; question: string } => {
   const raw = typeof text === 'string' ? text : '';
+  const typed = typedQuestion(raw);
+  if (typed !== raw)
+    return { quoted: true, question: splitQuotedSelection(typed).question };
   if (!raw.startsWith(QUOTED_SELECTION_HEADER)) {
     return { quoted: false, question: raw };
   }

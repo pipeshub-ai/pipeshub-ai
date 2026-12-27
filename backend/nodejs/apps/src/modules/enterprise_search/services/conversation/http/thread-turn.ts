@@ -1,5 +1,5 @@
 import type { Request, RequestHandler } from 'express';
-import { carriesThreadText } from '../../../../../integrations/slack-bot/src/utils/thread-text';
+import { carriesThreadText } from '../../../../../libs/utils/thread-text';
 import { pinTurnHistory } from '../../../../agent-harness/transport/pinned-history';
 
 const threadTurns = new WeakSet<Request>();

@@ -7,7 +7,7 @@ import { SharedCitationService } from '../../../src/modules/agent-harness/applic
 import { pinsHistory } from '../../../src/modules/agent-harness/domain/admission';
 import { PERSONAL_MEMORY } from '../../../src/modules/agent-harness/domain/memory';
 import { waitsAsNextRun } from '../../../src/modules/agent-harness/domain/next-runs';
-import { THREAD_LINES_OPEN } from '../../../src/integrations/slack-bot/src/utils/thread-text';
+import { THREAD_LINES_OPEN } from '../../../src/libs/utils/thread-text';
 import { threadTurn } from '../../../src/modules/enterprise_search/services/conversation/http/thread-turn';
 import { memoryFixture } from './support/memory-store-contract';
 import { type ChatTurnHarness, logged, ORG, startChatTurnHarness, USER } from './support/chat-turn-harness';

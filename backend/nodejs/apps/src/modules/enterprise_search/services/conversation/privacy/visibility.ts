@@ -8501,8 +8501,9 @@ export function withoutQuote<T extends object>(row: T): T {
     typeof r.content !== 'string'
   )
     return row;
-  if (!r.content.startsWith(QUOTE_HEADER)) return row;
-  const view: Plain = { ...r, content: withoutQuotedExcerpt(r.content) };
+  const { quoted, question } = splitQuotedSelection(r.content);
+  if (!quoted) return row;
+  const view: Plain = { ...r, content: question };
   return view as T;
 }
 

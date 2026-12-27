@@ -4,7 +4,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
-import { THREAD_LINES_OPEN } from '../../../../src/integrations/slack-bot/src/utils/thread-text'
+import { THREAD_LINES_OPEN } from '../../../../src/libs/utils/thread-text'
 import { formatUntrustedThreadContextQuery } from '../../../../src/integrations/slack-bot/src/helpers'
 import { AGENT_KEY, CONVERSATION_ROUTES, urlOf } from '../helpers/conversation-routes'
 import { ACTORS, ORG, buildRouters } from '../helpers/conversation-world'
@@ -17,7 +17,10 @@ const IN_CHANNEL = thread('C0123456789')
 const IN_DIRECT_MESSAGE = thread('D0123456789')
 
 const ALONE = `${THREAD_LINES_OPEN}\nBot: The price is 40.\n\nCurrent slack message/query: And now?`
+const BY_OTHERS = formatUntrustedThreadContextQuery('And now?', ['Bob: The price is 40.'])
 const UNKNOWN = { complete: false, sources: [] }
+
+const webTurn = (kind: 'chat' | 'agent') => ({ chatMode: kind === 'agent' ? 'quick' : 'internal_search' })
 
 describe('what a turn of the Slack bot says it was given', () => {
   beforeEach(() => registerAppUpstreams(worldAppConfig))
@@ -31,14 +34,17 @@ describe('what a turn of the Slack bot says it was given', () => {
   const bot = { ...web, request: { tokenPayload: { email: 'A@example.com', orgId: String(ORG) } } }
 
   /** A chat the bot starts with `first` and goes on in with `then`: what each turn was sent, and the rows it stored. */
-  const chatOf = async (kind: 'chat' | 'agent', turns: ReadonlyArray<Record<string, unknown>>) => {
+  const chatOf = async (kind: 'chat' | 'agent', turns: ReadonlyArray<Record<string, unknown>>, end: 'answered' | 'failed' = 'answered') => {
     const w = turnWorld({ isShared: false, sharedWith: [], projectId: undefined, projectVisibility: 'private' })
     const router = (buildRouters({ stop: false, deps: w.deps } as never) as unknown as Record<string, never>)[kind]
-    const go = async (url: string, body: object, as: object = bot): Promise<Record<string, any>> => {
+    const go = async (url: string, body: object, as: object = bot, end = 'answered'): Promise<Record<string, any>> => {
       const calls = w.s.ai.streamCalls.length
       const done = invokeRoute(router as never, { method: 'post', url, body, ...as } as never)
       await streamCalled(w.s.ai, calls + 1)
-      await w.answerStream('Forty.', { label: { complete: true, sources: [] } })
+      if (end === 'failed') {
+        w.s.ai.send('RUN_ERROR', { runId: 'run-root', message: 'boom' })
+        await w.s.ai.finish()
+      } else await w.answerStream('Forty.', { label: { complete: true, sources: [] } })
       await settle()
       expect((await done).error).to.equal(undefined)
       return w.s.ai.streamCalls.at(-1)!.body as Record<string, any>
@@ -48,18 +54,38 @@ describe('what a turn of the Slack bot says it was given', () => {
     const sent: Array<Record<string, any>> = []
     for (const [i, turn] of turns.entries()) {
       const url = i > 0 ? at(kind === 'agent' ? 'A3' : 'C4') : kind === 'agent' ? `/${AGENT_KEY}/conversations/internal/stream` : '/internal/stream'
-      sent.push(await go(url, { chatMode: 'quick', ...turn }))
+      sent.push(await go(url, { chatMode: 'quick', ...turn }, bot, end))
     }
     const answers = () => w.rowsOf(chatId()).filter((row) => row.messageType === 'bot_response')
     /** The labels the answers were stored with, which no read returns unasked. */
     const labels = () => w.s.store.messages.filter((row) => row.messageType === 'bot_response').slice(-answers().length).map((row) => row.get('label'))
-    return { sent, answers, labels, go, at }
+    const rows = () => w.rowsOf(chatId())
+    /** Its first question as a version before this one kept it. */
+    const keepWhole = (query: string): void => {
+      w.s.store.messages.find((row) => row.messageType === 'user_query')!.set('content', query)
+    }
+    const share = (): void => {
+      const session = w.s.store.sessions.find((one) => String(one._id) === chatId())!
+      session.set('isShared', true)
+      session.set('sharedWith', [{ userId: ACTORS.C.userId, accessLevel: 'read' }])
+    }
+    const read = async (as: 'A' | 'C'): Promise<Record<string, any>> => {
+      const user = { userId: String(ACTORS[as].userId), orgId: String(ORG), email: `${as}@example.com` }
+      const done = await invokeRoute(router as never, { method: 'get', url: at(kind === 'agent' ? 'A7' : 'C5'), user } as never)
+      expect(done.error).to.equal(undefined)
+      return (done.body as Record<string, any>).conversation
+    }
+    /** No answer of the chat is left, as after a turn that was cut off. */
+    const loseAnswers = (): void => {
+      w.s.store.messages.splice(0, w.s.store.messages.length, ...w.s.store.messages.filter((m) => m.messageType === 'user_query'))
+    }
+    return { sent, answers, labels, go, at, rows, keepWhole, share, read, loseAnswers }
   }
 
   for (const kind of ['chat', 'agent'] as const) {
     for (const [how, query] of [
       ['its person is alone in', ALONE],
-      ['others write in', formatUntrustedThreadContextQuery('And now?', ['Bob: The price is 40.'])],
+      ['others write in', BY_OTHERS],
     ] as const)
       it(`${kind}: with what a thread ${how} says, first or later, its sources are not known`, async () => {
         const { sent, answers, labels } = await chatOf(kind, [{ query, ...IN_CHANNEL }, { query, ...IN_CHANNEL }])
@@ -92,15 +118,64 @@ describe('what a turn of the Slack bot says it was given', () => {
       for (const row of answers()) expect(row.sourcesGiven).to.not.have.property('readCut')
     })
 
-    it(`${kind}: asked again in the web app, the answer is marked as the one it replaces`, async () => {
-      const { answers, labels, go, at } = await chatOf(kind, [{ query: ALONE, ...IN_CHANNEL }])
-      const again = await go(at(kind === 'agent' ? 'A4' : 'C11', { messageId: String(answers()[0]!._id) }), { chatMode: kind === 'agent' ? 'quick' : 'internal_search' }, web)
+    it(`${kind}: asked again in the web app, the question is what its person typed`, async () => {
+      const { answers, go, at } = await chatOf(kind, [{ query: ALONE, ...IN_CHANNEL }])
+      const again = await go(at(kind === 'agent' ? 'A4' : 'C11', { messageId: String(answers()[0]!._id) }), webTurn(kind), web)
+      expect(again.query).to.equal('And now?')
+      expect(JSON.stringify(again)).to.not.contain('The price is 40.')
+      expect(answers()).to.have.length(1)
+    })
+
+    it(`${kind}: a question kept with its thread's words, asked again: their sources are not known`, async () => {
+      const { answers, labels, go, at, keepWhole } = await chatOf(kind, [{ query: ALONE, ...IN_CHANNEL }])
+      keepWhole(ALONE)
+      const again = await go(at(kind === 'agent' ? 'A4' : 'C11', { messageId: String(answers()[0]!._id) }), webTurn(kind), web)
       expect(again.historyLabel).to.deep.equal(UNKNOWN)
       expect(again.sourcesGiven.complete).to.equal(false)
-      expect(answers()).to.have.length(1)
       expect(answers()[0]!.sourcesGiven).to.deep.include({ readCut: true, complete: true })
       expect(labels()).to.deep.equal([UNKNOWN])
     })
+
+    for (const [how, query] of [
+      ['its person is alone in', ALONE],
+      ['others write in', BY_OTHERS],
+    ] as const) {
+      it(`${kind}: with a thread ${how}, the chat keeps what its person typed, in the question and in the title`, async () => {
+        const { sent, rows, read, share } = await chatOf(kind, [{ query, ...IN_CHANNEL }])
+        expect(sent[0]!.query).to.contain('The price is 40.')
+        expect(rows().find((row) => row.messageType === 'user_query')!.content).to.equal('And now?')
+        share()
+        for (const reader of ['A', 'C'] as const) {
+          const chat = await read(reader)
+          expect(chat.title, reader).to.equal('And now?')
+          expect(chat.messages[0].content, reader).to.equal('And now?')
+          expect(JSON.stringify(chat), reader).to.not.contain('The price is 40.')
+        }
+      })
+
+      it(`${kind}: a question kept with the words of a thread ${how} is read by others as typed`, async () => {
+        const { read, share, keepWhole } = await chatOf(kind, [{ query, ...IN_CHANNEL }])
+        keepWhole(query)
+        share()
+        const chat = await read('C')
+        expect(chat.messages[0].content).to.equal('And now?')
+        expect(JSON.stringify(chat)).to.not.contain('The price is 40.')
+      })
+
+      for (const end of ['answered', 'failed', 'never answered'] as const)
+        for (const kept of ['as typed', 'whole'] as const)
+          it(`${kind}: the next turn in the web app is given nothing a thread ${how} says, whose question was ${end} and kept ${kept}`, async () => {
+            const { go, at, loseAnswers, keepWhole } = await chatOf(kind, [{ query, ...IN_CHANNEL }], end === 'failed' ? 'failed' : 'answered')
+            if (kept === 'whole') keepWhole(query)
+            if (end === 'never answered') loseAnswers()
+            const next = await go(at(kind === 'agent' ? 'A2' : 'C3'), { query: 'Thanks', ...webTurn(kind) }, web)
+            expect(next.previousConversations[0]).to.deep.include({ role: 'user_query', content: 'And now?' })
+            expect(JSON.stringify(next)).to.not.contain('The price is 40.')
+            // The answer it is given repeats them; with none, nothing it is given does.
+            expect(next.sourcesGiven.complete).to.equal(end !== 'answered')
+            if (end === 'answered') expect(next.historyLabel).to.deep.equal(UNKNOWN)
+          })
+    }
   }
 
   it('the routes that answer without a stream take a turn the same way', async () => {
@@ -119,6 +194,7 @@ describe('what a turn of the Slack bot says it was given', () => {
       const first = await send('/internal/create', { query, chatMode: 'quick', ...where })
       expect(first.previousConversations ?? []).to.deep.equal([])
       expect(first.historyLabel?.complete).to.equal(given ? undefined : false)
+      expect(first.sourcesGiven?.complete).to.equal(given ? undefined : false)
       const next = await send(
         urlOf(CONVERSATION_ROUTES.find((r) => r.id === 'C2')!, { conversationId: String(w.created().at(-1)!._id) }),
         { query, chatMode: 'quick', ...where },
