@@ -155,7 +155,7 @@ async def entity_rows(
         graph, context, entity_id=ident, entity_type=kind, limit=max(1, min(limit, _LIST_CAP)),
     )
     ids = [str(r["_key"]) for r in page.records if r.get("_key")]
-    more = page.next_cursor is not None or page.capped
+    more = page.next_offset is not None or page.capped
     if not ids:
         return [], more
     if kind == "named_entity":
@@ -213,7 +213,7 @@ async def person_rows(
     )
     ids = [str(r["_key"]) for r in page.records if r.get("_key")]
     rows = [r for r in await people_rows(graph, org_id, ids) if r["toId"] == ident]
-    return rows, page.next_cursor is not None or page.capped
+    return rows, page.next_offset is not None or page.capped
 
 
 async def grantees(graph: IGraphDBProvider, user_key: str, org_id: str) -> set[str]:
