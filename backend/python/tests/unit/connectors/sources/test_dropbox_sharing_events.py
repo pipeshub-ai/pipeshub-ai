@@ -218,6 +218,23 @@ class TestFileThatCouldNotBeReadAgain:
         assert not connector._health.complete
 
     @pytest.mark.asyncio
+    async def test_it_stays_queued_when_the_licence_lapses_before_the_write(self, connector, source, saved) -> None:
+        saved.update({"cursor": "c2", "pendingFileMemberReads": ["id:single"]})
+        processor = connector.data_entities_processor
+
+        def lapsed(batch: list) -> list:
+            # The record is saved, its grants are left as stored, and every later question gets the same answer.
+            processor.skips_permission_writes.return_value = True
+            return [record for record, _ in batch]
+
+        processor.on_new_records.side_effect = lapsed
+
+        await connector._sync_sharing_changes_with_cursor("key", "c2")
+
+        processor.on_new_records.assert_awaited_once()
+        assert saved["pendingFileMemberReads"] == ["id:single"]
+
+    @pytest.mark.asyncio
     async def test_a_file_put_in_the_trash_during_the_read_stays_queued(self, connector, source, saved) -> None:
         saved.update({"cursor": "c2", "pendingFileMemberReads": ["id:single"]})
         processor = connector.data_entities_processor

@@ -1183,7 +1183,9 @@ class DropboxPermissionsMixin:
         if not saved:
             # Refused by the graph's schema, which raises nothing: the stored grants are still the old ones.
             self._health.skipped(f"sharing change of file {record.external_record_id}", "its members were not saved")
-        return saved
+        # A licence that lapsed since the run's gate: the file was written, its grants were left as stored. Once a run
+        # has skipped such a write it skips to its end, so asking now tells about the write above too.
+        return saved and not await self._copies_no_source_access()
 
     async def _retry_owed_file_member_reads(self, file_ids: Iterable[str]) -> list[str]:
         """Read again the members of the files an earlier run could not re-read after a sharing event.
