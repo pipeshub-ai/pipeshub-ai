@@ -69,6 +69,8 @@ class MergeRun:
     rekeyed: int = 0
     moved: int = 0
     deleted: int = 0
+    # Folded people still stored when the run ended: in their grace, or with links a writer held. The next run takes them up.
+    waiting: int = 0
     failed: int = 0
     blocked: int = 0
     complete: bool = True
@@ -214,8 +216,9 @@ async def _drain(graph: IGraphDBProvider, org_id: str, row: dict[str, Any], run:
     # Nothing writes a folded node after it is marked but a late display name, which only extends the grace.
     marked_at = row.get("updatedAtTimestamp")
     due = get_epoch_timestamp_in_ms() - MERGE_DELETE_GRACE_S * 1000
-    if isinstance(marked_at, (int, float)) and marked_at <= due:
-        run.deleted += bool(await graph.delete_merged_person(org_id, person_id))
+    gone = isinstance(marked_at, (int, float)) and marked_at <= due and bool(await graph.delete_merged_person(org_id, person_id))
+    run.deleted += gone
+    run.waiting += not gone
 
 
 async def run_people_merge(
@@ -232,6 +235,6 @@ async def run_people_merge(
         error_class.log_failure(logger, "people_merge.failed", exc, include_error_text=False, namespace=namespace)
         return None
     log_event(logger, "people_merge.run", namespace=namespace, groups=run.groups, folded=run.folded,
-              rekeyed=run.rekeyed, moved=run.moved, deleted=run.deleted, failed=run.failed, blocked=run.blocked,
+              rekeyed=run.rekeyed, moved=run.moved, deleted=run.deleted, waiting=run.waiting, failed=run.failed, blocked=run.blocked,
               complete=run.complete)
     return run

@@ -472,6 +472,31 @@ async def check_a_sync_and_a_drain_on_the_same_records(store: Store, monkeypatch
     return len(runs), moved
 
 
+async def check_a_save_that_names_a_folded_person_is_moved_later(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A save writes a link to a folded person by an id it read before the fold, and commits after a merge run started. The
+    grace keeps that person meanwhile, the next run moves the link, and only then is the person deleted."""
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pJ": (f"{k['jira']}:acc-16", 1, None), "pC": (f"{k['conf']}:acc-16", 5, None)}, org)
+    await merge(store)
+    assert (await keys(store))[k["pC"]].startswith("~merged:")
+    async with graph_data_store.GraphDataStore(logging.getLogger("people-merge"), g).transaction(explicit=True) as tx:
+        await tx.replace_record_entity_relations(
+            k["r1"], [C.USERS.value, C.PEOPLE.value], "INFERRED",
+            [{"_from": f"{C.RECORDS.value}/{k['r1']}", "_to": f"{C.PEOPLE.value}/{k['pC']}", "edgeType": "ASSIGNED_TO",
+              "origin": "INFERRED", "source": k["conf"], "createdAtTimestamp": 1, "updatedAtTimestamp": 1}])
+        running = asyncio.create_task(merge(store))
+        await asyncio.wait([running], timeout=1)
+    assert (await running).deleted == 0
+    assert set(await store.persons(g, org)) == {k["pJ"], k["pC"]}
+    no_grace(monkeypatch)
+    run = await merge(store)
+    assert (run.deleted, run.waiting) == (1, 0)
+    assert await store.edges(g, org) == [(k["r1"], "ASSIGNED_TO", k["pJ"])]
+    assert set(await store.persons(g, org)) == {k["pJ"]}
+    assert await store.dangling(g, org) == 0
+
+
 def g_is_conflict(*answers: object) -> bool:
     return any(a is True for a in answers)
 

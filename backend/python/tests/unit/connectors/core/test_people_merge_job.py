@@ -187,10 +187,10 @@ async def test_a_folded_node_is_emptied_in_batches_and_deleted_after_the_grace(m
     graph.edges["b"] = 5
     run = await merge_namespace_people(graph, "org", "atlassian-cloud")
     assert (run.moved, graph.edges["a"]) == (5, 5)
-    assert "b" in graph.people                      # within the grace
+    assert "b" in graph.people and run.waiting == 1      # within the grace
     graph.people["b"]["updatedAtTimestamp"] = 1      # long ago
     run = await merge_namespace_people(graph, "org", "atlassian-cloud")
-    assert run.deleted == 1 and "b" not in graph.people
+    assert (run.deleted, run.waiting) == (1, 0) and "b" not in graph.people
 
 
 async def test_the_job_runs_for_namespace_connectors_only_and_never_fails_the_sync(

@@ -391,6 +391,10 @@ async def test_a_sync_and_a_drain_on_the_same_records_lose_nobody(store: cases.S
     await cases.check_a_sync_and_a_drain_on_the_same_records(store, monkeypatch)
 
 
+async def test_a_save_that_names_a_folded_person_is_moved_later(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_a_save_that_names_a_folded_person_is_moved_later(store, monkeypatch)
+
+
 async def test_an_upsert_of_the_key_racing_a_rekey_leaves_one_holder(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
     writer = "mark_people_merged" if hasattr(store.graph, "mark_people_merged") else "merge_people"
     await cases.check_upsert_races_a_rekey(store, monkeypatch, writer)

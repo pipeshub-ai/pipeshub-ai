@@ -190,6 +190,43 @@ async def test_a_sync_and_a_drain_on_the_same_records_lose_nobody(store: cases.S
     assert isinstance(moved, int), repr(moved)
 
 
+async def test_a_save_that_names_a_folded_person_is_moved_later(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_a_save_that_names_a_folded_person_is_moved_later(store, monkeypatch)
+
+
+async def test_a_run_passes_over_records_a_writer_holds(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every record of one folded person is held, more than a batch: the run ends, does the next person, and counts the one it
+    left. The run after it finishes that one."""
+    cases.no_grace(monkeypatch)
+    monkeypatch.setattr(cases.job, "MOVE_BATCH", 2)
+    g, org = store.graph, store.org
+    k = await cases.seed_apps(g, org)
+    await cases.add_people(g, k, {
+        "pJ": (f"{k['jira']}:acc-17", 1, None), "pC": (f"{k['conf']}:acc-17", 5, None),
+        "pH": (f"{k['jira']}:acc-18", 1, None), "pL": (f"{k['conf']}:acc-18", 5, None)}, org)
+    await cases.name(g, [(f"r{i}", "pC", "ASSIGNED_TO") for i in range(1, 6)] + [("r6", "pL", "ASSIGNED_TO")], k)
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def writer(tx: Any) -> None:  # noqa: ANN401
+        await tx.fetch("SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[]) FOR NO KEY UPDATE",
+                       org, [k[f"r{i}"] for i in range(1, 6)])
+        held.set()
+        await release.wait()
+    task = asyncio.create_task(g._q(writer, None, write=True))
+    try:
+        async with asyncio.timeout(20):
+            await held.wait()
+            run = await cases.merge(store)
+    finally:
+        release.set()
+        await task
+    assert (run.folded, run.moved, run.deleted, run.waiting, run.failed) == (2, 1, 1, 1, 0)
+    assert set(await store.persons(g, org)) == {k["pJ"], k["pC"], k["pH"]}
+    run = await cases.merge(store)
+    assert (run.moved, run.deleted, run.waiting) == (5, 1, 0)
+    assert sorted(await store.edges(g, org)) == [*((k[f"r{i}"], "ASSIGNED_TO", k["pJ"]) for i in range(1, 6)), (k["r6"], "ASSIGNED_TO", k["pH"])]
+
+
 async def test_a_survivor_folded_later_takes_every_person_folded_into_it(store: cases.Store) -> None:
     await cases.check_repoint_is_paged(store)
 
