@@ -354,6 +354,20 @@ describe("the harness's checks of a person's own answers", () => {
         expect(run.requires?.features).to.not.include(PINNED_HISTORY_FEATURE)
         expect(run.sourcesGiven?.recordIds).to.deep.equal(['rec-1'])
       })
+
+      it("the check of the history took all its time and no run's journal answers: the turn goes on, marked as one a memory may have reached", async () => {
+        readable = ['rec-1', 'kb-1']
+        const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+        onCheck = () => clock.tick(5_001)
+        let asked = 0
+        configureHeldSources(undefined, () => {
+          asked += 1
+          return new Promise<never>(() => undefined)
+        })
+        const run = await third(picked, {})
+        expect(run.sourcesGiven?.memories).to.equal(true)
+        expect(asked, 'journals asked past the deadline').to.equal(0)
+      })
     })
 
     describe("another person's answers in a chat that is the sender's alone", () => {
