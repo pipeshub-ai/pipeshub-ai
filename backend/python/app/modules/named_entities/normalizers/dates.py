@@ -140,9 +140,11 @@ _BEFORE_DATE = re.compile(
     r"(?<!\d)(?<!\d )\b(?:il|dal|entro|fino|le|du|avant|el|del|antes|am|ab|vom|bis|em|op|od|do|dnia)\s+(?=\d{1,2}[/-]\d{1,2}[/-]\d)"
 )
 # What a mail's header adds in front of its text: labels, in English whatever the mail is written in, names and addresses.
+# Of a subject that holds a date, only the label goes.
 # Bounded, so that a long run of blank lines or of letters without a space takes no longer than other text.
 _MAIL_HEADER = re.compile(
-    r"^[^\w\n]{0,9}(?:from|sent|to|cc|bcc|date|subject)[ \t]*:.*$|[^\s@]{1,64}@\S+", re.IGNORECASE | re.MULTILINE
+    r"^[^\w\n]{0,9}(?:(?:from|sent|to|cc|bcc|date|subject(?!.*\d[/-]\d))[ \t]*:.*$|subject[ \t]*:)|[^\s@]{1,64}@\S+",
+    re.IGNORECASE | re.MULTILINE,
 )
 # The line a date is in, and its whole sentence: a PDF may break the line right before the date.
 _AROUND_A_DATE = (re.compile(r"\n|(?<=[.!?])\s+"), re.compile(r"\n\s*\n|(?<=[.!?])\s+"))

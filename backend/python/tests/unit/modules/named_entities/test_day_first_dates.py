@@ -152,6 +152,7 @@ _HEADER = "From: records@example.com\nTo: legal@example.com\nSubject: Supply agr
     ("**From:** Marco Rossi\n**To:** Anna Bianchi\n**Subject:** Riunione\nCiao Anna, confermo la riunione del 07/03/2026.", "2026-03-07"),
     ("From: Marco Rossi\nTo: Anna Bianchi\nSubject: Meeting\nHi Anna, the meeting is on 07/03/2026 at 10.", "2026-07-03"),
     ("From: Marco Rossi\nTo: Anna Bianchi\nSubject: Notre Dame vs Stanford 07/03/2026", "2026-07-03"),
+    ("From: Marco Rossi\nTo: Anna Bianchi\nSubject: Riunione del 07/03/2026\nCiao Anna, confermo.", "2026-03-07"),
     ("Subject: Contratto di fornitura e scadenza pagamento\nHi Anna, the meeting is on 07/03/2026 at 10.", "2026-07-03"),
     (_HEADER.replace("\n", "\\n") + "Il contratto di fornitura decorre dal 07/03/2026 e dura un anno.", "2026-03-07"),
     ("Please see the attached agreement.\nIl contratto di fornitura decorre\ndal 07/03/2026\ne ha durata di dodici mesi.", "2026-03-07"),
