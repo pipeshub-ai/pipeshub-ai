@@ -60,6 +60,8 @@ if [[ -n "${ALB_SSL_POLICY:-}" ]] && ! ssl_policy_is_tls12_plus "${ALB_SSL_POLIC
 fi
 # Before anything is created: a refusal here leaves the cluster as it was.
 if [[ "${PIPESHUB_INGRESS}" == true ]]; then
+  trap drop_values_copies EXIT
+  copy_extra_values
   resolve_inbound_cidrs "${PIPESHUB_TOPOLOGY}" live
   echo "install-eks: access: ${INGRESS_ACCESS}"
 fi

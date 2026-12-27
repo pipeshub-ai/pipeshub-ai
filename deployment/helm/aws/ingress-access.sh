@@ -16,30 +16,53 @@ public_access_allowed() {
   esac
 }
 
-# Sets FILE_SCHEME, FILE_CIDRS and FILE_GROUPS, the annotations in the PIPESHUB_EXTRA_VALUES files. Helm reads and merges
-# the files, as it will for the install, so any YAML it accepts is understood. This renders locally and asks no cluster.
-FILE_SCHEME="" FILE_CIDRS="" FILE_GROUPS=""
-read_file_access() {
-  local file dir rendered
-  local -a files=() args=()
-  FILE_SCHEME="" FILE_CIDRS="" FILE_GROUPS=""
+# Points PIPESHUB_EXTRA_VALUES at private copies of its files, so that the access that was checked, and shown in the plan,
+# is the access that is installed, whatever happens to the files meanwhile.
+VALUES_COPY_DIR=""
+copy_extra_values() {
+  local file copies="" n=0
+  local -a files=()
   IFS=':' read -r -a files <<<"${PIPESHUB_EXTRA_VALUES:-}"
   for file in ${files[@]+"${files[@]}"}; do
     [[ -n "$file" ]] || continue
     [[ -f "$file" ]] || die "PIPESHUB_EXTRA_VALUES file not found: ${file}"
-    args+=(-f "$file")
+    [[ -n "$VALUES_COPY_DIR" ]] || VALUES_COPY_DIR="$(mktemp -d)"
+    n=$((n + 1))
+    mkdir "${VALUES_COPY_DIR}/${n}"
+    cp "$file" "${VALUES_COPY_DIR}/${n}/" # keeps the name, for Helm's messages
+    copies+="${copies:+:}${VALUES_COPY_DIR}/${n}/${file##*/}"
+  done
+  [[ -z "$copies" ]] || export PIPESHUB_EXTRA_VALUES="$copies"
+}
+drop_values_copies() {
+  [[ -z "$VALUES_COPY_DIR" ]] || rm -rf "$VALUES_COPY_DIR"
+}
+
+# Sets FILE_SCHEME, FILE_CIDRS and FILE_GROUPS, the annotations in the PIPESHUB_EXTRA_VALUES files, and FILE_INGRESS (false:
+# they turn the Ingress off). Helm reads and merges the files, as it will for the install, so any YAML it accepts is
+# understood. This renders locally and asks no cluster.
+FILE_SCHEME="" FILE_CIDRS="" FILE_GROUPS="" FILE_INGRESS=""
+read_file_access() {
+  local file dir rendered
+  local -a files=() args=()
+  FILE_SCHEME="" FILE_CIDRS="" FILE_GROUPS="" FILE_INGRESS=""
+  IFS=':' read -r -a files <<<"${PIPESHUB_EXTRA_VALUES:-}"
+  for file in ${files[@]+"${files[@]}"}; do
+    [[ -z "$file" ]] || args+=(-f "$file")
   done
   [[ "${#args[@]}" -gt 0 ]] || return 0
   dir="$(mktemp -d)"
   mkdir "${dir}/templates"
   printf 'apiVersion: v2\nname: ingress-access\nversion: 0.0.0\n' >"${dir}/Chart.yaml"
   cat >"${dir}/templates/access.yaml" <<'EOF'
-{{- $annotations := (.Values.ingress | default dict).annotations | default dict }}
+{{- $ingress := .Values.ingress | default dict }}
+{{- $annotations := $ingress.annotations | default dict }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: ingress-access
 data:
+  enabled: {{ $ingress.enabled | toString | quote }}
 {{- range list "scheme" "inbound-cidrs" "security-groups" }}
   {{ . }}: {{ get $annotations (printf "alb.ingress.kubernetes.io/%s" .) | default "" | toString | regexReplaceAll "\\s+" " " | trim | quote }}
 {{- end }}
@@ -49,6 +72,7 @@ EOF
     die "Helm cannot read the load balancer annotations in PIPESHUB_EXTRA_VALUES (${PIPESHUB_EXTRA_VALUES})"
   fi
   rm -rf "$dir"
+  FILE_INGRESS="$(sed -n 's/^  enabled: "\(.*\)"$/\1/p' <<<"$rendered")"
   FILE_SCHEME="$(sed -n 's/^  scheme: "\(.*\)"$/\1/p' <<<"$rendered")"
   FILE_CIDRS="$(sed -n 's/^  inbound-cidrs: "\(.*\)"$/\1/p' <<<"$rendered" | tr -d '[:space:]')"
   FILE_GROUPS="$(sed -n 's/^  security-groups: "\(.*\)"$/\1/p' <<<"$rendered")"
@@ -115,9 +139,8 @@ check_inbound_cidrs() { # comma-separated ranges, load balancer scheme
   fi
 }
 
-# Sets what to pass to Helm (empty: pass nothing): INBOUND_CIDRS, INGRESS_SCHEME and SECURITY_GROUPS. What the running
-# release has and no values file sets is passed because the upgrade would drop it. What a values file sets is passed so
-# that the checked value is used even if the file changes before Helm reads it. INGRESS_ACCESS is one line that says who
+# Sets what to pass to Helm (empty: pass nothing): INBOUND_CIDRS, and INGRESS_SCHEME and SECURITY_GROUPS when the running
+# release has them and no values file does, because the upgrade would drop them. INGRESS_ACCESS is one line that says who
 # can connect, LIVE_ACCESS what the running release had. Stops when a load balancer would become open to the internet and
 # nobody accepted that.
 INBOUND_CIDRS="" INGRESS_SCHEME="" SECURITY_GROUPS="" INGRESS_ACCESS="" LIVE_ACCESS=""
@@ -126,6 +149,10 @@ resolve_inbound_cidrs() { # topology (dedicated or single-az), cluster state (li
   INBOUND_CIDRS="" INGRESS_SCHEME="" SECURITY_GROUPS="" INGRESS_ACCESS="" LIVE_ACCESS=""
   given="$(printf '%s' "${PIPESHUB_INBOUND_CIDRS:-}" | tr -d '[:space:]')"
   read_file_access
+  if [[ "$FILE_INGRESS" == false ]]; then
+    INGRESS_ACCESS="no load balancer (PIPESHUB_EXTRA_VALUES sets ingress.enabled to false)"
+    return 0
+  fi
   if [[ "$2" == live ]]; then
     LIVE_ACCESS="$(trap - ERR; read_live_access)" \
       || die "cannot read the Ingress of release ${RELEASE}, so who may reach its load balancer is unknown"
@@ -136,7 +163,7 @@ resolve_inbound_cidrs() { # topology (dedicated or single-az), cluster state (li
 
   # values-eks-single-az.yaml makes the load balancer internal; values-eks.yaml alone, internet-facing.
   if [[ "$1" == single-az ]]; then preset=internal; else preset=internet-facing; fi
-  scheme="$FILE_SCHEME" INGRESS_SCHEME="$FILE_SCHEME"
+  scheme="$FILE_SCHEME"
   if [[ -z "$scheme" && -n "$name" ]]; then
     scheme="${live_scheme:-internal}" # the controller's default
     [[ "$scheme" == "$preset" ]] || INGRESS_SCHEME="$scheme"
@@ -161,15 +188,15 @@ resolve_inbound_cidrs() { # topology (dedicated or single-az), cluster state (li
     if [[ -n "$given" || "$ranges" != "$live_cidrs" ]] || [[ "$scheme" != internal && "$public_before" == false ]]; then
       check_inbound_cidrs "$ranges" "$scheme"
     fi
-    INBOUND_CIDRS="$ranges"
+    INBOUND_CIDRS="$given"
     INGRESS_ACCESS="${scheme} load balancer, open to ${ranges}"
     [[ -n "$given" ]] || INGRESS_ACCESS+=" (PIPESHUB_EXTRA_VALUES)"
   elif [[ -n "$FILE_GROUPS" ]]; then
-    SECURITY_GROUPS="$FILE_GROUPS"
+    [[ -n "$FILE_CIDRS" ]] || INBOUND_CIDRS="$live_cidrs" # no effect beside the groups, but not lost
     INGRESS_ACCESS="${scheme} load balancer, behind your own security groups (PIPESHUB_EXTRA_VALUES)"
   elif [[ -n "$live_groups" ]]; then
     SECURITY_GROUPS="$live_groups"
-    INBOUND_CIDRS="$live_cidrs"
+    [[ -n "$FILE_CIDRS" ]] || INBOUND_CIDRS="$live_cidrs"
     INGRESS_ACCESS="${scheme} load balancer, behind the security groups ${live_groups} (kept from the running release)"
   elif [[ -n "$live_cidrs" ]]; then
     [[ "$scheme" == internal || "$public_before" == true ]] || check_inbound_cidrs "$live_cidrs" "$scheme"

@@ -696,7 +696,7 @@ drop_private_kubeconfig() {
   PRIVATE_KUBECONFIG_DIR=""
   if $USER_KUBECONFIG_SET; then export KUBECONFIG="$USER_KUBECONFIG"; else unset KUBECONFIG; fi
 }
-trap drop_private_kubeconfig EXIT
+trap 'drop_private_kubeconfig; drop_values_copies' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -820,6 +820,7 @@ check_secret_key() {
 check_ingress_access() {
   local topology="${PIPESHUB_TOPOLOGY:-dedicated}"
   if $EXISTING_CLUSTER; then topology=single-az; fi
+  copy_extra_values
   if cluster_exists; then
     use_private_kubeconfig
     resolve_inbound_cidrs "$topology" live

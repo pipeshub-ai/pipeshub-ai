@@ -149,7 +149,7 @@ Before you run it:
 - The AWS Load Balancer Controller is installed.
 - The autoscaler can add nodes in that zone. Qdrant and Neo4j each request 4 CPU and 8 GiB, and they will not run on the same node. MongoDB's three members will not run on the same node as each other. Plan for at least four nodes in that zone that can fit a 4 CPU / 8 GiB pod, with CPU left for MongoDB and the app.
 
-`PIPESHUB_EXTRA_VALUES` is a colon-separated list of extra values files, applied after the single-zone overlay. Use it for ElastiCache, a sandbox choice, or your own node pool.
+`PIPESHUB_EXTRA_VALUES` is a colon-separated list of extra values files, applied after the single-zone overlay. The scripts read the files at the start of a run; a change made while one is running applies to the next. Use it for ElastiCache, a sandbox choice, or your own node pool.
 
 To install only the Helm release and set up S3, the certificate and DNS yourself, point `kubectl` at the cluster and run `install.sh`. The S3 setup is step 8 (Pod Identity). For IRSA, pass an extra values file that sets `serviceAccount.annotations."eks.amazonaws.com/role-arn"`. `PIPESHUB_INGRESS=false` skips the controller check and the chart's Ingress, for when you publish the service yourself.
 

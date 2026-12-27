@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(os.environ.get("EKS_SCRIPTS_ROOT") or Path(__file__).resolve().parents[3])
@@ -308,13 +309,16 @@ def ingress_annotations(path):
     return dict(pairs)
 
 
+def extra_values():
+    return [args[n + 1] for n, a in enumerate(args) if a == "-f" and "/values-eks" not in args[n + 1]]
+
+
 def helm():
     note_unpinned()
     if args[0] == "template":
         found = {}
-        for n, arg in enumerate(args):
-            if arg == "-f":
-                found.update(ingress_annotations(args[n + 1]))
+        for path in extra_values():
+            found.update(ingress_annotations(path))
         finish("\n".join('  %s: "%s"' % (key, found.get("alb.ingress.kubernetes.io/" + key, ""))
                          for key in ("scheme", "inbound-cidrs", "security-groups")))
     if args[0] == "version":
@@ -337,11 +341,18 @@ def helm():
                 and notes.get("helm.sh/resource-policy") != "keep":
             state["k8s"] = None
         state["release"] = True
+        state["applied"] = [ingress_annotations(path) for path in extra_values()]
         state["alb"] = state.get("alb_after_upgrade", state["alb"])
     if args[0] == "uninstall":
         state["release"] = False
     finish()
 
+
+edit = state.get("edit_values")
+if edit and [tool] + args[:len(edit["on"]) - 1] == edit["on"]:
+    del state["edit_values"]
+    with open(edit["path"], "a") as handle:
+        handle.write(edit["text"])
 
 if tool == "aws":
     aws()
@@ -1268,15 +1279,11 @@ class InboundRanges(EksCase):
         key = "    alb.ingress.kubernetes.io/"
         self.assert_refused(self.install(extra="    # " + key.strip() + "inbound-cidrs: 203.0.113.0/24\n"))
         self.assert_refused(self.install(extra=key + 'inbound-cidrs: "0.0.0.0/0"\n'))
-        for line, name, value in (('inbound-cidrs: "203.0.113.0/24"  # office\n', "inbound-cidrs", "203.0.113.0/24"),
-                                  ("security-groups: sg-1\n", "security-groups", "sg-1"),
-                                  ("scheme: internal\n", "scheme", "internal")):
+        for line in ('inbound-cidrs: "203.0.113.0/24"  # office\n', "security-groups: sg-1\n", "scheme: internal\n"):
             with self.subTest(line):
                 self.state.update(release=False, k8s=None)
                 self.assert_ok(self.install(extra=key + line))
-                # The checked value is passed too, so the file cannot change it before Helm reads it again.
-                self.assertEqual({n: self.passed(n) for n in ("inbound-cidrs", "security-groups", "scheme")
-                                  if self.passed(n)}, {name: value})
+                self.assertIsNone(self.passed(), "the file already sets it")
 
     KEY = "    alb.ingress.kubernetes.io/"
 
@@ -1295,11 +1302,12 @@ class InboundRanges(EksCase):
         self.installed(KEY_A)
         self.state.update(inbound_cidrs="203.0.113.0/24", live_groups="sg-1")
         both = self.KEY + "security-groups: sg-1\n" + self.KEY + "inbound-cidrs: 203.0.113.0/24\n"
-        for extra in (both, self.KEY + "inbound-cidrs: 203.0.113.0/24\n", ""):
+        for extra in (both, self.KEY + "inbound-cidrs: 203.0.113.0/24\n", self.KEY + "security-groups: sg-1\n", ""):
             with self.subTest(extra):
                 self.assert_ok(self.install(extra=extra))
                 self.assertNotIn("open to 203.0.113.0/24", self.output)
                 self.assertIn("security groups", self.output)
+                self.assertEqual(self.passed(), None if "inbound-cidrs" in extra else "203.0.113.0/24")
 
     def test_a_rerun_without_the_values_file_keeps_groups_and_scheme(self):
         self.installed(KEY_A)
@@ -1313,8 +1321,8 @@ class InboundRanges(EksCase):
         self.installed(KEY_A)
         self.state.update(live_groups="sg-1", live_scheme="internal")
         self.assert_ok(self.install(extra=self.KEY + "security-groups: sg-2\n" + self.KEY + "scheme: internet-facing\n"))
-        self.assertEqual(self.passed("security-groups"), "sg-2")
-        self.assertEqual(self.passed("scheme"), "internet-facing")
+        self.assertIsNone(self.passed("security-groups"))
+        self.assertIsNone(self.passed("scheme"))
 
     def test_an_internal_load_balancer_does_not_become_public_unasked(self):
         self.installed(KEY_A)
@@ -1355,7 +1363,23 @@ class InboundRanges(EksCase):
     def test_a_json_values_file_is_read(self):
         values = {"ingress": {"annotations": {"alb.ingress.kubernetes.io/inbound-cidrs": "203.0.113.0/24"}}}
         self.assert_ok(self.install(extra=json.dumps(values)))
-        self.assertEqual(self.passed(), "203.0.113.0/24")
+        self.assertIsNone(self.passed(), "the file already sets it")
+
+    def test_a_file_changed_after_the_check_does_not_change_the_access(self):
+        values, checked = self.tmp / "extra.yaml", {"alb.ingress.kubernetes.io/inbound-cidrs": "203.0.113.0/24"}
+        late = self.KEY + "scheme: internet-facing\n" + self.KEY + "security-groups: sg-1\n"
+        self.state["edit_values"] = {"on": ["helm", "dependency"], "path": str(values), "text": late}
+        self.assert_ok(self.install(extra=self.KEY + "inbound-cidrs: 203.0.113.0/24\n"))
+        self.assertIn("sg-1", values.read_text())
+        self.assertEqual(self.state["applied"], [checked])
+        self.state.update(release=False, k8s=None, applied=None, edit_values={
+            "on": ["aws", "s3api", "create-bucket"], "path": str(values), "text": late})
+        values.write_text("ingress:\n  annotations:\n" + self.KEY + "inbound-cidrs: 203.0.113.0/24\n")
+        with unittest.mock.patch.object(self, "env", lambda env=self.env(): {**env, "PIPESHUB_EXTRA_VALUES": str(values)}):
+            self.assert_ok(self.deploy())
+        self.assertIn("sg-1", values.read_text())
+        self.assertEqual(self.state["applied"], [checked], "what the plan showed is what is installed")
+        self.assertEqual(list(self.tmp.glob("tmp.*")), [], "the copies are removed")
 
     def test_a_missing_values_file_stops_before_anything_is_created(self):
         self.assert_refused(self.install(PIPESHUB_EXTRA_VALUES=str(self.tmp / "absent.yaml")))
@@ -1390,7 +1414,9 @@ class ValuesFiles(unittest.TestCase):
                 paths.append(Path(tmp) / f"{number}.yaml")
                 paths[-1].write_text(text)
             script = ('die() { echo "$*" >&2; exit 1; }; . "$0"; read_file_access; '
-                      'printf "%s|%s|%s" "$FILE_SCHEME" "$FILE_CIDRS" "$FILE_GROUPS"')
+                      'printf "%s|%s|%s" "$FILE_SCHEME" "$FILE_CIDRS" "$FILE_GROUPS"; '
+                      '[ "$FILE_INGRESS" != false ] || { PIPESHUB_ALLOW_PUBLIC_ACCESS= resolve_inbound_cidrs dedicated new; '
+                      'printf "%s" "$INGRESS_ACCESS"; }')
             return subprocess.run(
                 ["/bin/bash", "-euc", script, str(DEPLOY.parent / "ingress-access.sh")], capture_output=True, text=True,
                 timeout=60, env={"PATH": os.environ["PATH"], "HOME": tmp, "TMPDIR": tmp, "KUBECONFIG": "/dev/null",
@@ -1420,6 +1446,10 @@ class ValuesFiles(unittest.TestCase):
         second = "ingress:\n  annotations:\n    alb.ingress.kubernetes.io/%s\n"
         self.assert_read("internal||", first, second % "inbound-cidrs: null")
         self.assert_read("internal|203.0.113.0/24|sg-1, sg-2", first, second % 'security-groups: "sg-1, sg-2"')
+
+    def test_a_file_that_turns_the_ingress_off_needs_no_ranges(self):
+        self.assert_read("||no load balancer (PIPESHUB_EXTRA_VALUES sets ingress.enabled to false)",
+                         "ingress:\n  enabled: false\n")
 
     def test_a_file_helm_cannot_read_stops(self):
         self.assertNotEqual(self.read("ingress: [").returncode, 0)
