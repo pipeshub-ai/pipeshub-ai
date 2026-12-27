@@ -66,3 +66,32 @@ def test_the_file_table_types_ivars_only_and_reads_memo_assignments() -> None:
               b"    @c = Repo.new\n    @c += 1\n    loc = Repo.new\n  end\n\n  def b\n    @two = Repo.new\n  end\n\n"
               b"  def c\n    @two = User.new\n  end\nend\n")
     assert _table(source, method=False) == {"@r": "Repo", "@memo": "User"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("user", "instance"), [
+    (b"class User\n  def self.find(x)\n    1\n  end\n  def self.active\n    []\n  end\n  def active\n    true\n  end\nend\n",
+     "method:User.active#2"),
+    (b"class User\n  def self.find(x)\n    1\n  end\n  def active\n    true\n  end\n  def self.active\n    []\n  end\nend\n",
+     "method:User.active"),
+], ids=["class-method-first", "instance-method-first"])
+async def test_a_local_typed_by_new_reaches_instance_methods_only(graph, index_file, user, instance) -> None:
+    """`u = User.new; u.active` is the instance `active` whichever is defined first, and `u.find` (only a
+    `def self.find`) is a NoMethodError, so no edge (review F2)."""
+    await _repo(index_file, {
+        "a/user.rb": user,
+        "a/c.rb": b"class C\n  def f\n    u = User.new\n    u.find(1)\n    u.active\n  end\nend\n",
+    })
+    await _build(graph)
+    assert {t for t in _targets(graph, CALLS, "a/c.rb") if "::method:" in t} == {f"a/user.rb::{instance}"}
+
+
+@pytest.mark.asyncio
+async def test_a_local_assigned_another_class_call_is_untyped(graph, index_file) -> None:
+    """`x = User.find(1)` returns whatever `find` returns, not a User (review N14)."""
+    await _repo(index_file, {
+        "lib/user.rb": b"class User\n  def self.find(x)\n    new\n  end\n  def save\n    true\n  end\nend\n",
+        "lib/s.rb": b"class S\n  def run\n    x = User.find(1)\n    x.save\n  end\nend\n",
+    })
+    await _build(graph)
+    assert "lib/user.rb::method:User.save" not in _targets(graph, CALLS, "lib/s.rb")

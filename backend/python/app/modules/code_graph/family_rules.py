@@ -146,7 +146,8 @@ class FamilyRules:
     # Ruby's constant lookup: lexical nesting, then the top level; a call on it reaches its class-level methods.
     constant_receivers: bool = False
     # (calling file, a type `type_scope` found for it) -> whether that type is only a guess from the path, so a call
-    # through it is INFERRED (JVM: another module's same-named package, while Kotlin imports are not read).
+    # through it is INFERRED (JVM: another module's same-named package; Kotlin explicit imports are read only to drop a
+    # same-package type the file imports from elsewhere).
     scoped_type_is_guess: Callable[[str, str], bool] | None = None
 
 

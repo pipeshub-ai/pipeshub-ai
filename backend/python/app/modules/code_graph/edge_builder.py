@@ -2087,7 +2087,7 @@ class _Builder:
         if rules.constant_receivers and _RUBY_CONSTANT.fullmatch(receiver_type):
             # Not `_type_candidates`: `User` beside an `Admin::User` is no ambiguity for Ruby's constant lookup.
             target = self._on_ruby_constant(block_id, receiver_type, record_id, family,
-                                            lambda part: self._resolve_self_method(part, name))
+                                            lambda part: self._ruby_instance_method(part, name))
             return target, CONFIDENCE_INFERRED, RESOLUTION_TYPE
         type_candidates = self._type_candidates(receiver_type, type_record, family)
         if len(type_candidates) != 1:  # god-node guard
@@ -3190,6 +3190,14 @@ class _Builder:
                 if via in ("inherit", "extend") and not mixed:
                     queue.append((base, via == "extend"))
         return None
+
+    def _ruby_instance_method(self, owner: str, method_name: str) -> str | None:
+        """*method_name* on an instance of *owner* (`u = User.new; u.m`): its own or an inherited instance method, never
+        a `def self.` one (NoMethodError on an instance), even when `method_index` keeps that one for the name."""
+        own = next((m for m in self._ruby_methods_named(owner, method_name)
+                    if STATIC not in self.index.rows[m].modifiers), None)
+        found = own or self._resolve_self_method(owner, method_name)
+        return found if found and STATIC not in self.index.rows[found].modifiers else None
 
     def _ruby_methods_named(self, owner: str, method_name: str) -> Iterator[str]:
         """Every method *method_name* of *owner*: `method_index` keeps one per name, and a class may define both

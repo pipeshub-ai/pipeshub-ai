@@ -96,10 +96,10 @@ def callee(node: Node, src: bytes, cfg: LanguageConfig) -> tuple[str | None, boo
 
 
 def body(node: Node) -> Node | None:
-    """The body of `class C(d: R) : R by d { ... }` when the grammar reads `d { ... }` as a call with a trailing
-    lambda (it does depending on the body's contents), leaving the class no `class_body`: that lambda
-    (then always the class's last child)."""
-    if node.type != "class_declaration":
+    """The body of `class C(d: R) : R by d { ... }` (or such an `object`) when the grammar reads
+    `d { ... }` as a call with a trailing lambda (it does depending on the body's contents), leaving the class no
+    `class_body`: that lambda (then always the class's last child)."""
+    if node.type not in ("class_declaration", "object_declaration"):
         return None
     specs = next((c for c in node.named_children if c.type == "delegation_specifiers"), None)
     last = specs.named_children[-1] if specs is not None and specs.named_children else None
@@ -111,13 +111,15 @@ def body(node: Node) -> Node | None:
 
 
 def _declared_type(node: Node | None, src: bytes) -> str | None:
-    """`Box`, `Box?`, `a.b.Box<T>` -> `Box` (the last name; type arguments dropped); None for any other type."""
+    """`Box`, `Box?`, `Outer.Inner<T>` -> the last name (type arguments dropped); None for any other type, and for a
+    package-qualified `com.acme.other.Box`: the table holds bare names, which the package scope would read as the
+    caller's own package's `Box`."""
     if node is not None and node.type == "nullable_type":
         node = next((c for c in node.named_children if c.type == "user_type"), None)
     if node is None or node.type != "user_type":
         return None
-    name = _type_name(node, src)[0]
-    return name if name[:1].isupper() else None
+    name, qualifier = _type_name(node, src)
+    return name if name[:1].isupper() and not (qualifier and qualifier[:1].islower()) else None
 
 
 def _walk(node: Node) -> Iterator[Node]:

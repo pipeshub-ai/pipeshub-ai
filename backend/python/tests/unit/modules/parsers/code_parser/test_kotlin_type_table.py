@@ -40,7 +40,13 @@ def test_each_binding_form_is_typed_by_its_written_type() -> None:
               b"    val c: Box = make()\n    val d = Box()\n    var e: com.acme.Box? = null\n    val g = make()\n"
               b"    val lower = box()\n  }\n}\n")
     assert _table(source) == {"box": "Box", "name": "String", "n": "Int", "other": "Box", "late": "Box", "inferred": "Box",
-                              "b": "Box", "xs": "List", "m": "Map", "q": "Box", "c": "Box", "d": "Box", "e": "Box"}
+                              "b": "Box", "xs": "List", "m": "Map", "q": "Box", "c": "Box", "d": "Box"}
+
+
+def test_a_package_qualified_type_is_not_typed_by_its_bare_name() -> None:
+    """`com.acme.other.Box` is no same-package `Box` (the table holds bare names); `Outer.Inner` keeps its last name."""
+    source = b"fun f(a: com.acme.other.Box, b: Outer.Inner, c: com.acme.other.Box?) {}\n"
+    assert _table(source) == {"b": "Inner"}
 
 
 def test_a_name_bound_to_two_types_or_once_untyped_is_dropped() -> None:
@@ -94,3 +100,9 @@ def test_a_delegating_class_keeps_its_body_and_its_heritage(source: bytes) -> No
     assert [s.name for s in parsed.symbols if s.kind == "method" and s.parent_chain == (cls.name,)]
     assert "R" in {f.to_name for f in parsed.pending if f.relation == RecordRelations.IMPLEMENTS.value}
     assert not {f.to_name for f in parsed.pending if f.relation == CALLS} & {"d", "delegate", "source"}
+
+
+def test_a_delegating_object_keeps_its_body() -> None:
+    """`object O : R by d { ... }` has the class's grammar quirk: its methods are still its own."""
+    parsed = parse_code(b"object O : R by d {\n  override fun get(): Int { return 1 }\n}\n", "kotlin")
+    assert ("get", ("O",)) in {(s.name, s.parent_chain) for s in parsed.symbols if s.kind == "method"}

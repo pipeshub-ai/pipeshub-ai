@@ -64,8 +64,11 @@ PARSER_VERSION = "2026.12.13"
 # ruby 2026.12.24: `class A < Base` and `class A < M::Base` are INHERITS facts; `include`/`extend` are IMPLEMENTS
 # (`extend` with context "extend"), also in modules, so a nested module's constants are fields; bare identifiers the
 # method does not bind are CALLS facts; `X.new` and a bare `new` call the class; mixin lines are no CALLS.
+# A compact `class A::B` is named B under A; a type table of method locals and `@ivars` assigned `X.new`.
 # kotlin 2026.12.24: delegation specifiers are heritage facts (`: Base()` INHERITS, `: Iface` and `Iface by x`
-# IMPLEMENTS, an interface's supertypes INHERITS).
+# IMPLEMENTS, an interface's supertypes INHERITS). A type table (written types, `val b = Box()`, explicit imports;
+# shadowing names drop a type), function scopes, `!f()` / `n?.f()` callees, and the body of a delegating
+# `class` / `object` the grammar reads as a trailing lambda.
 LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"kotlin": "2026.12.24", "ruby": "2026.12.24"}
 
 
@@ -103,6 +106,10 @@ def parser_version_for(language: str | None) -> str:
 # the repo, never a same-named repo class. Go imports are IMPORTS_FROM edges to each non-test file of the package;
 # a Ruby bare call is the class chain's method (own, inherited, mixed in), a lowercase one never another file's by
 # name; a qualified Ruby constructor pins its namespace or is external; no OVERRIDES through `extend`.
+# A Ruby call on a constant reaches the class-level methods of what Ruby's constant lookup names (enclosing
+# namespaces outward, then the top level; a reopened class whole); `X.new` and locals typed by it use that lookup,
+# a typed local only instance methods. JVM (Java, Kotlin) files see their package's types (package from the path;
+# another module's same package INFERRED).
 # 2026.12.24 (shared with the tsconfig paths change): a repository connector's tsconfig/jsconfig is read from
 # its stored lines (its `paths` and `baseUrl` apply).
 EDGE_RULES_VERSION = "2026.12.24"

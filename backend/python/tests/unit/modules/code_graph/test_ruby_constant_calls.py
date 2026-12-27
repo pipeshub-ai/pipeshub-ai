@@ -101,6 +101,16 @@ async def test_a_class_reopened_in_another_file_is_one_constant(graph, index_fil
     assert {t for t in got if "::class:" in t} == {"b/acct.rb::class:Acct"}   # `Acct.new`: one of its blocks, stably
 
 
+@pytest.mark.asyncio
+async def test_a_class_method_defined_in_two_files_of_one_class_goes_to_the_nearest(graph, index_file) -> None:
+    """A reopened `User` defining `def self.x` in two files: the one nearest the caller, by path (review N1)."""
+    one = b"class User\n  def self.x\n    1\n  end\nend\n"
+    await _repo(index_file, {"app/a/user.rb": one, "lib/b/user.rb": one,
+                             "app/a/c.rb": b"class C\n  def f\n    User.x\n  end\nend\n"})
+    await _build(graph)
+    assert _targets(graph, CALLS, "app/a/c.rb") == {"app/a/user.rb::method:User.x"}
+
+
 def test_a_compact_class_is_named_by_its_last_constant_under_its_namespace() -> None:
     symbols = parse_code(b"class Billing::Invoice < Base\n  def self.due\n  end\nend\n", "ruby").symbols
     assert {(s.kind, s.parent_chain, s.name) for s in symbols if s.name} == {

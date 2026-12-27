@@ -1,6 +1,7 @@
 """JVM package scope: a Java or Kotlin file sees its own package's types without an import (the package read from
 the path, source roots dropped), which types Kotlin receivers and resolves same-package static and object calls.
-A match in another module (the path before `src/`) is INFERRED: Kotlin imports are not read."""
+A match in another module (the path before the last `src/`) is INFERRED; a Kotlin explicit import of another
+package's type beats the package."""
 import pytest
 
 from app.config.constants.arangodb import RecordRelations
@@ -159,3 +160,39 @@ async def test_a_negated_call_reaches_its_method(graph, index_file) -> None:
     })
     await _build(graph)
     assert _targets(graph, CALLS, f"{KT}/EmailNotifier.kt") == {f"{KT}/EmailNotifier.kt::method:EmailNotifier.supports"}
+
+
+@pytest.mark.asyncio
+async def test_a_package_qualified_parameter_type_never_reaches_the_own_package_s_type(graph, index_file) -> None:
+    """`b: com.acme.other.Box` written beside a same-package `Box` (review F1): the other one, or no edge."""
+    await _repo(index_file, {
+        f"{KT}/Box.kt": BOX,
+        f"{KT}/other/Box.kt": b"package com.acme.other\n\nclass Box {\n    fun ok(): Boolean = false\n}\n",
+        f"{KT}/Use.kt": b"package com.acme\n\nclass U {\n    fun q(b: com.acme.other.Box) = b.ok()\n}\n",
+    })
+    await _build(graph)
+    assert f"{KT}/Box.kt::method:Box.ok" not in _targets(graph, CALLS, f"{KT}/Use.kt")
+
+
+@pytest.mark.asyncio
+async def test_a_star_import_of_a_type_s_members_keeps_the_same_package_type(graph, index_file) -> None:
+    """`import com.lib.Outer.*` imports Outer's members, not a type named `*` or `Outer` (review N6)."""
+    await _repo(index_file, {
+        f"{KT}/Outer.kt": b"package com.acme\n\nobject Outer {\n    fun load() {}\n}\n",
+        f"{KT}/App.kt": b"package com.acme\n\nimport com.lib.Outer.*\n\nclass App {\n    fun start() = Outer.load()\n}\n",
+    })
+    await _build(graph)
+    assert _targets(graph, CALLS, f"{KT}/App.kt") == {f"{KT}/Outer.kt::method:Outer.load"}
+
+
+@pytest.mark.asyncio
+async def test_modules_under_a_parent_src_folder_are_told_apart_by_the_last_src(graph, index_file) -> None:
+    """`src/svc-a/src/main/...` and `src/svc-b/src/main/...` are two modules (review N5)."""
+    await _repo(index_file, {
+        "src/svc-a/src/main/kotlin/com/acme/Config.kt": b"package com.acme\n\nobject Config {\n    fun load() {}\n}\n",
+        "src/svc-b/src/main/kotlin/com/acme/App.kt": (b"package com.acme\n\nclass App {\n"
+                                                      b"    fun start() = Config.load()\n}\n"),
+    })
+    await _build(graph)
+    assert _confidence(graph, "src/svc-b/src/main/kotlin/com/acme/App.kt") == {
+        "src/svc-a/src/main/kotlin/com/acme/Config.kt::method:Config.load": "INFERRED"}

@@ -137,8 +137,9 @@ _HERITAGE_NOTES = {
     "kotlin": "kotlin has INHERITS edges to a superclass (`: Base()`) and between interfaces, and IMPLEMENTS edges to "
               "interfaces, matched by name (confidence INFERRED). A call on a parameter, property or local whose type "
               "is written (`b: Box`, `val b = Box()`) reaches that type's method, and a call on a class or object of "
-              "the same package (read from the folder) reaches it without an import; the same-package lookup does "
-              "not read explicit imports, so a match in another module is INFERRED. Generics, smart casts and "
+              "the same package (read from the folder) reaches it without an import; explicit imports are read only "
+              "to prefer an imported type over the same package's (star imports and aliases are not followed), and "
+              "a match in another module is INFERRED. Generics, smart casts and "
               "extension functions are not typed.",
     "ruby": "ruby has INHERITS edges from a class's superclass and IMPLEMENTS edges from `include`/`extend`: a bare "
             "name is matched by name (confidence INFERRED), a qualified one only to a class or module in that "
