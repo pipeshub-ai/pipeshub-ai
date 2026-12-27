@@ -30,7 +30,8 @@ export const carriesThreadText = (query: unknown): boolean =>
 
 /** The same of a line cut from one, its spaces folded: a title, or what a reply keeps. */
 export const opensWithThreadText = (line: string): boolean => {
-  const words = line.replace(/\s+/gu, ' ').trimStart();
+  // Only its start is read: this runs over every message of a chat, whatever its length.
+  const words = line.trimStart().slice(0, 200).replace(/\s+/gu, ' ');
   return [THREAD_LINES_OPEN, `The block between ${THREAD_CONTEXT_OPEN}`].some(
     (opening) => words.startsWith(opening),
   );

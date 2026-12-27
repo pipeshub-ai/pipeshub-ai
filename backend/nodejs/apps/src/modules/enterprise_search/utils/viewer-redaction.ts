@@ -34,6 +34,7 @@
  * views' `viewOthersRow`, given the row as this view leaves it (by default nothing
  * more); any steps it gives back are cut again.
  */
+import { opensWithThreadText } from '../../../libs/utils/thread-text';
 import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
 import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
@@ -2582,6 +2583,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const brought = new Set<string>();
   // The same as `turnDeps`, without what another person's question that opened the turn picked and referred to; its files count.
   const againDeps: TurnDeps[] = [noDeps()];
+  // The turns whose question was stored with what its Slack thread says: nothing names what those words came from.
+  const threadTurns = new Set<number>();
   let turn = 0;
   const addTo = (
     into: TurnDeps[],
@@ -2602,6 +2605,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       againDeps[turn] = noDeps();
     }
     if (m.messageType === 'user_query') {
+      if (typeof m.content === 'string' && opensWithThreadText(m.content))
+        threadTurns.add(turn);
       const all = usedBy(m);
       const named = usedBy({
         ...m,
@@ -2685,6 +2690,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     // names still count.
     const agentRead = readForAsker(m);
     const own = usedBy(m, agentRead);
+    if (threadTurns.has(t) && ofAnother(m)) own.unknown = own.unnamed = true;
     const named =
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
     // A picked source counts for another person's answer also when it is deleted, in an agent's chat too.

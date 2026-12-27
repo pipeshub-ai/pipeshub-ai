@@ -466,8 +466,6 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
       for (const [what, question] of [
         ['quotes an answer', { content: 'Quoted excerpt:\n"""\nthe closed words\n"""\n\nsay it in French' }],
         ['quotes an answer after a blank line', { content: '\n  Quoted excerpt:\n"""\nthe closed words\n"""\n\nsay it in French' }],
-        ['was stored with what its Slack thread says', { content: 'Slack thread context:\nBot: the closed words\n\nCurrent slack message/query: say it in French' }],
-        ['was stored with what others said in its Slack thread', { content: formatUntrustedThreadContextQuery('say it in French', ['Bob: the closed words']) }],
         ['replies to an answer', { replyTo: { messageId: '2'.padStart(24, '0'), excerpt: 'the closed words' } }],
         ['answers a question card', { content: 'User selections:\nWhich one?: the closed words' }],
         ['decides an approval card', { content: 'Tool approval: allow' }],
@@ -482,7 +480,22 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
           expect(await last(), 'a turn later').to.equal('no_access');
         });
 
+      for (const [who, content] of [
+        ['its person', 'Slack thread context:\nBot: the closed words\n\nCurrent slack message/query: say it in French'],
+        ['others', formatUntrustedThreadContextQuery('say it in French', ['Bob: the closed words'])],
+      ] as const)
+        it(`one to a question stored with what ${who} wrote in its Slack thread, with none hidden before it, and the next one`, async () => {
+          ask({ content });
+          say([], list());
+          expect(await last()).to.equal('sources_not_known');
+          expect((await answers(DANA))[0], 'its asker').to.equal('open');
+          ask();
+          say([OPEN], list());
+          expect(await last(), 'a turn later').to.not.equal('open');
+        });
+
       for (const [what, content] of [
+        ['was stored with what its Slack thread says', 'Slack thread context:\nBot: the closed words\n\nCurrent slack message/query: say it in French'],
         ['quotes the closed answer', 'Quoted excerpt:\n"""\nthe closed words\n"""\n\nsay it in French'],
         ['answers a question card', 'User selections:\nWhich one?: the closed words'],
       ])

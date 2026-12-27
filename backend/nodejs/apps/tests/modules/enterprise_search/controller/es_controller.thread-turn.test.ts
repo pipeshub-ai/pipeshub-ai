@@ -168,12 +168,17 @@ describe('what a turn of the Slack bot says it was given', () => {
       })
 
       it(`${kind}: a question kept with the words of a thread ${how} is read by others as typed`, async () => {
-        const { read, share, keepWhole } = await chatOf(kind, [{ query, ...IN_CHANNEL }])
+        const { read, share, keepWhole, unmark } = await chatOf(kind, [{ query, ...IN_CHANNEL }])
         keepWhole(query)
+        unmark()
         share()
         const chat = await read('C')
         expect(chat.messages[0].content).to.equal('And now?')
         expect(JSON.stringify(chat)).to.not.contain('The price is 40.')
+        // Its answer did not say what it was given: the question does.
+        expect(chat.messages[1].answerHidden).to.deep.equal({ redacted: true, reason: 'sources_not_known' })
+        expect(JSON.stringify(chat)).to.not.contain('Forty.')
+        expect((await read('A')).messages[1].content).to.equal('Forty.')
       })
 
       it(`${kind}: a chat titled by the words of a thread ${how} reads as untitled, until its question is changed`, async () => {
