@@ -863,3 +863,42 @@ def test_nothing_changes_where_no_title_contradicts_the_request_or_is_given_exac
 if __name__ == "__main__":
     for request, titles, order, before, after in changed_decisions():
         print(f"{request!r:45} {order:8} {before} -> {after}  {titles}")
+
+
+# A request that joins two documents reads neither, also when the retrieval returned only one of them: reading the one
+# it found answers half of what was asked.
+PRICE, SNAPSHOT, HANDBOOK, PIPELINE = (
+    "VBI-Price-List-2026", "inventory-snapshot-2026-10-31", "VBI-Employee-Handbook-2026", "VBI-Sales-Pipeline-FY2026-Q4",
+)
+TWO = "Can I get the key points of the 2026 price list and of the 31 October inventory snapshot?"
+
+
+@pytest.mark.parametrize(
+    ("titles", "order"),
+    [
+        ({"a": PRICE, "c": HANDBOOK, "d": PIPELINE}, "1A2C3D"),  # the second document was not retrieved
+        ({"a": PRICE, "c": HANDBOOK, "d": PIPELINE}, "3A1C2D"),
+        ({"a": PRICE, "b": SNAPSHOT, "c": HANDBOOK}, "1A2B3C"),  # it was: the join rule saw it before
+    ],
+)
+def test_two_documents_joined_read_neither_whether_or_not_both_were_retrieved(titles, order) -> None:
+    assert _whole_read_decision(TWO, _order(order), titles, {}) == (None, "named_joined")
+
+
+def test_a_part_of_another_document_joined_after_it_is_a_second_document_too() -> None:
+    request = "Summarize the 2026 price list and the employee handbook's leave section"
+    assert _whole_read_decision(request, _order("4A2C"), {"a": PRICE, "c": PIPELINE}, {}) == (None, "named_joined")
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Summarize the 2026 price list and tell me what changed",  # a verb goes on with the same document
+        "Summarize the 2026 price list and its discounts",  # one word after the joiner is no document of its own
+        "Summarize the 2026 price list and the price changes",  # it elaborates the price list in its own words
+        "Summarize the 2026 price list, please",  # a comma is not a word joiner
+    ],
+)
+def test_a_phrase_after_the_named_document_that_is_no_second_document_still_reads_it(request_text) -> None:
+    decision = _whole_read_decision(request_text, _order("4A2C"), {"a": PRICE, "c": PIPELINE}, {})
+    assert decision == ("a", "named")

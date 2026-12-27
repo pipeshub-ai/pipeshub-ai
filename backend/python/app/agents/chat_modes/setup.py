@@ -913,6 +913,39 @@ def _joined(request: str, first: set[str], second: set[str]) -> bool:
     return False
 
 
+# Words that open a noun phrase. After a joiner they start a second thing asked for ("...and the inventory snapshot",
+# "...and of the minutes"), where a verb ("...and tell me what changed") goes on with the first one.
+_PHRASE_OPENERS: Final = frozenset({"the", "of", "a", "an", "both", "our", "your", "their", "that", "this", "these", "those"})
+
+
+def _joins_one_not_retrieved(request: str, target: set[str], retrieved: set[str]) -> bool:
+    """Whether the request, after naming the target (``target``: the words that name it), joins a second document that
+    no retrieved title names: a word joiner, then a noun phrase with at least two words of its own that are in none of
+    the ``retrieved`` titles ("the 2026 price list and of the 31 October inventory snapshot"). A join to a retrieved
+    title is `_joined`'s; this one sees a document the retrieval missed, which a read of the first would leave out.
+    A phrase that elaborates the target (it uses one of the target's words) is not a second document."""
+    pieces = _quarters([p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in _request_pieces(request)])
+    seen_target = False
+    for i, piece in enumerate(pieces):
+        if piece in target:
+            seen_target = True
+            continue
+        # Word joiners only: a comma or a slash lists clauses ("..., please") as often as it lists documents.
+        if not seen_target or piece not in _JOINERS or i + 1 >= len(pieces) or pieces[i + 1] not in _PHRASE_OPENERS:
+            continue
+        phrase: list[str] = []
+        for word in pieces[i + 1:]:
+            if word in _JOINERS or _JOINER_MARK_RE.fullmatch(word):
+                break
+            phrase.append(word)
+        own = {w for w in phrase if w not in _TITLE_STOP and w not in _PHRASE_OPENERS}
+        if own & target:
+            continue
+        if len(own) >= 2 and not own & retrieved:
+            return True
+    return False
+
+
 def _visible_words(title: str) -> set[str]:
     """A title's words as a request can use them (a quarter as one word), less function words."""
     words = _words(title)
@@ -1570,6 +1603,9 @@ def _decide(request: str, records: list[str], titles: Mapping[str, str]) -> tupl
             return None, "contained_title_joined"
         if any(_joined(request, named[target], words) for other, words in named.items() if other != target):
             # Two documents named as two ("the policy and the handbook"), however many title words each matched.
+            return None, "named_joined"
+        if _joins_one_not_retrieved(request, named[target], set().union(*visible.values())):
+            # The same, when the retrieval did not return the second one: reading the first answers half the request.
             return None, "named_joined"
         return target, "named" if target == top else "named_off_ranking"
     return _share_target(records)
