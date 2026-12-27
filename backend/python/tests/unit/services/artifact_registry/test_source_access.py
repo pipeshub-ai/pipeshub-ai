@@ -2219,3 +2219,100 @@ async def test_a_turn_given_none_of_the_chat_s_turns_finds_no_file_of_another_ru
     assert (await world.registry.resolve(actor=writer, ref="own.md", conversation_id=CHAT, told=told)).artifact_id == own.artifact_id
     assert await readable_input(world.registry, writer, InputArtifactRef(earlier), CHAT, told) is None
     assert await readable_input(world.registry, writer, InputArtifactRef(picked), CHAT, told) is not None
+
+
+def _states(earlier_kept_out: bool, world: World) -> dict[str, Any]:
+    """The state of the maker's turn `this-run` of the chat, as its context leaves it for the tools."""
+    from app.modules.agents.context.told_files import TOLD_FILES_KEY, ToldFiles
+
+    told = ToldFiles(this_run_only=True, run_ids=frozenset({"this-run"})) if earlier_kept_out else ToldFiles()
+    return {
+        "org_id": ORG, "user_id": "maker", "conversation_id": CHAT, "graph_provider": world.graph, "blob_store": world.blob,
+        "config_service": MagicMock(),
+        TOLD_FILES_KEY: told,
+    }
+
+
+async def test_a_turn_given_none_of_the_chat_s_turns_attaches_no_file_of_another_run(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The one way every tool that sends a file takes it by: the file's id, its name, its name without the ending."""
+    from app.agents.actions.util.attachments import resolve_attachments
+    from app.services.record_content.resolver import RecordContentResolver
+
+    earlier = await world.make(["other"], name="earlier.md")
+    own = await world.registry.register(
+        actor=MAKER.model_copy(update={"run_id": "this-run"}), name="own.md", artifact_type=ArtifactType.DOCUMENT,
+        mime_type="text/markdown", content=b"own", conversation_id=CHAT,
+    )
+    world.graph.access.grant(own.artifact_id, user="maker", role="OWNER")
+    for artifact_id in (earlier, own.artifact_id):
+        world.graph.nodes[RECORDS][artifact_id]["recordType"] = RecordType.ARTIFACT.value
+
+    async def record(_self: object, record_id: str) -> dict | None:
+        return world.graph.nodes[RECORDS].get(record_id)
+
+    async def content(*_: object, **__: object) -> tuple[bytes, str]:
+        return b"text", "blob"
+
+    monkeypatch.setattr(RecordContentResolver, "_get_record", record)
+    monkeypatch.setattr(RecordContentResolver, "_fetch", content)
+
+    async def attached(kept_out: bool) -> dict[str, bool]:
+        found: dict[str, bool] = {}
+        for ref in (earlier, "earlier.md", "earlier", own.artifact_id, "own.md"):
+            bundle = await resolve_attachments(_states(kept_out, world), [ref])  # type: ignore[arg-type]
+            assert len(bundle.resolved) + len(bundle.failures) == 1
+            assert not bundle.failures or bundle.failures[0].error_type == "RecordNotFoundError"
+            found[{earlier: "earlier's id", own.artifact_id: "own id"}.get(ref, ref)] = bool(bundle.resolved)
+        return found
+
+    assert await attached(True) == {
+        "earlier's id": False, "earlier.md": False, "earlier": False, "own id": True, "own.md": True,
+    }
+    assert set((await attached(False)).values()) == {True}
+
+
+async def test_a_turn_given_none_of_the_chat_s_turns_links_changes_and_shows_no_file_of_another_run(world: World) -> None:
+    earlier = await world.make(["other"], name="earlier.md")
+
+    async def answers(kept_out: bool) -> dict[str, tuple[bool, dict[str, Any]]]:
+        manager = ArtifactManager(_states(kept_out, world))  # type: ignore[arg-type]
+        manager._registry = lambda: world.registry  # type: ignore[method-assign]
+        said = {
+            "link": await manager.get_artifact_download_url(artifact_id=earlier),
+            "promote": await manager.promote_artifact(artifact_id=earlier),
+            "update": await manager.update_artifact(artifact_id=earlier, content="changed"),
+        }
+        return {way: (ok, json.loads(body)) for way, (ok, body) in said.items()}
+
+    kept = await answers(True)
+    assert {way: (ok, "No artifact found" in str(body.get("error"))) for way, (ok, body) in kept.items()} == {
+        "link": (False, True), "promote": (False, True), "update": (False, True),
+    }
+    assert await world.content(earlier) == b"v1"
+    assert all(ok for ok, _ in (await answers(False)).values())
+
+
+async def test_a_turn_given_none_of_the_chat_s_turns_gets_no_page_of_another_run_s_file(world: World) -> None:
+    """By the tool for records, whose id a file of the chat has too."""
+    earlier = await world.make(["other"], name="earlier.md")
+    record = world.graph.nodes[RECORDS][earlier]
+    world.graph.get_record_by_id = AsyncMock(return_value=SimpleNamespace(  # type: ignore[attr-defined]
+        id=earlier, org_id=ORG, record_name=record["recordName"], record_type=RecordType.ARTIFACT,
+        origin=OriginTypes.UPLOAD, external_record_id=record["externalRecordId"], mime_type="text/markdown",
+    ))
+
+    async def link(kept_out: bool) -> tuple[bool, str]:
+        state = _states(kept_out, world) | {"blob_store": MagicMock(get_record_page_url=AsyncMock(return_value="https://p"))}
+        manager = ArtifactManager(state)  # type: ignore[arg-type]
+        manager._registry = lambda: world.registry  # type: ignore[method-assign]
+        with patch("app.agents.actions.knowledge_graph.ops.scope.ids_outside_scope", AsyncMock(return_value=set())):
+            answer = await manager.get_record_download_url(earlier)
+        return answer.success, str(answer)
+
+    kept = await link(True)
+    assert not kept[0]
+    assert "No record found" in kept[1]
+    assert "earlier.md" not in kept[1]
+    assert (await link(False))[0]

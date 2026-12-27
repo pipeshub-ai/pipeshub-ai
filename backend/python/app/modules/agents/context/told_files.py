@@ -99,11 +99,19 @@ def told_files_in(state: Mapping[str, Any]) -> ToldFiles | None:
     return told if isinstance(told, ToldFiles) else None
 
 
+def own_files_only(state: Mapping[str, Any]) -> ToldFiles | None:
+    """The turn's `ToldFiles` where they keep it to its own run's files, for a tool that sends, links or changes a file it
+    is named; None for any other turn."""
+    told = told_files_in(state)
+    return told if told is not None and told.this_run_only else None
+
+
 __all__ = [
     "PICKED_FILES_KEY",
     "THIS_RUN_FILES_KEY",
     "TOLD_FILES_KEY",
     "ToldFiles",
+    "own_files_only",
     "picked_file_ids",
     "told_files_for",
     "told_files_in",
