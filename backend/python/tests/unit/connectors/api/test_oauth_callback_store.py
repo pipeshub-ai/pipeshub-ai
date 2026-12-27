@@ -306,7 +306,7 @@ async def test_a_failed_re_authentication_that_is_repeated_never_reports_the_ear
     {"oauth": {"state": "newer", "used_codes": []}},  # the user started a new one
 ], ids=["finished", "started again"])
 async def test_a_failed_exchange_does_not_undo_what_was_saved_while_it_ran(
-    world: World, monkeypatch: pytest.MonkeyPatch, meanwhile: dict[str, Any],
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, meanwhile: dict[str, Any],
 ) -> None:
     async def refuse(_n: int) -> oauth_service.OAuthToken:
         await world.config.update_config(CONFIG_PATH, lambda current: {**current, **meanwhile})
@@ -314,9 +314,31 @@ async def test_a_failed_exchange_does_not_undo_what_was_saved_while_it_ran(
 
     _exchange(monkeypatch, refuse)
 
-    assert (await world.callback())["success"] is False
+    body = await world.callback()
+
+    assert (body["success"], body["error"]) == (False, "server_error")
+    assert "Another sign-in finished or replaced this one" in body["error_message"]
     saved = world.kv.saved()
     assert {name: saved[name] for name in meanwhile} == meanwhile
+    # The connector is the other sign-in's now: this one's failure does not sign it out.
+    assert (world.graph.flags, world.graph.doc["isAuthenticated"]) == ([], True)
+    failure_line(caplog.records, EVENT, "bad_request", logging.WARNING)
+
+
+async def test_a_failed_exchange_whose_store_cannot_say_who_signed_in_last_signs_nobody_out(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def refuse(_n: int) -> oauth_service.OAuthToken:
+        monkeypatch.setattr(world.config, "update_config", AsyncMock(side_effect=ConnectionError("kv down")))
+        raise _invalid_grant()
+
+    _exchange(monkeypatch, refuse)
+
+    body = await world.callback()
+
+    assert (body["success"], body["error"]) == (False, "temporarily_unavailable")
+    assert (world.graph.flags, world.graph.doc["isAuthenticated"]) == ([], True)
+    failure_line(caplog.records, EVENT, "unavailable", logging.WARNING)
 
 
 async def _concurrently(world: World, first: Callable[[], Any], second: Callable[[], Any],
