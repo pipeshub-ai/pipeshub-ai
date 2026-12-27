@@ -15,6 +15,7 @@ import json
 import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -35,6 +36,7 @@ from harness_core.memories.recall_tool import (
 from harness_core.testing import ModelScript, Reply, ScriptedModel, ToolCallSpec, Turn
 from harness_core.testing.durable import ScriptedModelPort
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
+from tests.support.log_capture import failure_line, logged_line
 from tests.support.memory_index_contract import (
     SAID_AT_MS,
     StubEmbedder,
@@ -279,13 +281,15 @@ async def stack(_deployment: None, monkeypatch: pytest.MonkeyPatch) -> Stack:
                 return _original(*a, **kw)
 
             monkeypatch.setattr(service, name, spy)
-    set_config = services.config.set_config
+    for name in ("set_config", "update_config", "create_config_if_absent", "compare_and_set_config", "delete_config"):
+        method = getattr(services.config, name, None)
+        if method is not None:
 
-    async def recorded(key: str, value: Any, **kw: Any) -> bool:  # noqa: ANN401
-        writes.append(key)
-        return await set_config(key, value, **kw)
+            def recorded(key: str, *a: Any, _method: Any = method, **kw: Any) -> Any:  # noqa: ANN401
+                writes.append(key)
+                return _method(key, *a, **kw)
 
-    monkeypatch.setattr(services.config, "set_config", recorded)
+            monkeypatch.setattr(services.config, name, recorded)
     return Stack(world, services, gate, service, writes)
 
 
@@ -377,9 +381,7 @@ async def test_b1i_an_index_that_cannot_be_searched_is_incomplete_within_the_ste
     monkeypatch.setattr(stack.service, "query_nearest_points", hung)
     with caplog.at_level(logging.WARNING):
         port, _ = await stack.ask(monkeypatch, Reply(text="ok"))
-    assert any(
-        "memory.packet_unavailable" in r.getMessage() and "reason=deadline" in r.getMessage() for r in caplog.records
-    )
+    _ = logged_line(caplog.records, logging.WARNING, "memory.packet_unavailable", "reason=deadline")
     assert SEEDED not in _sent(port, 0) and "could not be checked" in _sent(port, 0)
 
 
@@ -402,6 +404,24 @@ async def test_b1i_a_bad_packet_setting_leaves_inline_chat_without_memory_never_
         port, _ = await stack.ask(monkeypatch, Reply(text="ok"))
     assert port.calls, "the run still ran"
     assert stack.gate.calls == [] and SEEDED not in _sent(port, 0)
-    assert any(
-        "memory_packet.settings_invalid" in r.getMessage() for r in caplog.records
-    )
+    _ = failure_line(caplog.records, "memory_packet.settings_invalid", "internal", logging.ERROR, "lots")
+
+
+async def test_b1i_a_shutdown_step_that_fails_still_closes_the_memory_authority_and_the_live_bus() -> None:
+    claimer = inline_module.InlineClaimer(SimpleNamespace(config_service=lambda: None))
+    failing, memory, live = AsyncMock(), AsyncMock(), AsyncMock()
+    failing.aclose.side_effect = RuntimeError("journal")
+    claimer._journal, claimer._live = failing, live  # type: ignore[assignment]
+    claimer._memory = SimpleNamespace(authority=memory)  # type: ignore[assignment]
+    with pytest.raises(RuntimeError, match="journal"):
+        await claimer.aclose()
+    memory.aclose.assert_awaited_once()
+    live.aclose.assert_awaited_once()
+
+
+async def test_b1i_a_search_before_the_first_projection_finds_nothing_and_makes_no_epoch(stack: Stack) -> None:
+    epochs = stack.world.index._epochs  # pyright: ignore[reportPrivateUsage]
+    await stack.services.config.delete_config(epochs._pointer(stack.world.index.collection))  # pyright: ignore[reportPrivateUsage]
+    stack.writes.clear()
+    found = await stack.world.index.nearest(w.ORG, PERSON, await StubEmbedder().embed_query(QUERY), limit=1)
+    assert found.hits == [] and stack.writes == []

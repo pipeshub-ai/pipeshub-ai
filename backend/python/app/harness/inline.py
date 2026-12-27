@@ -162,23 +162,25 @@ class InlineClaimer:
             _ = self._claimer.begin_drain()
 
     async def aclose(self) -> None:
-        if self._claimer is not None:
-            await self._claimer.stop()
-        if self._live_layer is not None:
-            await self._live_layer.aclose()
-        if self._ready is not None:
-            await self._ready.aclose()
-        if self._sinks is not None:
-            await self._sinks.aclose()
-        if self._journal is not None:
-            await self._journal.aclose()
-        if self._memory is not None:
-            try:
-                await self._memory.authority.aclose()
-            except Exception as e:
-                log_failure(logging.getLogger(LOGGER), "memory_index.authority_close_failed", e, include_error_text=False)
-        if self._live is not None:
-            await self._live.aclose()
+        try:
+            if self._claimer is not None:
+                await self._claimer.stop()
+            if self._live_layer is not None:
+                await self._live_layer.aclose()
+            if self._ready is not None:
+                await self._ready.aclose()
+            if self._sinks is not None:
+                await self._sinks.aclose()
+            if self._journal is not None:
+                await self._journal.aclose()
+        finally:  # an earlier step that raised must not leave these connections open
+            if self._memory is not None:
+                try:
+                    await self._memory.authority.aclose()
+                except Exception as e:
+                    log_failure(logging.getLogger(LOGGER), "memory_index.authority_close_failed", e, include_error_text=False)
+            if self._live is not None:
+                await self._live.aclose()
 
 
 def drain_on_termination(state: Any, signals: tuple[int, ...] = (signal.SIGTERM, signal.SIGINT)) -> None:  # noqa: ANN401 - app.state
