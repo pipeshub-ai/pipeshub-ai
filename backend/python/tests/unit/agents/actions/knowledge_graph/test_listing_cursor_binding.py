@@ -120,6 +120,25 @@ async def test_a_cursor_of_the_other_listing_or_other_roles_is_refused() -> None
     ])
 
 
+async def test_a_cursor_sent_for_a_person_who_is_not_one_match_is_refused() -> None:
+    async def asked(person: str, cursor: str | None) -> tuple[bool, str]:
+        return await execute_find_records_by_person(WORLD.state(), person, limit=2, cursor=cursor)
+
+    cursor = (await by_person(WORLD)).cursor
+    two_people = World(KEYS, set(KEYS))
+    twins = [{**PRIYA, "id": f"twin-{n}", "email": f"twin{n}@x.io", "fullName": "Twin"} for n in range(2)]
+    two_people.graph.find_users = AsyncMock(return_value=twins)
+    two = await execute_find_records_by_person(two_people.state(), "Twin", limit=2, cursor=cursor)
+    for ok, text in (await asked("nobody at all", cursor), two):
+        assert not ok
+        assert "Invalid cursor" in text
+    # Without a cursor each still gets its own answer.
+    for ok, text in (await asked("nobody at all", None),
+                     await execute_find_records_by_person(two_people.state(), "Twin", limit=2)):
+        assert ok
+        assert "Invalid cursor" not in text
+
+
 async def test_the_value_tools_cursor_and_a_long_text_are_refused() -> None:
     of_values = await _BoundarySealer(WORLD.state(), "org-1", "user-1").seal((0, -5, "r1"))
     _refused([await ask(WORLD, c) for ask in (by_entity, by_person) for c in (of_values, of_values[1:], "A" * 4096)])

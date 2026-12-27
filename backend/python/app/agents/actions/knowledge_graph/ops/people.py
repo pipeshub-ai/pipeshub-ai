@@ -40,7 +40,11 @@ from app.modules.retrieval.entity_permissions import (
     list_accessible_person_records,
     readable_person_offsets,
 )
-from app.modules.retrieval.listing_cursor import ListingCursor, check_listing_cursor
+from app.modules.retrieval.listing_cursor import (
+    BAD_CURSOR_MSG,
+    ListingCursor,
+    check_listing_cursor,
+)
 from app.modules.retrieval.person_identity import (
     Person,
     Viewer,
@@ -110,6 +114,9 @@ async def execute_find_records_by_person(
         # The turn's dates hold who is matched and every record listed, in the store's query.
         context = await load_entity_access_context(state, turn_dates=True)
         shown = await match_people(state, graph, context, asked, edge_types=edge_types, record_types=wanted_types)
+        if cursor and len(shown) != 1:
+            # A page is only ever of one matched person: whoever printed this cursor, it was not this question.
+            raise ValueError(BAD_CURSOR_MSG)
         if len(shown) > 1:
             note_unnamed(state)
             return True, _ambiguous(asked, [g for g, _ in shown])

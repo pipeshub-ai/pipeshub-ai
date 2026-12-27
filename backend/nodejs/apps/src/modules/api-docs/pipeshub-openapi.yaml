@@ -33648,7 +33648,9 @@ components:
             type: string
         nextCursor:
           type: string
-          description: Opaque. Pass as `cursor`, with the same other fields, for the next page of records.
+          description: >-
+            Opaque. Pass as `cursor` for the next page of records, with the same `entityId`, `entityType` and
+            `recordTypes`; `recordLimit` and `relatedLimit` may change.
         note:
           type: string
           description: Set when the entity has more records than one listing can scan.
