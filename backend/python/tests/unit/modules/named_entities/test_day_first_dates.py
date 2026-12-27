@@ -189,6 +189,19 @@ async def test_extraction_reads_the_documents_order(text: str, day: str) -> None
     assert [e.value.timex[:10] for e in extraction.entities if e.kind is EntityKind.DATE] == [day]
 
 
+@pytest.mark.parametrize(("text", "day"), [
+    ("Ciao Anna, confermo la riunione del 07/03/2026.\n\nFrom: John Smith\nSent: 08/26/2026 10:00\nTo: Marco Rossi\nSubject: Meeting\n\nPlease confirm.", "2026-03-07"),
+    ("Hi Anna, the meeting is on 07/03/2026.\n\nFrom: John Smith\nSent: 08/26/2026 10:00\nTo: Marco Rossi\nSubject: Meeting\n\nPlease confirm.", "2026-07-03"),
+    ("The supply agreement starts on 07/03/2026.\nDate: 26/08/2026", "2026-03-07"),
+    # One such line alone is the document's own, so it settles the order as any other date does.
+    ("Il contratto di fornitura decorre dal 07/03/2026 e prosegue fino alla scadenza.\nDate: 08/26/2026", "2026-07-03"),
+])
+async def test_a_quoted_mails_header_tells_the_order_last(text: str, day: str) -> None:
+    block = Block(id="b0", index=0, type=BlockType.TEXT, format=DataFormat.TXT, data=text)
+    extraction = await NamedEntityExtractor().extract(NamedEntityRequest(blocks=[block]))
+    assert {e.value.timex[:10] for e in extraction.entities if e.kind is EntityKind.DATE} == {day, "2026-08-26"}
+
+
 @pytest.mark.parametrize("year", ["00", "26", "68", "69", "99"])
 def test_a_short_year_gets_the_same_century_in_either_order(year: str) -> None:
     by_day = normalize_temporal(EntityKind.DATE, f"07/03/{year}", NormalizationContext(day_first=True))
@@ -203,9 +216,141 @@ def test_an_iso_interval_reads_the_same_in_either_order(day_first: bool) -> None
     assert value is not None and value.timex == "2024-01-01/2024-03-31"
 
 
-@pytest.mark.parametrize("run", ["\n", " \n", "-\n", "-", "a", "@", "a@", "from ", "\n    "])
+@pytest.mark.parametrize("run", ["1/1/1", "1/1/1\n", "1/1/1@", "on a", "on a.", "ср, ", "\n", " \n", "-\n", "-", "a", "@", "a@", "from ", "\n    "])
 def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     """200,000 of them: well under a second in time that grows with the length, minutes in time that grows with its square."""
     with thread_cpu() as cpu:
         writes_day_first([run * 200_000 + " il 07/03/2026"])
     assert cpu.seconds < 10
+
+
+@pytest.mark.parametrize("quoted", [
+    "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:",
+    "> On 8/26/2026, John Smith wrote:",
+    "On 08/26/2026 10:00 AM, John Smith\n<john@example.com> wrote:",
+    "From: John Smith\nSubject: Meeting 08/26/2026",
+    "Da: John Smith\nInviato: 08/26/2026 10:00",
+    "Von: John Smith\nGesendet: 08/26/2026 10:00",
+    "De : John Smith\nEnvoyé : 08/26/2026 10:00",
+    "De: John Smith\nEnviado el: 08/26/2026 10:00",
+    "De: John Smith\nEnviada em: 08/26/2026 10:00",
+    "Van: John Smith\nVerzonden: 08/26/2026 10:00\nAan: Anna Rossi",
+    "Od: John Smith\nWysłano: 08/26/2026 10:00\nDo: Anna Rossi",
+    "Van: John Smith\nOnderwerp: Meeting 08/26/2026",
+    "Od: John Smith\nTemat: Meeting 08/26/2026",
+    "Op 08/26/2026 10:00, John Smith schreef:",
+    "Op 08/26/2026 om 10:00 schreef John Smith <john@example.com>:",
+    "Op 08/26/2026 om 10:00 heeft John Smith het volgende geschreven:",
+    "От: John Smith\nОтправлено: 08/26/2026 10:00\nКому: Anna Rossi\nТема: Meeting",
+    "**От:**\n\nJohn Smith\n\n**Отправлено:**\n\n08/26/2026 10:00",
+    "من: John Smith\nتم الإرسال: 08/26/2026 10:00\nإلى: Anna Rossi",
+    "منجانب: John Smith\nبھیجا گیا: 08/26/2026 10:00",
+    "प्रेषक: John Smith\nभेजा गया: 08/26/2026 10:00",
+    "প্রেরক: John Smith\nপ্রেরিত: 08/26/2026 10:00",
+    "ср, 08/26/2026 в 10:00, John Smith <john@example.com> написал:",
+    "في 08/26/2026 الساعة 10:00، كتب John Smith <john@example.com>:",
+    "ср, 08/26/2026 в 10:00, John Smith\n<john@example.com> написал:",
+    "ср, 08/26/2026 г. в 10:00, John Smith <[john@example.com](mailto:john@example.com)>:",
+    "सोम, 08/26/2026 को 10:00 बजे John Smith <john@example.com> ने लिखा:",
+    "সোম, 08/26/2026 এ 10:00 টায় তারিখে John Smith <john@example.com> লিখেছেন:",
+    "پیر، 08/26/2026 کو 10:00 بجے John Smith <john@example.com> نے لکھا:",
+    "W dniu 08/26/2026 10:00, John Smith napisał(a):",
+    "Am 08/26/2026 um 10:00 schrieb John Smith:",
+    "Am 08/26/2026 um 10:00 AM schrieb John Smith:",
+    "Am 08/26/2026 um 10:00 schrieb <john@example.com>:",
+    "Op 08/26/2026 om 10:00 schreef john@example.com:",
+    "Am 08/26/2026 um 10:00 Uhr schrieb Hans von Berg <\nhans@example.com>:",
+    "Am 08/26/2026 um 10:00 schrieb John Smith\n<john@example.com>:",
+    "On 08/26/2026 at 10:00\u202fAM John Smith wrote:",
+    "On 08/26/2026 10:00 AM, John Smith wrote:\r",
+    "ср, 08/26/2026 в 10:00, John Smith <john@example.com>:\r",
+    "सोम, 08/26/2026 को 10:00 बजे राहुल शर्मा <rahul@example.com> ने लिखा:",
+    "সোম, 08/26/2026 এ 10:00 টায় তারিখে রাহুল শর্মা <rahul@example.com> লিখেছেন:",
+    "Op wo 08/26/2026 om 10:00 schreef John Smith <john@example.com>:",
+    "śr., 08/26/2026 o 10:00 John Smith <john@example.com> napisał(a):",
+    "ср, 08/26/2026 в 10:00, <john@example.com>:",
+    "On 08/26/2026 at 10:00, john@example.com wrote:",
+    "From: John Smith\nTo: Anna Rossi\n  <anna@example.com>\nSent: 08/26/2026 10:00",
+    "  From: John Smith\n  Sent: 08/26/2026 10:00",
+    "From: John Smith\nSent:\n08/26/2026 10:00",
+    "**From:** John Smith\n\n**Sent:**\n\n08/26/2026 10:00 AM\n\n**To:** Anna Rossi",
+    "**From:** John Smith\n\n**Sent:**\n\n08/26/2026 10:00 AM",
+    "**From:**\n\nJohn Smith\n\n**Date:**\n\n08/26/2026 10:00 AM",
+    "**From:**\n\nJohn Smith\n\n**Subject:**\n\nMeeting 08/26/2026",
+    "From: John Smith\r\n\r\nSent: 08/26/2026\r\n",
+    "From: John Smith\n\xa0\nSent: 08/26/2026",
+    "De\xa0: John Smith\nEnvoyé\xa0: 08/26/2026 10:00",
+    # Lines of a header this list does not know, before the day it was sent.
+    "From: John Smith\nReply-To: john@example.com\nSent: 08/26/2026 10:00 AM",
+    "**From:** John Smith\n**Importance:** High\n**Sent:** 08/26/2026 10:00 AM",
+    "**From:**\n\nJohn Smith\n\n**Reply-To:**\n\njohn@example.com\n\n**Date:**\n\n08/26/2026 10:00 AM",
+    # What the HTML parser makes of a header whose lines stand loose in the body.
+    "**From:**\n\nJohn Smith\n\n**Sent:**\n\n08/26/2026 10:00 AM\n\n**To:**\n\nAnna Rossi",
+])
+def test_the_day_a_quoted_mail_was_sent_does_not_settle_the_reply_above_it(quoted: str) -> None:
+    assert writes_day_first([f"Ciao Anna, confermo la riunione del 07/03/2026.\n\n{quoted}\n\nCan we meet?"])
+
+
+@pytest.mark.parametrize("text", [
+    # A whole sentence above the line that names the quoted author, a document that opens with its own header.
+    "Il contratto decorre dal 07/03/2026.\n\nIl 08/26/2026 abbiamo firmato il contratto.\nMarco ha scritto:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nIl 08/26/2026 abbiamo firmato il contratto.  \nMarco ha scritto:\n\nVa bene.",
+    "From: Marco Rossi\nDate: 08/26/2026\nSubject: Contratto\n\nIl contratto decorre dal 07/03/2026.",
+    # A mail file has its subject twice above its own header.
+    "Contratto\n\n# Contratto\n\n**From:** Marco Rossi\n\n**Date:** 08/26/2026 10:00 AM\n\nIl contratto decorre dal 07/03/2026.",
+    # An empty subject does not take the first line of the text below it.
+    "Il contratto decorre dal 07/03/2026.\n\nFrom: John Smith\nSent: 26/08/2026 10:00\nSubject:\n\nConsegna 08/26/2026.",
+    "Il contratto decorre dal 07/03/2026.\n\n**From:**\n\nJohn Smith\n\n**Sent:**\n\n26/08/2026\n\n**Subject:**\n\nConsegna 08/26/2026.",
+    "Il contratto decorre dal 07/03/2026.\n\n**From:**\n\nJohn Smith\n\n**Sent:**\n\n26/08/2026\n\n**Subject:**\n\nConsegna 08/26/2026.\n\nCan we meet?",
+    "Il contratto decorre dal 07/03/2026.\n\n**From:** John Smith\n**Sent:** 26/08/2026\n**Subject:**\nConsegna 08/26/2026.\n\nCan we meet?",
+    "Il contratto decorre dal 07/03/2026.\n\nIl 08/26/2026 abbiamo firmato il contratto. Marco ha scritto:\n\nVa bene.",
+    # A mail program writes the address or nothing but the name before "wrote", and no words before the date.
+    "Il contratto decorre dal 07/03/2026.\n\nOn 08/26/2026, The Board wrote:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nOn 08/26/2026, I wrote:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nOn 08/26/2026 I wrote to john@example.com:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nIl 08/26/2026 Marco ha scritto a john@example.com:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nAm 08/26/2026 schrieb Marco an john@example.com:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nOp 08/26/2026 schreef Marco aan john@example.com:\n\nVa bene.",
+    "Contratto\r\n\r\n# Contratto\r\n\r\n**From:** Marco Rossi\r\n\r\n**Date:** 08/26/2026\r\n\r\nIl contratto decorre dal 07/03/2026.",
+    "Il contratto decorre dal 07/03/2026.\n\nOn 08/26/2026 contact john@example.com, as Marco wrote:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nср, 08/26/2026 10:00, писать на <john@example.com>:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nOn 08/26/2026 at 10:00 the board wrote:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nOn 08/26/2026, I told Anna that Marco wrote:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nср, 08/26/2026 10:00:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nср, 08/26/2026, доставка:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nOn 08/26/2026 the board wrote:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nIl 08/26/2026 il consiglio ha scritto:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nIl termine è il 08/26/2026 alle 10:00, come Marco ha scritto:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nOn 08/26/2026 I told Anna that Marco wrote:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nср, доставка 08/26/2026 10:00:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nср, 08/26/2026:\n\nVa bene.",
+    # Labelled lines without a sender are the document's own.
+    "Il contratto decorre dal 07/03/2026.\n\nDate: 08/26/2026\nTo: warehouse",
+    "Il contratto decorre dal 07/03/2026.\n\nData: 08/26/2026\nOggetto: consegna",
+    # A line that names an address to write to is no line above a quoted mail.
+    "Il contratto decorre dal 07/03/2026.\n\nConsegna 08/26/2026, scrivere a ordini@example.com:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nConsegna 08/26/2026, scrivere a <ordini@example.com>:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nConsegna 08/26/2026 <ordini@example.com> a oggi:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nConsegna 08/26/2026 10:00 a <ordini@example.com> oggi:\n\nVa bene.",
+    # Nor does a header take a labelled line of the text below it.
+    "Il contratto decorre dal 07/03/2026.\n\nFrom: John Smith\nTo: Anna Rossi\n\nConsegna: 08/26/2026",
+])
+def test_a_date_outside_a_quoted_header_still_settles_the_order(text: str) -> None:
+    assert not writes_day_first([text])
+
+
+def test_a_quoted_header_tells_the_order_of_an_english_reply_whose_language_does_not() -> None:
+    reply = "Hi Anna, the meeting is on 07/03/2026."
+    assert not writes_day_first([reply])
+    assert writes_day_first([f"{reply}\n\nFrom: John Smith\nSent: 26/08/2026 10:00\nTo: Marco Rossi"])
+    assert not writes_day_first([f"{reply}\n\nFrom: John Smith\nSent: 08/26/2026 10:00\nTo: Marco Rossi"])
+
+
+def test_a_header_below_the_line_that_names_the_quoted_author_is_a_quoted_one() -> None:
+    quoted = "On 08/20/2026 at 9:00 AM John Smith wrote:\n\nFrom: John Smith\nSent: 08/26/2026 10:00 AM\nTo: Anna Rossi"
+    assert writes_day_first([f"{quoted}\n\nCiao Anna, confermo la riunione del 07/03/2026 per il contratto."])
+
+
+def test_the_subject_of_a_quoted_mail_does_not_tell_the_language_of_the_reply_above_it() -> None:
+    subject = "Oggetto: Conferma della riunione per il rinnovo del contratto di fornitura e delle condizioni di pagamento"
+    assert not writes_day_first([f"Hi Anna, I confirm the meeting on 07/03/2026.\n\nDa: Marco Rossi\nA: Anna\n{subject}\n\nA presto."])

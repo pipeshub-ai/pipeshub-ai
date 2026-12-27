@@ -34,3 +34,13 @@ def test_eg3_a_destination_from_an_older_client_has_no_upstream() -> None:
         {"image_digest": "x", "mode": "docker", "egress": {"destinations": [{"host": "tool-gateway", "ports": [8097]}]}}
     )
     assert spec.egress.destinations[0].upstream is None
+
+
+def test_the_https_marker_round_trips_and_is_left_off_the_wire_when_unset() -> None:
+    policy = EgressPolicy(
+        destinations=(EgressDestination("a.example", (8443,), https=True), EgressDestination("b.example", (8080,)))
+    )
+    binding = EgressBinding("sbx-1", "10.213.0.2", "10.213.0.3", policy)
+    marked, unmarked = BINDING.dump_python(binding, mode="json")["policy"]["destinations"]
+    assert marked["https"] is True and "https" not in unmarked
+    assert BINDING.validate_json(BINDING.dump_json(binding)) == binding

@@ -632,6 +632,7 @@
     "required": "Dieses Feld ist erforderlich",
     "invalidEmail": "Ungültige E-Mail-Adresse",
     "invalidUrl": "Ungültige URL",
+    "invalidSignInAddress": "Die Anmeldeadresse ist keine gültige Webadresse und wurde deshalb nicht geöffnet.",
     "name": "Name",
     "optional": "(optional)"
   },
@@ -935,6 +936,7 @@
       "notStarted": "Nicht gestartet",
       "queued": "In der Warteschlange",
       "waitingForParsingCapacity": "Warten auf Parsing-Kapazität. Die Indexierung wird automatisch fortgesetzt.",
+      "stoppedByAdmin": "Die Indexierung dieser Datei wurde von einem Administrator angehalten. Indexiere sie neu, um sie wieder zu starten; bei einer Datei aus einem Code-Repository muss das gesamte Repository neu indexiert werden.",
       "manualIndexing": "Manuelle Indizierung",
       "empty": "Leer",
       "paused": "Pausiert",
@@ -4017,6 +4019,8 @@
       "dataCollection": "Einstellungen zur Datenerhebung",
       "enableDataCollection": "Aktivieren",
       "dataCollectionDescription": "PipesHub erhebt und verarbeitet personenbezogene Daten für verschiedene geschäftliche Zwecke.",
+      "dataCollectionActive": "Nutzungsdaten werden erfasst und an den konfigurierten Metrikserver gesendet. Schalten Sie dies aus, um es zu beenden.",
+      "dataCollectionUnknown": "Die gespeicherte Einstellung konnte nicht ermittelt werden, daher werden möglicherweise Nutzungsdaten erfasst. Schalten Sie dies aus und speichern Sie, um es zu beenden.",
       "dataCollectionReason1": "Zur Bereitstellung von Kundenservice und Support für unsere Produkte",
       "dataCollectionReason2": "Zum Versand von Marketingmitteilungen",
       "dataCollectionReason3": "Zur Verwaltung Ihres Abonnements für Newsletter oder andere Updates",
@@ -5475,6 +5479,7 @@
             "not_found": "Kein Mitglied mehr.",
             "opted_out": "Möchte keine Erinnerungen.",
             "recently_sent": "Am letzten Tag wurde bereits etwas gesendet.",
+            "outside_limit": "Die Zugriffsbeschränkung des Connectors schließt diese Person nicht ein.",
             "not_sent": "Konnte nicht gesendet werden. Versuchen Sie es später erneut."
           },
           "inviteWho": "{{name}} einladen",
@@ -8731,6 +8736,7 @@
     "serverErrorDescription": "Der Server konnte dies nicht abschließen. Versuchen Sie es gleich noch einmal. Wenn das weiter passiert, wenden Sie sich an Ihren Workspace-Admin.",
     "timedOutDescription": "Der Server hat zu lange nicht geantwortet. Versuchen Sie es erneut.",
     "somethingWentWrongDescription": "Das hat nicht funktioniert. Versuchen Sie es erneut. Wenn das weiter passiert, wenden Sie sich an Ihren Workspace-Admin.",
+    "somethingWentWrongAdminDescription": "Das hat nicht funktioniert. Versuchen Sie es erneut. Wenn das weiter passiert, prüfen Sie die Serverprotokolle.",
     "serverBusyDescription": "Warten Sie einen Moment und versuchen Sie es dann erneut.",
     "withReference": "{{message}} Referenz: {{requestId}}"
   },

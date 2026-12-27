@@ -80,6 +80,19 @@ async def check_first_syncs(
     return ready
 
 
+async def _creator_reaches(graph_provider: IGraphDBProvider, org_id: str, connector_id: str, app: dict[str, Any]) -> bool:
+    """Whether the creator can open the content of a connector limited to them. One first synced without a licence never
+    linked anyone, so its content is hidden from its creator too. Any other connector: True, as nothing is limited. Raises when the
+    store cannot answer: that is not "cannot open it"."""
+    if app.get("accessLimit") != AccessLimit.CREATOR.value:
+        return True
+    creator = await graph_provider.get_user_by_user_id(str(app.get("createdBy") or ""), raise_on_error=True, org_id=org_id)
+    creator_key = (creator or {}).get("_key") or (creator or {}).get("id")
+    if not creator_key:
+        return False
+    return any(connector_id in (a.get("_key"), a.get("id")) for a in await graph_provider.get_gated_apps(creator_key, org_id))
+
+
 async def _mark_ready(
     graph_provider: IGraphDBProvider,
     notification_service: "NotificationService | None",
@@ -100,6 +113,7 @@ async def _mark_ready(
     pending = await graph_provider.count_connector_records_by_status(connector_id, _NOT_YET_INDEXED)
     if sum(pending.values()):
         return False
+    reachable = await _creator_reaches(graph_provider, org_id, connector_id, app)  # before the claim: a failed read is tried again
     claimed = await graph_provider.update_node_fields_if_match(
         connector_id,
         CollectionNames.APPS.value,
@@ -112,38 +126,29 @@ async def _mark_ready(
         await graph_provider.count_connector_records_by_status(connector_id, [ProgressStatus.COMPLETED.value])
     ).get(ProgressStatus.COMPLETED.value, 0)
     logger.info(f"Connector {connector_id} finished its first sync: {searchable} record(s) searchable")
-    # A connector synced without a license for permission sync (``AccessLimit.CREATOR``): only its creator is told, and not
-    # that it can be searched. Its records carry no access unless a part of the sync ran licensed.
-    limited = app.get("accessLimit") == AccessLimit.CREATOR.value
-    told = [app.get("createdBy"), None if limited else app.get("lastSyncedBy")]
+    # A limited connector is searchable for its creator only (``AccessLimit.CREATOR``).
+    told = [app.get("createdBy"), None if app.get("accessLimit") == AccessLimit.CREATOR.value else app.get("lastSyncedBy")]
     recipients = [uid for uid in dict.fromkeys(told) if uid]
     if notification_service is None or not recipients:
         return True
+    hidden = bool(searchable) and not reachable
     name = app.get("name") or app.get("type") or "Your connector"
     connector_type = app.get("type") or ""
-    if limited:
-        title = f"{name} finished its first sync"
-        message = (
-            f"{searchable:,} items from {name} are indexed, but access to them is limited, because the sync ran without a "
-            "license key that allows permission sync. Nobody can open an item whose access was not copied from the source."
-            if searchable
-            else f"The first sync of {name} found nothing to index."
-        )
-    else:
-        title = f"{name} is ready"
-        message = (
-            f"{searchable:,} items from {name} are now searchable."
-            if searchable
-            else f"{name} finished its first sync. It found nothing to make searchable."
-        )
     sent = await notification_service.publish_notification(
         org_id=org_id,
         origin=NotificationOrigin.CONNECTOR,
-        type=NotificationType.CONNECTOR_WARNING if limited else NotificationType.CONNECTOR_SUCCESS,
-        severity=NotificationSeverity.WARNING if limited else NotificationSeverity.SUCCESS,
-        title=title,
-        message=message,
-        payload={"kind": "connector_ready", "connectorId": connector_id, "searchable": searchable},
+        type=NotificationType.CONNECTOR_SUCCESS,
+        severity=NotificationSeverity.SUCCESS,
+        title=f"{name} finished its first sync" if hidden else f"{name} is ready",
+        message=(
+            f"{searchable:,} items from {name} are indexed, but nobody can see them yet: copying who may see them "
+            "from the source needs a license key. Add one, then run a full sync."
+            if hidden
+            else f"{searchable:,} items from {name} are now searchable."
+            if searchable
+            else f"{name} finished its first sync. It found nothing to make searchable."
+        ),
+        payload={"kind": "connector_ready", "connectorId": connector_id, "searchable": 0 if hidden else searchable},
         redirect_link=(
             DEFAULT_CONNECTOR_NOTIFICATION_LINK
             + f"{app.get('scope') or 'team'}/?connectorType={connector_type}"

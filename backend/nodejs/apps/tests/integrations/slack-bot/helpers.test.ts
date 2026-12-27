@@ -30,6 +30,7 @@ import {
   isReadableUtf8Text,
   uploadSlackAttachments,
   downloadSlackFile,
+  slackHostedFileUrl,
   SlackFileTooLargeError,
   buildSkippedAttachmentsNotice,
   postSkippedAttachmentsNotice,
@@ -210,9 +211,9 @@ describe('slack-bot/helpers', () => {
     describe('classifySlackFiles', () => {
       it('classifies files into supported, unsupported, and oversized', () => {
         const files = [
-          { id: '1', mimetype: 'image/png', size: 100, url_private_download: 'https://x' },
-          { id: '2', mimetype: 'application/zip', size: 100, url_private: 'https://y' },
-          { id: '3', mimetype: 'image/jpeg', size: MAX_ATTACHMENT_BYTES + 1, url_private_download: 'https://z' },
+          { id: '1', mimetype: 'image/png', size: 100, url_private_download: 'https://files.slack.com/x' },
+          { id: '2', mimetype: 'application/zip', size: 100, url_private: 'https://files.slack.com/y' },
+          { id: '3', mimetype: 'image/jpeg', size: MAX_ATTACHMENT_BYTES + 1, url_private_download: 'https://files.slack.com/z' },
         ];
         const result = classifySlackFiles(files);
         expect(result.supported).to.have.length(1);
@@ -397,8 +398,8 @@ describe('slack-bot/helpers', () => {
     describe('extractSupportedAttachments', () => {
       it('returns only supported files', () => {
         const files = [
-          { id: '1', mimetype: 'image/png', size: 100, url_private: 'https://x' },
-          { id: '2', mimetype: 'application/zip', size: 100, url_private: 'https://y' },
+          { id: '1', mimetype: 'image/png', size: 100, url_private: 'https://files.slack.com/x' },
+          { id: '2', mimetype: 'application/zip', size: 100, url_private: 'https://files.slack.com/y' },
         ];
         const result = extractSupportedAttachments(files);
         expect(result).to.have.length(1);
@@ -409,7 +410,7 @@ describe('slack-bot/helpers', () => {
     describe('classifySlackFiles with text attachments', () => {
       it('marks an oversized Markdown file as oversized', () => {
         const result = classifySlackFiles([
-          { id: '1', name: 'big.md', mimetype: 'text/plain', size: MAX_ATTACHMENT_BYTES + 1, url_private: 'https://x' },
+          { id: '1', name: 'big.md', mimetype: 'text/plain', size: MAX_ATTACHMENT_BYTES + 1, url_private: 'https://files.slack.com/x' },
         ]);
         expect(result.oversized.map((f) => f.id)).to.deep.equal(['1']);
         expect(result.supported).to.have.length(0);
@@ -464,6 +465,15 @@ describe('slack-bot/helpers', () => {
         for (const label of ['PDF', 'JPEG', 'PNG', `${MAX_ATTACHMENT_MB} MB`]) {
           expect(SUPPORTED_ATTACHMENTS_HINT).to.contain(label);
         }
+      });
+
+      it('says that a file kept outside Slack has to be uploaded, not that its type is wrong', () => {
+        const notice = buildSkippedAttachmentsNotice(
+          { unsupported: [{ id: '1', name: 'plan.pdf', mimetype: 'application/pdf', is_external: true, url_private: 'https://docs.example.com/plan.pdf' }] },
+          'none',
+        );
+        expect(notice).to.contain("This file is not stored in Slack, so I can't open it: plan.pdf");
+        expect(notice).to.not.contain('this type of file');
       });
 
       it('explains oversized and unreadable files and says the rest are still used', () => {
@@ -524,9 +534,9 @@ describe('slack-bot/helpers', () => {
     // way whether or not the bot config has an agent, so these cover the
     // no-agent (default) setup that used to drop skipped files silently.
     describe('handleIncomingAttachments (DM and app_mention, no agent)', () => {
-      const zip = { id: 'z', name: 'archive.zip', filetype: 'zip', mimetype: 'application/zip', size: 10, url_private: 'https://f/z' };
-      const bigMd = { id: 'b', name: 'big.md', mimetype: 'text/plain', size: MAX_ATTACHMENT_BYTES + 1, url_private: 'https://f/b' };
-      const notes = { id: 'n', name: 'notes.md', mimetype: 'text/plain', size: 10, url_private: 'https://f/n' };
+      const zip = { id: 'z', name: 'archive.zip', filetype: 'zip', mimetype: 'application/zip', size: 10, url_private: 'https://files.slack.com/z' };
+      const bigMd = { id: 'b', name: 'big.md', mimetype: 'text/plain', size: MAX_ATTACHMENT_BYTES + 1, url_private: 'https://files.slack.com/b' };
+      const notes = { id: 'n', name: 'notes.md', mimetype: 'text/plain', size: 10, url_private: 'https://files.slack.com/n' };
 
       function client(): { client: any; postMessage: sinon.SinonStub } {
         const postMessage = sinon.stub().resolves({ ts: '9' });
@@ -656,7 +666,7 @@ describe('slack-bot/helpers', () => {
 
     describe('downloadSlackFile against a real HTTP server', () => {
       let server: http.Server;
-      let baseUrl: string;
+      let toLocalServer: number;
 
       before(async () => {
         server = http.createServer((req, res) => {
@@ -665,17 +675,23 @@ describe('slack-bot/helpers', () => {
           res.end(Buffer.alloc(size, 0x61));
         });
         await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-        baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+        // The address is checked before the request; only then is it sent to the local server.
+        toLocalServer = axios.interceptors.request.use((config) => {
+          config.url = config.url!.replace('https://files.slack.com/', baseUrl);
+          return config;
+        });
       });
 
       after(async () => {
+        axios.interceptors.request.eject(toLocalServer);
         await new Promise<void>((resolve) => server.close(() => resolve()));
       });
 
       it('stops a transfer over the limit with SlackFileTooLargeError', async () => {
         let caught: unknown;
         try {
-          await downloadSlackFile({ id: 'big', url_private: `${baseUrl}/big` }, 'xoxb-bot');
+          await downloadSlackFile({ id: 'big', url_private: 'https://files.slack.com/big' }, 'xoxb-bot');
         } catch (error) {
           caught = error;
         }
@@ -683,8 +699,44 @@ describe('slack-bot/helpers', () => {
       });
 
       it('downloads a file within the limit', async () => {
-        const body = await downloadSlackFile({ id: 'small', url_private: `${baseUrl}/small` }, 'xoxb-bot');
+        const body = await downloadSlackFile({ id: 'small', url_private: 'https://files.slack.com/small' }, 'xoxb-bot');
         expect(body.length).to.equal(16);
+      });
+    });
+
+    describe('files Slack does not store', () => {
+      const url = 'https://files.slack.com/f';
+      const refused = [
+        { url_private: url, is_external: true },
+        { url_private: url, mode: 'external' },
+        { url_private: 'https://docs.example.com/f' },
+        { url_private: url, url_private_download: 'https://docs.example.com/f' },
+        { url_private: 'http://files.slack.com/f' },
+        { url_private: 'https://files.slack.com:8443/f' },
+        { url_private: 'https://files.slack.com.example.com/f' },
+        { url_private: 'https://files.slack.com@example.com/f' },
+        { url_private: 'https://user@files.slack.com/f' },
+        { url_private: 'not a url' },
+      ].map((file, i) => ({ id: `${i}`, name: 'plan.pdf', mimetype: 'application/pdf', size: 10, ...file }));
+
+      it('are not offered for download and get no request', async () => {
+        const getStub = sinon.stub(axios, 'get').resolves({ data: Buffer.from('x') } as any);
+        expect(classifySlackFiles(refused).supported).to.deep.equal([]);
+        for (const file of refused) {
+          let caught: unknown;
+          try {
+            await downloadSlackFile(file, 'xoxb-bot');
+          } catch (error) {
+            caught = error;
+          }
+          expect(caught, JSON.stringify(file)).to.be.instanceOf(Error);
+        }
+        expect(getStub.called).to.equal(false);
+      });
+
+      it('leaves a file Slack stores alone', () => {
+        expect(slackHostedFileUrl({ id: '1', url_private: url, mode: 'hosted', is_external: false })).to.equal(url);
+        expect(slackHostedFileUrl({ id: '2', url_private: 'https://files.slack-gov.com/f' })).to.equal('https://files.slack-gov.com/f');
       });
     });
 
@@ -709,7 +761,7 @@ describe('slack-bot/helpers', () => {
           id: ext,
           name: `notes.${ext}`,
           mimetype: 'text/plain',
-          url_private_download: `https://files.slack.test/${ext}`,
+          url_private_download: `https://files.slack.com/${ext}`,
         }));
         const getStub = stubDownloads(
           Object.fromEntries(files.map((f) => [f.url_private_download, utf8Markdown])),
@@ -734,8 +786,8 @@ describe('slack-bot/helpers', () => {
       });
 
       it('skips a text file that is not valid UTF-8 and uploads the rest', async () => {
-        const good = { id: 'g', name: 'good.md', mimetype: 'text/markdown', url_private: 'https://files.slack.test/g' };
-        const bad = { id: 'b', name: 'bad.txt', mimetype: 'text/plain', url_private: 'https://files.slack.test/b' };
+        const good = { id: 'g', name: 'good.md', mimetype: 'text/markdown', url_private: 'https://files.slack.com/g' };
+        const bad = { id: 'b', name: 'bad.txt', mimetype: 'text/plain', url_private: 'https://files.slack.com/b' };
         stubDownloads({ [good.url_private]: utf8Markdown, [bad.url_private]: Buffer.from([0xc3, 0x28, 0xff]) });
         const postStub = sinon.stub(axios, 'post').resolves({ data: { attachments: [{ recordId: 'g' }] } } as any);
 
@@ -748,7 +800,7 @@ describe('slack-bot/helpers', () => {
       });
 
       it('uploads a latin1 CSV that Slack labels text/plain as text/csv', async () => {
-        const file = { id: 'c', name: 'notes.csv', mimetype: 'text/plain', url_private: 'https://files.slack.test/c' };
+        const file = { id: 'c', name: 'notes.csv', mimetype: 'text/plain', url_private: 'https://files.slack.com/c' };
         stubDownloads({ [file.url_private]: Buffer.from('café,1\n', 'latin1') });
         const postStub = sinon.stub(axios, 'post').resolves({ data: { attachments: [{ recordId: 'c' }] } } as any);
 
@@ -759,8 +811,8 @@ describe('slack-bot/helpers', () => {
       });
 
       it('refuses a CSV or TSV containing NUL bytes', async () => {
-        const csv = { id: 'c', name: 'data.csv', mimetype: 'text/csv', url_private: 'https://files.slack.test/c' };
-        const tsv = { id: 't', name: 'data.tsv', mimetype: 'text/plain', url_private: 'https://files.slack.test/t' };
+        const csv = { id: 'c', name: 'data.csv', mimetype: 'text/csv', url_private: 'https://files.slack.com/c' };
+        const tsv = { id: 't', name: 'data.tsv', mimetype: 'text/plain', url_private: 'https://files.slack.com/t' };
         const nul = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00]);
         stubDownloads({ [csv.url_private]: nul, [tsv.url_private]: nul });
         const postStub = sinon.stub(axios, 'post');
@@ -772,7 +824,7 @@ describe('slack-bot/helpers', () => {
       });
 
       it('rejects a download over the size limit even when Slack gave no size, and skips the upload call', async () => {
-        const file = { id: 'o', name: 'huge.txt', mimetype: 'text/plain', url_private: 'https://files.slack.test/o' };
+        const file = { id: 'o', name: 'huge.txt', mimetype: 'text/plain', url_private: 'https://files.slack.com/o' };
         stubDownloads({ [file.url_private]: Buffer.alloc(MAX_ATTACHMENT_BYTES + 1, 0x61) });
         const postStub = sinon.stub(axios, 'post');
 
@@ -783,7 +835,7 @@ describe('slack-bot/helpers', () => {
       });
 
       it('caps the Slack download at the size limit and reports a capped file as oversized', async () => {
-        const file = { id: 'o', name: 'huge.md', mimetype: 'text/plain', url_private: 'https://files.slack.test/o' };
+        const file = { id: 'o', name: 'huge.md', mimetype: 'text/plain', url_private: 'https://files.slack.com/o' };
         const getStub = sinon.stub(axios, 'get').rejects(new SlackFileTooLargeError('o'));
         const postStub = sinon.stub(axios, 'post');
 
@@ -799,7 +851,7 @@ describe('slack-bot/helpers', () => {
       });
 
       it('keeps uploading images and PDFs with their own MIME type', async () => {
-        const pdf = { id: 'p', name: 'doc.pdf', mimetype: 'application/pdf', url_private: 'https://files.slack.test/p' };
+        const pdf = { id: 'p', name: 'doc.pdf', mimetype: 'application/pdf', url_private: 'https://files.slack.com/p' };
         stubDownloads({ [pdf.url_private]: Buffer.from([0x25, 0x50, 0x44, 0x46, 0xff]) });
         const postStub = sinon.stub(axios, 'post').resolves({ data: { attachments: [{ recordId: 'p' }] } } as any);
 

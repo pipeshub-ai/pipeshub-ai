@@ -648,6 +648,7 @@
     "required": "필수 입력 항목입니다",
     "invalidEmail": "유효하지 않은 이메일 주소입니다",
     "invalidUrl": "유효하지 않은 URL입니다",
+    "invalidSignInAddress": "로그인 주소가 유효한 웹 주소가 아니어서 열지 않았습니다.",
     "name": "이름",
     "optional": "(선택 사항)"
   },
@@ -954,6 +955,7 @@
       "notStarted": "시작 전",
       "queued": "대기열에 있음",
       "waitingForParsingCapacity": "파싱 용량을 기다리는 중입니다. 인덱싱은 자동으로 계속됩니다.",
+      "stoppedByAdmin": "관리자가 이 파일의 인덱싱을 중지했습니다. 다시 시작하려면 재인덱싱하세요. 코드 저장소의 파일은 저장소 전체를 재인덱싱하면 다시 시작됩니다.",
       "manualIndexing": "수동 인덱싱",
       "empty": "비어 있음",
       "paused": "일시 중지됨",
@@ -4093,6 +4095,8 @@
       "dataCollection": "데이터 수집 설정",
       "enableDataCollection": "사용",
       "dataCollectionDescription": "PipesHub는 다양한 비즈니스 목적으로 개인 정보를 수집하고 처리합니다.",
+      "dataCollectionActive": "사용 데이터가 수집되어 구성된 메트릭 서버로 전송되고 있습니다. 중지하려면 이 옵션을 끄세요.",
+      "dataCollectionUnknown": "저장된 설정을 확인할 수 없어 사용 데이터가 수집되고 있을 수 있습니다. 중지하려면 이 옵션을 끄고 저장하세요.",
       "dataCollectionReason1": "제품에 대한 고객 서비스 및 지원 제공",
       "dataCollectionReason2": "마케팅 커뮤니케이션 발송",
       "dataCollectionReason3": "뉴스레터 또는 기타 업데이트 구독 관리",
@@ -5546,6 +5550,7 @@
             "not_found": "더 이상 멤버가 아닙니다.",
             "opted_out": "알림을 원하지 않습니다.",
             "recently_sent": "지난 하루 동안 이미 보냈습니다.",
+            "outside_limit": "커넥터의 액세스 제한에 이 사용자가 포함되어 있지 않습니다.",
             "not_sent": "보내지 못했습니다. 나중에 다시 시도하세요."
           },
           "inviteWho": "{{name}} 초대",
@@ -8673,6 +8678,7 @@
     "serverErrorDescription": "서버에서 이 작업을 완료하지 못했습니다. 잠시 후 다시 시도하세요. 계속 발생하면 워크스페이스 관리자에게 문의하세요.",
     "timedOutDescription": "서버 응답 시간이 너무 오래 걸렸습니다. 다시 시도하세요.",
     "somethingWentWrongDescription": "작업이 완료되지 않았습니다. 다시 시도하세요. 계속 발생하면 워크스페이스 관리자에게 문의하세요.",
+    "somethingWentWrongAdminDescription": "작업이 완료되지 않았습니다. 다시 시도하세요. 계속 발생하면 서버 로그를 확인하세요.",
     "serverBusyDescription": "잠시 기다린 후 다시 시도하세요.",
     "withReference": "{{message}} 참조: {{requestId}}"
   },

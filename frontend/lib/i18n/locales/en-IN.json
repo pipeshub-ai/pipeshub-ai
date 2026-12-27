@@ -632,6 +632,7 @@
     "required": "This field is required",
     "invalidEmail": "Invalid email address",
     "invalidUrl": "Invalid URL",
+    "invalidSignInAddress": "The sign-in address is not a valid web address, so it was not opened.",
     "name": "Name",
     "optional": "(optional)"
   },
@@ -935,6 +936,7 @@
       "notStarted": "Not started",
       "queued": "Queued",
       "waitingForParsingCapacity": "Waiting for parsing capacity. Indexing continues automatically.",
+      "stoppedByAdmin": "Indexing of this file was stopped by an administrator. Reindex it to start again; a file of a code repository starts again when the whole repository is reindexed.",
       "manualIndexing": "Manual indexing",
       "empty": "Empty",
       "paused": "Paused",
@@ -4003,6 +4005,8 @@
       "dataCollection": "Data collection settings",
       "enableDataCollection": "Enable",
       "dataCollectionDescription": "PipesHub collects and processes personal information for a variety of business purposes.",
+      "dataCollectionActive": "Usage data is being collected and sent to the configured metrics server. Turn this off to stop it.",
+      "dataCollectionUnknown": "The saved setting could not be determined, so usage data may be being collected. Turn this off and save to stop it.",
       "dataCollectionReason1": "To provide customer service and support for our products",
       "dataCollectionReason2": "To send marketing communications",
       "dataCollectionReason3": "To manage your subscription to newsletters or other updates",
@@ -5461,6 +5465,7 @@
             "not_found": "No longer a member.",
             "opted_out": "Asked not to be reminded.",
             "recently_sent": "Already sent something in the last day.",
+            "outside_limit": "The connector's access limit doesn't include them.",
             "not_sent": "Could not be sent. Try again later."
           },
           "inviteWho": "Invite {{name}}",
@@ -8820,6 +8825,7 @@
     "serverErrorDescription": "The server couldn't finish this. Try again in a moment. If it keeps happening, contact your workspace admin.",
     "timedOutDescription": "The server took too long to respond. Try again.",
     "somethingWentWrongDescription": "That didn't work. Try again. If it keeps happening, contact your workspace admin.",
+    "somethingWentWrongAdminDescription": "That didn't work. Try again. If it keeps happening, check the server logs.",
     "serverBusyDescription": "Wait a moment, then try again.",
     "withReference": "{{message}} Reference: {{requestId}}"
   },

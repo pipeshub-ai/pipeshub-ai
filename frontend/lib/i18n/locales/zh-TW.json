@@ -648,6 +648,7 @@
     "required": "此欄位為必填",
     "invalidEmail": "電子郵件地址無效",
     "invalidUrl": "URL 無效",
+    "invalidSignInAddress": "登入位址不是有效的網址，因此未開啟。",
     "name": "名稱",
     "optional": "（選填）"
   },
@@ -954,6 +955,7 @@
       "notStarted": "尚未開始",
       "queued": "已排入佇列",
       "waitingForParsingCapacity": "正在等待解析容量。索引會自動繼續。",
+      "stoppedByAdmin": "管理員已停止此檔案的索引。重新索引即可再次開始；程式碼儲存庫中的檔案需要重新索引整個儲存庫。",
       "manualIndexing": "手動索引",
       "empty": "空白",
       "paused": "已暫停",
@@ -4093,6 +4095,8 @@
       "dataCollection": "資料收集設定",
       "enableDataCollection": "啟用",
       "dataCollectionDescription": "PipesHub 會基於多種商業目的收集並處理個人資訊。",
+      "dataCollectionActive": "正在收集使用資料並傳送到已設定的指標伺服器。關閉此項即可停止。",
+      "dataCollectionUnknown": "無法確定已儲存的設定，因此可能正在收集使用資料。關閉此項並儲存即可停止。",
       "dataCollectionReason1": "為我們的產品提供客戶服務與支援",
       "dataCollectionReason2": "傳送行銷通知",
       "dataCollectionReason3": "管理您訂閱的電子報或其他更新",
@@ -5546,6 +5550,7 @@
             "not_found": "已不是成員。",
             "opted_out": "不希望收到提醒。",
             "recently_sent": "過去一天內已傳送過。",
+            "outside_limit": "連接器的存取限制不包含此人。",
             "not_sent": "無法傳送。請稍後重試。"
           },
           "inviteWho": "邀請 {{name}}",
@@ -8673,6 +8678,7 @@
     "serverErrorDescription": "伺服器未能完成此操作。請稍後再試。如果問題持續發生，請聯絡你的工作區管理員。",
     "timedOutDescription": "伺服器回應時間過長。請重試。",
     "somethingWentWrongDescription": "操作未成功。請重試。如果問題持續發生，請聯絡你的工作區管理員。",
+    "somethingWentWrongAdminDescription": "操作未成功。請重試。如果問題持續發生，請查看伺服器記錄。",
     "serverBusyDescription": "請稍候片刻，然後重試。",
     "withReference": "{{message}} 參考編號：{{requestId}}"
   },
