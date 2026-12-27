@@ -3268,7 +3268,7 @@ index retrieval.points_pkey on retrieval.points unique=true exclusion=false vali
 index retrieval.postings_pkey on retrieval.postings unique=true exclusion=false valid=true def=0e878a8544bc82103056102494590f81
 index retrieval.record_index_v2_attr_kw on retrieval.record_index_v2 unique=false exclusion=false valid=true def=965b89ca4681adf72f5f3d7fff067d77
 index retrieval.record_index_v2_attr_present on retrieval.record_index_v2 unique=false exclusion=false valid=true def=bbeb98c5e156111263caf29b013793e7
-index retrieval.record_index_v2_connector on retrieval.record_index_v2 unique=false exclusion=false valid=true def=b95c5f528b78c29c7b7abbec58538dc2
+index retrieval.record_index_v2_by_connector on retrieval.record_index_v2 unique=false exclusion=false valid=true def=ff83a4b1cc811391b08790d6e29f922e
 index retrieval.record_index_v2_pkey on retrieval.record_index_v2 unique=true exclusion=false valid=true def=75ee1a9b51476c9b097fee5a97a60bb5
 index retrieval.record_index_v2_tombstones on retrieval.record_index_v2 unique=false exclusion=false valid=true def=8cd686985ef371a2c97609a45d906ced
 index retrieval.space_checks_pkey on retrieval.space_checks unique=true exclusion=false valid=true def=66be36c60824f769344c35c25e2f62e2

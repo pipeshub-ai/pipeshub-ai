@@ -755,7 +755,7 @@ NOT_CLASSIFIED = {"extractionStatus": "NOT_STARTED"}
     pytest.param({"field": "source_status"}, NOT_CLASSIFIED, False, id="a field classification does not write"),
     pytest.param({"field": "labels"}, {"ticket": {"labels": None}}, True, id="stored before labels were"),
     pytest.param({"field": "labels"}, {"ticket": {"labels": []}}, False, id="no labels"),
-    pytest.param({"field": "labels"}, {"recordType": "FILE", "ticket": None}, False, id="a file has no labels"),
+    pytest.param({"field": "labels"}, {"recordType": "FILE", "ticket": None}, False, id="a file, whose labels we do not keep"),
     pytest.param({"field": "source_status"}, {"ticket": None}, True, id="the ticket is not written yet"),
     pytest.param({"field": "source_status"}, {"ticket": {"sourceStatus": None}}, False, id="no status"),
     pytest.param({"month": "resolved"}, {"ticket": None}, True, id="the ticket is not written yet, by month"),
@@ -826,3 +826,17 @@ async def test_a_query_without_a_grouping_speaks_of_no_groups(readable: set[str]
     readable.update(r["_key"] for r in rows)
     result = await run_record_query(FakeProvider(rows), CONTEXT, q(limit=0), scan_cap=22, window=5)
     assert (result.approximate, result.other_groups, result.other_groups_at_least) == (True, 0, False)
+
+
+async def test_only_records_the_user_can_open_are_told_as_without_a_value_or_not_judged(readable: set[str]) -> None:
+    rows = [_created(i, MAR_1, labels=["x"], components=None, fixVersions=None) for i in range(6)]
+    for row in rows[2:]:
+        row.update(recordType="FILE", ticket=None)
+    readable.update(r["_key"] for r in (rows[0], rows[2], rows[3]))
+    by_label = await run_record_query(FakeProvider(rows), CONTEXT, q(group_by={"field": "labels"}, limit=0))
+    assert (by_label.total, _counts(by_label)) == (3, [("x", 1)])
+    assert [(g.label, g.count) for g in by_label.unassigned] == [("(no labels kept)", 2)]
+    unsure = [{"any_of": [{"field": "component", "in": ["c"]}, {"field": "release", "in": ["1"]}]}]
+    result = await run_record_query(FakeProvider(rows), CONTEXT, q(where=unsure, limit=0))
+    assert (result.unknown, result.unjudged) == ({"component": 1, "release": 1}, 1)
+    assert result.never_carried == {"component": 2, "release": 2}

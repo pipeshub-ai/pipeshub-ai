@@ -362,12 +362,15 @@ class MemoryIndex:
             raise ValueError("a search asks for at least one part")
         if not await self._db.collection_exists(self.collection):
             return Nearest([])
-        fence = await self.fence()
+        # Read, never captured: a capture makes the epoch, which is the projector's to do. With none, no point was ever written.
+        epoch = await self._epochs.current(self.collection)
+        if epoch is None:
+            return Nearest([])
         narrow = {MEMORY_ITEM_KIND_FIELD: sorted(set(kinds))} if kinds else {}
         if speakers:
             narrow[MEMORY_SPEAKER_FIELD] = sorted(set(speakers))
         ranges = {MEMORY_SAID_AT_FIELD: (said.start_ms, said.end_ms)} if said else None
-        flt = await self._db.filter_collection(must=_pin(org_id, partition, **{EMBED_EPOCH_FIELD: fence.token}, **narrow), ranges=ranges)
+        flt = await self._db.filter_collection(must=_pin(org_id, partition, **{EMBED_EPOCH_FIELD: epoch}, **narrow), ranges=ranges)
         # Spans of one part compete for places, and a part may have any number of them: the request widens until ``limit``
         # distinct parts are found, the store has no more spans to give, or the span cap is reached.
         asked = min(limit * _SPANS_PER_PART, _MAX_SPAN_HITS)

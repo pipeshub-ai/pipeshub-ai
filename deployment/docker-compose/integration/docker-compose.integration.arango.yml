@@ -88,6 +88,8 @@ services:
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - LOG_FORMAT=${LOG_FORMAT:-text}
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
+      # The compatibility profile only reports the CSP; STRICT_MODE=true sends the hardened header set the browser tests check.
+      - STRICT_MODE=${STRICT_MODE:-false}
       # The Web and RSS connectors crawl the web-fixtures service, which is on the private Docker network.
       - WEB_CONNECTOR_ALLOWED_HOSTS=web-fixtures
       # The Jira Cloud API-token connector only talks to Atlassian sites; jira-sim stands in for one.

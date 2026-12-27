@@ -7292,7 +7292,8 @@
         "grace": "In grace period",
         "expired": "Expired",
         "pending": "Starts later",
-        "none": "No license key"
+        "none": "No license key",
+        "overSeats": "Paid features off: too many users"
       },
       "type": {
         "trial": "Business trial",
@@ -7380,9 +7381,13 @@
         "renewsOn": "Renews on {{date}}",
         "cancelledEndsOn": "Cancelled, ends on {{date}}",
         "pastDue": "The last payment failed. Update your card in Manage subscription to keep your license.",
+        "subscriptionEnded": "This subscription has ended, so your license won't renew. The key here works until {{date}} and then for its grace period, during which you can buy again on this page.",
+        "subscriptionEndedBuy": "This subscription has ended, so your license won't renew. To go on using paid features, buy Business again below.",
         "revoked": "This subscription was revoked. The key here keeps working until it ends, then for its grace period.",
         "changeSeats": "Change seats",
         "seatsChanged": "Seats changed.",
+        "seatsUnpaid": "The payment for {{seats}} users isn't finished, so nothing has changed yet. Your bank may need you to confirm it, or the card was declined. Finish it on Stripe's page, where you can also pay with another card, then come back here.",
+        "finishPayment": "Finish payment",
         "seatsGoDown": "The number of users goes down to {{seats}} on {{date}}. Until then you keep the seats you paid for.",
         "seatsHint": "More users: the difference for the rest of the period is charged now. Fewer users: starts at the next renewal, with no credit.",
         "confirmSeatsTitle": "Change to {{seats}} users?",
@@ -12118,6 +12123,7 @@
     "graceKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, they'll be limited to the people who created them, even once the key starts. Nothing is deleted.",
     "graceKeyEnded": "Your license key ended on {{ended}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "openLicensePage": "Open license settings",
+    "ended": "Your license key ended on {{date}}, so paid features are off. Nothing was deleted.",
     "seatsFull": "All {{seats}} seats on your license are in use, counting invited and deactivated users. To add anyone else, add seats or remove users.",
     "seatsOver": "Your install has {{used}} users, counting invited and deactivated ones; your license covers {{seats}}. No new users can be added, and paid features stop on {{date}}.",
     "seatsRefusing": "Your install is over its licensed users. New users can't be added and paid features are off until you remove users (deactivating them does not free a seat) or license more users.",
