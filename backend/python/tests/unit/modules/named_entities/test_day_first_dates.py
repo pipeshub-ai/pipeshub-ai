@@ -286,6 +286,16 @@ def test_the_day_a_quoted_mail_was_sent_does_not_settle_the_reply_above_it(quote
     "Il contratto decorre dal 07/03/2026.\n\n**From:**\n\nJohn Smith\n\n**Sent:**\n\n26/08/2026\n\n**Subject:**\n\nConsegna 08/26/2026.\n\nCan we meet?",
     "Il contratto decorre dal 07/03/2026.\n\n**From:** John Smith\n**Sent:** 26/08/2026\n**Subject:**\nConsegna 08/26/2026.\n\nCan we meet?",
     "Il contratto decorre dal 07/03/2026.\n\nIl 08/26/2026 abbiamo firmato il contratto. Marco ha scritto:\n\nVa bene.",
+    # No mail program leaves out the time, the address and the comma before the name, or puts words before the date.
+    "Il contratto decorre dal 07/03/2026.\n\nOn 08/26/2026 the board wrote:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nIl 08/26/2026 il consiglio ha scritto:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nIl termine è il 08/26/2026 alle 10:00, come Marco ha scritto:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nOn 08/26/2026 I told Anna that Marco wrote:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nср, доставка 08/26/2026 10:00:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nср, 08/26/2026:\n\nVa bene.",
+    # Labelled lines without a sender are the document's own.
+    "Il contratto decorre dal 07/03/2026.\n\nDate: 08/26/2026\nTo: warehouse",
+    "Il contratto decorre dal 07/03/2026.\n\nData: 08/26/2026\nOggetto: consegna",
     # A line that names an address to write to is no line above a quoted mail.
     "Il contratto decorre dal 07/03/2026.\n\nConsegna 08/26/2026, scrivere a ordini@example.com:\n\nVa bene.",
     "Il contratto decorre dal 07/03/2026.\n\nConsegna 08/26/2026, scrivere a <ordini@example.com>:\n\nVa bene.",
@@ -306,7 +316,7 @@ def test_a_quoted_header_tells_the_order_of_an_english_reply_whose_language_does
 
 
 def test_a_header_below_the_line_that_names_the_quoted_author_is_a_quoted_one() -> None:
-    quoted = "On 08/20/2026 John Smith wrote:\n\nFrom: John Smith\nSent: 08/26/2026 10:00 AM\nTo: Anna Rossi"
+    quoted = "On 08/20/2026 at 9:00 AM John Smith wrote:\n\nFrom: John Smith\nSent: 08/26/2026 10:00 AM\nTo: Anna Rossi"
     assert writes_day_first([f"{quoted}\n\nCiao Anna, confermo la riunione del 07/03/2026 per il contratto."])
 
 

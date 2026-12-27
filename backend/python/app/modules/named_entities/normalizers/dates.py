@@ -148,20 +148,24 @@ _MAIL_HEADER = re.compile(
 )
 # In English and in each language read as day first here.
 _HEADER_LABEL = re.compile(
-    r"[^\w\n]{0,9}(?:(subject|oggetto|betreff|objet|asunto|assunto|onderwerp|temat|тема|الموضوع|موضوع|विषय|বিষয়)|from|sent|to|cc|bcc|date|da|inviato|data|a|von|gesendet"
-    r"|datum|an|de|envoyé|à|enviado(?: el)?|enviada em|fecha|para|van|verzonden|aan|od|wysłano|do|от|отправлено|дата|кому|копия"
-    r"|من|تم الإرسال|تاريخ الإرسال|التاريخ|إلى|منجانب|بھیجا گیا|بنام|प्रेषक|भेजा गया|दिनांक|प्रति|প্রেরক|প্রেরিত|তারিখ|প্রাপক)\s*:(.*)", re.IGNORECASE | re.DOTALL,
+    r"[^\w\n]{0,9}(?:(?P<subject>subject|oggetto|betreff|objet|asunto|assunto|onderwerp|temat|тема|الموضوع|موضوع|विषय|বিষয়)"
+    r"|(?P<sender>from|da|von|de|van|od|от|من|منجانب|प्रेषक|প্রেরক)|sent|to|cc|bcc|date|inviato|data|a|gesendet"
+    r"|datum|an|envoyé|à|enviado(?: el)?|enviada em|fecha|para|verzonden|aan|wysłano|do|отправлено|дата|кому|копия"
+    r"|تم الإرسال|تاريخ الإرسال|التاريخ|إلى|بھیجا گیا|بنام|भेजा गया|दिनांक|प्रति|প্রেরিত|তারিখ|প্রাপক)\s*:(?P<value>.*)", re.IGNORECASE | re.DOTALL,
 )
 # Any other line of a mail's header ("Reply-To:", "Importance:"): it counts only between two of the lines above.
-_OTHER_LABEL = re.compile(r"[^\w\n]{0,9}()[^\W\d_][\w-]{0,30}(?: [\w-]{1,30}){0,2}\s*:(.*)", re.DOTALL)
-# The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:". No whole
-# sentence stands in it. Gmail's Russian one opens with the weekday and may end right after the address.
+_OTHER_LABEL = re.compile(r"[^\w\n]{0,9}(?P<subject>)[^\W\d_][\w-]{0,30}(?: [\w-]{1,30}){0,2}\s*:(?P<value>.*)", re.DOTALL)
+# The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:". The date
+# stands at its start, after a weekday at most, and no whole sentence in it. Gmail's Russian one may end right after the address.
 _QUOTED_BY = re.compile(
-    r"^[^\w\n]{0,9}(?:on|il|am|le|el|em|op|w dniu|dnia|في)\b(?:(?![^\W\d_]{3}[.!?]\s)[^\n]){0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?"
+    r"^[^\w\n]{0,9}(?:on|il|am|le|el|em|op|w dniu|dnia|في)\b(?:[^\w\n]{1,5}[^\W\d_]{1,20}){0,2}[^\w\n]{1,5}\d"
+    r"(?:(?![^\W\d_]{3}[.!?]\s)[^\n]){0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?"
     r"\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu|schreef|geschreven|napisał|napisała|pisze|كتب)\b[^\n]{0,100}:[ \t]*$"
-    r"|^[^\w\n]{0,9}(?:пн|вт|ср|чт|пт|сб|вс), [^\n]{0,300}(?:\n[^\n]{0,100})?:[ \t]*$",
+    r"|^[^\w\n]{0,9}(?:пн|вт|ср|чт|пт|сб|вс), \d[^\n]{0,300}(?:\n[^\n]{0,100})?:[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
+# A mail program puts the time, the address or a comma and the name there. "On 08/26/2026 the board wrote:" is the document's own line.
+_SENT_AT_OR_BY = re.compile(r"(?<![\d.])\d{1,2}[:.]\d{2}\b(?!\.\d)|@|\d, [\"'“]?(?=[^\W\d_])(?-i:[^a-zà-ÿ])")
 # A mail's subject or a heading. A mail file has its subject twice: as the title, and as the heading below it.
 _TITLE = re.compile(r"^(.{1,300})\n\n(?=# \1$)|^#{1,6} .*$|^[^\w\n]{0,9}subject[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
 # What a document opens with above its own header: nothing, or its title.
@@ -197,7 +201,8 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     text = "\n\n".join(texts).replace("\\n", "\n")
     if not _YEAR_LAST.search(text):
         return False
-    own = _QUOTED_BY.sub("\n…\n", text)  # leaves a mark: a header below it is not what the document opens with
+    # Leaves a mark: a header below it is not what the document opens with.
+    own = _QUOTED_BY.sub(lambda line: "\n…\n" if _SENT_AT_OR_BY.search(line[0]) else line[0], text)
     own = _without_quoted_headers(own)
     settled = _settled(own)
     if settled is not None:
@@ -217,8 +222,8 @@ def writes_day_first(texts: Sequence[str]) -> bool:
 
 
 def _without_quoted_headers(text: str) -> str:
-    """``text`` without the headers of the mails it quotes: two header lines or more, blank lines aside. One alone may be the document's
-    own ("Date: 08/26/2026"), and so is a header with nothing but the title above it."""
+    """``text`` without the headers of the mails it quotes: two header lines or more, the sender's among them, blank lines aside. Others may be
+    the document's own ("Date: 08/26/2026", "To: warehouse"), and so is a header with nothing but the title above it."""
     lines = text.split("\n")
     opening = text.count("\n", 0, _OPENING.match(text).end())
 
@@ -229,10 +234,11 @@ def _without_quoted_headers(text: str) -> str:
 
     kept, start = [], 0
     while start < len(lines):
-        fields, end, at, apart = 0, start, start, False
+        fields, end, at, apart, sender = 0, start, start, False, False
         while at < len(lines) and (label := _HEADER_LABEL.match(lines[at]) or (fields and _OTHER_LABEL.match(lines[at]))):
             known, at = label.re is _HEADER_LABEL, at + 1
-            if re.search(r"\w", label[2]):
+            sender = sender or bool(known and label["sender"])
+            if re.search(r"\w", label["value"]):
                 while at < len(lines) and lines[at][:1].isspace() and lines[at].strip() and not _HEADER_LABEL.match(lines[at]):
                     at += 1  # a long address goes on in an indented line
             else:
@@ -240,7 +246,7 @@ def _without_quoted_headers(text: str) -> str:
                 # a text that ends as a sentence or a greeting does, or a second text that nothing follows, is the mail's.
                 value = text_from(at)
                 if value < len(lines) and not _HEADER_LABEL.match(lines[value]) and (
-                    not label[1]
+                    not label["subject"]
                     or (lines[value].rstrip()[-1] not in ".!?,;:" and (value == at or (apart and text_from(value + 1) < len(lines))))
                 ):
                     at, apart = value + 1, True
@@ -248,7 +254,7 @@ def _without_quoted_headers(text: str) -> str:
             if known:
                 fields, end = fields + 1, at
         end = max(end, start + 1)
-        kept += [""] if fields > 1 and start > opening else lines[start:end]
+        kept += [""] if fields > 1 and sender and start > opening else lines[start:end]
         start = end
     return "\n".join(kept)
 
