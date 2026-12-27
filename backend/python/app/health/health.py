@@ -64,14 +64,17 @@ def arango_server_version(client: object, config: dict) -> str:
         return client.db("_system", username=config["username"], password=config["password"]).version()
 
 
-def _connector_endpoint(endpoints: object) -> str:
-    """Where the connector service answers: the stored endpoint, else ``CONNECTOR_BACKEND`` (the address the Node app
-    stores there when it starts; the native launcher and the Compose files give it to the Python services too), else
-    the default port."""
+def _stored_connector_endpoint(endpoints: object) -> str:
+    """The connector service's address in the stored endpoints document, or "" when it holds none."""
     stored = endpoints.get("connectors") if isinstance(endpoints, dict) else None
     endpoint = stored.get("endpoint") if isinstance(stored, dict) else None
-    if isinstance(endpoint, str) and endpoint.strip():
-        return endpoint.strip().rstrip("/")
+    return endpoint.strip().rstrip("/") if isinstance(endpoint, str) else ""
+
+
+def _unstored_connector_endpoint() -> str:
+    """Where to look for the connector service before its address is stored: ``CONNECTOR_BACKEND`` (the address the
+    Node app stores when it starts; the native launcher and the Compose files give it to the Python services too), else
+    the default port."""
     return (os.getenv("CONNECTOR_BACKEND") or "").strip().rstrip("/") or DefaultEndpoints.CONNECTOR_ENDPOINT.value
 
 
@@ -106,6 +109,7 @@ class Health:
         deadline = monotonic() + max_wait
         attempt = 0
         connector_url = ""
+        stored_endpoint = ""
 
         while True:
             attempt += 1
@@ -114,7 +118,9 @@ class Health:
                 # address chosen before it does is one this wait would otherwise keep probing until it gives up.
                 async with asyncio.timeout(max(deadline - monotonic(), 0)):
                     endpoints = await config_service.get_config(config_node_constants.ENDPOINTS.value)
-                url = f"{_connector_endpoint(endpoints)}/health"
+                # A store that cannot be read answers like one that holds no address: keep the address read before.
+                stored_endpoint = _stored_connector_endpoint(endpoints) or stored_endpoint
+                url = f"{stored_endpoint or _unstored_connector_endpoint()}/health"
                 if url != connector_url:
                     if connector_url:
                         logger.info(f"Connector service address changed to {url}")
