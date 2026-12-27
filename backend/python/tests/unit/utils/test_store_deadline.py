@@ -181,6 +181,32 @@ async def test_a_postgres_statement_after_a_slow_one_gets_the_time_left() -> Non
     assert [sql for sql, _ in con.sent if sql.startswith("SELECT ")] == [f"SELECT {n}" for n in range(1, 6)]
 
 
+@pytest.mark.parametrize("read_only", [True, False])
+async def test_an_undone_block_leaves_the_units_own_limit_under_a_deadline_further_away(read_only: bool) -> None:
+    from app.core.db import DbConfig
+    from app.core.db.uow import Tx
+
+    con = _Con()
+    tx = Tx(con, KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db")), klass="read", idempotent=True, request_id="r")  # type: ignore[arg-type]
+    tx.statement_limit_ms, tx.read_only = 5_000, read_only
+    now = [100.0]
+    with patch("app.utils.store_deadline.time.monotonic", lambda: now[0]), store_deadline(700.0):
+        async with tx.savepoint("s", discard=True):
+            await tx.fetch("SELECT 1")
+        await tx.fetch("SELECT 2")
+        with pytest.raises(ValueError):
+            async with tx.savepoint("s"):
+                raise ValueError
+        await tx.fetch("SELECT 3")
+        assert (_limits(con), tx.statement_limit_ms) == ([], 5_000)      # 600 s are left: nothing to lower, no extra round trip
+        now[0] = 698.0
+        async with tx.savepoint("s", discard=True):
+            await tx.fetch("SELECT 4")                                   # lowered inside the block, so its rollback takes that back
+        assert tx.statement_limit_ms == 5_000
+        await tx.fetch("SELECT 5")
+    assert _limits(con) == [2_000, 2_000]
+
+
 async def test_a_postgres_statement_outside_a_deadline_sends_nothing_more() -> None:
     from app.core.db import DbConfig
     from app.core.db.uow import Tx

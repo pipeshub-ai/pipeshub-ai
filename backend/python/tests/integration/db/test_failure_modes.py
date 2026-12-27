@@ -29,6 +29,7 @@ from app.core.db import (
     UowUsageError,
     notify,
 )
+from app.utils.store_deadline import store_deadline
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -174,6 +175,79 @@ async def test_savepoint_recovers_from_a_statement_error(env, make) -> None:
             with pytest.raises(ValueError):
                 async with tx.savepoint("bad name"):
                     pass
+
+
+async def _limit_ms(tx) -> int:
+    """The limit the server holds the unit's next statement to."""
+    return await tx.fetchval("SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout'")
+
+
+async def _undone(tx, how: str, name: str = "s1", body: str = "SELECT 1") -> None:
+    """A block that is rolled back: by its error, or because its caller discards it (a read unit owes that rollback to its next statement)."""
+    if how == "error":
+        with pytest.raises(asyncpg.DivisionByZeroError):
+            async with tx.savepoint(name):
+                await tx.execute(body)
+                await tx.execute("SELECT 1/0")
+    else:
+        async with tx.savepoint(name, discard=True):
+            await tx.execute(body)
+
+
+_OWN_LIMIT = "SELECT set_config('statement_timeout', '150ms', true)"
+_undone_blocks = pytest.mark.parametrize(("how", "write"), [("error", False), ("error", True), ("discard", False), ("discard", True)])
+
+
+@_undone_blocks
+async def test_a_slow_statement_after_an_undone_block_ends_at_the_units_own_limit(env, make, how, write) -> None:
+    """Inside a deadline further away than the unit's limit: the server ends the statement, and its connection serves the next unit."""
+    db = await make("indexing", pool_max=1)
+    with as_org(ORGS[0]), store_deadline(time.monotonic() + 60):
+        with pytest.raises(DbTimeout):
+            async with db.uow(write=write, timeout_ms=400) as tx:
+                pid = await tx.fetchval("SELECT pg_backend_pid()")
+                await _undone(tx, how, body=_OWN_LIMIT)
+                assert await _limit_ms(tx) == tx.statement_limit_ms == 400
+                await tx.execute("SELECT pg_sleep(3)")
+        async with db.uow() as tx:
+            assert await tx.fetchval("SELECT pg_backend_pid()") == pid
+
+
+@_undone_blocks
+async def test_nested_undone_blocks_give_the_units_limit_back(env, make, how, write) -> None:
+    db = await make("indexing")
+    with as_org(ORGS[0]), store_deadline(time.monotonic() + 60):
+        async with db.uow(write=write, timeout_ms=5_000) as tx:
+            async with tx.savepoint("s_outer", discard=True):
+                await tx.execute("SELECT set_config('statement_timeout', '900ms', true)")
+                await _undone(tx, how, "s_inner", _OWN_LIMIT)
+                assert await _limit_ms(tx) == 900      # the outer block's own, which the inner one's rollback puts back
+            assert await _limit_ms(tx) == tx.statement_limit_ms == 5_000
+
+
+@_undone_blocks
+async def test_a_deadline_nearer_than_the_units_limit_still_holds_after_an_undone_block(env, make, how, write) -> None:
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(write=write, timeout_ms=20_000) as tx:
+            with store_deadline(time.monotonic() + 1.5):
+                before = await _limit_ms(tx)
+                assert before == tx.statement_limit_ms <= 1_500
+                await _undone(tx, how, body="SELECT pg_sleep(0.3)")
+                after = await _limit_ms(tx)
+                assert after == tx.statement_limit_ms <= before - 300
+                with pytest.raises(DbTimeout):
+                    async with tx.savepoint("s2"):
+                        await tx.execute("SELECT pg_sleep(5)")
+
+
+async def test_a_deadline_never_raises_a_shorter_limit_a_block_set(env, make) -> None:
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(timeout_ms=20_000) as tx, tx.savepoint("s1", discard=True):
+            await tx.execute(_OWN_LIMIT)
+            with store_deadline(time.monotonic() + 5):      # nearer than the unit's limit, further than the block's
+                assert await _limit_ms(tx) == 150
 
 
 async def test_statements_cannot_rebind_the_unit_or_use_raw_savepoints_in_the_lint(env, make) -> None:

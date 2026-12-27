@@ -291,7 +291,9 @@ OrgLimitsHook = Callable[[str], Awaitable[OrgLimits | None]]
 
 
 _UNDO = "/* pipeshub:kernel.savepoint_undo */ "      # marks the rollback a discarded savepoint block owes (Tx.savepoint)
-_DEADLINE_SQL = "/* pipeshub:kernel.deadline */ SELECT set_config('statement_timeout', $1, true)"
+# Lowered to the time left, never raised above the limit in force: the unit's own, or a shorter one a block set (0 is no limit).
+_DEADLINE_SQL = """/* pipeshub:kernel.deadline */ SELECT set_config('statement_timeout', least($1::bigint,
+  coalesce(nullif((extract(epoch FROM current_setting('statement_timeout')::interval) * 1000)::bigint, 0), $1::bigint))::text, true)"""
 # Inside a store deadline a statement gets the time left as its limit once that is this much below the limit already set: a statement
 # that follows a slow one is held to the deadline, while one that follows a quick one costs no extra round trip.
 _DEADLINE_SLACK_MS = 25
@@ -328,7 +330,7 @@ class Tx:
         self.access_known: Any = None  # the node info the check running in this unit has read (access._known), while it runs
         self.settings: Mapping[str, str] | None = None  # the ``settings`` the unit started under, until the read they are for ends (kg.reader.seeks)
         self.owed: tuple[str, tuple[object, ...]] | None = None  # puts planner settings back: sent before the next statement, never when the unit ends first
-        self.statement_limit_ms: int | None = None  # the statement_timeout in force; None when unknown (a savepoint rollback may have restored another)
+        self.statement_limit_ms: int | None = None  # the statement_timeout in force: what the unit began with, or a deadline lowered it to
         self._open = True
 
     @staticmethod
@@ -403,7 +405,7 @@ class Tx:
         left_ms = max(1, int(left * 1000))
         if self.statement_limit_ms is not None and left_ms + _DEADLINE_SLACK_MS >= self.statement_limit_ms:
             return
-        await self._run("execute", _DEADLINE_SQL, str(left_ms), internal=True)
+        await self._run("execute", _DEADLINE_SQL, left_ms, internal=True)
         self.statement_limit_ms = left_ms
 
     def _verify_in_transaction(self) -> None:
@@ -481,13 +483,13 @@ class Tx:
             await self._run("execute", f"/* pipeshub:kernel.savepoint */ {back}SAVEPOINT {name}", internal=True)
         else:
             self._check_usage(prelude)
-        mark = len(self.before_commit)
+        mark, limit_ms = len(self.before_commit), self.statement_limit_ms      # the limit a rollback of the block puts back
         try:
             if prelude is not None:      # inside the block: a prelude that fails is rolled back to the savepoint, as a statement of the body is
                 await self._run("execute", f"/* pipeshub:kernel.savepoint */ {back}SAVEPOINT {name}; {prelude}", internal=True)
             yield
         except Exception:
-            await self._roll_back_to(name, mark)
+            await self._roll_back_to(name, mark, limit_ms)
             raise
         else:
             if self.failed and not discard:  # the error was swallowed inside the block: nothing can be released or recovered
@@ -498,12 +500,12 @@ class Tx:
                 # settings the block changed are undone by this rollback; a nested block's own rollback goes first
                 nested = self._owed_rollback().removeprefix(_UNDO)
                 self.owed = (f"{_UNDO}{nested}ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name}", ())
-                self.statement_limit_ms = None  # the rollback undoes a limit set inside the block
+                self.statement_limit_ms = limit_ms  # the rollback undoes a limit set inside the block
                 del self.before_commit[mark:]
             else:
-                await self._roll_back_to(name, mark)      # a swallowed error included: the rollback recovers the unit
+                await self._roll_back_to(name, mark, limit_ms)      # a swallowed error included: the rollback recovers the unit
 
-    async def _roll_back_to(self, name: str, mark: int) -> None:
+    async def _roll_back_to(self, name: str, mark: int, limit_ms: int | None) -> None:
         """ROLLBACK TO and RELEASE the savepoint in one round trip; the unit no longer counts as failed."""
         if self.lost is not None:  # a lost connection is not recovered by a savepoint
             raise self.lost
@@ -517,7 +519,7 @@ class Tx:
             self._record("rollback_to", "kernel.savepoint", t0, mapped, getattr(e, "sqlstate", None))
             raise mapped from e
         self.owed = None  # the settings it would put back are the savepoint's, which are gone
-        self.statement_limit_ms = None  # and a limit set inside the block is undone
+        self.statement_limit_ms = limit_ms  # and a limit set inside the block is undone
         del self.before_commit[mark:]  # what the rolled-back block registered (an event of its write) is rolled back with it
         self.failed = False
 
