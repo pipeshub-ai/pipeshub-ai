@@ -439,6 +439,24 @@ export function createSamlRouter(container: Container): Router {
           return refuse('auth_failed', 'account_changed');
         }
 
+        // A sign-in started for one address (an organisation's IdP is run by its own admin) cannot finish as another.
+        // The sign-in page sends the typed address with the start; the session has one only when it was made with it.
+        const signedInAs = verifiedEmail.trim().toLowerCase();
+        const startedFor: unknown[] = [started.email, samlSession.email];
+        if (
+          startedFor.some(
+            (address) =>
+              typeof address === 'string' &&
+              address.trim() !== '' &&
+              address.trim().toLowerCase() !== signedInAs,
+          )
+        ) {
+          logger.warn(
+            'SAML callback: the assertion names a different address than the sign-in was started for',
+          );
+          return refuse(SAML_ERROR_ACCOUNT_CHANGED, 'account_changed');
+        }
+
         // Scoped to the org whose IdP signed the assertion: an email-only
         // lookup could sign into an account elsewhere.
         const orgMember = await forOrg(orgId, 'saml-sign-in', () =>
@@ -513,7 +531,10 @@ export function createSamlRouter(container: Container): Router {
           return redirectSamlError(req, res, 'sign_in_next_step');
         }
 
-        await sessionService.completeAuthentication(samlSession);
+        const signedIn = { userId: user._id, orgId };
+        await forOrg(orgId, 'saml-sign-in', () =>
+          sessionService.completeAuthentication(samlSession, signedIn),
+        );
         // Every credential is proven; only now may the lifecycle hook say why the account cannot sign in.
         const lifecycleRefusal =
           (await orgLifecycle().orgLifecycleHook?.signInRefusal(user._id, {

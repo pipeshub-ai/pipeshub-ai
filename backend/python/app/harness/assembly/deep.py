@@ -42,7 +42,6 @@ from app.agents.agent_loop.loops.orchestrator import (
 from app.harness.citations import CHILD_SOURCES_KEY
 from harness_core.engines.events import PlanItem
 from harness_core.journal.children import ChildGrantRequest, ChildRequest
-from harness_core.journal.types import NewEvent
 from harness_core.kernel.core.messages import AssistantMessage, TextPart, ToolCall
 from harness_core.kernel.durable.delegation import (
     TASK_ID,
@@ -70,6 +69,7 @@ if TYPE_CHECKING:
     from app.agent_loop_lib.tools.registry import ToolRegistry
     from app.harness.citations import CitationJournal
     from harness_core.effects.types import ToolEffect
+    from harness_core.journal.types import NewEvent
     from harness_core.kernel.core.tool_schema import ToolSchema
     from harness_core.kernel.durable.ports import RunEndingOutcome, TurnResult
     from harness_core.kernel.fold import RunState
@@ -428,6 +428,7 @@ def define_sub_agent(
     """``build_spawn_child`` + ``domain_spec_factory`` + ``_single_agent_tool``:
     the ``tools`` argument (else the whole pool), or the one domain agent it names."""
     from app.agent_loop_lib.tools.builtin.coordination.agent_tool import AgentTool
+    from app.agents.agent_loop.prompt_builder import with_member_lookup
 
     role = str(arguments.get("role") or "")
     tools = arguments.get("tools")
@@ -444,7 +445,9 @@ def define_sub_agent(
                     max_turns=tool.spec.max_turns,
                     domain_agent=tool.name,
                 )
-    return SubAgentDefinition(role=role, tool_names=tuple(names), max_turns=SUB_AGENT_MAX_TURNS)
+    return SubAgentDefinition(
+        role=role, tool_names=tuple(with_member_lookup(names, registry)), max_turns=SUB_AGENT_MAX_TURNS
+    )
 
 
 def granted_tool_ids(
@@ -806,7 +809,7 @@ class DeepCitations:
     def adopt(
         self, sources: dict[str, Any], output: JsonValue, call_id: str
     ) -> tuple[JsonValue, tuple[NewEvent, ...]]:
-        from app.harness.citations import EVENT
+        from app.harness.citations import citations_event
         from app.utils.chat_helpers import CitationRefMapper
 
         state = self._context.tool_state
@@ -833,7 +836,7 @@ class DeepCitations:
             moved=sum(1 for child, parent in renumbered.items() if child != parent),
         )
         # Not critical, as the presenter journals every other delta: a fold on resume skips what it does not read.
-        events = (NewEvent(EVENT, delta, critical=False),) if delta else ()
+        events = (citations_event(delta, log=self._log),) if delta else ()
         return output, events
 
 
@@ -844,7 +847,7 @@ def _merge(state: dict[str, Any], sources: Mapping[str, Any]) -> None:
         dedupe_append_final_results,
         dedupe_append_tool_records,
     )
-    from app.harness.citations import keep_stubs, untrimmed
+    from app.harness.citations import keep_stubs, restore_known, untrimmed
 
     keep_stubs(state, sources)
     sources = untrimmed(sources)
@@ -867,8 +870,7 @@ def _merge(state: dict[str, Any], sources: Mapping[str, Any]) -> None:
         state["web_records"] = [*(existing_web if isinstance(existing_web, list) else []), *cast("list[Any]", web)]
     known = sources.get("knownRecordIds")
     if isinstance(known, list) and known:
-        current = state.get("known_record_ids")
-        state["known_record_ids"] = (current if isinstance(current, set) else set()) | {str(k) for k in cast("list[Any]", known)}
+        restore_known(state, cast("list[Any]", known))
 
 
 # ---- the child's side ----

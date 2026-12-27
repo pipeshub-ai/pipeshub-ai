@@ -184,6 +184,21 @@ async def test_qa15g_3_the_recorded_uploader_decides_and_an_unrecorded_upload_ne
     assert sorted(graph.nodes["records"]) == ["legacy-service"]
 
 
+async def test_an_upload_another_message_still_shows_goes_only_when_its_record_names_the_uploader() -> None:
+    from app.api.routes.chatbot import erase_attachments
+
+    graph, blob = FakeGraphProvider(), FakeBlobStore()
+    graph.add_user("u1")
+    _attachment(graph, blob, "legacy", org="org-1", owner="u1")
+    _attachment(graph, blob, "recorded", org="org-1", owner="u1", uploader=Uploader("u1", UploaderKind.PERSON))
+    body = {"attachments": [{"recordId": rid, "ownerId": "u1", "onlyIfRecorded": True} for rid in ("legacy", "recorded")]}
+    with patch("app.api.routes.chatbot.BlobStorage", return_value=blob):
+        out = await authed(erase_attachments)(_request(body), graph, MagicMock(), {"orgId": "org-1"})
+    assert out == {"attachments": 1, "blobs": 2, "refused": 1, "unrecorded": 1, "removed": ["recorded"]}
+    assert sorted(graph.nodes["records"]) == sorted(graph.nodes["files"]) == ["legacy"]
+    assert len(blob.documents) == 2
+
+
 def _failing_record_reads(graph: FakeGraphProvider) -> None:
     async def fails(*_: object, raise_on_error: bool = False, **__: object) -> None:
         if raise_on_error:  # as every graph store does; without the flag the failure reads as "no record"

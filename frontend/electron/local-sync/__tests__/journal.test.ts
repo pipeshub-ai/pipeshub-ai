@@ -186,3 +186,17 @@ test('getReplayableBatches with includeSynced excludes quarantined', () => {
     assert.equal(all[0].batchId, 'batch-1');
   });
 });
+
+test('a connector id with a path separator names no file', () => {
+  withTempDir((dir) => {
+    const journal = new LocalSyncJournal(path.join(dir, 'journal'));
+    const outside = path.join(dir, 'other.meta.json');
+    fs.writeFileSync(outside, '{}');
+
+    for (const id of ['../other', '..\\other', 'a/b']) {
+      assert.throws(() => journal.getMeta(id), /path separator/);
+      assert.throws(() => journal.removeConnector(id), /path separator/);
+    }
+    assert.ok(fs.existsSync(outside));
+  });
+});

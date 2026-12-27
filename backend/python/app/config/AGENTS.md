@@ -15,7 +15,7 @@ flowchart LR
 
 - **Store.** `EncryptedKeyValueStore` reads `KV_STORE_TYPE` and builds its backend through `KeyValueStoreFactory`. `redis` and `postgres` pick those stores, and any other value picks etcd. It encrypts each value with AES-256-GCM, using a key derived from `SECRET_KEY`. Keys in `UNENCRYPTED_KEYS` or under `UNENCRYPTED_PREFIXES` are stored as plain JSON.
 - **Cache.** `ConfigurationService` keeps an in-process LRU of up to 1000 values. A write publishes the key through `store.publish_change`, and every process drops its cached copy when `subscribe_changes` delivers that key. On `KV_STORE_TYPE=postgres` the cache is a `TTLCache` that also expires entries after `CONFIG_CACHE_TTL_SECONDS` (default 60), because a NOTIFY can be lost.
-- **File types.** `file_types.py` imports nothing from the app, so any service can import it. `constants/arangodb.py` re-exports lists derived from it. The Node upload table, `backend/nodejs/apps/src/modules/storage/mimetypes/file-types.generated.ts`, is generated from it.
+- **File types.** `file_types.py` imports nothing from the app but `app/edition.py`, which itself imports nothing, so any service can import it. The types a build reads besides the table's (`edition.extra_file_types`, none here) are in `EXTRA_TYPES`, asked for only where nothing in the table reads the file. `constants/arangodb.py` re-exports lists derived from it. The Node upload table, `backend/nodejs/apps/src/modules/storage/mimetypes/file-types.generated.ts`, is generated from it.
 
 ## Files
 

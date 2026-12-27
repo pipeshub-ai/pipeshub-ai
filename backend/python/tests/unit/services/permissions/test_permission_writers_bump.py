@@ -159,8 +159,10 @@ AGENT = "agent and skill edges, not records: no viewer scope reads them"
 NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_sync_relation_edges": AGENT,
     "agents/agent_loop/skills/graph_store.py::remove_candidate": "a learning-loop candidate, which holds no edges",
-    "modules/agents/service/agent_service.py::update": "agent sharing edges, not records: no viewer scope reads them",
+    "modules/agents/service/agent_service.py::_update": "agent sharing edges, not records: no viewer scope reads them",
     "connectors/core/base/data_processor/data_source_entities_processor.py::_drop_shared_groups": SYNC,
+    "connectors/core/base/data_processor/data_source_entities_processor.py::drop_withdrawn_grants":
+        "grants of withdrawn source accounts only: the withdrawal dropped cached access, and every reader leaves such an account out",
     "connectors/core/sync/shares_outside_window.py::settle_shares_outside_window": SYNC,
     "connectors/core/registry/connector_registry.py::discard_connector_instance":
         "takes back an instance its own create just wrote: it holds no permission edge yet and the create never bumped",
@@ -188,11 +190,10 @@ NO_BUMP = {
     "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
         "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
     ),
-    "services/principal_lifecycle/user_handover.py::write": "the write of `_give_back_team`, which bumps after the commit",
-    "services/principal_lifecycle/user_handover.py::drop_membership": (
-        "a former owner's edge to a collection: the restore's process_event bumps after it; in the one-off startup repair a "
-        "cached scope expires with its entry TTL"
-    ),
+    "services/principal_lifecycle/user_transfer.py::drop_membership": "a membership, of a removed person during the hand-over; `give_back_handover` bumps for them and for the heir",
+    "services/principal_lifecycle/user_handover.py::write": "the writes of `_give_back_team`, which bumps after the commit, and `give_back_item`",
+    "services/principal_lifecycle/user_handover.py::give_back_item": "its callers bump once the items are back, or when one failed: `give_back_handover`, and `give_to_project_owner` of the operator command",
+    "scripts/leftover_memberships.py::write": "an operator's removal of a leftover membership: `remove` bumps after the commit, and when it failed",
     # The harness's versioned agents (update_agent writes through the draft).
     "harness/knowledge/directory.py::_erase": (
         "publication edges of a container being deleted or an org being erased; no viewer scope reads publications "
@@ -303,14 +304,15 @@ CREATE_NO_BUMP = {
     "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
         "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
     ),
-    "services/principal_lifecycle/user_handover.py::write": "the write of `_give_back_team`, which bumps after the commit",
+    "services/principal_lifecycle/user_handover.py::write": "the writes of `_give_back_team`, which bumps after the commit, and `give_back_item`",
+    "services/principal_lifecycle/user_handover.py::give_back_item": "its callers bump once the items are back, or when one failed: `give_back_handover`, and `give_to_project_owner` of the operator command",
     "services/principal_lifecycle/user_transfer.py::_give_team": "a deleted user's team going to an heir: `transfer_user_ownership` bumps after the commit",
-    "services/principal_lifecycle/user_transfer.py::write": "the write of `_give_team`: `transfer_user_ownership` bumps after the commit",
+    "services/principal_lifecycle/user_transfer.py::write": "the writes of `_give_team`, after which `transfer_user_ownership` bumps, and `_move_item`: process_event bumps after them",
     "api/routes/agent.py::clone_agent_template": AGENT,
     "api/routes/agent.py::create_agent_template": AGENT,
     "modules/agents/service/agent_service.py::_create_once": AGENT,
     "modules/agents/service/agent_service.py::open_agent": AGENT,
-    "modules/agents/service/agent_service.py::update": AGENT,
+    "modules/agents/service/agent_service.py::_update": AGENT,
     "modules/agents/service/agent_service.py::write_agent": AGENT,
     "services/chat_attachments/uploads.py::write_attachment_graph": NEW_RECORD,
     "api/routes/entity.py::write_team": HELPER,

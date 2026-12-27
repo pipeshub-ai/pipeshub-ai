@@ -338,9 +338,9 @@ describe('auth audit lines (HTTP)', function () {
         c.wrongCredentialCount += 1;
         return { ...c };
       },
-      releaseAttempt: async (userId: string, _o: string, reserved: number) => {
+      releaseAttempt: async (userId: string, _o: string, reserved: number, to = 0) => {
         const c = creds[userId];
-        if (c && !c.isBlocked && c.wrongCredentialCount === reserved) c.wrongCredentialCount = 0;
+        if (c && !c.isBlocked && c.wrongCredentialCount === reserved) c.wrongCredentialCount = to;
       },
       claimOtp: async (userId: string, _o: string, hashed: string) => {
         const c = creds[userId];
@@ -390,7 +390,7 @@ describe('auth audit lines (HTTP)', function () {
       // google-auth-library quotes the token it refuses.
       if (idToken.startsWith('eyJ')) throw new Error(`Invalid token signature: ${idToken}`);
       const [, email] = idToken.split('|');
-      return { getPayload: () => (email ? { email, name: 'Nina Newcomer' } : { name: 'Nina Newcomer' }) } as unknown as LoginTicket;
+      return { getPayload: () => (email ? { email, email_verified: true, name: 'Nina Newcomer' } : { name: 'Nina Newcomer' }) } as unknown as LoginTicket;
     }) as any);
     await startApp();
   });
@@ -519,6 +519,27 @@ describe('auth audit lines (HTTP)', function () {
       ]);
     });
 
+    it('a correct password between wrong codes gives a guesser no new attempts; a finished sign-in clears them', async () => {
+      steps = [['password'], ['otp']];
+      const signIn = async (otp: string) => {
+        const token = await initAuth(alice.email);
+        const first = await call('POST', '/authenticate', { method: 'password', credentials: { password: PASSWORD } }, { 'x-session-token': token });
+        if (first.status !== 200) return first;
+        return call('POST', '/authenticate', { method: 'otp', credentials: { otp } }, { 'x-session-token': token });
+      };
+      await giveOtp(alice, '482913');
+      for (let i = 1; i <= 3; i++) {
+        expect((await signIn('000000')).status).to.be.at.least(400);
+        expect(creds[alice._id]!.wrongCredentialCount).to.equal(i);
+      }
+      expect((await signIn('482913')).status).to.equal(200);
+      expect(creds[alice._id]!.wrongCredentialCount).to.equal(0);
+
+      await giveOtp(alice, '482913');
+      for (let i = 0; i < MAX_WRONG_CREDENTIAL_ATTEMPTS; i++) await signIn('000000');
+      expect(creds[alice._id]!.isBlocked, 'the lock is reached').to.equal(true);
+    });
+
     it('T6 a first step whose next-step lookup then fails is still one partial line', async () => {
       steps = [['password'], ['google']];
       const token = await initAuth(alice.email);
@@ -540,7 +561,7 @@ describe('auth audit lines (HTTP)', function () {
       const GOOGLE_CERTS = () => nock('https://www.googleapis.com').get('/oauth2/v1/certs');
       const googleKey = () => privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
       const googleToken = (claims: Rec = {}, key = googleKey()) =>
-        jwt.sign({ iss: 'https://accounts.google.com', aud: 'google-client', email: bob.email, ...claims }, key, {
+        jwt.sign({ iss: 'https://accounts.google.com', aud: 'google-client', email: bob.email, email_verified: true, ...claims }, key, {
           algorithm: 'RS256', keyid: 'g1', ...('exp' in claims ? {} : { expiresIn: '5m' }),
         });
       const anHourAgo = () => Math.floor(Date.now() / 1000) - 3600;
@@ -854,7 +875,7 @@ describe('auth audit lines (HTTP)', function () {
       expectNoPrivateData();
     });
 
-    it('T16 reset via the link: concurrent claim, expired, forged, missing, locked, unknown account', async () => {
+    it('T16 reset via the link: concurrent claim, expired, forged, missing, unknown account; a locked account is let in again', async () => {
       records.length = 0;
       resetLinkClaimed = false;
       await reset(resetToken());
@@ -865,6 +886,8 @@ describe('auth audit lines (HTTP)', function () {
       await reset();
       lock(alice);
       await reset(resetToken());
+      expect(creds[alice._id], 'the lock ends with the reset').to.include({ isBlocked: false, wrongCredentialCount: 0 });
+      lastPasswordChange = null; // a link issued after that reset
       const gone = person('Gone', 'gone@acme.test');
       await reset(resetToken(gone));
       expect(audits()).to.deep.equal([
@@ -872,7 +895,7 @@ describe('auth audit lines (HTTP)', function () {
         { event: 'auth.password_reset.complete', outcome: 'failure', reason: 'token_expired' },
         { event: 'auth.password_reset.complete', outcome: 'failure', reason: 'token_invalid' },
         { event: 'auth.password_reset.complete', outcome: 'failure', reason: 'no_token' },
-        { event: 'auth.password_reset.complete', outcome: 'failure', reason: 'locked', actor: alice._id },
+        { event: 'auth.password_reset.complete', outcome: 'success', actor: alice._id },
         { event: 'auth.password_reset.complete', outcome: 'failure', reason: 'unknown_user', actor: gone._id },
       ]);
     });

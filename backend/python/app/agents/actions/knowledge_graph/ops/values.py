@@ -4,23 +4,15 @@ first, paged by cursor, each with the values that matched."""
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import bisect
-import hmac
 import json
 import logging
 import math
-import os
 import re
 import time
 from dataclasses import dataclass, replace
 from datetime import date
-from hashlib import sha256
 from typing import TYPE_CHECKING, Any
-
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
 from app.agents.actions.knowledge_graph.ops.entity_discovery import (
@@ -42,14 +34,15 @@ from app.agents.actions.knowledge_graph.ops.entity_search import (
     DEADLINE_SECONDS,
     accepted_caveats,
     build_linker,
+    names_look_alikes,
     unlinked_line,
 )
 from app.agents.actions.knowledge_graph.ops.time_range import parse_iso_to_epoch_ms
 from app.agents.actions.knowledge_graph.views import _read_hint
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
-from app.config.constants.service import config_node_constants
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import RecordType
+from app.modules.agents.privacy.ledger import note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.domain.kinds import VALUE_KINDS, EntityKind
@@ -67,9 +60,9 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     EntityAccessError,
     admitted_node_ids,
-    parse_cursor,
     readable_spellings,
 )
+from app.modules.retrieval.listing_cursor import BAD_CURSOR_MSG, CursorSealer
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.turn_filters import turn_window, unwindowed_cursor
 from app.utils.chat_helpers import (
@@ -302,7 +295,7 @@ async def execute_find_records_by_value(
                 bounded_limit, sealer=sealer,
             )
         else:
-            start = resume if isinstance(resume, int) else bisect.bisect_right([_sort_key(h) for h in hits], resume)
+            start = 0 if resume is None else bisect.bisect_right([_sort_key(h) for h in hits], resume)
             try:
                 page, next_cursor, budget_spent = await _readable_page(
                     graph, context, hits, user_id, org_id, start, bounded_limit,
@@ -313,11 +306,10 @@ async def execute_find_records_by_value(
                 # are walked again with only the records the user can read kept, in the same order, so the page is the
                 # one a world without the unreadable hits lists. ``hits`` is every match (a cut-off match failed
                 # above), so nothing is matched again.
-                after = resume if not isinstance(resume, int) else (_sort_key(hits[start - 1]) if start > 0 else None)
                 if readable is None:
                     readable = await _readable_records(graph, sources, user_id, org_id, window)
                 hits = [hit for hit in hits if hit.record_id in readable]
-                start = 0 if after is None else bisect.bisect_right([_sort_key(h) for h in hits], after)
+                start = 0 if resume is None else bisect.bisect_right([_sort_key(h) for h in hits], resume)
                 page, next_cursor, budget_spent = await _readable_page(
                     graph, context, hits, user_id, org_id, start, bounded_limit, sealer=sealer,
                 )
@@ -426,6 +418,8 @@ async def _link_name(
         logger.warning("find_records_by_value: name lookup failed", exc_info=True)
         return [], LOOKUP_FAILED_MSG, ""
     result = linking.results[0]
+    if names_look_alikes(result):
+        note_unnamed(state)
     # A cut-short access check is never mentioned, beside an accepted name or not: only
     # candidates not yet found readable keep a check running, so saying so would hint
     # that unreadable ones exist.
@@ -603,48 +597,27 @@ class _BoundarySealer:
     fails the lookup rather than falling back to a cursor that could skip or reveal."""
 
     def __init__(self, state: Any, org_id: str, user_id: str) -> None:  # noqa: ANN401
-        self._state, self._aad = state, f"{org_id}\x00{user_id}".encode()
-        self._key: bytes | None = None
-
-    async def _aesgcm(self) -> AESGCM:
-        if self._key is None:
-            config_service = self._state.get("config_service")
-            if config_service is None:
-                raise EntityAccessError("no configuration to seal a continuation with")
-            try:
-                keys = await config_service.get_config(config_node_constants.SECRET_KEYS.value, use_cache=True, raise_on_error=True)
-            except Exception as exc:
-                raise EntityAccessError("secret keys read failed") from exc
-            secret = (keys or {}).get("scopedJwtSecret") if isinstance(keys, dict) else None
-            if not secret:
-                raise EntityAccessError("no scopedJwtSecret to seal a continuation with")
-            self._key = hmac.new(str(secret).encode(), _BOUNDARY_KEY_LABEL, sha256).digest()
-        return AESGCM(self._key)
+        self._sealer = CursorSealer(state.get("config_service"), _BOUNDARY_KEY_LABEL, f"{org_id}\x00{user_id}".encode())
 
     async def seal(self, after: tuple[int, int, str]) -> str:
-        nonce = os.urandom(12)
-        plain = json.dumps(list(after), separators=(",", ":")).encode()
-        blob = nonce + (await self._aesgcm()).encrypt(nonce, plain, self._aad)
-        return _SEALED_PREFIX + base64.urlsafe_b64encode(blob).decode("ascii").rstrip("=")
+        return _SEALED_PREFIX + await self._sealer.seal(json.dumps(list(after), separators=(",", ":")).encode())
 
     async def unseal(self, blob: str) -> tuple[int, int, str]:
-        aesgcm = await self._aesgcm()
         try:
-            raw = base64.urlsafe_b64decode(blob + "=" * (-len(blob) % 4))
-            rank, neg_ts, record_id = json.loads(aesgcm.decrypt(raw[:12], raw[12:], self._aad))
-        except (binascii.Error, InvalidTag, ValueError, TypeError) as exc:
+            rank, neg_ts, record_id = json.loads(await self._sealer.unseal(blob))
+        except (ValueError, TypeError) as exc:
             raise ValueError(_BAD_SEALED_CURSOR) from exc
         if not (isinstance(rank, int) and isinstance(neg_ts, int) and isinstance(record_id, str)):
             raise ValueError(_BAD_SEALED_CURSOR)
         return rank, neg_ts, record_id
 
 
-def _parse_resume(cursor: str | None) -> tuple[int, int, str] | int | _SealedAt:
+def _parse_resume(cursor: str | None) -> tuple[int, int, str] | _SealedAt | None:
     """Where a page starts: after the ``"<sortTs>:<recordId>"`` (first tier) or
     ``"r<rank>:<sortTs>:<recordId>"`` this tool prints, so records changed between pages
     neither repeat nor get skipped by a shifted position; after the sealed key of
-    ``"s<base64url>"``, where a walk over readable records stopped before it listed one;
-    or a plain position, as other listings print one."""
+    ``"s<base64url>"``, where a walk over readable records stopped before it listed one.
+    None without a cursor: the first page. Anything else is refused."""
     text = (cursor or "").strip()
     if text[:1] == _SEALED_PREFIX and len(text) > 1 and re.fullmatch(r"[A-Za-z0-9_-]+", text[1:]):
         return _SealedAt(text[1:])
@@ -654,7 +627,9 @@ def _parse_resume(cursor: str | None) -> tuple[int, int, str] | int | _SealedAt:
     head, sep, record_id = text.partition(":")
     if sep and record_id and head.lstrip("-").isdigit():
         return 0, -int(head), record_id
-    return parse_cursor(cursor)
+    if cursor:
+        raise ValueError(BAD_CURSOR_MSG)
+    return None
 
 
 class _WalkUnfinished(Exception):

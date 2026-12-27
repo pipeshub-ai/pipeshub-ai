@@ -87,12 +87,16 @@ class Graph:
         self.processor_orgs: list[str] = []
         self.forgotten: list[str] = []
         self.forget_error: Exception | None = None
+        self.links = [ORG]
 
     async def get_document(self, key, collection, **_kw) -> object:
         self.read_in.append(current_org_id())
         if isinstance(self.app, Exception):
             raise self.app
         return self.app
+
+    async def get_edges_to_node(self, *_a: object, **_kw: object) -> list:
+        return [{"from_id": org} for org in self.links]
 
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None, **_kw) -> list:
         assert filters == {"connectorId": CONNECTOR}
@@ -357,9 +361,11 @@ def test_passes_back_off_to_an_hour() -> None:
     assert [retry_delay_ms(n) for n in range(6)] == [RETRY_MS * 2 ** n for n in range(4)] + [RETRY_CAP_MS] * 2
 
 
+@pytest.mark.parametrize("names", ["org2", None])
 @pytest.mark.asyncio
-async def test_an_intent_never_sweeps_or_settles_another_orgs_connector() -> None:
-    graph = Graph(app={"_key": CONNECTOR, "orgId": "org2", "status": "DELETING"})
+async def test_an_intent_never_sweeps_or_settles_another_orgs_connector(names: str | None) -> None:
+    graph = Graph(app={"_key": CONNECTOR, "orgId": names, "status": "DELETING"})
+    graph.links = [ORG, "org2"]
     config = await recorded(age_ms=STALE_MS - 1)
     assert await sweeper(graph, config).tick() == {}
     assert graph.swept_in == [] and intent(config) is not None

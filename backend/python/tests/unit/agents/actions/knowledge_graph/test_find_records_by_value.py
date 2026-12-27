@@ -15,9 +15,11 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import values
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.named_entities.linking.candidates import Candidate, CandidateSource
 from app.modules.named_entities.linking.service import Linking, LinkResult, LinkStatus
 from app.modules.retrieval.entity_permissions import EntityAccessContext
+from app.modules.retrieval.listing_cursor import BAD_CURSOR_MSG
 from app.modules.retrieval.selection_scope import SelectionScope
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.support.log_capture import assert_text_free
@@ -150,7 +152,7 @@ async def test_pages_run_to_the_end_without_repeats_or_gaps(env: AsyncMock) -> N
     assert cursor is None and "That was the last page." in bodies[-1]
     assert 'knowledgegraph__find_records_by_value(amount_min=50000, currency="USD", cursor="9981:r019")' in bodies[0]
 
-    ok, body = await values.execute_find_records_by_value(_state(graph), amount_min=50_000, currency="USD", cursor="45")
+    ok, body = await values.execute_find_records_by_value(_state(graph), amount_min=50_000, currency="USD", cursor="9956:r044")
     assert (ok, body) == (True, values.NO_FURTHER_RECORDS_MSG)
 
 
@@ -176,7 +178,7 @@ async def test_the_cursor_is_a_position_and_later_pages_check_only_their_own_win
     readable = {f"r{i:03}" for i in range(0, 3000, 2)}
     graph = _graph(rows, readable)
 
-    ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"], cursor="2400")
+    ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"], cursor="7601:r2399")
 
     assert ok and _listed(body) == [f"r{i:03}" for i in range(2400, 2440, 2)]
     assert _cursor(body) == "7562:r2438"
@@ -249,14 +251,15 @@ async def test_limit_is_bounded_and_a_non_default_one_is_kept_in_the_continue_ca
     assert ("limit=" in body) is (shown != 20)
 
 
-async def test_a_paraphrased_cursor_envelope_is_accepted_and_garbage_is_refused(env: AsyncMock) -> None:
+async def test_a_cursor_no_page_printed_is_refused(env: AsyncMock) -> None:
     graph = _graph(_rows(30))
     envelope = base64.b64encode(json.dumps({"offset": 20}).encode()).decode()
-    ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"], cursor=envelope)
-    assert ok and _listed(body)[0] == "r020"
-    for bad in ("x", "-1"):
-        ok, message = await values.execute_find_records_by_value(_state(graph), kinds=["date"], cursor=bad)
-        assert not ok and "Invalid cursor" in message
+    refused = {
+        await values.execute_find_records_by_value(_state(graph), kinds=["date"], cursor=bad)
+        for bad in ("x", "-1", "20", '{"offset": 20}', envelope)
+    }
+    assert refused == {(False, BAD_CURSOR_MSG)}
+    graph.get_records_for_named_entities.assert_not_called()
 
 
 async def test_an_unknown_kind_points_to_record_types(env: AsyncMock) -> None:
@@ -570,7 +573,9 @@ async def test_an_ambiguous_name_lists_who_it_may_be_and_lists_no_records(
 ) -> None:
     _linker(monkeypatch, "ambiguous", namesakes=[_candidate("p-1", "Sam Lee", "person"), _candidate("p-2", "Sam Ito", "person")])
     graph = _graph(_rows(3))
-    ok, body = await values.execute_find_records_by_value(_state(graph), name="Sam", amount_min=1)
+    state = _state(graph)
+    ok, body = await values.execute_find_records_by_value(state, name="Sam", amount_min=1)
+    assert sources_read_of_state(state) == {"recordIds": [], "complete": False}
     assert not ok and "Sam Lee" in body and "Sam Ito" in body
     assert 'pass its id as entity_ids: Sam Lee: "p-1"; Sam Ito: "p-2"' in body
     graph.get_records_for_named_entities.assert_not_called()
@@ -822,7 +827,6 @@ async def test_a_listing_without_a_date_window_is_not_ranked(env: AsyncMock) -> 
     # even when its first part is a number.
     ("9981:a:b", (0, -9981, "a:b")),
     ("9981:2:abc", (0, -9981, "2:abc")),
-    ("40", 40),
 ])
 def test_a_cursor_resumes_in_its_tier(cursor: str, resume: object) -> None:
     assert values._parse_resume(cursor) == resume

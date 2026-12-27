@@ -35,9 +35,12 @@ import {
   appendEntityEvent,
   EventType,
   type Event,
+  type ProjectCollection,
 } from '../services/entity_events.service';
+import { passOnConversations } from '../services/principal-deletion.service';
 import {
   pickHeir,
+  projectCollections,
   settleProjectsForDataDelete,
 } from '../services/user-lifecycle.service';
 
@@ -47,6 +50,9 @@ const STAMP_BATCH = 500;
 const DAY_MS = 24 * 3600_000;
 /** After this many requests a failing purge is asked again only once a day. */
 const MAX_FAST_ATTEMPTS = 10;
+
+/** An erasure that started and whose first request is not stored yet: it is due at once, and has no answer. */
+const NOT_SENT = { requestedAt: 0 } as const;
 
 /** Where the connectors service writes its answer to a `userPurged` event. */
 export const purgeResultKey = (orgId: string, userId: string): string =>
@@ -108,10 +114,16 @@ export interface UserPurgeDeps {
     userId: string,
     stored: string | null,
   ) => Promise<string | null>;
+  /** Collections of the projects that were handed over (`projectCollections`), for the event. */
+  projectCollections: (
+    user: UserDto,
+  ) => Promise<{ projectCollections?: ProjectCollection[] }>;
   users: () => Pick<
     UserRepository,
     | 'stampDeletedAt'
     | 'listPurgeDue'
+    | 'getAny'
+    | 'holdRemoved'
     | 'setPurgeState'
     | 'hardDeleteIfStillDeleted'
   >;
@@ -121,8 +133,11 @@ export interface UserPurgeDeps {
     deletedAt: Date,
     signal?: AbortSignal,
   ) => Promise<void>;
-  /** Up to `limit` live chats of the person that are someone else's now. */
-  chatsTakenFrom: (
+  /**
+   * Hands over the person's chats that others can open, where the removal did not, and names the live ones that outlive
+   * them: someone else's now (up to `limit`) or left as they are. Can run again.
+   */
+  settleChats: (
     orgId: string,
     userId: string,
     limit: number,
@@ -133,8 +148,23 @@ export interface UserPurgeDeps {
 /** More chats than this are not named in an event: without the list the made files of every chat stay. */
 export const PASSED_ON_CHATS_MAX = 20_000;
 
-/** Chats and search history go to their own purge, then activities, the calls made with their tokens, used reset links,
- * their revoked access tokens, sign-ins (refresh-token families), picture and Slack links. */
+/** The person's chats nobody else can open go to their own purge. Again a hand-over first, for a request sent before it. */
+export async function eraseOwnChats(
+  orgId: string,
+  userId: string,
+  deletedAt: Date,
+): Promise<void> {
+  const left = await passOnConversations(orgId, userId);
+  await getConversationRepository().softDeleteByOwner(
+    orgId,
+    userId,
+    deletedAt.getTime(),
+    left,
+  );
+}
+
+/** Chats and search history go to their own purge (but for chats a project's people still open), then activities, the calls
+ * made with their tokens, used reset links, their revoked access tokens, sign-ins (refresh-token families), picture and Slack links. */
 export async function eraseUserDocs(
   user: UserDto,
   deletedAt: Date,
@@ -147,6 +177,9 @@ export async function eraseUserDocs(
   // The admin chose to delete their data: shared projects go to the heir, private ones are deleted.
   if (user.purge?.deleteData && user.purge.heirUserId) {
     stillOurs();
+    // Before the private projects go with every chat still in them.
+    await passOnConversations(orgId, userId);
+    stillOurs();
     await settleProjectsForDataDelete(
       orgId,
       userId,
@@ -155,11 +188,7 @@ export async function eraseUserDocs(
     );
   }
   stillOurs();
-  await getConversationRepository().softDeleteByOwner(
-    orgId,
-    userId,
-    deletedAt.getTime(),
-  );
+  await eraseOwnChats(orgId, userId, deletedAt);
   stillOurs();
   await getSemanticSearchRepository().deleteVisible(orgId, userId, {
     owned: true,
@@ -190,10 +219,19 @@ const defaultDeps = (
   unitOfWork: () => createUnitOfWork(isReplicaSet()),
   atomicUnits: () => unitsAreAtomic(isReplicaSet()),
   heirOf: (orgId, userId, stored) => pickHeir(orgId, userId, stored),
+  projectCollections: async (user) => {
+    const { orgId, _id, purge } = user;
+    const all = await projectCollections(orgId, purge);
+    // Nothing waits for the person any more: what is still theirs goes to the heir.
+    const others = all.projectCollections?.filter((c) => c.ownerUserId !== _id);
+    return others?.length ? { projectCollections: others } : {};
+  },
   users: getUserRepository,
   eraseDocs: eraseUserDocs,
-  chatsTakenFrom: (orgId, userId, limit) =>
-    getConversationRepository().listTakenFrom(orgId, userId, limit),
+  settleChats: async (orgId, userId, limit) => [
+    ...(await passOnConversations(orgId, userId)),
+    ...(await getConversationRepository().listTakenFrom(orgId, userId, limit)),
+  ],
   hooks: installed,
 });
 
@@ -251,6 +289,20 @@ export function createUserPurgeTask(
 ): JanitorTask {
   const deps = { ...defaultDeps(kv), ...overrides };
 
+  /** The page was read once, for many people: someone restored since keeps their chats. */
+  const stillRemoved = async (
+    user: UserDto,
+    deletedAt: Date,
+  ): Promise<boolean> => {
+    const now = await deps.users().getAny(user.orgId, user._id);
+    return (
+      now?.isDeleted === true &&
+      now.deletedAt !== undefined &&
+      new Date(now.deletedAt).getTime() === deletedAt.getTime()
+    );
+  };
+
+  /** Null, with nothing changed, once the account is no longer removed at `deletedAt`. */
   const purgeEvent = async (
     user: UserDto,
     deletedAt: Date,
@@ -258,14 +310,11 @@ export function createUserPurgeTask(
     dryRun: boolean,
     requestedAt: number,
     connectorDeletes?: string[],
-  ): Promise<Event> => {
+  ): Promise<Event | null> => {
+    if (!dryRun && !(await stillRemoved(user, deletedAt))) return null;
     const passedOnChats = dryRun
       ? undefined
-      : await deps.chatsTakenFrom(
-          user.orgId,
-          user._id,
-          PASSED_ON_CHATS_MAX + 1,
-        );
+      : await deps.settleChats(user.orgId, user._id, PASSED_ON_CHATS_MAX + 1);
     return {
       eventType: EventType.PurgeUserEvent,
       timestamp: Date.now(),
@@ -274,6 +323,7 @@ export function createUserPurgeTask(
         userId: user._id,
         email: user.email,
         heirUserId,
+        ...(await deps.projectCollections(user)),
         deletedAt: deletedAt.getTime(),
         dryRun,
         requestedAt,
@@ -385,6 +435,32 @@ export function createUserPurgeTask(
     });
   };
 
+  /**
+   * Marks the erasure as started on the state as it is stored now, not on the page's: a delete that was repeated since
+   * the page was read may have added projects to it. Returns that state; null, with nothing written, when the account is
+   * no longer removed at `deletedAt`, was asked for meanwhile, or has another heir by now: the next run reads it anew.
+   */
+  const start = (
+    ctx: JanitorContext,
+    { orgId, _id: userId, purge }: UserDto,
+    deletedAt: Date,
+  ): Promise<UserPurgeState | null> =>
+    deps.unitOfWork().run(async (tx) => {
+      ctx.signal?.throwIfAborted();
+      const users = deps.users();
+      const stored = await users.holdRemoved(orgId, userId, deletedAt, tx);
+      if (
+        !stored ||
+        stored.requestedAt !== undefined ||
+        stored.heirUserId !== purge?.heirUserId
+      )
+        return null;
+      const next = { ...stored, ...NOT_SENT };
+      return (await users.setPurgeState(orgId, userId, deletedAt, next, tx))
+        ? stored
+        : null;
+    });
+
   /** One person's next step; returns what it counts as. */
   const advance = async (
     ctx: JanitorContext,
@@ -419,26 +495,34 @@ export function createUserPurgeTask(
         return 'skipped';
       }
       stillOurs();
+      // Stored before a chat of theirs changes hands: from here on a restore is refused, as one that found their chats
+      // with someone else could not give them back. When this stops before the request, the next run goes on from here.
+      const stored = ctx.task.dryRun
+        ? purge
+        : await start(ctx, user, deletedAt);
+      if (!stored) return 'skipped';
+      const started = { ...user, purge: { ...stored, ...NOT_SENT } };
       const event = await purgeEvent(
-        user,
+        started,
         deletedAt,
         heir,
         ctx.task.dryRun,
         now,
       );
+      if (!event) return 'skipped';
       if (ctx.task.dryRun) {
         await deps.appendEvent(event);
         return 'waiting';
       }
       const requested = await request(
         ctx,
-        user,
+        started,
         deletedAt,
         {
-          ...purge,
+          ...stored,
           heirUserId: heir,
           requestedAt: now,
-          attempts: (purge.attempts ?? 0) + 1,
+          attempts: (stored.attempts ?? 0) + 1,
         },
         event,
       );
@@ -449,6 +533,7 @@ export function createUserPurgeTask(
     // An answer that does not name its request counts until a request is sent after it.
     const answer =
       result &&
+      purge.requestedAt !== NOT_SENT.requestedAt &&
       (result.requestedAt === undefined
         ? (result.at ?? 0) !== purge.retriedAnswerAt
         : result.requestedAt === purge.requestedAt)
@@ -516,7 +601,18 @@ export function createUserPurgeTask(
       answer && answer.requestedAt === undefined
         ? { retriedAnswerAt: answer.at ?? 0 }
         : {};
-    await request(
+    const event = await purgeEvent(
+      user,
+      deletedAt,
+      heir,
+      false,
+      now,
+      // From the stored answer even when it answers an earlier request: the connectors it sent to deletion were sent
+      // all the same, and without them a delete that failed reads as one still running.
+      Array.isArray(result?.deleting) ? result.deleting.map(String) : undefined,
+    );
+    if (!event) return 'skipped';
+    const requested = await request(
       ctx,
       user,
       deletedAt,
@@ -528,20 +624,9 @@ export function createUserPurgeTask(
         ...(answer?.error ? { lastError: answer.error } : {}),
         ...retried,
       },
-      await purgeEvent(
-        user,
-        deletedAt,
-        heir,
-        false,
-        now,
-        // From the stored answer even when it answers an earlier request: the connectors it sent to deletion were sent
-        // all the same, and without them a delete that failed reads as one still running.
-        Array.isArray(result?.deleting)
-          ? result.deleting.map(String)
-          : undefined,
-      ),
+      event,
     );
-    return 'waiting';
+    return requested ? 'waiting' : 'skipped';
   };
 
   return {

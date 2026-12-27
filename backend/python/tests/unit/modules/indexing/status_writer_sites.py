@@ -91,6 +91,7 @@ SITES: dict[tuple[str, str, str], str] = {
     ("services/messaging/kafka/handlers/entity.py", "EntityEventService._handle_app_disabled", "reset_indexing_status_for_connector"): STATUS_VAR,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_message_abandoned", "compare_and_set_indexing_status"): CAS,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._note_outage_wait", "update_node_fields_if_match"): NO_RUN_FIELDS,  # the waiting text and queue time, only while the record is still QUEUED
+    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._set_aside", "update_node_fields_if_match"): QUEUE,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._defer_for_rate_limit", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._index_from_blob._fail", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._refuse_too_large", "__update_document_status"): FAILED,
@@ -138,10 +139,13 @@ TX_OWNERS: dict[tuple[str, str], tuple[str, str]] = {
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_records_moved"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.restore_trashed_records"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_records_detached_from_parent"): (RETRY, "itself"),
+    # after a crash: the feed whose "removed" entry led to it, or the undecided list, which moves on only after this write
+    ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.forget_record_place"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._detach_live_children"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.batch_upsert_records"): (RETRY, "itself"),
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.restore_records"): (DELEGATE, "the caller of the transaction store"),
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.batch_upsert_records"): (DELEGATE, "the caller of the transaction store"),
+    ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore._keep_content_stored_since"): (DELEGATE, "the caller of batch_upsert_records or upsert_record_under_parent, its only callers, each listed here"),
     # an empty conditional write that locks the record for the classify write (modules/transformers/graphdb.py)
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.lock_record_if_present"): (DELEGATE, "the caller of the transaction store"),
     ("connectors/core/sql/sync_lifecycle.py", "SqlSyncLifecycleMixin._move_renamed_tables"): (EXECUTE, "sync_lifecycle.py execute_in_transaction"),

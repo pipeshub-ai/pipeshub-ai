@@ -42,8 +42,8 @@ interface ComposerDraftControls {
   markSent: () => SentFrom;
   /**
    * The send did not go through: keep `text` as the draft again. False when the box is not for it by now: it holds a
-   * question being edited, or shows another conversation. In the second case the text (with its `quote`) is the first
-   * one's draft, before what was typed there since.
+   * question being edited, or shows another conversation. The text (with its `quote`) is then the draft of the
+   * conversation it was sent from, before what was typed there since; after an edit it is put back in the box.
    */
   unmarkSent: (text: string, from?: SentFrom, quote?: DraftQuote) => boolean;
   /** What the box holds with a refused `text` back in it: before `since`, after refused texts that were sent earlier. */
@@ -92,6 +92,9 @@ export function useComposerDraft({
   const sentFromRef = useRef<SentFrom | null>(null);
   const sentCountRef = useRef(0);
   const putBackRef = useRef<PutBack[]>([]);
+  // Text that came back while a question was being edited, for the box once the edit is over.
+  // `since`: what was typed after it was sent; `draft`: both joined, as the stored draft has them when it could be stored.
+  const heldRef = useRef<{ key: string; text: string; since: string; draft: string; quote?: DraftQuote } | null>(null);
   const canSave = useCallback(() => !pausedRef.current && !sentRef.current, []);
   const lastRef = useRef<{ key: string | null; slotId: string | null } | null>(null);
   // The last user seen, kept across a signed-out gap so A -> signed out -> B is
@@ -114,6 +117,7 @@ export function useComposerDraft({
       ownerKeyRef.current = draftKey;
       if (sentFromRef.current?.key === leavingKey) sentFromRef.current.key = draftKey;
       putBackRef.current = putBackRef.current.map((item) => (item.key === leavingKey ? { ...item, key: draftKey } : item));
+      if (heldRef.current?.key === leavingKey) heldRef.current.key = draftKey;
       if (canSave()) persist(draftKey, messageRef.current);
       return;
     }
@@ -141,6 +145,20 @@ export function useComposerDraft({
   useEffect(() => {
     if (message !== '' || quotedExcerpt) sentRef.current = false;
   }, [message, quotedExcerpt]);
+
+  useEffect(() => {
+    const held = heldRef.current;
+    if (paused || !held) return;
+    heldRef.current = null;
+    // In another conversation by now: it is that one's stored draft.
+    if (held.key !== ownerKeyRef.current) return;
+    const stored = loadDraftFields(held.key);
+    // Storage may have refused the draft (full, or a text too long to keep): the older one there has not got the text.
+    const back = stored.text.includes(held.text) ? stored.text : held.draft;
+    setMessage((current) => (!current || current === held.since ? back : `${held.text}\n${current}`));
+    setQuotedExcerpt?.((current) => current ?? stored.quotedExcerpt ?? held.quote?.excerpt ?? null);
+    setQuotedExcerptTruncated?.((current) => current || stored.quotedExcerptTruncated || Boolean(held.quote?.truncated));
+  }, [paused, setMessage, setQuotedExcerpt, setQuotedExcerptTruncated]);
 
   useEffect(() => {
     const key = ownerKeyRef.current;
@@ -191,14 +209,26 @@ export function useComposerDraft({
     if (from) {
       putBackRef.current = [...putBackRef.current, { key: from.key, order: from.order, text }].sort((a, b) => a.order - b.order);
     }
-    if (from?.key && from.key !== key) {
+    if (from?.key && (from.key !== key || pausedRef.current)) {
       // Never kept for one person once another is signed in.
       if (from.userId === knownUserRef.current) {
         const since = loadDraftFields(from.key);
-        saveDraft(from.key, withPutBack(since.text, text, from), {
+        const held = heldRef.current?.key === from.key ? heldRef.current : null;
+        const before = held && !since.text.includes(held.text) ? held.draft : since.text;
+        const joined = withPutBack(before, text, from);
+        saveDraft(from.key, joined, {
           excerpt: quote?.excerpt || since.quotedExcerpt,
           truncated: quote?.excerpt ? quote.truncated : since.quotedExcerptTruncated,
         });
+        if (from.key === key) {
+          heldRef.current = {
+            key,
+            text: held ? withPutBack(held.text, text, from) : text,
+            since: held ? held.since : since.text,
+            draft: joined,
+            quote: quote?.excerpt ? quote : held?.quote,
+          };
+        }
       }
       return false;
     }

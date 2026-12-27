@@ -85,6 +85,8 @@ _REF = re.compile(r"^passage:([A-Za-z0-9][A-Za-z0-9_.:-]*):(\d+)-(\d+)$")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 Outcome = Literal["results", "none", "incomplete", "off"]
+# When a passage was said: ``[start, end)`` in epoch milliseconds, either end open (None).
+SaidPeriod = tuple[int | None, int | None]
 
 
 class PacketUnavailable(MemoryUnavailable):
@@ -138,6 +140,8 @@ class SearchFound:
     candidates: tuple[PacketCandidate, ...]
     # The index vouched for the whole search (caught up, every leg ran): only then may finding nothing be "none".
     complete: bool = True
+    # Candidates said outside the period the search asked for (a period never empties a result on its own).
+    outside: frozenset[PacketCandidate] = frozenset()
 
 
 class PacketHost(Protocol):
@@ -155,8 +159,9 @@ class PacketHost(Protocol):
 
 
 class PacketSearch(Protocol):
-    async def search(self, query: str, seq: int, limit: int) -> SearchFound:
-        """The person's passages best matching ``query``, best first, at most ``limit``. Raises ``PacketUnavailable``."""
+    async def search(self, query: str, seq: int, limit: int, *, said: SaidPeriod | None = None) -> SearchFound:
+        """The person's passages best matching ``query``, best first, at most ``limit``; with ``said``, those said in
+        that period first. Raises ``PacketUnavailable``."""
         ...
 
 
@@ -179,12 +184,14 @@ def _day(said_at_ms: int, zone: tzinfo | None) -> str:
         return "unknown"
 
 
-def render_passage(passage: Passage, zone: tzinfo | None = None) -> str:
-    """One passage as the model reads it: the day it was said, whose words, where they came from, and the words."""
+def render_passage(passage: Passage, zone: tzinfo | None = None, *, outside: bool = False) -> str:
+    """One passage as the model reads it: the day it was said, whose words, where they came from, and the words.
+    ``outside``: said outside the period a search asked for."""
     speaker = "user" if passage.speaker == "user" else "assistant"
     origin = "typed" if passage.origin == "typed" else "not recorded"
+    period = ' period="outside"' if outside else ""
     return (
-        f'<passage said="{_day(passage.said_at_ms, zone)}" speaker="{speaker}" origin="{origin}">'
+        f'<passage said="{_day(passage.said_at_ms, zone)}" speaker="{speaker}" origin="{origin}"{period}>'
         f"{_escape(passage.text)}</passage>"
     )
 
@@ -196,14 +203,17 @@ class Packet:
     truncated: bool
 
 
-def choose(passages: Sequence[Passage], budget: int = PACKET_TOKENS, zone: tzinfo | None = None) -> Packet:
-    """Whole passages within ``budget`` tokens: the person's own words first, each group in rank order; then shown in
-    the order they were said. A passage too long for what is left is skipped, never cut."""
+def choose(
+    passages: Sequence[Passage], budget: int = PACKET_TOKENS, zone: tzinfo | None = None, *,
+    header: str = PACKET_HEADER, outside: frozenset[PacketCandidate] = frozenset(),
+) -> Packet:
+    """Whole passages within ``budget`` tokens, ``header`` included: the person's own words first, each group in rank
+    order; then shown in the order they were said. A passage too long for what is left is skipped, never cut."""
     ranked = [p for p in passages if p.speaker == "user"] + [p for p in passages if p.speaker != "user"]
-    used = dense_tokens(PACKET_HEADER)
+    used = dense_tokens(header)
     kept: list[Passage] = []
     for passage in ranked:
-        cost = dense_tokens(render_passage(passage, zone)) + 1
+        cost = dense_tokens(render_passage(passage, zone, outside=passage.candidate in outside)) + 1
         if used + cost > budget:
             continue
         kept.append(passage)
@@ -279,6 +289,7 @@ class MemoryPacketStep:
         log: HarnessLog,
         deadline_s: float = DEADLINE_S,
         budget: int = PACKET_TOKENS,
+        candidates: int = SEARCH_LIMIT,
     ) -> None:
         self._host = host
         self._search = search
@@ -288,6 +299,7 @@ class MemoryPacketStep:
         self._log = log
         self._deadline_s = deadline_s
         self._budget = budget
+        self._candidates = candidates
 
     async def run(self, input_text: str) -> JsonValue:
         return await self.run_after_notes(input_text, ())
@@ -306,7 +318,7 @@ class MemoryPacketStep:
         seq = await self._host.probe()
         if seq is None:
             return packet_slot("off", self._run_id)
-        found = await self._search.search(packet_query(input_text, self._previous), seq, SEARCH_LIMIT)
+        found = await self._search.search(packet_query(input_text, self._previous), seq, self._candidates)
         given = [c for ref in noted_refs if (c := PacketCandidate.of_ref(ref)) is not None]
         # A passage is left out when an earlier note gave its words (the same span or one holding it); another span of the
         # same message still may be given.
@@ -369,6 +381,7 @@ class MemoryPacketResolver:
 
 __all__ = [
     "DEADLINE_S",
+    "GivenPassages",
     "NONE_NOTE",
     "PACKET_HEADER",
     "PACKET_HEADER_REF",
@@ -387,6 +400,7 @@ __all__ = [
     "PacketUnavailable",
     "RoutedNoteResolver",
     "Passage",
+    "SaidPeriod",
     "SearchFound",
     "choose",
     "gave_passages",
@@ -472,6 +486,21 @@ class PacketContextHost:
 
     def __getattr__(self, name: str) -> object:
         return cast("object", getattr(self._inner, name))
+
+
+class GivenPassages:
+    """A run's ``NoteResolver``, noting into ``given`` each passage a request's notes were resolved with, so
+    ``recall_memories`` does not serve it again. Only once the whole request's resolution succeeded: when any resolver
+    fails, the kernel renders every note of the request unavailable, and nothing is noted."""
+
+    def __init__(self, inner: NoteResolver, given: set[str]) -> None:
+        self._inner = inner
+        self._given = given
+
+    async def resolve(self, refs: Sequence[str]) -> Mapping[str, str]:
+        texts = await self._inner.resolve(refs)
+        self._given.update(ref for ref in texts if ref.startswith(PASSAGE_PREFIX))
+        return texts
 
 
 class RoutedNoteResolver:

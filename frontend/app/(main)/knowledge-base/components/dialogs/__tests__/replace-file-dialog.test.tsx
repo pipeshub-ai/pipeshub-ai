@@ -67,6 +67,16 @@ describe.each([
     expect(save().disabled).toBe(true);
   });
 
+  it('takes only its own extension for a type with no list of its own, not a PDF', () => {
+    render(dialog({ ...ITEM, extension: 'xml' } as KnowledgeHubNode));
+    choose(file('new.pdf', 'application/pdf', 1));
+    expect(screen.getByRole('alert').textContent).toBe(testI18n.t('kb.replaceFileWrongType', { extension: 'xml' }));
+
+    choose(file('new.xml', 'text/xml', 1));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(save().disabled).toBe(false);
+  });
+
   it('clears the message once a good file is chosen, and replaces with it', () => {
     render(dialog());
     choose(file('notes.docx', 'application/msword', 1));

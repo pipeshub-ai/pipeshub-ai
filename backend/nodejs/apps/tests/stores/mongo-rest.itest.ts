@@ -78,6 +78,7 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
     projects: scoped(new MongoProjectRepository(), new OrgLedger(), {
       create: 0,
       list: 0,
+      listWithLinkedKb: 0,
       listWithLinkedKbForMember: 0,
       removeUserFromAll: 0,
       listAccessibleIds: 0,
@@ -99,6 +100,21 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
     transactional: rsAvailable,
     newId: () => new mongoose.Types.ObjectId().toString(),
     asNewOrg: (_ids, fn) => fn(),
+    whileSaving: async (save, meanwhile) => {
+      // Between the load and the save of the write.
+      const real = Project.prototype.save as (...a: unknown[]) => Promise<unknown>;
+      const stub = sinon.stub(Project.prototype, 'save').callsFake(async function (this: InstanceType<typeof Project>, ...args: unknown[]) {
+        // The other write may be a save too.
+        stub.restore();
+        expect(await meanwhile(), 'the other write goes through').to.not.equal(null);
+        return real.apply(this, args);
+      } as never);
+      try {
+        return await save();
+      } finally {
+        stub.restore();
+      }
+    },
     failCredentialWrites: async () => {
       const stub = sinon.stub(UserCredentials.prototype, 'save').rejects(new Error('credential write refused'));
       return async () => stub.restore();
@@ -322,6 +338,27 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
         expect(await leftOf(ids)).to.deep.equal({ ...none, users: 1 });
       }
     });
+  });
+
+  it('adds no member with ownerUserId when the project passes on between the read and the save', async () => {
+    const repo = new MongoProjectRepository();
+    const [org, owner, next, member] = Array.from({ length: 4 }, () => new mongoose.Types.ObjectId().toHexString()) as [string, string, string, string];
+    const p = await repo.create(org, owner, { name: 'Passed on', tools: [] });
+    const find = Project.findOne.bind(Project) as (...args: unknown[]) => Promise<unknown>;
+    const read = sinon.stub(Project, 'findOne').callsFake((async (...args: unknown[]) => {
+      read.restore(); // only this read is held up: what asks again after the save is the store's own
+      const found = await find(...args);
+      await repo.transferOwner(org, owner, next, [p._id]);
+      return found;
+    }) as never);
+    try {
+      const rows = [{ principalId: member, principalType: 'user' as const, role: 'viewer' as const }];
+      expect(await inOrg(org, () => repo.upsertMembers(p._id, rows, owner, { ownerUserId: owner }))).to.equal(null);
+    } finally {
+      read.restore();
+    }
+    const now = await inOrg(org, () => repo.getLive(p._id));
+    expect([now?.userId, now?.members]).to.deep.equal([next, []]);
   });
 
   it('lists a legacy project-wide pin first for the owner only', async () => {

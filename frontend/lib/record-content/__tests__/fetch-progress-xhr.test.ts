@@ -82,6 +82,9 @@ class FakeXhr {
   addEventListener(type: string, fn: (e: unknown) => void) {
     if (type === 'progress') this.listeners.push(fn);
   }
+  removeEventListener(type: string, fn: (e: unknown) => void) {
+    if (type === 'progress') this.listeners = this.listeners.filter((l) => l !== fn);
+  }
   getAllResponseHeaders() {
     return this.conf?.etag ? `etag: ${this.conf.etag}\r\n` : '';
   }
