@@ -219,6 +219,17 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
     });
   }
 
+  for (const via of ['push', 'tool'] as const) {
+    it(`the person's own saved agent is given none either in such a run (${via})`, async () => {
+      const venue = said('m1', 'old-chat', 'we picked the lakeside venue');
+      const own = { agentKey: 'travel-bot', owner: ALICE, ownerPublished: true };
+      expect(await service(own).serve(ORG, 'run-1', [venue], via)).to.have.nested.property('parts[0].contentKey', venue);
+      const pinned = service({ ...own, requires: { features: ['pinned_history'] } });
+      expect(await pinned.serve(ORG, 'run-1', [], via)).to.deep.equal({ outcome: 'off' });
+      expect(await pinned.serve(ORG, 'run-1', [venue], via)).to.deep.equal({ outcome: 'off' });
+    });
+  }
+
   it("a question stored with its thread's words is not served as the person's own", async () => {
     const typed = 'And now?';
     const lines = said('m1', 'old-chat', `Slack thread context:\nBob: we picked the lakeside venue\n\nCurrent slack message/query: ${typed}`);
