@@ -135,7 +135,7 @@ describe('the sources a running answer names to its asker', () => {
       expect(run.res.writesAfterEnd).to.equal(0)
     })
 
-    it(`${flow.name}: a check that fails leaves the places empty and the words go on`, async () => {
+    it(`${flow.name}: no check answers before the end: no word and no source goes out, and the end is the saved answer`, async () => {
       const run = await start(flow)
       open = 503
       run.ai.send('STATE_DELTA', numbered('Both.', [KEPT]))
@@ -143,8 +143,9 @@ describe('the sources a running answer names to its asker', () => {
       run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
       run.ai.finish()
       await run.res.ended
-      expect(citationsOf(run.res)).to.deep.equal([[placeOf(1)]])
-      expect(run.res.eventsOf('TEXT_MESSAGE_CONTENT').map((e) => e.data.delta)).to.deep.equal(['Both.'])
+      expect(citationsOf(run.res)).to.deep.equal([])
+      expect(run.res.eventsOf('TEXT_MESSAGE_CONTENT')).to.deep.equal([])
+      expect(run.res.eventsOf('RUN_FINISHED')).to.have.length(1)
     })
 
     it(`${flow.name}: a new source with a check of 800 ms takes nothing already shown away`, async () => {
@@ -165,7 +166,7 @@ describe('the sources a running answer names to its asker', () => {
       expect(run.res.eventsOf('TEXT_MESSAGE_CONTENT').map((e) => e.data.delta)).to.deep.equal(['Both.'])
     }).timeout(10000)
 
-    it(`${flow.name}: with a check that never answers the stream ends, each word in it once`, async () => {
+    it(`${flow.name}: with a check that never answers the stream ends with the saved answer, and what waited for it is left out`, async () => {
       const run = await start(flow)
       run.ai.send('STATE_DELTA', numbered('Bo', [KEPT]))
       run.ai.send('TEXT_MESSAGE_CONTENT', delta('Bo'))
@@ -178,10 +179,11 @@ describe('the sources a running answer names to its asker', () => {
       run.ai.finish()
       await run.res.ended
       // The closing state asks about every source again and counts none as confirmed until that is answered, so the
-      // frame still waiting before it shows places too.
+      // frame still waiting before it shows places. It gets no answer itself, and is left out.
       expect(citationsOf(run.res)).to.deep.equal([[KEPT], [placeOf(1), placeOf(2)]])
-      expect(closingState(run.res).citations).to.deep.equal([placeOf(1), placeOf(2)])
+      expect(run.res.eventsOf('STATE_SNAPSHOT')).to.deep.equal([])
       expect(run.res.eventsOf('TEXT_MESSAGE_CONTENT').map((e) => e.data.delta)).to.deep.equal(['Bo', 'th.'])
+      expect(run.res.eventsOf('RUN_FINISHED')).to.have.length(1)
     }).timeout(30000)
 
     it(`${flow.name}: what the asker brought is asked about for them, also as a service agent read it`, async () => {
@@ -425,20 +427,110 @@ describe('a source of a running answer its asker can no longer open', () => {
         expect(asked.length, 'nothing is asked once the stream has ended').to.equal(ids)
       })
 
-      for (const [how, what] of [['fails', 'fails'], ['never', 'hangs holds the words for its limit, and']] as const) {
-        it(`${flow.name}: a check that ${what} silences nothing`, async () => {
+      for (const how of ['fails', 'never'] as const) {
+        it(`${flow.name}: the check ${how === 'fails' ? 'fails' : 'hangs'} for a while: the words wait, and all of them follow in order once it answers`, async () => {
           const run = await start(flow)
           await reads(run)
           await later(3000)
           answers = how
           await speaks(run)
-          if (how === 'never') expect(marks(run)).to.deep.equal([])
-          await later(5000)
-          saidAll(run)
+          await later(12_000)
+          expect(marks(run)).to.deep.equal([])
+          run.ai.send('HEARTBEAT', { runId: RUN })
+          await settle(20)
+          expect(run.res.eventsOf('HEARTBEAT'), 'the stream still says that it lives').to.not.have.length(0)
           answers = 'yes'
+          await later(31_000)
+          saidAll(run)
+          expect(run.res.events().map((e) => e.event).filter((type) => WORDS.includes(type)).slice(1, 5)).to.deep.equal([
+            'REASONING_MESSAGE_CONTENT', 'TOOL_CALL_START', 'TOOL_CALL_ARGS', 'TEXT_MESSAGE_CONTENT',
+          ])
           await ends(run)
         })
       }
+
+      it(`${flow.name}: the first check that answers says that a source is closed: what waited is left out`, async () => {
+        const run = await start(flow)
+        await reads(run)
+        await later(3000)
+        answers = 'fails'
+        await speaks(run)
+        await later(6000)
+        closed = ['lost']
+        answers = 'yes'
+        await later(31_000)
+        expect(marks(run)).to.deep.equal([])
+        await ends(run)
+        expect(run.res.body).to.include('Saved.').and.not.include('MARK-')
+      })
+
+      it(`${flow.name}: during a pause the asker's other tabs, one opened again too, get no more than this one`, async () => {
+        const told: LiveAnswerSnapshot[] = []
+        const extension: TurnStreamExtension = {
+          respondingAgentView: () => Promise.resolve(undefined),
+          runLimits: () => DEFAULT_RUN_LIMITS,
+          liveAnswer: () => ({ text: (copy) => told.push(copy), done: () => undefined }),
+        }
+        sinon.stub(conversationExtensions().turns, 'streamFor').returns(extension)
+        const run = await start(flow)
+        await reads(run)
+        await later(3000)
+        answers = 'fails'
+        await speaks(run)
+        await later(12_000)
+        // What a tab opened now is given is the last copy told.
+        expect(JSON.stringify(told)).to.not.include('MARK-')
+        expect(marks(run)).to.deep.equal([])
+        answers = 'yes'
+        await later(31_000)
+        saidAll(run)
+        expect(JSON.stringify(told.at(-1))).to.include('MARK-')
+        await ends(run)
+      })
+
+      it(`${flow.name}: too much waits: it is left out, even once a check answers, and the end is the saved answer`, async () => {
+        const run = await start(flow)
+        await reads(run)
+        await later(3000)
+        answers = 'fails'
+        await speaks(run)
+        await later(6000)
+        for (let n = 0; n < 5; n += 1) run.ai.send('TEXT_MESSAGE_CONTENT', delta(`MARK-long${'x'.repeat(64 * 1024)}`))
+        await settle(50)
+        answers = 'yes'
+        const asks = asked.length
+        await later(60_000)
+        expect([marks(run), asked.length - asks]).to.deep.equal([[], 0])
+        await ends(run)
+        expect(run.res.body).to.include('Saved.').and.not.include('MARK-')
+      })
+
+      it(`${flow.name}: the run ends during a pause: its end does not wait for the next check`, async () => {
+        const run = await start(flow)
+        await reads(run)
+        await later(3000)
+        answers = 'never'
+        await speaks(run)
+        await later(12_000)
+        run.ai.send('RUN_FINISHED', finalAnswer('Saved.'))
+        run.ai.finish()
+        await settle(50)
+        expect(run.res.writableEnded).to.equal(true)
+        expect(run.res.body).to.include('Saved.').and.not.include('MARK-')
+      })
+
+      it(`${flow.name}: the run ends with no check that answered: what waited is left out, and the end is the saved answer`, async () => {
+        const run = await start(flow)
+        await reads(run)
+        await later(3000)
+        answers = 'fails'
+        await speaks(run)
+        await later(6000)
+        await ends(run)
+        expect(marks(run)).to.deep.equal([])
+        expect(run.res.eventsOf('RUN_FINISHED')).to.have.length(1)
+        expect(run.res.body).to.include('Saved.')
+      })
 
       it(`${flow.name}: cited, then 30 s without a frame: its place is empty within one interval, and no word follows`, async () => {
         const run = await start(flow)

@@ -936,15 +936,17 @@ describe('agent-harness projection: RunStreamService', () => {
       }
     });
 
-    it('a check that fails leaves the places empty, and the words go on', async () => {
+    it('no check answers before the end: no word goes out until then, and the end leaves the places empty', async () => {
       const world = new World('agent_quick_tool_call', 3, true, cited, []);
       world.openNow.rejects(new Error('down'));
       const sink = new Sink();
       const handle = open(world, sink);
-      await runCiting(world);
+      let before = '';
+      await runCiting(world, () => (before = text(sink.frames())));
       await handle.done;
-      expect(named(sink)[0]).to.deep.equal([{ chunkIndex: 1, unavailable: true }, { chunkIndex: 2, unavailable: true }, cited[2]]);
-      expect(text(sink.frames())).to.include('25 days');
+      expect(before).to.equal('');
+      expect(named(sink).at(-1)).to.deep.equal([{ chunkIndex: 1, unavailable: true }, { chunkIndex: 2, unavailable: true }, cited[2]]);
+      expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
     });
 
     it('with a check of 800 ms no source goes away once it was named', async () => {
@@ -1126,19 +1128,91 @@ describe('agent-harness projection: RunStreamService', () => {
     });
 
     for (const how of ['fails', 'hangs'] as const) {
-      it(`a check that ${how} silences nothing`, async () => {
+      const breaks = (world: World) => {
+        if (how === 'fails') world.openNow.rejects(new Error('down'));
+        else world.openNow.returns(new Promise(() => undefined));
+      };
+
+      it(`a check that ${how} for a while: the words wait, and all of them follow once it answers`, async () => {
         const world = reading();
         const { sink } = open(world);
         world.commit(READ);
         await later(3000);
-        if (how === 'fails') world.openNow.rejects(new Error('down'));
-        else world.openNow.returns(new Promise(() => undefined));
+        breaks(world);
         await speaks(world);
-        if (how === 'hangs') expect(sink.body).to.not.match(WORDS);
-        await later(5000);
+        await later(12_000);
+        expect(sink.body).to.not.match(WORDS);
+        world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, recordIds)));
+        await later(31_000);
         expect(text(sink.frames())).to.equal('You get 25 days of paid leave a year.');
       });
+
+      it(`a check that ${how} until the run ends: the stream ends too, no word before its saved end`, async () => {
+        const world = reading();
+        const { sink, handle } = open(world);
+        world.commit(READ);
+        await later(3000);
+        breaks(world);
+        await speaks(world);
+        world.hidden.resolves(true);
+        world.commit(Number.MAX_SAFE_INTEGER);
+        await later(12_000);
+        await handle.done;
+        expect(sink.body).to.not.match(WORDS);
+        expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
+      });
     }
+
+    it('the first check that answers after a pause says that a source is closed: what waited is left out', async () => {
+      const world = reading();
+      const { sink } = open(world);
+      world.commit(READ);
+      await later(3000);
+      world.openNow.rejects(new Error('down'));
+      await speaks(world);
+      await later(6000);
+      world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, [])));
+      await later(31_000);
+      expect(sink.body).to.not.match(WORDS);
+      expect(sink.body).to.include('/answerHidden');
+    });
+
+    it('too much waits for a check: it is left out, even once one answers, and the run ends with its saved answer', async () => {
+      const world = reading();
+      const { sink, handle } = open(world);
+      world.commit(READ);
+      await later(3000);
+      world.openNow.rejects(new Error('down'));
+      await speaks(world);
+      await later(6000);
+      const [delta] = world.journal.live.filter((d) => d.frame.kind === 'text_delta');
+      for (let n = 0; n < 5; n += 1)
+        world.bus.publish({ ...delta!.frame, data: { ...delta!.frame.data, answer: 'long'.repeat(16 * 1024) } });
+      await settle();
+      world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, recordIds)));
+      const asked = world.openNow.callCount;
+      await later(60_000);
+      expect(world.openNow.callCount).to.equal(asked);
+      expect(sink.body).to.not.match(WORDS).and.to.not.include('longlong');
+      world.commit(Number.MAX_SAFE_INTEGER);
+      await later(6000);
+      await handle.done;
+      expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
+    });
+
+    it('a run stopped during a pause ends its stream at once', async () => {
+      const world = reading();
+      const { sink, handle } = open(world);
+      world.commit(READ);
+      await later(3000);
+      world.openNow.rejects(new Error('down'));
+      await speaks(world);
+      await later(6000);
+      world.commit(Number.MAX_SAFE_INTEGER);
+      await later(100);
+      await handle.done;
+      expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
+    });
 
     it('what the run was given as history counts from its start', async () => {
       const world = new World('agent_quick_final_answer');
@@ -1228,7 +1302,7 @@ describe('agent-harness projection: RunStreamService', () => {
             expect(marks(sink)).to.deep.equal([SAID]);
           }
           world.openNow.callsFake(all);
-          await later(5000);
+          await later(30_000);
           for (const { sink } of [reload, resumed]) expect(marks(sink)).to.deep.equal([SAID, { op: 'remove', path: '/answerHidden' }]);
           expect(text(reload.sink.frames())).to.equal('You get 25 days of paid leave a year.');
           const before = parseSse(first.sink.body.replace(/^:.*\n\n/gm, ''));
@@ -1242,17 +1316,20 @@ describe('agent-harness projection: RunStreamService', () => {
         });
       }
 
-      it('a stream already open goes on meanwhile, and one opened again from where it stood is told why once more', async () => {
+      it('a stream already open waits meanwhile, and one opened again from where it stood is told why once more', async () => {
         const { world, first } = await spoken('fails');
         const held = open(world);
         await later(100);
         const again = open(world, { lastEventId: parseSse(held.sink.body).at(-1)!.id! });
+        const ends = first.sink.frames().filter((f) => f.type === 'TEXT_MESSAGE_END').length;
+        await later(6000);
         world.commit(ANSWERED + 1);
         await later(6000);
         expect(first.sink.body).to.not.include('/answerHidden');
-        expect(first.sink.frames().filter((f) => f.type === 'TEXT_MESSAGE_END')).to.not.have.length(0);
+        expect(first.sink.frames().filter((f) => f.type === 'TEXT_MESSAGE_END')).to.have.length(ends);
         world.openNow.callsFake(all);
-        await later(5000);
+        await later(30_000);
+        expect(first.sink.frames().filter((f) => f.type === 'TEXT_MESSAGE_END')).to.have.length.greaterThan(ends);
         expect(marks(again.sink)[0]).to.deep.equal(SAID);
         expect(text(again.sink.frames())).to.equal('You get 25 days of paid leave a year.');
       });
@@ -1262,7 +1339,7 @@ describe('agent-harness projection: RunStreamService', () => {
         const { sink, handle } = open(world);
         await later(100);
         world.openNow.callsFake(all);
-        await later(5000);
+        await later(30_000);
         world.commit(26);
         await later(100);
         expect(sink.body).to.match(WORDS);
@@ -1313,7 +1390,7 @@ describe('agent-harness projection: RunStreamService', () => {
         expect(sink.body).to.not.match(WORDS).and.to.not.include('So far');
         expect(marks(sink)).to.deep.equal([SAID]);
         world.openNow.callsFake(all);
-        await later(5000);
+        await later(30_000);
         expect(sink.body).to.include('NAME-rec-new');
         handle.close();
       });

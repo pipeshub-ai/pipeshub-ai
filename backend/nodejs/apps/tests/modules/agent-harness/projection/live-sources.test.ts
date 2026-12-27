@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { LiveSources, type OwnSources } from '../../../../src/modules/agent-harness/projection/live-sources';
+import { LiveSources, MAX_PAUSED, type OwnSources } from '../../../../src/modules/agent-harness/projection/live-sources';
 import { orgContextStorage, asAccount, getCurrentOrgId } from '../../../../src/libs/context/orgContext';
 import { knowledgeLimitOf, runWithRequestContext } from '../../../../src/libs/context/request-context';
 import { liveCitation, recordCitation, webCitation } from '../support/citations';
@@ -88,14 +88,15 @@ describe('agent-harness projection: what the asker of a running answer can open 
     expect([sources.reason(REC_1), sources.lost]).to.deep.equal(['denied', true]);
   });
 
-  it('a source later read as an agent is asked about again at once', async () => {
+  it('a source no check could tell, later read as an agent, shows with the next check', async () => {
     check.onFirstCall().resolves({ open: new Set(), denied: new Set(), deleted: new Set() });
     await sources.refresh([REC_1]);
     expect(sources.reason(REC_1)).to.equal('unverifiable');
     open = [];
     sources.readAsAgent([REC_1]);
     await sources.refresh([]);
-    expect([sources.reason(REC_1), sources.lost, check.callCount]).to.deep.equal([undefined, false, 1]);
+    await clock.tickAsync(5000);
+    expect([sources.reason(REC_1), sources.lost, check.callCount, sources.passes()]).to.deep.equal([undefined, false, 1, undefined]);
   });
 
   it('uncited, what a service agent read is lost only where the asker brought it, or read or was given it as well', async () => {
@@ -316,7 +317,7 @@ describe('agent-harness projection: what the asker of a running answer can open 
       await clock.tickAsync(5000);
       await held;
       check.callsFake((asked) => Promise.resolve(said(asked)));
-      await clock.tickAsync(10_000);
+      await clock.tickAsync(15_000);
       await sources.refresh([REC_1], { afresh: true });
       expect((check.args as unknown[][]).map(([, again]) => again)).to.deep.equal([undefined, true, true, true, undefined]);
     });
@@ -366,20 +367,109 @@ describe('agent-harness projection: what the asker of a running answer can open 
         expect([check.callCount, sources.lost]).to.deep.equal([2, true]);
       });
 
-      it('wait for a check that hangs no longer than its limit, and for one that failed another is made', async () => {
-        for (const breaks of [() => check.returns(new Promise(() => undefined)), () => check.onCall(check.callCount).rejects(new Error('down'))]) {
+      it('wait on after a check that fails, hangs or leaves a source out, until one answers, one is closed or the run ends', async () => {
+        const goes = async (): Promise<boolean> => {
+          let gone = false;
+          void (sources.passes() ?? Promise.resolve()).then(() => (gone = true));
+          await clock.tickAsync(0);
+          return gone;
+        };
+        for (const breaks of [
+          () => check.rejects(new Error('down')),
+          () => check.returns(new Promise(() => undefined)),
+          () => check.resolves({ open: new Set(), denied: new Set(), deleted: new Set() }),
+        ]) {
+          expect(await goes()).to.equal(true);
+          breaks();
+          await clock.tickAsync(10_000);
+          expect([await goes(), sources.lost, sources.silenced]).to.deep.equal([false, false, false]);
+          check.resetBehavior();
+          check.callsFake((asked) => Promise.resolve(said(asked)));
+          await clock.tickAsync(30_000);
+          expect(await goes(), 'once a check answers').to.equal(true);
+        }
+        check.rejects(new Error('down'));
+        await clock.tickAsync(10_000);
+        const waiting = sources.passes();
+        sources.end();
+        await waiting;
+        expect([sources.lost, sources.silenced, sources.passes()]).to.deep.equal([false, true, undefined]);
+      });
+
+      it('while no check answers one is asked at 5, 10, 20, 40 s and then every 30 s, whatever else the run reads', async () => {
+        const at: number[] = [];
+        const from = Date.now();
+        check.callsFake(() => {
+          at.push(Date.now() - from);
+          return Promise.reject(new Error('down'));
+        });
+        for (let s = 0; s < 130; s += 1) {
+          await clock.tickAsync(1000);
+          if (s <= 5) continue;
+          sources.watch([`more-${String(s)}`]);
+          sources.brought();
+          void sources.ready();
+          void sources.refresh([recordCitation(`cited-${String(s)}`, s)]);
+        }
+        expect(at.map((ms) => ms / 1000)).to.deep.equal([5, 10, 20, 40, 70, 100, 130]);
+      });
+
+      it('checks that are out together: the newest that got no answer counts, and all of them are one miss', async () => {
+        check.returns(new Promise(() => undefined));
+        await clock.tickAsync(3000);
+        void sources.ready();
+        void sources.refresh([], { afresh: true });
+        await clock.tickAsync(5000);
+        expect(sources.isPaused).to.equal(true);
+        check.callsFake((asked) => Promise.resolve(said(asked)));
+        await clock.tickAsync(7000);
+        expect([sources.isPaused, sources.passes()]).to.deep.equal([false, undefined]);
+      });
+
+      it('go on only after a check of what the run read during the pause as well', async () => {
+        check.rejects(new Error('down'));
+        await clock.tickAsync(5000);
+        let answer: () => void = () => undefined;
+        check.callsFake((asked) => new Promise((resolve) => (answer = () => { resolve(said(asked)); })));
+        await clock.tickAsync(5000);
+        sources.watch(['rec-late']);
+        sources.brought();
+        let gone = false;
+        void sources.passes()?.then(() => (gone = true));
+        answer();
+        await clock.tickAsync(0);
+        expect([gone, check.lastCall.args[0]]).to.deep.equal([false, ['rec-1', 'rec-late']]);
+        answer();
+        await clock.tickAsync(0);
+        expect([gone, sources.lost]).to.deep.equal([true, true]);
+      });
+
+      it('too much waits: it is left out, nothing more is asked, and no word goes out until the end', async () => {
+        check.rejects(new Error('down'));
+        await clock.tickAsync(5000);
+        const waiting = sources.passes();
+        sources.holdsBack(MAX_PAUSED);
+        expect([sources.isPaused, sources.silenced]).to.deep.equal([true, false]);
+        sources.holdsBack(1);
+        await waiting;
+        const asked = check.callCount;
+        await clock.tickAsync(120_000);
+        expect([sources.silenced, sources.lost, sources.passes(), check.callCount - asked]).to.deep.equal([true, false, undefined, 0]);
+      });
+
+      it('a check that hangs is waited for no longer than its limit; then, as after one that failed, the pause holds them', async () => {
+        for (const breaks of [() => check.returns(new Promise(() => undefined)), () => check.rejects(new Error('down'))]) {
           breaks();
           sources.brought();
           await clock.tickAsync(100);
           let ready = false;
-          void sources.ready()?.then(() => (ready = true));
-          await clock.tickAsync(4999);
-          const waited = ready;
-          await clock.tickAsync(1);
-          expect([ready, sources.lost]).to.deep.equal([true, false]);
+          void (sources.ready() ?? Promise.resolve()).then(() => (ready = true));
+          await clock.tickAsync(5000);
+          expect([ready, sources.lost, sources.isPaused]).to.deep.equal([true, false, true]);
           check.resetBehavior();
           check.callsFake((asked) => Promise.resolve(said(asked)));
-          if (breaks.toString().includes('undefined')) expect(waited).to.equal(false);
+          await clock.tickAsync(20_000);
+          expect(sources.isPaused).to.equal(false);
         }
       });
     });

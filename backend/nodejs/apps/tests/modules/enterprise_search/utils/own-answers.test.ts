@@ -1061,14 +1061,14 @@ describe("the harness's checks of a person's own answers", () => {
           expect(breaker().isClosed()).to.equal(true)
           accessStatus = 200
           readable = Array.from({ length: 12 }, (_, n) => `rec-${n}`)
-          await result('rec-8')
+          await live.refresh([], { afresh: true })
           accessStatus = 503
           await result('rec-9')
           await result('rec-10')
           expect(record.callCount).to.equal(2)
           accessStatus = 200
           readable = ['rec-0']
-          await result('rec-11')
+          await live.refresh([], { afresh: true })
           expect(live.lost, 'a loss is seen by a check that does not count').to.equal(true)
         } finally {
           live.close()

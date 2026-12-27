@@ -784,7 +784,7 @@ describe("a run still going, in its asker's views, once a source it rests on is 
         expect(sent.join('')).to.not.include('MARK');
         fails = false;
         hangs = false;
-        await settled(5000);
+        await settled(30_000);
         expect(snapshots().at(-1)).to.include(TITLE).and.to.include('MARK-output');
         fails = true;
         journals('c-3', ['rec-1']);

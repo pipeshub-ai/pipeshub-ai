@@ -274,11 +274,21 @@ const citedIn = (deltas: readonly LiveDelta[]): unknown[] =>
     Array.isArray(data['citations']) ? data['citations'] : [],
   );
 
-/** The events a model's words come in; what it asks of a tool comes with its response. */
+/**
+ * The events a model's words come in, its titles, goals, questions and file names among them; what it asks of a tool
+ * comes with its response.
+ */
 const SAYS: ReadonlySet<string> = new Set([
   'model.response',
   'x.pipeshub.engine.progress',
   'x.pipeshub.answer.finalized',
+  'x.pipeshub.goal.presented',
+  'x.pipeshub.artifact.presented',
+  'x.pipeshub.command.expanded',
+  'task.created',
+  'task.updated',
+  'child.spawned',
+  'interaction.requested',
 ]);
 
 /** Where words stand in one read of the journal beside what reached the model: those after it can hold it. */
@@ -352,7 +362,7 @@ class RunStream implements StreamHandle {
   private measurementFrames: boolean | null = null;
   /** The first read waits for a check that says its sources are open; until then only the reason is sent. */
   private held = false;
-  /** The first read is out: from then on a check that can't be made holds nothing back. */
+  /** The first read is out: from then on what comes while no check can be made waits (`passes`). */
   private opened = false;
   /** The journals of the run's children, and theirs, for what they read. */
   private readonly childJournals = new RunJournals(
@@ -496,10 +506,19 @@ class RunStream implements StreamHandle {
     return projector?.terminal?.kind ?? null;
   }
 
-  private enqueue(step: () => Promise<void>): void {
+  /** `brings`: what the step holds in memory until its turn comes. */
+  private enqueue(
+    step: () => Promise<void>,
+    brings: readonly unknown[] = [],
+  ): void {
+    if (brings.length > 0 && this.live?.isPaused === true)
+      this.live.holdsBack(JSON.stringify(brings).length);
     this.chain = this.chain.then(async () => {
       if (this.closed) return;
       try {
+        await this.passes();
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- it may close while a check is waited for
+        if (this.closed) return;
         await step();
       } catch (error) {
         this.deps.logger.error(
@@ -513,6 +532,40 @@ class RunStream implements StreamHandle {
         this.close('projection_failed');
       }
     });
+  }
+
+  /**
+   * While no check can say what is open, nothing more of the running answer is sent: what comes waits here, in order,
+   * for one that can, for a source lost, for more than may wait, or for the run's end, which is looked for meanwhile.
+   */
+  private async passes(): Promise<void> {
+    const { live } = this;
+    const open = live?.passes();
+    if (live === null || open === undefined) return;
+    const { orgId, runId } = this.request.run;
+    const projector = this.projector as RunProjector | undefined;
+    const look = (committed?: number): void => {
+      this.readRunJournal(runId, projector?.journalSeq ?? 0, committed)
+        .then((events) => {
+          if (
+            events.some(
+              (event) =>
+                event.runId === runId && TERMINAL_EVENTS.has(event.type),
+            )
+          )
+            live.end();
+        })
+        .catch((error: unknown) => {
+          this.journalUnread(error);
+        });
+    };
+    const watch = this.deps.tail.watch(orgId, runId, look);
+    look();
+    try {
+      await open;
+    } finally {
+      watch.close();
+    }
   }
 
   /**
@@ -544,10 +597,14 @@ class RunStream implements StreamHandle {
 
   /**
    * Nothing of the answer is sent: its actor's chat hides it, or it is still written and a source of it was lost, or
-   * can't be checked yet.
+   * can't be checked yet, or could not be by the run's end and the chat has not judged the answer either.
    */
   private get silent(): boolean {
-    return this.held || this.answerHidden === true || this.live?.lost === true;
+    const { live } = this;
+    if (this.held || this.answerHidden === true || live?.lost === true)
+      return true;
+    const isJudged = this.endJudged && this.deps.ownRuns !== null;
+    return live?.silenced === true && !isJudged;
   }
 
   /**
@@ -739,6 +796,7 @@ class RunStream implements StreamHandle {
     const asks = !reread && !ended;
     if (batch.saysBefore && asks) await live.ready();
     if (batch.brings) live.brought(asks);
+    if (asks) await live.answered();
     if (reread) this.held = false;
     if (reread && !ended && !this.opened) {
       if (this.childJournals.isUnread || this.requestJournals.isUnread)
@@ -755,6 +813,9 @@ class RunStream implements StreamHandle {
       await checked;
     }
     if (batch.saysAfter) await live.ready();
+    if (events.some((e) => e.runId === runId && TERMINAL_EVENTS.has(e.type)))
+      live.end();
+    else await this.passes();
     if (citing !== undefined && !live.lost) this.lastCited = citing;
   }
 
@@ -1301,7 +1362,10 @@ class RunStream implements StreamHandle {
       run.runId,
       () => this.projector.journalSeq,
       (events) => {
-        this.enqueue(async () => this.take(await this.decided(events, false)));
+        this.enqueue(
+          async () => this.take(await this.decided(events, false)),
+          events,
+        );
       },
     );
     this.tailSub = this.deps.tail.watch(run.orgId, run.runId, (seq) => {
@@ -1318,7 +1382,7 @@ class RunStream implements StreamHandle {
             }
             await this.refreshCited(deltas);
             this.onDeltas(deltas);
-          });
+          }, deltas);
         },
         (error) => {
           this.enqueue(() => Promise.resolve(this.liveBusDown(error)));
@@ -1334,6 +1398,8 @@ class RunStream implements StreamHandle {
     const cited = citedIn(deltas);
     if (deltas.length > 0) await this.live?.ready();
     await this.live?.refresh(cited);
+    // The first read is held instead, and says so (`confirm`).
+    if (this.opened) await this.passes();
     if (cited.length > 0 && !this.silent) this.lastCited = cited;
   }
 
@@ -1417,7 +1483,9 @@ class RunStream implements StreamHandle {
         await this.watchChildren(this.live, batch);
         if (batch.saysBefore) await this.live.ready();
         if (batch.brings) this.live.brought();
+        await this.live.answered();
         if (batch.saysAfter) await this.live.ready();
+        await this.passes();
       }
       if (this.silent) return;
       const found = await children.pull(childRunId);

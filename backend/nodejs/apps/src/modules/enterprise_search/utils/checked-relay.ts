@@ -98,9 +98,12 @@ function citing(frame: string): CitingFrame | undefined {
   };
 }
 
-/** The frames a model's words come in: its text and reasoning, what it asks of a tool, and the state of its answer. */
-const SAYS =
-  /^event: (TEXT_MESSAGE_CONTENT|REASONING_MESSAGE_CONTENT|TOOL_CALL_START|TOOL_CALL_ARGS|STATE_DELTA|CUSTOM)\n/;
+/**
+ * The frames that hold nothing a model wrote or a tool found, a tool's result, which waits for its own check, and the
+ * final state, whose sources are checked afresh. Every other one waits as the model's words do, a new kind too.
+ */
+const WORDLESS =
+  /^event: (HEARTBEAT|RUN_STARTED|RUN_FINISHED|STEP_STARTED|STEP_FINISHED|TEXT_MESSAGE_START|TEXT_MESSAGE_END|REASONING_START|REASONING_MESSAGE_START|REASONING_MESSAGE_END|REASONING_END|TOOL_CALL_END|TOOL_CALL_RESULT|status)\n/;
 
 /** What is left of `frames` once a source of the answer was lost: that the stream lives, and that its run failed. */
 function withoutWords(frames: string): string {
@@ -128,6 +131,9 @@ function withoutWords(frames: string): string {
  *
  * Once a source the run read, cited or was given is lost to them (`LiveSources.lost`), no word of the answer goes out any
  * more: the turn's own last frame brings the saved answer as the chat shows it.
+ *
+ * While no check can say what is open, frames wait in order, but for the heartbeat; with no answer by the turn's end
+ * they are left out, as they are once too much waits (`LiveSources.passes`, `holdsBack`).
  */
 export class CheckedRelay {
   private waiting = 0;
@@ -224,7 +230,12 @@ export class CheckedRelay {
     if (brought) sources.brought();
     for (const frame of frames.split(/(?<=\n\n)/)) {
       try {
-        if (SAYS.test(frame)) {
+        if (sources.isPaused && frame.startsWith('event: HEARTBEAT\n')) {
+          this.write(frame);
+          continue;
+        }
+        const cited = citing(frame);
+        if (!WORDLESS.test(frame) && cited?.last !== true) {
           brought = false;
           const wait = sources.ready();
           if (wait !== undefined) {
@@ -233,14 +244,16 @@ export class CheckedRelay {
             this.hold = wait;
           }
         }
-        const cited = citing(frame);
         if (cited === undefined) {
-          plain += frame;
-          // What a tool found reached the model: the words after it wait for a check from after it.
-          if (!brought && frame.startsWith('event: TOOL_CALL_RESULT\n')) {
+          // What a tool found reached the model: it waits for a check from after it, as the words after it do.
+          if (frame.startsWith('event: TOOL_CALL_RESULT\n')) {
+            if (!brought) sources.brought();
             brought = true;
-            sources.brought();
+            this.pass(plain);
+            plain = '';
+            this.hold = sources.answered() ?? this.hold;
           }
+          plain += frame;
           continue;
         }
         this.pass(plain);
@@ -257,14 +270,18 @@ export class CheckedRelay {
           named,
           cited.last ? { afresh: true, waitMs: LAST_WAIT_MS } : {},
         );
-        this.put(() => {
-          const text = cited.text(
-            this.records,
-            read?.complete === true && sources.confirmed(),
-          );
-          if (!sources.lost) this.cited = cited;
-          return text;
-        }, check);
+        this.put(
+          () => {
+            const text = cited.text(
+              this.records,
+              read?.complete === true && sources.confirmed(),
+            );
+            if (!sources.lost) this.cited = cited;
+            return text;
+          },
+          check,
+          frame.length,
+        );
       } catch (error: unknown) {
         logLeftOut(error);
       }
@@ -275,7 +292,7 @@ export class CheckedRelay {
   /** `copy` with the sources the frames name now: the same rule for the asker's other tabs. */
   shown<T extends LiveAnswerSnapshot>(copy: T): T {
     const { citations } = copy;
-    if (this.sources?.lost === true)
+    if (this.sources?.silenced === true)
       return {
         ...copy,
         answer: '',
@@ -295,31 +312,38 @@ export class CheckedRelay {
 
   /** Runs `step` once every frame sent before it is written: at once when none waits. */
   after(step: () => void): void {
-    if (this.waiting === 0) step();
-    else void this.tail.then(step);
+    if (this.waiting === 0 && this.sources?.isPaused !== true) step();
+    else void this.tail.then(() => this.sources?.passes()).then(step);
   }
 
-  /** Settles once every frame sent so far is written. */
+  /** The turn is over: settles once every frame sent so far is written, or left out when no check answered. */
   written(): Promise<void> {
+    this.sources?.end();
     return this.tail;
   }
 
   private pass(text: string): void {
-    if (text !== '') this.put(() => text);
+    if (text !== '') this.put(() => text, undefined, text.length);
   }
 
-  private put(text: () => string, asked?: Promise<void>): void {
+  private put(text: () => string, asked?: Promise<void>, size = 0): void {
     const { hold } = this;
     this.hold = undefined;
     const check = hold === undefined ? asked : hold.then(() => asked);
-    if (this.waiting === 0 && check === undefined) {
+    if (
+      this.waiting === 0 &&
+      check === undefined &&
+      this.sources?.isPaused !== true
+    ) {
       this.out(text);
       return;
     }
+    this.sources?.holdsBack(size);
     this.waiting += 1;
     // It never rejects: the end of the stream waits for it.
     this.tail = this.tail
       .then(() => check)
+      .then(() => this.sources?.passes())
       .then(
         () => {
           this.waiting -= 1;
@@ -335,7 +359,8 @@ export class CheckedRelay {
   private out(text: () => string): void {
     try {
       const made = text();
-      const frames = this.sources?.lost === true ? withoutWords(made) : made;
+      const frames =
+        this.sources?.silenced === true ? withoutWords(made) : made;
       if (frames !== '') this.write(frames);
     } catch (error: unknown) {
       logLeftOut(error);
