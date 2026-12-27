@@ -426,9 +426,9 @@ export function GraphExplorer() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
-      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? '');
+      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? '') || !!target?.isContentEditable;
       // A menu, list or dialog that handled the key (Escape closing the repository list) has had its say.
-      if (event.defaultPrevented || target?.closest?.('[role=listbox],[role=menu],[role=dialog]')) return;
+      if (event.defaultPrevented || target?.closest?.('[role=listbox],[role=menu],[role=dialog],[role=alertdialog]')) return;
       const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && findInput.current) {
         // The page's own find cannot see a canvas: Ctrl (Cmd) F finds in the graph while it is drawn.
@@ -436,6 +436,8 @@ export function GraphExplorer() {
         findInput.current.focus();
         findInput.current.select();
       } else if (event.key === '/' && !typing && !event.metaKey && !event.ctrlKey) {
+        // Never from behind an open dialog, wherever the focus is.
+        if (document.querySelector('[role=dialog],[role=alertdialog]')) return;
         event.preventDefault();
         setSearchFocus((n) => n + 1);
       } else if (event.altKey && !typing && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
