@@ -3,6 +3,7 @@ import {
   getConversationRepository,
   type NewCitation,
   type NewMessage,
+  type ChatSessionDto,
 } from '../../conversation';
 import { withTheirOwners } from '../../conversation/hand-overs/rows';
 import type { Tx } from '../../uow';
@@ -13,8 +14,14 @@ import {
   EXCLUDE_AGENT,
   ONLY_AGENT,
 } from '../../../../modules/enterprise_search/constants/constants';
+import { conversationExtensions } from '../../../../modules/enterprise_search/services/conversation/conversation-extensions';
+import { finishedReplies } from '../../../../modules/enterprise_search/utils/finished-replies';
+import { splitQuotedSelection } from '../../../../modules/enterprise_search/utils/quoted-selection';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
-import { ChatSessionMessage } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
+import {
+  ChatSessionMessage,
+  NOT_REMOVED,
+} from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
 import {
   sessionParticipantsOf,
   ParticipantFields,
@@ -22,6 +29,7 @@ import {
 import { MAJORITY_WRITE } from '../durable-transaction/mongo';
 import { AgentSessionForkModel } from './schema/session-forks.schema';
 import {
+  copiedParts,
   ForkCitationData,
   ForkCitationLink,
   ForkKey,
@@ -29,6 +37,10 @@ import {
   ForkResult,
   ForkSourceMessage,
 } from '../../../../modules/agent-harness/domain/session-forks';
+import {
+  withFailedTries,
+  type StoredAnswer,
+} from '../../../../modules/agent-harness/domain/started-actions';
 import { EMPTY_LEDGER } from '../../../../modules/agent-harness/domain/session-import';
 import { SessionExecutionScope } from '../../../../modules/agent-harness/ports/chat-session-repository';
 import {
@@ -52,6 +64,9 @@ const COPIED_FIELDS = [
   'modelInfo',
   'appliedFilters',
   'metadata',
+  'label',
+  'sourcesRead',
+  'sourcesGiven',
 ] as const;
 
 /** A stored citation's own content, without the document's bookkeeping. */
@@ -91,6 +106,39 @@ function senderOf(message: Json): StoredId {
   ) as StoredId;
 }
 
+/** What an answer's run replied before its last reply; none for a transcript that marks no last reply. */
+function earlierOf(message: Json): ForkSourceMessage['earlier'] {
+  const parts =
+    message['messageType'] === 'bot_response' && Array.isArray(message['parts'])
+      ? (message['parts'] as unknown[]).map((part) =>
+          isObject(part) ? part : null,
+        )
+      : [];
+  if (
+    !parts.some((part) => part?.['type'] === 'text' && part['isFinal'] === true)
+  )
+    return undefined;
+  const earlier = finishedReplies(parts).map((part) => {
+    const content = typeof part['content'] === 'string' ? part['content'] : '';
+    if (part['type'] === 'text') return { type: 'text' as const, content };
+    return {
+      type: 'user_input' as const,
+      content,
+      othersContent: conversationExtensions().views.addedText(
+        splitQuotedSelection(content).question,
+      ),
+      ...(typeof part['messageSeq'] === 'number' && {
+        messageSeq: part['messageSeq'],
+      }),
+      ...(typeof part['askedBy'] === 'string' && { askedBy: part['askedBy'] }),
+      ...(Array.isArray(part['attachments']) && {
+        attachments: part['attachments'] as unknown[],
+      }),
+    };
+  });
+  return earlier.length > 0 ? earlier : undefined;
+}
+
 /** A copy is stored at its original's time: the same words said then, not new ones (MEM-V2 V1.1 contentKey). */
 export const copiedAt = (fields: {
   createdAt?: number;
@@ -99,7 +147,11 @@ export const copiedAt = (fields: {
     ? { createdAt: new Date(fields.createdAt) }
     : {};
 
-export function sourceMessage(message: Json): ForkSourceMessage {
+/** `failures`: the chat's stored ones, which tell of tries to generate an answer again. */
+export function sourceMessage(
+  message: Json,
+  failures: ChatSessionDto['conversationErrors'],
+): ForkSourceMessage {
   const fields: Json = {};
   for (const field of COPIED_FIELDS) {
     if (message[field] !== undefined && message[field] !== null) {
@@ -134,15 +186,26 @@ export function sourceMessage(message: Json): ForkSourceMessage {
     });
   }
   const sender = senderOf(message);
+  const earlier = earlierOf(message);
   const id = message['_id'] as StoredId;
+  const writer = message['respondingAgentKey'];
   return {
     ...(id != null ? { id: String(id) } : {}),
     messageType: String(message['messageType']),
     senderId: sender == null ? null : String(sender),
+    ...(typeof writer === 'string' &&
+      writer !== '' && { respondingAgentKey: writer }),
     content: typeof message['content'] === 'string' ? message['content'] : '',
     citations,
     fields: fields,
+    ...(earlier !== undefined && { earlier }),
     label: parseTurnLabel(message['label']),
+    ...(message['messageType'] === 'bot_response' && {
+      stored: withFailedTries(
+        message as unknown as StoredAnswer & { _id: unknown },
+        failures,
+      ),
+    }),
     ...(message['copied'] === true ? { copied: true } : {}),
   };
 }
@@ -220,7 +283,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
         : EXCLUDE_AGENT),
     })
       .select(
-        'userId isShared sharedWith title modelInfo agentKey metadata +harnessVersion',
+        'userId isShared sharedWith title modelInfo agentKey metadata conversationErrors +harnessVersion',
       )
       .read('primary')
       .lean<
@@ -229,12 +292,14 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
           modelInfo?: Json;
           agentKey?: string;
           harnessVersion?: string;
+          conversationErrors?: ChatSessionDto['conversationErrors'];
         }
       >();
     if (session === null) return null;
     const messages = await ChatSessionMessage.find({
       sessionId: new Types.ObjectId(scope.sessionId),
       orgId: new Types.ObjectId(scope.orgId),
+      ...NOT_REMOVED,
     })
       .select('+label')
       .sort({ seq: 1 })
@@ -253,8 +318,9 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
       title: session.title ?? '',
       modelInfo: isObject(session.modelInfo) ? session.modelInfo : null,
       durable: session.harnessVersion === 'durable-v1',
-      messages: (await withTheirOwners(messages, scope.orgId)).map(
-        sourceMessage,
+      messages: (await withTheirOwners(messages, scope.orgId)).map((message) =>
+        // Read raw, it holds everyone's failures.
+        sourceMessage(message, session.conversationErrors),
       ),
     };
   }
@@ -319,6 +385,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
           ({
             messageType: message.messageType,
             content: message.content,
+            ...copiedParts(message),
             ...message.fields,
             ...copiedAt(message.fields),
             citations: message.citations.map(({ data: _data, ...use }) => ({

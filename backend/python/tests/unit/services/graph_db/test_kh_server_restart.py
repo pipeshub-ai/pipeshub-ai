@@ -9,6 +9,7 @@ import logging
 
 import pytest
 
+from app.exceptions.graph_db_exceptions import KnowledgeHubListingBusy
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 JMX = "CALL dbms.queryJmx"
@@ -97,6 +98,34 @@ async def test_a_slow_read_holds_a_request_back_no_longer_than_the_wait() -> Non
     answered.set()
     await vars(p)["_kh_server"]["check"]
     assert vars(p)["_kh_server"]["started"] == 1000  # the read still lands, for the requests after
+
+
+@pytest.mark.asyncio
+async def test_the_wait_for_the_read_counts_towards_the_callers_own_limit() -> None:
+    server = Server()
+    limits: list[float] = []
+    read = server.execute_query
+
+    async def slow(query, parameters=None, txn_id=None, **kw) -> list[dict]:
+        if query.startswith(JMX):
+            await asyncio.Event().wait()  # a server that does not answer the read
+        limits.append(kw["timeout"])
+        return await read(query, parameters, txn_id, **kw)
+
+    server.execute_query = slow
+    p = provider(server)
+    p._KH_SERVER_WAIT_S = 0.2
+    await p._kh_query("MATCH (a:App) RETURN a", timeout=60.0)
+    assert len(limits) == 2  # planned and run, each within what the wait left
+    assert all(limit <= 59.9 for limit in limits)
+
+    checked_long_ago(p)
+    limits.clear()
+    with pytest.raises(KnowledgeHubListingBusy) as busy:
+        await p._kh_query("MATCH (a:App) RETURN a", timeout=0.05)
+    assert busy.value.timed_out
+    assert limits == []
+    vars(p)["_kh_server"]["check"].cancel()
 
 
 @pytest.mark.asyncio

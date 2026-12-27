@@ -596,3 +596,15 @@ async def test_who_owns_pending_resync(graph) -> None:
         await check_pending_resync_ownership(provider, key, _app_doc(key))
     finally:
         await provider.delete_nodes_and_edges([key], APPS)
+
+
+async def test_queue_behind_run_never_writes_queued_over_a_live_run(graph) -> None:
+    from tests.support.queue_behind_run_contract import check_queue_behind_run
+
+    provider, run = graph
+    key = f"{run}-queue-behind"
+    keys = [f"{key}-{suffix}" for suffix in ("live", "stopped", "dead", "moving", "stopping", "idle", "racing")]
+    try:
+        await check_queue_behind_run(provider, key, _app_doc(key))
+    finally:
+        await provider.delete_nodes_and_edges(keys, APPS)

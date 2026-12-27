@@ -5,11 +5,13 @@ process whose key is not the install's; ``recover`` never deletes a value (it qu
 unless the fence names its key and no process holding another key is alive, and audits before it changes anything.
 """
 
+import contextlib
 import hashlib
 import io
 import json
 import logging
-from unittest.mock import patch
+from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -40,6 +42,7 @@ from app.utils.encryption.secret_key_ring import (
     deployment_cipher_key,
     platform_cipher_key,
 )
+from tests.support.log_capture import assert_not_logged
 
 log = logging.getLogger("test-key-fence")
 A, B = "key-A-random-enough", "key-B-random-enough"
@@ -155,6 +158,20 @@ async def test_the_fence_proof_looks_past_forty_skipped_keys_for_a_readable_one(
     assert await _service(inner, A).create_config_if_absent("/services/zz", SMTP)
     record = await ensure_key_fence(_store(inner, A), "connectors", log)
     assert record.state == "ok" and record.fp == fingerprint_of_secret(A)
+
+
+async def test_a_refused_fence_proof_names_the_keys_that_do_not_decrypt(caplog: pytest.LogCaptureFixture) -> None:
+    inner = InMemoryKeyValueStore(log)
+    assert await _service(inner, A).create_config_if_absent("/services/smtp", {**SMTP, "password": "Fence-pw-7c1"})
+    assert await _service(inner, B).create_config_if_absent("/services/zz", SMTP)
+    with caplog.at_level(logging.ERROR, logger="fence-proof-test"):
+        record = await ensure_key_fence(_store(inner, B), "connectors", logging.getLogger("fence-proof-test"))
+    assert record.state == "absent"
+    lines = [r for r in caplog.records if r.name == "fence-proof-test"]
+    [message] = [r.getMessage() for r in lines]
+    assert message.startswith("Key fence not established: 1 stored secret(s) do not decrypt with this SECRET_KEY")
+    assert "/services/smtp" in message and "/services/zz" not in message  # the lost one, not the one that reads
+    assert_not_logged(lines, "smtp.example", "Fence-pw-7c1")  # a key path, never a stored value
 
 
 async def test_a_template_default_key_never_establishes_the_fence() -> None:
@@ -575,3 +592,83 @@ async def test_unreadable_platform_settings_are_recovered_on_their_admin_page() 
     _, out = await _recover(inner, B, "list")
     line = next(row for row in out.splitlines() if f"cannot read {key} " in row)
     assert "admin page" in line and "no recovery action" not in line
+
+
+@pytest.mark.parametrize(("key", "stored", "refused"), [
+    ("my-secret", False, True), ("your_random_encryption_secret_key", False, True),
+    ("my-secret", True, False), (A, False, False),
+])
+async def test_a_published_key_is_refused_on_a_new_store_only(
+    monkeypatch: pytest.MonkeyPatch, key: str, stored: bool, refused: bool
+) -> None:
+    from app.config import boot_keys
+    from app.utils.encryption.secret_key_ring import SecretKeyRingError
+
+    inner = InMemoryKeyValueStore(log)
+    if stored:
+        await inner.create_key("/services/aiModels", "x", overwrite=True)
+    monkeypatch.setenv("SECRET_KEY", key)
+    monkeypatch.delenv("PIPESHUB_HARDENED", raising=False)
+    monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", lambda _log: _store(inner, key))
+    started = []
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: object) -> AsyncIterator[None]:
+        started.append(True)
+        yield
+
+    guard = boot_keys.boot_guard("query", lifespan, lambda _app: None, log)
+    if refused:
+        with pytest.raises(SecretKeyRingError, match="published placeholder"):
+            async with guard(object()):
+                pass
+    else:
+        async with guard(object()):
+            pass
+    assert started == ([] if refused else [True])
+
+
+@pytest.mark.parametrize("stored", [[], ["/services/aiModels"]])
+async def test_the_mark_of_a_copy_from_etcd_is_no_data(monkeypatch: pytest.MonkeyPatch, stored: list[str]) -> None:
+    from app.config.boot_keys import refuse_published_key_on_new_store
+    from app.utils.encryption.secret_key_ring import SecretKeyRingError
+
+    inner = InMemoryKeyValueStore(log)
+    for key in ["/migrations/etcd_to_redis", *stored]:
+        await inner.create_key(key, "true", overwrite=True)
+    monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", lambda _log: _store(inner, "x"))
+    monkeypatch.setenv("SECRET_KEY", "my-secret")
+    monkeypatch.delenv("PIPESHUB_HARDENED", raising=False)
+    if stored:
+        await refuse_published_key_on_new_store(log)
+    else:
+        with pytest.raises(SecretKeyRingError, match="published placeholder"):
+            await refuse_published_key_on_new_store(log)
+
+
+async def test_a_store_that_cannot_be_listed_is_not_taken_for_one_with_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config.boot_keys import refuse_published_key_on_new_store
+
+    inner = InMemoryKeyValueStore(log)
+    monkeypatch.setattr(inner, "get_all_keys", AsyncMock(side_effect=ConnectionError("store down")))
+    monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", lambda _log: _store(inner, "x"))
+    monkeypatch.setenv("SECRET_KEY", "my-secret")
+    with pytest.raises(ConnectionError):
+        await refuse_published_key_on_new_store(log)
+    monkeypatch.setenv("SECRET_KEY", A)  # a random key asks the store nothing
+    await refuse_published_key_on_new_store(log)
+
+
+async def test_a_service_that_writes_the_first_secret_asks_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Parsing, extraction and the paid calls start through here, without the boot guard."""
+    from app.services.llm_gateway import fleet_breaker, fleet_redis
+    from app.utils.encryption.secret_key_ring import SecretKeyRingError
+
+    inner, write = InMemoryKeyValueStore(log), AsyncMock()
+    monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", lambda _log: _store(inner, "x"))
+    monkeypatch.setattr(fleet_breaker, "load_install_secret", write)
+    monkeypatch.setenv("SECRET_KEY", "my-secret")
+    monkeypatch.delenv("PIPESHUB_HARDENED", raising=False)
+    with pytest.raises(SecretKeyRingError, match="published placeholder"):
+        await fleet_redis.bind_service_fleet(None, log)
+    write.assert_not_awaited()

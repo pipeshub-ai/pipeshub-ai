@@ -69,6 +69,7 @@ describe('P7.3 memory routes', () => {
       .bind(AGENT_HARNESS_MEMORIES)
       .toConstantValue(
         new MemoryService({
+          chats: { readByOthers: async () => false },
           store,
           settings: { read: async () => PERSONAL_MEMORY },
           access: new SharedCitationService(records),

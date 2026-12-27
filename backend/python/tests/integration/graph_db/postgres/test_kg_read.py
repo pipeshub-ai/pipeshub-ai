@@ -159,7 +159,6 @@ async def _gate(layer: KgLayer, prov, worlds: list, tag: str, decided: Counter, 
     rows: list[str] = []
     per_node: list[str] = []
     per_vrid: list[str] = []
-    admitted_by_vrid = 0
     pairs = 0
     for i, w in enumerate(worlds):
         ns = await layer._ns(w)
@@ -179,7 +178,7 @@ async def _gate(layer: KgLayer, prov, worlds: list, tag: str, decided: Counter, 
             for asked in ([], ids[::2]):                                   # by virtual record id alone, and with some of the nodes asked by id too
                 by_walk, by_kg = [await _ask(prov, org, uid, asked, gate, switch, vrids) for switch in ("0", None)]
                 per_vrid += [f"{tag}{i} {viewer} {len(asked)} {x}" for x in sorted({*by_walk, *by_kg}) if by_walk.get(x) != by_kg.get(x)]
-                admitted_by_vrid += len(by_kg)
+                decided["by_vrid"] += len(by_kg)
             pairs += len(ids)
             over += [f"{tag}{i} {viewer} {x}" for x in sorted(set(got) - set(walk))]
             under += [f"{tag}{i} {viewer} {x}" for x in sorted(set(walk) - set(got))]
@@ -195,7 +194,7 @@ async def _gate(layer: KgLayer, prov, worlds: list, tag: str, decided: Counter, 
     assert rows == [], rows[:10]
     assert per_node == [], per_node[:10]
     assert per_vrid == [], per_vrid[:10]
-    assert admitted_by_vrid > 0 or not need_kg
+    assert decided["by_vrid"] > 0 or not need_kg      # over the test's chunks so far, as below: the last one may be a single world nobody reads
     assert pairs > 0
     assert not need_kg or (decided["admit"] > 0 and decided["denied"] > 0), f"kg decided too little to prove anything: {dict(decided)}"
 

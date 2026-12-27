@@ -146,6 +146,7 @@
       "quarantined": "此次运行多次失败，已被停止。请重新发送消息再试一次。",
       "capabilityLost": "此智能体所需的工具或连接已不可用。请重试；如果问题持续出现，请联系你的管理员。",
       "modelNoLongerConfigured": "此对话使用的 AI 模型已不再配置。请重新发送消息以使用当前模型继续，或请管理员检查 AI 模型设置。",
+      "historyChanged": "此对话中较早的一条回答已不再对您可用，因此任务已停止。请重新发送消息，在不使用该回答的情况下运行。",
       "engineUnavailable": "此代理的编码引擎目前无法在此部署上运行。未执行任何操作。请联系你的管理员。",
       "mcpUnavailable": "目前无法连接 MCP 服务器。请一分钟后重试；如果问题持续出现，请联系你的管理员。",
       "mcpToolWithdrawn_one": "{{servers}} 不再提供此任务正在使用的一个工具，因此任务已停止。重新发送消息即可在没有该工具的情况下继续，或请管理员检查该应用的工具。",
@@ -1220,6 +1221,7 @@
     "regenerate": "重新生成",
     "answerHidden": {
       "lost": "此回答已隐藏，因为它使用了您已无法访问的来源，例如共享设置已更改的连接器或文件。如有需要，请联系管理员，或重新提问，根据您现在可以打开的内容获取回答。",
+      "sourceDeleted": "此回答已隐藏，因为助手为其读取的某个来源后来被删除了。请重新提问，以根据你现在能打开的内容获取回答。",
       "lostReader": "此回答已隐藏，因为它使用了您无权访问的来源，例如共享设置已更改的连接器或文件。如有需要，请联系管理员。",
       "notTheirs": {
         "personal": "此回答已隐藏，因为它是使用提问者的访问权限生成的，而您没有这些权限。",
@@ -1265,10 +1267,11 @@
     "agentSidebarLabel": "智能体",
     "agentNameLoading": "正在加载…",
     "sharedAgentChat": "共享的智能体聊天",
-    "sharedAgentChatNotice": "你分享此聊天的对象可以阅读聊天内容，但除非你也与他们共享该智能体，否则无法打开该智能体。",
-    "sharedChatNotice": "只有能打开回答所用全部来源的人，才能看到该回答。",
+    "sharedAgentChatNotice": "你分享此聊天的对象可以阅读聊天内容，但除非你也与他们共享该智能体，否则无法打开该智能体。如果智能体读取了只有你能打开的文件，该回答会对他们保持隐藏。",
+    "sharedChatNotice": "只有能打开助手为回答所读取的全部内容的人，才能看到该回答，包括回答中未显示的文件。如果助手读取了只有你能打开的文件，该回答会对他们保持隐藏。",
     "moreAgents": "更多智能体",
     "agentHeaderMenuAria": "智能体选项",
+    "composerFilterToolsNote": "筛选条件不会限制你已连接的应用和 MCP 服务器。回答仍可能使用它们返回的内容。",
     "agentMenuNewChat": "新建聊天",
     "agentMenuAllChats": "所有聊天",
     "newAgent": "新建智能体",
@@ -1664,7 +1667,22 @@
         "noProjects": "您还没有任何项目",
         "removeOption": "无项目",
         "moving": "移动中…",
-        "moveFailed": "移动对话失败"
+        "moveFailed": "移动对话失败",
+        "checkingReaders": "正在检查谁可以阅读此对话…",
+        "readersUnknown": "无法检查谁可以阅读此对话。如果其当前项目中的人可以阅读，那么所有能打开 {{project}} 的人也将可以阅读。",
+        "staysPrivate": "此对话仍为私密。{{project}} 中的人只有在您与他们共享后才能阅读。",
+        "opensToProject": "所有能打开 {{project}} 的人都将可以阅读此对话。",
+        "opensToOrganization": "您组织中的任何人都可以打开 {{project}}，因此所有人都将可以阅读此对话。"
+      },
+      "chatAccess": {
+        "label": "{{project}} 中的人",
+        "labelUnnamed": "此项目中的人",
+        "private": "无访问权限",
+        "project": "可查看",
+        "privateHint": "只有在您与他们共享后，他们才能阅读此对话。",
+        "projectHint": "所有能打开该项目的人都可以阅读此对话。",
+        "loadFailed": "无法检查项目中的人是否可以阅读此对话。请关闭此面板后重新打开。",
+        "saveFailed": "无法更改谁可以阅读此对话"
       },
       "deleteDialog": {
         "title": "删除此项目？",
@@ -1905,6 +1923,7 @@
       "failed": "无法添加到正在进行的任务。请在任务完成后重新发送。",
       "send": "添加到正在进行的任务",
       "you": "你添加的",
+      "asker": "由提问者添加",
       "notTaken": "任务在使用此消息前已结束。"
     },
     "continuePrivately": {
@@ -2036,7 +2055,7 @@
     "mentionYourApps": "你的应用",
     "mentionCollections": "收藏集",
     "sourceUnavailable": "你无法打开的来源",
-    "notSentChatChanged": "你的问题未发送，因为聊天在此期间发生了变化。请在该问题所属的聊天中重新提问。",
+    "notSentChatChanged": "你的问题未发送，因为在此期间聊天发生了变化或另一个回答已开始。请在该问题所属的聊天中重新提问。",
     "nothingOpen": {
       "picked": "此聊天所限定的来源你都无法打开。请选择其他来源，或移除这些来源，以便在你可以打开的所有内容中提问。",
       "question": "提出此问题时所用的来源你都无法打开。请选择其他来源，然后重新提问。"
@@ -2060,6 +2079,7 @@
       "downloadFile": "下载 {{name}}"
     },
     "deleteChatArtifactsNote": "助手在此聊天中创建的文件也将被删除。",
+    "deleteChatSkillsNote": "助手在此聊天中保存或更改的技能也可能被删除，对共享了这些技能的人同样如此。",
     "sourcesSettingUp": "仍在设置中：{{sources}}。回答可能尚未包含这些来源中的全部内容。",
     "noResultsFor": "未找到“{{query}}”的结果",
     "matchedByName": "按名称匹配",
@@ -2482,11 +2502,11 @@
         "removeUserOAuthAppsOne": "此用户创建了 1 个 OAuth 应用。它将转移给您，通过它连接的用户将保持连接。",
         "removeUserOAuthAppsMany": "此用户创建了 {{count}} 个 OAuth 应用。它们将转移给您，通过它们连接的用户将保持连接。",
         "removeUserThisOrg": "此组织",
-        "removeUserErases": "此人的私人聊天、上传的文件、工作区、代码沙盒和引擎登录将被清除，且无法撤销。",
-        "removeUserSharedChats": "此人与他人共享的聊天不会被清除，而是转给一位管理员，共享对象仍可保留。",
+        "removeUserErases": "此人已连接的账户、计划任务和记忆会立即删除，且无法撤销。此人的聊天和上传的文件可能会保留。",
+        "removeUserSharedChats": "与他人共享的聊天不会被清除。",
         "removeUserTeams": "如果此人是某个团队唯一的有效拥有者，将由一位管理员成为该团队的拥有者。",
-        "removeUserDeleteData": "同时删除其数据",
-        "removeUserDeleteDataHint": "仅该用户可访问的知识库、智能体、模板、技能和项目将在账户被彻底清除时删除，而不是转给你。与他人共享的内容仍会转给管理员。",
+        "removeUserDeleteData": "不将其私人内容转给管理员",
+        "removeUserDeleteDataHint": "仅此人可访问的合集、智能体、模板、技能和项目会留在被移除的账户中。只有当服务器设置为删除被移除人员的数据时，它们才会在之后被删除。与他人共享的内容仍会转给管理员。",
         "removeButton": "移除",
         "cancelButton": "取消",
         "removeSuccess": "用户已成功移除",
@@ -2608,6 +2628,8 @@
         "alreadyMembersSkipped_other": "{{count}} 个地址已属于成员，因此未向其发送邀请。",
         "noSeatsTitle": "并非所有人都已受邀",
         "noSeatsDescription": "仍在列表中的地址没有空闲席位。移除用户或增加席位后，请重新发送。",
+        "noSeatsForDescription": "以下地址没有空闲席位：{{emails}}。移除用户或增加席位后，请重新发送。",
+        "notRestoredDescription": "目前无法恢复以下用户：{{emails}}。请稍后重新发送。",
         "alreadyMembersTitle": "已是成员 — 未发送邀请",
         "alreadyMembersDescription_other": "所有地址都已属于活跃成员。",
         "importUnsupportedType": "只能导入 .csv、.xlsx 和 .xls 文件。",
@@ -2634,7 +2656,7 @@
         "cancelPartialError_other": "取消 {{count}} 个邀请失败",
         "andMore_other": "等另外 {{count}} 人",
         "removeConfirmTitle_other": "移除 {{count}} 位用户？",
-        "removeConfirmErases": "所选人员的私人聊天、上传的文件、工作区、代码沙盒和引擎登录将被清除，且无法撤销。",
+        "removeConfirmErases": "所选人员已连接的账户、计划任务和记忆会立即删除，且无法撤销。他们的聊天和上传的文件可能会保留。",
         "cancelConfirmTitle_other": "取消 {{count}} 个邀请？",
         "cancelConfirmMessage": "所选人员将无法再通过收到的邀请加入。"
       },
@@ -5145,6 +5167,14 @@
             "message": "私有空间只能使用之前同步时确认的访问权限进行同步，且仅限确认后的 {{days}} 天内。从未同步过或确认时间更早的私有空间会被跳过，且页面层级不可用。开放空间不受影响。 完整同步（包括因更改筛选器而启动的同步）会使私有空间停止这样同步，直到 Drupal Wiki 再次列出其成员。",
             "message_dated": "私有空间只能使用之前同步时确认的访问权限进行同步，且仅限确认后的 {{days}} 天内。从未同步过或确认时间更早的私有空间会被跳过，且页面层级不可用。开放空间不受影响。 完整同步（包括因更改筛选器而启动的同步）会使私有空间停止这样同步，直到 Drupal Wiki 再次列出其成员。 正在使用的最早访问权限确认于 {{confirmedOn}}。"
           },
+          "access_limit_kept": {
+            "title": "无法恢复访问权限",
+            "message": "此连接器内容的访问仍受限制。部分人员可能无法在此打开他们在来源中可以打开的内容。上次完整同步未能与来源确认全部内容和访问权限。请再次运行完整同步。如果此消息再次出现，请检查连接器帐户能否读取其同步的所有内容，包括群组和角色。"
+          },
+          "access_limit_held": {
+            "title": "无法恢复访问权限",
+            "message": "此连接器内容的访问仍受限制。部分人员可能无法在此打开他们在来源中可以打开的内容。上次完整同步未能确认谁有权访问其中一部分内容。群组和角色：{{groups}}。文件夹、频道和空间：{{places}}。文件和其他项目：{{items}}。请检查连接器帐户能否读取它们及其成员，然后再次运行完整同步。"
+          },
           "folder_filter_unmatched": {
             "title": "文件夹模式未匹配任何内容",
             "message": "此连接器同步的文件夹中没有与 {{values}} 匹配的，因此不会为其同步任何内容。请检查 Folders 筛选器中的拼写。",
@@ -6348,7 +6378,8 @@
         "turnedOff": "已关闭邮件",
         "turnedOn": "已开启邮件",
         "deleted": "已删除 SMTP 设置",
-        "actionFailed": "无法更新 SMTP 设置，请重试。"
+        "actionFailed": "无法更新 SMTP 设置，请重试。",
+        "needsOtherSignIn": "请先添加另一种登录方式"
       },
       "fields": {
         "host": "SMTP 主机 *",
@@ -8706,6 +8737,7 @@
     },
     "team": "团队",
     "teamsNoRoles": "团队没有角色",
+    "teamRolesNote": "团队所有者和可编辑团队的人也可以编辑此合集。其他团队成员可以查看。",
     "invite": "邀请加入 Pipeshub",
     "searchPlaceholderTeams": "邮箱、团队或姓名（用逗号分隔）",
     "searchPlaceholderUsers": "邮箱或姓名（用逗号分隔）",
@@ -11951,15 +11983,15 @@
     "memberRestoring": "正在恢复部分公司数据源的访问权限，因此您的结果暂时可能不完整。",
     "connector": {
       "affected": "将受限",
-      "affectedTooltip": "此连接器会从数据源复制访问权限，这需要许可证密钥。如果没有密钥，从 {{date}} 起只有其创建者能查看其内容。不会删除任何内容。",
-      "affectedTooltipKeyLater": "您的许可证密钥将于 {{start}} 生效，晚于升级宽限期结束的 {{date}}。在这两个日期之间，只有此连接器的创建者能查看其内容。不会删除任何内容。",
-      "affectedTooltipKeyWithoutSync": "您的许可证密钥将于 {{start}} 生效，但不包含从数据源复制访问权限。从升级宽限期结束的 {{date}} 起，只有此连接器的创建者能查看其内容。不会删除任何内容。",
+      "affectedTooltip": "此连接器会从数据源复制访问权限，这需要许可证密钥。如果没有密钥，从 {{date}} 起只有其创建者能查看其内容。不会删除任何内容。创建者只保留其原本就能打开的内容。",
+      "affectedTooltipKeyLater": "您的许可证密钥将于 {{start}} 生效，晚于升级宽限期结束的 {{date}}。在这两个日期之间，只有此连接器的创建者能查看其内容。不会删除任何内容。创建者只保留其原本就能打开的内容。",
+      "affectedTooltipKeyWithoutSync": "您的许可证密钥将于 {{start}} 生效，但不包含从数据源复制访问权限。从升级宽限期结束的 {{date}} 起，只有此连接器的创建者能查看其内容。不会删除任何内容。创建者只保留其原本就能打开的内容。",
       "limited": "受限",
-      "limitedTooltip": "没有许可证密钥允许权限同步，因此只有此连接器的创建者能查看其内容。安装密钥即可恢复访问权限。没有删除任何内容。",
+      "limitedTooltip": "没有许可证密钥允许权限同步，因此只有此连接器的创建者能查看其内容。安装密钥即可恢复访问权限。没有删除任何内容。创建者只保留其原本就能打开的内容。",
       "restoring": "正在恢复访问权限",
       "restoringTooltip": "已安装许可证密钥。此连接器的完整同步完成后，访问权限就会恢复。"
     },
-    "graceKeyStartsLater": "您的许可证密钥将于 {{start}} 生效。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。如果宽限期先结束，在密钥生效之前只有其创建者能查看其内容。",
+    "graceKeyStartsLater": "您的许可证密钥将于 {{start}} 生效。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。如果宽限期先结束，在密钥生效之前只有其创建者能查看其内容。创建者只保留其原本就能打开的内容。",
     "graceKeyWithoutSync": "您的许可证密钥将于 {{start}} 生效，但不包含从数据源复制访问权限。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后，即使密钥生效，它们也将仅限其创建者使用。不会删除任何内容。",
     "graceKeyEnded": "您的许可证密钥已于 {{ended}} 到期。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
     "openLicensePage": "打开许可证设置",
@@ -11989,6 +12021,8 @@
     "unsupportedMediaType": "不支持此类型的文件或内容。",
     "notImplemented": "服务器暂不支持此操作。",
     "uploadFailed": "上传未成功。请重试；如果仍然失败，请联系你的管理员。",
+    "appSessionRenewed": "您的会话已更新，因此本次内容未发送。请重试。",
+    "appSessionSignInAgain": "当前会话无法完成此操作。请退出登录，重新登录后再试。",
     "stream": {
       "sessionExpired": "你的会话已过期。请重新登录以继续。",
       "forbidden": "你无权访问此内容。如有需要，请联系工作区管理员。",

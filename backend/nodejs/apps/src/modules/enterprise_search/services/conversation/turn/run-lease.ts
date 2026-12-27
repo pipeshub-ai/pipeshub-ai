@@ -17,6 +17,9 @@ export interface LeaseHandle {
   stopHeartbeat(): void;
 }
 
+/** What a turn's writes are fenced on: its lease or, without one, its reservation of the chat. */
+export type RunHold = Pick<LeaseHandle, 'runId' | 'renew'>;
+
 export interface ReleaseOptions {
   /** No turn ran: put back the status and `failReason` the session had before `acquire`, when it had one. */
   restorePrevious?: boolean;

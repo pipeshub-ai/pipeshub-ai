@@ -73,11 +73,13 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('config/configuration_service.py', 'dict', 'grant.reason'): 1,  # the audit line of an explicit replacement; never a record's
     ('config/configuration_service.py', 'dict', 'unreadable.reason'): 1,  # the same audit line: why the replaced value was unreadable
     ('config/recover_main.py', 'dict', 'reason'): 1,  # the recover command's quarantine record of an unreadable value
-    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'existing_record.reason'): 1,
+    ('connectors/core/base/content_cache/types.py', 'keyword', "getattr(record, 'reason', None)"): 1,  # the stored reason as the listing reads it; never written to a record
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'existing_record.reason'): 2,  # the stored text, kept with the stored status by a save that indexes nothing
     ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'keyword', 'row.reason'): 1,  # a stored row's view for the save's decision; never written to a record
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'handover could not run: {e}'"): 1,
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'storage delete failed: {e}'"): 1,
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'{result.failed} shared virtual record(s) were not handed over'"): 1,
@@ -136,6 +138,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('indexing_main.py', 'dict', 'None'): 1,  # the stranded sweep releases a manual connector's parked records (clears CONNECTOR_OFF)
     ('indexing_main.py', 'dict', 'RECOVERY_REQUEUED'): 2,
     ('indexing_main.py', 'dict', 'RECOVERY_RETRY'): 1,
+    ('indexing_main.py', 'dict', 'verdict.reason'): 1,  # a log field: why stored-record retention paused (untagged, stale); never a record's
     ('indexing_main.py', 'subscript', 'refresh_intent.REFRESH_EXPIRED_REASON'): 1,
     ('migrations/code_path_scope_migration.py', 'dict', "'rows remain that the backfill cannot fill'"): 1,
     # The GitLab re-index migration's skip and failure log lines; never a record's reason.
@@ -158,6 +161,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/indexing/page_limit.py', 'subscript', "snapshot['reason']"): 1,
     ('modules/indexing/record_diagnostics.py', 'text', 'A ``SET`` clause for a Cypher statement that writes the stat'): 1,
     ('modules/indexing/rate_limit_deferral.py', 'dict', 'reason'): 1,
+    ('modules/indexing/rate_limit_deferral.py', 'dict', 'None'): 1,  # clears the wait text when a hold ends
+    ('modules/indexing/rate_limit_deferral.py', 'keyword', "''"): 1,  # the same clearing: replaced by None before it is written
     ('modules/indexing/scope_sweep_loop.py', 'dict', "'graph_store_has_no_stamp_graph'"): 1,  # a log field: why the scope sweep did not start
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "reason or 'done'"): 1,
@@ -313,6 +318,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete records'"): 1,
+    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete this record'"): 1,  # the 403 answer of a refused delete, never a record's
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Validation failed'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'You do not have access to this record group'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'listing state not stamped yet'"): 1,
@@ -377,6 +383,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/postgres/trash.py', 'dict', "f'User not found: {user_id}'"): 2,
     ('services/graph_db/postgres/trash.py', 'dict', 'str(e)'): 2,
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'attempts_exhausted'"): 1,
+    ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'keep_failed'"): 2,  # a field of index.end, never a record's
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'no_retry_tracker'"): 1,
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'terminal'"): 1,
     ('services/messaging/kafka/handlers/entity.py', 'dict', 'CONNECTOR_OFF'): 1,
@@ -423,6 +430,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'user_reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'subscript', 'reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'subscript', 'retry_reason(last_exception)'): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'on_hold'"): 1,  # a log field of an event set aside while its work is on hold
     ('services/messaging/lease.py', 'attribute', 'reason'): 1,
     ('services/messaging/postgres/consumer.py', 'dict', "'claim_lost'"): 1,
     ('services/paid_calls/caps.py', 'dict', 'self.ocr.reason'): 1,  # a field of the plan's wire form, the OCR route's name for its choice; never a record's

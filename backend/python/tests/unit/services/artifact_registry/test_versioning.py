@@ -133,8 +133,14 @@ class TestResolveStorageVersion:
     def test_accepts_the_native_list_form(self) -> None:
         assert resolve_storage_version(3, self._VERSIONS, 1) == 0
 
-    def test_current_version_needs_no_mapping(self) -> None:
-        assert resolve_storage_version(2, serialize_artifact_versions(self._VERSIONS), 2) is None
+    def test_the_current_version_is_read_by_its_own_index(self) -> None:
+        assert resolve_storage_version(2, serialize_artifact_versions(self._VERSIONS), 2) == 1
+
+    def test_the_only_version_of_a_file_needs_no_mapping(self) -> None:
+        assert resolve_storage_version(1, None, 1) is None
+
+    def test_no_version_named_is_whatever_is_current(self) -> None:
+        assert resolve_storage_version(2, self._VERSIONS, None) is None
 
     def test_unmapped_version_raises(self) -> None:
         with pytest.raises(VersionMappingNotFoundError):
@@ -161,6 +167,20 @@ class TestAddVersion:
         assert blob.documents[created.document_id]["content"] == b"v2-bytes-longer"
         record = graph.nodes[CollectionNames.RECORDS.value][created.artifact_id]
         assert record["version"] == 2
+
+    async def test_new_bytes_clear_the_old_checksum(self) -> None:
+        manager, graph, _ = _make_manager()
+        actor = Actor(org_id=ORG, user_id=USER)
+        created = await manager.create(
+            actor=actor, name="report.pdf", artifact_type=ArtifactType.OTHER,
+            mime_type="application/pdf", content=b"v1-bytes", conversation_id="conv-1",
+        )
+        record = graph.nodes[CollectionNames.RECORDS.value][created.artifact_id]
+        record["md5Checksum"] = "of-the-old-bytes"  # as indexing leaves it
+
+        await manager.add_version(actor=actor, artifact_id=created.artifact_id, content=b"v2-bytes-longer")
+
+        assert graph.nodes[CollectionNames.RECORDS.value][created.artifact_id].get("md5Checksum") is None
 
     async def test_identical_content_deduplicates_without_bumping_version(self) -> None:
         manager, graph, blob = _make_manager()

@@ -27,7 +27,7 @@ def retype(world: World, app_type: str | None) -> World:
     if app_type is None:
         return world
     for n in world.nodes:
-        if n.kind == "app" and n.app_type != "KB" and n.model != "APP_LEVEL":
+        if n.kind == "app" and not n.opens:
             world = world.with_node(replace(n, app_type=app_type))
     return world
 

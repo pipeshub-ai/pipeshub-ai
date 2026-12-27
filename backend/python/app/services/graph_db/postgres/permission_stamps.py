@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
-APP = """/* pipeshub:graph.stamp_app */ SELECT coalesce(a.doc->>'type', '') AS type, coalesce(a.doc->>'permissionModel' = 'APP_LEVEL', false) OR coalesce(a.doc->>'type' = 'KB', false) AS opens
+APP = """/* pipeshub:graph.stamp_app */ SELECT coalesce(a.doc->>'type', '') AS type, (coalesce(a.doc->>'permissionModel', '') = 'APP_LEVEL' AND coalesce(a.doc->>'accessLimit', '') <> 'CREATOR') OR coalesce(a.doc->>'type' = 'KB', false) AS opens
     FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps' AND a.id = $2 AND a.doc->>'orgId' = $1"""
 # The vetted read of graph_0009 (a deleted group counts here too), and the statement for a connector id out of its bounds.
 DECLARED = "/* pipeshub:graph.stamp_declared */ SELECT EXISTS (SELECT 1 FROM graph.declared_record_groups($1))"

@@ -218,6 +218,59 @@ describe('Artifacts Controller', () => {
       expect(res.json.firstCall.args[0].conversationTitle).to.equal('Budget');
     });
 
+    it('says nothing of the chat to a reader who may open the file but not the chat', async () => {
+      const file = {
+        artifactId: 'art-1',
+        name: 'budget.xlsx',
+        conversationId: '507f1f77bcf86cd799439013',
+      };
+      const connector = sinon
+        .stub(connectorUtils, 'executeConnectorCommand')
+        .resolves({ statusCode: 200, data: { ...file } });
+      sinon.stub(ConversationTitleService, 'batchTitles').resolves(new Map());
+
+      const res = createMockResponse();
+      await invoke(
+        getArtifact(createMockAppConfig()),
+        createMockRequest({ params: { artifactId: 'art-1' } }),
+        res,
+        createMockNext(),
+      );
+      expect(res.json.firstCall.args[0]).to.deep.equal(file);
+
+      connector.resolves({ statusCode: 200, data: { items: [{ ...file }] } });
+      const listed = createMockResponse();
+      await invoke(
+        listArtifacts(createMockAppConfig()),
+        createMockRequest(),
+        listed,
+        createMockNext(),
+      );
+      expect(listed.json.firstCall.args[0].items).to.deep.equal([file]);
+    });
+
+    it('answers not found, without the chat title, for a file the reader may not open', async () => {
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 404,
+        data: { detail: 'Artifact not found' },
+      });
+      const titles = sinon.stub(ConversationTitleService, 'batchTitles');
+
+      for (const handler of [getArtifact, listArtifactVersions]) {
+        const res = createMockResponse();
+        const next = createMockNext();
+        await invoke(
+          handler(createMockAppConfig()),
+          createMockRequest({ params: { artifactId: 'art-1' } }),
+          res,
+          next,
+        );
+        expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError);
+        expect(res.json.called).to.equal(false);
+      }
+      expect(titles.called).to.equal(false);
+    });
+
     it('encodes artifactId as a single path segment', async () => {
       const execStub = sinon
         .stub(connectorUtils, 'executeConnectorCommand')

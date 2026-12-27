@@ -19,11 +19,15 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from app.core import org_context
+from app.services.permissions.fakes import InMemoryStampGraph
+from app.services.permissions.mode import scope_fields_enabled
+from app.services.permissions.ports import StampApp, StampNode
 from app.services.vector_db import membership as membership_mod
 from app.services.vector_db import membership_seq as seq
 from app.services.vector_db.membership import (
     BoundMembership,
     resolve_virtual_record_state,
+    scope_fields_for_state,
     sync_vector_membership,
 )
 
@@ -93,6 +97,16 @@ class SharedGraph:
 
     async def get_edges_from_node(self, *a: Any, **k: Any) -> list:
         return []
+
+    def permission_stamp_graph(self) -> InMemoryStampGraph:
+        """The one record, in the connector the shared dict names now, whose membership admits it."""
+        app = self.shared["connector"]
+        group = f"rg-{app}"
+        return InMemoryStampGraph(ORG, {app: StampApp("GOOGLE_DRIVE", True, False)}, {
+            app: StampNode(app, "app", app),
+            group: StampNode(group, "group", app, parents=(app,), belongs_app=True),
+            RECORD: StampNode(RECORD, "record", app, parents=(group,), inherits=frozenset({group}), groups=(group,), vrid=self.shared["vrid"], belongs_app=True),
+        })
 
 
 class SharedVectorStore:
@@ -233,7 +247,7 @@ class TwoProcessWorld:
         self.monkeypatch = monkeypatch   # process 1's environment changes go through it, so the test's teardown restores them
         self.vrid = f"vr-two-process-{uuid.uuid4().hex[:10]}"   # a key of its own: the store outlives a test
         self.manager = mp.get_context("spawn").Manager()
-        self.shared = self.manager.dict({"connector": "A", "mark_doc": None, "outcomes": []})
+        self.shared = self.manager.dict({"connector": "A", "vrid": self.vrid, "mark_doc": None, "outcomes": []})
         self.points = self.manager.dict()
         self.release = self.manager.Event()   # process 1 -> process 2: start your changes
         self.done = self.manager.Event()      # process 2 -> process 1: finished
@@ -255,8 +269,10 @@ class TwoProcessWorld:
         held = await seq.open_first_index_token(self.vrid)
         assert held is not None, "process 1 could not open its token"
         state = await resolve_virtual_record_state(self.graph, self.vrid, org_id=ORG)
+        # The permission stamp is part of what the run binds: the resync skips only when it is the same again.
+        scope = await scope_fields_for_state(self.graph, state, ORG, _Quiet()) if scope_fields_enabled() else None
         return BoundMembership(self.vrid, ORG, tuple(state.connector_ids), tuple(state.record_group_ids), tuple(state.root_record_group_ids),
-                               state.complete, state.roots_resolved, None, held[0], held[1])
+                               state.complete, state.roots_resolved, scope, held[0], held[1])
 
     def start_other(self, steps: list[Step]) -> None:
         """Spawn process 2. It waits for ``release`` before it touches anything."""

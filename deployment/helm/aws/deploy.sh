@@ -65,9 +65,10 @@ Options:
   --zones a,b,c            Three availability zones (default: first three that offer m7i)
   --bucket NAME            S3 bucket for files (default: pipeshub-<cluster>-<account>-<region>)
   --image ACCOUNT/IMAGE[:TAG]
-                           pipeshub-ai image. With no tag, uses 0.10.0-slim.
+                           pipeshub-ai image. With no tag, uses the slim image
+                           of the release in the chart (appVersion in Chart.yaml).
                            A private image also needs a Docker token. Omit this
-                           to use the public image pipeshubai/pipeshub-ai:0.10.0-slim
+                           to use the public image pipeshubai/pipeshub-ai
   --docker-username USER   Owner of the Docker token (default: the account in --image)
   --docker-token TOKEN     Registry token. Prefer PIPESHUB_DOCKER_TOKEN so the
                            token is not saved in shell history. With no token,
@@ -1645,6 +1646,9 @@ else
 fi
 fi
 
+# Read from the cluster: a values file (PIPESHUB_EXTRA_VALUES) can choose another image than this script's default.
+DEPLOYED_IMAGE="$(kubectl get deployment "$(app_name)" -n "$NAMESPACE" \
+  -o 'jsonpath={.spec.template.spec.containers[0].image}' 2>/dev/null || true)"
 REMOVE_FLAGS=""
 if $EXISTING_CLUSTER; then REMOVE_FLAGS=" --existing-cluster"; fi
 printf '\n%sPipesHub is deployed.%s\n' "$C_GREEN" "$C_RESET"
@@ -1652,7 +1656,7 @@ cat <<EOF
 
   S3 bucket  ${BUCKET}
   Region     ${REGION}
-  Image      $(if $USE_PRIVATE_IMAGE; then printf '%s:%s (private)' "$IMAGE_REPOSITORY" "$IMAGE_TAG"; elif $USE_CUSTOM_IMAGE; then printf '%s:%s' "$IMAGE_REPOSITORY" "$IMAGE_TAG"; else printf '%s:%s' "$DEFAULT_APP_REPOSITORY" "$DEFAULT_APP_TAG"; fi)
+  Image      ${DEPLOYED_IMAGE:-could not be read from the cluster}$(if $USE_PRIVATE_IMAGE; then printf ' (private)'; fi)
 
   During onboarding, on the Storage step, choose S3 and enter this bucket and region.
   Leave the access key and secret key empty. The app uses its Pod Identity role.

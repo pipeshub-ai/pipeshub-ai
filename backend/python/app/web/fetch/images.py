@@ -12,6 +12,7 @@ from app.utils.url_redaction import redact_url
 from app.web.deadline import Deadline
 from app.web.errors import TimedOut, UnsupportedContent
 from app.web.fetch.http import check_page_status, fetch_public
+from app.web.models import LoadedImage
 from app.web.ports import HopCheck
 
 # Larger images cost the model as much as a page of text and are rarely the point of one.
@@ -35,8 +36,8 @@ def image_media_type(content: bytes) -> str | None:
     return None
 
 
-async def fetch_image_data_uri(url: str, deadline: Deadline, *, allow_hop: HopCheck | None = None) -> str:
-    """``url`` as a ``data:`` URI. Raises a ``WebError``: ``UnsupportedContent`` when the
+async def fetch_image(url: str, deadline: Deadline, *, allow_hop: HopCheck | None = None) -> LoadedImage:
+    """The image at ``url``. Raises a ``WebError``: ``UnsupportedContent`` when the
     body is not a PNG, JPEG or WebP image that decodes, ``TooLarge`` past ``MAX_IMAGE_MB``."""
     body = await fetch_public(url, deadline, allow_hop=allow_hop, max_size_mb=MAX_IMAGE_MB)
     check_page_status(body)
@@ -49,4 +50,5 @@ async def fetch_image_data_uri(url: str, deadline: Deadline, *, allow_hop: HopCh
         raise TimedOut(f"{redact_url(url)} could not be checked in time") from e
     if check is not ImageCheck.OK:
         raise UnsupportedContent(f"{redact_url(url)} is not sent: {check.value}")
-    return f"data:{media_type};base64,{base64.b64encode(body.content).decode('ascii')}"
+    data_uri = f"data:{media_type};base64,{base64.b64encode(body.content).decode('ascii')}"
+    return LoadedImage(data_uri, hosts=body.hosts, addresses=body.addresses)

@@ -276,6 +276,11 @@ def edition_chat_driver() -> None:
     ``test_private_chat_turn_e2e.py``) needs from this build beyond ``loop_caller_verified``. Here nothing."""
 
 
+def golden_records_of_this_build(path: Path) -> Path | None:
+    """The file with the records of the golden file ``path`` that this build answers otherwise. Here none."""
+    return None
+
+
 def route_config_updates_to_set_config(config_service: object) -> None:
     """For a test that reads a connector's configuration writes off a mocked ``config_service.set_config``: the writes this
     build makes with ``update_config`` land there too. Here ``update_config`` reads and writes through the mock's
@@ -326,6 +331,9 @@ def raw_llm_readers_extra() -> frozenset[str]:
 
 # The fields that make a service agent, on create or on an agent that becomes one.
 NEW_SERVICE_AGENT: dict[str, object] = {"isServiceAccount": True}
+
+# Whether a service agent has an account from the start and keeps one. If not, an administrator may take it away.
+SERVICE_AGENTS_ARE_BOUND = False
 
 # What a save that takes a service agent's account away is told when the agent has a source its editor cannot open.
 REMOVED_SERVICE_ACCOUNT_ANSWER = "what it searches as can't be changed"

@@ -27,6 +27,7 @@ from app.services.permissions.viewer import ViewerScopeResolver
 from . import oracle
 from .graph import Graph, Namespace, compile_world
 from .layers import world_org
+from .model import opens_every_record
 
 if TYPE_CHECKING:
     from .layers import GraphCheckLayer
@@ -88,7 +89,7 @@ def scope_facts(s: oracle.Store, apps: set[str], org: str) -> tuple[set[str], li
 
 def _opens(s: oracle.Store, app: str) -> bool:
     p = s.p(app)
-    return p.get("permissionModel") == "APP_LEVEL" or p.get("type") == "KB"
+    return opens_every_record(p.get("permissionModel"), p.get("accessLimit"), p.get("type"))
 
 
 def _record_group_level(s: oracle.Store, app: str) -> bool:
@@ -99,10 +100,7 @@ def _record_group_level(s: oracle.Store, app: str) -> bool:
 def _special(s: oracle.Store, app: str) -> bool:
     """Something other than a direct grant can admit a node of the app: it opens everything (R12) or one of its
     record groups declares its own readers (R8)."""
-    p = s.p(app)
-    return p.get("permissionModel") == "APP_LEVEL" or p.get("type") == "KB" or any(
-        n["kind"] == "RecordGroup" and n["props"].get("permissionModel") == oracle.RGL
-        and n["props"].get("connectorId") == app for n in s.nodes)
+    return _opens(s, app) or _record_group_level(s, app)
 
 
 def oracle_scopes(graph: Graph, user: str, org: str) -> ViewerScopes:

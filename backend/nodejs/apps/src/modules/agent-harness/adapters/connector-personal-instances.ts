@@ -7,6 +7,7 @@ import { PersonalInstanceEraser } from '../ports/personal-instances';
 
 const ERASE_PATH = '/api/v1/entity/internal/personal-instances/erase';
 const TIMEOUT_MS = 60_000;
+const ANSWERS_TIMEOUT_MS = 10_000;
 const TOKEN_TTL = '5m';
 
 const erasedSchema = z
@@ -43,6 +44,16 @@ export class ConnectorPersonalInstanceEraser implements PersonalInstanceEraser {
 
   eraseOrg(orgId: string): Promise<number> {
     return this.erase(orgId, {});
+  }
+
+  /** Any answer will do: a delete asks this before it changes anything. */
+  async assertAnswers(): Promise<void> {
+    await new AIServiceCommand<unknown>({
+      uri: `${this.config().connectorBackend}/health`,
+      method: HttpMethod.GET,
+      headers: {},
+      timeoutMs: ANSWERS_TIMEOUT_MS,
+    }).execute();
   }
 
   private async erase(
