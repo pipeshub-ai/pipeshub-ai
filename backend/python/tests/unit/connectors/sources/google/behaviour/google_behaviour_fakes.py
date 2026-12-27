@@ -344,7 +344,6 @@ class FakeEntitiesProcessor:
         self.full_sync_seen: set[str] | None = None
         self.settled_records: set[str] = set()  # note_records_grants_read
         self.access_limit: str | None = None
-        self.full_syncs_owed = 0
 
     def source_accounts(self, connector_id: str) -> SourceAccounts:
         """The real per-address account state, kept in memory: no address changed hands unless ``reuse_address``."""
@@ -392,9 +391,6 @@ class FakeEntitiesProcessor:
     def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         if self.full_sync_seen is not None:
             self.full_sync_seen.update(record_ids)
-
-    async def owe_full_sync(self, connector_id: str) -> None:
-        self.full_syncs_owed += 1
 
     async def get_access_limit(self, connector_id: str) -> str | None:
         return self.access_limit
