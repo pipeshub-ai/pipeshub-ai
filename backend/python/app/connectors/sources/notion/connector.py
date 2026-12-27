@@ -1129,8 +1129,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         await self.data_entities_processor.on_new_record_groups([(record_group, [])])
 
     async def _load_filters(self) -> None:
+        """Strict: read as no filters, unreadable ones would index what the admin switched off."""
         self.sync_filters, self.indexing_filters = await load_connector_filters(
-            self.config_service, "notion", self.connector_id, self.logger
+            self.config_service, "notion", self.connector_id, self.logger, strict=True
         )
 
     def _indexing_wanted(self, record_type: RecordType) -> bool:

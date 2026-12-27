@@ -163,7 +163,7 @@ from app.services.graph_db.common.record_visibility import (
     is_searchable_record,
 )
 from app.services.graph_db.common.utils import record_incarnation_write
-from app.services.graph_db.conditions import IS_NULL, NULL_OR_EQ, Cond, holds
+from app.services.graph_db.conditions import EQ, IS_NULL, NULL_OR_EQ, Cond, holds
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_PENDING_FIELD,  # noqa: F401 - imported from here by the record handler's tests
 )
@@ -4415,16 +4415,20 @@ class RecordEventHandler(BaseEventService):
             # In the write itself, not only on the read above: a newer run that completes between the two must not be overwritten.
             (seen,) = completion_seen
             unchanged = Cond("lastIndexTimestamp", IS_NULL) if seen is None else Cond("lastIndexTimestamp", NULL_OR_EQ, seen)
-            if not holds(unchanged, record):
-                self.logger.info("Record %s was indexed by a newer run; its status is left as it is", record_id)
+            conditions = [unchanged]
+            if (run := run_copy.held(record_id)) is not None:
+                # Taken off the copy this run was indexing: its failure says nothing about the copy the record waits for now.
+                conditions.append(Cond("virtualRecordId", EQ, run.vrid) if run.vrid else Cond("virtualRecordId", IS_NULL))
+            if not all(holds(cond, record) for cond in conditions):
+                self.logger.info("Record %s was indexed by a newer run or left the copy of this one; its status is left as it is", record_id)
                 return None
             if not await self.event_processor.graph_provider.update_node_fields_if(
                 record_id,
                 CollectionNames.RECORDS.value,
                 shape_status_write(updates),
-                [unchanged],
+                conditions,
             ):
-                self.logger.info("Record %s was indexed by a newer run (or is gone); its status is left as it is", record_id)
+                self.logger.info("Record %s was indexed by a newer run, left the copy of this one or is gone; its status is left as it is", record_id)
                 return None
             self.logger.debug(f"Updated document status for record {record_id}")
             return record

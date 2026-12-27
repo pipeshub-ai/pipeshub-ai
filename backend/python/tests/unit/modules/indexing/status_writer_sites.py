@@ -47,6 +47,8 @@ SITES: dict[tuple[str, str, str], str] = {
     ("modules/indexing/page_limit.py", "_write_if_same_revision", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/indexing/pdf_page_limit_audit.py", "_note", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/indexing/duplicate_reconcile.py", "_retry_one", "update_node_fields_if_match"): NO_RUN_FIELDS,
+    ("modules/indexing/connector_off_events.py", "GraphConnectorOffFilter._mark_connector_off", "update_nodes_fields_if_match"): NO_RUN_FIELDS,
+    ("modules/indexing/connector_off_events.py", "GraphConnectorOffFilter._still_off_after_write", "update_nodes_fields_if_match"): NO_RUN_FIELDS,
     ("modules/indexing/duplicate_reconcile.py", "rearm_failed_reconcile", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/transformers/sink_orchestrator.py", "SinkOrchestrator._update_indexing_status", "update_node_fields_if"): NO_RUN_FIELDS,
     ("modules/transformers/swap_commit.py", "SwapCommitter.commit", "update_node_fields_if"): NO_RUN_FIELDS,  # the sink's status fields, as in _update_indexing_status
@@ -59,7 +61,7 @@ SITES: dict[tuple[str, str, str], str] = {
     ("connectors/api/router.py", "reindex_single_record", "update_indexing_status_for_record_ids"): STATUS_VAR,
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._process_record_body", "restore_records"): START,
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._reset_indexing_status_to_queued", "batch_update_nodes"): DEAD,
-    ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.drop_indexed_copies", "batch_update_nodes"): QUEUE,
+    ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.drop_indexed_copies", "update_nodes_fields_if_match"): QUEUE,
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._mark_queued_after_publish", "compare_and_set_indexing_status"): CAS,
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.queue_waiting_records", "compare_and_set_indexing_status"): CAS,
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._switch_off_waiting", "update_node_fields_if"): NO_RUN_FIELDS,  # ends the wait with AUTO_INDEX_OFF; the next queue starts a run
@@ -140,6 +142,8 @@ TX_OWNERS: dict[tuple[str, str], tuple[str, str]] = {
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_records_moved"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.restore_trashed_records"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_records_detached_from_parent"): (RETRY, "itself"),
+    # after a crash: the feed whose "removed" entry led to it, or the undecided list, which moves on only after this write
+    ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.forget_record_place"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._detach_live_children"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.batch_upsert_records"): (RETRY, "itself"),
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.restore_records"): (DELEGATE, "the caller of the transaction store"),

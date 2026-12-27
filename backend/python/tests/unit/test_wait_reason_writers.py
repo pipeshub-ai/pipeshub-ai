@@ -124,10 +124,11 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('events/events.py', 'keyword', "'duplicate'"): 1,
     ('events/events.py', 'keyword', "'metadata_file'"): 1,
     ('events/events.py', 'keyword', "'not_admitted'"): 1,
-    ('events/events.py', 'keyword', 'binary_text_file(code_ext)'): 1,
     ('events/events.py', 'keyword', 'exc.reason'): 1,
-    ('events/events.py', 'keyword', 'signed_file_without_content()'): 1,  # a final refusal, like binary_text_file
-    ('events/events.py', 'keyword', 'refusal'): 1,
+    ('events/events.py', 'keyword', 'signed_file_without_content()'): 1,  # a final refusal, like the file's below
+    # Both final, so the UI hides them while a record is queued: FAILED for work that isn't admitted, FILE_TYPE_NOT_SUPPORTED for a
+    # file that can't be read (binary_text_file, or the message of UnsupportedFormatError).
+    ('events/events.py', 'keyword', 'refusal'): 2,
     ('events/events.py', 'subscript', 'reason'): 1,
     ('events/processor.py', 'dict', 'reason'): 1,  # a picture read with the local OCR: EMPTY with why, a final state
     ('events/processor.py', 'keyword', "'code_file_skipped'"): 1,

@@ -164,6 +164,7 @@ from app.models.entities import (
     PullRequestRecord,
     Record,
     RecordGroup,
+    RecordGroupType,
     RecordType,
     RelatedExternalRecord,
     SQLTableRecord,
@@ -7195,21 +7196,25 @@ class DataSourceEntitiesProcessor:
             )
 
     @retry_on_deadlock()
-    async def inheritance_when_unreadable(self, collection: str, stored_id: str | None) -> bool:
+    async def inheritance_when_unreadable(
+        self, collection: str, stored_id: str | None, *, raise_on_error: bool = False, written_back: bool = True
+    ) -> bool:
         """Whether a stored node has an inherit edge. A new node, or one that has none, does not.
 
         ``inherit_permissions`` is not stored on the record. A value loaded back
         from the graph is the model default, so a failed read must look at the edge.
         The inheritance written back is then the stored one, which no write of it confirms
-        (``access_kept_unread``).
+        (``access_kept_unread``). ``written_back=False`` when the answer is only looked at, not saved on the node.
+        A failed read of the edge counts as "does not", or raises with ``raise_on_error``.
         """
         if not stored_id:
             return False
-        for connector_id in getattr(self, "_full_sync_runs", None) or ():
-            self._note_full_sync_seen(connector_id, INHERITANCE_KEPT, stored_id)
+        if written_back:
+            for connector_id in getattr(self, "_full_sync_runs", None) or ():
+                self._note_full_sync_seen(connector_id, INHERITANCE_KEPT, stored_id)
         async with self.data_store_provider.transaction() as tx_store:
             edges = await tx_store.get_edges_from_node(
-                f"{collection}/{stored_id}", CollectionNames.INHERIT_PERMISSIONS.value
+                f"{collection}/{stored_id}", CollectionNames.INHERIT_PERMISSIONS.value, raise_on_error=raise_on_error
             )
         return bool(edges)
 
@@ -8183,6 +8188,32 @@ class DataSourceEntitiesProcessor:
         """Records of a connector whose file node stores exactly ``path``, trashed or not."""
         async with self.data_store_provider.transaction() as tx_store:
             return await tx_store.get_records_by_file_path(connector_id, path)
+
+    async def record_in_group(self, record_id: str, record_group_id: str) -> bool:
+        """Whether the record is filed in the record group (a BELONGS_TO edge). A failed read raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            edges = await tx_store.get_edges_from_node(
+                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.BELONGS_TO.value, raise_on_error=True
+            )
+        return any(record_group_id_from_edge(edge) == record_group_id for edge in edges or [])
+
+    async def get_users_on_record_group(self, record_group_id: str) -> set[str]:
+        """The lowercased email of each user the record group grants directly. A failed read raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            users = await tx_store.get_users_with_permission_to_node(
+                record_group_id, CollectionNames.RECORD_GROUPS.value, raise_on_error=True
+            )
+        return {u.email.lower() for u in users if u.email}
+
+    async def get_record_groups_of_type(self, connector_id: str, group_type: RecordGroupType) -> list[dict]:
+        """The connector's record groups of a type, as externalGroupId, groupName and description. A failed read
+        raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_nodes_by_filters(
+                CollectionNames.RECORD_GROUPS.value,
+                {"connectorId": connector_id, "groupType": group_type.value},
+                ["externalGroupId", "groupName", "description"], raise_on_error=True,
+            ) or []
 
     async def get_record_group_by_external_id(
         self, connector_id: str, external_id: str
@@ -9442,20 +9473,58 @@ class DataSourceEntitiesProcessor:
         if await self.skips_permission_writes(connector_id):
             return
         async with self.data_store_provider.transaction() as tx_store:
-            edges = await tx_store.get_edges_from_node(
-                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.INHERIT_PERMISSIONS.value,
-                raise_on_error=True,
-            )
-            for edge in edges:
-                parent_collection, _, parent_id = str(edge.get("_to") or "").partition("/")
-                if not parent_id:
-                    continue
-                if parent_collection == CollectionNames.RECORD_GROUPS.value:
-                    await tx_store.delete_inherit_permissions_relation_record_group(record_id, parent_id)
-                else:
-                    await tx_store.delete_inherit_permissions_relation_record(record_id, parent_id)
-        if edges:
+            inherited = await self._drop_inherit_edges(tx_store, record_id)
+        if inherited:
             await self._access_changed([connector_id])
+
+    @retry_on_deadlock()
+    async def forget_record_place(self, record: Record) -> bool:
+        """Take a stored record out of the folder ``record`` names, or off its group's root, and stop it inheriting,
+        until a sync places it again. It stays in its group and keeps its own grants. Nothing is written when the
+        record is gone, was placed elsewhere since ``record`` was read, or has no place left to leave. The last drops the
+        cached access lists too: an earlier run may have stopped between its write and that. Returns whether it was
+        written."""
+        if await self.skips_permission_writes(record.connector_id):
+            return False
+        # One real transaction on every store: stopped partway, the record would keep the folder without inheriting
+        # from it, and a later sync would take that folder as its place.
+        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+            stored = await tx_store.get_record_by_external_id(
+                record.connector_id, record.external_record_id, raise_on_error=True
+            )
+            if (
+                stored is None or stored.id != record.id
+                or stored.parent_external_record_id != record.parent_external_record_id
+                or stored.record_group_id != record.record_group_id
+            ):
+                return False
+            inherited = await self._drop_inherit_edges(tx_store, stored.id)
+            placed = bool(inherited or stored.parent_external_record_id)
+            if stored.parent_external_record_id:
+                await tx_store.delete_parent_child_edge_to_record(stored.id)
+                await tx_store.batch_update_nodes(
+                    [{"id": stored.id, "externalParentId": None}], CollectionNames.RECORDS.value
+                )
+                unplaced = stored.model_copy(update={"parent_external_record_id": None, "inherit_permissions": False})
+                await self._link_record_to_group(unplaced, stored.record_group_id, tx_store, stored)
+        await self._access_changed([record.connector_id])
+        return placed
+
+    async def _drop_inherit_edges(self, tx_store: TransactionStore, record_id: str) -> bool:
+        """Remove the record's edges to what it inherits from; whether it had any. A failed read raises."""
+        edges = await tx_store.get_edges_from_node(
+            f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.INHERIT_PERMISSIONS.value,
+            raise_on_error=True,
+        )
+        for edge in edges:
+            parent_collection, _, parent_id = str(edge.get("_to") or "").partition("/")
+            if not parent_id:
+                continue
+            if parent_collection == CollectionNames.RECORD_GROUPS.value:
+                await tx_store.delete_inherit_permissions_relation_record_group(record_id, parent_id)
+            else:
+                await tx_store.delete_inherit_permissions_relation_record(record_id, parent_id)
+        return bool(edges)
 
     async def drop_indexed_copies(
         self, records: list[Record], connector_id: str, *, indexing_off: bool = False,
@@ -9490,26 +9559,29 @@ class DataSourceEntitiesProcessor:
                 updates = []
                 for record_id in chunk:
                     stored = await tx_store.get_record_by_key(record_id, raise_on_error=True)
-                    if stored and stored.get("virtualRecordId") != left[record_id]:
+                    if not stored:
+                        continue
+                    if stored.get("virtualRecordId") != left[record_id]:
                         ids.append(record_id)  # moved since the sharers were read: another round, fenced for where it is now
                         continue
-                    dropped = {"id": record_id, HAS_INDEXED_COPY: False, "virtualRecordId": new_time_ordered_id(),
+                    dropped = {HAS_INDEXED_COPY: False, "virtualRecordId": new_time_ordered_id(),
                                PENDING_VIRTUAL_RECORD_ID: None, "md5Checksum": None, INDEXED_REVISION_FIELD: None,
                                "contentRev": None, **dict.fromkeys(REVISION_BOUND_FIELDS),  # a stage job of the old content finds its revision gone
                                **embed_resume.cleared_fields()}
-                    if stored and stored.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value:
-                        updates.append({**dropped, PARSE_NOW_STATUS: None})
-                        continue
-                    if indexing_off:
-                        updates.append({**dropped, PARSE_NOW_STATUS: None, "reason": None,
-                                        "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value})
-                        continue
-                    # A stored parse-now copy is served by id too: it waits for the new copy like search does.
-                    fields = {"indexingStatus": ProgressStatus.NOT_STARTED.value, "queuedAtTimestamp": now,
-                              PARSE_NOW_STATUS: ProgressStatus.QUEUED.value}
-                    updates.append({**dropped, **fields, **run_reference(stored, WriteKind.QUEUE, now)})
+                    if stored.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value:
+                        dropped |= {PARSE_NOW_STATUS: None}
+                    elif indexing_off:
+                        dropped |= {PARSE_NOW_STATUS: None, "reason": None, "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value}
+                    else:
+                        # A stored parse-now copy is served by id too: it waits for the new copy like search does.
+                        dropped |= {"indexingStatus": ProgressStatus.NOT_STARTED.value, "queuedAtTimestamp": now,
+                                    PARSE_NOW_STATUS: ProgressStatus.QUEUED.value, **run_reference(stored, WriteKind.QUEUE, now)}
+                    updates.append((record_id, dropped, {name: stored.get(name) for name in ("virtualRecordId", "indexingStatus")}))
                 if updates:
-                    await tx_store.batch_update_nodes(updates, CollectionNames.RECORDS.value)
+                    # Only as it was read: a run or a twin's attach may move it in between, off the copy fenced here.
+                    written = set(await graph.update_nodes_fields_if_match(
+                        CollectionNames.RECORDS.value, updates, transaction=tx_store.txn))
+                    ids += [record_id for record_id, *_ in updates if record_id not in written]
             # The points of a shared copy still name this connector's containers.
             await self._publish_membership_sync([(vrid, connector_id) for vrid in shared])
         if records:

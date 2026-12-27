@@ -25,7 +25,10 @@ from app.connectors.core.base.user_access import (
     get_connection,
     list_connections,
 )
-from app.connectors.core.registry.filters import IndexingFilterKey
+from app.connectors.core.registry.filters import (
+    FilterSettingsUnavailableError,
+    IndexingFilterKey,
+)
 from app.connectors.core.sync.run_context import (
     SyncRunStats,
     bind_run_stats,
@@ -1088,6 +1091,14 @@ def _dropping_processor(cls, docs: dict[str, dict]) -> tuple:
     store.get_existing_record_keys = AsyncMock(side_effect=lambda ids: set(ids) & set(docs))
     store.graph_provider.get_nodes_by_field_in = AsyncMock(
         side_effect=lambda _c, field, values, **_: [d for d in docs.values() if d.get(field) in values])
+
+    async def write_if(collection: str, rows: list[tuple[str, dict, dict]], transaction: object = None) -> list[str]:
+        applied = [(key, updates) for key, updates, expected in rows
+                   if key in docs and all(docs[key].get(name) == value for name, value in expected.items())]
+        await tx.batch_update_nodes([{"id": key, **updates} for key, updates in applied], collection)
+        return [key for key, _ in applied]
+
+    store.graph_provider.update_nodes_fields_if_match = write_if
     store.graph_provider.get_typed_records_batch = AsyncMock(
         side_effect=lambda ids, **_: {i: typed_record(docs[i], {"_key": i, "id": i, "orgId": "org-1", "name": i})
                                 for i in ids if i in docs and i not in lost["unreadable"]})
@@ -1199,6 +1210,25 @@ class TestDropIndexedCopies:
             await processor.drop_indexed_copies([Record.from_arango_base_record(docs["a"])], "c1")
         [update] = tx.batch_update_nodes.await_args.args[0]
         assert update["id"] == "a" and [c.args[2] for c in await_fence.call_args_list] == [["v2"]]
+        assert [e["payload"]["virtualRecordId"] for e in published] == ["v2"]
+
+    async def test_a_record_that_moves_between_its_read_and_the_write_is_fenced_where_it_is_now(self) -> None:
+        docs = {"a": _stored("a", "WEBPAGE", virtualRecordId="v"), "twin": _stored("twin", "WEBPAGE", virtualRecordId="v2", connectorId="c2")}
+        processor, tx, published = _dropping_processor(_processor_class(), docs)
+        graph = processor.data_store_provider.graph_provider
+        write_if, applied = graph.update_nodes_fields_if_match, []
+
+        async def attached_just_before(collection: str, rows: list, transaction: object = None) -> list[str]:
+            if not applied:
+                docs["a"]["virtualRecordId"] = "v2"
+            applied.append(await write_if(collection, rows, transaction))
+            return applied[-1]
+
+        graph.update_nodes_fields_if_match = attached_just_before
+        fence = MagicMock(side_effect=lambda *_a: contextlib.nullcontext())
+        with patch("app.connectors.core.base.data_processor.data_source_entities_processor.leaving_vrids", fence):
+            await processor.drop_indexed_copies([Record.from_arango_base_record(docs["a"])], "c1")
+        assert applied == [[], ["a"]] and [c.args[2] for c in fence.call_args_list] == [["v2"]]
         assert [e["payload"]["virtualRecordId"] for e in published] == ["v2"]
 
     async def test_unreadable_holders_leave_the_records_as_they_were(self) -> None:
@@ -2233,3 +2263,11 @@ class TestUnverifiedSignInAndStaleness:
                 patch(f"{_MOD}.get_epoch_timestamp_in_ms", return_value=10**13 + 1):
             await connector._withdraw_stale_connections()
         connector.data_entities_processor.withdraw_user_from_connector.assert_awaited_once_with("notion-1", "k-u1")
+
+
+async def test_filters_that_cannot_be_read_are_not_read_as_no_filters() -> None:
+    connector = object.__new__(NotionConnector)
+    connector.connector_id, connector.logger = "c1", MagicMock()
+    connector.config_service = MagicMock(get_config=AsyncMock(side_effect=ConnectionError("config store")))
+    with pytest.raises(FilterSettingsUnavailableError):
+        await connector._load_filters()

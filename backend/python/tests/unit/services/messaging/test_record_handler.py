@@ -26,11 +26,13 @@ from app.exceptions.indexing_exceptions import (
     IndexingError,
 )
 from app.models.entities import FIELDS_ONLY_RECORD_TYPES
+from app.modules.indexing import run_copy
 from app.modules.indexing.connector_off_events import (
     SameBytesSkipPending,
     indexed_checksum_fields,
 )
 from app.modules.pipeline.first_use import first_use_event
+from app.services.graph_db.conditions import EQ, Cond
 from app.services.graph_db.interface.graph_db_provider import (
     copy_enrichment_fields,
 )
@@ -7700,3 +7702,23 @@ class TestReleaseTriggers:
         handler, _ = self._handler({**record, DUPLICATE_RECONCILE_PENDING_FIELD: True}, promoted=0)
         await handler._release_queued_copies("r1")
         handler._reconcile_pending_duplicates.assert_awaited_once_with("r1", "vr1")
+
+
+class TestFailureOfARunWhoseRecordLeftItsCopy:
+    """A record taken off its copy waits for a new one: the failure of the run that was indexing the old copy is not its status."""
+
+    @pytest.mark.parametrize(("stored_on", "written"), [("old", True), ("new", False)])
+    async def test_failed_is_written_only_on_the_copy_of_the_run(self, stored_on: str, written: bool) -> None:
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(return_value={"_key": "r1", "virtualRecordId": stored_on, "indexingStatus": "NOT_STARTED"})
+        gp.update_node_fields_if = AsyncMock(return_value=True)
+        run_copy.begin("r1", {"virtualRecordId": "old"})
+        try:
+            result = await handler._RecordEventHandler__update_document_status(
+                record_id="r1", indexing_status="FAILED", extraction_status="FAILED", completion_seen=(None,))
+        finally:
+            run_copy.end()
+        assert (result is not None) is written and gp.update_node_fields_if.await_count == int(written)
+        if written:
+            assert Cond("virtualRecordId", EQ, "old") in gp.update_node_fields_if.await_args.args[3]
