@@ -114,43 +114,100 @@ async def _analyse_as_owner() -> None:
         await admin.close()
 
 
+async def _beside(org: str, rows: int) -> None:
+    """``rows`` type edges of another organisation in the partition that holds ``org``'s: what the store's other organisations left there. They decide how deep each
+    index of the partition is, and with no statistics the depth is all that tells the planner one index from another."""
+    admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        leaf = await admin.fetchval("SELECT tableoid::regclass::text FROM graph.edges WHERE org_id = $1 LIMIT 1", org)
+        for _ in range(1000):          # an organisation id that hashes to the same partition: one in 16
+            try:
+                await admin.execute(f"INSERT INTO {leaf} (org_id, coll, from_coll, from_id, to_coll, to_id, doc) SELECT $1, 'isOfType', 'records', 'q' || g, 'files', 'q' || g, "
+                                    "'{}'::jsonb FROM generate_series(1, $2::int) g", new_org(), rows)
+                return
+            except asyncpg.CheckViolationError:
+                continue
+        pytest.fail(f"no organisation id found for {leaf}")
+    finally:
+        await admin.close()
+
+
 # ANALYZE changes the statistics every concurrent statement plans by: the case runs alone, as the folder's other plan gates do.
 @pytest.mark.pg_table_lock
-@pytest.mark.parametrize("analysed", [False, True], ids=["fresh-load-no-statistics", "owner-analysed"])
-async def test_a_deep_page_reads_the_types_of_its_own_records_only(world, monkeypatch: pytest.MonkeyPatch, analysed: bool) -> None:
+@pytest.mark.parametrize("group", [None, "g1"], ids=["connector", "group"])
+@pytest.mark.parametrize("state", ["fresh-load-no-statistics", "org-not-known-to-the-statistics", "owner-analysed"])
+async def test_a_deep_page_reads_the_types_of_its_own_records_only(pg_db, monkeypatch: pytest.MonkeyPatch, state: str, group: str | None) -> None:
     """Plan gate: a page reads the isOfType edges of its own records (by the record's key), never the org's type edges for each record, on a
-    store just loaded (no statistics yet: the first minute after a bulk sync, before autovacuum has analysed) and on one with statistics."""
-    p, mine = world
-    # The org's other type edges: the gate is for a store of any size, so they are many enough that a rescan per record would show.
-    await p.batch_create_edges(
-        [{"from_id": f"x{i:05d}", "from_collection": "records", "to_id": f"x{i:05d}", "to_collection": "files"} for i in range(8000)], "isOfType")
-    # The state is set here: another test's ANALYZE leaves statistics that do not know this org, which is neither of the two.
+    store just loaded (no statistics yet: the first minute after a bulk sync, before autovacuum has analysed), on one whose statistics are older than
+    the org, and on one with statistics; whatever the store's other organisations hold beside it."""
+    p = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
     try:
-        await (_analyse_as_owner() if analysed else _admin(NO_GRAPH_STATS))
-        sent: list[tuple[str, tuple]] = []
+        if state == "org-not-known-to-the-statistics":
+            other = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
+            await _seed(other, "c1", MINE, prefix="m")
+            await _analyse_as_owner()
+        mine = await _seed(p, "c1", MINE, prefix="m")
+        await _seed(p, "c2", OTHER, prefix="o")
+        if group:
+            await _admin(f"UPDATE graph.nodes SET doc = doc || jsonb_build_object('recordGroupId', '{group}') WHERE org_id = '{p.org}' AND coll = 'records'")
+        # The org's other type edges: the gate is for a store of any size, so they are many enough that a rescan per record would show.
+        await p.batch_create_edges(
+            [{"from_id": f"x{i:05d}", "from_collection": "records", "to_id": f"x{i:05d}", "to_collection": "files"} for i in range(8000)], "isOfType")
         inner = p._p
         original = inner._lrows
+        plans: list[object] = []
 
-        async def spy(sql, *args, **kw) -> object:
-            if "graph.get_records_by_status" in sql:
-                sent.append((sql, args))
+        async def spy(sql: str, *args: object, **kw: object) -> list:
+            if "graph.get_records_by_status" in sql or "graph.record_types" in sql:      # each statement as the listing sends it: its settings, its arguments
+                (row,) = await original("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args, **kw)
+                plans.append(plan_gate.root(row[0]))
             return await original(sql, *args, **kw)
         monkeypatch.setattr(inner, "_lrows", spy)
-        await p.get_records_by_status(p.org, "c1", None, limit=PAGE, after_key=sorted(mine)[MINE // 2])
-        (sql, args), = sent
+        for beside in (0, 1000, 1000, 1000, 1000):
+            if beside:
+                await _beside(p.org, beside)
+            # The state is set here: another test's ANALYZE leaves statistics that do not know this org, which is a state of its own.
+            if state != "org-not-known-to-the-statistics":
+                await (_analyse_as_owner() if state == "owner-analysed" else _admin(NO_GRAPH_STATS))
+            plans.clear()
+            page = await p.get_records_by_status(p.org, "c1", None, limit=PAGE, after_key=sorted(mine)[MINE // 2], record_group_id=group)
+            assert [r.id for r in page] == sorted(mine)[MINE // 2 + 1:MINE // 2 + 1 + PAGE]
+            assert len(plans) == 2      # the page, then its types
+            # the type read stops at the first edge of a record: a few rows per record read (at least 100, whatever the page asked for), and not the
+            # org's type edges for each record (920,000 for the same page when the index by target answered)
+            edges = sum(examined(plan, "edges") for plan in plans)
+            assert edges <= 8 * PAGE, f"{edges} edge rows examined for a page of {PAGE} (the org holds {MINE + 8000 + OTHER} type edges)"
+            # a scan of a partition that holds none of the org's rows (never run, or run to find nothing) bounds nothing and costs nothing
+            unbounded = [
+                f"{n['Node Type']} on {n.get('Relation Name')}: {plan_gate.bounds(n)}" for plan in plans for n in plan_gate.scans(plan, "edges")
+                if n.get("Actual Rows", 0) + n.get("Rows Removed by Filter", 0) > 0 and not plan_gate.keyed(n, r"from_id")
+            ]
+            assert not unbounded, f"an edge read that is not bounded by the record it starts from: {unbounded}"
+    finally:
+        await _admin(RESTORE_GRAPH)
 
-        async def explain(tx) -> str:
-            return await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args)
-        plan = plan_gate.root(await p._q(explain, None))
-        # the probe stops at the first edge of a record, and the type read takes one: a few rows per record of the page (349 for 50 records), and not
-        # the org's type edges for each record (476,300 for the same page before the probe named the record's collection, on a store without statistics)
-        assert examined(plan, "edges") <= 8 * PAGE, f"{examined(plan, 'edges')} edge rows examined for a page of {PAGE} (the org holds {MINE + 8000 + OTHER} type edges)"
-        # a scan of a partition that holds none of the org's rows (never run, or run to find nothing) bounds nothing and costs nothing
-        unbounded = [
-            f"{n['Node Type']} on {n.get('Relation Name')}: {plan_gate.bounds(n)}" for n in plan_gate.scans(plan, "edges")
-            if n.get("Actual Rows", 0) + n.get("Rows Removed by Filter", 0) > 0 and not plan_gate.keyed(n, r"from_id")
-        ]
-        assert not unbounded, f"an edge read that is not bounded by the record it starts from: {unbounded}"
+
+@pytest.mark.pg_table_lock
+async def test_a_listing_of_a_few_waiting_records_does_not_read_the_whole_org(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plan gate: the settings the type read runs under are its own. Under them the page of records walked every record of the org in key order for the few
+    that wait, instead of reading those by the index of the waiting ones."""
+    p = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
+    waiting = await _seed(p, "c1", 2000, prefix="m", status_of=lambda i: "QUEUED" if i % 400 == 0 else "COMPLETED")
+    try:
+        await _analyse_as_owner()
+        inner, plans = p._p, []
+        original = inner._lrows
+
+        async def spy(sql: str, *args: object, **kw: object) -> list:
+            if "graph.get_records_by_status" in sql:
+                (row,) = await original("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args, **kw)
+                plans.append(plan_gate.root(row[0]))
+            return await original(sql, *args, **kw)
+        monkeypatch.setattr(inner, "_lrows", spy)
+        page = await p.get_records_by_status(p.org, "c1", ["QUEUED"], limit=PAGE)
+        assert [r.id for r in page] == sorted(waiting)[::400]
+        (plan,) = plans
+        assert examined(plan, "nodes") <= PAGE, f"{examined(plan, 'nodes')} records examined for the {len(page)} that wait"
     finally:
         await _admin(RESTORE_GRAPH)
 

@@ -430,12 +430,16 @@ async def test_a_group_listing_reads_the_groups_pages_until_it_has_kept_the_limi
 
     provider = PostgresGraphProvider.__new__(PostgresGraphProvider)
     pages = [
-        [{"id": f"a{i:03}", "rec": {}, "typ": None, "keep": i % 2 == 0} for i in range(100)],      # half kept: 50
-        [{"id": f"b{i:03}", "rec": {}, "typ": None, "keep": True} for i in range(100)],
+        [{"id": f"a{i:03}", "rec": {}, "keep": i % 2 == 0} for i in range(100)],      # half kept: 50
+        [{"id": f"b{i:03}", "rec": {}, "keep": True} for i in range(100)],            # and ten of these have no type
     ]
     calls: list[tuple] = []
 
-    async def lrows(sql: str, *args: object, transaction: str | None = None) -> list:
+    async def lrows(sql: str, *args: object, transaction: str | None = None, by_key: bool = False) -> list:
+        if sql.startswith("/* pipeshub:graph.record_types */"):
+            assert by_key      # these are seeks: without their settings the planner may read every type edge of the org per record
+            return [{"id": i, "doc": {}} for i in args[1] if not i.startswith("b00")]
+        assert not by_key      # and the page is the planner's: under those settings it walked the org by key
         calls.append(args)
         assert sql.startswith("/* pipeshub:graph.get_records_by_status_in_group */") and "graph.records_page_by_group($1, $2, $3)" in sql
         return pages[len(calls) - 1]
@@ -452,15 +456,16 @@ async def test_a_group_page_ending_at_an_id_too_long_for_a_cursor_is_read_by_the
     from app.core.org_context import OrgContext, bind
 
     provider = PostgresGraphProvider.__new__(PostgresGraphProvider)
-    group_page = [{"id": f"a{i:03}", "rec": {}, "typ": None, "keep": False} for i in range(99)] + [{"id": "b" * 201, "rec": {}, "typ": None, "keep": False}]
+    group_page = [{"id": f"a{i:03}", "rec": {}, "keep": False} for i in range(99)] + [{"id": "b" * 201, "rec": {}, "keep": False}]
     calls: list[tuple] = []
 
-    async def lrows(sql: str, *args: object, transaction: str | None = None) -> list:
+    async def lrows(sql: str, *args: object, transaction: str | None = None, by_key: bool = False) -> list:
         calls.append((sql.split("pipeshub:graph.")[1].split(" ")[0], args))
-        return group_page if len(calls) == 1 else [{"rec": {"id": "c"}, "typ": None}]
+        assert by_key == (len(calls) == 3)
+        return [group_page, [{"id": "c", "doc": {"id": "c"}}], [{"id": "c", "doc": {}}]][len(calls) - 1]
 
     provider._lrows = lrows
     with bind(OrgContext("o", None, "job", "job:test", "t")), patch("app.services.graph_db.postgres.lookups._typed", side_effect=lambda rec, typ: rec):
         assert await provider.get_records_by_status("o", "c", None, limit=5, record_group_id="g1", after_key="a") == [{"id": "c"}]
-    assert [name for name, _ in calls] == ["get_records_by_status_in_group", "get_records_by_status"]
+    assert [name for name, _ in calls] == ["get_records_by_status_in_group", "get_records_by_status", "record_types"]
     assert "a" in calls[1][1]      # from the caller's own cursor, so nothing read so far is lost
