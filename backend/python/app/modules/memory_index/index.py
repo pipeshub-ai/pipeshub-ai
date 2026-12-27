@@ -199,6 +199,13 @@ class MemoryIndex:
     async def finish_reset(self, org_id: str) -> int:
         return await self._watermarks.finish_reset(self.collection, org_id)
 
+    async def reset_since(self, org_id: str, generation: int) -> bool:
+        """Whether an org-scoped reset (an embedding-model change) began or finished since a pass read ``generation``: what
+        that pass embedded is of the model the reset removes, and a point of it would keep the org's space (a store with one
+        embedding space per org) from being replaced by the new model's first write."""
+        current, resetting = await self._watermarks.generation_state(self.collection, org_id)
+        return resetting or current != generation
+
     async def known_epochs(self) -> set[str]:
         """Every epoch token the collection has had so far: a pass reads it before it writes, so an epoch made later is not in it."""
         return set(await self._epochs.states(self.collection))
