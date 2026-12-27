@@ -116,7 +116,7 @@
     "electron-builder": "^26.18.0",
     "eslint": "^10.16.0",
     "eslint-config-next": "^16.3.8",
-    "fast-check": "^4.10.2",
+    "fast-check": "^5.0.1",
     "graphology-types": "0.24.8",
     "jsdom": "^26.1.0",
     "jszip": "^3.10.2",
