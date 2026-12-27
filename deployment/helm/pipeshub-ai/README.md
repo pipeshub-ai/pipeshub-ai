@@ -1592,7 +1592,9 @@ encrypted. Two ways, one of which is required where pod-to-pod traffic is not al
   endpoint then serves HTTPS, and the parsing pods call `https://<fullname>-paid-calls:8094` and verify its certificate
   against `ca.crt` (verification is never off). The certificate must name the Service (`<fullname>-paid-calls`,
   `<fullname>-paid-calls.<namespace>.svc`). An HTTPS endpoint is verified against its configured host name, never a
-  pod's address. Rotate by replacing the Secret and restarting the application and parsing pods.
+  pod's address. The application pods mount only `tls.crt` and `tls.key`, the parsing pods only `ca.crt`; a pod does
+  not start while a file it mounts is missing from the Secret, so check that all three are there before you upgrade. Rotate by
+  replacing the Secret and restarting the application and parsing pods.
 - Leave it empty (plain HTTP, as the chart's other internal Services) only on a cluster whose pod network is encrypted: a
   service mesh with mTLS between the parsing and application pods, or an encrypting CNI. NetworkPolicy limits who can
   connect; it does not encrypt.
@@ -1758,7 +1760,7 @@ tell), so:
 | Value (unset follows `hardened`) | `hardened=false` (compatibility) | `hardened=true` |
 |---|---|---|
 | `networkPolicy.enabled`, `networkPolicy.namespaceDefaultDeny` | no NetworkPolicy, as before ADR-OPS-04 | default-deny plus one allow per component pair |
-| `securityContext.readOnlyRootFilesystem` (app, sandbox broker) | `false` | `true` |
+| `securityContext.readOnlyRootFilesystem` (app, parsing pods, sandbox broker) | `false` | `true` |
 | `storeSecurity.readOnlyRootFilesystem` (Neo4j, Qdrant, ArangoDB, etcd, builtin MongoDB and Redis) | writable root, as before | read-only root; an emptyDir at each path the store writes outside its data volume (values.yaml `storeSecurity`). The `securityContext.readOnlyRootFilesystem` of Neo4j, Qdrant, ArangoDB or etcd wins for that store; builtin MongoDB and Redis follow `storeSecurity` alone. Kafka and ZooKeeper keep their own `securityContext`. The Bitnami subcharts are read-only on both profiles |
 | `config.sandboxMode` | `docker` (app-pod DinD behind the policy proxy) | `broker` (a separate sandbox-broker pod) |
 | `kafka.auth.enabled` | PLAINTEXT listeners, no login in the app | SCRAM-SHA-512 on both listeners (SEC-D-06) |
