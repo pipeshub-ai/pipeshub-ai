@@ -16,7 +16,8 @@ Guarantee: the same set as a single read-committed statement ``(seed)<-[:INHERIT
 stronger. A node no writer touches while the walk runs is found. A node moved between its old and its new parent at the moment
 the walk is between the two may be missed, as it may be by the single statement. A reader may read a parent's two edge chains one
 after the other (Neo4j's set plan reads the hierarchy chain whole, then the inheritance chain): a child whose edges are written in
-between, a window as long as the first read (about a second at a million children), may then be missed too. Whatever the walk
+between, a window as long as the first read (about a second at a million children), may then be missed too. A parent read by ``read_parent`` misses a child added after its ids were read, and a child deleted or
+moved away before its chunk is read is dropped, as a later page would drop it. Whatever the walk
 returns is decided again per record by ``check_access``, so a hit can never be an over-admit.
 """
 
