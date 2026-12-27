@@ -176,15 +176,17 @@ describe('copySessionUpToMessage', () => {
     store.addMessage(source, { messageType: 'bot_response', content: 'read it', parts, sourcesRead: { recordIds: ['gone-1'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'other', parts, sourcesRead: { recordIds: ['kept'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'unknown', parts })
-    // A run that can't say what it read, and that a memory reached.
-    const last = store.addMessage(source, { messageType: 'bot_response', content: 'remembered', parts, sourcesRead: withMemories(undefined) })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'remembered', parts, sourcesRead: withMemories({ recordIds: ['kept'], complete: true }) })
 
     const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
 
-    const kept = store.messagesOf(result.conversation._id)
+    const copies = store.messagesOf(result.conversation._id)
+    const kept = copies
       .filter((m) => JSON.stringify(m.parts ?? []).includes(preview))
       .map((m) => m.content)
-    expect(kept).to.deep.equal(['other'])
+    expect(kept).to.deep.equal(['other', 'remembered'])
+    // That a memory reached it goes with the copy.
+    expect(copies.find((m) => m.content === 'remembered')?.sourcesRead).to.include({ memories: true })
   })
 
   it('a row that read a record and was copied with its tool results before a later page showed the record redacted fails the fork', async () => {
