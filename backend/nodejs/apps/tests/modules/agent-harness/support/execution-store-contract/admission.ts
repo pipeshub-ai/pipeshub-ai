@@ -356,7 +356,8 @@ export function describeAdmissionCases(
         await h.claim(next.run);
         const subject = await h.backend.executionStore.readClaimSubject(next.run.orgId, next.run.runId);
         const given = JSON.stringify([subject, await admittedHistory(h.backend, next.run)]);
-        expect(given.includes('webonly')).to.equal(!pinned);
+        // The in-memory backend keeps no chat to read earlier turns from.
+        expect(given.includes('webonly')).to.equal(!pinned && h.backend.history !== undefined);
       });
     }
   });

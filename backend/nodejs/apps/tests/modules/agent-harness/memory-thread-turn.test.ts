@@ -21,7 +21,7 @@ describe('memory of a turn the Slack bot sends', () => {
   /** What the policy step pins, for the request as the bot's route hands it on. */
   const pinned = async (channel: string, holdForPerson: boolean): Promise<PolicyContext['memory']> => {
     const req = { body: { query, slackThread: { channel } } } as unknown as Request;
-    threadTurn(req, {} as never, quiet);
+    void threadTurn(req, {} as never, quiet);
     const history = (await pinnedTurnHistory(req)?.())?.previousConversations;
     const service = new MemoryService({
       chats: { readByOthers: async () => false },

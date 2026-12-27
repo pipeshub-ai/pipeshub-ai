@@ -89,10 +89,7 @@ import { isValidId } from '../../../libs/repositories/ids';
 import { isTakenInput } from './finished-replies';
 import { namedByAsker } from '../../../libs/utils/applied-filters';
 import { writerOf } from '../../../libs/repositories/conversation/chat-files';
-import {
-  notedAuthorOf,
-  PART_AUTHOR_FIELD,
-} from '../../agent-harness/domain/memory-parts';
+import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
 import { withoutRemovedNotes } from '../../../libs/repositories/conversation/record-redaction';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
@@ -4070,9 +4067,10 @@ export const askerOf = (
 };
 
 /**
- * Of `questions` in a list `viewer` reads, those that may be another person's words. One copied in from another chat is
- * `copied` unless its note names the viewer; a copy from before rows kept a note says it only in its chat's own
- * (`copiedWithChat`), which is read once for all of a chat's rows. `unread`: that could not be read.
+ * Of `questions` in a list `viewer` reads, those that may be another person's words. Any copied in from another chat is
+ * `copied`, whomever its own note names: that of a copy's copy can name whoever made it. A row from before copies were
+ * marked says it only in its chat's note (`copiedWithChat`), which is read once for all of a chat's rows. `unread`: that
+ * could not be read, or the row is not a stored one.
  */
 async function copiedQuestions<M extends ViewerMessage>(
   questions: M[],
@@ -4085,13 +4083,12 @@ async function copiedQuestions<M extends ViewerMessage>(
   for (const m of questions) {
     const id = idOfValue(m._id);
     if (
-      askerOf(m, viewer.userId, viewer.userId) !== viewer.userId ||
-      ((m as { copied?: unknown }).copied === true &&
-        notedAuthorOf(m) !== viewer.userId)
+      (m as { copied?: unknown }).copied === true ||
+      askerOf(m, viewer.userId, viewer.userId) !== viewer.userId
     )
       out.set(m, 'copied');
-    // A row that is not stored yet is this turn's own.
-    else if (notedAuthorOf(m) !== viewer.userId && id !== undefined)
+    else if (id === undefined) out.set(m, 'unread');
+    else
       asked.push({
         m,
         id,

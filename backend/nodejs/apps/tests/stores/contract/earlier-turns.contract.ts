@@ -13,7 +13,7 @@ import * as searchUtils from '../../../src/modules/enterprise_search/utils/utils
 import * as visibility from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { resetActiveRunsForTests, stopAllRuns } from '../../../src/modules/enterprise_search/utils/active-runs';
 import { getConversationRepository, type ConversationRepository, type NewMessage } from '../../../src/libs/repositories/conversation';
-import { historyForModel, viewerOf } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
+import { historyForModel, redactWithTurns, storedAnswerShown, viewerOf } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import {
   addMessage,
   addMessageStream,
@@ -252,7 +252,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     all.map((t) => t.content).filter((content) => content.includes(`${turnName} answered`));
 
   /** The answers `user` reads on the chat's page; of the records they can open only the `open` ones. */
-  const shownTo = async (org: string, user: string, chat: ToldChat, open: string[] = []): Promise<Array<{ content: string; answerHidden?: { reason?: string } }>> => {
+  const shownTo = async (org: string, user: string, chat: ToldChat, open: string[] = [], limit = 100): Promise<Array<{ content: string; answerHidden?: { reason?: string } }>> => {
     accessCheckBreakers.reset();
     const ai = new FakeAIBackend();
     ai.install();
@@ -267,7 +267,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
             headers: { authorization: 'Bearer token' },
             params: paramsOf(chat),
             body: {},
-            query: { page: '1', limit: '100' },
+            query: { page: '1', limit: String(limit) },
             user: { userId: user, orgId: org, email: 'ann@example.com' },
             context: { requestId: 'req-2' },
           } as never,
@@ -278,6 +278,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     );
     sinon.restore();
     expect(out.error, 'the page').to.equal(undefined);
+    // Whom a copied row's note names is the server's alone.
+    expect(JSON.stringify(out.body)).to.not.contain('partAuthorId');
     return out.body!.conversation!.messages!.filter((m) => m.messageType === 'bot_response');
   };
 
@@ -1057,9 +1059,72 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       expect(shown).to.deep.equal(['the typed words', 'forty', 'a later question', 'fifty']);
     });
 
+    const known = { sourcesRead: { recordIds: [], complete: true, memories: false }, sourcesGiven: { recordIds: [], complete: true, memories: false } };
+    /** Which views show `ann` the answer of a chat's one turn, asked in a thread. */
+    const viewsShowing = async (org: string, ann: string, chat: ToldChat): Promise<string[]> => {
+      const pages = { page: await shownTo(org, ann, chat), 'page of one': await shownTo(org, ann, chat, [], 1) };
+      const model = answersOf(await told('follow-up', org, ann, chat), 'threaded').length > 0;
+      sinon.restore();
+      const viewer = viewerOf(ann, org);
+      const [stored, alone, found] = await inOrg(
+        org,
+        async () => {
+          const rows = (await repo.listMessages(chat.chatId, { orgId: org } as never)).map(({ dto }) => dto);
+          return [
+            await redactWithTurns(undefined, viewer, rows, () => ann),
+            await storedAnswerShown(undefined, viewer, chat.chatId, rows[1]!.seq, () => ann),
+            await searchUtils.findSessionIdsMatchingContent(org, 'threaded answered', {
+              ownerId: ann,
+              parts: [{ scope: { access: { kind: 'chat', owned: true, shareRows: false, projectIds: [] } }, archived: 'no' }] as never,
+            }),
+          ] as const;
+        },
+        ann,
+      );
+      return [
+        ...Object.entries(pages).filter(([, rows]) => answersOf(rows, 'threaded').length > 0).map(([name]) => name),
+        ...(model ? ['model'] : []),
+        ...(answersOf(stored as Array<{ content: string }>, 'threaded').length > 0 ? ['stored rows'] : []),
+        ...(alone ? ['one stored row'] : []),
+        ...(found.length > 0 ? ['search'] : []),
+      ];
+    };
+    const ofOneTurn = (org: string, ann: string, over: object, metadata?: object): Promise<ToldChat> =>
+      inOrg(
+        org,
+        async () => {
+          const [first, answer] = plainTurn('threaded', known).map((row) => ({ ...row, ...over }));
+          const { _id } = await repo.openSession(
+            { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', ...(metadata && { metadata }) } as never,
+            { ...first!, content: asked } as NewMessage,
+          );
+          const [row] = await repo.appendMessages(_id, org, [answer!] as NewMessage[]);
+          return { chatId: _id, lastAnswer: row!._id };
+        },
+        ann,
+      );
+
+    it('the chat a turn was asked in shows its answer in every view, but for what a later turn is told', async () => {
+      const org = fx.newId(), ann = fx.newId();
+      expect(await viewsShowing(org, ann, await ofOneTurn(org, ann, {}))).to.include.members(['page', 'page of one', 'stored rows', 'one stored row', 'search']);
+    });
+
+    for (const [whose, noteOf] of [
+      ['its reader', (ann: string) => ({ metadata: { partAuthorId: ann } })],
+      ['another person', () => ({ metadata: { partAuthorId: 'a'.repeat(24) } })],
+      ['nobody', () => ({ metadata: { partAuthorId: null } })],
+      [undefined, () => ({})],
+    ] as const)
+      for (const marked of [true, false])
+        it(`no view shows it in a copy, its rows ${marked ? 'marked' : 'not marked'} as copies and ${whose === undefined ? 'without a note' : `noted as said by ${whose}`}, nor in a copy of that`, async () => {
+          const org = fx.newId(), ann = fx.newId();
+          const copy = await ofOneTurn(org, ann, { ...noteOf(ann), ...(marked && { copied: true }) }, { ...FROM, forkedMessageCount: 2 });
+          expect(await viewsShowing(org, ann, copy)).to.deep.equal([]);
+          expect(await viewsShowing(org, ann, await copied(org, ann, copy)), 'a copy of it').to.deep.equal([]);
+        });
+
     it('a copy of a copy from before rows kept a note is read as that one is', async () => {
       const org = fx.newId(), ann = fx.newId();
-      const known = { sourcesRead: { recordIds: [], complete: true, memories: false }, sourcesGiven: { recordIds: [], complete: true, memories: false } };
       const [first, ...rest] = plainTurn('threaded', known);
       const old = await inOrg(
         org,

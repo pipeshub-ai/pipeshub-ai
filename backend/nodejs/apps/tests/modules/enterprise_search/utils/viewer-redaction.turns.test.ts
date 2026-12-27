@@ -278,7 +278,9 @@ describe('the per-record view judges an answer with its whole turn', () => {
       question(2 * i + 1, { _id: hex(2 * i + 1), content: `Slack thread context:\nBob: 40.\n\nCurrent slack message/query: ${i}?`, appliedFilters: undefined }),
       answer(2 * i + 2, { _id: hex(2 * i + 2), sourcesRead: { recordIds: [], complete: true }, sourcesGiven: { recordIds: [], complete: true } }),
     ]).flat()
-    const asPage = kept.map(({ sessionId: _chat, seq: _place, ...row }) => row as ViewerMessage)
+    /** A row as a page holds it: without its chat and its place there. */
+    const paged = (row: object) => Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'sessionId' && key !== 'seq')) as unknown as ViewerMessage
+    const asPage = kept.map(paged)
     const COPY = { forkedFromConversationId: 'e'.repeat(24), forkedMessageCount: 4 }
     /** The reasons the answers are hidden for, and the reads it took: of the rows' places, and of the chat. */
     const read = async (rows: ViewerMessage[], chat: () => Promise<object | null>) => {
@@ -298,6 +300,14 @@ describe('the per-record view judges an answer with its whole turn', () => {
       expect(new Set(rest)).to.deep.equal(new Set([undefined]))
       expect(await read(kept, copy)).to.deep.include({ places: 0, chats: 1 })
       expect(await read(asPage, copy)).to.deep.equal({ hidden: [first, second, ...rest], places: 1, chats: 1 })
+    })
+
+    it('a question with no id counts as not read, and a turn being written, whose question is as typed, is shown', async () => {
+      const chat = async () => ({ _id: ROOM, orgId: ORG, metadata: {} })
+      const live = (content: string) =>
+        [question(1, { _id: undefined, content, appliedFilters: undefined }), kept[1]!].map(paged)
+      expect((await read(live(kept[0]!.content as string), chat)).hidden).to.deep.equal([UNCONFIRMED.reason])
+      expect((await read(live('And now?'), chat)).hidden).to.deep.equal([undefined])
     })
 
     it('hide their answers as not checked only where the chat could not be read', async () => {

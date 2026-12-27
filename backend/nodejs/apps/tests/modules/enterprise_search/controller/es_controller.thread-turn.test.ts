@@ -45,7 +45,7 @@ describe('what a turn of the Slack bot says it was given', () => {
       await streamCalled(w.s.ai, calls + 1)
       if (end === 'failed') {
         w.s.ai.send('RUN_ERROR', { runId: 'run-root', message: 'boom' })
-        await w.s.ai.finish()
+        w.s.ai.finish()
       } else await w.answerStream('Forty.', { label: { complete: true, sources: [] } })
       await settle()
       expect((await done).error).to.equal(undefined)
