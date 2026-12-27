@@ -178,7 +178,7 @@ class TestHelmTemplate:
 
 class TestScopeContextIsBounded:
 
-    def test_scopes_past_the_limit_are_not_named_but_still_pair_up(self, parser):
+    def test_scopes_past_the_limit_are_not_named_but_still_pair_up(self, parser) -> None:
         depth = MAX_NAMED_SCOPES + 5
         text = "\n".join(
             [f"{{{{ if .v{i} }}}}" for i in range(depth)]
@@ -211,7 +211,7 @@ class TestScopeContextIsBounded:
         (label, _), = next(line for line in lines if line.path == "y").scopes
         assert label.startswith(branch[:20]) and len(label) == MAX_SCOPE_LABEL_CHARS
 
-    def test_a_long_condition_is_shortened_in_the_header_only(self, parser):
+    def test_a_long_condition_is_shortened_in_the_header_only(self, parser) -> None:
         condition = "if " + "a" * (2 * MAX_SCOPE_LABEL_CHARS)
         body = "".join(f"key_{i}: {i}\n" for i in range(MAX_BLOCK_LINES))
         result = parser.parse_text(f"{{{{ {condition} }}}}\n{body}", "long.yaml", TemplateDialect.GO)
@@ -250,7 +250,7 @@ class TestTagsThatSpanLines:
         (TemplateDialect.GO, "a: 1\n{{ b\n\nc: 1\n", [(1, "a: 1"), (2, "{{ b\n\nc: 1\n")]),
         (None, "{{ a\nb: 1", [(1, "{{ a"), (2, "b: 1")]),
     ], ids=["stray-closer-before", "every-pair-must-close", "never-closed", "no-dialect"])
-    def test_lines_are_joined_until_every_tag_is_closed(self, parser, dialect, text, expected):
+    def test_lines_are_joined_until_every_tag_is_closed(self, parser, dialect, text, expected) -> None:
         spec = DIALECTS[dialect] if dialect else None
         assert parser._split_units(text, spec) == expected
 
