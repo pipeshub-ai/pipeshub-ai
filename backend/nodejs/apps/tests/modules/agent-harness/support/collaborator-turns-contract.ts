@@ -976,8 +976,10 @@ export function describeCollaboratorTurnsContract(
           expect(await givenToBob(sessionId)).to.deep.equal([first, second].sort());
         });
 
-        for (const failed of [false, true])
-          it(`S2-1n: a turn whose sub-agent's call ${failed ? 'failed without a record is kept back' : 'answered passes'}, by the answer as it is stored`, async () => {
+        // The sub-agent here was never pinned: what it ran on can't be told, so its open call counts.
+        for (const [status, how] of [['ok', 'answered passes'], ['error', 'failed without a record is kept back'], ['cancelled', 'was still open at its end is kept back']] as const)
+          it(`S2-1n: a turn whose sub-agent's call ${how}, by the answer as it is stored`, async () => {
+            const failed = status !== 'ok';
             const { sessionId, first } = await chat();
             clock.set(clock.now() + 10);
             const second = await send(alice, { sessionId });
@@ -990,7 +992,7 @@ export function describeCollaboratorTurnsContract(
             await write(sessionId, second.run.runId, [workerEvent('child.spawned', { childRunId }), workerEvent('child.completed', { childRunId, status: 'ok' })]);
             await write(childRunId, childRunId, [
               workerEvent('tool.intent', { invocationId: 'i1', toolId: 'pipeshub@sql/execute_sql_query' }),
-              workerEvent('tool.outcome', { invocationId: 'i1', status: failed ? 'error' : 'ok' }),
+              workerEvent('tool.outcome', { invocationId: 'i1', status }),
               workerEvent('x.pipeshub.answer.finalized', { label: labelOf() }),
             ]);
             await answer(second, labelOf('r1'));

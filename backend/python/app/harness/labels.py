@@ -365,17 +365,34 @@ def _opaque_call(tool_id: str) -> bool:
     return source != "pipeshub" or (tool_kind(tool_id) == "opaque" and tool_kind(f"{toolset}__{name}") == "opaque")
 
 
+def _ran_on_loop(spec: JsonValue) -> bool:
+    """Whether the spec the server pinned a run to ran on the loop: one that names no executor is older than engines."""
+    if not isinstance(spec, dict):
+        return False
+    executor = spec.get("executor", {"kind": "loop"})
+    return isinstance(executor, dict) and executor.get("kind") == "loop"
+
+
 def _failed_opaque_calls(events: Sequence[JournalEvent]) -> bool:
-    """Whether a platform tool nobody can name the results of ran and failed in one of these runs: it counts
-    as a call that names nothing. Read from the records, and from the outcome itself where none was kept (an older worker)."""
+    """Whether a platform tool nobody can name the results of ran and failed in one of these runs, or was still open
+    when its run ended: it counts as a call that names nothing. Read from the records, and from the outcome itself where
+    none was kept (an older worker). An open one does not count when its run was stopped on the loop, which hands a model
+    nothing before the call has its outcome."""
     recorded = {(e.run_id, str(e.data.get("invocationId"))) for e in events if e.type == PROVENANCE_EVENT}
     denied = {(e.run_id, str(e.data.get("invocationId"))) for e in events if e.type == "tool.denied"}
     intents = {(e.run_id, str(e.data.get("invocationId"))): str(e.data.get("toolId") or "") for e in events if e.type == "tool.intent"}
+    completed = {e.run_id for e in events if e.type == "run.completed"}
+    stopped_on_loop = {
+        e.run_id for e in events if e.type == "run.spec_pinned" and e.writer == "node" and _ran_on_loop(e.data.get("spec"))
+    } - completed
     for event in events:
         if event.type == PROVENANCE_EVENT and is_failed_opaque_call(event.data):
             if not _accounted_call(str(event.data.get("toolId") or "")):
                 return True
-        elif event.type == "tool.outcome" and event.data.get("status") in ("error", "timeout"):
+        elif event.type == "tool.outcome" and (
+            event.data.get("status") in ("error", "timeout")
+            or (event.data.get("status") == "cancelled" and event.run_id not in stopped_on_loop)
+        ):
             call = (event.run_id, str(event.data.get("invocationId")))
             tool_id = intents.get(call, "")
             if (

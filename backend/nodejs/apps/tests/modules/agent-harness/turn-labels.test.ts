@@ -245,7 +245,31 @@ describe('agent-harness: turn labels (P2.5a)', () => {
     }
     for (const tool of ['coding_sandbox/run_code', 'calculator/evaluate_expression', 'date_calculator/parse_holiday_dates'])
       expect(failed([intent(`pipeshub@${tool}`), error]), tool).to.equal(false);
-    for (const status of ['ok', 'cancelled']) expect(failed([sql, by('tool.outcome', { status })]), status).to.equal(false);
+    expect(failed([sql, by('tool.outcome', { status: 'ok' })])).to.equal(false);
+  });
+
+  it('a call still open when its run ended counts, unless the run was stopped on the loop, as the server pinned it', () => {
+    type Event = Parameters<AttemptMarks['note']>[0][number];
+    const by = (type: string, data: object = {}, writer: 'worker' | 'node' = 'worker', runId = 'run-1') =>
+      ({ type, data: { invocationId: 't1.0', ...data }, writer, runId, attemptId: 'att-a' }) as Event;
+    const counts = (...pages: Event[][]) => pages.reduce((marks, page) => marks.note(page), new AttemptMarks()).failedUnrecorded;
+    const pinned = (spec: unknown, writer: 'worker' | 'node' = 'node', runId = 'run-1') => by('run.spec_pinned', { spec }, writer, runId);
+    const open = [by('tool.intent', { toolId: 'pipeshub@sql/execute_sql_query' }), by('tool.outcome', { status: 'cancelled' })];
+    for (const spec of [{}, { executor: { kind: 'loop' } }]) {
+      expect(counts([pinned(spec), ...open])).to.equal(false);
+      expect(counts([pinned(spec), ...open], [by('run.completed')]), 'completed').to.equal(true);
+      expect(counts([pinned(spec), ...open], [by('run.completed', {}, 'worker', 'run-2')]), 'another run completed').to.equal(false);
+      expect(counts([pinned(spec, 'worker'), ...open]), 'not the server\'s word').to.equal(true);
+      expect(counts([pinned(spec, 'node', 'run-2'), ...open]), 'another run\'s').to.equal(true);
+      expect(counts([pinned(spec), ...open, by('tool.outcome', { invocationId: 't1.1', status: 'error' })]), 'beside one that failed').to.equal(true);
+    }
+    for (const spec of [undefined, null, 'x', { executor: null }, { executor: { kind: 'engine' } }, { executor: { kind: 'later' } }]) {
+      expect(counts([pinned(spec), ...open]), JSON.stringify(spec)).to.equal(true);
+      expect(counts([pinned(spec), ...open], [by('tool.denied')]), 'refused before it ran').to.equal(false);
+      expect(counts([pinned(spec), by('tool.intent', { toolId: 'pipeshub@coding_sandbox/run_code' }), open[1]!]), 'accounted for').to.equal(false);
+    }
+    expect(counts(open), 'never pinned').to.equal(true);
+    expect(counts([{ ...pinned({}), data: undefined } as unknown as Event, ...open]), 'its pin was not read in').to.equal(true);
   });
 
   describe('where the label comes from and goes (pure)', () => {

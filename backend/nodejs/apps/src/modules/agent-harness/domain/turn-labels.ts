@@ -404,6 +404,16 @@ const TOOK_IN: Readonly<
   'tool.outcome': ({ status }) => status !== 'cancelled',
 };
 
+/** Whether the spec the server pinned a run to ran on the loop: one that names no executor is older than engines. */
+const ranOnLoop = (data: JournalEvent['data']): boolean => {
+  const spec = record(data?.['spec']);
+  return (
+    spec !== undefined &&
+    (spec['executor'] === undefined ||
+      record(spec['executor'])?.['kind'] === 'loop')
+  );
+};
+
 /**
  * Which attempts took something in, which said that they mark what no id names, and which calls failed without a record:
  * noted page by page, asked at the end, since an attempt says it beside what it first took in. The worker's ledger reads
@@ -414,6 +424,10 @@ export class AttemptMarks {
   private readonly said = new Set<string>();
   private readonly tools = new Map<string, string>();
   private readonly failed = new Set<string>();
+  /** The calls that were still open when their run ended, with that run. */
+  private readonly open = new Map<string, JournalEvent['runId']>();
+  private readonly completed = new Set<JournalEvent['runId']>();
+  private readonly onLoop = new Set<JournalEvent['runId']>();
   private readonly recorded = new Set<string>();
 
   note(
@@ -432,6 +446,11 @@ export class AttemptMarks {
         (data?.['status'] === 'error' || data?.['status'] === 'timeout')
       )
         this.failed.add(call);
+      if (type === 'tool.outcome' && data?.['status'] === 'cancelled')
+        this.open.set(call, runId);
+      if (type === 'run.completed') this.completed.add(runId);
+      if (type === SPEC_PINNED_EVENT && writer === 'node' && ranOnLoop(data))
+        this.onLoop.add(runId);
       if (writer !== 'worker') continue;
       const attempt = JSON.stringify([runId, attemptId]);
       if (TOOK_IN[type]?.(data ?? {}) === true) this.took.add(attempt);
@@ -450,10 +469,14 @@ export class AttemptMarks {
 
   /**
    * Whether a call failed and no record says what became of it: its worker died, or it ended outside the tool's own
-   * path. `isUnnamedFailure` reads the records of the others.
+   * path. `isUnnamedFailure` reads the records of the others. One still open when its run ended counts too, unless the
+   * run was stopped on the platform's own loop, which hands a model nothing before the call has its outcome.
    */
   get failedUnrecorded(): boolean {
-    return [...this.failed].some(
+    const open = [...this.open]
+      .filter(([, run]) => this.completed.has(run) || !this.onLoop.has(run))
+      .map(([call]) => call);
+    return [...this.failed, ...open].some(
       (call) =>
         !this.recorded.has(call) &&
         !isAccountedCall(this.tools.get(call) ?? ''),

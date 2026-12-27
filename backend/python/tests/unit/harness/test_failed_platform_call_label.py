@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -106,9 +106,14 @@ async def test_an_answer_after_a_query_has_no_whole_label(
     assert _failed_opaque_calls([e for e in stream.events if e.type != PROVENANCE_EVENT]) is (status == "error")
 
 
-def _unnamed(tool_id: str, *, rule: str | None = None, status: str = "error", denied: bool = False) -> bool:
+def _unnamed(
+    tool_id: str, *, rule: str | None = None, status: str = "error", denied: bool = False,
+    pinned: object = None, by: Literal["node", "worker"] = "node", completed: bool = False,
+) -> bool:
     stream = Stream()
     _ = stream.add("run.admitted", {"runKind": "interactive", "principalRef": "p_alice"}, run_id=ENGINE, writer="node")
+    if pinned is not None:
+        _ = stream.add("run.spec_pinned", {"spec": cast("Any", pinned)}, run_id=ENGINE, writer=by)
     _intent(stream, ENGINE, "inv-1", tool_id)
     if denied:
         _ = stream.add("tool.denied", {"invocationId": "inv-1", "rule": "policy"}, run_id=ENGINE)
@@ -116,7 +121,22 @@ def _unnamed(tool_id: str, *, rule: str | None = None, status: str = "error", de
     if rule is not None:
         provenance: Any = {"readers": "public", "integrity": "first_party", "sources": []}
         _ = stream.add(PROVENANCE_EVENT, {"invocationId": "inv-1", "toolId": tool_id, "rule": rule, "provenance": provenance}, run_id=ENGINE)
+    if completed:
+        _ = stream.add("run.completed", {"outcome": "answer"}, run_id=ENGINE)
     return _failed_opaque_calls(stream.events)
+
+
+@pytest.mark.parametrize("tool", ["sql/execute_sql_query", "knowledgegraph/export_records"])
+def test_a_call_still_open_when_its_run_ended_counts_unless_it_was_stopped_on_the_loop(tool: str) -> None:
+    tool_id = f"{PLATFORM}@{tool}"
+    for spec in ({}, {"executor": {"kind": "loop"}}):
+        assert not _unnamed(tool_id, status="cancelled", pinned=spec)
+        assert _unnamed(tool_id, status="cancelled", pinned=spec, completed=True)
+        assert _unnamed(tool_id, status="cancelled", pinned=spec, by="worker"), "not the server's word"
+        assert _unnamed(tool_id, status="error", pinned=spec), "one that failed"
+    for spec in (None, "x", {"executor": None}, {"executor": {"kind": "engine"}}, {"executor": {"kind": "later"}}):
+        assert _unnamed(tool_id, status="cancelled", pinned=spec), spec
+        assert not _unnamed(tool_id, status="cancelled", pinned=spec, denied=True), "refused before it ran"
 
 
 def test_which_failed_calls_leave_what_a_run_read_unnamed() -> None:
@@ -125,7 +145,8 @@ def test_which_failed_calls_leave_what_a_run_read_unnamed() -> None:
     # A worker from before it said which: it recorded both by the plain rule.
     assert _unnamed(sql, rule="opaque")
     # One that never ran brought nothing.
-    assert not _unnamed(sql, rule="opaque_refused") and not _unnamed(sql, denied=True) and not _unnamed(sql, status="cancelled")
+    assert not _unnamed(sql, rule="opaque_refused") and not _unnamed(sql, denied=True)
+    assert not _unnamed(f"{PLATFORM}@coding_sandbox/run_code", status="cancelled")
     # Nor did one whose results are accounted for by other means, or that only answers from its arguments or in its own words.
     for tool_id in ("coding_sandbox/run_code", "agents/coding_agent", "artifacts/get_artifact_content", "calculator/evaluate_expression", "knowledgegraph/search"):
         for rule in (None, "opaque_failed", "opaque") if "/run_code" in tool_id or "agents/" in tool_id or "artifacts/" in tool_id else (None,):
