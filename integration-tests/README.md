@@ -496,6 +496,7 @@ Tests clone the [pipeshub-ai/integration-test](https://github.com/pipeshub-ai/in
 | `helper/pipeshub_client.py` | HTTP client for Pipeshub connector API (login session locally, client_credentials against a remote instance). |
 | `helper/graph_provider.py` | `GraphProviderProtocol` — common graph test helper interface. |
 | `helper/graph_provider_utils.py` | Shared polling helpers (`wait_until_graph_condition`, etc.). |
+| `helper/shared_bucket.py` | Compares records with a shared bucket while other suites write to it: what stayed unchanged is checked, what another suite's run folder changed is not. |
 | `helper/source_removal.py` | What an item removed by a sync looks like: in the trash, hidden, purged later. |
 | `helper/neo4j_integration/test_neo4j_provider.py` | `TestNeo4jProvider` — extends backend `Neo4jProvider` with graph validation helpers. |
 | `helper/arango/test_arango_provider.py` | `TestArangoHTTPProvider` — extends backend `ArangoHTTPProvider` with AQL helpers (uses `CollectionNames`). |
