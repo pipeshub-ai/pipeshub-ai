@@ -195,7 +195,10 @@ from app.agents.agent_loop.private_turn import (
     shown_record_ids,
     turn_profile,
 )
-from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder, with_member_lookup
+from app.agents.agent_loop.prompt_builder import (
+    PipesHubPromptBuilder,
+    with_member_lookup,
+)
 from app.agents.agent_loop.prompt_cache import cache_strategy_for
 from app.agents.agent_loop.protocol.agui_emitter import AGUIEventEmitter
 from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
