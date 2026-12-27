@@ -100,10 +100,11 @@ function citing(frame: string): CitingFrame | undefined {
 
 /**
  * The frames that hold nothing a model wrote or a tool found, a tool's result, which waits for its own check, and the
- * final state, whose sources are checked afresh. Every other one waits as the model's words do, a new kind too.
+ * final state, whose sources are checked afresh. Every other one waits as the model's words do, a new kind too, and so
+ * do a step's name and a status, which can hold a label the model chose or a tool's own message.
  */
 const WORDLESS =
-  /^event: (HEARTBEAT|RUN_STARTED|RUN_FINISHED|STEP_STARTED|STEP_FINISHED|TEXT_MESSAGE_START|TEXT_MESSAGE_END|REASONING_START|REASONING_MESSAGE_START|REASONING_MESSAGE_END|REASONING_END|TOOL_CALL_END|TOOL_CALL_RESULT|status)\n/;
+  /^event: (HEARTBEAT|RUN_STARTED|RUN_FINISHED|TEXT_MESSAGE_START|TEXT_MESSAGE_END|REASONING_START|REASONING_MESSAGE_START|REASONING_MESSAGE_END|REASONING_END|TOOL_CALL_END|TOOL_CALL_RESULT)\n/;
 
 /** What is left of `frames` once a source of the answer was lost: that the stream lives, and that its run failed. */
 function withoutWords(frames: string): string {

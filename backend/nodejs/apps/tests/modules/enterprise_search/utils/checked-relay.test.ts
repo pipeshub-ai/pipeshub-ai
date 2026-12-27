@@ -444,6 +444,28 @@ describe('the sources a running answer names to its asker', () => {
       expect([sources.lost, words().includes('MARK')]).to.deep.equal([true, false])
     })
 
+    for (const [type, body] of [
+      ['status', { status: 'executing', message: 'MARK' }],
+      ['STEP_STARTED', { stepName: 'sub_agent:MARK' }],
+      ['STEP_FINISHED', { stepName: 'sub_agent:MARK' }],
+    ] as const) {
+      it(`${type} can name what was read: it waits for the check as a word does`, async () => {
+        const shows = (recordIds: string[]) => {
+          relay.send(`event: ${type}\ndata: ${JSON.stringify(body)}\n\n`, { ...nothing, readSoFar: { recordIds, complete: true } })
+        }
+        says('a', ['r1'])
+        await answers(0)
+        shows(['r1', 'r2'])
+        await clock.tickAsync(0)
+        expect(words()).to.include('"a"').and.not.include('MARK')
+        await answers(0)
+        expect(words().split('MARK')).to.have.length(2)
+        shows(['r1', 'r2', 'closed'])
+        await answers(0)
+        expect([sources.lost, words().split('MARK').length]).to.deep.equal([true, 2])
+      })
+    }
+
     it('a source read just before the pause: an older check that answers in it does not end it', async () => {
       says('a', ['r1'])
       void sources.refresh([], { afresh: true })

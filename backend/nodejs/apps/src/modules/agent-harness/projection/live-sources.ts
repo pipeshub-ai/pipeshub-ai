@@ -68,7 +68,10 @@ export const LAST_WAIT_MS = 5000;
 export const ASK_AGAIN_MS = 5000;
 /** While checks get no answer the clock asks less and less often, down to this: 2 a minute for each open stream. */
 export const MAX_ASK_AGAIN_MS = 30_000;
-/** What may wait for a check in one open stream, in characters. A run can write for long, and many may read it. */
+/**
+ * What may wait for a check in one open stream, in characters: at most double, as what a check has just covered is no
+ * longer counted while it is written. A run can write for long, and many may read it.
+ */
 export const MAX_PAUSED = 256 * 1024;
 /** Tells the page to take back all it shows of a running answer, its steps included: a source of it was lost. */
 export const TAKE_BACK = {
@@ -399,15 +402,14 @@ export class LiveSources implements SourceAccess {
    * of them is new.
    */
   watch(recordIds: readonly string[], picked: readonly string[] = []): boolean {
-    let isNew = false;
+    const before = this.watched.size;
     const add = (id: string, evenDeleted: boolean): void => {
       if (id === '' || id.startsWith(LIVE_RECORD_ID_PREFIX)) return;
-      const known = this.watched.get(id);
-      isNew ||= known === undefined;
-      this.watched.set(id, evenDeleted || known === true);
+      this.watched.set(id, evenDeleted || this.watched.get(id) === true);
     };
     for (const id of recordIds) add(id, true);
     for (const id of picked) add(id, false);
+    const isNew = this.watched.size > before;
     if (isNew) this.came += 1;
     return isNew;
   }
@@ -474,9 +476,8 @@ export class LiveSources implements SourceAccess {
     this.timer = detachedInterval(
       () => {
         if (this.asking !== undefined || this.now() < this.askAt()) return;
-        this.askAgain();
-        if (this.asking === undefined && this.held && !this.isUnnamed)
-          this.open();
+        const asked = this.askAgain();
+        if (asked === undefined && this.held && !this.isUnnamed) this.open();
       },
       ASK_AGAIN_MS,
       { name: 'live-sources' },
@@ -484,12 +485,13 @@ export class LiveSources implements SourceAccess {
   }
 
   /** One check of everything, beside which the clock asks nothing for as long as it is waited for. */
-  private askAgain(): void {
+  private askAgain(): Promise<void> | undefined {
     const asked = this.checkAll(true);
     this.asking = asked;
     void asked?.then(() => {
       if (this.asking === asked) this.asking = undefined;
     });
+    return asked;
   }
 
   /** When the clock may ask again: after each check in a row that got no answer it waits twice as long, to a limit. */
@@ -649,7 +651,7 @@ export class LiveSources implements SourceAccess {
           else if (whole && !this.unanswered && turn === this.answeredAll) {
             this.covers(came, heldBack);
             // One for all that came meanwhile, so never more than the run reads.
-            if (this.askedTo < this.came) this.askAgain();
+            if (this.askedTo < this.came) void this.askAgain();
           }
         },
         () => {
