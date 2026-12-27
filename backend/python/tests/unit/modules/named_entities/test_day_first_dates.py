@@ -242,6 +242,10 @@ def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     "From: John Smith\r\n\r\nSent: 08/26/2026\r\n",
     "From: John Smith\n\xa0\nSent: 08/26/2026",
     "De\xa0: John Smith\nEnvoyé\xa0: 08/26/2026 10:00",
+    # Lines of a header this list does not know, before the day it was sent.
+    "From: John Smith\nReply-To: john@example.com\nSent: 08/26/2026 10:00 AM",
+    "**From:** John Smith\n**Importance:** High\n**Sent:** 08/26/2026 10:00 AM",
+    "**From:**\n\nJohn Smith\n\n**Reply-To:**\n\njohn@example.com\n\n**Date:**\n\n08/26/2026 10:00 AM",
     # What the HTML parser makes of a header whose lines stand loose in the body.
     "**From:**\n\nJohn Smith\n\n**Sent:**\n\n08/26/2026 10:00 AM\n\n**To:**\n\nAnna Rossi",
 ])
@@ -258,9 +262,17 @@ def test_the_day_a_quoted_mail_was_sent_does_not_settle_the_reply_above_it(quote
     "Contratto\n\n# Contratto\n\n**From:** Marco Rossi\n\n**Date:** 08/26/2026 10:00 AM\n\nIl contratto decorre dal 07/03/2026.",
     # An empty subject does not take the first line of the text below it.
     "Il contratto decorre dal 07/03/2026.\n\nFrom: John Smith\nSent: 26/08/2026 10:00\nSubject:\n\nConsegna 08/26/2026.",
+    "Il contratto decorre dal 07/03/2026.\n\n**From:**\n\nJohn Smith\n\n**Sent:**\n\n26/08/2026\n\n**Subject:**\n\nConsegna 08/26/2026.",
+    # Nor does a header take a labelled line of the text below it.
+    "Il contratto decorre dal 07/03/2026.\n\nFrom: John Smith\nTo: Anna Rossi\n\nConsegna: 08/26/2026",
 ])
 def test_a_date_outside_a_quoted_header_still_settles_the_order(text: str) -> None:
     assert not writes_day_first([text])
+
+
+def test_a_header_below_the_line_that_names_the_quoted_author_is_a_quoted_one() -> None:
+    quoted = "On 08/20/2026 John Smith wrote:\n\nFrom: John Smith\nSent: 08/26/2026 10:00 AM\nTo: Anna Rossi"
+    assert writes_day_first([f"{quoted}\n\nCiao Anna, confermo la riunione del 07/03/2026 per il contratto."])
 
 
 def test_the_subject_of_a_quoted_mail_does_not_tell_the_language_of_the_reply_above_it() -> None:

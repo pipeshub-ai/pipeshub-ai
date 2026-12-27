@@ -150,6 +150,8 @@ _HEADER_LABEL = re.compile(
     r"[^\w\n]{0,9}(?:(subject|oggetto|betreff|objet|asunto|assunto)|from|sent|to|cc|bcc|date|da|inviato|data|a|von|gesendet|datum|an|de"
     r"|envoyé|à|enviado|fecha|para)\s*:(.*)", re.IGNORECASE | re.DOTALL,
 )
+# Any other line of a mail's header ("Reply-To:", "Importance:"): it counts only between two of the lines above.
+_OTHER_LABEL = re.compile(r"[^\w\n]{0,9}()[^\W\d_][\w-]{0,30}(?: [\w-]{1,30}){0,2}\s*:(.*)", re.DOTALL)
 # The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:".
 _QUOTED_BY = re.compile(
     r"^[^\w\n]{0,9}(?:on|il|am|le|el|em)\b[^\n]{0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu)\b"
@@ -191,7 +193,7 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     text = "\n\n".join(texts).replace("\\n", "\n")
     if not _YEAR_LAST.search(text):
         return False
-    own = _QUOTED_BY.sub("\n", text)
+    own = _QUOTED_BY.sub("\n…\n", text)  # leaves a mark: a header below it is not what the document opens with
     own = _without_quoted_headers(own)
     settled = _settled(own)
     if settled is not None:
@@ -223,18 +225,23 @@ def _without_quoted_headers(text: str) -> str:
 
     kept, start = [], 0
     while start < len(lines):
-        fields, end, apart = 0, start, False
-        while end < len(lines) and (label := _HEADER_LABEL.match(lines[end])):
-            fields, end = fields + 1, end + 1
+        fields, end, at, apart = 0, start, start, False
+        while at < len(lines) and (label := _HEADER_LABEL.match(lines[at]) or (fields and _OTHER_LABEL.match(lines[at]))):
+            known, at = label.re is _HEADER_LABEL, at + 1
             if re.search(r"\w", label[2]):
-                while end < len(lines) and lines[end][:1].isspace() and lines[end].strip() and not _HEADER_LABEL.match(lines[end]):
-                    end += 1  # a long address goes on in an indented line
+                while at < len(lines) and lines[at][:1].isspace() and lines[at].strip() and not _HEADER_LABEL.match(lines[at]):
+                    at += 1  # a long address goes on in an indented line
             else:
-                # An HTML mail can have a label and its value as two texts. Below an empty subject, though, the mail's text begins.
-                value = text_from(end)
-                if value < len(lines) and not _HEADER_LABEL.match(lines[value]) and (value == end or apart or not label[1]):
-                    end, apart = value + 1, True
-            end = text_from(end)
+                # An HTML mail can have a label and its value as two texts. Below an empty subject, though, the mail's text begins:
+                # so where nothing follows that second text, it is the mail's.
+                value = text_from(at)
+                if value < len(lines) and not _HEADER_LABEL.match(lines[value]) and (
+                    not label[1] or value == at or (apart and text_from(value + 1) < len(lines))
+                ):
+                    at, apart = value + 1, True
+            at = text_from(at)
+            if known:
+                fields, end = fields + 1, at
         end = max(end, start + 1)
         kept += [""] if fields > 1 and start > opening else lines[start:end]
         start = end
