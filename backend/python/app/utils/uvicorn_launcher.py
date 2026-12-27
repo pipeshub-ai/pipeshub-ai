@@ -47,7 +47,7 @@ def run_uvicorn(app_path: str, *, workers_env: str, exec_sentinel: str, host: st
     if workers > 1 and getattr(sys, "frozen", False):
         # A PyInstaller build cannot do either half of this: sys.executable is the app binary and its bootloader ignores "-m uvicorn",
         # and falling through to uvicorn.run(workers=N) needs multiprocessing.freeze_support(). Refuse rather than crash-loop.
-        # backend/python/Dockerfile produces such a build; no compose file uses it today.
+        # A PyInstaller (sys.frozen) native build produces this; no current build does, but the guard stays for one that does.
         logger.warning(
             "%s=%s ignored: multiple workers are unsupported in a frozen build; serving with one worker", workers_env, workers,
         )

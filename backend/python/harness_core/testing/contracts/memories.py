@@ -73,6 +73,11 @@ class MemorySourceContract:
         await memory_world.forget(FACT.memory_id)
         assert [m.memory_id for m in await source.recall()] == [PREFERENCE.memory_id]
 
+    async def test_known_answers_what_recall_does_while_nothing_is_withdrawn(self, memory_world: MemoryWorld) -> None:
+        source = await memory_world.source([PREFERENCE, FACT], ["user"])
+        await memory_world.forget(FACT.memory_id)
+        assert [m.memory_id for m in await source.known()] == [m.memory_id for m in await source.recall()]
+
     async def test_nothing_pinned_recalls_nothing(self, memory_world: MemoryWorld) -> None:
         source = await memory_world.source([], ["user"])
         assert list(await source.recall()) == []

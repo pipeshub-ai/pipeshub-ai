@@ -9062,11 +9062,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/knowledgegraph@c.c6bcec87980c",
+      "ref": "toolset:pipeshub/knowledgegraph@c.8f34d2586270",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "knowledgegraph",
-      "version": "c.c6bcec87980c",
+      "version": "c.8f34d2586270",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -9880,6 +9880,27 @@
             "digest": "sha256:13d160c966d4e8b3b1d992875e7ee71836997a8acda5d6e013627e0b0d1d1416"
           },
           {
+            "name": "find_members",
+            "description": "Look up members of this workspace by name: their full name and email address",
+            "inputSchema": {
+              "parameters": [
+                {
+                  "name": "names",
+                  "type": "array",
+                  "description": "The names as the user gave them, one per person (1-10).",
+                  "required": true,
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "effect": "read",
+            "sink": null,
+            "provider": "platform",
+            "digest": "sha256:8be22bf5316b04e768b237a060a345f96891fb0dbc9ca218f306600af9036eb0"
+          },
+          {
             "name": "search_by_entities",
             "description": "Search inside the records that mention named people, organizations, products or places",
             "inputSchema": {
@@ -10121,7 +10142,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:50ff8df2059b06d5ce04bc1b6409aad703ec6f4d6c5fbe02afea9fd8b3feb637",
+      "descriptorSetDigest": "sha256:bb8de9f68e7a2754536fa3a71e1f33635baa8677dbf7706bf9739c8a6ef51a85",
       "deprecated": false,
       "createdAt": 0
     },

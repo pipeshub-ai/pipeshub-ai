@@ -166,7 +166,7 @@ class _Neo4jBackend:
         return {r["id"] for r in rows}
 
 
-async def _seed_org(backend, org: str = ORG) -> None:
+async def _seed_org(backend, org: str | None = None) -> None:
     """The Organization node every record group belongs to.
 
     Same reason as the App: Neo4j's batch_create_edges MATCHes both endpoints,
@@ -174,7 +174,9 @@ async def _seed_org(backend, org: str = ORG) -> None:
     same edge dangling, and the two backends disagree for a reason unrelated to
     the code under test. `orgId` is deliberately absent -- the orgs validator
     does not declare it and runs with additionalProperties false.
+    Without `org` it is ORG as it stands at the call: a test may replace it.
     """
+    org = org or ORG
     await backend.provider.batch_upsert_nodes(
         [{
             "_key": org,
@@ -190,7 +192,7 @@ async def _seed_org(backend, org: str = ORG) -> None:
 
 async def _seed_app(
     backend, connector_id: str, *, name: str = "Confluence",
-    app_type: str = Connectors.CONFLUENCE.value, app_group: str = "Atlassian", org: str = ORG,
+    app_type: str = Connectors.CONFLUENCE.value, app_group: str = "Atlassian", org: str | None = None,
 ) -> None:
     """Create the App node connector registration would already have written.
 
@@ -200,6 +202,7 @@ async def _seed_app(
     `_key` rather than `id`: the strict Arango validator forbids unknown fields,
     and batch_upsert_nodes renames it for Neo4j.
     """
+    org = org or ORG
     await _seed_org(backend, org)
     await backend.provider.batch_upsert_nodes(
         [{

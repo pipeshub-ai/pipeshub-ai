@@ -33,6 +33,13 @@ STALL_REPEAT_ROUNDS = 4
 ALLOWANCE_EXHAUSTED: Final = "budget_exhausted"
 # Also when the payload arrives JSON-encoded inside another result (escaped quotes).
 _ALLOWANCE_REFUSAL: Final = re.compile(r'\\?"error_type\\?"\s*:\s*\\?"' + ALLOWANCE_EXHAUSTED + r'\\?"')
+# The value of a cursor a result prints for its next page (``cursor="..."`` in a call, ``"nextCursor": "..."`` in JSON,
+# quotes escaped or not), when it is as long as a sealed one (48 characters or more). The same page prints another one
+# each time, so it does not tell two results apart. A shorter cursor (an offset, a page) says where a tool is and does.
+# So does a cursor the model sends, an argument: walking the pages is progress.
+_CURSOR_VALUE: Final = re.compile(
+    r"""((?:\bnext_?|\b)cursor\\*["']?\s*[:=]\s*\\*["'])[A-Za-z0-9_-]{48,}""", re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -69,7 +76,8 @@ class StallState:
 
 def _signature(calls: Iterable[RoundCall]) -> str:
     parts = sorted(
-        f"{call.name}\x00{call.args_digest}\x00{int(call.is_error)}\x00{tool_message_content(call.content)}"
+        f"{call.name}\x00{call.args_digest}\x00{int(call.is_error)}\x00"
+        + _CURSOR_VALUE.sub(r"\1", str(tool_message_content(call.content)))
         for call in calls
     )
     return hashlib.sha256("\x01".join(parts).encode("utf-8")).hexdigest() if parts else ""

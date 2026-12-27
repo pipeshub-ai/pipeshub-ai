@@ -10100,6 +10100,7 @@
       "unavailable": "PipesHub no pudo iniciarla a tiempo",
       "templateMissing": "su prompt ya no existe",
       "catchUpSkip": "perdida mientras PipesHub estaba caído",
+      "cronUnreadable": "ya no se pudo leer su programación; vuelve a crearla para definir un nuevo horario",
       "byActor": "pausada por su propietario",
       "byAdmin": "pausada por un administrador",
       "other": "PipesHub rechazó esta ejecución"

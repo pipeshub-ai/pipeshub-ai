@@ -114,8 +114,6 @@ def test_a_line_over_thirty_months_has_the_latest_twenty() -> None:
     assert t.expected(THIRTY_MONTHS, worlds.LINE, t.Request(w.ADMIN)) == LATEST_TWENTY
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "the record query lists the 20 months with the most records, not the latest 20, so a line misses its last months"))
 async def test_a_tile_over_the_record_query_has_the_latest_twenty_months() -> None:
     assert await s.shown(THIRTY_MONTHS, worlds.LINE, t.Request(w.ADMIN)) == LATEST_TWENTY
 
@@ -145,20 +143,18 @@ async def test_a_tile_over_the_record_query_has_twenty_of_twenty_six_bars() -> N
     assert t.findings(got, replace(want, other_groups=got.other_groups), TWENTY_SIX, worlds.BY_PARENT, request) == set()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "the record query says how many records are in the groups it does not list, not how many such groups there are"))
 async def test_a_tile_over_the_record_query_says_how_many_bars_it_does_not_show() -> None:
     assert (await s.shown(TWENTY_SIX, worlds.BY_PARENT, t.Request(w.ADMIN))).other_groups == 6
 
 
 @pytest.mark.parametrize("by", ["labels", "status"])
-async def test_a_number_of_other_bars_that_is_not_known_is_not_said_to_be_none(by: str) -> None:
+async def test_the_number_of_other_bars_is_said_for_every_grouping(by: str) -> None:
     records = worlds.tickets("each", 26)
     for n, record in enumerate(records):
         record.labels, record.status = (f"L{n:02}",), f"S{n:02}"
     tile = t.Tile(t.BAR, (worlds.TICKETS,), by=by)
     assert t.expected(records, tile, t.Request(w.ADMIN)).other_groups == 6
-    assert (await s.shown(records, tile, t.Request(w.ADMIN))).other_groups in (None, 6)
+    assert (await s.shown(records, tile, t.Request(w.ADMIN))).other_groups == 6
 
 
 def test_a_tile_takes_the_latest_months_and_the_number_of_other_groups_from_a_result_that_has_them() -> None:
