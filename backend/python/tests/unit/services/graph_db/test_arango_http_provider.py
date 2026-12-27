@@ -17560,10 +17560,8 @@ class TestDeleteKbHubApp:
     @pytest.mark.asyncio
     async def test_exception_during_edge_deletion_returns_false(self, connected_provider):
         """Should return False when edge deletion fails."""
-        connected_provider.execute_query = AsyncMock(side_effect=[
-            [{"belongs_to_refs": 0, "permission_refs": 0}],
-            Exception("Edge deletion failed"),
-        ])
+        connected_provider.execute_query = AsyncMock(return_value=[{"belongs_to_refs": 0, "permission_refs": 0}])
+        connected_provider.delete_edges_to = AsyncMock(side_effect=Exception("Edge deletion failed"))
         connected_provider._lock_orgs_of_apps = AsyncMock()
 
         result = await connected_provider.delete_kb_hub_app("org123")
