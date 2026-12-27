@@ -29,6 +29,7 @@ import {
   PERMISSION_SYNC_LICENCE_KEY,
   publishPermissionSync,
   SEAT_LIMIT_KEY,
+  SEAT_TURN_KEY,
   storedOverSince,
   UPGRADE_KEY,
   useRunningClockForTesting,
@@ -59,6 +60,7 @@ const MINUTE_MS = 60 * 1000;
 const NOW = new Date('2026-11-20T12:00:00.000Z');
 const ADDRESS = 'https://pipeshub.license.test';
 const ORG = '507f1f77bcf86cd799439012';
+const ADMIN_ID = '507f1f77bcf86cd799439011';
 const at = (offsetMs: number, from: Date = NOW): Date =>
   new Date(from.getTime() + offsetMs);
 
@@ -71,6 +73,12 @@ class MemoryStore implements LicenseStore {
   }
   async write(key: string, value: unknown): Promise<void> {
     this.data.set(key, JSON.stringify(value));
+  }
+  /** In one step, as the real store's compare-and-set. */
+  async update(key: string, next: (current: unknown) => unknown): Promise<void> {
+    const value = this.data.get(key);
+    const changed = next(value === undefined ? null : JSON.parse(value));
+    if (changed !== undefined) this.data.set(key, JSON.stringify(changed));
   }
   overSince(): unknown {
     const value = this.data.get(SEAT_LIMIT_KEY);
@@ -437,6 +445,8 @@ describe('licence seat limit', () => {
           rows.some((u) => u.email === email && !u.isDeleted),
         hasRemovedAccount: async (_org: string, email: string) =>
           rows.some((u) => u.email === email && u.isDeleted),
+        getRoleSnapshot: async (_org: string, id: string) =>
+          id === ADMIN_ID ? { role: 'admin', kind: 'human' } : null,
         listByEmails: async (_org: string, emails: string[]) =>
           rows.filter((u) => emails.includes(u.email)).map((u) => ({ ...u })),
         create: async (_org: string, fields: { email: string }) => {
@@ -546,7 +556,7 @@ describe('licence seat limit', () => {
       sinon.stub(getOrgRepository(), 'getLive').resolves(null);
       await controller().addManyUsers(
         {
-          user: { userId: 'u1', orgId: ORG, fullName: 'Admin' },
+          user: { userId: ADMIN_ID, orgId: ORG, fullName: 'Admin' },
           body: { emails: ['new1@example.com'] },
         } as never,
         { status: sinon.stub().returnsThis(), json: sinon.stub() } as never,
@@ -567,7 +577,7 @@ describe('licence seat limit', () => {
       sinon.stub(users as unknown as { sendInviteMail: () => Promise<number> }, 'sendInviteMail').resolves(500);
       await users.addManyUsers(
         {
-          user: { userId: 'u1', orgId: ORG, fullName: 'Admin' },
+          user: { userId: ADMIN_ID, orgId: ORG, fullName: 'Admin' },
           body: { emails: ['invited@example.com', 'new1@example.com'] },
         } as never,
         { status: sinon.stub().returnsThis(), json: sinon.stub() } as never,
@@ -576,6 +586,61 @@ describe('licence seat limit', () => {
       expect((next.firstCall.args[0] as Error).message).to.match(
         /^[^@]*invitations[^@]* Not added: 1\. Your license covers 2 users\.[^@]*$/,
       );
+    });
+
+    it('people added at the same moment, in every way there is, never share the last free seats', async () => {
+      // Three people on five seats, and a database that takes a moment to write.
+      await seatsFull(null, 5);
+      const users = getUserRepository();
+      const slow =
+        <A extends unknown[], T>(write: (...args: A) => Promise<T>) =>
+        async (...args: A): Promise<T> => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return write(...args);
+        };
+      setUserRepository({
+        ...users,
+        create: slow(users.create),
+        createMany: slow(users.createMany),
+      } as UserRepository);
+      const failures: Error[] = [];
+      const createOne = (email: string): Promise<void> =>
+        controller().createUser(
+          { user: { userId: 'u1', orgId: ORG }, body: { email, fullName: 'New' } } as never,
+          { status: sinon.stub().returnsThis(), json: sinon.stub() } as never,
+          (error?: unknown) => {
+            if (error) failures.push(error as Error);
+          },
+        );
+      const [, , , first, second] = await Promise.all([
+        createOne('one@example.com'),
+        createOne('two@example.com'),
+        createOne('three@example.com'),
+        invite(['four@example.com', 'five@example.com']),
+        invite(['six@example.com']),
+      ]);
+      expect(live()).to.have.length(5);
+      expect(created).to.have.length(2);
+      expect(failures.length + (first?.refused.length ?? 0) + (second?.refused.length ?? 0)).to.equal(4);
+      for (const error of failures) expect(error).to.be.instanceOf(ForbiddenError);
+      expect(await installSeats(store)).to.deep.include({ used: 5, over: 0 });
+    });
+
+    it('waits for an add under way, and goes on once the turn of one that died has ended', async () => {
+      await seatsFull(null, 5);
+      const until = Date.now() + 150;
+      await store.write(SEAT_TURN_KEY, { by: 'died', until });
+      expect((await invite(['new1@example.com'])).invited).to.equal(1);
+      expect(Date.now()).to.be.at.least(until);
+      expect(await store.read(SEAT_TURN_KEY)).to.deep.equal({ by: null, until: 0 });
+    });
+
+    it('tells a member whose invite finds no free seat to ask an admin', async () => {
+      await seatsFull(null, 3);
+      expect(await invite(['new1@example.com'], false)).to.deep.include({
+        refused: ['new1@example.com'],
+        refusedReason: SEAT_REFUSAL_AT_SIGN_IN,
+      });
     });
 
     it('creating one user is refused with no free seat, and nothing is written', async () => {

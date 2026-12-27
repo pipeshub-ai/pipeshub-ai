@@ -36,7 +36,7 @@ import { getSlackUserLinkRepository } from '../../../libs/repositories/slack-use
 import { getUserRepository } from '../../../libs/repositories/user';
 import { audit } from '../../../libs/services/audit';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
-import { withCause } from '../../../libs/errors/base.error';
+import { withCause, withLogMessage } from '../../../libs/errors/base.error';
 import {
   auditMemberships,
   auditUserChange,
@@ -117,7 +117,12 @@ import {
   assertServiceAccountRole,
   isServiceAccountEmail,
 } from '../constants/service-account.constants';
-import { assertSeatFor, getSeatGuard } from '../../../libs/edition/seat-guard';
+import {
+  addWithSeats,
+  assertSeatFor,
+  getSeatGuard,
+  SeatsFullError,
+} from '../../../libs/edition/seat-guard';
 import type {
   GraphUserListResponse,
   UserGroupSummary,
@@ -319,6 +324,13 @@ export function isValidEmail(email: unknown): boolean {
     EMAIL_REGEX.test(email)
   );
 }
+
+/** The first few of these addresses, for a refusal that says which to correct. */
+const namedAddresses = (emails: string[]): string => {
+  const named = emails.slice(0, 5).map((e) => e.slice(0, MAX_EMAIL_LENGTH));
+  const more = emails.length - named.length;
+  return named.join(', ') + (more > 0 ? ` and ${String(more)} more` : '');
+};
 
 /** The accounts an invite's grant restored and created. */
 interface InviteGrant {
@@ -1244,10 +1256,12 @@ export class UserController {
       };
 
       try {
-        newUser =
+        // The seat check that counts: the one above only refuses early.
+        newUser = await addWithSeats(1, 'admin', () =>
           fields.role === 'admin'
-            ? await createUserEnsuringAdminCap(orgId, fields, rsAvailable)
-            : await users.create(orgId, fields);
+            ? createUserEnsuringAdminCap(orgId, fields, rsAvailable)
+            : users.create(orgId, fields),
+        );
       } catch (saveError) {
         // The check above only sees live accounts, but the unique index covers
         // every row, so the email can still collide here: two concurrent
@@ -1348,15 +1362,15 @@ export class UserController {
         'User account deleted by admin. Please contact your admin to restore your account.',
       );
     }
-    await assertSeatFor('signIn');
-
-    const newUser = await getUserRepository().create(orgId, {
-      email,
-      ...userDetails,
-      hasLoggedIn: false,
-      isDeleted: false,
-      role: 'member',
-    });
+    const newUser = await addWithSeats(1, 'signIn', () =>
+      getUserRepository().create(orgId, {
+        email,
+        ...userDetails,
+        hasLoggedIn: false,
+        isDeleted: false,
+        role: 'member',
+      }),
+    );
 
     // Add to everyone group
     await getGroupRepository().addToEveryone(orgId, newUser._id, {
@@ -2624,7 +2638,12 @@ export class UserController {
 
       const invalidEmails = emails.filter((email) => !isValidEmail(email));
       if (invalidEmails.length > 0) {
-        throw new BadRequestError('Invalid emails are found');
+        throw withLogMessage(
+          new BadRequestError(
+            `Invalid emails are found: ${namedAddresses(invalidEmails as string[])}`,
+          ),
+          'Invalid emails are found',
+        );
       }
       this.refuseServiceAccountAddresses(
         this.normalizeEmails(emails as string[]),
@@ -3069,7 +3088,7 @@ export class UserController {
     inviteRole: 'admin' | 'member' = 'member',
     /** Who sends the invite. */
     _inviterUserId?: string,
-    /** Whether removed people come back: only when an admin asks. Asked when the list names one. */
+    /** Whether an admin asks: only then do removed people come back, and does a refusal speak of adding seats. */
     mayRestore: () => Promise<boolean> = () => Promise.resolve(false),
   ): Promise<InviteResult> {
     for (let retries = 3; ; retries--) {
@@ -3085,7 +3104,14 @@ export class UserController {
         );
       } catch (error) {
         // Somebody else invited one of these addresses meanwhile: read the list again, it is a pending account now.
-        if (retries === 0 || !(error instanceof UniqueConstraintError)) {
+        // Or took seats this list was counting on: the next pass refuses the addresses that no longer fit.
+        if (
+          retries === 0 ||
+          !(
+            error instanceof UniqueConstraintError ||
+            error instanceof SeatsFullError
+          )
+        ) {
           throw error;
         }
       }
@@ -3138,8 +3164,11 @@ export class UserController {
     const refused = emails
       .filter((email) => !live.has(email))
       .slice(seats.room);
+    // A member can neither remove users nor add seats, so is told whom to ask.
+    let toldAs: 'admin' | 'signIn' = 'admin';
     if (refused.length > 0) {
       emails = emails.filter((email) => !refused.includes(email));
+      if (!(await mayRestore())) toldAs = 'signIn';
     }
     const existingUsers = found.filter((user) => !refused.includes(user.email));
     const activeUsers = existingUsers.filter((user) => !user.isDeleted);
@@ -3280,15 +3309,19 @@ export class UserController {
         await users.markDeleted(orgId, user._id);
       }
     };
-    const { restoredUsers, newUsers } =
-      additionalAdmins > 0
-        ? await writeEnsuringAdminCap(
-            orgId,
-            this.config.rsAvailable === 'true',
-            grant,
-            undoGrant,
-          )
-        : await grant();
+    const { restoredUsers, newUsers } = await addWithSeats(
+      emailsForNewAccounts.length + comingBack.length,
+      toldAs,
+      () =>
+        additionalAdmins > 0
+          ? writeEnsuringAdminCap(
+              orgId,
+              this.config.rsAvailable === 'true',
+              grant,
+              undoGrant,
+            )
+          : grant(),
+    );
 
     // shortcut: the audit lines and mails below use what was read before the grant, so an account removed
     // meanwhile (or, on standalone Mongo, created by this invite and removed before the grant) still gets its
@@ -3461,7 +3494,7 @@ export class UserController {
       mailErrorCode,
       refused: [...refused, ...needAdmin],
       refusedReason: refusedBecause(
-        refused.length > 0 ? seats.refusal.admin : undefined,
+        refused.length > 0 ? seats.refusal[toldAs] : undefined,
         needAdmin.length > 0 ? RESTORE_NEEDS_ADMIN : undefined,
       ),
       notRestored: deletedUsers

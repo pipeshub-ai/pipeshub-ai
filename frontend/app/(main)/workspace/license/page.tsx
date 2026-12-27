@@ -262,9 +262,14 @@ export default function LicensePage() {
             <SettingsSection
               title={t('workspace.license.statusTitle')}
               rightAction={
-                <Badge color={STATUS_COLOR[view.status] ?? 'gray'} variant="soft">
-                  {statusLabel(t, view.status)}
-                </Badge>
+                // The key itself is still active, but over its seats for too long nothing it pays for works.
+                view.seatLimit?.refusing ? (
+                  <Badge color="red" variant="soft">{t('workspace.license.status.overSeats')}</Badge>
+                ) : (
+                  <Badge color={STATUS_COLOR[view.status] ?? 'gray'} variant="soft">
+                    {statusLabel(t, view.status)}
+                  </Badge>
+                )
               }
             >
               {view.license ? (

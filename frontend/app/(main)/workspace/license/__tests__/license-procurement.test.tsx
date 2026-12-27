@@ -685,6 +685,39 @@ describe('License page: the subscription', () => {
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Seats changed.' }));
   });
 
+  it('offers the page to finish an unpaid charge on, and shows the new count when the admin comes back', async () => {
+    api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
+    api.changeSeats.mockResolvedValue({ paymentUrl: 'https://invoice.stripe.test/i/1' });
+    renderPage();
+    await screen.findByText(/Renews on/);
+    type('Number of users', '30');
+    click('Change seats');
+    click('Change and pay');
+    const notice = await screen.findByRole('alert');
+    expect(notice.textContent).toMatch(/payment for 30 users isn't finished, so nothing has changed yet/);
+    const link = within(notice).getByRole('link', { name: 'Finish payment' });
+    expect(link.getAttribute('href')).toBe('https://invoice.stripe.test/i/1');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(addToast).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    // Not paid yet: the notice stays.
+    click('Check again');
+    await waitFor(() => expect(api.subscription).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('alert')).toBeTruthy();
+
+    // Paid in the other tab: coming back is enough.
+    api.subscription.mockResolvedValueOnce({ subscription: sub({ seats: 30 }), revoked: false, keyUpdated: true });
+    api.subscription.mockResolvedValue({ subscription: sub({ seats: 30 }), revoked: false, keyUpdated: false });
+    api.getStatus.mockResolvedValue(
+      view({ status: 'active', license: license({ type: 'pro', seats: 30, licenseId: 'lic_more' }) }),
+    );
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Check again' }) as HTMLButtonElement).disabled).toBe(false));
+    window.dispatchEvent(new Event('focus'));
+    expect(await screen.findByText('30 users, billed Yearly')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
   it('says when fewer seats start, and lets the admin take the decrease back', async () => {
     api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
     api.changeSeats.mockResolvedValue({ subscription: sub({ renewalSeats: 10 }), ...installed('pro') });
@@ -707,7 +740,7 @@ describe('License page: the subscription', () => {
 
   it('shows the seats in use, and warns when the count waiting for renewal is too low for them', async () => {
     api.getStatus.mockResolvedValue(
-      view({ status: 'active', license: license({ type: 'pro', seats: 25 }), seatLimit: { used: 12 } }),
+      view({ status: 'active', license: license({ type: 'pro', seats: 25 }), seatLimit: { used: 12, refusing: false } }),
     );
     const warning = /12 people hold a seat now, but only 10 are covered from November 28, 2027/;
     api.subscription.mockResolvedValue({ subscription: sub({ renewalSeats: 10 }), revoked: false, keyUpdated: false });

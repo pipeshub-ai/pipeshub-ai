@@ -1123,6 +1123,24 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(answer.json.reasonCode).to.equal('payment_failed');
     });
 
+    it('answers with the page to finish a charge on, and never with one that is not https', async () => {
+      await installed(signed());
+      replies['GET /v1/subscription'] = subscriptionAnswer(signed());
+      const unpaid = (paymentUrl: string) =>
+        refusal(402, 'PAYMENT_FAILED', { paymentUrl });
+      const more = { seats: 30, paidSeats: 25 };
+      const paymentUrl = 'https://invoice.stripe.com/i/acct_1/live_abc';
+      replies['POST /v1/subscription/seats'] = unpaid(paymentUrl);
+      const answer = await route('subscription/seats', more);
+      expect(answer.status).to.equal(200);
+      expect(answer.json).to.deep.equal({ paymentUrl });
+
+      replies['POST /v1/subscription/seats'] = unpaid('javascript:alert(1)');
+      const refused = await route('subscription/seats', more);
+      expect(refused.status).to.equal(402);
+      expect(JSON.stringify(refused.json)).to.not.include('javascript');
+    });
+
     it('answers the billing portal link, and refuses one that is not https', async () => {
       await installed(signed());
       replies['POST /v1/subscription/portal'] = {

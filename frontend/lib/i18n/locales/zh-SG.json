@@ -7262,7 +7262,8 @@
         "grace": "宽限期内",
         "expired": "已过期",
         "pending": "稍后生效",
-        "none": "无许可证密钥"
+        "none": "无许可证密钥",
+        "overSeats": "付费功能已关闭：用户过多"
       },
       "type": {
         "trial": "Business 试用",
@@ -7353,6 +7354,8 @@
         "revoked": "此订阅已被撤销。这里的密钥在到期前仍可使用，之后在其宽限期内仍可使用。",
         "changeSeats": "更改席位",
         "seatsChanged": "席位已更改。",
+        "seatsUnpaid": "{{seats}} 位用户的付款尚未完成，因此还没有任何更改。您的银行可能需要您确认付款，或者银行卡被拒。请在 Stripe 页面完成付款（也可以换用其他银行卡），然后回到这里。",
+        "finishPayment": "完成付款",
         "seatsGoDown": "将于 {{date}} 减少到 {{seats}} 位用户。在此之前，您已付费的席位保持不变。",
         "seatsHint": "增加用户：立即收取剩余周期的差额。减少用户：从下次续订起生效，不退款，也不抵扣后续账单。",
         "confirmSeatsTitle": "更改为 {{seats}} 位用户？",

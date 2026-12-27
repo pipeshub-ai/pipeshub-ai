@@ -28,6 +28,7 @@ import {
 } from '../../../../src/modules/oauth_provider/schema/oauth.app.schema';
 import * as oauthTokenServiceProvider from '../../../../src/libs/services/oauth-token-service.provider';
 import * as XLSX from 'xlsx';
+import { logMessageOf } from '../../../../src/libs/errors/base.error';
 import { UniqueConstraintError } from '../../../../src/libs/repositories/errors';
 import { getUserRepository, setUserRepository } from '../../../../src/libs/repositories/user';
 import { onPlatformEvent } from '../../../../src/libs/platform-events';
@@ -4247,7 +4248,16 @@ describe('UserController', () => {
 
       expect(next.calledOnce).to.be.true;
       const error = next.firstCall.args[0];
-      expect(error.message).to.equal('Invalid emails are found');
+      expect(error.message).to.equal('Invalid emails are found: invalid-email');
+      expect(logMessageOf(error)).to.equal('Invalid emails are found');
+    });
+
+    it('names the first five addresses to correct and counts the rest', async () => {
+      req.body = { emails: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'valid@test.com'] };
+
+      await controller.addManyUsers(req, res, next);
+
+      expect(next.firstCall.args[0].message).to.equal('Invalid emails are found: a, b, c, d, e and 2 more');
     });
 
   });
@@ -8979,7 +8989,7 @@ describe('UserController', () => {
       expect(await threadCpuMsAsync(() => controller.addManyUsers(req, res, next))).to.be.lessThan(1000);
 
       expect(next.calledOnce).to.be.true;
-      expect(next.firstCall.args[0].message).to.equal('Invalid emails are found');
+      expect(next.firstCall.args[0].message).to.equal(`Invalid emails are found: ${nasty.slice(0, 254)}`);
     });
   });
 

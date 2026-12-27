@@ -29,6 +29,7 @@ describe('seat guard seam', () => {
         room: 0,
         refusal: { admin: 'full (admin)', signIn: 'full (sign-in)' },
       }),
+      oneAtATime: (add) => add(),
       afterChange: async () => {},
     });
     for (const [audience, words] of [

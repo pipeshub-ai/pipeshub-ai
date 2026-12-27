@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Button, Callout, Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SWR_NS } from '@/lib/api/swr-cache';
 import { LicenseApi, licenseErrorReason, procurementReason } from './api';
 import type { CodeSent, InstallResult, Plan, PlansView, SubscriptionAnswer, SubscriptionView } from './types';
@@ -533,9 +534,11 @@ export function SubscriptionPanel({
   const [answer, setAnswer] = useState<SubscriptionAnswer | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [seats, setSeats] = useState(refused?.seats ?? '');
-  const [busy, setBusy] = useState<'seats' | 'portal' | null>(null);
+  const [busy, setBusy] = useState<'seats' | 'portal' | 'payment' | null>(null);
   const [error, setError] = useState<string | null>(refused?.error ?? null);
   const [confirming, setConfirming] = useState(false);
+  // A seat change waiting for its charge: the page to finish it on, and the count it brings.
+  const [unpaid, setUnpaid] = useState<{ url: string; seats: number } | null>(null);
 
   const show = (read: SubscriptionAnswer, refusal?: RefusedSeats) => {
     setAnswer(read);
@@ -585,9 +588,14 @@ export function SubscriptionPanel({
 
   const changeSeats = async (paidSeats: number) => {
     setError(null);
+    setUnpaid(null);
     setBusy('seats');
     try {
       const result = await LicenseApi.changeSeats(count, paidSeats);
+      if ('paymentUrl' in result) {
+        setUnpaid({ url: result.paymentUrl, seats: count });
+        return;
+      }
       show({ subscription: result.subscription, revoked: false, keyUpdated: false });
       onInstalled(result, seatsGoDown(result.subscription) ?? t('workspace.license.procurement.seatsChanged'));
     } catch (failure) {
@@ -596,10 +604,25 @@ export function SubscriptionPanel({
       // The count shown is out of date, so the admin would confirm against the wrong one again.
       if (procurementReason(failure) === 'paid_seats_changed')
         await LicenseApi.subscription().then((read) => show(read, refusal), readFailed);
+    } finally {
+      setBusy(null);
+      setConfirming(false);
     }
-    setBusy(null);
-    setConfirming(false);
   };
+
+  // Once paid, reading the subscription installs the key with the new count, and the page opens this panel anew.
+  const checkPayment = async () => {
+    setBusy('payment');
+    await LicenseApi.subscription().then(show, readFailed);
+    setBusy(null);
+  };
+  // Stripe's page does not lead back here, so look again when the admin returns to this tab.
+  useEffect(() => {
+    if (!unpaid) return;
+    const back = () => void checkPayment();
+    window.addEventListener('focus', back);
+    return () => window.removeEventListener('focus', back);
+  }, [unpaid]);
 
   // Back from Stripe's portal: the page returns with the button still busy.
   usePageRestored(() => setBusy(null));
@@ -733,6 +756,22 @@ export function SubscriptionPanel({
           </>
         )}
         <ErrorCallout text={error} />
+        {unpaid && (subscription?.seats ?? 0) < unpaid.seats && (
+          <Callout.Root color="amber" role="alert">
+            <Callout.Text>{t('workspace.license.procurement.seatsUnpaid', { seats: unpaid.seats })}</Callout.Text>
+            <Flex gap="2" wrap="wrap">
+              <Button asChild size="1">
+                <a href={unpaid.url} target="_blank" rel="noopener noreferrer">
+                  {t('workspace.license.procurement.finishPayment')}
+                  <MaterialIcon name="open_in_new" size={14} />
+                </a>
+              </Button>
+              <Button size="1" variant="soft" onClick={() => void checkPayment()} disabled={busy !== null} loading={busy === 'payment'}>
+                {t('workspace.license.procurement.checkAgain')}
+              </Button>
+            </Flex>
+          </Callout.Root>
+        )}
       </Flex>
     </SettingsSection>
   );

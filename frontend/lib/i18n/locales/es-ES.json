@@ -7382,7 +7382,8 @@
         "grace": "En periodo de gracia",
         "expired": "Caducada",
         "pending": "Empieza más adelante",
-        "none": "Sin clave de licencia"
+        "none": "Sin clave de licencia",
+        "overSeats": "Funciones de pago desactivadas: demasiados usuarios"
       },
       "type": {
         "trial": "Prueba de Business",
@@ -7473,6 +7474,8 @@
         "revoked": "Esta suscripción se revocó. La clave de aquí sigue funcionando hasta que termine y después durante su periodo de gracia.",
         "changeSeats": "Cambiar plazas",
         "seatsChanged": "Plazas cambiadas.",
+        "seatsUnpaid": "El pago de {{seats}} usuarios no ha terminado, así que todavía no ha cambiado nada. Puede que tu banco te pida confirmarlo o que la tarjeta fuera rechazada. Complétalo en la página de Stripe, donde también puedes pagar con otra tarjeta, y vuelve aquí.",
+        "finishPayment": "Completar el pago",
         "seatsGoDown": "El número de usuarios bajará a {{seats}} el {{date}}. Hasta entonces conservas las plazas que pagaste.",
         "seatsHint": "Más usuarios: la diferencia por el resto del período se cobra ahora. Menos usuarios: se aplica en la próxima renovación, sin abono.",
         "confirmSeatsTitle": "¿Cambiar a {{seats}} usuarios?",

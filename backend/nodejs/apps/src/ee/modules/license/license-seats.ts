@@ -3,13 +3,17 @@
 // ee folder. Free for development, testing and evaluation. Production use needs
 // a PipesHub licence key.
 
+import { randomUUID } from 'crypto';
+import { setTimeout as sleep } from 'timers/promises';
 import { CLOCK_ROLLBACK_TOLERANCE_MS, SEAT_WARNING_MS } from './license-policy';
 import {
   licenseNow,
   publishPermissionSync,
   SEAT_LIMIT_KEY,
+  SEAT_TURN_KEY,
   seatsInForce,
   storedOverSince,
+  updateLicenseKey,
   type LicenseStore,
 } from './license.service';
 import { isUnlimitedSeats, type LicenseSeats } from './license.types';
@@ -19,7 +23,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * Service accounts are identities for agents, not people, so they hold no
  * seat. A choice the owner can reverse: set true, and guard service-account
- * creation with `assertSeatFor` (libs/edition/seat-guard) as well.
+ * creation with `addWithSeats` (libs/edition/seat-guard) as well.
  */
 export const SERVICE_ACCOUNTS_HOLD_SEATS = false;
 
@@ -97,6 +101,50 @@ export async function checkSeats(
   return state;
 }
 
+/** Far longer than adding people takes; the turn of a process that died while adding ends after this. */
+export const SEAT_TURN_MS = 30_000;
+/** How long an add waits for its turn, then goes on without one: a seat too many is warned about, a lost sign-in is not. */
+export const SEAT_WAIT_MS = 10_000;
+
+/**
+ * Runs `add` in its turn, so each add on any replica counts the people the one before it wrote. Without a limit on
+ * seats there is nothing to count, and no turn is taken.
+ */
+export async function addInTurn<T>(
+  store: LicenseStore,
+  add: () => Promise<T>,
+): Promise<T> {
+  const seats = await seatsInForce(store, await licenseNow(store));
+  if (seats === null || isUnlimitedSeats(seats)) return add();
+  const me = randomUUID();
+  const takeTurn = async (): Promise<boolean> => {
+    let mine = false;
+    await updateLicenseKey(store, SEAT_TURN_KEY, (current) => {
+      const until = (current as { until?: unknown } | null)?.until;
+      mine = typeof until !== 'number' || until <= Date.now();
+      return mine ? { by: me, until: Date.now() + SEAT_TURN_MS } : undefined;
+    });
+    return mine;
+  };
+  const giveUp = Date.now() + SEAT_WAIT_MS;
+  let mine = await takeTurn();
+  while (!mine && Date.now() < giveUp) {
+    await sleep(25 + Math.random() * 50);
+    mine = await takeTurn();
+  }
+  try {
+    return await add();
+  } finally {
+    // A turn that cannot be given back ends by itself, and the people are already added.
+    if (mine)
+      await updateLicenseKey(store, SEAT_TURN_KEY, (current) =>
+        (current as { by?: unknown } | null)?.by === me
+          ? { by: null, until: 0 }
+          : undefined,
+      ).catch(() => undefined);
+  }
+}
+
 /**
  * How many more people may be added now: the free seats, so more are paid for before they are used. An install still
  * gets over its seats when a renewal or another key brings fewer; the warning is for that.
@@ -108,6 +156,6 @@ export const seatRoom = (limit: SeatLimit | null): number =>
 export const seatRefusal = (seats: number): string =>
   `Your license covers ${String(seats)} users. Remove users or add seats to invite more.`;
 
-/** What a person signing in for the first time is told once the seats are full. */
+/** What a person signing in for the first time, or a member inviting, is told once the seats are full. */
 export const SEAT_REFUSAL_AT_SIGN_IN =
   "Your organization's license has no free seats. Ask your administrator to remove users or add seats.";
