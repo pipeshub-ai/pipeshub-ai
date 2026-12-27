@@ -11,6 +11,10 @@ installMemoryStorage();
 const { useChatStore } = await import('../../store');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { notifyAnswerFinishedInBackground } = await import('../background-finish');
+const { writeTemporaryChatSession } = await import('../temporary-chat-session');
+const { deleteTemporaryChat } = await import('../delete-temporary-chat');
+const { heldSendsOf, keepHeldSends } = await import('../queued-send');
+const { ChatApi } = await import('../../api');
 const { chatExtension } = await import('@/config');
 
 const initialState = useChatStore.getState();
@@ -233,6 +237,42 @@ describe('an answer that is not announced', () => {
 
     expect(toasts()).toHaveLength(0);
     expect(unread()).toEqual([]);
+  });
+
+  it('drops the questions a closed temporary chat still held, also from the tab storage', () => {
+    const purge = vi.spyOn(ChatApi, 'purgeTemporaryConversation').mockResolvedValue(undefined);
+    const held = [{ query: 'later', clientMessageId: 'c-1', queuedAt: 1 }];
+    const slotId = seed('conv-1', { isTemporaryChat: true, queue: held });
+    keepHeldSends('conv-1', held);
+    expect(heldSendsOf('conv-1')).toHaveLength(1);
+    deleteTemporaryChat(slotId);
+    expect(heldSendsOf('conv-1')).toHaveLength(0);
+    purge.mockRestore();
+  });
+
+  it('stays quiet for a temporary chat the person closed, which deletes it', () => {
+    const purge = vi.spyOn(ChatApi, 'purgeTemporaryConversation').mockResolvedValue(undefined);
+    const slotId = seed('conv-1', { isTemporaryChat: true });
+    deleteTemporaryChat(slotId);
+    useToastStore.getState().clearAll();
+
+    notifyAnswerFinishedInBackground(slotId, false, 'answer-7');
+
+    expect(purge).toHaveBeenCalledExactlyOnceWith('conv-1');
+    expect(toasts()).toHaveLength(0);
+    expect(unread()).toEqual([]);
+    purge.mockRestore();
+  });
+
+  // `null`: the page was left before the chat had its id, so the session entry never got it.
+  it.each(['conv-1', null])('still announces a temporary chat that was only left for another page (session entry: %s)', (stored) => {
+    writeTemporaryChatSession(stored);
+    const slotId = seed('conv-1', { isTemporaryChat: true }, 'none');
+    open('/collections/');
+
+    notifyAnswerFinishedInBackground(slotId, false);
+
+    expect(toasts()).toHaveLength(1);
   });
 
   it('stays quiet for a chat that was closed in the meantime', () => {

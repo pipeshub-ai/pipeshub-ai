@@ -21,7 +21,7 @@ own name, revision and web address.
                      window is served): the sync does not fail, and the next clean sync matches the wiki
   TC-DWSIM-SYNC-007  A page created in a space the sync had no page of, and in a space created after the first sync
   TC-DWSIM-SYNC-008  An attachment added under a page whose lastModified does not move (the handbook does not say
-                     that it must) [#6082: attachments of pages a sync does not write are re-listed]
+                     that it must)
 """
 
 import pytest
@@ -33,7 +33,7 @@ from connectors.drupal_wiki.sim_instances import (
     PRODUCT_SPACE,
     TWO_FILES_PAGE,
 )
-from connectors.drupal_wiki.sim_world import CONNECTOR_URL, DrupalWorld, gap, succeeded
+from connectors.drupal_wiki.sim_world import CONNECTOR_URL, DrupalWorld, succeeded
 
 
 def _bulk(w: DrupalWorld, space: int, count: int) -> None:
@@ -145,10 +145,7 @@ class TestDrupalWikiSimSync:
         w.sim.call("DELETE", "/_sim/drupalwiki/triggers")
         assert succeeded(outcome), "a change between two pages of a listing failed the sync"
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after the next sync following a change between two pages",
-                                      known={"STALE": gap("#5799", records=["page:102"]),
-                                             "LEAK:stale-record": gap("#5799", records=["page:102"]),
-                                             "PARENT": gap("#5799", records=["page:103", "page:106"])})
+        await w.assert_matches_source("after the next sync following a change between two pages")
 
     async def test_tc_dwsim_sync_007_first_page_of_a_space_and_a_new_space(self, drupal_world: DrupalWorld) -> None:
         w = drupal_world
@@ -169,5 +166,5 @@ class TestDrupalWikiSimSync:
         late = w.mutate(("attachment_add", {"page": TWO_FILES_PAGE, "file_name": "late.txt",
                                             "content": "added quietly"}))[0]["attachment"]
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after an attachment was added under a page whose lastModified stayed",
-                                      known={"MISSING": gap("#6082", records=[f"attachment:{late}"])})
+        await w.assert_matches_source("after an attachment was added under a page whose lastModified stayed")
+        assert await w.record_for(f"attachment:{late}"), "the attachment added quietly is not held"

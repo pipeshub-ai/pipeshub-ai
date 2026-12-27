@@ -6,6 +6,9 @@ key in the code); Node runs the same file (tests/libs/secrets/secretKeyClassific
 
 import importlib.util
 import json
+import math
+import re
+from collections import Counter
 from pathlib import Path
 from types import ModuleType
 
@@ -127,9 +130,59 @@ def test_the_fuzz_vectors_get_the_shared_class_and_are_current() -> None:
     generator = _generator()
     fuzz_path = BACKEND / "config" / "secret_key_classification_fuzz.json"
     assert fuzz_path.read_text() == generator.fuzz_file(REGISTRY), "run scripts/gen_secret_key_registry.py"
-    wrong = [(c["key"], classify(c["key"]), c["class"]) for c in json.loads(fuzz_path.read_text())["cases"]
-             if classify(c["key"]) != built_class(c["key"], c["class"])]
+    wrong = [(c["name"], classify(c["name"]), c["class"]) for c in json.loads(fuzz_path.read_text())["cases"]
+             if classify(c["name"]) != built_class(c["name"], c["class"])]
     assert wrong == []
+
+
+def test_the_fuzz_vectors_need_no_secret_scan_exemption() -> None:
+    """The secret scan reads a property called ``key`` (or ``token``, ...) holding a random path as a credential. The
+    rows name their field neutrally, so the file is scanned like any other."""
+    rows = json.loads((BACKEND / "config" / "secret_key_classification_fuzz.json").read_text())["cases"]
+    assert {field for row in rows for field in row} == {"name", "class"}
+    assert "secret_key_classification_fuzz" not in (REPO / "scripts" / "security" / "gitleaks.toml").read_text()
+
+
+# The generic-api-key rule of the gitleaks the security gate pins, copied from that release's default config: a word
+# such as key, token or secret, an assignment, then a value whose Shannon entropy is at least 3.5. Its stopword list is
+# left out on purpose: the names must not depend on which words a scanner release happens to forgive.
+_GITLEAKS_VERSION = "8.30.1"
+_GENERIC_API_KEY = re.compile(
+    r"""(?i)[\w.-]{0,50}?(?:access|auth|(?-i:[Aa]pi|API)|credential|creds|key|passw(?:or)?d|secret|token)"""
+    r"""(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}"""
+    r"""([\w.=-]{10,150}|[a-z0-9][a-z0-9+/]{11,}={0,3})(?:[\x60'"\s;]|\\[nr]|$)""",
+    re.ASCII,
+)
+_GENERIC_API_KEY_ENTROPY = 3.5
+_ONLY_LETTERS = re.compile(r"^[a-zA-Z_.-]+$")  # the rule's own allowlist: a value of letters alone is never a key
+
+
+def _shannon(text: str) -> float:
+    counts = Counter(text)
+    return -sum(n / len(text) * math.log2(n / len(text)) for n in counts.values())
+
+
+def _credential_shaped(text: str) -> list[str]:
+    return [
+        value for match in _GENERIC_API_KEY.finditer(text)
+        if _shannon(value := match.group(1)) >= _GENERIC_API_KEY_ENTROPY and not _ONLY_LETTERS.match(value)
+    ]
+
+
+def test_the_rule_copy_follows_the_pinned_scanner() -> None:
+    """A new gitleaks release may change the rule: copy it again when the pin moves."""
+    tools = json.loads((REPO / "scripts" / "security" / "tools.json").read_text())
+    assert tools["gitleaks"]["version"] == _GITLEAKS_VERSION
+
+
+def test_no_fuzz_name_looks_like_a_credential_whatever_field_holds_it() -> None:
+    """The secret scan once flagged these names when their field was called ``key``. The field name alone should not
+    be what keeps them out of a scan: no name, even right after a credential-like property, reads as a key."""
+    fuzz_text = (BACKEND / "config" / "secret_key_classification_fuzz.json").read_text()
+    assert _credential_shaped(fuzz_text) == []
+    names = [row["name"] for row in json.loads(fuzz_text)["cases"]]
+    flagged = [name for name in names if _credential_shaped(f'"key": {json.dumps(name, ensure_ascii=True)},\n')]
+    assert flagged == []
 
 
 @pytest.mark.parametrize("org", ["", "org1"])

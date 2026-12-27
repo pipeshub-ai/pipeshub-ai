@@ -7,6 +7,7 @@ from app.config.constants.arangodb import Connectors, OriginTypes
 from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import FileRecord, RecordType
+from app.services.graph_db.common.org_scope import cypher_agent_in_org
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.team_grant_role import cypher_team_grant_role
 from app.services.graph_db.interface.graph_db_provider import (
@@ -20,6 +21,7 @@ from app.services.graph_db.neo4j.neo4j_client import (
 from app.services.graph_db.neo4j.neo4j_provider import (
     BLOCK_DELETE_BATCH_SIZE,
     Neo4jProvider,
+    _cypher_access_limit_keeps,
 )
 from tests.support.log_capture import failure_line
 from tests.support.neo4j_walk_fake import WalkClient
@@ -483,6 +485,10 @@ class TestCheckApiToolsetInUse:
 
 
 class TestCheckConnectorInUse:
+    @pytest.fixture(autouse=True)
+    def _in_one_organization(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.services.graph_db.neo4j.neo4j_provider.current_org_id", lambda: "org-1")
+
     @pytest.mark.asyncio
     async def test_returns_empty_when_no_agents(self, neo4j_provider: Neo4jProvider):
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
@@ -503,8 +509,7 @@ class TestCheckConnectorInUse:
 
         result = await neo4j_provider.check_connector_in_use("conn-1")
 
-        assert result == ["kb-agent", "kb-agent"]
-        assert len(result) == 2
+        assert [(a["id"], a["name"]) for a in result] == [("neo4j-id-1", "kb-agent"), ("neo4j-id-2", "kb-agent")]
 
     @pytest.mark.asyncio
     async def test_handles_none_result_as_empty_list(self, neo4j_provider: Neo4jProvider):
@@ -522,7 +527,8 @@ class TestCheckConnectorInUse:
 
         neo4j_provider.client.execute_query.assert_awaited_once()
         kwargs = neo4j_provider.client.execute_query.await_args.kwargs
-        assert kwargs["parameters"] == {"connector_id": "conn-123"}
+        assert kwargs["parameters"] == {"connector_id": "conn-123", "org_id": "org-1"}
+        assert cypher_agent_in_org("agent", "$org_id") in neo4j_provider.client.execute_query.await_args.args[0]
         assert kwargs["txn_id"] == "txn-2"
 
     @pytest.mark.asyncio
@@ -1724,7 +1730,10 @@ class TestAdvancedEdgeOperations:
         # Record deletes go through _delete_records_with_their_types (type nodes too).
         neo4j_provider.client.execute_query.assert_awaited_once()
         kwargs = neo4j_provider.client.execute_query.await_args.kwargs
-        assert kwargs["parameters"] == {"record_ids": ["r1", "r2"]}
+        params = kwargs["parameters"]
+        assert params["record_ids"] == ["r1", "r2"]
+        # The same statement gives a token to every link key the records lived at.
+        assert set(params) == {"record_ids", "link_token", "link_now"}
         assert kwargs["txn_id"] == "txn-delne"
         assert "IS_OF_TYPE" in neo4j_provider.client.execute_query.await_args.args[0]
 
@@ -1832,6 +1841,7 @@ class TestQueryAndFilterHelpers:
         kwargs = neo4j_provider.client.execute_query.await_args.kwargs
         assert kwargs["parameters"] == {"status": "ACTIVE"}
         assert kwargs["txn_id"] == "txn-f1"
+        assert kwargs["plain"] is True, "named fields are property values: the driver's per-value conversion is skipped"
 
     @pytest.mark.asyncio
     async def test_get_nodes_by_filters_projects_key_from_id(self, neo4j_provider: Neo4jProvider) -> None:
@@ -1859,6 +1869,8 @@ class TestQueryAndFilterHelpers:
         result = await neo4j_provider.get_nodes_by_filters("apps", {})
 
         assert result == [{"_key": "n1", "name": "A"}]
+        kwargs = neo4j_provider.client.execute_query.await_args.kwargs
+        assert kwargs["plain"] is False, "a whole node still needs the driver's conversion"
 
     @pytest.mark.asyncio
     async def test_get_nodes_by_filters_returns_empty_on_exception(self, neo4j_provider: Neo4jProvider):
@@ -3548,11 +3560,14 @@ class TestVirtualAccessAndRecordLookup:
         assert result == {"v1": "r1", "v2": "r2"}
         for query, parameters, kwargs in walk.calls:
             assert kwargs["plain"] is True
-            if query.startswith("SHOW SETTINGS"):  # the page bound is read from the server's settings
+            if query.startswith("SHOW SETTINGS") or "queryJmx" in query:  # the page bound and the start time are the server's own
                 continue
             assert parameters["userId"] == "user-1"
             assert parameters["orgId"] == "org-1"
             assert parameters["connectorId"] == "conn-1"
+            if "AS seeds" in query:  # the seed read filters on nothing of the search, so its plan serves every search
+                assert "departmentNames" not in parameters
+                continue
             assert parameters["departmentNames"] == ["Engineering"]
             assert parameters["languageNames"] == ["English"]
             assert parameters["topicNames"] == ["AI"]
@@ -4135,19 +4150,14 @@ class TestRecordRelationOperations:
 class TestNeo4jGetFilteredConnectorInstances:
     """Tests for Neo4jProvider.get_filtered_connector_instances."""
 
-    @pytest.fixture(autouse=True)
-    def _team_ids(self, neo4j_provider: Neo4jProvider) -> None:
-        # A member's list with no scope reads the team ids to hide limited connectors; a test that cares sets its own.
-        neo4j_provider._get_user_accessible_team_app_ids = AsyncMock(return_value=[])
-
     @pytest.mark.asyncio
-    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_admit(self, neo4j_provider: Neo4jProvider) -> None:
-        neo4j_provider._get_user_accessible_team_app_ids = AsyncMock(return_value=["mine"])
+    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_name(self, neo4j_provider: Neo4jProvider) -> None:
+        """By the limit and not by the caller's links: a creator is shown theirs, linked or not."""
         neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"total": 1}], [{"doc": {"id": "mine"}}]])
         await neo4j_provider.get_filtered_connector_instances(collection="App", edge_collection="orgAppRelation", org_id="org1", user_id="u1")
         call = neo4j_provider.client.execute_query.await_args_list[0]
-        assert "(doc.scope <> $team_scope OR doc.accessLimit IS NULL OR doc.id IN $accessible_team_ids)" in call.args[0]
-        assert call.kwargs["parameters"]["accessible_team_ids"] == ["mine"]
+        assert f"(doc.scope <> $team_scope OR {_cypher_access_limit_keeps('doc')})" in call.args[0]
+        assert "accessible_team_ids" not in call.kwargs["parameters"]
 
     @pytest.mark.asyncio
     async def test_basic_no_filters_returns_two_tuple(self, neo4j_provider: Neo4jProvider):
@@ -5067,7 +5077,7 @@ class TestGetAppPermissionRoleCypher:
         assert "PERMISSION {type: 'USER'}" in cypher
         assert "PERMISSION {type: 'TEAM'}" in cypher
         assert 'team:Teams' in cypher
-        assert cypher_team_grant_role("team_grant", "team_member") in cypher
+        assert cypher_team_grant_role("team_grant", "team_member", "node") in cypher
 
         # Check for team KB role variable
         assert 'team_kb_role' in cypher

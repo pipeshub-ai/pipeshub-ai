@@ -65,6 +65,8 @@ SHARED = [f for m in (test_stamp_graph_stores, test_explain, test_subtree_query_
 
 @pytest.mark.parametrize("check", SHARED, ids=lambda f: f.__name__)
 async def test_postgres_meets_what_the_other_stores_are_held_to(check: Callable[..., Any], stamp_layer: StampLayer, monkeypatch: pytest.MonkeyPatch) -> None:
+    if check not in vars(test_explain).values():      # `explain` has to work with the stamp graph refused, as in production
+        monkeypatch.setattr(stamp_layer._provider, "permission_stamp_graph", stamp_layer._provider.explain_graph)
     more = {"monkeypatch": monkeypatch} if "monkeypatch" in inspect.signature(check).parameters else {}
     await check([stamp_layer], **more)
 
@@ -77,7 +79,7 @@ async def test_every_read_is_by_key_and_a_subtree_deeper_than_the_limit_is_refus
         await pg_provider.batch_create_edges([{"from_id": a, "from_collection": "records", "to_id": b, "to_collection": "records", "relationshipType": "PARENT_CHILD"}
                                               for a, b in zip(ids, ids[1:])], "nodeRelations")
         try:
-            graph = pg_provider.permission_stamp_graph()
+            graph = pg_provider.explain_graph()
             with pytest.raises(ViewerScopesUnavailable):
                 await graph.subtree_vrids(org, ids[:1])
             assert await graph.subtree_vrids(org, ids[1:2]) == [f"v-{i}" for i in ids[1:]]
@@ -93,3 +95,10 @@ async def test_every_read_is_by_key_and_a_subtree_deeper_than_the_limit_is_refus
                 await tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org)
                 await tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org)
             await pg_db.run(wipe, write=True)
+
+
+async def test_explain_reads_nothing_without_an_org(stamp_layer: StampLayer) -> None:
+    graph = stamp_layer._provider.explain_graph()
+    for read in (graph.nodes("a" * 24, frozenset({"r1"})), graph.app("a" * 24, "c1")):
+        with pytest.raises(ViewerScopesUnavailable):
+            await read

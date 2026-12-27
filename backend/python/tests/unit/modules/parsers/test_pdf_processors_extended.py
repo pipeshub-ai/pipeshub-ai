@@ -778,7 +778,7 @@ class TestPyMuPDFOpenCVProcessorExtended:
             summary="Table", headers=["A", "B"], descriptions=["Row text"]
         )
 
-        with patch("app.modules.parsers.pdf.pdfplumber_opencv_processor.get_llm_for_role",
+        with patch("app.utils.llm.get_llm_for_role",
                     new_callable=AsyncMock, return_value=(MagicMock(), {})), \
              patch("app.modules.parsers.pdf.pdfplumber_opencv_processor.enrich_tables",
                     new_callable=AsyncMock, return_value=[enrichment]):
@@ -966,7 +966,7 @@ class TestPyMuPDFOpenCVProcessorExtended:
         block_groups: list = []
 
         with patch(
-            "app.modules.parsers.pdf.pdfplumber_opencv_processor.get_llm_for_role",
+            "app.utils.llm.get_llm_for_role",
             new_callable=AsyncMock,
         ) as mock_get_llm, patch(
             "app.modules.parsers.pdf.pdfplumber_opencv_processor.enrich_table_grid",
@@ -1048,7 +1048,7 @@ class TestPyMuPDFOpenCVProcessorExtended:
         pd = ParsedPageData(page_number=1, width=612.0, height=792.0, regions=[region])
 
         with patch(
-            "app.modules.parsers.pdf.pdfplumber_opencv_processor.get_llm_for_role",
+            "app.utils.llm.get_llm_for_role",
             new_callable=AsyncMock,
             side_effect=ValueError("no indexing model configured"),
         ), patch.object(

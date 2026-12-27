@@ -58,3 +58,4 @@ for a in "${DC[@]}"; do
   cmd+=("$a")
 done
 printf ' ' >&2; printf ' %q' "${cmd[@]}" up -d pipeshub-ai >&2; echo >&2
+echo "If that start refuses the change of store and prints a PIPESHUB_STORES_CHANGE code, set it in the env file and start again; do not run the move again." >&2

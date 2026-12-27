@@ -8,7 +8,7 @@
 #   COMPOSE_PROFILES=sandbox,postgres,postgres-migrate docker compose -f docker-compose.yml \
 #     -f docker-compose.postgres-docstore.yml -f docker-compose.postgres-graph.yml -p pipeshub-ai up -d --build
 #
-# Needs Docker Compose v2.24.4 or later (!reset). tests/postgres_graph_overlay_test.sh checks the services it renders.
+# Needs Docker Compose v2.29.1 or later (the oldest that reads docker-compose.yml). tests/postgres_graph_overlay_test.sh checks the services it renders.
 services:
   mongodb: !reset null
   neo4j: !reset null

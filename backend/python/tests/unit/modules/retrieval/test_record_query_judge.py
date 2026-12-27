@@ -75,6 +75,16 @@ async def test_every_candidate_is_judged_in_one_call() -> None:
     assert outcome.verdicts["r0"].quote == "the assignee is Ravi Shankar"
 
 
+async def test_known_fields_that_fill_the_budget_leave_out_the_last_candidates_not_every_passage() -> None:
+    text = "Ticket is assigned to Ravi. "
+    big = [Candidate(f"r{i}", {"attributes": {"Area": ["option " * 20] * 40}}, [text * 40]) for i in range(10)]
+    model = _Model(_reply({"id": "c1", "verdict": "supports", "quote": "assigned to Ravi"}))
+    outcome = await judge.judge(_getter(model), CONDITIONS, big)
+    assert outcome.ran and outcome.of("r0") is Verdict.SUPPORTS and outcome.of("r9") is Verdict.UNCLEAR
+    prompt = judge.build_prompt(CONDITIONS, judge._budget(CONDITIONS, big))
+    assert len(prompt) <= judge.INPUT_TOKEN_BUDGET * 4 and "(no passage)" not in prompt and "Candidate c2" in prompt
+
+
 async def test_never_more_than_ten_candidates_and_the_prompt_fits_its_token_budget() -> None:
     model = _Model(_reply())
     big = [Candidate(f"r{i}", {"title": "t"}, ["word " * 2000] * 5) for i in range(15)]
@@ -186,3 +196,43 @@ async def test_a_provider_error_is_logged_by_class_never_with_its_text(status: i
         outcome = await judge.judge(_getter(model), CONDITIONS, _cands(2), correlation_id="q-9")
     assert not outcome.ran and outcome.error == "RuntimeError"
     assert_text_free(caplog.records, *SENTINELS)
+
+
+async def test_the_call_opens_its_scope_and_names_every_candidate_it_reads_pruned_ones_too() -> None:
+    """find_records drops CONTRADICTS rows and its result names only the rows it keeps: the judge itself tells the
+    answer's label every record whose passages it put in front of the model."""
+    from app.modules.agents.privacy.ledger import (
+        CallKind,
+        LabelLedger,
+        bind_ledger,
+        current_model_call,
+    )
+
+    class _Recording(LabelLedger):
+        labels = True
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, CallKind]] = []
+            self.shown_records: list[str] = []
+
+        def observe_call(self, site: str, kind: CallKind, messages: Any = None) -> None:  # noqa: ANN401
+            self.calls.append((site, kind))
+
+        def shown(self, *, records=(), vrids=(), nodes=(), call_id=None) -> None:
+            self.shown_records.extend(records)
+
+    scopes: list[Any] = []
+
+    class _Scoped(_Model):
+        async def ainvoke(self, messages: list[Any], config: Any = None) -> AIMessage:  # noqa: ANN401
+            scopes.append(current_model_call())
+            return await super().ainvoke(messages, config)
+
+    ledger = _Recording()
+    model = _Scoped(_reply({"id": "c2", "verdict": "contradicts", "quote": "is assigned to Ann"}))
+    with bind_ledger(ledger):
+        outcome = await judge.judge(_getter(model), CONDITIONS, _cands(2))
+    assert outcome.of("r1") is Verdict.CONTRADICTS
+    assert ledger.calls == [("record_judge", CallKind.INSIDE_TOOL)]
+    assert sorted(ledger.shown_records) == ["r0", "r1"]
+    assert [(s.site, s.kind) for s in scopes] == [("record_judge", CallKind.INSIDE_TOOL)]

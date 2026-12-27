@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import type { Tx } from '../../uow';
 import {
   ORG_ERASURE_STEPS,
@@ -51,6 +52,8 @@ const toJob = (doc: StoredJob): PrincipalErasureJob => ({
   cursor: doc.cursor ?? null,
   transfers: [...doc.transfers],
   journaled: doc.journaled,
+  ...(doc.chatsOnly === true ? { chatsOnly: true } : {}),
+  incarnation: doc.incarnation ?? null,
   counts: { ...doc.counts },
   extension: doc.extension ?? null,
   failures: doc.failures,
@@ -99,6 +102,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       cursor: null,
       transfers: [],
       journaled: 0,
+      incarnation: randomUUID(),
       counts: {},
       extension: request.extension ?? null,
       failures: 0,
@@ -134,6 +138,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       by: string;
       requestedAt: number;
       transfers: PrincipalErasureJob['transfers'];
+      chatsOnly?: boolean;
     },
     tx: Tx,
   ): Promise<void> {
@@ -149,18 +154,31 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       cursor: null,
       transfers: request.transfers,
       journaled: 0,
+      ...(request.chatsOnly === true ? { chatsOnly: true } : {}),
+      incarnation: randomUUID(),
       counts: {},
       failures: 0,
       nextAttemptAt: request.requestedAt,
       lastErrorType: null,
     };
-    // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it.
+    // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it, and starts it
+    // again from its first step: the new transfers' workspaces and whatever the person made since need every step.
+    // `requestedAt` is the latest deletion's, so the wait before the person's data is erased is that one's too; a
+    // request for moved chats alone does not make a waiting deletion wait longer.
+    // `journaled` is kept, so moves already journaled are not journaled twice. Every request gives it a new
+    // `incarnation`, so a pass that read the job before cannot write over or remove the re-armed or recreated job.
     await orgOrJobsUnit(tx, request.orgId, REASON, { write: true }, (k) =>
       k.query(
         `/* pipeshub:harness.principal_erasures_request_user */ INSERT INTO harness.principal_erasures AS j
            (org_id, id, doc, region) VALUES ($1, $2, $3::jsonb, $4)
          ON CONFLICT (org_id, id) DO UPDATE
-           SET doc = jsonb_set(j.doc, '{transfers}', (j.doc->'transfers') || (EXCLUDED.doc->'transfers'))`,
+           SET doc = jsonb_set(
+             (CASE WHEN EXCLUDED.doc ? 'chatsOnly' THEN j.doc ELSE j.doc - 'chatsOnly' END) || jsonb_build_object(
+               'requestedAt', CASE WHEN EXCLUDED.doc ? 'chatsOnly' THEN j.doc->'requestedAt' ELSE EXCLUDED.doc->'requestedAt' END,
+               'step', EXCLUDED.doc->'step', 'cursor', 'null'::jsonb, 'failures', 0,
+               'nextAttemptAt', EXCLUDED.doc->'nextAttemptAt', 'lastErrorType', 'null'::jsonb,
+               'incarnation', EXCLUDED.doc->'incarnation'),
+             '{transfers}', (j.doc->'transfers') || (EXCLUDED.doc->'transfers'))`,
         [
           request.orgId,
           userErasureJobId(request.orgId, request.userId),
@@ -221,19 +239,26 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       const { rowCount } = await k.query(
         `/* pipeshub:harness.principal_erasures_progress */ UPDATE harness.principal_erasures
             SET doc = doc || $4::jsonb
-          WHERE org_id = $1 AND id = $2 AND step = $3`,
-        [job.orgId, jobId(job), expectedStep, docParam(progress)],
+          WHERE org_id = $1 AND id = $2 AND step = $3 AND doc->>'incarnation' IS NOT DISTINCT FROM $5::text`,
+        [
+          job.orgId,
+          jobId(job),
+          expectedStep,
+          docParam(progress),
+          job.incarnation,
+        ],
       );
       return rowCount === 1;
     });
   }
 
+  /** A writer's copy is current only while no later request re-armed or recreated the job (`incarnation`). */
   async remove(job: PrincipalErasureJob): Promise<void> {
     await orgOrJobsUnit(undefined, job.orgId, REASON, { write: true }, (k) =>
       k.query(
         `/* pipeshub:harness.principal_erasures_remove */ DELETE FROM harness.principal_erasures
-          WHERE org_id = $1 AND id = $2`,
-        [job.orgId, jobId(job)],
+          WHERE org_id = $1 AND id = $2 AND doc->>'incarnation' IS NOT DISTINCT FROM $3::text`,
+        [job.orgId, jobId(job), job.incarnation],
       ),
     );
   }
@@ -293,9 +318,13 @@ export const PG_ORG_TABLE_COVERAGE: Readonly<
   memories: 'principals',
   // ADR-MEM-03 D4: erased with the person, the conversation and the org by the memory store's own hooks, as memories are.
   memory_tombstones: 'principals',
+  // ON DELETE CASCADE from harness.memories: gone whenever the memory store erases its memories.
+  memory_cited_records: 'principals',
   // MEM-V2 V1.1: the parts registry, erased with the org by its own principal eraser (`agentMemoryParts`).
   memory_part_holders: 'principals',
   memory_parts: 'principals',
+  // MEM-V2 V1.3: the projector's change sequences, erased with the org beside the parts registry (`withMemoryParts`).
+  memory_index_feed: 'principals',
   schedules: 'principals',
   engine_signins: 'principals',
   // ADR-INBOX-01: the inbox store's own user and org hooks erase them.

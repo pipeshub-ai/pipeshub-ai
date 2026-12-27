@@ -186,7 +186,7 @@ async def test_the_clock_is_the_stores_not_the_pods(redis_server, monkeypatch: p
     assert abs(a.boot_ms - (store_ms - age_ms)) < 2000
 
     real = time.time
-    monkeypatch.setattr(rc.time, "time", lambda: real() + 300)  # this pod's clock is 5 minutes fast
+    monkeypatch.setattr(rc.time, "time", lambda: real() + 120)  # this pod's clock is 2 minutes fast: inside the supported envelope, so no skew alarm is logged
     cid = _id()
     got = await a.claim(cid, "t", 0)
     assert abs(got.stamp - store_ms) < 3000, "the stamp is the store's time, whatever the pod's clock says"

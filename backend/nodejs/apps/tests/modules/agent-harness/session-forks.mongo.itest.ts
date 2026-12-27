@@ -12,6 +12,7 @@ import mongoose, { ClientSession, Model, Types } from 'mongoose';
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import Citation from '../../../src/modules/enterprise_search/schema/citation.schema';
+import { getConversationRepository } from '../../../src/libs/repositories/conversation';
 import { HarnessSessionForkStore } from '../../../src/libs/repositories/agent-harness/session-forks/mongo';
 import { HarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/mongo';
 import { HarnessConversationEraser } from '../../../src/libs/repositories/agent-harness/conversation-eraser/mongo';
@@ -156,12 +157,15 @@ function mongoForkBackend(): MongoForkBackend {
         ...(isAgent ? { sessionType: 'agent', agentKey: conversation.agentKey } : { sessionType: 'chat' }),
         ...(conversation.durable === true ? { harnessVersion: 'durable-v1' } : {}),
         ...(conversation.memoryOff === true ? { memoryOn: false } : {}),
+        ...(conversation.handedOver !== undefined ? { metadata: { handedOver: conversation.handedOver } } : {}),
       });
       let seq = 0;
       for (const message of conversation.messages) {
         const citations = message.citations?.length ? await Citation.create(message.citations.map((data) => ({ ...data }))) : [];
         seq += 1;
+        const messageId = new Types.ObjectId();
         await ChatSessionMessage.create({
+          _id: messageId,
           sessionId,
           orgId: oid(conversation.orgId),
           seq,
@@ -172,6 +176,11 @@ function mongoForkBackend(): MongoForkBackend {
           ...(message.extra ?? {}),
           ...(message.label !== undefined ? { label: message.label } : {}),
         });
+        if (message.failedTryActed)
+          await getConversationRepository().patchTurnSession(sessionId.toString(), conversation.orgId, {
+            lastActivityAt: 1,
+            appendError: { message: 'It failed.', errorType: 'interrupted', messageId: messageId.toString(), metadata: new Map([['ranAction', true]]) },
+          });
       }
       await ChatSession.updateOne({ _id: sessionId }, { $set: { nextSeq: seq } });
       return sessionId.toString();
@@ -205,11 +214,14 @@ function mongoForkBackend(): MongoForkBackend {
         (message): StoredMessage => ({
           ...(message['createdAt'] instanceof Date ? { saidAt: message['createdAt'].getTime() } : {}),
           ...partAuthorOf(message['metadata']),
+          ranAction: (message['metadata'] as Record<string, unknown> | undefined)?.['ranAction'],
           messageType: String(message['messageType']),
           content: String(message['content']),
           senderId: message['senderId'] ? String(message['senderId'] as Types.ObjectId | string) : null,
           foreignTurn: message['foreignTurn'] === true,
           copied: message['copied'] === true,
+          ...(message['appliedFilters'] ? { appliedFilters: message['appliedFilters'] as Record<string, unknown> } : {}),
+          ...(Array.isArray(message['parts']) && message['parts'].length > 0 && { parts: message['parts'] as unknown[] }),
           citations: ((message['citations'] as Array<{ citationId: Record<string, unknown> | null }>) ?? []).map((link) => ({
             citationId: String((link.citationId?.['_id'] as Types.ObjectId | undefined) ?? ''),
             data: link.citationId === null ? null : (link.citationId as unknown as ForkCitationData),
@@ -434,6 +446,28 @@ describe('SS3 continue privately on a MongoDB replica set', function () {
     const copied = JSON.stringify(await world.backend.messages(outcome.sessionId));
     expect(copied).to.include('ALICE answer');
     expect(copied, "Bob's answer is a stub in Alice's fork, as for a turn with Bob's senderId").to.not.include('BOB-ONLY');
+  });
+
+  it('a message removed from the chat is not copied', async () => {
+    const world = forkWorld(mongoForkBackend());
+    const id = (): string => new Types.ObjectId().toString();
+    const [orgId, alice, bob] = [id(), id(), id()];
+    const extra = { removedAt: new Date() };
+    const sessionId = await world.backend.seed({
+      orgId,
+      ownerId: alice,
+      shares: [],
+      title: 'Edited chat',
+      messages: [
+        { messageType: 'user_query', senderId: null, content: 'REMOVED question', extra },
+        { messageType: 'bot_response', senderId: null, content: 'REMOVED answer', extra },
+        { messageType: 'user_query', senderId: null, content: 'kept question' },
+        { messageType: 'bot_response', senderId: null, content: 'kept answer' },
+      ],
+    });
+    const outcome = await forkAs(world, { orgId, sessionId, alice, bob } as never, alice);
+    const copied = await world.backend.messages(outcome.sessionId);
+    expect(copied.map((m) => m.content)).to.deep.equal(['kept question', 'kept answer']);
   });
 
   it('a citation whose document is gone is not copied (nothing to copy)', async () => {

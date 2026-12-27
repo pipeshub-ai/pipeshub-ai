@@ -1,5 +1,5 @@
 import type { CitationData, CitationMaps } from '../components/message-area/response-tabs/citations/types';
-import { citationLinkLabel, LINK_TARGET, processMarkdownContent } from './process-markdown-content';
+import { citationLinkLabel, figureReader, LINK_TARGET, processMarkdownContent } from './process-markdown-content';
 
 /**
  * An answer's markdown with a source behind every citation it shows, and the citation maps its chips read: the one
@@ -223,6 +223,7 @@ export function citedAnswer(raw: string, maps: CitationMaps, options: CitedAnswe
     return undefined;
   };
 
+  const isFigure = figureReader(raw);
   const link = (whole: string, image: string, label: string, paren: string): string => {
     if (image) return whole;
     const target = paren.slice(1, -1).trim().replace(/^<|>$/g, '');
@@ -230,6 +231,7 @@ export function citedAnswer(raw: string, maps: CitationMaps, options: CitedAnswe
     if (number !== undefined) {
       const n = Number(number);
       if (owns(n, target)) return mark(n);
+      if (isFigure(label, target)) return streaming ? whole : label.trim();
       if (isWebUrl(target) && !RECORD_IN_URL.test(target)) return mark(sourceFor(target, '', n));
       // A record's citation may not have arrived yet.
       return streaming ? mark(n) : DROPPED;

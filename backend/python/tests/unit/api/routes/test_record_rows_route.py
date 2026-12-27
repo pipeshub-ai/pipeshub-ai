@@ -196,6 +196,41 @@ def _copies(graph: RowsGraph) -> list[str]:
     return asyncio.run(read())
 
 
+LINK_CASES = [
+    ("Drive", "DRIVE", {}, "source"),
+    ("OneDrive", "ONEDRIVE", {}, "page"),  # its links spell the folders above the file
+    ("SharePoint Online", "SHAREPOINT ONLINE", {}, "page"),
+    ("SharePoint Online", "KB", {}, "page"),  # a write put the knowledge base's name over the source's
+    ("Drive", None, {}, "page"),
+    ("Drive", "DRIVE", {"hideWeburl": True}, None),
+]
+
+
+@pytest.mark.parametrize(("app_type", "name", "props", "want"), LINK_CASES)
+def test_a_rows_link_follows_the_link_rule(app_type: str, name: str | None, props: dict[str, Any], want: str | None) -> None:
+    """A source link can spell folders the reader may not read, so a row gives it only for a source that keeps links."""
+    graph = RowsGraph(WORLD)
+    for app in graph.apps.values():
+        app["type"] = app_type
+    for record in graph.records.values():
+        record.update(connectorName=name, **props)
+    rows = _post(_client(graph), "session", {"columns": ["webUrl"], "limit": 200}).json()["rows"]
+    assert rows
+    for row in rows:
+        rid = row["recordId"]
+        assert row["webUrl"] == {"source": graph.records[rid]["webUrl"], "page": f"/record/{rid}", None: None}[want]
+
+
+def test_a_row_whose_app_the_store_does_not_answer_gives_the_records_page() -> None:
+    graph = RowsGraph(WORLD, faults=["get_document"])
+    for app in graph.apps.values():
+        app["type"] = "Drive"
+    for record in graph.records.values():
+        record["connectorName"] = "DRIVE"
+    rows = _post(_client(graph), "session", {"columns": ["webUrl"], "limit": 200}).json()["rows"]
+    assert rows and all(row["webUrl"] == f"/record/{row['recordId']}" for row in rows)
+
+
 FAULTS = ["get_user_by_user_id", "get_knowledge_hub_access_v3", "record_filter_readable", "get_vrid_copies", "check_access_rows",
           "get_records_by_record_ids", "get_org_apps"]
 
@@ -283,6 +318,20 @@ def test_a_crowd_under_a_granted_container_changes_neither_kind_nor_time_of_a_fa
     assert len({r.content for r, _, _ in results}) == 1
     for (_, elapsed, offset), what in zip(results, ("base", "crowd"), strict=True):
         assert_at_the_deadline(small_deadline, elapsed, offset, what)
+
+
+def test_every_store_read_ends_on_the_store_at_the_deadline() -> None:
+    """Each read of a rows answer carries the time left before the route's deadline as its server-side limit, so a
+    read the route stopped waiting for does not run on: the demo-app, user, app, reach, copies, check and projection reads
+    alike."""
+    graph = RowsGraph(WORLD)
+    response = _post(_client(graph), "session", {"groupBy": ["connector"]})
+    assert response.status_code == 200
+    names = {name for name, _ in graph.calls}
+    assert {"record_filter_readable", "get_vrid_copies", "check_access_rows", "get_records_by_record_ids", "get_org_apps",
+            "get_user_by_user_id"} <= names, names
+    limits = [kw["store_limit"] for _, kw in graph.calls]
+    assert all(limit is not None and 0 < limit <= route.DEADLINE_SECONDS for limit in limits), graph.calls
 
 
 def test_an_unknown_user_reads_nothing_and_no_store_is_asked_for_their_records() -> None:

@@ -19,6 +19,10 @@ import { asQueryFilter } from '../../../utils/mongo-filter';
 import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../../../modules/enterprise_search/schema/schema-extensions';
 import { toPlain } from '../../plain';
+import { withoutHandOvers } from '../chat-files';
+import { handedOverChats, notAnEarlierOwners } from '../hand-overs/mongo';
+import { withoutOthersTurns } from '../hand-overs/rows';
+import { UNNAMED_FAILURE } from '../hand-overs/turn-writer';
 import {
   PROJECT_LIST_ORDER,
   type ListIndex,
@@ -31,6 +35,8 @@ import type {
   AgentArchiveGroup,
   ChatSessionDto,
   ContentCandidates,
+  ContentSearchLimits,
+  MatchingAnswer,
   ConversationListFilter,
   ConversationListPart,
   ConversationListQuery,
@@ -391,13 +397,59 @@ export async function listConversations(
     totalRead = counted(filter, indexes.count);
   }
   const [rows, total] = await Promise.all([rowsRead, totalRead]);
-  return { rows: toPlain<ChatSessionDto[]>(rows), total };
+  return { rows: toPlain<ChatSessionDto[]>(rows).map(withoutHandOvers), total };
+}
+
+/**
+ * The newest answers `filter` matches, newest first: at most `answersPerSession` of a session and `answers` in all.
+ * Read in batches of what is still wanted, each without the sessions that gave theirs, so one chat full of matches is
+ * not read to its end: a batch that finds less than it asked for has filled another session, or is the last.
+ */
+export async function newestMatchingAnswers(
+  filter: QueryFilter<IChatSessionMessageDocument>,
+  limits: Pick<ContentSearchLimits, 'answers' | 'answersPerSession'>,
+): Promise<MatchingAnswer[]> {
+  const out: MatchingAnswer[] = [];
+  if (limits.answersPerSession <= 0) return out;
+  const taken = new Map<string, number>();
+  const full: unknown[] = [];
+  let before: unknown;
+  while (out.length < limits.answers) {
+    const wanted = limits.answers - out.length;
+    const rest = [
+      ...(filter.$and ?? []),
+      ...(full.length > 0 ? [{ sessionId: { $nin: full } }] : []),
+      ...(before !== undefined ? [{ _id: { $lt: before } }] : []),
+    ];
+    const rows = await ChatSessionMessage.find(
+      asQueryFilter<IChatSessionMessageDocument>({
+        ...filter,
+        ...(rest.length > 0 && { $and: rest }),
+      }),
+    )
+      .sort({ _id: -1 })
+      .limit(wanted)
+      .select('_id sessionId seq')
+      .lean()
+      .exec();
+    for (const row of rows) {
+      const sessionId = String(row.sessionId);
+      const n = (taken.get(sessionId) ?? 0) + 1;
+      if (n > limits.answersPerSession) continue;
+      taken.set(sessionId, n);
+      if (n === limits.answersPerSession) full.push(row.sessionId);
+      out.push({ _id: String(row._id), sessionId, seq: row.seq });
+    }
+    if (rows.length < wanted) break;
+    before = rows[rows.length - 1]?._id;
+  }
+  return out;
 }
 
 export async function findContentCandidates(
   q: { orgId: string; userId: string; parts: readonly ConversationListPart[] },
   escapedSearch: string,
-  limits: { sessions: number; answers: number },
+  limits: ContentSearchLimits,
 ): Promise<ContentCandidates> {
   const none: ContentCandidates = {
     sessionIds: [],
@@ -426,15 +478,17 @@ export async function findContentCandidates(
   if (own.length === 0) return none;
   const scanCut = own.length > limits.sessions;
   own.splice(limits.sessions);
+  const handed = await handedOverChats(own, q.orgId);
   const matching = {
     orgId: oid(q.orgId),
     sessionId: { $in: own },
-    // A row with no author is the owner's: only the owner added turns before authorship was stored.
+    // A row with no author is the owner's of its time (`notAnEarlierOwners`).
     authorUserId: { $in: [owner, null] },
     requestedBy: { $in: [owner, null] },
     // A participant's harness turn names them by `senderId` alone: theirs, never the owner's words (NB-16).
     senderId: { $in: [owner, null] },
     content: { $regex: escapedSearch, $options: 'i' },
+    ...notAnEarlierOwners(owner, handed),
     ...NOT_REMOVED,
   };
   // The caller's own words match as they are; their own answers only while the reader check shows them.
@@ -454,22 +508,35 @@ export async function findContentCandidates(
   const sessionIds = rows.slice(0, limits.sessions).map((r) => String(r._id));
   // A chat its question already matched needs no answer: the answer cap is spent on the other chats only.
   const matched = new Set(sessionIds);
-  const answers = await ChatSessionMessage.find(
+  const answers = await newestMatchingAnswers(
     asQueryFilter<IChatSessionMessageDocument>({
       ...matching,
       sessionId: { $in: own.filter((id) => !matched.has(String(id))) },
       messageType: { $in: ANSWER_ROW_TYPES },
     }),
+    limits,
+  );
+  // A failed run that names no one is its turn's: only one that is the owner's stays.
+  const failed = await ChatSessionMessage.find(
+    asQueryFilter<IChatSessionMessageDocument>({
+      _id: { $in: answers.map((a) => oid(a._id)) },
+      orgId: matching.orgId,
+      ...UNNAMED_FAILURE,
+    }),
+    { sessionId: 1, seq: 1, messageType: 1 },
   )
-    .sort({ _id: -1 })
-    .limit(limits.answers)
-    .select('_id sessionId messageType requestedBy labelVer content parts')
     .lean()
     .exec();
+  const unnamed = new Set(failed.map((row) => String(row._id)));
+  const owned = new Set(
+    (await withoutOthersTurns(failed, owner, q.orgId, handed)).map((row) =>
+      String(row._id),
+    ),
+  );
   return {
     sessionIds,
     truncated: scanCut || rows.length > limits.sessions,
-    answers: toPlain<ContentCandidates['answers']>(answers),
+    answers: answers.filter((a) => !unnamed.has(a._id) || owned.has(a._id)),
   };
 }
 
@@ -545,7 +612,12 @@ export async function listConversationUnion(q: {
     ]),
     ...filters.map((f) => ChatSession.countDocuments(f)),
   ]);
-  return { rows: toPlain(rows), counts: counts };
+  return {
+    rows: toPlain<Array<ChatSessionDto & { source: 'agent' | 'assistant' }>>(
+      rows,
+    ).map(withoutHandOvers),
+    counts: counts,
+  };
 }
 
 /** The caller's own archived agent chats grouped by agent, newest group first. */
@@ -616,7 +688,10 @@ export async function archivedAgentGroups(q: {
     ]),
   ]);
   return {
-    groups: toPlain<AgentArchiveGroup[]>(rawGroups),
+    groups: toPlain<AgentArchiveGroup[]>(rawGroups).map((group) => ({
+      ...group,
+      conversations: group.conversations.map(withoutHandOvers),
+    })),
     totalAgents: countRows[0]?.totalAgentCount ?? 0,
   };
 }

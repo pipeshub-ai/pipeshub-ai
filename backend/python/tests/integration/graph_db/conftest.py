@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import pytest
 
+from app.modules.retrieval import people_lookup
+
 from ._backends import ArangoEnv, Neo4jEnv, arango_env, neo4j_env
 
 
@@ -44,6 +46,14 @@ _SYNTHETIC_WORLD_MODULES = frozenset({
 def _synthetic_worlds_skip_schema_validation(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     if request.module.__name__.rsplit(".", 1)[-1] in _SYNTHETIC_WORLD_MODULES:
         monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "off")
+
+
+@pytest.fixture(autouse=True)
+def _people_lookup_deadline_for_real_stores(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These suites check who a people lookup lists, not how fast. On a shared CI runner the first reads of a fresh
+    store can pass the lookup's 3 s deadline, which answers 503 (PeopleLookupUndecided) and fails a test about
+    something else. The deadline itself is checked in tests/unit/api/routes/test_search_people.py and test_search_people_recent.py."""
+    monkeypatch.setattr(people_lookup, "DEADLINE_SECONDS", 30.0)
 
 
 @pytest.fixture(scope="session", name="neo4j_env")

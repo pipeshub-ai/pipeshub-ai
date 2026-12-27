@@ -36,12 +36,15 @@ export function installErrorMessage(t: TFunction, reason: string | null, serverM
     case 'LICENSE_BAD_SIGNATURE': return t('workspace.license.errors.badSignature');
     case 'LICENSE_ADDRESS_REQUIRED': return t('workspace.license.errors.addressRequired');
     case 'LICENSE_WRONG_ADDRESS': return t('workspace.license.errors.wrongAddress');
-    case 'LICENSE_WRONG_INSTALL': return t('workspace.license.errors.wrongInstall');
+    case 'LICENSE_WRONG_INSTALL': return t('workspace.license.errors.wrongInstall', { email: SALES_EMAIL });
     case 'LICENSE_EXPIRED': return t('workspace.license.errors.expired');
     case 'LICENSE_MALFORMED': return t('workspace.license.errors.malformed');
     default: return serverMessage || t('workspace.license.errors.generic');
   }
 }
+
+/** Who sells more time, and more than the page does. */
+export const SALES_EMAIL = 'sales@pipeshub.com';
 
 /** Reasons the billing service (or the install on its way there) gives that the page words itself. */
 const PROCUREMENT_REASONS = new Set([
@@ -61,6 +64,7 @@ const PROCUREMENT_REASONS = new Set([
   'seats_in_use',
   'payment_failed',
   'subscription_not_active',
+  'subscription_cancelled',
   'license_expired',
   'license_revoked',
   'rate_limited',

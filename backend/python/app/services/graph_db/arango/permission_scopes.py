@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, cast
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import instrument_org_methods
+from app.services.graph_db.common.app_opens import aql_app_opens
 from app.services.permissions.errors import ViewerScopesUnavailable
 from app.services.permissions.pending import PendingUnreadable, parse
 from app.services.permissions.ports import AppFacts, ScopeNode
@@ -48,7 +49,7 @@ FOR n IN {{collection}}
 SPECIAL = f"""
 LET found = DOCUMENT("{CollectionNames.APPS.value}", @app)
 LET a = found != null AND found.orgId == @org ? found : null
-RETURN a == null OR a.permissionModel == "APP_LEVEL" OR a.type == "KB" OR LENGTH(
+RETURN a == null OR {aql_app_opens("a")} OR LENGTH(
   FOR g IN {CollectionNames.RECORD_GROUPS.value}
     FILTER g.connectorId == @app AND g.orgId == @org AND g.permissionModel == "RECORD_GROUP_LEVEL" LIMIT 1 RETURN 1) > 0
 """
@@ -59,7 +60,7 @@ LET mine = a != null AND a.orgId == @org
 LET rgl = mine AND LENGTH(
   FOR g IN {CollectionNames.RECORD_GROUPS.value}
     FILTER g.connectorId == @app AND g.orgId == @org AND g.permissionModel == "RECORD_GROUP_LEVEL" LIMIT 1 RETURN 1) > 0
-RETURN {{opens: mine AND (a.permissionModel == "APP_LEVEL" OR a.type == "KB"), type: mine ? (a.type || "") : "", rgl: rgl}}
+RETURN {{opens: mine AND {aql_app_opens("a")}, type: mine ? (a.type || "") : "", rgl: rgl}}
 """
 # The roots registered on the org's connectors (`permissions.pending`), as stored.
 PENDING = f"FOR a IN {CollectionNames.APPS.value} FILTER a.orgId == @org AND a.scopeProjectionPendingRoots != null RETURN {{app: a._key, raw: a.scopeProjectionPendingRoots}}"

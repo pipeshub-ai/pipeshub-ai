@@ -17,6 +17,22 @@ import { MODEL_ROLE_NAMES } from '../types';
 
 const EMPTY_ROLES: Record<string, ModelRoleAssignment> = {};
 
+/**
+ * The model that reads images (scanned pages, image files, text inside pictures), by the indexing service's rule
+ * (`any_model_reads_images` in `app/utils/llm.py`): the indexing model when it reads images, else the default `llm`
+ * model when it does, else the first `llm` model that does. Models in the older buckets count only as the indexing model.
+ */
+export function imageReadingModel(
+  models: ConfiguredModel[],
+  indexingModelKey?: string
+): ConfiguredModel | undefined {
+  const readsImages = (m: ConfiguredModel) => Boolean(m.isMultimodal || m.configuration?.isMultimodal);
+  const indexing = models.find((m) => m.modelKey === indexingModelKey);
+  if (indexing && readsImages(indexing)) return indexing;
+  const vision = models.filter((m) => m.modelType === 'llm' && readsImages(m));
+  return vision.find((m) => m.isDefault) ?? vision[0];
+}
+
 interface ModelRolesSectionProps {
   configuredModels: Record<string, ConfiguredModel[]>;
   /**
@@ -96,6 +112,25 @@ export function ModelRolesSection({
   const assignedIndexingModel = indexingAssignment
     ? indexingCandidates.find((m) => m.modelKey === indexingAssignment.modelKey)
     : undefined;
+
+  // Unassigned, indexing falls back to the `llm` bucket's default only (`get_llm`): an older bucket's model is the
+  // indexing model only when the role names it.
+  const llmModels = indexingCandidates.filter((m) => m.modelType === 'llm');
+  const indexingModelForImages = assignedIndexingModel ?? llmModels.find((m) => m.isDefault) ?? llmModels[0];
+  const imageReader = imageReadingModel(indexingCandidates, indexingModelForImages?.modelKey);
+  const imageNotice =
+    indexingCandidates.length === 0 ? null : !imageReader ? (
+      <Flex align="start" gap="1" data-testid="image-reader-missing">
+        <MaterialIcon name="warning" size={13} style={{ color: 'var(--amber-11)', marginTop: 2 }} />
+        <Text size="1" style={{ color: 'var(--amber-11)', lineHeight: '1.5' }}>
+          {t('workspace.aiModels.roles.noImageReader')}
+        </Text>
+      </Flex>
+    ) : imageReader.modelKey !== indexingModelForImages?.modelKey ? (
+      <Text size="1" data-testid="image-reader-other" style={{ color: 'var(--gray-11)', lineHeight: '1.5' }}>
+        {t('workspace.aiModels.roles.imageReaderOther', { model: modelLabel(imageReader) })}
+      </Text>
+    ) : null;
 
   const handleIndexingRoleChange = useCallback(
     async (value: string) => {
@@ -314,6 +349,8 @@ export function ModelRolesSection({
                   : t('workspace.aiModels.roles.indexingRoleFallback')}
               </Text>
             )}
+
+            {imageNotice}
           </Flex>
         </Flex>
 
@@ -416,6 +453,7 @@ export function ModelRolesSection({
             {loading ? <ShimmerBar width={isMobile ? '100%' : 190} height={32} radius="var(--radius-2)" /> : indexingSelect}
           </Flex>
         </Flex>
+        {imageNotice && <Box style={{ paddingBottom: 14 }}>{imageNotice}</Box>}
       </Box>
     </Box>
   );

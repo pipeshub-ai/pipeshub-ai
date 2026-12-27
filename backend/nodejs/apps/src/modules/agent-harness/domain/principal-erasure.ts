@@ -28,11 +28,18 @@ export const ORG_ERASURE_STEPS = [
 
 export const USER_ERASURE_STEPS = [
   'journal_transfers',
+  'owner_workspaces',
   'unsent_uploads',
   'control_plane',
   'cost_ledger',
   'engine_choices',
 ] as const;
+
+/** The steps that only touch the moved conversations: all a `chatsOnly` job runs. */
+const CHAT_STEPS: readonly UserErasureStep[] = [
+  'journal_transfers',
+  'owner_workspaces',
+];
 
 export type OrgErasureStep = (typeof ORG_ERASURE_STEPS)[number];
 export type UserErasureStep = (typeof USER_ERASURE_STEPS)[number];
@@ -61,6 +68,17 @@ export interface PrincipalErasureJob {
   /** User: the conversations moved to an admin, and how many are journaled. */
   transfers: OwnerTransfer[];
   journaled: number;
+  /**
+   * User: only conversations changed owner, long after the removal, so the job stops after `CHAT_STEPS` and what else
+   * the person had stays as the removal left it. A removal that erases, asked for before or after, clears it.
+   */
+  chatsOnly?: boolean;
+  /**
+   * Which request the job is at: every `requestOrg` that creates it and every `requestUser` gives it a new random id,
+   * so a pass that read the job before a later request (which may add no transfers, or recreate a job that was
+   * removed) neither writes its progress nor removes it. Null on a job stored before it was kept.
+   */
+  incarnation: string | null;
   counts: Record<string, number>;
   /** State the org's erasure steps keep on the job beyond these fields (`HarnessEdition.orgErasure`); null: none. */
   extension: Readonly<Record<string, unknown>> | null;
@@ -74,10 +92,14 @@ export const userErasureJobId = (orgId: string, userId: string): string =>
   `${orgId}:u:${userId}`;
 
 export function nextPrincipalStep(
-  job: Pick<PrincipalErasureJob, 'kind' | 'step'>,
+  job: Pick<PrincipalErasureJob, 'kind' | 'step' | 'chatsOnly'>,
 ): PrincipalErasureStep | null {
   const steps: readonly PrincipalErasureStep[] =
-    job.kind === 'org' ? ORG_ERASURE_STEPS : USER_ERASURE_STEPS;
+    job.kind === 'org'
+      ? ORG_ERASURE_STEPS
+      : job.chatsOnly === true
+        ? CHAT_STEPS
+        : USER_ERASURE_STEPS;
   return steps[steps.indexOf(job.step) + 1] ?? null;
 }
 
@@ -113,6 +135,7 @@ export const ORG_STORE_COVERAGE: Readonly<Record<string, OrgStoreCoverage>> = {
   chatSessionMessages: 'org_stores',
   chatAnswerClosures: 'org_stores',
   redactedRecords: 'org_stores',
+  citationVerifications: 'org_stores',
   citations: 'org_stores',
   conversations: 'org_stores',
   agentconversations: 'org_stores',
@@ -163,6 +186,7 @@ export const ORG_STORE_COVERAGE: Readonly<Record<string, OrgStoreCoverage>> = {
   agentMemoryTombstones: 'principals',
   agentMemoryParts: 'principals',
   agentMemoryPartHolders: 'principals',
+  agentMemoryIndexFeed: 'principals',
   notifications: 'org_stores',
   agentHarnessLiveness: { none: 'deployment-wide heartbeats' },
   agentHarnessProbes: { none: 'one deployment-wide probe document' },

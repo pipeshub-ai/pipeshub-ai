@@ -85,7 +85,8 @@ def _answer_markdown_description() -> str:
         "- Keep prose readable: cite the specific claim it backs, not every clause or sentence "
         "in a row — a paragraph built from one source needs one citation at its end, not one "
         "per sentence. Never stack multiple `[source](...)` links back to back; if several "
-        "blocks support the same claim, pick the single best one."
+        "blocks support the same claim, pick the single best one.\n"
+        f"- {composition.disagreeing_sources_rule()}"
     )
 
 

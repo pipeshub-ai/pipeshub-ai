@@ -9,6 +9,7 @@ import { KeyValueStoreService } from '../../../libs/services/keyValueStore.servi
 import {
   BUFFER_WRITE_MAX_BYTES,
   STORAGE_WRITE_FAILED_MESSAGE,
+  AZURE_DIRECT_UPLOAD_HEADER_MESSAGE,
 } from '../../storage/constants/constants';
 import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
@@ -288,8 +289,15 @@ export const createPlaceholderDocument = async (
               logger,
             );
             // uploadFileToSignedUrl logged the refusal's status.
+            const azureHeaderMissing =
+              (uploadError as { cause?: { vendorCode?: unknown } }).cause
+                ?.vendorCode === 'MissingRequiredHeader';
             throw withCause(
-              new Error(STORAGE_WRITE_FAILED_MESSAGE),
+              new Error(
+                azureHeaderMissing
+                  ? AZURE_DIRECT_UPLOAD_HEADER_MESSAGE
+                  : STORAGE_WRITE_FAILED_MESSAGE,
+              ),
               uploadError,
             );
           }
@@ -337,25 +345,37 @@ export const createPlaceholderDocument = async (
  */
 export const uploadFileToSignedUrl = async (
   buffer: Buffer,
-  _mimetype: string,
+  mimetype: string,
   redirectUrl: string,
   documentId: string,
 ): Promise<void> => {
   let status: number | undefined;
   try {
+    const headers: Record<string, string> = {
+      'Content-Length': buffer.length.toString(),
+    };
+    // Azure Put Blob rejects a request without the blob type. S3's direct-upload
+    // URL is signed without ContentType, so only Azure gets that header too.
+    const query = new URL(redirectUrl).searchParams;
+    if (query.has('sv') && query.has('sig')) {
+      headers['x-ms-blob-type'] = 'BlockBlob';
+      headers['Content-Type'] =
+        mimetype !== '' ? mimetype : 'application/octet-stream';
+    }
     const response = await fetch(redirectUrl, {
       method: 'PUT',
       body: new Uint8Array(buffer),
-      headers: {
-        'Content-Length': buffer.length.toString(),
-      },
+      headers,
     });
     status = response.status;
     if (!response.ok) {
       // The vendor's body quotes the signed request (bucket path, file name): it is never read.
+      const vendorCode = response.headers.get('x-ms-error-code');
       await response.body?.cancel();
       throw withCause(new Error('Upload to the signed URL was refused'), {
         status,
+        // Azure's short error code, never its message.
+        ...(vendorCode !== null && { vendorCode }),
       });
     }
     logger.debug('File uploaded to storage successfully', {

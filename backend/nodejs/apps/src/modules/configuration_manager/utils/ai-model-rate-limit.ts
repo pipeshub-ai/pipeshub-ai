@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'util';
 
 import type { AIModelConfiguration } from '../types/ai-models.types';
+import { withoutDefaultSignIn } from './model-sign-in';
 
 const RATE_LIMIT_KEY = 'rateLimit';
 
@@ -37,8 +38,14 @@ export function isRateLimitOnlyUpdate(
     Record<string, unknown> | undefined;
   if (
     !isDeepStrictEqual(
-      withoutRateLimit(storedConfiguration),
-      withoutRateLimit(update.configuration),
+      withoutDefaultSignIn(
+        stored.provider,
+        withoutRateLimit(storedConfiguration),
+      ),
+      withoutDefaultSignIn(
+        stored.provider,
+        withoutRateLimit(update.configuration),
+      ),
     )
   ) {
     return false;

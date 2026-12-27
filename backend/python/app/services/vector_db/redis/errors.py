@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.exceptions.non_retryable import NonRetryableError
+from app.services.vector_db.errors import FilterFieldNotReady
 from app.services.vector_db.models import SearchFailureKind
 from redis.exceptions import (
     AuthenticationError,
@@ -29,7 +30,7 @@ def classify_redis_search_error(error: BaseException) -> SearchFailureKind | Non
     return None
 
 
-class FilterFieldNotIndexed(NonRetryableError):
+class FilterFieldNotIndexed(NonRetryableError, FilterFieldNotReady):
     """A query names a field the index schema does not hold.
 
     RediSearch's default query dialect (1) drops a clause on such a field, so
@@ -47,7 +48,7 @@ class FilterFieldNotIndexed(NonRetryableError):
         )
 
 
-class IndexBackfilling(RuntimeError):
+class IndexBackfilling(FilterFieldNotReady, RuntimeError):
     """The index is still reading documents that were already in Redis (after ``FT.CREATE`` or ``FT.ALTER``, or while loading a dump).
 
     A search over it sees only some of them (a search that filters on a field kept by exclusion is refused for the same reason), so a delete or a payload write built on one would report success and leave the rest.

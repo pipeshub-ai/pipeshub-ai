@@ -2,7 +2,7 @@
 
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { sidePanelFrame } from '@/app/components/ui/responsive';
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { Dialog, Flex, Box, Text, Button, IconButton } from '@radix-ui/themes';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -24,6 +24,12 @@ const FILE_TYPE_MIME_MAP: Record<string, string[]> = {
   XLSX: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
   PPT: ['application/vnd.ms-powerpoint'],
   PPTX: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+  // A browser gives a file's type in lower case.
+  DOCM: ['application/vnd.ms-word.document.macroenabled.12'],
+  XLSM: ['application/vnd.ms-excel.sheet.macroenabled.12'],
+  PPTM: ['application/vnd.ms-powerpoint.presentation.macroenabled.12'],
+  DOTX: ['application/vnd.openxmlformats-officedocument.wordprocessingml.template'],
+  POTX: ['application/vnd.openxmlformats-officedocument.presentationml.template'],
   CSV: ['text/csv'],
   JSON: ['application/json'],
   MD: ['text/markdown', 'text/x-markdown', 'application/x-markdown', 'text/plain'],
@@ -96,7 +102,8 @@ export function ReplaceFileDialog({
 
   // Get accepted MIME types based on current file type
   const fileType = item?.extension?.toUpperCase() || 'PDF';
-  const acceptedMimeTypes = FILE_TYPE_MIME_MAP[fileType] || FILE_TYPE_MIME_MAP['PDF'];
+  // A type not listed takes a file with its own extension, not a PDF.
+  const acceptedMimeTypes = useMemo(() => FILE_TYPE_MIME_MAP[fileType] ?? [], [fileType]);
 
   // Some browsers/OSes report an empty MIME for uncommon text formats (e.g. .md, .mdx),
   // so fall back to matching the file extension against the item's extension when needed.

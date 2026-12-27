@@ -132,6 +132,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 from tests.support.in_memory_config import InMemoryConfigService
 
@@ -219,6 +220,8 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             cleanup.push_async_callback(_remove, w)
         else:
             cleanup.push_async_callback(_drop_database, graph, database)
+        await cleanup.enter_async_context(org_document(graph, w.org_id))
+        await _add_app(w)
         yield w
 
 
@@ -1777,12 +1780,16 @@ async def test_a_failed_agent_create_leaves_no_agent(world: _World) -> None:
 
     # The org's READER edge is the agent's third write, after the node and the owner's edge.
     hold = _holding_org(w) if w.neo4j else _arango_unique(w, CollectionNames.PERMISSION.value, ["_to"])
+    # The auth middleware binds the caller's org; this calls the route directly.
+    caller_org = OrgContext(w.org_id, owner, "user", "jwt", "req-test")
     async with hold:
-        assert await _route_failure(lambda: create_agent(_route_request(w, owner, body))) == 500
+        with bind(caller_org):
+            assert await _route_failure(lambda: create_agent(_route_request(w, owner, body))) == 500
 
     assert await _agents_by(w, owner) == []
 
-    response = await create_agent(_route_request(w, owner, body))
+    with bind(caller_org):
+        response = await create_agent(_route_request(w, owner, body))
     assert response.status_code == 200
     (agent,) = await _agents_by(w, owner)
     assert await _sources(w, agent.get("id") or agent["_key"], CollectionNames.AGENT_INSTANCES.value) == {
