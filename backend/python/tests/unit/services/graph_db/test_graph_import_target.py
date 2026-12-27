@@ -127,27 +127,32 @@ class _ExtraFieldsValidator(NodeSchemaValidator):
         return None if schema is None else _compile({**schema, "additionalProperties": True})
 
 
-def _provider_writing(written: list[str], validator: NodeSchemaValidator | None = None) -> PostgresGraphProvider:
+def _provider_writing(tx: _Tx, validator: NodeSchemaValidator | None = None) -> PostgresGraphProvider:
     p = PostgresGraphProvider(logging.getLogger("pg-graph-import"), MagicMock())
     if validator is not None:
         p._validator = validator
 
     async def run(go: Callable[[_Tx], Awaitable[list[str]]], _transaction: str | None, *, write: bool) -> list[str]:
-        return await go(_Tx([]))
+        assert write
+        return await go(tx)
     p._q = AsyncMock(side_effect=run)
     return p
 
 
-async def test_a_provider_whose_validator_allows_an_extra_field_imports_a_node_with_it() -> None:
+async def test_a_provider_whose_validator_allows_an_extra_field_imports_a_node_with_it(monkeypatch: pytest.MonkeyPatch) -> None:
     """The import checks a document with the provider's own validator, as every other write does."""
-    doc = {**_APP, "aFieldNoSchemaDeclares": "x"}
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+    tx, doc = _Tx([]), {**_APP, "aFieldNoSchemaDeclares": "x"}
     with bind(OrgContext("org-1", None, "job", "job:test", "t")):
-        refused = await _provider_writing([], _ExtraFieldsValidator()).import_nodes([doc], "apps")
-    assert refused == []
+        refused = await _provider_writing(tx, _ExtraFieldsValidator()).import_nodes([doc], "apps")
+    assert (refused, tx.written) == ([], ["app-1"])
 
 
-async def test_the_default_validator_still_refuses_an_unknown_field() -> None:
-    doc = {**_APP, "aFieldNoSchemaDeclares": "x"}
+async def test_the_default_validator_still_refuses_an_unknown_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+    tx, doc = _Tx([]), {**_APP, "aFieldNoSchemaDeclares": "x"}
     with bind(OrgContext("org-1", None, "job", "job:test", "t")):
-        refused = await _provider_writing([]).import_nodes([doc], "apps")
-    assert any("aFieldNoSchemaDeclares" in r.reason for r in refused), refused
+        refused = await _provider_writing(tx).import_nodes([doc], "apps")
+    assert [(r.collection, r.key) for r in refused] == [("apps", "app-1")]
+    assert "aFieldNoSchemaDeclares" in refused[0].reason
+    assert tx.written == []
