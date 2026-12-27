@@ -25,6 +25,7 @@ const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
 const ROOM = 'bbbbbbbbbbbbbbbbbbbbbbbb'
 const DANA = 'd00000000000000000000001'
 const CAROL = 'c00000000000000000000002'
+const BEN = 'b00000000000000000000003'
 const LOST = { redacted: true, reason: 'no_longer_accessible' }
 const UNCONFIRMED = { redacted: true, reason: 'access_check_unavailable' }
 /** For someone else's answer that no check can ever decide. */
@@ -130,10 +131,28 @@ describe('an answer is judged by the sources of the answers it was given', () =>
         expect(await page(settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined])
       })
     }
+    it('a copied failed answer that has text counts as one before it, and a bare error does not', async () => {
+      const failed = (parts: object[]) => answer(2, inCopy(CAROL, { messageType: 'error', citations: [], parts }))
+      const after = answer(4, inCopy(CAROL, { sourcesRead: { ...FROM_1, memories: false }, sourcesGiven: undefined }))
+      const text = [{ type: 'text', content: 'as far as it came', isFinal: true }]
+      const rows = (parts: object[]) => [ask(1), failed(parts), ask(3), after]
+      expect(await shownBy(settled('rec-1'), rows(text))).to.deep.equal([undefined, LOST, undefined, UNCONFIRMED])
+      expect(await shownBy(settled('rec-1', 'rec-2'), rows(text))).to.deep.equal([undefined, undefined, undefined, undefined])
+      expect((await shownBy(settled('rec-1'), rows([])))[3]).to.equal(undefined)
+      const rowsBefore = async (_chat: string, before: number) => rows(text).filter((m) => (m.seq as number) < before).reverse()
+      expect(await shownBy(settled('rec-1'), rows(text).slice(2), { rowsBefore })).to.deep.equal([undefined, UNCONFIRMED])
+    })
     it('one that lists what it was given goes by its lists', async () => {
       const over = { ...hers, sourcesGiven: { ...NONE, memories: false } }
       expect(await shownBy(settled('rec-1'), [ask(1), answer(2, inCopy(CAROL)), ask(3), answer(4, over)])).to.deep.equal([undefined, LOST, undefined, undefined])
     })
+  })
+
+  it("someone else who reads the copy's chat is not shown a copy that doesn't say what it was given", async () => {
+    const seenBy = async (over: Record<string, unknown>) =>
+      ((await redactMessagesFor(appConfig, viewerOf(BEN, ORG), [ask(1), answer(2, inCopy(CAROL, over))], () => DANA, { known: settled('rec-1', 'rec-2'), whole: true }))[1] as { answerHidden?: unknown }).answerHidden
+    expect(await seenBy({ sourcesGiven: undefined })).to.deep.equal(UNNAMED)
+    expect(await seenBy({})).to.equal(undefined)
   })
 
   it("a model is given a copied failed answer of another person's only where it says what it was given", async () => {

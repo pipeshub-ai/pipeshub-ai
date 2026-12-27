@@ -2287,9 +2287,14 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const readWhole = (m: M): boolean =>
     judgedWhole(m) || (opts.agentReadsCount === true && ofAnother(m));
   // A copy shown to its reader that lists what its run read, but not what it was given, goes by that list, as the answer it
-  // was made from does, and only while each answer before it is shown (`repeatsOlder`). Not in a model's history (`askedBy`).
+  // was made from does, and only while each answer before it is shown (`repeatsOlder`). Only for the person whose chat it
+  // is, with no knowledge limit: a copy names nobody as its asker, one in a chat handed over names who had it before. Not
+  // in a model's history (`askedBy`).
   const goesByRead = (m: M): boolean =>
     opts.askedBy === undefined &&
+    limit === undefined &&
+    !isOthers(m) &&
+    actorNamedBy(m) === undefined &&
     isListedCopyOfAnothers(m, viewer.userId) &&
     ((m as { sourcesGiven?: unknown }).sourcesGiven ?? null) === null &&
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
@@ -5065,7 +5070,7 @@ export const broughtByAsker = (
 /**
  * Whether a later run was given nothing of an answer: a failure, or one stopped before it wrote anything, with no result
  * of a step and no source. One that names its run may have more of it kept with that run, and one with a label is judged
- * by that.
+ * by that. A copy no longer names its run, so one that keeps any text counts.
  */
 const gaveNothing = (m: ViewerMessage): boolean => {
   return (
@@ -5074,6 +5079,9 @@ const gaveNothing = (m: ViewerMessage): boolean => {
         (m as { status?: unknown }).status === 'stopped' &&
         (m.content ?? '').trim() === '')) &&
     (m.runId ?? null) === null &&
+    !(
+      (m as { copied?: unknown }).copied === true && (m.parts ?? []).length > 0
+    ) &&
     ((m as { label?: unknown }).label ?? null) === null &&
     (m.citations ?? []).length === 0 &&
     (m.referenceData ?? []).length === 0 &&
