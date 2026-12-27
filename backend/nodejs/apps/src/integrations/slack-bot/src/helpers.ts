@@ -1924,6 +1924,14 @@ export async function buildFinalSlackChunks(
     combinedBlocks.push(...buildSlackTableBlocksFromMarkdownSegment(segment));
   }
 
+  if (combinedBlocks.length === 0 && answerBody.trim()) {
+    // Both senders need a block: to end a live stream, and so the person is not left without a reply.
+    combinedBlocks.push({
+      type: 'section',
+      text: { type: 'mrkdwn', text: 'The answer has no text to show.' },
+    });
+  }
+
   return splitSlackBlocksByLimit(combinedBlocks);
 }
 
