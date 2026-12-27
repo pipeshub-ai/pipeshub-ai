@@ -1089,7 +1089,7 @@ components:
     LicenseStatus:
       type: object
       additionalProperties: false
-      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit]
+      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit, installId]
       properties:
         status:
           type: string
@@ -1110,6 +1110,10 @@ components:
             allowed: { type: boolean }
             until: { type: string, format: date-time, nullable: true }
             status: { type: string }
+        installId:
+          type: string
+          nullable: true
+          description: The ID of this installation, which a purchased key names. Null until it has registered with the billing service.
         ignored:
           type: integer
           description: Installed files that do not count here (signature, trusted key, installation or web address).
@@ -47687,7 +47691,8 @@ paths:
         A lower count is refused below the number of people already holding a seat. More seats: Stripe charges the pro-rata difference
         on the card on file now, and the new key is installed. Fewer: they start at the next renewal, with no credit
         (`renewalSeats`), and the seats already paid for keep working until then; sending the current count takes a
-        waiting decrease back.
+        waiting decrease back. To add seats, send the count paid for now as `paidSeats`, so nobody is charged on an
+        out-of-date number.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: changeLicenseSeats
@@ -47706,6 +47711,10 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 1000
+                paidSeats:
+                  type: integer
+                  description: The `seats` of `GET /license/subscription` the admin was shown. Needed to add seats.
+                  minimum: 1
       responses:
         '200':
           description: "More seats: paid for, and the new key is installed. Fewer: `subscription.renewalSeats` holds the count that starts at the next renewal; the seats and the key stay as they are until then."
@@ -47738,7 +47747,7 @@ paths:
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
         '409':
-          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute), `subscription_cancelled` (fewer seats on a subscription that ends with its period: there is no renewal for them to start at) or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
+          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute), `subscription_cancelled` (fewer seats on a subscription that ends with its period: there is no renewal for them to start at), `paid_seats_changed` (more seats, and `paidSeats` is missing or not the count paid for now: read the subscription again), or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
           content:
             application/json:
               schema:

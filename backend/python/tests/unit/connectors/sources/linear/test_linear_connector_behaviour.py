@@ -42,6 +42,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.sources.client.graphql.response import GraphQLResponse
+from tests.support.memory_sync_point import memory_sync_point
 
 CONNECTOR_ID = "linear-conn-1"
 NOW = 1_705_400_000_000
@@ -50,36 +51,6 @@ UPLOAD = "https://uploads.linear.app/org/spec.pdf"
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _memory_sync_point() -> MagicMock:
-    store = {}
-
-    async def read(key) -> dict:
-        return dict(store.get(key) or {})
-
-    async def update(key, data) -> None:
-        store[key] = dict(data)
-
-    async def update_if(key, expected, data) -> bool:
-        if key not in store or any(store[key].get(f) != v for f, v in expected.items()):
-            return False
-        store[key] = {**store[key], **data}
-        return True
-
-    async def create_if_absent(key, data) -> bool:
-        if key in store:
-            return False
-        store[key] = dict(data)
-        return True
-
-    sync_point = MagicMock()
-    sync_point.update_sync_point_if = AsyncMock(side_effect=update_if)
-    sync_point.create_sync_point_if_absent = AsyncMock(side_effect=create_if_absent)
-    sync_point.store = store
-    sync_point.read_sync_point = AsyncMock(side_effect=read)
-    sync_point.update_sync_point = AsyncMock(side_effect=update)
-    return sync_point
 
 
 def _make_connector() -> LinearConnector:
@@ -121,7 +92,7 @@ def _make_connector() -> LinearConnector:
         "issues_sync_point", "attachments_sync_point", "documents_sync_point",
         "projects_sync_point", "deletion_sync_point", "reconcile_sync_point",
     ):
-        setattr(connector, name, _memory_sync_point())
+        setattr(connector, name, memory_sync_point())
     connector._reconciler._sync_point = connector.reconcile_sync_point
     connector._sleep = AsyncMock()
     connector._api._sleep = connector._sleep

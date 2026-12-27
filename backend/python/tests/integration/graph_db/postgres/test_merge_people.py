@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.config.constants.arangodb import CollectionNames as C
 from app.core.db import uow
 from tests.integration.graph_db import people_merge_support as cases
 
@@ -102,8 +103,14 @@ async def test_edges_move_in_bounded_batches(store: cases.Store, monkeypatch: py
     await cases.check_moves_in_batches(store, monkeypatch)
 
 
-async def test_an_edge_without_an_edge_type_moves(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
-    await cases.check_null_edge_type(store, monkeypatch)
+async def test_an_edge_without_an_edge_type_is_not_stored(store: cases.Store) -> None:
+    """So there is never one to move here."""
+    k = await cases.seed_apps(store.graph, store.org)
+    await cases.add_people(store.graph, k, {"pC": (f"{k['conf']}:acc-4", 5, None)}, store.org)
+    edge = {"_from": f"{C.RECORDS.value}/{k['r1']}", "_to": f"{C.PEOPLE.value}/{k['pC']}", "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1}
+    await store.graph.batch_create_entity_relations([edge, {**edge, "edgeType": "ASSIGNED_TO"}])
+    assert await store.edges(store.graph, store.org) == [(k["r1"], "ASSIGNED_TO", k["pC"])]
 
 
 async def test_an_edge_between_the_two_nodes_is_dropped_not_looped(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,11 +169,13 @@ async def _hold(graph: Any, org: str, folded: str) -> AsyncIterator[None]:  # no
         await task
 
 
+async def _blocked(graph: Any) -> int:  # noqa: ANN401
+    return int(await graph._q(lambda tx: tx.fetchval(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0"), None))
+
+
 async def _together(graph: Any, org: str, folded: str, actors: list[Any]) -> list[Any]:  # noqa: ANN401
-    async def blocked() -> int:
-        return int(await graph._q(lambda tx: tx.fetchval(
-            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0"), None))
-    return await cases.held_together(_hold(graph, org, folded), blocked, actors)
+    return await cases.held_together(_hold(graph, org, folded), lambda: _blocked(graph), actors)
 
 
 @pytest.mark.parametrize(("first", "second"), cases.CONCURRENT)
@@ -174,6 +183,50 @@ async def test_two_writers_on_a_folded_node_leave_one_edge_per_record(
     store: cases.Store, monkeypatch: pytest.MonkeyPatch, first: str, second: str,
 ) -> None:
     await cases.check_concurrent_writers(store, monkeypatch, _together, first, second)
+
+
+async def test_a_sync_and_a_drain_on_the_same_records_lose_nobody(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The drain never waits for a record while it holds one, so neither side is ended here."""
+    runs, moved = await cases.check_a_sync_and_a_drain_on_the_same_records(store, monkeypatch, lambda: _blocked(store.graph))
+    assert runs == 1
+    assert isinstance(moved, int), repr(moved)
+
+
+async def test_a_save_that_names_a_folded_person_is_moved_later(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_a_save_that_names_a_folded_person_is_moved_later(store, monkeypatch, lambda: _blocked(store.graph))
+
+
+async def test_a_run_passes_over_records_a_writer_holds(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every record of one folded person is held, more than a batch: the run ends, does the next person, and counts the one it
+    left. The run after it finishes that one."""
+    cases.no_grace(monkeypatch)
+    monkeypatch.setattr(cases.job, "MOVE_BATCH", 2)
+    g, org = store.graph, store.org
+    k = await cases.seed_apps(g, org)
+    await cases.add_people(g, k, {
+        "pJ": (f"{k['jira']}:acc-17", 1, None), "pC": (f"{k['conf']}:acc-17", 5, None),
+        "pH": (f"{k['jira']}:acc-18", 1, None), "pL": (f"{k['conf']}:acc-18", 5, None)}, org)
+    await cases.name(g, [(f"r{i}", "pC", "ASSIGNED_TO") for i in range(1, 6)] + [("r6", "pL", "ASSIGNED_TO")], k)
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def writer(tx: Any) -> None:  # noqa: ANN401
+        await tx.fetch("SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[]) FOR NO KEY UPDATE",
+                       org, [k[f"r{i}"] for i in range(1, 6)])
+        held.set()
+        await release.wait()
+    task = asyncio.create_task(g._q(writer, None, write=True))
+    try:
+        async with asyncio.timeout(20):
+            await held.wait()
+            run = await cases.merge(store)
+    finally:
+        release.set()
+        await task
+    assert (run.folded, run.moved, run.deleted, run.waiting, run.failed) == (2, 1, 1, 1, 0)
+    assert set(await store.persons(g, org)) == {k["pJ"], k["pC"], k["pH"]}
+    run = await cases.merge(store)
+    assert (run.moved, run.deleted, run.waiting) == (5, 1, 0)
+    assert sorted(await store.edges(g, org)) == [*((k[f"r{i}"], "ASSIGNED_TO", k["pJ"]) for i in range(1, 6)), (k["r6"], "ASSIGNED_TO", k["pH"])]
 
 
 async def test_a_survivor_folded_later_takes_every_person_folded_into_it(store: cases.Store) -> None:
@@ -191,6 +244,37 @@ async def test_an_upsert_of_the_key_racing_a_rekey_leaves_one_holder(store: case
 
 async def test_a_group_that_cannot_fold_is_not_rewritten(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
     await cases.check_a_blocked_group_is_not_rewritten(store, monkeypatch)
+
+
+async def test_two_holders_of_one_key_are_never_folded_wrongly(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing but the upsert's lock keeps a key to one person here, and a lookup by key answers its lowest id. Two written
+    past the upsert under the namespace key: the merge reads both under the lock and leaves the group alone, one attempt a
+    run. Two under one legacy key: the run meets each of them, and both end as the one person."""
+    cases.no_grace(monkeypatch)
+    g, org = store.graph, store.org
+    k = await cases.seed_apps(g, org)
+    await cases.add_people(g, k, {
+        "pJ": (f"{cases.NS}:acc-20", 1, None), "pN": (f"{cases.NS}:acc-20", 2, None), "pC": (f"{k['conf']}:acc-20", 3, None),
+        "pH": (f"{k['conf']}:acc-21", 1, None), "pL": (f"{k['conf']}:acc-21", 2, None)}, org)
+    await cases.name(g, [("r1", "pJ", "ASSIGNED_TO"), ("r2", "pN", "ASSIGNED_TO"), ("r3", "pC", "ASSIGNED_TO"),
+                         ("r4", "pH", "ASSIGNED_TO"), ("r5", "pL", "ASSIGNED_TO")], k)
+    alone = {p: (await store.persons(g, org))[k[p]] for p in ("pJ", "pN", "pC")}
+    for _ in range(2):
+        counting = cases.Counting(g)
+        run = await cases.merge_namespace_people(counting, org, cases.NS)
+        assert (run.complete, run.failed, run.blocked) == (True, 0, 1)
+        persons = await store.persons(g, org)
+        assert {p: persons[k[p]] for p in alone} == alone
+        (one,) = set(persons) - {k[p] for p in alone}
+        assert one in (k["pH"], k["pL"]) and persons[one]["sourceKey"] == f"{cases.NS}:acc-21"
+        assert sorted(await store.edges(g, org)) == sorted(
+            (k[r], "ASSIGNED_TO", p) for r, p in (("r1", k["pJ"]), ("r2", k["pN"]), ("r3", k["pC"]), ("r4", one), ("r5", one)))
+    # Settled: the second run asked for the blocked group alone, once.
+    assert counting.calls.count("mark_people_merged") == 1
+
+
+async def test_the_second_holder_of_a_legacy_key_folds_when_the_first_is_kept(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_second_holders_of_a_legacy_key_fold(store, monkeypatch)
 
 
 async def test_the_merge_methods_fold_only_people_of_the_org_that_hold_no_access(store: cases.Store) -> None:

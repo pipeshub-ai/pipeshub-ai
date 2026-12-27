@@ -8,6 +8,8 @@ routers, so neither can import that.
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # annotations only: nothing is imported at run time
+    from collections.abc import Callable
+
     from app.config.configuration_service import ConfigurationService
     from app.config.providers.postgres_store import PostgresKeyValueStore
 
@@ -97,6 +99,14 @@ def check_runtime_settings() -> None:
     or app, so it holds whatever ``edition_services`` supplies. OSS runs every
     combination, so it refuses nothing.
     """
+
+
+def extra_file_types() -> "dict[str, Callable[[bytes], str]]":
+    """Files a build indexes besides the ones ``app/config/file_types.py`` lists: extension -> what writes such a file as
+    Markdown, which is then indexed like any .md. It runs in a worker thread, and raises ``UnsupportedFormatError`` with the
+    sentence people read for a file it does not take. An extension that table already reads stops the start. None here.
+    """
+    return {}
 
 
 def extra_edge_schemas() -> dict[str, dict[str, Any]]:
