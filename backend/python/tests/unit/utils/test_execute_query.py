@@ -1670,8 +1670,10 @@ async def _run_on_mariadb(sql: str) -> tuple[dict, AsyncMock]:
     "SELECT 1--'x' /*!50000INTO OUTFILE '/tmp/x' */",
     "SELECT 'a\\' /* \\ */ /*!50000INTO OUTFILE '/tmp/x' */",
     "SELECT 1 --\u00a0/*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 1 AS [a'] /*! , SLEEP(1) AS 'x' */",
 ], ids=["versioned-comment", "mariadb-versioned-comment", "no-version", "quote-in-hash-comment", "quote-in-line-comment",
-        "quote-in-block-comment", "backslash", "minus-minus", "backslash-in-comment-too", "no-break-space"])
+        "quote-in-block-comment", "backslash", "minus-minus", "backslash-in-comment-too", "no-break-space",
+        "quote-in-bracket-name"])
 async def test_mariadb_comment_that_runs_as_code_is_refused(sql: str) -> None:
     result, build = await _run_on_mariadb(sql)
     assert result["ok"] is False
@@ -1687,7 +1689,9 @@ async def test_mariadb_comment_that_runs_as_code_is_refused(sql: str) -> None:
     "SELECT '/*!' AS marker",
     "SELECT 1 -- see /*! in the manual",
     r"SELECT '/*!' AS marker /* \ */",
-], ids=["plain", "plain-comment", "hash-in-quotes", "marker-in-quotes", "marker-in-comment", "backslash-in-comment"])
+    "SELECT '[/*!' AS marker",
+], ids=["plain", "plain-comment", "hash-in-quotes", "marker-in-quotes", "marker-in-comment", "backslash-in-comment",
+        "bracket-in-quotes"])
 async def test_mariadb_plain_reads_still_go_through(sql: str) -> None:
     _, build = await _run_on_mariadb(sql)
     build.assert_awaited_once()

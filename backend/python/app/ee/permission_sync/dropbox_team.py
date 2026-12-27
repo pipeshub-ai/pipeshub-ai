@@ -30,6 +30,7 @@ from app.connectors.sources.dropbox.errors import (
     is_cursor_reset,
     log_unexpected,
 )
+from app.connectors.sources.dropbox.owed import OwedFileReads
 from app.ee.permission_sync.dropbox_access import DropboxGrants, member_is_direct
 from app.models.entities import (
     AppUser,
@@ -976,8 +977,7 @@ class DropboxPermissionsMixin:
         has_more = True
         latest_cursor_to_save = cursor
         # Before the new events: files whose members an earlier run could not read again.
-        sync_point = await self.dropbox_cursor_sync_point.read_sync_point(sync_point_key)
-        owed_file_reads = await self._retry_owed_file_member_reads(sync_point.get("pendingFileMemberReads") or [])
+        owed = await self._retry_owed_file_member_reads()
 
         restarted = False
         sharing_events = 0
@@ -995,12 +995,8 @@ class DropboxPermissionsMixin:
                     restart = _reset_time(response.error)
                     if restart is None:
                         self._health.skipped("sharing changes", "the activity log cursor was reset")
-                        pending = {"pendingFileMemberReads": owed_file_reads}
-                        if await self._initialize_event_cursor(sync_point_key, EventCategory.sharing,
-                                                               pending=pending) is not None:
-                            # No new cursor: the old one, which resets again next run, keeps them.
-                            await self.dropbox_cursor_sync_point.update_sync_point(
-                                sync_point_key, sync_point_data={"cursor": cursor, **pending})
+                        await owed.save()
+                        await self._initialize_event_cursor(sync_point_key, EventCategory.sharing)
                         self.logger.info("Read the sharing changes", extra={"events": sharing_events, "complete": False})
                         return
                     from dropbox.team_common import TimeRange
@@ -1051,13 +1047,10 @@ class DropboxPermissionsMixin:
                                         ns_id=ns_id_for_file
                                     )
                                     # The cursor moves on and Dropbox won't list the event again, so a file
-                                    # that was not re-read is queued with the cursor until it is.
+                                    # that was not re-read is queued until it is.
+                                    owed.note(id_to_sync, done=done)
                                     if done:
                                         self._health.owed_files.pop(id_to_sync, None)
-                                    if done and id_to_sync in owed_file_reads:
-                                        owed_file_reads.remove(id_to_sync)
-                                    elif not done and id_to_sync not in owed_file_reads:
-                                        owed_file_reads.append(id_to_sync)
 
                                 elif asset.is_folder():
                                     # A shared folder is a record group: re-read its name, place and members.
@@ -1082,11 +1075,13 @@ class DropboxPermissionsMixin:
                 complete = False
 
         self.logger.info("Read the sharing changes", extra={"events": sharing_events, "complete": complete})
+        # The queue first: once the cursor is saved, the events of these files are not listed again.
+        await owed.save()
         # 6. Save the final cursor
         self.logger.debug(f"Storing latest sharing sync cursor for key {sync_point_key}")
         await self.dropbox_cursor_sync_point.update_sync_point(
             sync_point_key,
-            sync_point_data={"cursor": latest_cursor_to_save, "pendingFileMemberReads": owed_file_reads}
+            sync_point_data={"cursor": latest_cursor_to_save}
         )
 
     @staticmethod
@@ -1143,7 +1138,7 @@ class DropboxPermissionsMixin:
                     self._owe_file(existing_record, external_id, error_kind(error))
                 return False
 
-            return await self._apply_reread_file(existing_record, metadata_result.data, team_member_id, user_email)
+            return await self._apply_reread_file(existing_record, metadata_result.data, team_member_id, user_email) is True
 
         except Exception as e:
             log_unexpected(self.logger, f"Error during single record re-sync for {external_id}: {type(e).__name__}", e)
@@ -1163,8 +1158,11 @@ class DropboxPermissionsMixin:
         elif error != "not_found":
             self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
 
-    async def _apply_reread_file(self, record: Record, entry: Metadata, team_member_id: str, user_email: str) -> bool:
-        """Read a stored file's members as ``team_member_id`` and write them; False when that was not done."""
+    async def _apply_reread_file(
+        self, record: Record, entry: Metadata, team_member_id: str, user_email: str,
+    ) -> bool | None:
+        """Read a stored file's members as ``team_member_id`` and write them; False when that was not done, None when
+        this member could not read them, so that another one may."""
         record_group_id = record.external_record_group_id
         problems_before = len(self._health.problems)
         # A sharing change does not show in the file's metadata, so its members are read whatever the
@@ -1187,10 +1185,11 @@ class DropboxPermissionsMixin:
             # No update means the sync filters leave the file out and its record was removed, or a failure.
             return not failed
 
+        if record_update.new_permissions is None:
+            return None
+
         self.logger.debug(f"Permissions updated for {record_update.record.record_name}")
         saved = await self._handle_record_updates(record_update)
-        if record_update.new_permissions is None:
-            return False
         # Asked after the write, which leaves a record in the trash as it is, also one put there meanwhile: a restore
         # brings back its stored grants. One that is gone has none left to correct.
         stored = await self.data_entities_processor.get_record_by_external_id(
@@ -1207,13 +1206,13 @@ class DropboxPermissionsMixin:
         # has skipped such a write it skips to its end, so asking now tells about the write above too.
         return saved and not await self._copies_no_source_access()
 
-    async def _retry_owed_file_member_reads(self, file_ids: Iterable[str]) -> list[str]:
+    async def _retry_owed_file_member_reads(self) -> OwedFileReads:
         """Read again the members of the files an earlier run could not re-read after a sharing event.
 
-        Returns the ids of the files that are still owed a read.
+        Returns the queue with the files that still have to be read, for the caller to save.
         """
-        still_to_read: list[str] = []
-        for file_id in dict.fromkeys(file_ids):
+        owed = OwedFileReads(self.dropbox_cursor_sync_point)
+        for file_id in await owed.load():
             record: Record | None = None
             try:
                 # Raising: a failed read taken for "not stored" would drop the file.
@@ -1227,9 +1226,10 @@ class DropboxPermissionsMixin:
                     f"removed from it keeps its access; will try again next run: {type(e).__name__}", e)
                 self._owe_file(record, file_id, error_kind(e))
                 done = False
-            if not done:
-                still_to_read.append(file_id)
-        return still_to_read
+            owed.note(file_id, done=done)
+            if done:
+                self._health.owed_files.pop(file_id, None)
+        return owed
 
     async def _reread_owed_file(self, record: Record) -> bool:
         """Re-read one owed file as a member who can still open it; False when it is still owed.
@@ -1259,8 +1259,14 @@ class DropboxPermissionsMixin:
                 path=file_id, team_member_id=member_id, team_folder_id=None if in_home else folder_id,
             )
             if metadata_result and metadata_result.success:
-                return await self._apply_reread_file(record, metadata_result.data, member_id, "")
+                done = await self._apply_reread_file(record, metadata_result.data, member_id, "")
+                if done is not None:
+                    return done
+                continue
             error = metadata_result.error if metadata_result else None
+        if file_id in self._health.owed_files:
+            # Noted when a member could open it but not read its members.
+            return False
         self.logger.error(f"No member could read file {file_id}, so its stored grants stay; will try again next run: {error_kind(error)}")
         self._owe_file(record, file_id, error_kind(error))
         return False

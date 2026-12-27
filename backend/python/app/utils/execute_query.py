@@ -333,10 +333,11 @@ def _has_versioned_comment(statement: str) -> bool:
     """Whether *statement* holds a comment that MariaDB runs as code (``/*! */``, ``/*M! */``).
 
     ``_is_query_safe`` looks for whole words, and a version number right before a word hides it from that check. A
-    backslash can move the end of a quote, so text with one is judged as written, unless it stands in a comment only.
+    backslash can move the end of a quote, so text with one is judged as written, unless it stands in a comment only. So is
+    text with a ``[`` outside quotes: it opens a name in one of MariaDB's modes, where a quote inside the name opens nothing.
     """
     code = _MARIADB_INERT_RE.sub(lambda m: m[0] if m[0][0] in "'\"`" and "\\" in m[0] else " ", statement)
-    if "\\" in code:
+    if "\\" in code or "[" in code:
         code = statement
     return "/*!" in code or "/*M!" in code
 

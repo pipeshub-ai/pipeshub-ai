@@ -27,7 +27,7 @@ from app.connectors.sources.dropbox.errors import (
     is_cursor_reset,
     missing_scope,
 )
-from app.connectors.sources.dropbox.owed import OwedDeletes
+from app.connectors.sources.dropbox.owed import OWED_FILE_READS_KEY, OwedDeletes
 from app.connectors.sources.dropbox.parents import ParentResolver, parent_path
 from app.connectors.sources.dropbox.paths import repath_descendants
 from app.connectors.sources.dropbox.reconcile import remove_unlisted
@@ -984,22 +984,20 @@ class TestAFileStillToBeReadAgain:
         world.store_record("id:orphan", "orphan.txt", "ns:gone")
 
         async def read_sync_point(key: str) -> dict:
-            return {"cursor": "c1", "pendingFileMemberReads": ["id:a1"]} if "sharing_events" in key else {}
+            # What a full sync's preparation leaves: the queue, and no cursor.
+            return {"keepOnFullSync": True, "externalIds": ["id:a1"]} if key == OWED_FILE_READS_KEY else {}
 
         conn.dropbox_cursor_sync_point.read_sync_point = AsyncMock(side_effect=read_sync_point)
         conn._members_with_access = AsyncMock(return_value=[])
         conn.data_entities_processor.note_full_sync_gap = MagicMock(
             side_effect=lambda _connector_id: setattr(world.seen, "has_gap", True))
-        conn.data_source.team_log_get_events_continue = AsyncMock(return_value=ok(SimpleNamespace(
-            events=[], cursor="c2", has_more=False)))
         conn.data_source.files_get_metadata = AsyncMock(return_value=fail("InternalServerError(None, 503, 'x')"))
         return world
 
     @staticmethod
-    def _still_queued(world: _DropboxTeam) -> list[str]:
-        saved = [c for c in world.conn.dropbox_cursor_sync_point.update_sync_point.await_args_list
-                 if "sharing_events" in c.args[0]]
-        return saved[-1].kwargs["sync_point_data"]["pendingFileMemberReads"]
+    def _queue_writes(world: _DropboxTeam) -> list[list[str]]:
+        return [c.args[1]["externalIds"] for c in world.conn.dropbox_cursor_sync_point.update_sync_point.await_args_list
+                if c.args[0] == OWED_FILE_READS_KEY]
 
     @pytest.mark.asyncio
     async def test_it_does_not_hold_back_the_clean_up_of_the_rest(self, world: _DropboxTeam) -> None:
@@ -1017,7 +1015,7 @@ class TestAFileStillToBeReadAgain:
         with pytest.raises(DropboxFilesOwed, match="id:a1"):
             await world.sync(full=False)
 
-        assert self._still_queued(world) == ["id:a1"]
+        assert self._queue_writes(world) == [], "it stays as stored"
         assert world.conn.last_sync_summary["skipped"] == 1
         world.conn.notify.assert_awaited_once()
         assert "may still have access" in world.conn.notify.await_args.kwargs["message"]
@@ -1080,7 +1078,34 @@ class TestAFileStillToBeReadAgain:
 
         assert done is False
         assert not removed & {"record:id:a1", "record:id:orphan"}
-        assert self._still_queued(world) == ["id:a1"]
+        assert self._queue_writes(world) == []
+
+    @pytest.mark.asyncio
+    async def test_a_full_sync_settles_it_once_its_members_are_saved(self, world: _DropboxTeam) -> None:
+        conn = world.conn
+        store = conn.data_entities_processor.on_new_records.side_effect
+
+        async def saving(batch: list) -> list:
+            await store(batch)
+            return [record for record, _ in batch]
+
+        conn.data_entities_processor.on_new_records = AsyncMock(side_effect=saving)
+        conn.data_source.files_get_metadata = AsyncMock(return_value=ok(file_entry("a1.txt", "id:a1", "/a1.txt")))
+        conn.data_source.sharing_list_file_members = AsyncMock(return_value=ok(SimpleNamespace(
+            users=[], groups=[], invitees=[], cursor=None)))
+
+        await world.sync(full=True)
+
+        assert self._queue_writes(world) == [[]]
+        conn.notify.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_without_a_licence_it_waits(self, world: _DropboxTeam) -> None:
+        world.conn.data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+
+        await world.sync(full=True)
+
+        assert self._queue_writes(world) == []
 
 
 class TestTeamFullSyncUnlink:

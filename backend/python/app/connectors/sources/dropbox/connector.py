@@ -1849,6 +1849,9 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 self.logger.debug("Initializing cursor for sharing events...")
                 activity_log_missing = await self._initialize_event_cursor(sharing_sync_key, EventCategory.sharing) \
                     or activity_log_missing
+                # A full sync starts without a cursor; the files still to be read again are kept through it.
+                if not await self._copies_no_source_access():
+                    await (await self._retry_owed_file_member_reads()).save()
             else:
                 self.logger.info("Running an INCREMENTAL sync for sharing events...")
                 await self._sync_sharing_changes_with_cursor(sharing_sync_key, sharing_sync_point.get('cursor'))

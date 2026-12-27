@@ -16,6 +16,7 @@ from dropbox.files import FileMetadata
 
 from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.dropbox.connector import DropboxConnector
+from app.connectors.sources.dropbox.owed import OWED_FILE_READS_KEY
 from app.connectors.sources.dropbox.sync_health import SyncHealth
 from app.ee.permission_sync.dropbox_team import SHARING_CHANGE_EVENTS
 from app.sources.client.dropbox.dropbox_ import DropboxResponse
@@ -100,7 +101,7 @@ class TestSharingEventsCursor:
             external_id="id:single", team_member_id=OWNER[0], user_email=OWNER[1], ns_id="ns-home",
         )
         connector.dropbox_cursor_sync_point.update_sync_point.assert_awaited_once_with(
-            "key", sync_point_data={"cursor": "c2", "pendingFileMemberReads": []}
+            "key", sync_point_data={"cursor": "c2"}
         )
 
 
@@ -126,20 +127,23 @@ class TestFileThatCouldNotBeReadAgain:
     REMOVED = "dbmid:removed"
 
     @pytest.fixture
-    def saved(self, connector) -> dict[str, object]:
-        """The stored sync point; a write replaces it whole."""
-        point: dict[str, object] = {"cursor": "c1"}
+    def saved(self, connector) -> SimpleNamespace:
+        """The stored cursor and queue; a write replaces each whole."""
+        stored = SimpleNamespace(cursor="c1", owed=[])
 
-        async def read(_key: str) -> dict[str, object]:
-            return dict(point)
+        async def read(key: str) -> dict[str, object]:
+            return {"externalIds": list(stored.owed)} if key == OWED_FILE_READS_KEY else {"cursor": stored.cursor}
 
-        async def write(_key: str, sync_point_data: dict[str, object]) -> None:
-            point.clear()
-            point.update(sync_point_data)
+        async def write(key: str, sync_point_data: dict[str, object]) -> None:
+            if key == OWED_FILE_READS_KEY:
+                assert sync_point_data["keepOnFullSync"] is True
+                stored.owed = list(sync_point_data["externalIds"])
+            else:
+                stored.cursor = sync_point_data["cursor"]
 
         connector.dropbox_cursor_sync_point.read_sync_point = read
         connector.dropbox_cursor_sync_point.update_sync_point = write
-        return point
+        return stored
 
     @pytest.fixture
     def source(self, connector, saved) -> AsyncMock:
@@ -182,7 +186,7 @@ class TestFileThatCouldNotBeReadAgain:
 
         await connector._sync_sharing_changes_with_cursor("key", "c1")
 
-        assert saved == {"cursor": "c2", "pendingFileMemberReads": ["id:single"]}
+        assert (saved.cursor, saved.owed) == ("c2", ["id:single"])
         assert list(connector._health.owed_files) == ["id:single"]
         assert connector._health.source_read, "one file's members say nothing about the rest of Dropbox"
         connector.data_entities_processor.on_new_records.assert_not_awaited()
@@ -193,46 +197,46 @@ class TestFileThatCouldNotBeReadAgain:
 
         assert self._written_grants(connector) == [self.KEPT[0]]
         assert source.files_get_metadata.await_args.kwargs["team_member_id"] == OWNER[0], "not as the removed member"
-        assert saved == {"cursor": "c2", "pendingFileMemberReads": []}
+        assert (saved.cursor, saved.owed) == ("c2", [])
         assert connector._health.complete
 
     @pytest.mark.asyncio
     async def test_a_new_event_that_settles_it_in_the_same_run_clears_the_failure(self, connector, source, saved) -> None:
-        saved.update({"pendingFileMemberReads": ["id:single"]})
+        saved.owed = ["id:single"]
         source.files_get_metadata.side_effect = [DOWN, DOWN, source.files_get_metadata.return_value]
 
         await connector._sync_sharing_changes_with_cursor("key", "c1")
 
         assert self._written_grants(connector) == [self.KEPT[0]]
-        assert saved == {"cursor": "c2", "pendingFileMemberReads": []}
+        assert (saved.cursor, saved.owed) == ("c2", [])
         assert connector._health.complete
 
     @pytest.mark.asyncio
     async def test_it_stays_queued_while_it_cannot_be_written(self, connector, source, saved) -> None:
-        saved.update({"cursor": "c2", "pendingFileMemberReads": ["id:single"]})
+        saved.cursor, saved.owed = "c2", ["id:single"]
         connector.data_entities_processor.on_new_records.side_effect = RuntimeError("graph down")
 
         await connector._sync_sharing_changes_with_cursor("key", "c2")
 
-        assert saved == {"cursor": "c2", "pendingFileMemberReads": ["id:single"]}
+        assert (saved.cursor, saved.owed) == ("c2", ["id:single"])
         assert not connector._health.complete
 
     @pytest.mark.asyncio
     async def test_it_stays_queued_when_the_schema_refused_the_write(self, connector, source, saved) -> None:
-        saved.update({"cursor": "c2", "pendingFileMemberReads": ["id:single"]})
+        saved.cursor, saved.owed = "c2", ["id:single"]
         # A refused record is left out of the answer; nothing is raised.
         connector.data_entities_processor.on_new_records.side_effect = lambda _batch: []
 
         await connector._sync_sharing_changes_with_cursor("key", "c2")
 
         connector.data_entities_processor.on_new_records.assert_awaited_once()
-        assert saved["pendingFileMemberReads"] == ["id:single"]
+        assert saved.owed == ["id:single"]
         assert not connector._health.complete
         assert connector._health.source_read
 
     @pytest.mark.asyncio
     async def test_it_stays_queued_when_the_licence_lapses_before_the_write(self, connector, source, saved) -> None:
-        saved.update({"cursor": "c2", "pendingFileMemberReads": ["id:single"]})
+        saved.cursor, saved.owed = "c2", ["id:single"]
         processor = connector.data_entities_processor
 
         def lapsed(batch: list) -> list:
@@ -245,11 +249,11 @@ class TestFileThatCouldNotBeReadAgain:
         await connector._sync_sharing_changes_with_cursor("key", "c2")
 
         processor.on_new_records.assert_awaited_once()
-        assert saved["pendingFileMemberReads"] == ["id:single"]
+        assert saved.owed == ["id:single"]
 
     @pytest.mark.asyncio
     async def test_a_file_put_in_the_trash_during_the_read_stays_queued(self, connector, source, saved) -> None:
-        saved.update({"cursor": "c2", "pendingFileMemberReads": ["id:single"]})
+        saved.cursor, saved.owed = "c2", ["id:single"]
         processor = connector.data_entities_processor
         stored = processor.get_record_by_external_id.return_value
 
@@ -262,11 +266,11 @@ class TestFileThatCouldNotBeReadAgain:
         await connector._sync_sharing_changes_with_cursor("key", "c2")
 
         processor.on_new_records.assert_awaited_once()
-        assert saved["pendingFileMemberReads"] == ["id:single"]
+        assert saved.owed == ["id:single"]
 
     @pytest.mark.asyncio
     async def test_a_member_who_can_still_open_it_is_found_after_those_who_cannot(self, connector, source, saved) -> None:
-        saved.update({"cursor": "c2", "pendingFileMemberReads": ["id:single"]})
+        saved.cursor, saved.owed = "c2", ["id:single"]
         connector.data_entities_processor.get_record_by_external_id.return_value.external_record_group_id = "ns-1"
         connector._members_with_access = AsyncMock(return_value=[self.REMOVED, self.KEPT[0]])
         readable = source.files_get_metadata.return_value
@@ -276,7 +280,42 @@ class TestFileThatCouldNotBeReadAgain:
 
         assert [c.kwargs["team_member_id"] for c in source.files_get_metadata.await_args_list] == [self.REMOVED, self.KEPT[0]]
         assert self._written_grants(connector) == [self.KEPT[0]]
-        assert saved["pendingFileMemberReads"] == []
+        assert saved.owed == []
+
+    @pytest.mark.asyncio
+    async def test_a_member_who_can_open_it_but_not_read_its_members_is_passed_over(self, connector, source, saved) -> None:
+        saved.cursor, saved.owed = "c2", ["id:single"]
+        connector._members_with_access = AsyncMock(return_value=[self.KEPT[0]])
+        source.sharing_list_file_members.side_effect = [DOWN, source.sharing_list_file_members.return_value]
+
+        await connector._sync_sharing_changes_with_cursor("key", "c2")
+
+        assert self._written_grants(connector) == [self.KEPT[0]]
+        assert saved.owed == []
+        assert connector._health.complete
+
+    @pytest.mark.asyncio
+    async def test_a_refused_write_is_not_tried_again_as_another_member(self, connector, source, saved) -> None:
+        saved.cursor, saved.owed = "c2", ["id:single"]
+        connector._members_with_access = AsyncMock(return_value=[self.KEPT[0]])
+        connector.data_entities_processor.on_new_records.side_effect = lambda _batch: []
+
+        await connector._sync_sharing_changes_with_cursor("key", "c2")
+
+        connector.data_entities_processor.on_new_records.assert_awaited_once()
+        assert saved.owed == ["id:single"]
+
+    @pytest.mark.asyncio
+    async def test_the_queue_is_saved_before_the_cursor(self, connector, source, saved) -> None:
+        """Cut off between the two, the event is listed again; the other way round it would be lost."""
+        source.files_get_metadata.return_value = DOWN
+        connector.dropbox_cursor_sync_point.update_sync_point = AsyncMock(side_effect=RuntimeError("graph down"))
+
+        with pytest.raises(RuntimeError):
+            await connector._sync_sharing_changes_with_cursor("key", "c1")
+
+        assert connector.dropbox_cursor_sync_point.update_sync_point.await_args.args[0] == OWED_FILE_READS_KEY
+        assert saved.cursor == "c1"
 
     @pytest.mark.asyncio
     async def test_a_file_that_is_not_stored_is_neither_read_nor_queued(self, connector, source, saved) -> None:
@@ -285,7 +324,7 @@ class TestFileThatCouldNotBeReadAgain:
         await connector._sync_sharing_changes_with_cursor("key", "c1")
 
         source.files_get_metadata.assert_not_awaited()
-        assert saved == {"cursor": "c2", "pendingFileMemberReads": []}
+        assert (saved.cursor, saved.owed) == ("c2", [])
         assert connector._health.complete
 
     @pytest.mark.asyncio
@@ -297,13 +336,13 @@ class TestFileThatCouldNotBeReadAgain:
         await connector._sync_sharing_changes_with_cursor("key", "c2")
 
         source.files_get_metadata.assert_awaited_once()
-        assert saved == {"cursor": "c2", "pendingFileMemberReads": ["id:single"]}
+        assert (saved.cursor, saved.owed) == ("c2", ["id:single"])
         assert connector._health.complete
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("new_cursor", [True, False])
     async def test_a_cursor_reset_keeps_the_queue(self, connector, source, saved, new_cursor: bool) -> None:
-        saved.update({"pendingFileMemberReads": ["id:single"]})
+        saved.owed = ["id:single"]
         source.files_get_metadata.return_value = DOWN
         source.team_log_get_events_continue = AsyncMock(return_value=DropboxResponse(
             success=False, error="GetTeamEventsContinueError('bad_cursor', None)"))
@@ -311,7 +350,7 @@ class TestFileThatCouldNotBeReadAgain:
 
         await connector._sync_sharing_changes_with_cursor("key", "c1")
 
-        assert saved == {"cursor": "new" if new_cursor else "c1", "pendingFileMemberReads": ["id:single"]}
+        assert (saved.cursor, saved.owed) == ("new" if new_cursor else "c1", ["id:single"])
 
 
 class TestFolderEvent:
