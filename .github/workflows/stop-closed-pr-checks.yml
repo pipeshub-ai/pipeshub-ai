@@ -35,10 +35,10 @@ jobs:
           MERGED: ${{ github.event.pull_request.merged }}
         run: |
           set -euo pipefail
-          others="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" -f state=all -F per_page=100 \
+          others="$(gh api -X GET --paginate "repos/${GITHUB_REPOSITORY}/pulls" -f state=all -F per_page=100 \
             -f head="${GITHUB_REPOSITORY_OWNER}:${BRANCH}" \
-            --jq "[.[] | select(.number != ${PR_NUMBER} and (.state == \"open\" or (.merged_at // \"\") >= \"${CREATED_AT}\"))] | length")"
-          if [ "$others" != 0 ]; then
+            --jq ".[] | select(.number != ${PR_NUMBER} and (.state == \"open\" or (.merged_at // \"\") >= \"${CREATED_AT}\")) | .number")"
+          if [ -n "$others" ]; then
             echo "Another pull request used this branch at the same time; the checks are left alone."
             exit 0
           fi
@@ -47,14 +47,20 @@ jobs:
             statuses="waiting queued pending requested in_progress"
           fi
           for status in $statuses; do
-            ids="$(gh api -X GET --paginate "repos/${GITHUB_REPOSITORY}/actions/runs" \
+            runs="$(gh api -X GET --paginate "repos/${GITHUB_REPOSITORY}/actions/runs" \
               -f branch="$BRANCH" -f event=pull_request -f status="$status" -F per_page=100 \
-              --jq ".workflow_runs[] | select(.created_at >= \"${CREATED_AT}\" and .created_at <= \"${CLOSED_AT}\" and (.id | tostring) != \"${GITHUB_RUN_ID}\") | .id")"
-            for id in $ids; do
-              # An approval may have started it since the listing. GitHub cannot cancel on a condition, so one given
-              # in the moment between this read and the cancel is still lost; the run can be started again.
-              if [ "$MERGED" = true ] && [ "$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}" --jq .status)" != waiting ]; then
-                echo "Run ${id} is no longer waiting; it finishes."
+              --jq ".workflow_runs[] | select(.head_repository.full_name == \"${GITHUB_REPOSITORY}\" and .created_at >= \"${CREATED_AT}\" and .created_at <= \"${CLOSED_AT}\" and (.id | tostring) != \"${GITHUB_RUN_ID}\") | \"\(.id):\(.run_attempt)\"")"
+            for run in $runs; do
+              id="${run%:*}"
+              # Read again right before the cancel: since the listing an approval or a re-run may have started it.
+              # GitHub cannot cancel on a condition, so one given in the moment between this read and the cancel is
+              # still lost; the run can be started again.
+              if ! now="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}" --jq '"\(.id):\(.run_attempt) \(.status)"')"; then
+                echo "::warning::Run ${id} could not be read, so it was not cancelled."
+                continue
+              fi
+              if [ "${now% *}" != "$run" ] || { [ "$MERGED" = true ] && [ "${now#* }" != waiting ]; }; then
+                echo "Run ${id} was started since the listing; it finishes."
                 continue
               fi
               if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/cancel" > /dev/null; then
