@@ -73,8 +73,11 @@ export function AnswerPanelFrame({
   const [width, setWidth] = useSplitWidth(storedColumnWidth, clampColumnWidth);
   const gutterRef = useRef<HTMLDivElement>(null);
   const enterRef = useRef(enter);
+  // Its first draw is out of the chat's row, for the reason `useColumnSlide` gives.
+  const [entering, setEntering] = useState(enter);
   useLayoutEffect(() => {
     if (!enterRef.current || !gutterRef.current) return undefined;
+    setEntering(false);
     return slideColumn(gutterRef.current, 'in').cancel;
   }, []);
   const onLeftRef = useRef(onLeft);
@@ -102,7 +105,7 @@ export function AnswerPanelFrame({
     <Box
       ref={gutterRef}
       style={{
-        position: 'relative',
+        position: entering ? 'absolute' : 'relative',
         display: 'flex',
         width: `calc(${width}px + var(--space-2) * 2 + 2px)`,
         minWidth: `calc(${COLUMN_MIN_PX}px + var(--space-2) * 2 + 2px)`,

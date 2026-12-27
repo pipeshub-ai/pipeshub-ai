@@ -549,12 +549,29 @@ export function MessageList({
    */
   const topInsetRef = useRef(topInset);
   topInsetRef.current = topInset;
+  /** The question at rest at the top, or on its way there (opening a chat): the key of its row. */
+  const restingKeyRef = useRef<string | null>(null);
+  /** The list's width when it was last measured. */
+  const listWidthRef = useRef(0);
   const questionRestOffset = useCallback((container: HTMLElement): number => {
     const inset = parseFloat(window.getComputedStyle(container).paddingTop) || 0;
     if (!topInsetRef.current) return inset;
     const column = contentColumnRef.current;
     return inset + (column ? parseFloat(window.getComputedStyle(column).paddingTop) || 0 : 0);
   }, []);
+  /** The scroll position that brings `row` to rest at the top. */
+  const restTopOf = useCallback((container: HTMLElement, row: Element): number => {
+    const top = row.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+    return Math.max(0, top - questionRestOffset(container));
+  }, [questionRestOffset]);
+  /** Notes which question rests at the top now. Not while the width changes: its rows have moved by themselves. */
+  const noteResting = useCallback((container: HTMLElement) => {
+    if (container.clientWidth !== listWidthRef.current) return;
+    restingKeyRef.current = null;
+    messageRefs.current.forEach((row, key) => {
+      if (Math.abs(restTopOf(container, row) - container.scrollTop) <= 1) restingKeyRef.current = key;
+    });
+  }, [restTopOf]);
 
   // ── The column beside the chat: the answer being read, and the picker's jump ──
   // The answer read is the last whose top passed 40% of the box above the composer; at the end of the list, the
@@ -812,10 +829,8 @@ export function MessageList({
       const element = messageRefs.current.get(key);
       if (!element) return;
 
-      const containerRect = container.getBoundingClientRect();
-      const elementRect = element.getBoundingClientRect();
-      const topBuffer = questionRestOffset(container);
-      targetScrollTop = Math.max(0, elementRect.top - containerRect.top + container.scrollTop - topBuffer);
+      targetScrollTop = restTopOf(container, element);
+      restingKeyRef.current = key;
     } else {
       // bottom-of-container
       targetScrollTop = container.scrollHeight - container.clientHeight;
@@ -858,7 +873,7 @@ export function MessageList({
     } else {
       container.scrollTo({ top: targetScrollTop, behavior });
     }
-  }, [questionRestOffset]);
+  }, [restTopOf]);
 
   /**
    * Instant tail-follow while SSE is active: runs after DOM/layout knows the new
@@ -1117,6 +1132,7 @@ export function MessageList({
     const distFromBottom = scrollHeight - scrollTop - clientHeight;
 
     updateJumpToNewestVisibility();
+    if (!isAutoScrollingRef.current) noteResting(container);
 
     if (isStreamingRef.current) {
       const flushWithBottom = isStreamingFlushWithBottom(container);
@@ -1162,7 +1178,7 @@ export function MessageList({
     ) {
       triggerLoadOlderMessages();
     }
-  }, [runStreamingBottomResume, triggerLoadOlderMessages, updateJumpToNewestVisibility]);
+  }, [runStreamingBottomResume, triggerLoadOlderMessages, updateJumpToNewestVisibility, noteResting]);
 
   // Stream start: clear scroll lock in layout phase (before paint), not in useEffect,
   // so the first tail sync is not skipped. On every streaming commit, pin the tail
@@ -1268,6 +1284,7 @@ export function MessageList({
     const el = scrollContainerRef.current;
     if (!el) return;
     const onWheel = (ev: WheelEvent) => {
+      restingKeyRef.current = null;
       if (!isStreamingRef.current) return;
       if (
         ev.deltaY < -STREAMING_WHEEL_UP_OPT_OUT_MIN_DELTA &&
@@ -1284,6 +1301,9 @@ export function MessageList({
     const onTouchStart = () => {
       touchScrollTop0 = el.scrollTop;
     };
+    const onTouchMove = () => {
+      restingKeyRef.current = null;
+    };
     const onTouchEnd = () => {
       if (!isStreamingRef.current) return;
       if (el.scrollTop < touchScrollTop0 - STREAMING_TOUCH_SCROLL_UP_THRESHOLD_PX) {
@@ -1292,10 +1312,12 @@ export function MessageList({
     };
     el.addEventListener('wheel', onWheel, { passive: true });
     el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: true });
     el.addEventListener('touchend', onTouchEnd, { passive: true });
     return () => {
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
     };
   }, [runStreamingBottomResume]);
@@ -1331,6 +1353,7 @@ export function MessageList({
       runEndHoldRef.current?.stop();
       spacerHeldAtZeroRef.current = false;
       spacerFloorRef.current = 0;
+      restingKeyRef.current = null;
       readerScrollTopRef.current = null;
       lockClearedAtMsRef.current = 0;
       focusPagesLoadedRef.current = 0;
@@ -1568,15 +1591,22 @@ export function MessageList({
 
     const measureDock = () => setComposerDockHeight(composerDockRef.current?.offsetHeight ?? 0);
     measureDock();
+    listWidthRef.current = container.clientWidth;
     const observer = new ResizeObserver(() => {
       recalcSpacerHeight();
       measureDock();
+      // A column opening or closing beside the chat, or the window: every row wraps anew, so the question at rest is
+      // put back there. A running answer's own follow does that while it streams.
+      if (container.clientWidth === listWidthRef.current) return;
+      listWidthRef.current = container.clientWidth;
+      const row = restingKeyRef.current ? messageRefs.current.get(restingKeyRef.current) : undefined;
+      if (row && !isStreamingRef.current) container.scrollTop = restTopOf(container, row);
     });
     observer.observe(container);
     if (composerDockRef.current) observer.observe(composerDockRef.current);
 
     return () => observer.disconnect();
-  }, [recalcSpacerHeight, hasComposer]);
+  }, [recalcSpacerHeight, restTopOf, hasComposer]);
 
   // ── 4. New message pair added (user sends a message) ──────────────
   useEffect(() => {

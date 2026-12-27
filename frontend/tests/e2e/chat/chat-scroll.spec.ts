@@ -99,9 +99,10 @@ function json(route: Route, body: unknown, status = 200) {
 /**
  * Answers the app shell and the conversation routes from `chats` (id → stored
  * messages, oldest first). Message pages are cut from the newest end, as the
- * API pages them: page 1 holds the latest `limit` messages.
+ * API pages them: page 1 holds the latest `limit` messages. The column beside
+ * the chat stays closed unless `opensByDefault`, the reader's own setting.
  */
-async function mockApp(page: Page, chats: Map<string, Message[]>) {
+async function mockApp(page: Page, chats: Map<string, Message[]>, { opensByDefault = false } = {}) {
   await page.addInitScript((token) => {
     localStorage.setItem('jwt_access_token', token);
     localStorage.setItem('jwt_refresh_token', token);
@@ -121,6 +122,8 @@ async function mockApp(page: Page, chats: Map<string, Message[]>) {
   await page.route('**/api/v1/org/onboarding-status', (route) => json(route, { status: 'configured' }));
   await page.route(/\/api\/v1\/(users\/dp|org\/logo)$/, (route) => route.fulfill({ status: 204 }));
   await page.route('**/api/v1/users/by-ids', (route) => json(route, []));
+  // Not the first visit, on which the column opens once by itself.
+  await page.route('**/api/v1/users/me/chat-panel', (route) => json(route, { openByDefault: opensByDefault, introSeen: true }));
   await page.route('**/api/v1/configurationManager/ai-models/available/llm', (route) => json(route, LLMS));
   await page.route((url) => url.pathname.replace(/\/$/, '') === '/api/v1/conversations', (route) => {
     const owned = new URL(route.request().url()).searchParams.get('source') !== 'shared';
@@ -320,6 +323,22 @@ async function settled(page: Page) {
   }), SCROLLER);
 }
 
+/** Resolves once the list has kept its width for 20 animation frames: the column beside it is not sliding any more. */
+async function columnAtRest(page: Page) {
+  await page.evaluate((selector) => new Promise<void>((resolve) => {
+    let last = -1;
+    let still = 0;
+    const tick = () => {
+      const width = document.querySelector<HTMLElement>(selector)?.clientWidth ?? -1;
+      still = width === last ? still + 1 : 0;
+      last = width;
+      if (still >= 20) resolve();
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }), SCROLLER);
+}
+
 /** The question containing `text` ends up, and stays, where a question brought to the top of the list rests. */
 async function expectAtTop(page: Page, text: string) {
   await expect.poll(async () => Math.abs((await measure(page, text)).fromRest)).toBeLessThanOrEqual(2);
@@ -373,6 +392,30 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
     expect((await measure(page)).top).toBeGreaterThan(0);
     expect((await measure(page, question(chat, 5))).offset).toBeLessThan(0);
   });
+
+  // The setting's answer decides when the column slides in: before the messages are drawn, just after, or once they are read.
+  for (const answeredAfter of [0, 150, 1_500]) {
+    test(`with the column beside the chat open by default, the last question lands at the top and stays there as the column closes (setting read after ${answeredAfter} ms)`, async ({ page }) => {
+      const chat = 'scroll-column';
+      await mockApp(page, new Map([[chat, turns(chat, 1, 6)]]), { opensByDefault: true });
+      await page.route('**/api/v1/users/me/chat-panel', async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, answeredAfter));
+        return route.fallback();
+      });
+      await page.goto(`/chat/?conversationId=${chat}`);
+      const column = page.getByRole('complementary', { name: 'About this answer' });
+      await expect(column).toBeVisible({ timeout: 20_000 });
+      await columnAtRest(page);
+      await expectAtTop(page, question(chat, 6));
+      expect((await measure(page)).top).toBeGreaterThan(0);
+
+      // The rows get wider, so shorter: the question holds its place while everything above it changes height.
+      await column.getByTestId('panel-close').click();
+      await expect(column).toHaveCount(0);
+      await columnAtRest(page);
+      await expectAtTop(page, question(chat, 6));
+    });
+  }
 
   test('a sent question goes to the top of the list, also when the reader had scrolled up, and stays there when the answer ends', async ({ page }) => {
     const chat = 'scroll-send';
