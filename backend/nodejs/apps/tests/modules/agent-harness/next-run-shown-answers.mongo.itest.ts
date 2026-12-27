@@ -223,6 +223,50 @@ describe("a person's next run is given only the answers their chat shows them", 
     });
   }
 
+  /** The run's model fails: it ends with an error answer, whose label is whole and names no source. */
+  const fail = async (run: HarnessRun): Promise<void> => {
+    const h = createContractHarness(backend, clock);
+    const workerId = `worker-${run.runId}`;
+    const { fence } = await h.claim(run, workerId);
+    await h.service.commit({
+      commandId: `fail-${run.runId}`,
+      orgId,
+      runId: run.runId,
+      workerId,
+      attemptId: `attempt-${workerId}`,
+      fence,
+      events: [
+        workerEvent(
+          'x.pipeshub.answer.finalized',
+          {
+            outcome: 'error',
+            answer: 'The model failed.',
+            partTexts: [],
+            citations: [],
+            confidence: 'Low',
+            answerMatchType: 'Error',
+            errorCode: 'model_failed',
+            label: { complete: true, sources: [] },
+          },
+          { critical: false },
+        ),
+      ],
+      legacyEvents: [],
+      transition: { status: 'failed', errorType: 'model_failed', detail: { kind: 'fail' } },
+      outbox: [],
+    });
+  };
+
+  it("another person's run that failed: the chat says only that it did, and their run is not given it", async () => {
+    const { sessionId, first, second } = await chat({});
+    const third = (await send(alice, sessionId)).run;
+    await fail(third);
+    const [stored] = (await ChatSessionMessage.find({ runId: third.runId }).lean()) as unknown as Array<{ messageType: string }>;
+    expect(stored?.messageType).to.equal('error');
+    expect(await shownToBob(sessionId)).to.deep.equal(['first', 'second']);
+    expect(await givenToBob(sessionId)).to.have.members([first, second]);
+  });
+
   describe('a run with other rows beside its answer is given only where the chat shows each of its answers', () => {
     /** Stored right after what `runId` wrote, with its fields. */
     const beside = async (runId: string, rows: object[]): Promise<void> => {
