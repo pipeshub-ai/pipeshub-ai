@@ -99,7 +99,10 @@ async def test_the_function_reads_the_group_by_the_index_where_the_generic_state
             top = plan_gate.root(await pg_db.run(go, custom_plan=True))
         return top["Shared Hit Blocks"] + top["Shared Read Blocks"]
 
-    keyed = await touched("SELECT graph.records_count_by_group($1, $2)", TARGET, OPEN)
+    # The function plans its statement on every call, and planning reads the catalog: more with each index and partition the table gets. A group with no
+    # record costs the same planning and no records, so the difference is what the group's own records cost.
+    count = "SELECT graph.records_count_by_group($1, $2)"
+    keyed = await touched(count, TARGET, OPEN) - await touched(count, "none", OPEN)
     generic = await touched(GENERIC, org, ["recordGroupId"], [f'"{TARGET}"'], '{"indexingStatus": ["NOT_STARTED", "QUEUED", "IN_PROGRESS"]}')
     assert keyed * 10 < generic, (keyed, generic)          # the generic statement reads the org's 100k records; the function, one group's
 
