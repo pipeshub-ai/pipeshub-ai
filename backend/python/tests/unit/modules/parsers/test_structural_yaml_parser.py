@@ -1,6 +1,7 @@
 """Unit tests for app.modules.parsers.yaml.structural_yaml_parser."""
 
 import re
+import time
 
 import pytest
 
@@ -203,6 +204,13 @@ class TestScopeContextIsBounded:
         assert max(len(line.scopes) for line in lines) == MAX_NAMED_SCOPES
         assert len({id(line.scopes) for line in lines}) == MAX_NAMED_SCOPES + 1
 
+    @pytest.mark.parametrize("branch", ["else", "else if " + "b" * 300], ids=["else", "else-if"])
+    def test_a_branch_label_is_no_longer_than_the_limit(self, parser, branch: str) -> None:
+        text = f"{{{{ if {'a' * 300} }}}}\nx: 1\n{{{{ {branch} }}}}\ny: 1\n{{{{ end }}}}\n"
+        lines = parser._analyze(text, DIALECTS[TemplateDialect.GO])
+        (label, _), = next(line for line in lines if line.path == "y").scopes
+        assert label.startswith(branch[:20]) and len(label) == MAX_SCOPE_LABEL_CHARS
+
     def test_a_long_condition_is_shortened_in_the_header_only(self, parser):
         condition = "if " + "a" * (2 * MAX_SCOPE_LABEL_CHARS)
         body = "".join(f"key_{i}: {i}\n" for i in range(MAX_BLOCK_LINES))
@@ -212,36 +220,21 @@ class TestScopeContextIsBounded:
         assert blocks[1].split("\n")[0] == f"# scope: {condition[:MAX_SCOPE_LABEL_CHARS - 3]}..."
 
 
-class _CountedText(str):
-    """Text that adds up how many characters ``count`` goes over, in it and in the pieces made from it."""
-
-    scanned: list[int]
-
-    def __new__(cls, value: str, scanned: list[int]) -> "_CountedText":
-        text = super().__new__(cls, value)
-        text.scanned = scanned
-        return text
-
-    def split(self, *args) -> list[str]:
-        return [_CountedText(part, self.scanned) for part in super().split(*args)]
-
-    def __add__(self, other: str) -> "_CountedText":
-        return _CountedText(super().__add__(other), self.scanned)
-
-    def count(self, *args) -> int:
-        self.scanned.append(len(self))
-        return super().count(*args)
-
-
 class TestTagsThatSpanLines:
 
-    def test_unclosed_opener_does_not_rescan_the_joined_lines(self, parser):
-        scanned: list[int] = []
-        text = _CountedText("{{\n" + "a: 1\n" * 2000, scanned)
-        result = parser.parse_text(text, "unclosed.yaml", TemplateDialect.GO)
-        assert _joined(result.container) == str(text).rstrip("\n")
-        # One pass for the opener and one for the closer, however many lines are joined.
-        assert 0 < sum(scanned) <= 2 * len(text)
+    def test_unclosed_opener_does_not_rescan_the_joined_lines(self, parser) -> None:
+        spec, body = DIALECTS[TemplateDialect.GO], "a: 1\n" * 40_000
+
+        def cost(text: str) -> float:
+            start = time.thread_time()
+            units = parser._split_units(text, spec)
+            spent = time.thread_time() - start
+            assert "\n".join(unit for _, unit in units) == text
+            return spent
+
+        control = min(cost(body) for _ in range(3))
+        # A pass over all the joined lines for every new one would take hundreds of times as long.
+        assert min(cost("{{\n" + body) for _ in range(3)) < 20 * control
 
     @pytest.mark.parametrize(("dialect", "text", "expected"), [
         (

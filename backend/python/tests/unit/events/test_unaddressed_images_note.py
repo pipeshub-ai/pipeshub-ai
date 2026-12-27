@@ -70,15 +70,16 @@ def test_an_image_with_an_address_that_could_not_be_fetched_is_not_noted() -> No
 
 
 def test_unclosed_image_tags_do_not_make_the_note_slow() -> None:
-    def note_for(tags: int) -> str | None:
-        markdown, images = extract_and_replace_images("![diagram](images/a.png)\n\n<div>\n" + "<img " * tags)
-        return unaddressed_images_note(images, [None], markdown)
+    def cost(word: str) -> float:
+        markdown, images = extract_and_replace_images("![diagram](images/a.png)\n\n<div>\n" + word * 12_000)
+        started = time.thread_time()  # this thread's CPU time, which a busy host does not add to
+        assert unaddressed_images_note(images, [None], markdown) == NOTE
+        return time.thread_time() - started
 
-    assert note_for(1) == NOTE  # the first call also imports the Markdown parser
-    # This thread's CPU time, which a busy host does not add to: milliseconds when linear, seconds when quadratic.
-    started = time.thread_time()
-    assert note_for(12_000) == NOTE
-    assert time.thread_time() - started < 1
+    cost("<imx ")  # the first call also imports the Markdown parser
+    control = min(cost("<imx ") for _ in range(3))
+    # Reading the rest of the text again from each tag would take hundreds of times as long.
+    assert min(cost("<img ") for _ in range(3)) < 20 * control
 
 
 def test_a_later_parse_may_clear_the_note() -> None:

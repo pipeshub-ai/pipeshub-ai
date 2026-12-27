@@ -291,7 +291,7 @@ class StructuralYAMLParser:
             elif control.role == "middle" and stack:
                 if len(stack) <= MAX_NAMED_SCOPES:
                     opener_label, opener = stack[-1]
-                    branch = f"{_scope_label(control.label)} (after: {opener_label})"
+                    branch = _scope_label(f"{_scope_label(control.label)} (after: {opener_label})")
                     named = (*named[:-1], (branch, opener))
             elif control.role == "close" and stack:
                 _, opener = stack.pop()
