@@ -868,7 +868,7 @@ class ArtifactManager:
             )
         except Exception:
             logger.exception("[list_artifacts] failed for conversation=%s", conversation_id)
-            return _result(False, {"success": False, "error": "Failed to list artifacts"})
+            return _result(False, {"success": False, "error": "The chat's files could not be read"})
         self._note_named(*artifacts)
 
         return _result(True, {

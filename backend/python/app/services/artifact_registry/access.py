@@ -114,8 +114,8 @@ class ArtifactNotVisibleError(ArtifactNotFoundError, AccessDeniedError):
 
 
 def of_actors_org(actor: Actor, record: Mapping[str, Any]) -> bool:
-    """Whether `record` is of `actor`'s organization; one that names no organization is not."""
-    return record.get("orgId") == actor.org_id
+    """Whether `record` is of `actor`'s organization; one that names no organization is of nobody's."""
+    return bool(actor.org_id) and record.get("orgId") == actor.org_id
 
 
 class AccessPolicy:

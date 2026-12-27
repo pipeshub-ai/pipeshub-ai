@@ -1004,18 +1004,20 @@ class ArtifactRegistryService:
     async def _files_to_list(
         self, actor: Actor, conversation_id: str, told: ToldFiles | None, limit: int,
     ) -> list[dict]:
-        """Up to `limit` files of the chat; for a run `told` keeps to its own files, of those that may be its own."""
+        """Up to `limit` files of the chat; for a run `told` keeps to its own files, of those that may be its own.
+        A read that fails raises `ArtifactLookupError`, as in `_files_named`."""
         filters: dict[str, Any] = {"orgId": actor.org_id, "conversationId": conversation_id}
         if told is None or not told.this_run_only:
-            return await self._graph_provider.get_documents_paginated(
-                CollectionNames.ARTIFACTS.value, skip=0, limit=limit, filters=filters,
-            )
+            return await _looked_up(self._graph_provider.get_documents_paginated(
+                CollectionNames.ARTIFACTS.value, skip=0, limit=limit, filters=filters, raise_on_error=True,
+            ))
         own: list[dict] = []
         after: str | None = None
         for _ in range(_LIST_PAGES):
-            page = await self._graph_provider.get_documents_paginated(
+            page = await _looked_up(self._graph_provider.get_documents_paginated(
                 CollectionNames.ARTIFACTS.value, limit=limit, sort_field="_key", after_key=after, filters=filters,
-            )
+                raise_on_error=True,
+            ))
             own += [doc for doc in page if _may_be_own(told, doc)]
             if len(page) < limit or len(own) >= limit:
                 break

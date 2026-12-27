@@ -14,7 +14,10 @@ from app.models.entities import ArtifactType, ArtifactVisibility
 from app.modules.agents.context.told_files import ToldFiles
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor
-from app.services.artifact_registry.registry import ArtifactRegistryService
+from app.services.artifact_registry.registry import (
+    ArtifactLookupError,
+    ArtifactRegistryService,
+)
 from app.services.artifact_registry.signed_urls import GrantVerificationError
 
 from .fakes import FakeBlobStore, FakeGraphProvider
@@ -491,6 +494,19 @@ class TestListForConversation:
                 actor=Actor(org_id=ORG, user_id=USER, run_id="this-run"), conversation_id="conv-1", limit=2, told=told,
             )
         assert reads == 2
+
+    @pytest.mark.parametrize("told", [None, ToldFiles(this_run_only=True, run_ids=frozenset({"this-run"}))])
+    async def test_files_that_cannot_be_read_are_not_an_empty_list(self, told: ToldFiles | None) -> None:
+        service, graph, _ = _make_service()
+
+        async def away(*_: object, raise_on_error: bool = False, **__: object) -> list[dict]:
+            if raise_on_error:
+                raise ConnectionError("the graph is away")
+            return []
+
+        graph.get_documents_paginated = away
+        with pytest.raises(ArtifactLookupError):
+            await service.list_for_conversation(actor=Actor(org_id=ORG, user_id=USER), conversation_id="conv-1", told=told)
 
     async def test_visibility_filter_keeps_artifacts_written_before_the_field_existed(self) -> None:
         """An artifact doc predating `visibility` has no such field, so an
