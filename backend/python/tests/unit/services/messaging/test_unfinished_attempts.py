@@ -38,6 +38,7 @@ from app.services.messaging.redis_streams.indexing_consumer import (
 )
 from app.services.messaging.retry_manager import RetryManager
 from app.services.messaging.worker_loop import WorkerLoop
+from tests.support.log_capture import assert_event_absent, logged_line
 from tests.support.settle import SETTLE_S
 
 pytest.importorskip("fakeredis.aioredis")
@@ -654,8 +655,10 @@ def _unfinished(server: FakeServer) -> Awaitable[int]:
     return RetryManager(LOGGER, redis_client=FakeRedis(server=server)).unfinished_attempts("r1")
 
 
-def _timed_out_levels(caplog: pytest.LogCaptureFixture) -> list[int]:
-    return [r.levelno for r in caplog.records if r.getMessage() == "Task timed out during shutdown"]
+def _assert_timed_out_logged_only_at(caplog: pytest.LogCaptureFixture, level: int) -> None:
+    event = "Task timed out during shutdown"
+    line = logged_line(caplog.records, level, event)
+    assert_event_absent([r for r in caplog.records if r is not line], event)
 
 
 class TestPlannedStop:
@@ -705,7 +708,7 @@ class TestPlannedStop:
         with caplog.at_level(logging.INFO, LOGGER.name):
             await _planned_stop_mid_record(FakeServer(), build, deliver, 1)
 
-        assert _timed_out_levels(caplog) == [logging.INFO]
+        _assert_timed_out_logged_only_at(caplog, logging.INFO)
 
     @pytest.mark.parametrize(("build", "deliver"), BROKERS)
     async def test_a_record_the_stop_cannot_release_is_logged_at_warning(self, build, deliver, tracker, caplog) -> None:
@@ -725,7 +728,7 @@ class TestPlannedStop:
                 consumer._wait_for_active_futures()
             consumer._active_futures.clear()
 
-            assert _timed_out_levels(caplog) == [logging.WARNING]
+            _assert_timed_out_logged_only_at(caplog, logging.WARNING)
 
     @pytest.mark.parametrize(("build", "deliver"), BROKERS)
     async def test_a_record_whose_way_out_hangs_does_not_hold_the_stop(self, build, deliver, caplog) -> None:
