@@ -1000,6 +1000,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(calls[1]?.body).to.deep.equal({
         registrationToken: REGISTRATION_TOKEN,
         seats: 30,
+        paidSeats: 25,
       });
       expect(keyIn(calls[1]?.authorization)).to.deep.equal(current);
     });
@@ -1081,31 +1082,22 @@ describe('licence: trial, development key, purchase and renewal through the bill
       ).to.equal(200);
     });
 
-    it('charges for more seats only against the count the admin was shown', async () => {
+    it('leaves the count the admin was shown to the billing service to check, even for what looks like fewer', async () => {
       const current = signed();
       await installed(current);
-      // 25 were shown; a waiting decrease to 5 has started since, so 10 is now more, and 30 is more than was agreed to.
-      const read = subscriptionAnswer(current);
-      replies['GET /v1/subscription'] = {
-        ...read,
-        body: { ...(read.body as object), seats: 5 },
-      };
-      replies['POST /v1/subscription/seats'] = subscriptionAnswer(current, 10);
-      for (const body of [
-        { seats: 10, paidSeats: 25 },
-        { seats: 30, paidSeats: 25 },
-        { seats: 10 },
-      ]) {
-        const answer = await route('subscription/seats', body);
-        expect(answer.status).to.equal(409);
-        expect(answer.json.reasonCode).to.equal('paid_seats_changed');
-      }
-      expect(calls.map((c) => c.method)).to.deep.equal(['GET', 'GET', 'GET']);
-      const agreed = await route('subscription/seats', {
+      // 25 were shown; a waiting decrease to 5 has started since, which only the billing service knows yet.
+      replies['GET /v1/subscription'] = subscriptionAnswer(current);
+      replies['POST /v1/subscription/seats'] = refusal(
+        409,
+        'PAID_SEATS_CHANGED',
+      );
+      const answer = await route('subscription/seats', {
         seats: 10,
-        paidSeats: 5,
+        paidSeats: 25,
       });
-      expect(agreed.status).to.equal(200);
+      expect(answer.status).to.equal(409);
+      expect(answer.json.reasonCode).to.equal('paid_seats_changed');
+      expect(calls[1]?.body).to.include({ seats: 10, paidSeats: 25 });
     });
 
     it('keeps the seats paid for, to take a decrease back, with more people here than seats', async () => {
