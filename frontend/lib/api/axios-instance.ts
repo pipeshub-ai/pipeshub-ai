@@ -200,6 +200,8 @@ apiClient.interceptors.request.use(
       // No answer: send with the token we have and let the server decide, unless it has run out.
       // The "Reconnecting…" notice says it already: no error toast beside it.
       else if (isTokenExpired(accessToken, 0)) return Promise.reject(sessionUnavailable());
+      // It leaves only now: its success also answers a failure that came during the wait.
+      config.sentAt = nextMoment();
     }
 
     if (accessToken) {

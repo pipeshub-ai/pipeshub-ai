@@ -317,6 +317,30 @@ describe('a read replayed after a 401', () => {
   });
 });
 
+describe('a request that waits for a new token before it is sent', () => {
+  it('counts from when it is sent, so it answers a failure that came during the wait', async () => {
+    let renewed = () => {};
+    refresh.mockImplementation(async () => {
+      await new Promise<void>((resolve) => { renewed = resolve; });
+      signIn();
+      return 'refreshed';
+    });
+    const other = await send({ url: '/jobs' });
+    useAuthStore.setState({ accessToken: jwtExpiringIn(-60, { userId: 'u1', orgId: 'o1' }) });
+    void apiClient.request({ url: '/jobs' }).catch(() => {});
+    await tick();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(sent.length).toBe(1);
+    await other(500, 'Queue full');
+    expect(notices()).toEqual(['Queue full.']);
+    renewed();
+    await tick();
+    expect(sent.length).toBe(2);
+    await sent[1](200);
+    expect(notices()).toEqual([]);
+  });
+});
+
 /** Everything this module holds about the notices, as text, and how much of it there is. */
 const kept = () => keptAboutNotices();
 const entries = () => (JSON.parse(kept()) as [string, unknown[]][]).reduce((n, [, list]) => n + list.length, 0);

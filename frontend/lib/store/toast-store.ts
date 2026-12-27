@@ -584,16 +584,13 @@ export const useToastStore = create<ToastStore>()(
             // A changed variant (e.g. loading -> error) gets the new variant's close button and
             // auto-dismiss, with an explicit duration taking precedence over the default.
             if (toastUpdates.variant) {
-              const newDuration = toastUpdates.duration !== undefined
-                ? toastUpdates.duration
-                : TOAST_DEFAULT_DURATIONS[toastUpdates.variant];
-              toast.duration = newDuration;
+              if (toastUpdates.duration === undefined) toast.duration = TOAST_DEFAULT_DURATIONS[toastUpdates.variant];
               toast.showCloseButton = toastUpdates.showCloseButton ?? (toastUpdates.variant !== 'loading');
+            }
 
-              // A waiting toast's clock starts when it comes up, not now.
-              if (!toast.isWaiting) {
-                scheduleRemoval(id, newDuration, (toastId) => get().removeToast(toastId, 'timeout'), isError(toast));
-              }
+            // A waiting toast's clock starts when it comes up, not now.
+            if ((toastUpdates.variant || toastUpdates.duration !== undefined) && !toast.isWaiting && !toast.isExiting) {
+              scheduleRemoval(id, toast.duration, (toastId) => get().removeToast(toastId, 'timeout'), isError(toast));
             }
           }
         });
@@ -612,8 +609,8 @@ export const useToastStore = create<ToastStore>()(
           scheduleRemoval(id, null, () => {});
           release(id);
           set((state) => {
-            const toast = state.toasts.find((t) => t.id === id);
-            if (toast) toast.isWaiting = true;
+            // Behind those already waiting: the list's order is the order they come up in.
+            state.toasts = [...state.toasts.filter((t) => t.id !== id), { ...changed, isWaiting: true }];
           });
         }
         // What was waiting and has turned into a failure waits no longer; a place this one gave up is taken.

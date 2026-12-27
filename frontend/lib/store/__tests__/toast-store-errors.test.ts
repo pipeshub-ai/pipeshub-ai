@@ -282,3 +282,53 @@ describe('notices with a button and no clock', () => {
     expect(up().sort()).toEqual(['Copied', 'Edited elsewhere']);
   });
 });
+
+describe('a notice changed while others show', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useToastStore.getState().clearAll();
+  });
+  afterEach(() => {
+    useToastStore.getState().clearAll();
+    vi.useRealTimers();
+  });
+
+  it('one that turns into an error with no place free waits behind the errors already waiting', () => {
+    const first = toast.error('One', { duration: 60_000 });
+    const second = toast.error('Two', { duration: 60_000 });
+    toast.error('Three', { duration: 60_000 });
+    const saving = toast.loading('Saving');
+    toast.error('Waited first');
+    toast.update(saving, { variant: 'error', title: 'Waited second' });
+    toast.dismiss(first);
+    expect(shown()).toContain('Waited first');
+    expect(shown()).not.toContain('Waited second');
+    toast.dismiss(second);
+    expect(shown()).toContain('Waited second');
+  });
+
+  it('a new duration alone counts from now, and none keeps it until it is closed', () => {
+    const longer = toast.error('Longer');
+    const kept = toast.error('Kept');
+    vi.advanceTimersByTime(3000);
+    toast.update(longer, { duration: 10_000 });
+    toast.update(kept, { duration: null });
+    vi.advanceTimersByTime(9_999);
+    expect(shown().sort()).toEqual(['Kept', 'Longer']);
+    vi.advanceTimersByTime(1);
+    expect(shown()).toEqual(['Kept']);
+    vi.advanceTimersByTime(60_000);
+    expect(shown()).toEqual(['Kept']);
+  });
+
+  it('a new duration alone does not start the clock of one still waiting', () => {
+    const shownOnes = ['One', 'Two', 'Three'].map((title) => toast.error(title, { duration: 60_000 }));
+    const waiting = toast.error('Waiting');
+    toast.update(waiting, { duration: 2000 });
+    vi.advanceTimersByTime(5000);
+    toast.dismiss(shownOnes[0]);
+    expect(shown()).toContain('Waiting');
+    vi.advanceTimersByTime(2000);
+    expect(shown()).not.toContain('Waiting');
+  });
+});
