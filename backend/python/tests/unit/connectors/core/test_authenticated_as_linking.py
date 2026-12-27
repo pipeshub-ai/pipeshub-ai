@@ -27,6 +27,7 @@ from app.connectors.core.base.data_processor.source_accounts import (
 )
 from app.models.entities import User
 from app.services.notification.types import NotificationSeverity, NotificationType
+from tests.support.log_capture import assert_not_logged, logged_line
 
 CONNECTOR = "jira-1"
 CREATED_BY = "creator-user-id"
@@ -871,6 +872,23 @@ class TestRegisterAuthenticatedSourceUser:
 
         conn.logger.warning.assert_called_once()
         conn.data_entities_processor.unlink_authenticator.assert_not_called()
+
+    async def test_a_source_user_that_is_not_created_is_logged_without_its_address(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The store skips the user write for a connector being deleted, so the read after it finds nobody."""
+        tx = _tx_store()
+        conn = self._connector()
+        conn.data_entities_processor = _processor(tx)
+        conn.logger = conn.data_entities_processor.logger = logging.getLogger("t.linking")
+
+        with caplog.at_level(logging.DEBUG, "t.linking"):
+            await self._register(conn, listing=_listing("a@corp.com"))
+
+        tx.batch_upsert_app_users.assert_awaited_once()
+        tx.upsert_authenticated_as.assert_not_called()
+        logged_line(caplog.records, logging.WARNING, "Could not create the source user", CONNECTOR)
+        assert_not_logged(caplog.records, "darshan@pipeshub.com")
 
     async def test_an_unlink_that_fails_is_logged_not_raised(self) -> None:
         from app.connectors.core.base.connector.connector_service import BaseConnector

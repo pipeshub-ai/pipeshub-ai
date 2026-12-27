@@ -20,6 +20,8 @@ interface SearchResultCardProps {
   /** A name on the card was clicked: narrow the results to that person. */
   onPickAuthor?: (person: RecordPerson) => void;
   onPickModifier?: (person: RecordPerson) => void;
+  /** Shown under the card's own badges. */
+  extras?: React.ReactNode;
 }
 
 export function SearchResultCard({
@@ -28,6 +30,7 @@ export function SearchResultCard({
   onPreview,
   onPickAuthor,
   onPickModifier,
+  extras,
 }: SearchResultCardProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -240,6 +243,7 @@ export function SearchResultCard({
           </>
         )}
       </Flex>
+      {extras}
     </Flex>
   );
 }

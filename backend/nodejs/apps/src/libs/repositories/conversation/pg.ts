@@ -2868,7 +2868,9 @@ export class PgConversationRepository
     id: string,
     actor: SessionActor,
     settleMs: number = ACTIVE_RUN_SETTLE_MS,
+    lookup: Pick<SessionLookup, 'editionFilter'> = {},
   ): Promise<RunReservation | null> {
+    refuseEditionFilter(lookup.editionFilter);
     const oid = oidOf(id);
     if (!oid) return null;
     const deadline = Date.now() + settleMs;
@@ -3848,11 +3850,14 @@ export class PgConversationRepository
         parts: unknown[] | null;
         sources_read: unknown;
       }>(
-        `/* pipeshub:conversation.list_steps_of_runs */ SELECT m.harness->>'runId' AS run_id, m.removed_at IS NOT NULL AS removed,
-            ${STEPS_OF_ROW} AS parts, m.harness->'sourcesRead' AS sources_read
+        SQL(
+          `/* pipeshub:conversation.list_steps_of_runs */ SELECT m.harness->>'runId' AS run_id, m.removed_at IS NOT NULL AS removed,
+            @{STEPS} AS parts, m.harness->'sourcesRead' AS sources_read
           FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = $2::text AND m.message_type IN ('bot_response', 'error')
             AND m.harness->>'runId' = ANY($3::text[])`,
+          { STEPS: STEPS_OF_ROW },
+        ),
         [k.orgId, session, runIds],
       );
       return rows.map((r) => ({

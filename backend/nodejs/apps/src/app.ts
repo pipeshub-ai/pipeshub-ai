@@ -279,6 +279,11 @@ import { createArtifactsRouter } from './modules/artifacts/routes/artifacts.rout
 import { createMCPRouter } from './modules/mcp/routes/mcp.routes';
 import { mcpJsonBodyParser } from './modules/mcp/middlewares/mcp-body.middleware';
 import { releaseOnClientClose } from './libs/utils/release-on-close';
+import {
+  MAX_SLACK_EVENT_BODY_BYTES,
+  declaresOversizedSlackEvent,
+  refuseOversizedSlackEvent,
+} from './integrations/slack-bot/src/utils/event-body';
 // Side-effect import: registers edition-specific Redis providers for this process.
 import './redisProviders';
 import { EncryptionService } from './libs/encryptor/encryptor';
@@ -2024,9 +2029,24 @@ export class Application {
         slackEventsRateLimitPerMinute(),
       ),
       (req, res) => {
+        let refused = false;
+        const refuse = (): void => {
+          refused = true;
+          this.logger.warn('Slack event refused: body too large', {
+            max_body_bytes: MAX_SLACK_EVENT_BODY_BYTES,
+          });
+          // The bot may have answered before the whole body arrived: then only the connection is left to close.
+          if (res.headersSent) req.destroy();
+          else refuseOversizedSlackEvent(req, res);
+        };
+        if (declaresOversizedSlackEvent(req)) {
+          refuse();
+          return;
+        }
         // A reset errors both proxyReq and proxyRes: log and close once.
         const fail = (err: Error): void => {
-          if (res.destroyed) return;
+          // Refusing a body destroys proxyReq, which reports that as an error.
+          if (refused || res.destroyed) return;
           this.logger.error('Slack events proxy error', { error: err.message });
           if (res.headersSent) res.destroy();
           else res.status(502).json({ error: 'Slack bot service unavailable' });
@@ -2055,6 +2075,15 @@ export class Application {
           if (!res.writableFinished && !proxyReq.destroyed) proxyReq.destroy();
         });
 
+        // A chunked body declares no length. Counted ahead of the pipe, so the bot never gets more than the limit.
+        let received = 0;
+        req.on('data', (chunk: Buffer) => {
+          received += chunk.length;
+          if (refused || received <= MAX_SLACK_EVENT_BODY_BYTES) return;
+          req.unpipe(proxyReq);
+          proxyReq.destroy();
+          refuse();
+        });
         req.pipe(proxyReq);
       },
     );
