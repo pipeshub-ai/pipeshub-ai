@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { LocalSyncJournal } from '../persistence/journal';
+import { directChildPath, LocalSyncJournal } from '../persistence/journal';
 
 function withTempDir(run: (dir: string) => void): void {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-sync-journal-'));
@@ -231,5 +231,50 @@ test('every journal file path stays directly inside the journal directory', () =
     journal.setMeta(id, { connectorName: 'n' });
     assert.equal(journal.getMeta(id)?.connectorName, 'n');
     assert.deepEqual(journal.listConnectorIds(), [id]);
+  });
+});
+
+test('directChildPath accepts only a name that is its own file in the directory', () => {
+  const cases = [
+    {
+      impl: path.posix,
+      base: '/data/journal',
+      rejected: ['', '.', '..', '../x', '../journal-other/x', 'sub/x', 'sub/../x', './x', 'x/', '/etc/passwd', '/data/journal/x'],
+    },
+    {
+      impl: path.win32,
+      base: 'C:\\data\\journal',
+      rejected: [
+        '', '.', '..', '..\\x', '../x', '..\\journal-other\\x', 'sub\\x', 'sub/x', 'C:\\x', 'D:\\x', '\\\\host\\share\\x',
+        // A drive prefix is dropped when it is the directory's own drive, so this would name x.meta.json.
+        'C:x.meta.json', 'c:x.meta.json', 'D:x.meta.json', 'C:..\\x',
+      ],
+    },
+  ];
+  for (const { impl, base, rejected } of cases) {
+    for (const name of rejected) {
+      assert.throws(() => directChildPath(base, name, impl), /inside the journal directory/, JSON.stringify(name));
+    }
+    for (const name of ['x.meta.json', '..x.jsonl', '...meta.json', 'connector-abc_1.2.cursor.json']) {
+      assert.equal(directChildPath(base, name, impl), `${base}${impl.sep}${name}`);
+    }
+  }
+});
+
+test('files written by an earlier version still open under the same names', () => {
+  withTempDir((dir) => {
+    const id = '0b9f1c52-6d0e-4a57-9c53-2f1f0f9f7c11';
+    const write = (name: string, value: unknown) => fs.writeFileSync(`${dir}/${name}`, `${JSON.stringify(value)}\n`);
+    write(`${id}.meta.json`, { connectorId: id, rootPath: '/r' });
+    write(`${id}.jsonl`, { batchId: 'b1', status: 'pending' });
+    write(`${id}.cursor.json`, { lastAckBatchId: null, lastRecordedBatchId: 'b1' });
+
+    const journal = new LocalSyncJournal(dir);
+    assert.deepEqual(journal.listConnectorIds(), [id]);
+    assert.equal(journal.getMeta(id)?.rootPath, '/r');
+    assert.deepEqual(journal.getPendingOrFailedBatches(id).map((b) => b.batchId), ['b1']);
+    assert.equal(journal.readCursor(id).lastRecordedBatchId, 'b1');
+    journal.removeConnector(id);
+    assert.deepEqual(fs.readdirSync(dir), []);
   });
 });

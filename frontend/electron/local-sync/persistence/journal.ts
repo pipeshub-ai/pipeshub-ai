@@ -112,6 +112,29 @@ function writeFileAtomic(filePath: string, content: string): void {
   fs.renameSync(tmp, filePath);
 }
 
+/**
+ * The path of `fileName` directly inside `baseDir`. Throws unless the resolved
+ * file is a child of `baseDir` under exactly that name. The name has to match
+ * because Windows reads `C:x.json` as "x.json on drive C:", so two different
+ * names could otherwise reach the same file. `pathImpl` lets a test check the
+ * Windows rules on any platform.
+ */
+export function directChildPath(
+  baseDir: string,
+  fileName: string,
+  pathImpl: Pick<typeof path.posix, 'resolve' | 'relative' | 'dirname'> = path,
+): string {
+  const base = pathImpl.resolve(baseDir);
+  // Safe: the check below rejects any name that does not resolve to that same name directly inside `base`.
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
+  const target = pathImpl.resolve(base, fileName);
+  const rel = pathImpl.relative(base, target);
+  if (!rel || rel === '..' || rel !== fileName || pathImpl.dirname(rel) !== '.') {
+    throw new Error(`journal file name must stay inside the journal directory: ${JSON.stringify(fileName)}`);
+  }
+  return target;
+}
+
 export class LocalSyncJournal {
   private baseDir: string;
 
@@ -120,27 +143,9 @@ export class LocalSyncJournal {
     ensureDir(this.baseDir);
   }
 
-  /**
-   * The one place a journal file path is built. The name must be a single
-   * file name, and the resolved path must stay directly inside the journal
-   * directory; anything else throws instead of naming a file elsewhere.
-   */
+  /** The one place a journal file path is built. */
   private fileInBaseDir(fileName: string): string {
-    const base = path.resolve(this.baseDir);
-    // Safe: the checks below reject any name that resolves outside `base` or into a subfolder of it.
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
-    const target = path.resolve(base, fileName);
-    const rel = path.relative(base, target);
-    if (
-      !rel
-      || rel === '..'
-      || rel.startsWith(`..${path.sep}`)
-      || path.isAbsolute(rel)
-      || path.dirname(rel) !== '.'
-    ) {
-      throw new Error(`journal file name must stay inside the journal directory: ${JSON.stringify(fileName)}`);
-    }
-    return target;
+    return directChildPath(this.baseDir, fileName);
   }
 
   getJournalPath(connectorId: string): string {
