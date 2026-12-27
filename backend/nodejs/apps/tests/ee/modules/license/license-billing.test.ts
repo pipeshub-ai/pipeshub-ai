@@ -13,14 +13,19 @@ import type { AddressInfo } from 'net';
 import sinon from 'sinon';
 import { PUBLIC_URL_ENV } from '../../../../src/ee/modules/license/license-binding';
 import {
+  collectPurchases,
   createLicenseRouter,
   encryptedLicenseStore,
   encryptedUpdate,
+  FIRST_REPORT_RECHECK_MS,
+  startLicenseCheck,
+  stopLicenseCheck,
 } from '../../../../src/ee/modules/license/license-boot';
 import {
   BILLING_URL_ENV,
   changeSeats,
   CHECKOUT_KEY,
+  COLLECT_FOR_MS,
   EMAIL_TOKEN_KEY,
   REFRESH_RETRY_MS,
   REGISTRATION_KEY,
@@ -35,10 +40,12 @@ import {
 import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/license-keys';
 import {
   CLOCK_KEY,
+  INSTALL_AFFECTED_KEY,
   installedLicenses,
   installId,
   LICENSE_FILES_KEY,
   licenseNow,
+  licenseStatus,
   setInstallId,
   type LicenseStore,
 } from '../../../../src/ee/modules/license/license.service';
@@ -1202,6 +1209,131 @@ describe('licence: trial, development key, purchase and renewal through the bill
           )
         ).outcome,
       ).to.equal('unchanged');
+    });
+  });
+
+  it('a new install learns within seconds that it needs no upgrade grace, not at the next five-minute check', async () => {
+    const clock = sinon.useFakeTimers({
+      now: Date.now(),
+      toFake: ['Date', 'setInterval', 'clearInterval'],
+    });
+    const settle = () =>
+      new Promise<void>((resolve) => setTimeout(resolve, 50));
+    try {
+      // The first check fails, so no upgrade record is written: it goes on looking.
+      const read = sinon.stub(store, 'read').rejects(new Error('not up yet'));
+      startLicenseCheck(store);
+      await settle();
+      clock.tick(FIRST_REPORT_RECHECK_MS);
+      await settle();
+      read.restore();
+      clock.tick(FIRST_REPORT_RECHECK_MS);
+      await settle();
+      expect((await licenseStatus(store)).upgradeGrace).to.deep.include({
+        affected: null,
+      });
+      // The connectors start after this process, and report.
+      await store.write(INSTALL_AFFECTED_KEY, {
+        affected: false,
+        checkedAt: new Date().toISOString(),
+      });
+      clock.tick(FIRST_REPORT_RECHECK_MS);
+      await settle();
+      expect((await licenseStatus(store)).upgradeGrace).to.deep.equal({
+        endsAt: null,
+        affected: false,
+      });
+      // It has its answer: only the regular check goes on.
+      clock.tick(FIRST_REPORT_RECHECK_MS);
+      await settle();
+      expect(clock.countTimers()).to.equal(1);
+    } finally {
+      stopLicenseCheck();
+      clock.restore();
+    }
+  });
+
+  describe('a purchase whose buyer never came back', () => {
+    const PAID = `/v1/checkouts/${CHECKOUT}`;
+    const NOW = new Date();
+    const started = (ageMs: number) =>
+      store.write(CHECKOUT_KEY, {
+        checkouts: [
+          {
+            checkoutId: CHECKOUT,
+            pollToken: POLL_TOKEN,
+            startedAt: new Date(NOW.getTime() - ageMs).toISOString(),
+          },
+        ],
+      });
+    const answer = (status: string, license: unknown = null): Answer => ({
+      status: 200,
+      body: { status, license, emailedTo: null, revoked: false },
+    });
+    const polls = (): number => calls.filter((c) => c.path === PAID).length;
+    const collect = (after = 0): Promise<void> =>
+      collectPurchases(store, new Date(NOW.getTime() + after));
+    beforeEach(registered);
+
+    it('installs its key at the next check once paid, and still answers a buyer who comes back days later', async () => {
+      await started(60_000);
+      replies[`GET ${PAID}`] = answer('open');
+      await collect();
+      expect(await installedLicenses(store)).to.deep.equal([]);
+      const key = signed();
+      replies[`GET ${PAID}`] = answer('paid', key);
+      await collect(5 * 60_000);
+      expect((await installedLicenses(store)).map((l) => l.file)).to.deep.equal(
+        [key],
+      );
+      await collect(5 * DAY_MS);
+      expect(polls()).to.equal(2);
+      // The return page, open since the bank debit was started, asks again.
+      const back = await route('checkout/poll', { checkoutId: CHECKOUT });
+      expect([back.status, back.json.checkout]).to.deep.equal([200, 'paid']);
+      expect(await store.read(CHECKOUT_KEY)).to.deep.equal({ checkouts: [] });
+    });
+
+    it('waits for a bank debit once an hour, and gives up after two weeks', async () => {
+      await started(DAY_MS);
+      replies[`GET ${PAID}`] = answer('processing');
+      await collect();
+      await collect(5 * 60_000);
+      expect(polls()).to.equal(1);
+      await collect(REFRESH_RETRY_MS);
+      expect(polls()).to.equal(2);
+      await collect(COLLECT_FOR_MS);
+      expect(polls()).to.equal(2);
+    });
+
+    it('stops asking about one that closed unpaid', async () => {
+      await started(60_000);
+      replies[`GET ${PAID}`] = answer('expired');
+      await collect();
+      await collect(5 * 60_000);
+      expect(polls()).to.equal(1);
+    });
+
+    it('keeps the checkout when the billing service fails or its key is refused, and tries again an hour later', async () => {
+      await started(60_000);
+      await collect();
+      await collect(5 * 60_000);
+      expect(polls()).to.equal(1);
+      replies[`GET ${PAID}`] = answer(
+        'paid',
+        signed({}, generateKeyPairSync('ed25519').privateKey),
+      );
+      await collect(REFRESH_RETRY_MS);
+      expect(await installedLicenses(store)).to.deep.equal([]);
+      const key = signed();
+      replies[`GET ${PAID}`] = answer('paid', key);
+      await collect(2 * REFRESH_RETRY_MS);
+      expect(await installedLicenses(store)).to.have.length(1);
+    });
+
+    it('calls nobody when no purchase was started here', async () => {
+      await collect();
+      expect(calls).to.deep.equal([]);
     });
   });
 
