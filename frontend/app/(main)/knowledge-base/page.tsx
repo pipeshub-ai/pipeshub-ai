@@ -3569,10 +3569,11 @@ function KnowledgeBasePageContent() {
         }}
       >
         {/* KB Header - mode-aware; shown in collections mode when browsing a node,
-            listing all collections, or when filters/search are active (even with 0 results) */}
+            listing all collections, or when filters/search are active (even with 0 results). A view refused
+            as too large keeps it: its message says to search. */}
         {(isAllRecordsMode
           ? (allRecordsBreadcrumbs && allRecordsBreadcrumbs.length > 0)
-          : ((nodeId && tableData?.breadcrumbs) ||
+          : ((nodeId && (tableData?.breadcrumbs || collectionRefused)) ||
             (!nodeId &&
               hasCollections &&
               ((tableData?.items?.length ?? 0) > 0 || hasActiveFilters || hasSearchQuery || isSearchOpen)))) && (
@@ -3661,7 +3662,8 @@ function KnowledgeBasePageContent() {
               ? allRecordsTableError
               : (tableDataError ?? (showCollectionsListError ? t('kb.collectionsLoadFailed', { action: t('action.tryAgain') }) : null))
           }
-          errorRetryable={!(isAllRecordsMode ? allRecordsRefused : collectionRefused)}
+          // The refusal counts only with its own error: the list of collections can fail for another reason once the refused view is left.
+          errorRetryable={!(isAllRecordsMode ? allRecordsRefused : collectionRefused && tableDataError !== null)}
           preparing={!!(isAllRecordsMode ? allRecordsTableData : tableData)?.preparing}
           pagination={isAllRecordsMode ? allRecordsTableData?.pagination : tableData?.pagination}
           permissions={isAllRecordsMode ? allRecordsTableData?.permissions : tableData?.permissions}
