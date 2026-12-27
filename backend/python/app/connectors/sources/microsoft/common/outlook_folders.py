@@ -47,6 +47,7 @@ from app.models.entities import AppUser, FileRecord, RecordType, SourcePerson
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.microsoft.microsoft import MSGraphClient
+from app.sources.client.microsoft.send_safe_middleware import ONE_MAILBOX
 from app.sources.client.resilience import ResiliencePolicy
 from app.utils.error_class import classify_error, log_failure, log_skipped_part
 from app.utils.logging_fields import log_event
@@ -184,7 +185,8 @@ def cap_mailbox_calls(client: MSGraphClient, app_id: str, connector_id: str) -> 
     """Keep the mail calls ``client`` has in flight on one mailbox within what Outlook serves at once.
 
     A call holds its slot from before it is paced until its body is read or closed, the SDK's retries
-    included. ``app_id`` is the Microsoft app's client id: Outlook counts per app and mailbox.
+    included, so a mailbox that answers 429 holds back only itself. ``app_id`` is the Microsoft app's
+    client id: Outlook counts per app and mailbox.
     Shortcuts: the cap is per event loop, and a mailbox read by its address (a shared one) counts apart from the
     same mailbox read by its owner's object id, which only a wider directory permission could match up. So several
     processes, or such a pair, can still exceed it together; the SDK's retries and the indexer's deferral handle
@@ -203,6 +205,7 @@ def cap_mailbox_calls(client: MSGraphClient, app_id: str, connector_id: str) -> 
         mailbox = _request_mailbox(request.url.path)
         slot = None
         if mailbox is not None:
+            request.extensions[ONE_MAILBOX] = True
             slot = await _take_mailbox_slot(app_id, own_mailbox if mailbox == "me" else mailbox)
         try:
             response = await send(request, stream=stream, **kwargs)
