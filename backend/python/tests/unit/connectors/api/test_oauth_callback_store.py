@@ -317,12 +317,92 @@ async def test_a_failed_exchange_does_not_undo_what_was_saved_while_it_ran(
     body = await world.callback()
 
     assert (body["success"], body["error"]) == (False, "server_error")
-    assert "Another sign-in finished or replaced this one" in body["error_message"]
+    assert "check that the right account is connected" in body["error_message"]
     saved = world.kv.saved()
     assert {name: saved[name] for name in meanwhile} == meanwhile
     # The connector is the other sign-in's now: this one's failure does not sign it out.
     assert (world.graph.flags, world.graph.doc["isAuthenticated"]) == ([], True)
     failure_line(caplog.records, EVENT, "bad_request", logging.WARNING)
+
+
+@pytest.mark.parametrize("finishes", ["before the connector is read", "after its sign-in is checked"])
+async def test_a_sign_in_that_finishes_after_the_failed_one_is_recorded_stays_signed_in(
+    world: World, monkeypatch: pytest.MonkeyPatch, finishes: str,
+) -> None:
+    """The failed code is noted while its sign-in is still the current one; a newer sign-in then finishes before the
+    connector is marked signed out."""
+    _exchange(monkeypatch, lambda _n: _refused())
+    failed = []
+
+    async def newer_sign_in() -> None:
+        if failed:
+            return
+        failed.append(True)
+        await world.config.update_config(
+            CONFIG_PATH, lambda current: {**current, "credentials": NEW, "oauth": {"used_codes": ["newer-code"]}})
+        world.graph.doc.update({"isAuthenticated": True, "updatedAtTimestamp": 2})
+
+    if finishes == "before the connector is read":
+        mark = oauth_service.OAuthProvider._mark_code_used
+
+        async def marked(self: oauth_service.OAuthProvider, oauth_data: dict[str, Any]) -> bool:
+            current = await mark(self, oauth_data)
+            await newer_sign_in()
+            return current
+
+        monkeypatch.setattr(oauth_service.OAuthProvider, "_mark_code_used", marked)
+    else:
+        def late(write: Any) -> Any:  # noqa: ANN401
+            async def written(*args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+                await newer_sign_in()
+                return await write(*args, **kwargs)
+
+            return written
+
+        for name in ("update_node_fields_if", "update_node"):
+            monkeypatch.setattr(world.graph, name, late(getattr(world.graph, name)))
+
+    assert (await world.callback())["success"] is False
+    assert failed
+    assert (world.graph.flags, world.graph.doc["isAuthenticated"]) == ([], True)
+    assert world.kv.saved()["credentials"] == NEW
+
+
+async def test_a_crash_after_the_save_signs_out_only_while_that_sign_in_is_the_stored_one(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two finished sign-ins both leave no state behind: their used codes tell them apart."""
+    _exchange(monkeypatch, _new_token)
+    newer = {"access_token": "at-newer", "refresh_token": "rt-newer"}
+
+    async def crash(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        await world.config.update_config(
+            CONFIG_PATH, lambda current: {**current, "credentials": newer, "oauth": {"used_codes": ["newer-code"]}})
+        raise RuntimeError("crash")
+
+    monkeypatch.setattr(routes, "notify_connector_permissions_changed", crash)
+
+    assert (await world.callback())["success"] is False
+    assert world.kv.saved()["credentials"] == newer
+    assert (world.graph.flags, world.graph.doc["isAuthenticated"]) == ([True], True)
+
+
+async def test_an_unrelated_change_of_the_connector_does_not_keep_a_failed_sign_in_signed_in(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _exchange(monkeypatch, lambda _n: _refused())
+    write, changed = world.graph.update_node_fields_if, []
+
+    async def renamed_once(*args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        if not changed:
+            changed.append(True)
+            world.graph.doc.update({"name": "renamed", "updatedAtTimestamp": 2})
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(world.graph, "update_node_fields_if", renamed_once)
+
+    assert (await world.callback())["success"] is False
+    assert (world.graph.flags, world.graph.doc["isAuthenticated"], world.graph.doc["name"]) == ([False], False, "renamed")
 
 
 async def test_a_failed_exchange_whose_store_cannot_say_who_signed_in_last_signs_nobody_out(

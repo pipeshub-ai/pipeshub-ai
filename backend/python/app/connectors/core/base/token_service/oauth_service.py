@@ -410,6 +410,9 @@ class OAuthProvider:
         # Set when a callback repeats one whose exchange was already saved: the sign-in fields stored then, which
         # describe the tokens returned (this call's ``sign_in_fields`` were never written).
         self.replayed_sign_in: Optional[dict[str, Any]] = None
+        # The record's sign-in (state and used codes) as the last callback read or left it: while the record still holds
+        # exactly this, no other sign-in took its place.
+        self.stored_sign_in: dict[str, Any] = {}
         # Where the record at ``credentials_path`` keeps its refresh token, for a record that keeps it elsewhere than
         # ``credentials.refresh_token``: the refresh is stored only while the record still holds the token it used.
         self._refresh_token_of = refresh_token_of or stored_refresh_token
@@ -787,6 +790,7 @@ class OAuthProvider:
         config = await read_oauth_config(self.configuration_service, self.credentials_path)
 
         oauth_data = config.get('oauth', {}) or {}
+        self.stored_sign_in = oauth_data  # the same object: a code marked as used below is in it
         stored_state = oauth_data.get("state")
 
         used_codes = oauth_data.get("used_codes", [])
@@ -850,6 +854,7 @@ class OAuthProvider:
             raise OAuthStoreUnavailableError("The OAuth credentials could not be saved") from e
         if not saved:
             raise OAuthStoreUnavailableError("The OAuth credentials could not be saved")
+        self.stored_sign_in = exchanged['oauth']
         return token
 
     async def _claim_code(self, code: str) -> None:
