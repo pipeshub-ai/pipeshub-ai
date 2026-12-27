@@ -320,6 +320,7 @@ class FakeEntitiesProcessor:
         self.active_users: list[Any] = []
         self.inactive_users: list[Any] = []  # stored users who cannot sign in; their grants are still read
         self.account_grants: set[tuple[str, str]] = set()  # (external id, email) granted to a source account, not a user
+        self.fail_active_users = False
         self.deleted: list[str] = []
         self.metadata_updates: list[Any] = []
         self.content_updates: list[Any] = []
@@ -482,7 +483,8 @@ class FakeEntitiesProcessor:
         group = await self.get_record_group_by_external_id(connector_id, external_group_id)
         if group is None:
             return []
-        return [r for r in self.records.values() if getattr(r, "external_record_group_id", None) == external_group_id
+        return [r for r in sorted(self.records.values(), key=lambda r: r.id)
+                if getattr(r, "external_record_group_id", None) == external_group_id
                 and getattr(r, "connector_id", None) == connector_id and matches_visibility(r, visibility)
                 and (after_key is None or r.id > after_key)][:limit]
 
@@ -563,7 +565,12 @@ class FakeEntitiesProcessor:
     async def get_placeholder_records(self, connector_id: str, *_: object, **__: object) -> list[Any]:
         return [r for r in self.records.values() if getattr(r, "is_placeholder", False)]
 
-    async def get_all_active_users(self) -> list[Any]:
+    async def get_all_active_users(self, *, raise_on_error: bool = False) -> list[Any]:
+        if self.fail_active_users:
+            # As the store: the failure is logged and answered [] unless asked to raise.
+            if raise_on_error:
+                raise RuntimeError("graph unavailable while reading the active users")
+            return []
         return list(self.active_users)
 
     async def get_user_by_user_id(self, user_id: str, **_: object) -> object | None:
@@ -890,6 +897,11 @@ class FakeSyncPointStore:
 
     async def delete_sync_point(self, key: str) -> None:
         self.sync_points.pop(key, None)
+
+    def prepare_full_sync(self) -> None:
+        """What a full sync's preparation deletes (``delete_sync_points_by_connector_id``): every sync point but those stored
+        with ``keepOnFullSync``."""
+        self.sync_points = {k: v for k, v in self.sync_points.items() if v.get("keepOnFullSync") is True}
 
     def value(self, key_suffix: str) -> dict[str, Any] | None:
         matches = [v for k, v in self.sync_points.items() if k.endswith(key_suffix)]
