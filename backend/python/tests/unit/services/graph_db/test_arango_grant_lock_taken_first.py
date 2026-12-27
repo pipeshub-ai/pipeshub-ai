@@ -17,6 +17,7 @@ from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.services.graph_db.arango import arango_http_provider as module
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.grant_locks import retried_work, work
+from app.services.graph_db.conditions import EQ, Cond
 from tests.support.log_capture import logged_line
 
 HELD = Exception('Query failed (status=409): {"errorNum":1200,"errorMessage":"AQL: timeout waiting to lock key"}')
@@ -204,3 +205,43 @@ async def test_a_transaction_that_cannot_write_the_lock_documents_begins_as_it_i
         module._LOCKS_LOST.set((work(), frozenset({"apps/a1"})))
         assert await provider.begin_transaction(["records"], ["records"]) == "t1"
     provider.http_client.execute_aql.assert_not_awaited()
+
+
+async def _mark_deleting(p: ArangoHTTPProvider, collection: str = "apps") -> list[str]:
+    return await p.update_nodes_if(collection, {"a1": {"status": "DELETING"}}, [Cond("status", EQ, "SYNCING")])
+
+
+async def test_a_conditional_write_of_an_app_asks_again_in_new_transactions_while_a_sync_holds_it(provider: ArangoHTTPProvider) -> None:
+    """Well past the six tries it had: a sync's slice holds the document for many seconds."""
+    provider.http_client.execute_aql = AsyncMock(side_effect=[*[HELD] * 200, ["a1"]])
+    provider.http_client.begin_transaction = AsyncMock(side_effect=[f"t{n}" for n in range(1, 300)])
+
+    assert await _mark_deleting(provider) == ["a1"]
+
+    assert [c.kwargs["txn_id"] for c in provider.http_client.execute_aql.await_args_list] == [f"t{n}" for n in range(1, 202)]
+    assert [c.args[0] for c in provider.http_client.abort_transaction.await_args_list] == [f"t{n}" for n in range(1, 201)]
+    provider.http_client.commit_transaction.assert_awaited_once_with("t201")
+    waits = [c.args[0] for c in module.asyncio.sleep.await_args_list]
+    assert max(waits) <= 0.03, "the sync leaves the document free for some 50 ms: a longer wait misses it"
+
+
+async def test_a_conditional_write_of_an_app_gives_up_past_the_request_wait(provider: ArangoHTTPProvider, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "_REQUEST_LOCK_WAIT_SECONDS", 0.0)
+    provider.http_client.execute_aql = AsyncMock(side_effect=[HELD])
+    with pytest.raises(Exception, match="1200"):
+        await _mark_deleting(provider)
+    provider.http_client.abort_transaction.assert_awaited_once_with("t1")
+    provider.http_client.commit_transaction.assert_not_awaited()
+
+
+async def test_a_conditional_write_of_an_app_raises_any_other_failure_at_once(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = AsyncMock(side_effect=[OTHER])
+    with pytest.raises(Exception, match="1579"):
+        await _mark_deleting(provider)
+    provider.http_client.abort_transaction.assert_awaited_once_with("t1")
+
+
+async def test_a_conditional_write_of_a_record_stays_one_statement_of_its_own(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = AsyncMock(side_effect=[HELD, ["a1"]])
+    assert await _mark_deleting(provider, "records") == ["a1"]
+    provider.http_client.begin_transaction.assert_not_awaited()

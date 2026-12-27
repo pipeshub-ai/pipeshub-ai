@@ -668,6 +668,11 @@ _LOCK_CHECK_AQL = f"""
 # The note is the unit of work's (``grant_locks.retried_work``) and only its next attempt reads it: other work of the task is not held up.
 _LOCKS_LOST: ContextVar[tuple[object, frozenset[str]] | None] = ContextVar("arango_locks_lost", default=None)
 _LOCK_WAIT_SECONDS = 60.0
+# A request that writes a lock document itself (a delete marks its connector) gets it between two transactions of the connector's sync. They
+# leave it free for some 50 ms, so it is asked for every ``_LOCK_POLL_FIRST``, in a stream transaction: a single statement waits up to a second
+# in the server and is not woken by the holder's commit, so it sat through most of those gaps. Under the 60 s that a proxy or client commonly
+# allows, so the caller still gets the answer.
+_REQUEST_LOCK_WAIT_SECONDS = 45.0
 _LOCK_WAIT_LOGGED = 5.0      # a lock-first wait past this is said once, when it ends
 _TRACKED_GRANT_TRANSACTIONS = 4096
 _LOCK_POLL_FIRST = 0.02
@@ -3090,9 +3095,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
     def _forget_held(self, transaction: str) -> None:
         self.__dict__.get("_grant_locks_held", {}).pop(transaction, None)
 
-    async def _in_grant_transaction(self, writes: Sequence[str], run: Callable[[str], Awaitable[_T]]) -> _T:
+    async def _in_grant_transaction(self, writes: Sequence[str], run: Callable[[str], Awaitable[_T]], *,
+                                    wait_seconds: float = _LOCK_WAIT_SECONDS, poll_max: float = _LOCK_POLL_MAX) -> _T:
         """``run`` in a transaction of its own that may write ``writes`` and the lock documents, committed; begun again after a
-        conflict (another writer holds a lock ``run`` takes first, or committed after this one began), for up to ``_LOCK_WAIT_SECONDS``."""
+        conflict (another writer holds a lock ``run`` takes first, or committed after this one began), for up to ``wait_seconds``."""
         began = time.monotonic()
         delay = _LOCK_POLL_FIRST
         while True:
@@ -3106,11 +3112,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             except Exception as exc:
                 with contextlib.suppress(Exception):
                     await self.rollback_transaction(txn)
-                if not _is_write_conflict(exc) or time.monotonic() + delay > began + _LOCK_WAIT_SECONDS:
+                if not _is_write_conflict(exc) or time.monotonic() + delay > began + wait_seconds:
                     self._said_lock_wait(began, 0, taken=False)
                     raise
                 await asyncio.sleep(delay * random.uniform(0.5, 1.5))
-                delay = min(delay * 2, _LOCK_POLL_MAX)
+                delay = min(delay * 2, poll_max)
 
     async def _begin(self, read: list[str], write: list[str]) -> str:
         try:
@@ -9654,8 +9660,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         bind_vars.update({"@collection": collection, "keys": list(updates_by_key),
                           "updates": {k: dict(waiting_marked(collection, v)) for k, v in updates_by_key.items()}})
         newline = "\n                "
-        rows = await self._retry_write_conflicts(
-            lambda: self.http_client.execute_aql(
+
+        async def write(txn: str | None = None) -> list | None:
+            return await self.http_client.execute_aql(
                 f"""
                 FOR doc IN @@collection
                     FILTER doc._key IN @keys
@@ -9664,10 +9671,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     {_aql_bump_typed_record(collection)}
                     RETURN NEW._key
                 """,
-                bind_vars=bind_vars,
-            ),
-            None,
-        )
+                bind_vars=bind_vars, txn_id=txn,
+            )
+
+        if collection in (CollectionNames.APPS.value, CollectionNames.ORGS.value):      # the grant locks' documents
+            rows = await self._in_grant_transaction([], write, wait_seconds=_REQUEST_LOCK_WAIT_SECONDS, poll_max=_LOCK_POLL_FIRST)
+        else:
+            rows = await self._retry_write_conflicts(write, None)
         return list(rows or [])
 
     async def compare_and_set_nodes(
