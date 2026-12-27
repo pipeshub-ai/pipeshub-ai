@@ -2834,6 +2834,11 @@ th code {
   }
   /* Segment items are wider than 44px, so growing them never reaches a neighbour; checkboxes
      sit alone at the start of a row. Radix draws the checkbox box with ::before, not ::after. */
+  /* An icon alone is narrower: there the item itself takes the width, or its tap area would cover half of the next
+     item's and reach past the edge of the page. */
+  .rt-SegmentedControlRoot[data-icon-only] .rt-SegmentedControlItem {
+    min-width: 44px;
+  }
   .rt-SegmentedControlItem,
   .rt-BaseCheckboxRoot {
     position: relative;
