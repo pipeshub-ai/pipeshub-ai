@@ -45,7 +45,10 @@ import {
   parseSourcesRead,
   readAsAgent,
 } from '../../agent-harness/domain/sources-read';
-import { parseTurnLabel } from '../../agent-harness/domain/turn-labels';
+import {
+  ACCOUNTED_TOOLS,
+  parseTurnLabel,
+} from '../../agent-harness/domain/turn-labels';
 import {
   joinSourcesGiven,
   listsAllGiven,
@@ -4228,7 +4231,8 @@ export const hasUnnamedResults = (row: object): boolean => {
 
 /**
  * Whether the AI backend said of this stored answer that its two lists name all that reached it (`SourcesRead.allNamed`),
- * where its steps can't say it. It holds with both lists alone, for a whole answer, and not over a live item.
+ * where its steps can't say it. It holds with both lists alone, for a whole answer, and not over a live item, nor over
+ * a call that failed (`failedUnnamed`), which it does not count.
  */
 const saysAllNamed = (m: ViewerMessage): boolean => {
   const row = m as {
@@ -4242,6 +4246,7 @@ const saysAllNamed = (m: ViewerMessage): boolean => {
     (row.sourcesGiven ?? null) !== null &&
     m.messageType !== 'error' &&
     row.status !== 'stopped' &&
+    !failedUnnamed(m.parts ?? []) &&
     !read.recordIds.some((id) => id.startsWith(LIVE_RECORD_ID_PREFIX)) &&
     // Named by the vendor's id alone, which no check can decide.
     !(m.referenceData ?? []).some((e) => e !== null && !namesPlace(e))
@@ -4309,6 +4314,28 @@ const stepsUseUnnamed = (
   });
 
 /**
+ * Whether one of these steps, or of their sub-agents', ran and failed, of a tool whose results no list names. One
+ * called in a way its tool does not take (`invalid_call`) was answered by the platform in its own words. A step the
+ * page never shows is not here: the run's own list counts it (`isUnnamedFailure`). A stopped call, or one that ran
+ * out of time, is stored as failed too.
+ */
+const failedUnnamed = (parts: ReadonlyArray<object | null>): boolean =>
+  parts.some((entry) => {
+    const part = entry as {
+      type?: unknown;
+      status?: unknown;
+      errorCode?: unknown;
+      parts?: unknown;
+    } | null;
+    return part?.type === 'tool_call'
+      ? part.status === 'failed' &&
+          part.errorCode !== 'invalid_call' &&
+          stepsUseUnnamed([part], true, (tool) => ACCOUNTED_TOOLS.has(tool))
+      : Array.isArray(part?.parts) &&
+          failedUnnamed(part.parts as Array<object | null>);
+  });
+
+/**
  * The tools an answer's label counts by itself and that reach no connector or MCP server: code in the sandbox, SQL over
  * indexed tables, the code graph, and the agent's writes to its skills. Their results are on no list of names, so of
  * them the label is asked, never of a tool that is not here.
@@ -4361,8 +4388,9 @@ export const labelMayLack = (
     return true;
   const short = read?.complete === false;
   const counted = read?.callsCounted === true && !short;
-  if (counted && read.allNamed === true) return false;
   const parts = m.parts ?? [];
+  if (failedUnnamed(parts)) return true;
+  if (counted && read.allNamed === true) return false;
   return (
     stepsUseUnnamed(parts, counted, (tool) => NAMED_BY_LABEL.test(tool)) ||
     // A list that is not whole keeps it too, unless a call the label speaks for made it so.

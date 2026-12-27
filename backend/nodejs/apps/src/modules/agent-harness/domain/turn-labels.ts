@@ -293,16 +293,71 @@ export const isFailedConnectorCall = ({
         'unknown'));
 
 /**
+ * The platform's tools whose results are accounted for by other means, answered or failed: what code was given, the
+ * agent's own files. By the name a model calls each by. A tool that is not here counts as one that is not: the worker's
+ * `_accounted_call` says the same of each (`accounted-tools.json`).
+ */
+export const ACCOUNTED_TOOLS: ReadonlySet<string> = new Set([
+  'run_code',
+  'install_packages',
+  'read_sandbox_file',
+  'coding_sandbox__execute_python',
+  'coding_sandbox__execute_typescript',
+  'database_sandbox__execute_sqlite',
+  'artifacts__save_artifact',
+  'artifacts__update_artifact',
+  'artifacts__promote_artifact',
+  'artifacts__list_artifacts',
+  'artifacts__get_artifact_download_url',
+  'artifacts__get_artifact_content',
+  'image_generator__generate_image',
+]);
+
+const SUB_AGENT_CALL =
+  /^agents\/(web_agent|coding_agent|internal_exploration_agent)$/;
+
+/** Whether a journaled call (`source@toolset/tool`) is one of `ACCOUNTED_TOOLS`, or a sub-agent, whose own calls count. */
+export const isAccountedCall = (toolId: string): boolean => {
+  const [, toolset, name] = /^pipeshub@([^/]*)\/(.+)$/.exec(toolId) ?? [];
+  if (toolset === undefined || name === undefined) return false;
+  return (
+    ACCOUNTED_TOOLS.has(name) ||
+    ACCOUNTED_TOOLS.has(`${toolset}__${name}`) ||
+    SUB_AGENT_CALL.test(`${toolset}/${name}`)
+  );
+};
+
+/**
+ * Whether the event records a call that ran and failed of a tool whose results no list names, a connector's or one of
+ * the platform's: for what a run read, it counts as one that names nothing. An older worker records the platform's as
+ * `opaque`.
+ */
+export const isUnnamedFailure = (
+  event: Pick<JournalEvent, 'type' | 'data'>,
+): boolean => {
+  if (isFailedConnectorCall(event)) return true;
+  const { type, data } = event;
+  return (
+    type === PROVENANCE_EVENT &&
+    (data?.['rule'] === 'opaque_failed' ||
+      (data?.['rule'] === 'opaque' &&
+        (data['provenance'] as { readers?: unknown } | undefined)?.readers !==
+          'unknown')) &&
+    !isAccountedCall(String(data['toolId']))
+  );
+};
+
+/**
  * Whether what these events gave a model may rest on reads no label names: a skill or a memory whose label does not
- * say `unnamedReads: false`, turns taken over from another chat mode, which never say it, or a connector's call that
- * failed. A child run's own reads
+ * say `unnamedReads: false`, turns taken over from another chat mode, which never say it, or a call that failed
+ * (`isUnnamedFailure`). A child run's own reads
  * are in its own journal, which the caller reads too.
  */
 export function mayLackReads(
   events: ReadonlyArray<Pick<JournalEvent, 'type' | 'data'>>,
 ): boolean {
   return events.some(({ type, data }) => {
-    if (type === 'session.imported' || isFailedConnectorCall({ type, data }))
+    if (type === 'session.imported' || isUnnamedFailure({ type, data }))
       return true;
     const given =
       type === CITATIONS_EVENT

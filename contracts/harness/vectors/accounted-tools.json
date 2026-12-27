@@ -1,0 +1,34 @@
+{
+  "$comment": "The platform's tools whose results are accounted for by other means than a list of names, answered or failed (labels.py _accounted_call, turn-labels.ts ACCOUNTED_TOOLS). By the name a model calls each by, with the id its calls are journaled under.",
+  "tools": {
+    "run_code": "pipeshub@sandbox/run_code",
+    "install_packages": "pipeshub@sandbox/install_packages",
+    "read_sandbox_file": "pipeshub@sandbox/read_sandbox_file",
+    "coding_sandbox__execute_python": "pipeshub@coding_sandbox/execute_python",
+    "coding_sandbox__execute_typescript": "pipeshub@coding_sandbox/execute_typescript",
+    "database_sandbox__execute_sqlite": "pipeshub@database_sandbox/execute_sqlite",
+    "artifacts__save_artifact": "pipeshub@artifacts/save_artifact",
+    "artifacts__update_artifact": "pipeshub@artifacts/update_artifact",
+    "artifacts__promote_artifact": "pipeshub@artifacts/promote_artifact",
+    "artifacts__list_artifacts": "pipeshub@artifacts/list_artifacts",
+    "artifacts__get_artifact_download_url": "pipeshub@artifacts/get_artifact_download_url",
+    "artifacts__get_artifact_content": "pipeshub@artifacts/get_artifact_content",
+    "image_generator__generate_image": "pipeshub@image_generator/generate_image"
+  },
+  "subAgents": [
+    "pipeshub@agents/web_agent",
+    "pipeshub@agents/coding_agent",
+    "pipeshub@agents/internal_exploration_agent"
+  ],
+  "notAccounted": [
+    "pipeshub@database_sandbox/execute_postgresql",
+    "pipeshub@artifacts/retrieve_artifact_content",
+    "pipeshub@artifacts/get_record_download_url",
+    "pipeshub@artifacts/a_later_tool",
+    "pipeshub@codegraph/read_code",
+    "pipeshub@knowledgegraph/find_records",
+    "pipeshub@skills/skill_manage",
+    "pipeshub@sql/execute_sql_query",
+    "jira@coding_sandbox/execute_python"
+  ]
+}

@@ -55,7 +55,10 @@ from harness_core.kernel.fold import FoldIncompatible, fold_run
 from harness_core.memories import MEMORY_LABEL_PREFIX
 from harness_core.memories.packet import PACKET_SLOT, gave_passages
 from harness_core.provenance.ledger import ProvenanceFact, ProvenanceLedger
-from harness_core.provenance.rules import is_failed_connector_call
+from harness_core.provenance.rules import (
+    is_failed_connector_call,
+    is_failed_opaque_call,
+)
 from harness_core.provenance.stamp import PROVENANCE_EVENT
 from harness_core.provenance.types import (
     NO_ATTRIBUTES,
@@ -341,6 +344,46 @@ def _unmarked_attempts(events: Iterable[JournalEvent]) -> bool:
             if isinstance(entries, list) and marks_unnamed(event.attempt_id) in entries:
                 said.add((event.run_id, event.attempt_id))
     return not took <= said
+
+
+def _accounted_call(tool_id: str) -> bool:
+    """Whether what the call brings is told by other means than its result's provenance, answered or failed: what code
+    was given, a file read back, a sub-agent's own calls."""
+    from app.agents.agent_loop.artifact_provenance import (
+        adds_no_content,
+        reads_chat_file,
+    )
+
+    return adds_no_content(tool_id) or reads_chat_file(tool_id) or _is_sub_agent(tool_id)
+
+
+def _opaque_call(tool_id: str) -> bool:
+    """Whether no table names what a journaled call brought: the platform's tools are listed by their bare name or with
+    their toolset's; any other source's, and a call whose tool nobody can tell, are not listed."""
+    source, _, rest = tool_id.partition("@")
+    toolset, _, name = rest.partition("/")
+    return source != "pipeshub" or (tool_kind(tool_id) == "opaque" and tool_kind(f"{toolset}__{name}") == "opaque")
+
+
+def _failed_opaque_calls(events: Sequence[JournalEvent]) -> bool:
+    """Whether a platform tool nobody can name the results of ran and failed in one of these runs: it counts
+    as a call that names nothing. Read from the records, and from the outcome itself where none was kept (an older worker)."""
+    recorded = {(e.run_id, str(e.data.get("invocationId"))) for e in events if e.type == PROVENANCE_EVENT}
+    denied = {(e.run_id, str(e.data.get("invocationId"))) for e in events if e.type == "tool.denied"}
+    intents = {(e.run_id, str(e.data.get("invocationId"))): str(e.data.get("toolId") or "") for e in events if e.type == "tool.intent"}
+    for event in events:
+        if event.type == PROVENANCE_EVENT and is_failed_opaque_call(event.data):
+            if not _accounted_call(str(event.data.get("toolId") or "")):
+                return True
+        elif event.type == "tool.outcome" and event.data.get("status") in ("error", "timeout"):
+            call = (event.run_id, str(event.data.get("invocationId")))
+            tool_id = intents.get(call, "")
+            if (
+                call not in recorded and call not in denied and _opaque_call(tool_id)
+                and not derived_output(tool_id) and not _accounted_call(tool_id)
+            ):
+                return True
+    return False
 
 
 def unnamed_reads(label: object) -> bool:
@@ -1046,11 +1089,11 @@ class SessionSourceLedger:
     def unnamed_reads(self, run_id: str) -> bool:
         """``MissesReads``: whether a run of this session asked for a child, whose reads are in its own stream, or the
         run began with, or loaded, what such a session wrote, or a worker that could not mark what no id names took part
-        in it (``MARKS_UNNAMED``), or a connector's call failed. For the
+        in it (``MARKS_UNNAMED``), or a connector's call failed, or one of a platform tool whose results nobody can name. For the
         sources of a file alone: the flow rule goes by ``label_for``, which counts a child as Node does."""
         del run_id
         events = [event for run in self.provenance.runs for event in self.provenance.events_of(run)]
-        return self._inherited_unnamed or _unmarked_attempts(events) or any(
+        return self._inherited_unnamed or _unmarked_attempts(events) or _failed_opaque_calls(events) or any(
             event.type == "child.spawned"
             or (event.type == PROVENANCE_EVENT and is_failed_connector_call(event.data))
             or (event.type in (CITATIONS_EVENT, MEMORY_RECALLED_EVENT) and brought_unnamed_reads(event.data))

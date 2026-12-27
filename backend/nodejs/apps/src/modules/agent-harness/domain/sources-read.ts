@@ -17,7 +17,7 @@ import type { JournalEvent } from './journal';
 import { MEMORY_RECALLED_EVENT } from './memory';
 import type { SourcesGiven } from './sources-given';
 import {
-  isFailedConnectorCall,
+  isUnnamedFailure,
   parseTurnLabel,
   type TurnLabel,
 } from './turn-labels';
@@ -315,7 +315,7 @@ export function sourcesReadOfRun(
   for (const event of events) {
     if (event.runId !== runId) continue;
     const data = event.data;
-    if (isFailedConnectorCall(event)) out.unknown();
+    if (isUnnamedFailure(event)) out.unknown();
     if (event.type === MEMORY_RECALLED_EVENT) out.earlier(data?.['entries']);
     if (event.type !== CITATIONS_EVENT) continue;
     if (!isObject(data)) continue;
