@@ -4109,11 +4109,13 @@ class TestProjectCodeBlocksToGraph:
         assert logger.error.called
 
     @pytest.mark.asyncio
-    async def test_a_file_its_code_reader_gave_up_on_leaves_no_symbols(self) -> None:
+    @pytest.mark.parametrize("given", [{"block_containers": plain_text_to_blocks("x = 1")}, {"block_containers": None, "content": b"x = 1"}])
+    async def test_a_file_its_code_reader_gave_up_on_leaves_no_symbols(self, given: dict) -> None:
         proc, _, _, _ = _make_processor()
         proc._drop_code_blocks = AsyncMock()
+        proc.parsers = {"code": MagicMock(parse_to_blocks_off_loop=AsyncMock(return_value=None))}
         with patch("app.events.processor.write_code_file_blocks_to_graph", AsyncMock()) as write:
-            await proc.project_code_blocks_to_graph(**self._kwargs(block_containers=plain_text_to_blocks("x = 1")))
+            await proc.project_code_blocks_to_graph(**self._kwargs(**given))
         write.assert_not_awaited()
         proc._drop_code_blocks.assert_awaited_once_with("rec-1")
 

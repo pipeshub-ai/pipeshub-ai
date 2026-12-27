@@ -2535,12 +2535,10 @@ class Processor:
                 block_containers = await self.parsers[
                     ExtensionTypes.CODE.value
                 ].parse_to_blocks_off_loop(content, record_name, file_path, language)
-            if block_containers is None:
-                return
-            if block_containers.blocks and not any(
+            if block_containers is None or (block_containers.blocks and not any(
                 b.code_metadata for b in (*block_containers.blocks, *block_containers.block_groups)
-            ):
-                await self._drop_code_blocks(record_id)  # its code reader gave up on it: plain lines, no symbols
+            )):
+                await self._drop_code_blocks(record_id)  # its code reader gave up on it: no symbols, or plain lines
                 return
 
             await write_code_file_blocks_to_graph(
