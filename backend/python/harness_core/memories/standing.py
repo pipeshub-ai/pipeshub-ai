@@ -42,11 +42,12 @@ MIN_TYPED_SHARE: Final = 0.5
 
 _FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 # A fence closes only on a line of the same character, at least as long, and nothing after it.
-_CLOSING_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
+# `\s` and not `[ \t]`: a line of a message with CRLF endings ends in "\r".
+_CLOSING_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})\s*$")
 _BLOCKQUOTE = re.compile(r"^[ \t]*>")
 # A forwarded or replied mail: everything from its marker on is the mail.
 _MAIL_MARKER = re.compile(
-    r"^[ \t]*(?:-{2,}[ \t]*(?:forwarded|original)[ \t]+message[ \t]*-{2,}|begin forwarded message:|on .{1,200} wrote:)[ \t]*$",
+    r"^[ \t]*(?:-{2,}[ \t]*(?:forwarded|original)[ \t]+message[ \t]*-{2,}|begin forwarded message:|on .{1,200} wrote:)\s*$",
     re.IGNORECASE,
 )
 _HEADER = re.compile(r"^[ \t]*(?:from|to|cc|bcc|subject|date|sent|reply-to):[ \t]*\S", re.IGNORECASE)
@@ -114,10 +115,10 @@ def quoted_ranges(text: str) -> list[tuple[int, int]]:
 
 
 def _quoted_spans(text: str) -> list[tuple[int, int]]:
-    """Each quote that opens and closes on one line, leftmost first, in one pass: an opening quote with no close
-    remembers where its line ends, so many unclosed ones never rescan the line."""
+    """Each quote that opens and closes on one line, leftmost first, in one pass: each closing mark's next
+    place (or its line's end) is remembered, so neither unclosed quotes nor a mark that never comes rescan the line."""
     spans: list[tuple[int, int]] = []
-    next_close: dict[str, int] = {}  # opening quote -> its next closing mark, or the line's end when none
+    next_mark: dict[str, int] = {}  # closing mark -> where it next is, or the line's end when it is not
     line_end = -1
     at = 0
     while at < len(text):
@@ -126,12 +127,12 @@ def _quoted_spans(text: str) -> list[tuple[int, int]]:
             line_end = len(text) if line_end < 0 else line_end
         closers = _CLOSERS.get(text[at])
         if closers is not None:
-            close = next_close.get(text[at], -1)
-            if close <= at:
-                close = min(
-                    (found for mark in closers if (found := text.find(mark, at + 1, line_end)) >= 0), default=line_end
-                )
-                next_close[text[at]] = close
+            # Each mark is cached on its own: one found nearby must not make a missing one be looked for again.
+            for mark in closers:
+                if next_mark.get(mark, -1) <= at:
+                    found = text.find(mark, at + 1, line_end)
+                    next_mark[mark] = line_end if found < 0 else found
+            close = min(next_mark[mark] for mark in closers)
             if at + 1 < close < line_end:
                 spans.append((at, close + 1))
                 at = close + 1
