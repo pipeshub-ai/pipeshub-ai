@@ -15,9 +15,10 @@ from helper.data_retention import (
     read_retention,
     retention_changed,
     retention_saves_held,
-    retention_values_changed,
+    retention_values_kept,
     save_retention,
     wait_for,
+    without_tasks,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.cleanup]
@@ -27,10 +28,11 @@ def test_a_saved_value_is_read_back_and_put_back(pipeshub_client: PipeshubClient
     before = read_retention(pipeshub_client)
     days = 45 if before.get("mailLogDays") != 45 else 46
     with (retention_changed(pipeshub_client, tasks={"mailLog": {"dryRun": True}}),
-          retention_values_changed(pipeshub_client, mailLogDays=days)):
+          retention_values_kept(pipeshub_client, "mailLogDays")):
         with retention_saves_held(pipeshub_client):
-            retention = {k: v for k, v in read_retention(pipeshub_client).items() if isinstance(v, int)}
-            resp = save_retention(pipeshub_client, retention)
+            retention = without_tasks(read_retention(pipeshub_client))
+            assert retention.get("mailLogDays") != days, "the value to save is stored already, so the save would prove nothing"
+            resp = save_retention(pipeshub_client, {**retention, "mailLogDays": days})
         assert resp.status_code == 200, f"saving mailLogDays={days}: {resp.status_code} {resp.text[:300]}"
         after = read_retention(pipeshub_client)
         assert after.get("mailLogDays") == days, f"mailLogDays read back as {after.get('mailLogDays')}, saved {days}"

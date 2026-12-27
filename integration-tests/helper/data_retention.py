@@ -24,6 +24,7 @@ from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 PLATFORM_SETTINGS = "/api/v1/configurationManager/platform/settings"
 JANITOR_STATUS = "/api/v1/configurationManager/platform/janitor"
 
+KEEP = object()  # a change that saves nothing itself: the setting is held, and put back after
 # What the save accepts under dataRetention; the read may carry more (an edition's keys), which are not sent back.
 _SECTIONS = ("fullSyncDelete", "indexingOffDeindex", "perUserDisconnectDelete", "vendorRevoke", "tasks")
 
@@ -38,7 +39,8 @@ def save_retention(client: PipeshubClient, retention: dict[str, Any]) -> Any:
     return client.request("POST", PLATFORM_SETTINGS, json={"dataRetention": retention})
 
 
-def _sendable(retention: dict[str, Any]) -> dict[str, Any]:
+def without_tasks(retention: dict[str, Any]) -> dict[str, Any]:
+    """Everything a save accepts of ``retention`` except the task switches: a save replaces what it is not sent."""
     out = {k: v for k, v in retention.items() if k in _SECTIONS or isinstance(v, (int, float))}
     out.pop("tasks", None)
     return out
@@ -64,7 +66,7 @@ def _read(retention: dict[str, Any], path: tuple[str, ...]) -> Any:  # noqa: ANN
 
 def _save_with(client: PipeshubClient, now: dict[str, Any], values: dict[tuple[str, ...], Any]) -> Any:  # noqa: ANN401
     """Saves ``now`` with the setting at each path replaced; ``None`` leaves it out, which is its default."""
-    body = {**_sendable(now), "tasks": dict(now.get("tasks") or {})}
+    body = {**without_tasks(now), "tasks": dict(now.get("tasks") or {})}
     for path, value in values.items():
         parent, key = (body, path[0]) if len(path) == 1 else (body[path[0]], path[1])
         if value is None:
@@ -83,11 +85,12 @@ def _changed(client: PipeshubClient, changes: dict[tuple[str, ...], Any]) -> Ite
         with retention_saves_held(client):
             now = read_retention(client)
             before = {path: _read(now, path) for path in changes}
-            resp = _save_with(client, now, {
+            to_save = {
                 path: {**(before[path] or {}), **value} if isinstance(value, dict) else value
-                for path, value in changes.items()
-            })
-        assert resp.status_code == 200, f"saving dataRetention {changes}: {resp.status_code} {resp.text[:300]}"
+                for path, value in changes.items() if value is not KEEP
+            }
+            resp = _save_with(client, now, to_save) if to_save else None
+        assert resp is None or resp.status_code == 200, f"saving dataRetention {changes}: {resp.status_code} {resp.text[:300]}"
         try:
             yield
         finally:
@@ -101,6 +104,13 @@ def retention_changed(client: PipeshubClient, **sections: dict[str, Any]) -> Ite
     changes: dict[tuple[str, ...], Any] = {(name,): value for name, value in sections.items() if name != "tasks"}
     changes.update({("tasks", task): value for task, value in (sections.get("tasks") or {}).items()})
     with _changed(client, changes):
+        yield
+
+
+@contextmanager
+def retention_values_kept(client: PipeshubClient, *names: str) -> Iterator[None]:
+    """These top-level numbers are this test's to save in the block; after it they are as they were."""
+    with _changed(client, {(name,): KEEP for name in names}):
         yield
 
 
