@@ -21,6 +21,7 @@ Golden snapshots are smoke-tested here; Phase 9 reviews size ceilings.
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -36,7 +37,7 @@ from app.agents.agent_loop.connected_sources import (
     group_description,
 )
 from app.agents.agent_loop.context import AgentContext
-from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
+from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder, _recipient_rule
 from tests.unit.agents.adapter.test_prompt_builder import FakeTool
 
 # ---------------------------------------------------------------------------
@@ -73,6 +74,7 @@ _KNOWLEDGE_ESSENTIAL_TOOLS: frozenset[str] = frozenset(
         "knowledgegraph__list_files",
         "knowledgegraph__search_entities",
         "knowledgegraph__find_records_by_person",
+        "knowledgegraph__find_members",
     }
 )
 
@@ -793,6 +795,20 @@ def test_source_catalog_cached_on_context() -> None:
 def test_invariant_eager_calculator_named_by_its_tools() -> None:
     section = build_prompt_for_fixture("kb_with_calculator").split("## Exact Numbers", 1)[1]
     assert "`calculator__evaluate_expression`" in section.split("\n## ", 1)[0]
+
+
+def test_the_rule_on_who_a_write_goes_to_fits_what_the_run_can_do() -> None:
+    """An agent wrote to "Jatin" at an address from an old mail by a namesake, while the member of that name was one
+    lookup away."""
+    rule = {name: build_prompt_for_fixture(name).partition("**Who a write goes to**: ")[2].partition("\n")[0]
+            for name in ("kb_only", "kb_plus_service_tools", "lazy_with_attached_server", "service_only")}
+    assert rule["kb_only"] == "", "nothing here can write to anyone"
+    for name in ("kb_plus_service_tools", "lazy_with_attached_server"):
+        assert "`knowledgegraph__find_members`" in rule[name], name
+    assert rule["service_only"].startswith("An address you only saw in a mail"), "no lookup to name without knowledge"
+    assert "do not write to it but tell the user" in rule["service_only"], "a run with nobody to ask"
+    asking = SimpleNamespace(has_service_tools=True, mcp_servers=(), can_ask_user=True)
+    assert "confirm it via `internaltools__ask_user_question`" in _recipient_rule(asking, [])
 
 
 def test_invariant_lazy_calculator_named_by_its_toolset() -> None:

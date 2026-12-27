@@ -113,7 +113,7 @@ def endpoint_path_problem(provider: str | None, endpoint: object) -> str | None:
 # under /v1; a base URL without it reaches routes the server does not have, and
 # its 404 reads as "model not found".
 _V1_PROVIDERS = frozenset({"openAICompatible"})
-_VERSION_SEGMENT = re.compile(r"^v\d+[a-z0-9]*$", re.IGNORECASE)
+_VERSION_SEGMENT = re.compile(r"^v\d+(?:[a-z][a-z0-9]*)?$", re.IGNORECASE)
 
 
 def endpoint_with_v1(provider: str | None, endpoint: object) -> str | None:

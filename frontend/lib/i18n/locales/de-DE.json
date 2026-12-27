@@ -9992,6 +9992,7 @@
       "unavailable": "PipesHub konnte ihn nicht rechtzeitig starten",
       "templateMissing": "sein Prompt ist weg",
       "catchUpSkip": "verpasst, während PipesHub nicht lief",
+      "cronUnreadable": "ihr Zeitplan konnte nicht mehr gelesen werden; erstellen Sie ihn neu, um einen neuen Zeitplan festzulegen",
       "byActor": "von seinem Eigentümer pausiert",
       "byAdmin": "von einem Administrator pausiert",
       "other": "PipesHub hat diesen Lauf abgelehnt"

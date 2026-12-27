@@ -428,6 +428,7 @@ def define_sub_agent(
     """``build_spawn_child`` + ``domain_spec_factory`` + ``_single_agent_tool``:
     the ``tools`` argument (else the whole pool), or the one domain agent it names."""
     from app.agent_loop_lib.tools.builtin.coordination.agent_tool import AgentTool
+    from app.agents.agent_loop.prompt_builder import with_member_lookup
 
     role = str(arguments.get("role") or "")
     tools = arguments.get("tools")
@@ -444,7 +445,9 @@ def define_sub_agent(
                     max_turns=tool.spec.max_turns,
                     domain_agent=tool.name,
                 )
-    return SubAgentDefinition(role=role, tool_names=tuple(names), max_turns=SUB_AGENT_MAX_TURNS)
+    return SubAgentDefinition(
+        role=role, tool_names=tuple(with_member_lookup(names, registry)), max_turns=SUB_AGENT_MAX_TURNS
+    )
 
 
 def granted_tool_ids(

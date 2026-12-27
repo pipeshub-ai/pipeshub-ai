@@ -112,6 +112,7 @@ _KNOWLEDGE_TOOL = re.compile(r'"/tools/(knowledgegraph|knowledgehub|retrieval|co
 # Knowledge tools that show something `sourcesRead` does not name (totals, names taken from records the result does not
 # list) or that nobody has checked: an answer after one of them is not shown to another reader.
 _SHOWS_MORE_THAN_IT_NAMES = {
+    "knowledgegraph__find_members",
     "knowledgegraph__find_records",
     "knowledgegraph__find_records_by_entity",
     "knowledgegraph__find_records_by_person",

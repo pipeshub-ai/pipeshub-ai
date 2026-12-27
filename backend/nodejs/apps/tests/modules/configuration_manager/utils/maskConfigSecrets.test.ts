@@ -389,6 +389,13 @@ describe('maskConfigSecrets', () => {
 })
 
 describe('aiModelDestinationChanged', () => {
+  it('answers at once for a long run of slashes, and still ignores trailing ones', () => {
+    const started = Date.now()
+    const endpoint = `https://a.test/${'/'.repeat(300_000)}x`
+    expect(aiModelDestinationChanged({ endpoint: `${endpoint}//` }, { endpoint })).to.equal(false)
+    expect(Date.now() - started).to.be.lessThan(2_000)
+  })
+
   it('detects a changed endpoint or baseUrl', () => {
     expect(aiModelDestinationChanged({ endpoint: 'https://evil.test/v1' }, { endpoint: 'https://a.test/v1' })).to.equal(true)
     expect(aiModelDestinationChanged({ endpoint: '' }, { endpoint: 'https://a.test/v1' })).to.equal(true)
