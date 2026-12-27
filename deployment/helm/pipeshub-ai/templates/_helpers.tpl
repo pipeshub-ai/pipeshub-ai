@@ -2611,7 +2611,7 @@ unset. Off: upstream's pods, whose entrypoint starts as root and drops to mongod
 {{- end -}}
 
 {{/*
-The app's (and the sandbox broker's) container securityContext: .Values.securityContext, whose
+The app's (and the parsing pods' and the sandbox broker's) container securityContext: .Values.securityContext, whose
 readOnlyRootFilesystem follows `hardened` while it is unset (upstream's chart had a writable root).
 */}}
 {{- define "pipeshub-ai.appSecurityContext" -}}
@@ -3831,11 +3831,23 @@ release, rolling beside them, never receives a call.
   readOnly: true
 {{- end }}
 {{- end }}
+{{/*
+The hop's TLS files, each side only its own: role "server" (the application pods) gets the certificate and its key, role
+"client" (the parsing pods) only the authority it checks the certificate against, never the key.
+Call with (dict "root" . "role" "server"|"client").
+*/}}
 {{- define "pipeshub-ai.paidCallsTlsVolume" -}}
-{{- if include "pipeshub-ai.paidCallsTlsSecret" . }}
+{{- $files := get (dict "server" (list "tls.crt" "tls.key") "client" (list "ca.crt")) .role -}}
+{{- if not $files }}{{- fail (printf "pipeshub-ai.paidCallsTlsVolume: role %q is not one of: server, client" .role) }}{{- end }}
+{{- if include "pipeshub-ai.paidCallsTlsSecret" .root }}
 - name: paid-calls-tls
   secret:
-    secretName: {{ include "pipeshub-ai.paidCallsTlsSecret" . | quote }}
+    secretName: {{ include "pipeshub-ai.paidCallsTlsSecret" .root | quote }}
+    items:
+      {{- range $files }}
+      - key: {{ . }}
+        path: {{ . }}
+      {{- end }}
     defaultMode: 0440
 {{- end }}
 {{- end }}

@@ -7,12 +7,16 @@ re-read as the member whose content it is; a shared folder's record group is re-
 """
 
 import logging
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from dropbox.files import FileMetadata
 
 from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.dropbox.connector import DropboxConnector
+from app.connectors.sources.dropbox.sync_health import SyncHealth
 from app.ee.permission_sync.dropbox_team import SHARING_CHANGE_EVENTS
 from app.sources.client.dropbox.dropbox_ import DropboxResponse
 
@@ -62,6 +66,7 @@ def connector() -> DropboxConnector:
     conn.indexing_filters = FilterCollection()
     conn.data_source = AsyncMock()
     conn.dropbox_cursor_sync_point = MagicMock()
+    conn.dropbox_cursor_sync_point.read_sync_point = AsyncMock(return_value={"cursor": "c1"})
     conn.dropbox_cursor_sync_point.update_sync_point = AsyncMock()
     conn.data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     return conn
@@ -95,8 +100,159 @@ class TestSharingEventsCursor:
             external_id="id:single", team_member_id=OWNER[0], user_email=OWNER[1], ns_id="ns-home",
         )
         connector.dropbox_cursor_sync_point.update_sync_point.assert_awaited_once_with(
-            "key", sync_point_data={"cursor": "c2"}
+            "key", sync_point_data={"cursor": "c2", "pendingFileMemberReads": []}
         )
+
+
+def _ok(data: object) -> DropboxResponse:
+    return DropboxResponse(success=True, data=data)
+
+
+DOWN = DropboxResponse(success=False, error="InternalServerError(None, 503, 'x')")
+NOT_FOUND = DropboxResponse(success=False, error="ApiError('r', GetMetadataError('path', LookupError('not_found', None)))")
+
+
+def _members(*members: tuple[str, str]) -> DropboxResponse:
+    users = [SimpleNamespace(user=SimpleNamespace(team_member_id=member_id, account_id=f"dbid:{member_id}", email=email),
+                             access_type=SimpleNamespace(_tag="viewer"), is_inherited=False)
+             for member_id, email in members]
+    return _ok(SimpleNamespace(users=users, groups=[], invitees=[], cursor=None))
+
+
+class TestFileThatCouldNotBeReadAgain:
+    """Dropbox lists an event once: a file whose members were not read after it stays queued until they are."""
+
+    KEPT = ("dbmid:kept", "kept@acme.com")
+    REMOVED = "dbmid:removed"
+
+    @pytest.fixture
+    def saved(self, connector) -> dict[str, object]:
+        """The stored sync point; a write replaces it whole."""
+        point: dict[str, object] = {"cursor": "c1"}
+
+        async def read(_key: str) -> dict[str, object]:
+            return dict(point)
+
+        async def write(_key: str, sync_point_data: dict[str, object]) -> None:
+            point.clear()
+            point.update(sync_point_data)
+
+        connector.dropbox_cursor_sync_point.read_sync_point = read
+        connector.dropbox_cursor_sync_point.update_sync_point = write
+        return point
+
+    @pytest.fixture
+    def source(self, connector, saved) -> AsyncMock:
+        """One removal event on a stored file in its owner's home; nothing new after it."""
+        when = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        entry = FileMetadata(name="a.txt", id="id:single", path_lower="/a.txt", path_display="/a.txt", rev="0123456789",
+                             client_modified=when, server_modified=when, size=3)
+        processor = connector.data_entities_processor
+        processor.org_id = "org-1"
+        processor.get_record_by_external_id = AsyncMock(return_value=SimpleNamespace(
+            id="rec-1", record_name="a.txt", external_record_id="id:single", external_record_group_id=OWNER[0],
+            external_revision_id="0123456789", parent_external_record_id=None, is_deleted=False,
+            weburl="https://www.dropbox.com/scl/fi/a",
+        ))
+        processor.on_new_records = AsyncMock()
+        processor.on_record_metadata_update = AsyncMock()
+        # The stored grants still name the removed member.
+        connector._members_with_access = AsyncMock(return_value=[self.REMOVED])
+
+        async def events(cursor: str) -> DropboxResponse:
+            new = [_event(context=OWNER, asset=_file_asset())] if cursor == "c1" else []
+            return _ok(SimpleNamespace(events=new, cursor="c2", has_more=False))
+
+        connector.data_source.team_log_get_events_continue = events
+        connector.data_source.files_get_metadata = AsyncMock(return_value=_ok(entry))
+        connector.data_source.sharing_list_file_members = AsyncMock(return_value=_members(self.KEPT))
+        return connector.data_source
+
+    @staticmethod
+    def _written_grants(connector) -> list[str]:
+        (_, grants), = connector.data_entities_processor.on_new_records.await_args.args[0]
+        return [grant.external_id for grant in grants]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing", ["files_get_metadata", "sharing_list_file_members"])
+    @pytest.mark.parametrize("raises", [False, True])
+    async def test_it_is_read_again_on_the_next_run(self, connector, source, saved, failing: str, raises: bool) -> None:
+        call = getattr(source, failing)
+        call.side_effect = [RuntimeError("timeout") if raises else DOWN]
+
+        await connector._sync_sharing_changes_with_cursor("key", "c1")
+
+        assert saved == {"cursor": "c2", "pendingFileMemberReads": ["id:single"]}
+        assert not connector._health.complete
+        connector.data_entities_processor.on_new_records.assert_not_awaited()
+
+        call.side_effect = None
+        connector._health = SyncHealth()
+        await connector._sync_sharing_changes_with_cursor("key", "c2")
+
+        assert self._written_grants(connector) == [self.KEPT[0]]
+        assert source.files_get_metadata.await_args.kwargs["team_member_id"] == OWNER[0], "not as the removed member"
+        assert saved == {"cursor": "c2", "pendingFileMemberReads": []}
+        assert connector._health.complete
+
+    @pytest.mark.asyncio
+    async def test_it_stays_queued_while_it_cannot_be_written(self, connector, source, saved) -> None:
+        saved.update({"cursor": "c2", "pendingFileMemberReads": ["id:single"]})
+        connector.data_entities_processor.on_new_records.side_effect = RuntimeError("graph down")
+
+        await connector._sync_sharing_changes_with_cursor("key", "c2")
+
+        assert saved == {"cursor": "c2", "pendingFileMemberReads": ["id:single"]}
+        assert not connector._health.complete
+
+    @pytest.mark.asyncio
+    async def test_a_member_who_can_still_open_it_is_found_after_those_who_cannot(self, connector, source, saved) -> None:
+        saved.update({"cursor": "c2", "pendingFileMemberReads": ["id:single"]})
+        connector.data_entities_processor.get_record_by_external_id.return_value.external_record_group_id = "ns-1"
+        connector._members_with_access = AsyncMock(return_value=[self.REMOVED, self.KEPT[0]])
+        readable = source.files_get_metadata.return_value
+        source.files_get_metadata.side_effect = [NOT_FOUND, readable]
+
+        await connector._sync_sharing_changes_with_cursor("key", "c2")
+
+        assert [c.kwargs["team_member_id"] for c in source.files_get_metadata.await_args_list] == [self.REMOVED, self.KEPT[0]]
+        assert self._written_grants(connector) == [self.KEPT[0]]
+        assert saved["pendingFileMemberReads"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_file_that_is_not_stored_is_neither_read_nor_queued(self, connector, source, saved) -> None:
+        connector.data_entities_processor.get_record_by_external_id.return_value = None
+
+        await connector._sync_sharing_changes_with_cursor("key", "c1")
+
+        source.files_get_metadata.assert_not_awaited()
+        assert saved == {"cursor": "c2", "pendingFileMemberReads": []}
+        assert connector._health.complete
+
+    @pytest.mark.asyncio
+    async def test_a_file_in_the_trash_waits_without_failing_the_run(self, connector, source, saved) -> None:
+        connector.data_entities_processor.get_record_by_external_id.return_value.is_deleted = True
+        source.files_get_metadata.return_value = NOT_FOUND
+
+        await connector._sync_sharing_changes_with_cursor("key", "c1")
+        await connector._sync_sharing_changes_with_cursor("key", "c2")
+
+        source.files_get_metadata.assert_awaited_once()
+        assert saved == {"cursor": "c2", "pendingFileMemberReads": ["id:single"]}
+        assert connector._health.complete
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("new_cursor", [True, False])
+    async def test_a_cursor_reset_keeps_the_queue(self, connector, source, saved, new_cursor: bool) -> None:
+        saved.update({"pendingFileMemberReads": ["id:single"]})
+        source.files_get_metadata.return_value = DOWN
+        source.team_log_get_events_continue = AsyncMock(return_value=DropboxResponse(
+            success=False, error="GetTeamEventsContinueError('bad_cursor', None)"))
+        source.team_log_get_events = AsyncMock(return_value=_ok(SimpleNamespace(cursor="new")) if new_cursor else DOWN)
+
+        await connector._sync_sharing_changes_with_cursor("key", "c1")
+
+        assert saved == {"cursor": "new" if new_cursor else "c1", "pendingFileMemberReads": ["id:single"]}
 
 
 class TestFolderEvent:

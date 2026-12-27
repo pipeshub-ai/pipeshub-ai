@@ -322,6 +322,13 @@ def _is_query_safe(query: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _has_versioned_comment(statement: str) -> bool:
+    """Whether *statement* holds a comment that MariaDB runs as code (``/*! */``, ``/*M! */``).
+
+    ``_is_query_safe`` looks for whole words, and a version number right before a word hides it from that check.
+    """
+    lowered = statement.lower()
+    return "/*!" in lowered or "/*m!" in lowered
 
 
 def _results_to_markdown(columns: List[str], rows: List[tuple]) -> str:
@@ -610,6 +617,8 @@ async def _execute_mariadb_query(
         refusal = refused_calls(query, "mariadb")
         if refusal:
             return {"ok": False, "error": refusal}
+    if _has_versioned_comment(query):
+        return {"ok": False, "error": "Blocked: on MariaDB, write the statement without '/*! */' comments."}
     try:
         from app.sources.client.mariadb.mariadb import MariaDBClientBuilder
 

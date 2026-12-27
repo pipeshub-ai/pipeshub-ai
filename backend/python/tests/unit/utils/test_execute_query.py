@@ -1643,3 +1643,40 @@ class TestZeroRowNote:
             out = await eq._execute_query_impl("SELECT COUNT(*) AS n FROM p WHERE country = 'America'", "PostgreSQL", MagicMock(), "c")
         assert "the filter country = 'America' may not match the stored value" in out["markdown_result"]
         assert out["raw_rows"] == [(0,)]
+
+
+async def _run_on_mariadb(sql: str) -> tuple[dict, AsyncMock]:
+    """The answer for ``sql`` on a MariaDB connector, and the client builder that would connect to run it."""
+    from app.utils.execute_query import _execute_query_impl
+
+    with patch(
+        "app.sources.client.mariadb.mariadb.MariaDBClientBuilder.build_from_services",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("would connect"),
+    ) as build:
+        result = await _execute_query_impl(sql, "MariaDB", MagicMock(), "c")
+    return result, build
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sql", [
+    "SELECT 1 AS a /*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 1 AS a /*M!100000INTO OUTFILE '/tmp/x' */",
+    "SELECT /*! 1 */ AS a",
+], ids=["versioned-comment", "mariadb-versioned-comment", "no-version"])
+async def test_mariadb_comment_that_runs_as_code_is_refused(sql: str) -> None:
+    result, build = await _run_on_mariadb(sql)
+    assert result["ok"] is False
+    assert "Blocked" in result["error"]
+    build.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sql", [
+    "SELECT a FROM t LIMIT 5",
+    "SELECT a /* the name */ FROM t LIMIT 5",
+    "SELECT `a#b` FROM `order-items` WHERE c = '#1' LIMIT 5",
+], ids=["plain", "plain-comment", "hash-in-quotes"])
+async def test_mariadb_plain_reads_still_go_through(sql: str) -> None:
+    _, build = await _run_on_mariadb(sql)
+    build.assert_awaited_once()

@@ -177,6 +177,9 @@ class EgressDestination:
     is trusted; the sandbox never sees the value.
 
     ``git``: the destination is a git host and every request to it is checked as git (``GitAccess``).
+
+    ``https``: the destination is configured as https on a port other than 443, so the proxy sends it a credential
+    over TLS only. Port 443 is held to that without it.
     """
 
     __pydantic_config__: ClassVar[ConfigDict] = STRICT_WIRE
@@ -187,6 +190,8 @@ class EgressDestination:
     git: Annotated[GitAccess | None, Field(exclude_if=lambda v: v is None)] = None
     # WP-63: an allowed website, port 443; left off the wire when unset, as ``git`` is.
     site: Annotated[SiteAccess | None, Field(exclude_if=lambda v: v is None)] = None
+    # Left off the wire when unset, as ``git`` is: a peer one release older refuses only the bindings that need it.
+    https: Annotated[bool, Field(exclude_if=lambda v: not v)] = False
 
 
 class CredentialInjection(StrEnum):
