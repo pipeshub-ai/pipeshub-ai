@@ -857,6 +857,9 @@ class RecordQueryResult(BaseModel):
     unjudged: int = 0
     # Records ruled out only because they hold no value for a field the query asks about, by field: misses.
     lacking: dict[str, int] = Field(default_factory=dict)
+    # Records ruled out, with or without a negation, because we keep no such field for records of their type, whatever
+    # the source has, by field: labels of a file (``carried_fields``). Not in ``unknown`` and not in ``lacking``.
+    never_carried: dict[str, int] = Field(default_factory=dict)
     # Matches counted only because a negated condition met a record with no value for the field, by field.
     included_without_value: dict[str, int] = Field(default_factory=dict)
     described: dict[str, list[Group]] = Field(default_factory=dict)

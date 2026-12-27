@@ -12,11 +12,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.core.org_context import OrgContext, bind
 from app.events.dedup import DuplicateMatch
+from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
+from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
 from app.modules.pipeline import parser_identity as pi
 from tests.support.parser_identity_world import T0, World
 
 TWIN_VRID = "vr-twin"
+LINES = plain_text_to_blocks('msgid "a"\nmsgstr "b"\n')
+MARKDOWN = BlocksContainer(blocks=[Block(index=0, type=BlockType.TEXT, format=DataFormat.MARKDOWN, data='msgid "a" msgstr "b"')])
 REPO = {"connectorName": "GITHUB", "recordType": "FILE", "mimeType": "text/plain"}
 
 
@@ -35,11 +40,12 @@ def _twin(name: str, path: str) -> dict[str, Any]:
     }
 
 
-def _world(name: str, path: str) -> World:
+def _world(name: str, path: str, *, real_parser_check: bool = False) -> World:
     """A record of the same bytes at ``path``, not yet on the twin's virtual record, and a store with no point of the twin's."""
     world = World(node={**REPO, "recordName": name, "externalRecordId": path, "contentRev": "older", "indexingStatus": "QUEUED"})
     ep = world.ep
-    ep._twin_shares_parser = AsyncMock(return_value=True)
+    if not real_parser_check:
+        ep._twin_shares_parser = AsyncMock(return_value=True)
     ep._twin_connector_gone = AsyncMock(return_value=False)
     ep.mark_record_status = AsyncMock()
     ep._copy_twin_edges = AsyncMock()
@@ -126,3 +132,44 @@ async def test_a_twin_with_points_is_attached_with_the_check_after_the_membershi
 
     assert decision.skip_indexing is True
     assert world.ep._vrid_has_points_in.await_count == 2  # before the attach, and after the membership sync
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "stored", "twin_fields", "reused"),
+    [
+        ("django.po", LINES, {}, True),
+        ("notes.txt", LINES, {}, True),
+        ("django.po", MARKDOWN, {}, False),  # built before catalogs were read as lines; re-embedded, it has no points either
+        ("django.po", None, {}, False),
+        ("django.po", RuntimeError("storage is down"), {}, False),
+        ("django.po", LINES, {"recordName": "django.json"}, False),  # its lines are packed: another parser's copy
+        ("django.po", LINES, {pi.IDENTITY_FIELD: "inproc:txt@1", pi.IDENTITY_AT_FIELD: T0 + 7, pi.IDENTITY_VRID_FIELD: TWIN_VRID}, False),
+    ],
+    ids=["catalog", "under-locale", "older-rendering", "nothing-stored", "unreadable", "packed-lines", "labelled-as-another-parser"],
+)
+async def test_the_real_parser_check_shares_an_unlabelled_copy_only_when_it_holds_the_files_lines(
+    name: str, stored: BlocksContainer | Exception | None, twin_fields: dict[str, Any], reused: bool,
+) -> None:
+    """No label is written by default, so the check reads the stored copy; that it has no points says nothing."""
+    world = _world(name, f"locale/fr/{name}", real_parser_check=True)
+    world.ep.processor.load_stored_blocks = AsyncMock(
+        **({"side_effect": stored} if isinstance(stored, Exception) else {"return_value": stored}))
+
+    with bind(OrgContext("org-1", None, "service", "envelope", "-")):
+        decision = await world.ep._reuse_finished_duplicate(
+            world.state, _match({**_twin(name, f"locale/de/{name}"), **twin_fields}))
+
+    if stored is LINES and not twin_fields:
+        world.ep.processor.load_stored_blocks.assert_awaited_once_with(TWIN_VRID, "org-1")
+    assert decision.skip_indexing is reused
+
+
+@pytest.mark.asyncio
+async def test_the_real_parser_check_still_refuses_an_ordinary_unlabelled_copy() -> None:
+    world = _world("notes.txt", "docs/copy/notes.txt", real_parser_check=True)
+
+    decision = await world.ep._reuse_finished_duplicate(world.state, _match(_twin("notes.txt", "docs/notes.txt")))
+
+    assert decision.skip_indexing is False
+    world.ep._vrid_has_points_in.assert_not_awaited()

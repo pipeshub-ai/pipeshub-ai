@@ -189,11 +189,9 @@ test('getReplayableBatches with includeSynced excludes quarantined', () => {
 
 test('a connector id with a path separator names no file', () => {
   withTempDir((dir) => {
-    // Test fixture: `dir` is a fresh mkdtemp directory and the names are fixed literals.
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
-    const journal = new LocalSyncJournal(path.join(dir, 'journal'));
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
-    const outside = path.join(dir, 'other.meta.json');
+    // `dir` is a fresh mkdtemp directory; directChildPath keeps both fixed names directly inside it.
+    const journal = new LocalSyncJournal(directChildPath(dir, 'journal'));
+    const outside = directChildPath(dir, 'other.meta.json');
     fs.writeFileSync(outside, '{}');
 
     for (const id of ['../other', '..\\other', 'a/b']) {

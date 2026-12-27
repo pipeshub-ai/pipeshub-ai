@@ -819,7 +819,8 @@ export interface UserAccessRoster {
 
 export type UserAccessRosterPerson = UserAccessRoster['people'][number];
 
-export type UserAccessInviteSkipReason = 'connected' | 'not_found' | 'opted_out' | 'recently_sent' | 'not_sent';
+export type UserAccessInviteSkipReason =
+  'connected' | 'not_found' | 'opted_out' | 'recently_sent' | 'outside_limit' | 'not_sent';
 
 /**
  * POST /connectors/{id}/user-access/invites. `{all: true}` runs in the background: `queued` true,

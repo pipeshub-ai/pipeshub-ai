@@ -6,7 +6,7 @@ import {
 } from '@/app/(main)/data-explorer/engine/model';
 import { Renderer, type Theme } from '@/app/(main)/data-explorer/engine/renderer';
 import type { GraphModel } from '../model/graph-model';
-import type { EngineLabels } from './model-diff';
+import { capModel, type EngineLabels } from './model-diff';
 import { familyOf } from '../model/families';
 import { drawnKind, FAMILY_COLOUR, nodeColour } from './colours';
 import type { GraphNode, NodeId } from '../types';
@@ -39,6 +39,9 @@ export function createSigmaEngine(appearance: 'light' | 'dark', options?: { labe
   const graph = createGraph();
   const renderer = new Renderer(graph, THEMES[appearance]);
   let drawnView = 0;
+  /** The whole model last given, so a change of cap can redraw. */
+  let latest: GraphModel | null = null;
+  let hardCap = Infinity;
   let handlers: EngineHandlers | null = null;
   let mounted = false;
   let overlay: EdgeLabelOverlay | null = null;
@@ -137,9 +140,22 @@ export function createSigmaEngine(appearance: 'light' | 'dark', options?: { labe
     return { added, from };
   };
 
+  /** Draws `whole` up to the cap. */
+  const draw = (whole: GraphModel): void => {
+    const model = capModel(whole, hardCap);
+    const { added, from } = sync(model);
+    renderer.changed(added, from);
+    // A new view (a node opened, the browser's Back) is framed whole, even when it only drops nodes from what was drawn.
+    if (model.view !== drawnView) {
+      drawnView = model.view;
+      renderer.fit();
+    }
+  };
+
   return {
-    async mount(container, _quality: Quality, next: EngineHandlers) {
+    async mount(container, quality: Quality, next: EngineHandlers) {
       handlers = next;
+      hardCap = quality.hardCap;
       renderer.mount(container, {
         onSelect: (id) => handlers?.onSelect(id),
         // As in the data explorer, a double click expands a node, or takes back what expanding it brought.
@@ -167,17 +183,16 @@ export function createSigmaEngine(appearance: 'light' | 'dark', options?: { labe
       overlay.update();
       mounted = true;
     },
-    setModel(model: GraphModel) {
+    setModel(whole: GraphModel) {
       if (!mounted) return;
-      const { added, from } = sync(model);
-      renderer.changed(added, from);
-      // A new view (a node opened, the browser's Back) is framed whole, even when it only drops nodes from what was drawn.
-      if (model.view !== drawnView) {
-        drawnView = model.view;
-        renderer.fit();
-      }
+      latest = whole;
+      draw(whole);
     },
-    setQuality() {},
+    setQuality(quality: Quality) {
+      if (quality.hardCap === hardCap) return;
+      hardCap = quality.hardCap;
+      if (latest) draw(latest);
+    },
     select(id: NodeId | null) {
       renderer.select(id);
     },

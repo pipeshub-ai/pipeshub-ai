@@ -16,7 +16,7 @@
 
 import type { Page, Route } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
-import { buildAguiConversation, buildAguiPartialSseBody } from './agui-sse-builder';
+import { answerText, buildAguiConversation, buildAguiPartialSseBody } from './agui-sse-builder';
 
 const MODEL = {
   modelKey: 'gpt-4o-mini',
@@ -99,9 +99,10 @@ function json(route: Route, body: unknown, status = 200) {
 /**
  * Answers the app shell and the conversation routes from `chats` (id → stored
  * messages, oldest first). Message pages are cut from the newest end, as the
- * API pages them: page 1 holds the latest `limit` messages.
+ * API pages them: page 1 holds the latest `limit` messages. The column beside
+ * the chat stays closed unless `opensByDefault`, the reader's own setting.
  */
-async function mockApp(page: Page, chats: Map<string, Message[]>) {
+async function mockApp(page: Page, chats: Map<string, Message[]>, { opensByDefault = false } = {}) {
   await page.addInitScript((token) => {
     localStorage.setItem('jwt_access_token', token);
     localStorage.setItem('jwt_refresh_token', token);
@@ -121,6 +122,8 @@ async function mockApp(page: Page, chats: Map<string, Message[]>) {
   await page.route('**/api/v1/org/onboarding-status', (route) => json(route, { status: 'configured' }));
   await page.route(/\/api\/v1\/(users\/dp|org\/logo)$/, (route) => route.fulfill({ status: 204 }));
   await page.route('**/api/v1/users/by-ids', (route) => json(route, []));
+  // Not the first visit, on which the column opens once by itself.
+  await page.route('**/api/v1/users/me/chat-panel', (route) => json(route, { openByDefault: opensByDefault, introSeen: true }));
   await page.route('**/api/v1/configurationManager/ai-models/available/llm', (route) => json(route, LLMS));
   await page.route((url) => url.pathname.replace(/\/$/, '') === '/api/v1/conversations', (route) => {
     const owned = new URL(route.request().url()).searchParams.get('source') !== 'shared';
@@ -320,6 +323,22 @@ async function settled(page: Page) {
   }), SCROLLER);
 }
 
+/** Resolves once the list has kept its width for 20 animation frames: the column beside it is not sliding any more. */
+async function columnAtRest(page: Page) {
+  await page.evaluate((selector) => new Promise<void>((resolve) => {
+    let last = -1;
+    let still = 0;
+    const tick = () => {
+      const width = document.querySelector<HTMLElement>(selector)?.clientWidth ?? -1;
+      still = width === last ? still + 1 : 0;
+      last = width;
+      if (still >= 20) resolve();
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }), SCROLLER);
+}
+
 /** The question containing `text` ends up, and stays, where a question brought to the top of the list rests. */
 async function expectAtTop(page: Page, text: string) {
   await expect.poll(async () => Math.abs((await measure(page, text)).fromRest)).toBeLessThanOrEqual(2);
@@ -374,6 +393,30 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
     expect((await measure(page, question(chat, 5))).offset).toBeLessThan(0);
   });
 
+  // The setting's answer decides when the column slides in: before the messages are drawn, just after, or once they are read.
+  for (const answeredAfter of [0, 150, 1_500]) {
+    test(`with the column beside the chat open by default, the last question lands at the top and stays there as the column closes (setting read after ${answeredAfter} ms)`, async ({ page }) => {
+      const chat = 'scroll-column';
+      await mockApp(page, new Map([[chat, turns(chat, 1, 6)]]), { opensByDefault: true });
+      await page.route('**/api/v1/users/me/chat-panel', async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, answeredAfter));
+        return route.fallback();
+      });
+      await page.goto(`/chat/?conversationId=${chat}`);
+      const column = page.getByRole('complementary', { name: 'About this answer' });
+      await expect(column).toBeVisible({ timeout: 20_000 });
+      await columnAtRest(page);
+      await expectAtTop(page, question(chat, 6));
+      expect((await measure(page)).top).toBeGreaterThan(0);
+
+      // The rows get wider, so shorter: the question holds its place while everything above it changes height.
+      await column.getByTestId('panel-close').click();
+      await expect(column).toHaveCount(0);
+      await columnAtRest(page);
+      await expectAtTop(page, question(chat, 6));
+    });
+  }
+
   test('a sent question goes to the top of the list, also when the reader had scrolled up, and stays there when the answer ends', async ({ page }) => {
     const chat = 'scroll-send';
     const chats = new Map([[chat, turns(chat, 1, 6)]]);
@@ -383,7 +426,7 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
     await expect.poll(async () => (await measure(page, question(chat, 6))).offset).toBeGreaterThan(300);
     await settled(page);
 
-    await holdSseStream(page, `/api/v1/conversations/${chat}/messages/stream`, buildAguiPartialSseBody(chat, streamedLine(chat, 1)));
+    await holdSseStream(page, `/api/v1/conversations/${chat}/messages/stream`, buildAguiPartialSseBody(chat, answerText(streamedLine(chat, 1))));
     await send(page, question(chat, 7));
     await expect(page.getByText(streamedLine(chat, 1))).toBeVisible();
     await expectAtTop(page, question(chat, 7));
@@ -395,7 +438,7 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
       userMessageId: `${chat}-q7`,
       botMessageId: `${chat}-a7`,
       question: question(chat, 7),
-      answer: `${streamedLine(chat, 1)}\n\n${streamedLine(chat, 2)}`,
+      answer: answerText(`${streamedLine(chat, 1)}\n\n${streamedLine(chat, 2)}`),
       modelInfo: MODEL,
     }).messages]);
     await push(page, finishFrames(chat, chats.get(chat)!));
@@ -407,7 +450,7 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
     const chat = 'scroll-follow';
     await mockApp(page, new Map([[chat, turns(chat, 1, 6)]]));
     await openChat(page, chat, 6);
-    await holdSseStream(page, `/api/v1/conversations/${chat}/messages/stream`, buildAguiPartialSseBody(chat, streamedLine(chat, 1)));
+    await holdSseStream(page, `/api/v1/conversations/${chat}/messages/stream`, buildAguiPartialSseBody(chat, answerText(streamedLine(chat, 1))));
     await send(page, question(chat, 7));
     await expect(page.getByText(streamedLine(chat, 1))).toBeVisible();
     await expectAtTop(page, question(chat, 7));
@@ -425,7 +468,7 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
     const chat = 'scroll-optout';
     await mockApp(page, new Map([[chat, turns(chat, 1, 6)]]));
     await openChat(page, chat, 6);
-    await holdSseStream(page, `/api/v1/conversations/${chat}/messages/stream`, buildAguiPartialSseBody(chat, streamedLine(chat, 1)));
+    await holdSseStream(page, `/api/v1/conversations/${chat}/messages/stream`, buildAguiPartialSseBody(chat, answerText(streamedLine(chat, 1))));
     await send(page, question(chat, 7));
     await grow(page, chat, 2, 20);
     await expect.poll(async () => (await measure(page)).fromBottom).toBeLessThanOrEqual(2);
@@ -455,7 +498,7 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
     expect(Math.abs((await measure(page, before.text)).offset - before.offset)).toBeLessThanOrEqual(2);
   });
 
-  test('loading older messages at the very top of the list moves the content down', async ({ page }) => {
+  test('loading older messages at the very top of the list keeps the reader where they were too', async ({ page }) => {
     const chat = 'scroll-older-top';
     const { requested, release } = await openWithOlderPage(page, chat);
     await wheel(page, -1000);
@@ -466,12 +509,10 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
 
     release();
     await expectOlderPageShown(page, chat);
-    // Today's behaviour: the list relies on native scroll anchoring, which does
-    // not act at scrollTop 0, so the older page pushes the reader's place out
-    // of view and the oldest loaded question shows instead.
-    expect((await measure(page)).top).toBe(0);
-    expect((await firstVisibleQuestion(page)).text).toBe(question(chat, 1));
-    expect((await measure(page, before.text)).offset).toBeGreaterThan((await measure(page)).height);
+    // Native scroll anchoring does not act at scrollTop 0, so the list moves itself: the older page is above, out of view.
+    expect(Math.abs((await measure(page, before.text)).offset - before.offset)).toBeLessThanOrEqual(2);
+    expect((await measure(page)).top).toBeGreaterThan(0);
+    expect((await measure(page, question(chat, 1))).offset).toBeLessThan(0);
   });
 
   test('switching to another conversation and back: the place is lost the first time, restored once both are loaded', async ({ page }) => {

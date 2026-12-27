@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Button, Callout, Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SWR_NS } from '@/lib/api/swr-cache';
 import { LicenseApi, licenseErrorReason, procurementReason } from './api';
 import type { CodeSent, InstallResult, Plan, PlansView, SubscriptionAnswer, SubscriptionView } from './types';
@@ -278,7 +279,7 @@ function TooManySeats({ count }: { count: number }) {
   ) : null;
 }
 
-export function BuyFlow() {
+export function BuyFlow({ boughtBefore }: { boughtBefore: boolean }) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const [plan, setPlan] = useState<Plan>('business_annual');
@@ -299,7 +300,8 @@ export function BuyFlow() {
   });
 
   const price = prices?.plans.find((p) => p.id === plan);
-  const offer = prices?.launchOffer ?? null;
+  // For a first purchase only: billing gives an install that has paid before the full price.
+  const offer = boughtBefore ? null : (prices?.launchOffer ?? null);
   const yearly = plan === 'business_annual';
   const money = (cents: number) => (price ? formatMoney(cents, price.currency, i18n.language) : '');
 
@@ -508,23 +510,34 @@ export function CheckoutReturn({ onInstalled }: { onInstalled: Installed }) {
 /** A seat change the billing service refused because the count paid for had changed: what was asked, and the words shown. */
 export type RefusedSeats = { seats: string; error: string };
 
+/** A seat change waiting for its charge: Stripe's page to finish it on, and the count it brings. */
+export type UnpaidSeats = { url: string; seats: number };
+
 /**
  * The purchased subscription: when it renews or ends, seat changes and the billing portal. Reading it also installs
  * a newer key the billing service has (a renewal), and `onKeyUpdated` then reloads the licence shown.
  */
 export function SubscriptionPanel({
+  keyEnded,
   seatsUsed,
   onInstalled,
   refused,
   onKeyUpdated,
+  unpaid,
+  onUnpaid,
   onEnded,
 }: {
+  /** The bought key has ended, at most its grace is left: once the subscription has ended too, Buy is on the page. */
+  keyEnded: boolean;
   /** People holding a seat now, when seats are capped. */
   seatsUsed?: number;
   onInstalled: Installed;
   /** What `onKeyUpdated` was given: the newer key opens this panel anew, and the admin still sees what was refused. */
   refused?: RefusedSeats;
   onKeyUpdated: (refused?: RefusedSeats) => void;
+  /** Kept by the page, since any newer key opens this panel anew. */
+  unpaid: UnpaidSeats | null;
+  onUnpaid: React.Dispatch<React.SetStateAction<UnpaidSeats | null>>;
   /** Called once the subscription is read: true when it has ended (cancelled, revoked) or there is none, so buying is the way on. */
   onEnded?: (ended: boolean) => void;
 }) {
@@ -533,15 +546,21 @@ export function SubscriptionPanel({
   const [answer, setAnswer] = useState<SubscriptionAnswer | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [seats, setSeats] = useState(refused?.seats ?? '');
-  const [busy, setBusy] = useState<'seats' | 'portal' | null>(null);
+  const [busy, setBusy] = useState<'seats' | 'portal' | 'payment' | null>(null);
   const [error, setError] = useState<string | null>(refused?.error ?? null);
   const [confirming, setConfirming] = useState(false);
 
   const show = (read: SubscriptionAnswer, refusal?: RefusedSeats) => {
     setAnswer(read);
     setLoadFailed(false);
+    const { subscription: shown } = read;
+    if (shown) setSeats((typed) => typed || String(seatsComing(shown)));
     onEnded?.(read.revoked || !read.subscription || read.subscription.status === 'canceled');
-    if (read.keyUpdated) onKeyUpdated(refusal);
+    // Paid: the page loads the license again, also when another visit already installed the new key.
+    const paid = !!unpaid && (read.subscription?.seats ?? 0) >= unpaid.seats;
+    // Only the charge this read was about: a newer one may have come from a seat change since.
+    if (paid) onUnpaid((now) => (now === unpaid ? null : now));
+    if (read.keyUpdated || paid) onKeyUpdated(refusal);
   };
   const readFailed = (failure: unknown) => {
     if (procurementReason(failure) === 'license_not_found')
@@ -549,25 +568,37 @@ export function SubscriptionPanel({
     else setLoadFailed(true);
   };
 
+  // Numbers the reads: an answer that comes after a newer one, or once this panel is gone, would bring back old state.
+  const asked = useRef(0);
+  /** Whether this read was the latest one still when it was answered. */
+  const readSubscription = async (refusal?: RefusedSeats): Promise<boolean> => {
+    const mine = ++asked.current;
+    await LicenseApi.subscription().then(
+      (read) => {
+        if (mine === asked.current) show(read, refusal);
+        // Late, but it installed a newer key all the same.
+        else if (read.keyUpdated) onKeyUpdated();
+      },
+      (failure) => {
+        if (mine === asked.current) readFailed(failure);
+      },
+    );
+    return mine === asked.current;
+  };
+
   useEffect(() => {
-    let live = true;
-    LicenseApi.subscription()
-      .then((read) => {
-        if (!live) return;
-        show(read, refused);
-        if (read.subscription && !refused) setSeats(String(seatsComing(read.subscription)));
-      })
-      .catch((failure) => {
-        if (live) readFailed(failure);
-      });
+    void readSubscription(refused);
     return () => {
-      live = false;
+      asked.current += 1;
     };
   }, []);
 
-  const subscription = answer?.subscription ?? null;
+  const latest = answer?.subscription ?? null;
+  // Over, after a cancellation or a renewal that was never paid: nothing renews, and its seats cannot change.
+  const ended = latest?.status === 'canceled' ? latest : null;
+  const subscription = ended ? null : latest;
   // A key signed for an order paid another way: billing has no subscription for it, now or later.
-  const notBilled = answer !== null && !subscription && !answer.revoked;
+  const notBilled = answer !== null && !latest && !answer.revoked;
   const count = Number(seats);
   const seatsChanged =
     !!subscription && Number.isInteger(count) && count >= 1 && count <= MAX_SEATS &&
@@ -588,6 +619,12 @@ export function SubscriptionPanel({
     setBusy('seats');
     try {
       const result = await LicenseApi.changeSeats(count, paidSeats);
+      if ('paymentUrl' in result) {
+        onUnpaid({ url: result.paymentUrl, seats: count });
+        return;
+      }
+      onUnpaid(null);
+      asked.current += 1;
       show({ subscription: result.subscription, revoked: false, keyUpdated: false });
       onInstalled(result, seatsGoDown(result.subscription) ?? t('workspace.license.procurement.seatsChanged'));
     } catch (failure) {
@@ -595,11 +632,26 @@ export function SubscriptionPanel({
       setError(refusal.error);
       // The count shown is out of date, so the admin would confirm against the wrong one again.
       if (procurementReason(failure) === 'paid_seats_changed')
-        await LicenseApi.subscription().then((read) => show(read, refusal), readFailed);
+        await readSubscription(refusal);
+    } finally {
+      setBusy(null);
+      setConfirming(false);
     }
-    setBusy(null);
-    setConfirming(false);
   };
+
+  const checkPayment = async () => {
+    // The check that starts with the tab's focus leaves a seat change that is running its own state, and one that a later
+    // check overtook leaves it to that one.
+    setBusy((now) => now ?? 'payment');
+    if (await readSubscription()) setBusy((now) => (now === 'payment' ? null : now));
+  };
+  // Stripe's page does not lead back here, so look again when the admin returns to this tab.
+  useEffect(() => {
+    if (!unpaid) return;
+    const back = () => void checkPayment();
+    window.addEventListener('focus', back);
+    return () => window.removeEventListener('focus', back);
+  }, [unpaid]);
 
   // Back from Stripe's portal: the page returns with the button still busy.
   usePageRestored(() => setBusy(null));
@@ -639,6 +691,17 @@ export function SubscriptionPanel({
             <Callout.Text>{t('workspace.license.procurement.revoked')}</Callout.Text>
           </Callout.Root>
         )}
+        {ended && (
+          <Callout.Root color="red" role="status">
+            <Callout.Text>
+              {keyEnded
+                ? t('workspace.license.procurement.subscriptionEndedBuy')
+                : t('workspace.license.procurement.subscriptionEnded', {
+                    date: formatDate(ended.licenseExpiresAt, i18n.language),
+                  })}
+            </Callout.Text>
+          </Callout.Root>
+        )}
         {subscription && (
           <>
             <Text size="2">
@@ -652,7 +715,8 @@ export function SubscriptionPanel({
                 <Callout.Text>{t('workspace.license.procurement.pastDue')}</Callout.Text>
               </Callout.Root>
             )}
-            {subscription.currentPeriodEnd && (
+            {/* Not while a renewal is unpaid: the note above says what to do, and this date would promise another. */}
+            {subscription.currentPeriodEnd && subscription.status !== 'past_due' && (
               <Text size="2" weight="medium">
                 {subscription.cancelAtPeriodEnd
                   ? t('workspace.license.procurement.cancelledEndsOn', {
@@ -725,14 +789,32 @@ export function SubscriptionPanel({
                 : t('workspace.license.procurement.seatsHint')}
             </Text>
             <TooManySeats count={count} />
-            <Flex>
-              <Button variant="soft" onClick={() => void openPortal()} disabled={busy !== null} loading={busy === 'portal'}>
-                {t('workspace.license.procurement.manageSubscription')}
-              </Button>
-            </Flex>
           </>
         )}
+        {latest && (
+          <Flex>
+            <Button variant="soft" onClick={() => void openPortal()} disabled={busy !== null} loading={busy === 'portal'}>
+              {t('workspace.license.procurement.manageSubscription')}
+            </Button>
+          </Flex>
+        )}
         <ErrorCallout text={error} />
+        {unpaid && subscription && (
+          <Callout.Root color="amber" role="alert">
+            <Callout.Text>{t('workspace.license.procurement.seatsUnpaid', { seats: unpaid.seats })}</Callout.Text>
+            <Flex gap="2" wrap="wrap">
+              <Button asChild size="1">
+                <a href={unpaid.url} target="_blank" rel="noopener noreferrer">
+                  {t('workspace.license.procurement.finishPayment')}
+                  <MaterialIcon name="open_in_new" size={14} />
+                </a>
+              </Button>
+              <Button size="1" variant="soft" onClick={() => void checkPayment()} disabled={busy !== null} loading={busy === 'payment'}>
+                {t('workspace.license.procurement.checkAgain')}
+              </Button>
+            </Flex>
+          </Callout.Root>
+        )}
       </Flex>
     </SettingsSection>
   );
