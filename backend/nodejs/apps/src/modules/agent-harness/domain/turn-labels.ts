@@ -150,6 +150,10 @@ type RunEvent = Pick<JournalEvent, 'type' | 'runId' | 'data'>;
 
 const SPEC_PINNED_EVENT = 'run.spec_pinned';
 const MEMORY_RECALLED_EVENT = 'x.pipeshub.memory.recalled';
+const STATE_SAVED_EVENT = 'loop.state_saved';
+/** The worker's packet slot and its passage references (`harness_core/memories/packet.py`). */
+const PACKET_SLOT = 'pre_run.memory_packet';
+export const PASSAGE_REF_PREFIX = 'passage:';
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -176,8 +180,8 @@ const foundMemory = (entry: unknown): unknown => {
 
 /**
  * The kept memories whose text could have reached the run's model, from its own journal (ADR-MEM-06 E4): those its
- * pinned spec names, those its worker says it rendered (`x.pipeshub.memory.recalled`), and those its recall tool handed
- * over (`foundMemory`). Pinned ones count even when the worker left some out: a holder too many
+ * pinned spec names, those its worker says it rendered (`x.pipeshub.memory.recalled`), those its recall tool handed
+ * over (`foundMemory`), and the passages its pre-run packet gave (their `passage:` references). Pinned ones count even when the worker left some out: a holder too many
  * only hides an answer from readers, one too few would show it.
  */
 export function memoryHolders(
@@ -201,6 +205,15 @@ export function memoryHolders(
       case MEMORY_RECALLED_EVENT:
         for (const id of ids(data?.['entries'], 'memoryId')) found.add(id);
         break;
+      case STATE_SAVED_EVENT: {
+        // The pre-run packet's passages (memory v2 B1): an answer made of one restates it, so erasing it must reach here.
+        const note = record(
+          record(record(data?.['slots'])?.[PACKET_SLOT])?.['note'],
+        );
+        for (const ref of ids(note?.['refs']))
+          if (ref.startsWith(PASSAGE_REF_PREFIX)) found.add(ref);
+        break;
+      }
       case CITATIONS_EVENT: {
         const labels = data?.['skillLabels'];
         if (Array.isArray(labels))
