@@ -566,14 +566,15 @@ class TestMigrateGroupPermissionsToUser:
         records, groups = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
         tx.get_edges_from_node.return_value = [
             {"_to": f"{records}/there", "role": "READER"}, {"_to": f"{records}/gone", "role": "READER"}, {"_to": f"{groups}/gone", "role": "WRITER"},
+            {"_to": f"{groups}/shared", "role": "READER"},
         ]
-        # a key is looked up in its own collection only
-        tx.get_existing_keys = AsyncMock(side_effect=lambda collection, _keys: {records: {"there"}, groups: {"there"}}[collection])
+        # a key is looked up in its own collection only: `shared` is a record's, so the grant into the group of that key is left out
+        tx.get_existing_keys = AsyncMock(side_effect=lambda collection, _keys: {records: {"there", "shared"}, groups: {"there"}}[collection])
 
         assert await proc.migrate_group_permissions_to_user("group-1", "alice@x.com", "conn-1", tx) is True
         (edges,), _ = tx.batch_create_edges.await_args
         assert [(e["to_collection"], e["to_id"]) for e in edges] == [(records, "there")]
-        proc.logger.info.assert_called_once_with("Permissions into missing nodes were not moved", extra={"group_id": "group-1", "skipped_count": 2})
+        proc.logger.info.assert_called_once_with("Permissions into missing nodes were not moved", extra={"group_id": "group-1", "skipped_count": 3})
 
     @pytest.mark.asyncio
     async def test_an_unread_node_list_moves_nothing(self) -> None:
