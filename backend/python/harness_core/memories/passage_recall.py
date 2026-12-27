@@ -18,7 +18,7 @@ whole passages dated and speaker-marked within a token budget, shown in the orde
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from harness_core.memories.packet import (
@@ -144,6 +144,8 @@ class PassageRecall:
             # No answer made it: the rule's room goes back to the person's words, under the header they are shown with.
             words = [p for p in ranked if p.speaker == "user"]
             packet = choose(words, self._budget, self._zone, header=PASSAGES_HEADER, outside=found.outside)
+            # Cut means cut from what was found: the answers left out count too.
+            packet = replace(packet, truncated=len(packet.shown) < len(ranked))
         if packet.shown:
             outcome: RecallOutcome = "results"
         elif allowed or found.outcome == "incomplete" or not found.complete:

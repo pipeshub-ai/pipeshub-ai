@@ -551,6 +551,10 @@ async def test_b2_when_no_answer_fits_the_rule_s_room_goes_back_to_the_person_s_
     budget = dense_tokens(PASSAGES_HEADER) + sum(dense_tokens(render_passage(p)) + 1 for p in words) + 2
     assert budget < dense_tokens(f"{PASSAGES_HEADER} {ANSWER_RULE}") + sum(dense_tokens(render_passage(p)) + 1 for p in words)
     tool, _ = _tool(Gate([*words, answer]), Index([*words, answer]), budget=budget)
+    recall = PassageRecall(Gate([*words, answer]), Index([*words, answer]), log=LOG, budget=budget)
+    found = await recall.find("offsite")
+    assert found.packet is not None and len(found.packet.shown) == 5
+    assert found.packet.truncated, "an answer found and left out still counts as cut"
     text = str((await tool.execute(query="offsite")).data)
     assert ANSWER_RULE not in text and "answer answer" not in text
     assert all(f"word {n}" in text for n in range(5)), "all five of the person's passages fit, as before answers"

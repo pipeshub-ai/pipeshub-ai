@@ -329,6 +329,40 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
     expect(marks).to.deep.equal([]);
   });
 
+  it('a /review turn is compared as its message stores it: what was typed, not the expansion', async () => {
+    const reviewed = new AnswerMemoryMarker({
+      executions: {
+        unnamedReads: async () => false,
+        sessionMemoryReached: async () => false,
+        get: async () =>
+          ({
+            ...run,
+            input: {
+              query: 'the expanded review instructions',
+              command: { owner: 'pipeshub', name: 'review', typed: 'secret question' },
+            },
+          }) as unknown as HarnessRun,
+      },
+      conversations: {
+        currentPartVersions: async () => [{
+          messageId: 'q1',
+          sessionId: 'chat',
+          contentRev: 0,
+          content: 'secret question',
+          messageType: 'user_query',
+          removed: false,
+          session: { live: true, temporary: false, memoryOn: true, ownerId: ALICE, agentKey: null, projectId: null, audience },
+        }],
+        markAnswerServable: async (...args) => {
+          marks.push(args);
+          return true;
+        },
+      },
+      logger,
+    });
+    expect(await reviewed.mark(run, NOTHING)).to.equal(true);
+  });
+
   it('marks the answer with its question\'s revision when its label drew on nothing', async () => {
     expect(await marker().mark(run, NOTHING)).to.equal(true);
     expect(marks).to.deep.equal([[ORG, 'chat', 'run-1', { messageId: 'q1', contentRev: 2 }]]);

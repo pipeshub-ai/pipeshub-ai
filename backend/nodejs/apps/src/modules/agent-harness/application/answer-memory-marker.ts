@@ -17,6 +17,7 @@ import type {
   ConversationRepository,
 } from '../../../libs/repositories/conversation';
 import { answerDrewOnNothing, audienceShared } from '../domain/memory-answers';
+import { storedQuestion } from '../domain/commands';
 import type { HarnessRun } from '../domain/execution';
 import type { TurnLabel } from '../domain/turn-labels';
 import type { ExecutionService } from './execution-service';
@@ -89,7 +90,8 @@ export class AnswerMemoryMarker {
     if (
       question === undefined ||
       typeof asked?.input?.query !== 'string' ||
-      asked.input.query !== question.content ||
+      storedQuestion(asked.input.query, asked.input.command) !==
+        question.content ||
       question.removed ||
       question.sessionId !== sessionId ||
       !question.session.live ||
