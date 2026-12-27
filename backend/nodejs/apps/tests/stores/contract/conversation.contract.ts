@@ -8,9 +8,10 @@ import { expect } from 'chai';
 import { ConflictError } from '../../../src/libs/repositories/errors';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS, setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { earlierFileOwnersOf, earlierOwnersOf } from '../../../src/libs/repositories/conversation/chat-files';
+import { outsideUnit } from '../../../src/libs/db/uow';
 import { onPlatformEvent } from '../../../src/libs/platform-events';
 import { CURRENT_REDACTION_VERSION } from '../../../src/libs/repositories/conversation/record-redaction';
-import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
+import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, RunReservation, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
 import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/context/orgContext';
 import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configuration_manager/services/migrations/agent_chats_out_of_projects.migration';
@@ -44,6 +45,8 @@ export interface ConversationFixture {
   storeRawRedactionVersion(orgId: string, recordId: string, version: number): Promise<void>;
   /** The chat's rev and the row's change stamp, read outside the repository: a quiet close must move neither. */
   stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number; updatedAt?: number }>;
+  /** Resolves once a redaction waits for a row another unit holds. Absent where the store can't tell: the test waits a moment. */
+  redactionWaits?(): Promise<void>;
   /** The same store's citation verification rows (CIT-3b: they go with their citations). */
   verifications: CitationVerificationWriter;
 }
@@ -958,6 +961,31 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(((lost[0] as PromiseRejectedResult).reason as Error).message).to.match(/still being generated/);
     });
 
+    it("reserveRun takes an access policy's condition in place of the kind, as the lookup does: only the owner's own live chat still", async () => {
+      const org = fx.newId(), user = fx.newId(), other = fx.newId(), otherOrg = fx.newId();
+      const asAgent = { status: 'Complete', sessionType: 'agent', agentKey: 'ag', conversationSource: 'agent_chat' } as const;
+      const s = await open(org, user, asAgent);
+      const lookup = { editionFilter: { sessionType: 'agent' } };
+      if (!fx.editionPolicies) {
+        await Promise.resolve().then(() => repo.reserveRun(CHAT, s._id, actor(org, user), 10, lookup)).then(
+          () => expect.fail('expected a refusal'),
+          (e: Error) => expect(e.message).to.match(/not supported/),
+        );
+        return;
+      }
+      expect(await repo.reserveRun(CHAT, s._id, actor(org, user), 10), "the route's own kind").to.equal(null);
+      // Neither for another person nor from another organization, whatever the condition names.
+      const wide = { editionFilter: { ...lookup.editionFilter, orgId: org, userId: user } };
+      expect(await repo.reserveRun(CHAT, s._id, actor(org, other), 10, wide), 'not the owner').to.equal(null);
+      expect(await asOrg(otherOrg, user, () => repo.reserveRun(CHAT, s._id, actor(otherOrg, user), 10, wide)), 'another org').to.equal(null);
+      const run = await repo.reserveRun(CHAT, s._id, actor(org, user), 10, lookup);
+      expect(run).to.include({ sessionId: s._id, previousStatus: 'Complete' });
+      await repo.releaseRun(run!);
+      const gone = await open(org, user, asAgent);
+      expect(await repo.softDeleteByOwner(org, user, Date.now(), [s._id])).to.equal(1);
+      expect(await repo.reserveRun(CHAT, gone._id, actor(org, user), 10, { editionFilter: { ...lookup.editionFilter, isDeleted: true } }), 'deleted').to.equal(null);
+    });
+
     it('releaseRun only acts for its own run; touchRun refreshes only the matching run', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user, { status: 'Complete' });
@@ -995,16 +1023,22 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const s = await open(org, user, { status: 'Complete' });
       const first = (await repo.reserveRun(CHAT, s._id, actor(org, user), 300))!;
       await repo.releaseRun(first);
-      let taken: Promise<unknown> | undefined;
-      let took = false;
+      let next: Promise<RunReservation | null> | undefined;
+      let answered = false;
       await fx.uow.run(async (tx) => {
         expect(await repo.holdRun(first, tx)).to.equal(true);
-        taken ??= repo.reserveRun(CHAT, s._id, actor(org, user), 5_000).then(() => (took = true));
+        // Another request: outside this unit, on a connection of its own.
+        next ??= outsideUnit(() => repo.reserveRun(CHAT, s._id, actor(org, user), 5_000));
+        const done = () => void (answered = true);
+        next.then(done, done);
         await new Promise((resolve) => setTimeout(resolve, 200));
-        expect(took).to.equal(false);
+        expect(answered, 'it waits, neither let in nor refused').to.equal(false);
+        expect(await repo.holdRun(first, tx), 'still held').to.equal(true);
       }, { org, user });
-      await taken;
+      const second = await next;
+      expect(second, 'let in once the unit is done').to.include({ sessionId: s._id, previousStatus: 'Complete' });
       expect(await repo.holdRun(first)).to.equal(false);
+      expect(await repo.holdRun(second!)).to.equal(true);
     });
 
     it('listIdleRuns finds the silent runs of chats and agents, never a live, durable, leased, ended or deleted one', async () => {
@@ -4375,14 +4409,14 @@ export function describeConversationContract(fx: ConversationFixture): void {
           direct: { records: ['gone', 'kept'], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] },
         };
         const mixedText = 'Carol earns 185k [1]. Q3 grew 12% [2].';
-        const proseWorld = async () => {
+        const proseWorld = async (over: Partial<NewSession> = {}) => {
           const org = fx.newId(), user = fx.newId();
           const [gone, kept] = await repo.createCitations([
             { content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'gone') },
             { content: 'Q3 grew 12%', chunkIndex: 2, citationType: 'vectordb|document', metadata: meta(org, 'kept') },
           ]);
           const both = [{ citationId: gone!._id }, { citationId: kept!._id }];
-          const s = await open(org, user);
+          const s = await open(org, user, over);
           const [mixed, only, steered, citesOnly, readOnly, unrelated] = await repo.appendMessages(s._id, org, [
             botMsg(mixedText, {
               citations: both, sourcesRead: { recordIds: ['gone', 'kept'], complete: true }, runId: 'run-1', provenance: LABEL,
@@ -4447,9 +4481,10 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const linkedIds = (row: Record<string, any>): string[] =>
           ((row.citations ?? []) as Array<{ citationId?: unknown }>).map((c) => String(c.citationId));
 
-        it('a unit that takes a card before its answer and a redaction, which takes them the other way round, both finish', async function () {
-          this.timeout(30_000);
-          const w = await proseWorld();
+        /** A unit that takes a card and then its answer, and a redaction that takes them the other way round, at once. */
+        const metAtTheCard = async () => {
+          // No other run holds the chat: none could be reserved then.
+          const w = await proseWorld({ status: 'Complete' });
           const before = await rowOf(w, w.readOnly._id);
           expect(before.content, 'the answer names the record').to.not.equal('');
           const run = (await repo.reserveRun(CHAT, w.s._id, actor(w.org, w.user), 300))!;
@@ -4465,20 +4500,34 @@ export function describeConversationContract(fx: ConversationFixture): void {
             await repo.retireMessages(w.s._id, w.org, [w.card._id], w.user, tx);
             if (!redaction) {
               // It takes the answers and waits for the card; the answer below is then asked for the other way round.
-              redaction = repo.redactRecordText(w.org, ['gone']);
+              // In a unit of its own: started here it would join this one, and never meet it.
+              redaction = outsideUnit(() => repo.redactRecordText(w.org, ['gone']));
               redaction.catch(() => undefined);
-              await new Promise((resolve) => setTimeout(resolve, 500));
+              // One that never waits did not meet the unit: `met` says so, and the rows still have to be right.
+              if (fx.redactionWaits) await fx.redactionWaits().catch(() => undefined);
+              else await new Promise((resolve) => setTimeout(resolve, 500));
             }
             expect(await repo.replaceMessage(w.readOnly._id, w.org, botMsg('the new answer', { sourcesRead: { recordIds: ['kept'], complete: true } } as Partial<NewMessage>), tx)).to.not.equal(null);
           }, { org: w.org, user: w.user });
           await redaction;
           stop();
-          if (fx.transactional) expect(deadlocks + attempts - 1, 'the two met').to.be.greaterThan(0);
+          return { w, met: deadlocks + attempts - 1 };
+        };
+
+        it('a unit that takes a card before its answer and a redaction, which takes them the other way round, both finish', async function () {
+          this.timeout(30_000);
+          const { w } = await metAtTheCard();
           const rows = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto);
           expect(rows.map((r) => r._id)).to.not.include(w.card._id);
           expect((await rowOf(w, w.readOnly._id)).content, 'it reads another record only').to.equal('the new answer');
           expect((await rowOf(w, w.mixed._id)).content).to.equal('');
           expect(JSON.stringify(rows)).to.not.include('185k');
+        });
+
+        it('and the two do meet: one of them is stopped and runs again', async function () {
+          if (!fx.transactional) this.skip();
+          this.timeout(30_000);
+          expect((await metAtTheCard()).met).to.be.greaterThan(0);
         });
 
         it('goes whole though it cited and read a kept record too: its text, steps, reasoning, follow-ups, references and sources', async () => {

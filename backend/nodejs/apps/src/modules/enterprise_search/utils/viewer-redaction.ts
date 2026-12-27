@@ -334,6 +334,8 @@ export interface Readable {
   asAgents?: Map<string, Readable>;
   /** What the check of its label (`labelVerdicts`) said of an answer already asked about in this read, by its id. */
   byLabel?: Map<string, HiddenMarker | null>;
+  /** A run's journal, or the chats an answer's memories were learned in, gave no answer in this read (`labelVerdicts`). */
+  memoriesUnread?: true;
   /** The answers of others that may rest on a memory nothing names (`MemoryDoubt`), by id; '' for one asked and in no doubt. */
   memoryDoubts?: Map<string, MemoryDoubt | ''>;
   /** Put to the query service in this read and not answered yet: a check running beside it waits for that answer. */
@@ -1475,7 +1477,8 @@ const labelVerdicts = async <M extends ViewerMessage>(
     else addTo(chats, place, m);
   }
   for (const [sessionId, answers] of chats) {
-    const warnFailed = (error: unknown): void => {
+    const noteFailed = (error: unknown): void => {
+      if (known) known.memoriesUnread = true;
       logger.warn('conversation.answer_label_check_failed', {
         org_id: viewer.orgId,
         session_id: sessionId,
@@ -1521,7 +1524,7 @@ const labelVerdicts = async <M extends ViewerMessage>(
           }
         }),
       );
-      if (failures.length > 0) warnFailed(failures[0]);
+      if (failures.length > 0) noteFailed(failures[0]);
       const named = new Map<M, string[]>();
       answers.forEach((m, i) => {
         own.set(m, doubts[i]);
@@ -1579,7 +1582,7 @@ const labelVerdicts = async <M extends ViewerMessage>(
           );
       }
     } catch (error) {
-      warnFailed(error);
+      noteFailed(error);
       for (const m of answers) {
         if (!own.has(m)) own.set(m, 'unasked');
         if (!settled.has(idOfValue(m._id) ?? '') && !out.has(m))
@@ -4151,10 +4154,12 @@ export const withMemoryWord = async <R extends object>(
   rows: readonly R[],
   so: CopiedMemories = {},
 ): Promise<R[]> => {
-  if (so.earlier === 'unnamed') return [...rows];
+  // After one that a memory nothing names reached, only an answer whose list says it was given none can still say so.
+  const isSettled = (row: R): boolean =>
+    so.earlier === 'unnamed' && !saysNoneUnnamed(row);
   const labelOf = (row: R): unknown => (row as { label?: unknown }).label;
   const own = await mapWithConcurrency(rows, RUN_JOURNAL_READS, async (row) =>
-    isAnswer(row as ViewerMessage)
+    isAnswer(row as ViewerMessage) && !isSettled(row)
       ? ownMemoryDoubt(row, labelOf(row), async (runId) =>
           memoryReached?.(orgId, runId).catch((error: unknown) => {
             logger.warn('conversation.copy_check_failed', {

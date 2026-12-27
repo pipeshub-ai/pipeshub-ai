@@ -50,6 +50,8 @@ type Row = IMessage & {
   _id?: unknown;
   seq: number;
   answerHidden?: unknown;
+  /** Another person's failed answer, as the chat's page gives it: that it failed, not why. */
+  reasonWithheld?: unknown;
 };
 
 /** A turn waits this long for the check of its history; what it could not check by then is left out. */
@@ -207,7 +209,10 @@ export const senderHistoryCheck =
             )
           ).messages;
     const onPage = new Set(
-      page.flatMap((row) => (isHidden(row) ? [] : [String(row._id)])),
+      page.flatMap((row) =>
+        // Another person's failed answer is on the page without its words, and its run holds what it wrote before.
+        isHidden(row) || row.reasonWithheld === true ? [] : [String(row._id)],
+      ),
     );
     const shownRuns = new Set(
       openRuns.flatMap(([runId, answers]) =>
@@ -221,10 +226,12 @@ export const senderHistoryCheck =
     // Past the deadline an ask still under way has not said that it got no answer.
     // What a service agent was asked about says so beside the sender's own.
     const unchecked =
+      known.memoriesUnread === true ||
       [known, ...(known.asAgents?.values() ?? [])].some(
         (k) =>
           (k.unsettled?.size ?? 0) > 0 || (k.publishedUnread?.size ?? 0) > 0,
-      ) || Date.now() >= known.deadline;
+      ) ||
+      Date.now() >= known.deadline;
     const checked = {
       shownRuns: givenRuns,
       ...(unchecked && { unchecked: true as const }),

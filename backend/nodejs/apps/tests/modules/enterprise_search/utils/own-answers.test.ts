@@ -528,13 +528,21 @@ describe("the harness's checks of a person's own answers", () => {
         for (const [order, made] of [
           ['the open one first', () => [open(2), closed(3)]],
           ['the closed one first', () => [closed(2), open(3)]],
-          ['the closed one an error', () => [closed(2, { messageType: 'error' }), open(3)]],
         ] as const)
           it(`with two answers, one closed to the reader, ${order}: not given; given once both are open`, async () => {
             rows = [ask(1, 'the plan?', { senderId: CAROL }), ...made(), ask(4, 'mine')]
             expect((await check())?.shownRuns).to.deep.equal([])
             readable = ['rec-1']
             expect(new Set((await check())?.shownRuns)).to.deep.equal(new Set(['run-b']))
+          })
+
+        for (const [what, made] of [
+          ['alone', () => [open(2, { messageType: 'error' })]],
+          ['before an answer the page shows', () => [open(2, { messageType: 'error' }), open(3)]],
+        ] as const)
+          it(`with a failed answer ${what}: not given, as the page says only that it failed`, async () => {
+            rows = [ask(1, 'the plan?', { senderId: CAROL }), ...made(), ask(4, 'mine')]
+            expect((await check())?.shownRuns).to.deep.equal([])
           })
 
         it('with a card and an answer the page shows: given', async () => {
@@ -553,6 +561,41 @@ describe("the harness's checks of a person's own answers", () => {
           const checked = await check()
           expect(checked?.shownRuns).to.deep.equal([])
           expect(checked?.given.recordIds).to.deep.equal([])
+        })
+      })
+
+      describe("an answer whose earlier one's run is asked whether a memory reached it", () => {
+        const hers = { senderId: CAROL, requestedBy: CAROL }
+        beforeEach(() => {
+          rows = [
+            ask(1, 'and before?', { senderId: CAROL }),
+            answer(2, 'Before.', { ...hers, runId: 'run-a', sourcesRead: NONE, sourcesGiven: NONE }),
+            ask(3, 'the plan?', { senderId: CAROL }),
+            answer(4, 'Plan B.', { ...hers, runId: 'run-b', sourcesRead: READ_NONE, sourcesGiven: NONE }),
+            ask(5, 'mine'),
+          ]
+        })
+        afterEach(() => configureHeldSources(undefined))
+
+        it('no memory did: both are given', async () => {
+          configureHeldSources(undefined, async () => false)
+          const checked = await check()
+          expect(new Set(checked?.shownRuns)).to.deep.equal(new Set(['run-a', 'run-b']))
+          expect(checked).to.not.have.property('unchecked')
+        })
+
+        it('one did: neither is given, for certain', async () => {
+          configureHeldSources(undefined, async () => true)
+          const checked = await check()
+          expect(checked?.shownRuns).to.deep.equal([])
+          expect(checked).to.not.have.property('unchecked')
+        })
+
+        it('it gives no answer at once: neither is given, and the check says it could not tell', async () => {
+          configureHeldSources(undefined, async () => { throw new Error('journal down') })
+          const checked = await check()
+          expect(checked?.shownRuns).to.deep.equal([])
+          expect(checked?.unchecked).to.equal(true)
         })
       })
 
