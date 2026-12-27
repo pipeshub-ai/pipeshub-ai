@@ -217,10 +217,10 @@ export class EnterpriseSearchAgentContainer {
       appConfig: () => container.get<AppConfig>('AppConfig'),
     });
     configureHeldSources(
-      async (reader, memoryIds) => {
+      async (reader, memoryIds, deadline) => {
         const citations = sharedCitations(container);
         if (citations === undefined) throw new Error('not_configured');
-        return citations.heldSources(reader, memoryIds);
+        return citations.heldSources(reader, memoryIds, deadline);
       },
       async (orgId, runId) => {
         const check = runMemoryCheck(container);

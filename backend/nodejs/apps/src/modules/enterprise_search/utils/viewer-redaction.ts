@@ -1314,10 +1314,14 @@ const hiddenAnswer = (
   answerHidden: { ...marker },
 });
 
-/** For a reader, the sources each kept memory was learned from, or null for one they may not have; rejects on an outage. */
+/**
+ * For a reader, the sources each kept memory was learned from, or null for one they may not have; rejects on an outage.
+ * Past `deadline` (epoch ms) it asks nothing more.
+ */
 export type HeldSources = (
   reader: { orgId: string; userId: string; sessionId: string },
   memoryIds: readonly string[],
+  deadline: number,
 ) => Promise<Map<string, CheckedSource[] | null>>;
 /** Whether a memory reached an ended run, by its journal; rejects on an outage. */
 export type MemoryReached = (orgId: string, runId: string) => Promise<boolean>;
@@ -1452,9 +1456,11 @@ const labelVerdicts = async <M extends ViewerMessage>(
       if (sourcesOf === undefined || known?.askNoOne === true)
         throw new Error('not_asked');
       const held = await inTime(() =>
-        sourcesOf({ orgId: viewer.orgId, userId: viewer.userId, sessionId }, [
-          ...new Set([...named.values()].flat()),
-        ]),
+        sourcesOf(
+          { orgId: viewer.orgId, userId: viewer.userId, sessionId },
+          [...new Set([...named.values()].flat())],
+          deadline,
+        ),
       );
       const learnedFrom = (m: M): Array<CheckedSource | null> =>
         (named.get(m) ?? []).flatMap((id) => held.get(id) ?? [null]);

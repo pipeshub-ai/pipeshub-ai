@@ -102,7 +102,7 @@ describe("another person's answer whose label names memories", () => {
     given = new Set();
     asked = [];
     configureHeldSources(
-      (reader, ids) => service.heldSources(reader, ids),
+      (reader, ids, deadline) => service.heldSources(reader, ids, deadline),
       async (_orgId, runId) => {
         asked.push(runId);
         if (isDown) throw new Error('journal down');
@@ -226,6 +226,39 @@ describe("another person's answer whose label names memories", () => {
       expect(Date.now() - started, 'the wait').to.be.lessThan(4_000);
       expect(reasons((out as unknown as Fields[]).filter((r) => r.messageType === 'bot_response'))).to.deep.equal(['access_check_unavailable', 'access_check_unavailable']);
       expect(calls, 'asked once, not for the other chat too').to.equal(1);
+    });
+
+  for (const what of ['the memories it carries', 'the chats they were learned in'] as const)
+    it(`asks no further for ${what} once the read's deadline has passed`, async () => {
+      // Three carried in turn, each learned in a chat of its own.
+      for (let i = 0; i < 3; i += 1) {
+        await world.keep(ORG, `far-${String(i)}`, DANA, `far-chat-${String(i)}`, naming(...(i > 0 ? [`far-${String(i - 1)}`] : [])));
+        world.opens(CAROL, `far-chat-${String(i)}`);
+      }
+      turn(naming('far-2'));
+      const slow = { ...world.access };
+      const byIds = sinon.spy(async (orgId: string, ids: readonly string[]) => {
+        if (what === 'the memories it carries') await late();
+        return world.access.memories.byIds(orgId, ids);
+      });
+      const opens = sinon.spy(async (scope: never) => {
+        await late();
+        return world.access.sessions.findStreamAccess(scope);
+      });
+      const deadline = Date.now() + 200;
+      const late = () => new Promise<void>((done) => { setTimeout(done, deadline + 50 - Date.now()); });
+      Object.assign(slow, { memories: { byIds }, sessions: { findStreamAccess: opens } });
+      let ended: Promise<unknown> | undefined;
+      const service = new SharedCitationService(null, undefined, slow);
+      configureHeldSources((reader, ids, until) => {
+        const held = service.heldSources(reader, ids, until);
+        ended = held.catch(() => undefined);
+        return held;
+      });
+      const out = await redactMessagesFor(appConfig, viewerOf(CAROL, ORG), rows.map(withoutLabel) as never[], () => DANA, { sessionId: CHAT, known: { ...newReadable(), deadline } });
+      expect(reasons((out as unknown as Fields[]).slice(-1))).to.deep.equal(['access_check_unavailable']);
+      await ended;
+      expect([byIds.callCount, opens.callCount]).to.deep.equal(what === 'the memories it carries' ? [1, 0] : [3, 1]);
     });
 
   describe('kept before a label or a list named memories, so only its run can tell', () => {

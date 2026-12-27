@@ -363,14 +363,15 @@ export class SharedCitationService {
   /**
    * For a view that asks about records itself: the sources each of `memoryIds` was learned from, with those of the
    * memories it carries, or null for one the viewer may not have whatever its sources (`passingAnswers` says which).
-   * Rejects when that can't be read or they go too deep to follow.
+   * Rejects when that can't be read or they go too deep to follow. Past `deadline` (epoch ms) nothing more is asked.
    */
   async heldSources(
     viewer: Pick<CitationViewer, 'orgId' | 'sessionId'> & { userId: string },
     memoryIds: readonly string[],
+    deadline?: number,
   ): Promise<Map<string, CheckedSource[] | null>> {
     if (this.holders === null) throw new Error('not_configured');
-    const entries = await this.heldEntries(viewer.orgId, memoryIds);
+    const entries = await this.heldEntries(viewer.orgId, memoryIds, deadline);
     // Not followed to their end: nobody has said that the viewer may not have them.
     if (entries === undefined) throw new Error('too_deep');
     const opened = new Map<string, boolean>();
@@ -379,7 +380,7 @@ export class SharedCitationService {
       own.set(
         id,
         entry?.label?.complete === true &&
-          (await this.mayOpen(viewer, viewer.userId, entry, opened))
+          (await this.mayOpen(viewer, viewer.userId, entry, opened, deadline))
           ? entry.label.sources
           : null,
       );
@@ -402,12 +403,14 @@ export class SharedCitationService {
   private async heldEntries(
     orgId: string,
     memoryIds: Iterable<string>,
+    deadline?: number,
   ): Promise<Map<string, MemoryEntry | null> | undefined> {
     const entries = new Map<string, MemoryEntry | null>();
     let wave = [...new Set(memoryIds)];
     for (let depth = 0; wave.length > 0; depth += 1) {
       if (depth >= MAX_HOLDER_DEPTH || entries.size > MAX_LABEL_MEMORIES)
         return undefined;
+      refusePast(deadline);
       const found = (await this.holders?.memories.byIds(orgId, wave)) ?? [];
       const byId = new Map(found.map((entry) => [entry.memoryId, entry]));
       for (const id of wave) entries.set(id, byId.get(id) ?? null);
@@ -424,6 +427,7 @@ export class SharedCitationService {
     userId: string,
     entry: MemoryEntry,
     opened: Map<string, boolean>,
+    deadline?: number,
   ): Promise<boolean> {
     if (entry.ownerId === userId) return true;
     if (entry.sessionId === null) return false;
@@ -432,6 +436,7 @@ export class SharedCitationService {
     const key = JSON.stringify([entry.sessionId, entry.agentKey]);
     const before = opened.get(key);
     if (before !== undefined) return before;
+    refusePast(deadline);
     const access = await this.holders?.sessions.findStreamAccess({
       orgId: viewer.orgId,
       actorId: userId,
@@ -471,6 +476,12 @@ export class SharedCitationService {
     return access.messages(messages);
   }
 }
+
+/** Nobody waits for the answer any more: what is not asked yet stays unasked. */
+const refusePast = (deadline: number | undefined): void => {
+  if (deadline !== undefined && Date.now() >= deadline)
+    throw new Error('past_deadline');
+};
 
 /** A memory's label without the memories it carries, which the holder walk checks on its own. */
 const sourcesOnly = (label: TurnLabel | null): TurnLabel | null => {
