@@ -7,9 +7,11 @@ import pytest
 from app.models.blocks import BlockType, DataFormat, GroupSubType, GroupType
 from app.modules.parsers.yaml.structural_yaml_parser import (
     MAX_BLOCK_LINES,
+    MAX_NAMED_SCOPES,
+    MAX_SCOPE_LABEL_CHARS,
     StructuralYAMLParser,
 )
-from app.modules.parsers.yaml.template_dialect import TemplateDialect
+from app.modules.parsers.yaml.template_dialect import DIALECTS, TemplateDialect
 
 TAG = re.compile(r"\{\{.*?\}\}", re.S)
 
@@ -171,6 +173,43 @@ class TestHelmTemplate:
         assert 'define "app.name"' in joined
         assert 'define "app.labels"' in joined
         assert "helm.sh/chart" in joined
+
+
+class TestScopeContextIsBounded:
+
+    def test_scopes_past_the_limit_are_not_named_but_still_pair_up(self, parser):
+        depth = MAX_NAMED_SCOPES + 5
+        text = "\n".join(
+            [f"{{{{ if .v{i} }}}}" for i in range(depth)]
+            + ["{{ else }}", "inner: 1"]
+            + ["{{ end }}"] * 5
+            + ["{{ else }}", "outer: 1"]
+            + ["{{ end }}"] * MAX_NAMED_SCOPES
+            + ["after: 1"]
+        )
+        lines = parser._analyze(text, DIALECTS[TemplateDialect.GO])
+        by_path = {line.path: line for line in lines if line.kind == "content"}
+
+        names = [f"if .v{i}" for i in range(MAX_NAMED_SCOPES)]
+        assert [label for label, _ in by_path["inner"].scopes] == names
+        assert [label for label, _ in by_path["outer"].scopes] == [*names[:-1], f"else (after: {names[-1]})"]
+        assert by_path["after"].scopes == ()
+
+        closers = [i for i, line in enumerate(lines) if line.control and line.control.role == "close"]
+        assert [lines[i].match for i in range(depth)] == closers[::-1]
+
+    def test_lines_share_their_scopes_when_none_is_closed(self, parser) -> None:
+        lines = parser._analyze("{{ if .a }}\nk: v\n" * 1_000, DIALECTS[TemplateDialect.GO])
+        assert max(len(line.scopes) for line in lines) == MAX_NAMED_SCOPES
+        assert len({id(line.scopes) for line in lines}) == MAX_NAMED_SCOPES + 1
+
+    def test_a_long_condition_is_shortened_in_the_header_only(self, parser):
+        condition = "if " + "a" * (2 * MAX_SCOPE_LABEL_CHARS)
+        body = "".join(f"key_{i}: {i}\n" for i in range(MAX_BLOCK_LINES))
+        result = parser.parse_text(f"{{{{ {condition} }}}}\n{body}", "long.yaml", TemplateDialect.GO)
+        blocks = [b.data for b in result.container.blocks]
+        assert f"{{{{ {condition} }}}}" in blocks[0]
+        assert blocks[1].split("\n")[0] == f"# scope: {condition[:MAX_SCOPE_LABEL_CHARS - 3]}..."
 
 
 class TestOtherDialectsAndPlainFallback:
