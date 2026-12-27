@@ -339,11 +339,12 @@ export class CheckedRelay {
       return;
     }
     this.sources?.holdsBack(size);
+    const mark = this.sources?.mark;
     this.waiting += 1;
     // It never rejects: the end of the stream waits for it.
     this.tail = this.tail
       .then(() => check)
-      .then(() => this.sources?.passes())
+      .then(() => this.sources?.passes(mark))
       .then(
         () => {
           this.waiting -= 1;

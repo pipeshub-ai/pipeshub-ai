@@ -303,6 +303,43 @@ describe('the sources a running answer names to its asker', () => {
       expect(JSON.stringify(warned.args)).to.match(/SyntaxError|TypeError/).and.not.include('TEXT-lost')
     })
   }
+
+  it('a run that reads on during every check after a pause: its words go in order, each with the check asked after it came', async () => {
+    const clock = sinon.useFakeTimers()
+    const answers: Array<(open: boolean) => void> = []
+    const sources = new LiveSources(
+      (ids) => new Promise((resolve, reject) => answers.push((isUp) => { isUp ? resolve({ open: new Set(ids), denied: new Set(), deleted: new Set() }) : reject(new Error('down')) })),
+      () => Promise.resolve(new Set()),
+    )
+    const written: string[] = []
+    const relay = new CheckedRelay((text) => written.push(text), sources)
+    const word = (text: string) => `event: TEXT_MESSAGE_CONTENT\ndata: {"delta":"${text}"}\n\n`
+    const says = (text: string, recordIds?: string[]) => {
+      relay.send(word(text), { read: undefined, readSoFar: recordIds && { recordIds, complete: true }, asAgent: false })
+    }
+    try {
+      says('a', ['r1'])
+      answers.shift()!(false)
+      await clock.tickAsync(0)
+      expect(sources.isPaused).to.equal(true)
+      says('b')
+      await clock.tickAsync(5000)
+      for (const [n, text] of ['c', 'd', 'e'].entries()) {
+        says(text, Array.from({ length: n + 2 }, (_, i) => `r${i + 1}`))
+        expect(answers).to.have.length(1)
+        answers.shift()!(true)
+        await clock.tickAsync(0)
+        expect(written.join('')).to.equal(['a', 'b', 'c', 'd'].slice(0, n + 2).map(word).join(''))
+      }
+      answers.shift()!(true)
+      await clock.tickAsync(0)
+      expect(written.join('')).to.equal(['a', 'b', 'c', 'd', 'e'].map(word).join(''))
+      expect(sources.isPaused).to.equal(false)
+    } finally {
+      relay.close()
+      clock.restore()
+    }
+  })
 })
 
 describe('a source of a running answer its asker can no longer open', () => {

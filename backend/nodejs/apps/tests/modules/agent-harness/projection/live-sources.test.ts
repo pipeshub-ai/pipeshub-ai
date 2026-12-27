@@ -444,6 +444,40 @@ describe('agent-harness projection: what the asker of a running answer can open 
         expect([gone, sources.lost]).to.deep.equal([true, true]);
       });
 
+      it('a run that reads on during every check: each answer lets go what came before it was asked, in order', async () => {
+        check.rejects(new Error('down'));
+        await clock.tickAsync(5000);
+        const answers: Array<() => void> = [];
+        check.resetHistory();
+        check.callsFake((asked) => new Promise((resolve) => answers.push(() => { resolve(said(asked, asked)); })));
+        const gone: string[] = [];
+        const frame = (name: string, size = 1) => {
+          sources.holdsBack(size);
+          void sources.passes(sources.mark)?.then(() => gone.push(name));
+        };
+        const reads = (id: string) => {
+          sources.watch([id]);
+          sources.brought();
+        };
+        frame('before', MAX_PAUSED - 1);
+        await clock.tickAsync(5000);
+        for (const n of [1, 2, 3]) {
+          reads(`rec-more-${n}`);
+          frame(`after ${n}`);
+          expect(answers, 'one check at a time').to.have.length(1);
+          answers.shift()!();
+          await clock.tickAsync(0);
+          expect(gone).to.deep.equal(['before', 'after 1', 'after 2'].slice(0, n));
+          expect(sources.isPaused).to.equal(true);
+        }
+        expect(check.args.at(-1)![0]).to.deep.equal(['rec-1', 'rec-more-1', 'rec-more-2', 'rec-more-3']);
+        frame('late', MAX_PAUSED - 1);
+        expect(sources.silenced, 'what went no longer counts as waiting').to.equal(false);
+        // The newest check gets no answer: even what an earlier one covered waits again.
+        await clock.tickAsync(5000);
+        expect(sources.passes(0)).to.not.equal(undefined);
+      });
+
       it('too much waits: it is left out, nothing more is asked, and no word goes out until the end', async () => {
         check.rejects(new Error('down'));
         await clock.tickAsync(5000);
