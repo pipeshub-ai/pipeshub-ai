@@ -1,15 +1,31 @@
 """Qdrant dense-leg search params, tie-stable ordering, and the build-time ef_construct default."""
 
 import asyncio
+import json
 import logging
 from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
+import grpc
+import httpx
 import pytest
-from qdrant_client.http.models import SearchParams
+from qdrant_client import AsyncQdrantClient
+from qdrant_client.http.exceptions import UnexpectedResponse
+from qdrant_client.http.models import (
+    Modifier,
+    PointStruct,
+    SearchParams,
+    SparseVectorParams,
+)
+from qdrant_client.http.models import SparseVector as QdrantSparseVector
 
 pytest.importorskip("qdrant_client", reason="qdrant_client not installed")
 
+from app.services.permissions.scope_fields import (
+    SCOPE_GENERATION_FIELD,
+    SCOPE_STAMP_FIELD,
+    SCOPE_VERSION_FIELD,
+)
 from app.services.vector_db.errors import ServerVersionUnknown
 from app.services.vector_db.filters import ScopeFilter
 from app.services.vector_db.models import (
@@ -518,3 +534,107 @@ async def test_legs_too_long_for_one_request_are_sent_apart(monkeypatch) -> None
     svc.client.query_batch_points = AsyncMock(side_effect=lambda *, collection_name, requests: by_leg[requests[0].using])
     assert await svc.query_nearest_points("c", [_scoped_request(["a", "b"])]) == together
     assert svc.client.query_batch_points.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_release_never_read_is_asked_for_again_by_the_next_filtered_sparse_search() -> None:
+    svc = _versioned(None, legs=2)
+    with pytest.raises(ServerVersionUnknown):
+        await svc.query_nearest_points("c", [_scoped_request(["a"])])
+    svc.client.info.side_effect = None
+    svc.client.info.return_value = MagicMock(version="1.20.2")
+    await svc.query_nearest_points("c", [_scoped_request(["a"])])  # not held back by the failed read's backoff
+    _dense, sparse = svc.client.query_batch_points.call_args.kwargs["requests"]
+    assert sparse.params.idf.corpus == sparse.filter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut_off", [False, True], ids=["a leg fails", "the search is cut off"])
+async def test_no_leg_sent_apart_outlives_its_search(monkeypatch, cut_off) -> None:
+    monkeypatch.setattr(qdrant_module, "_MAX_BATCH_FILTER_VALUES", 1)
+    svc = _versioned("1.20.2", legs=2)
+    sent, ended = asyncio.Event(), []
+
+    async def answer(*, collection_name: str, requests: list) -> list:
+        if requests[0].using == "sparse":
+            sent.set()
+            if not cut_off:
+                raise ConnectionError("reset")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.append(requests[0].using)
+
+    svc.client.query_batch_points = answer
+    search = asyncio.ensure_future(svc.query_nearest_points("c", [_scoped_request(["a", "b"])]))
+    await sent.wait()
+    if cut_off:
+        search.cancel()
+    with pytest.raises(asyncio.CancelledError if cut_off else ConnectionError):
+        await asyncio.wait_for(search, timeout=2)
+    assert sorted(ended) == (["dense", "sparse"] if cut_off else ["dense"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scoped", [True, False], ids=["corpus sent", "corpus not sent"])
+async def test_a_candidate_the_access_check_drops_does_not_move_the_readable_hits(scoped) -> None:
+    """Points with no stamp pass a deferring scope and are left to the access check. Twelve the reader may not open hold one
+    of the two query words: with the corpus, the readable hits keep their keyword scores and order; without it they swap."""
+    scope = ScopeFilter(
+        current=frozenset({"c1"}), readable_groups=frozenset({"g1"}), version=1, generation=1, defer=True,
+    )
+    stamp = {"connectorIds": ["c1"], "recordGroupIds": ["g1"], SCOPE_STAMP_FIELD: "container",
+             SCOPE_VERSION_FIELD: 1, SCOPE_GENERATION_FIELD: 1}
+    readable = [(1, [1], stamp), (2, [2], stamp), (3, [2], stamp), (4, [3], stamp), (5, [3], stamp)]
+    unreadable = [(i, [1], {}) for i in range(10, 22)]
+
+    async def keyword_leg(points: list) -> list[tuple[int, float]]:
+        client = AsyncQdrantClient(location=":memory:")
+        await client.create_collection("c", sparse_vectors_config={"sparse": SparseVectorParams(modifier=Modifier.IDF)})
+        await client.upsert("c", [
+            PointStruct(id=i, vector={"sparse": QdrantSparseVector(indices=terms, values=[1.0] * len(terms))}, payload=payload)
+            for i, terms, payload in points
+        ])
+        (leg,) = QdrantUtils.search_request_to_qdrant(
+            HybridSearchRequest(sparse_query=SparseVector(indices=[1, 2], values=[1.0, 1.0]), limit=20, scope_filter=scope),
+            scoped_idf=scoped,
+        )
+        (answer,) = await client.query_batch_points("c", [leg])
+        return [(p.id, p.score) for p in answer.points]
+
+    alone = await keyword_leg(readable)
+    beside = await keyword_leg(readable + unreadable)
+    assert len(beside) == len(alone) + len(unreadable)  # retrieval still returns them, for the access check
+    left = [hit for hit in beside if hit[0] < 10]
+    assert alone[0][0] == 1
+    assert (left == alone) is scoped and (left[0][0] == 1) is scoped
+
+
+_NO_MODIFIER = (
+    "Wrong input: search param `idf` requires a sparse vector with the `idf` modifier, which vector \"sparse\" is not"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", [
+    UnexpectedResponse(400, "", json.dumps({"status": {"error": _NO_MODIFIER}}).encode(), httpx.Headers()),
+    grpc.aio.AioRpcError(grpc.StatusCode.INVALID_ARGUMENT, grpc.aio.Metadata(), grpc.aio.Metadata(), details=_NO_MODIFIER),
+], ids=["rest", "grpc"])
+async def test_a_collection_that_counts_no_idf_yet_is_searched_without_a_corpus(refusal) -> None:
+    svc = _versioned("1.20.2", legs=2)
+    answer = svc.client.query_batch_points.return_value
+    svc.client.query_batch_points = AsyncMock(side_effect=[refusal, answer])
+    (hits,) = await svc.query_nearest_points("c", [_scoped_request(["a"])])
+    assert hits
+    first, second = (call.kwargs["requests"][1] for call in svc.client.query_batch_points.call_args_list)
+    assert first.params.idf.corpus == first.filter == second.filter
+    assert second.params is None
+
+
+@pytest.mark.asyncio
+async def test_any_other_refusal_of_a_scoped_search_is_not_searched_without_its_corpus() -> None:
+    svc = _versioned("1.20.2", legs=2)
+    svc.client.query_batch_points = AsyncMock(side_effect=UnexpectedResponse(400, "", b"Wrong input: bad filter", httpx.Headers()))
+    with pytest.raises(UnexpectedResponse):
+        await svc.query_nearest_points("c", [_scoped_request(["a"])])
+    assert svc.client.query_batch_points.await_count == 1

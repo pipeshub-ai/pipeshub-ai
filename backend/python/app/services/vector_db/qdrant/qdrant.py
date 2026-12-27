@@ -64,6 +64,7 @@ from qdrant_client.http.models import (
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
+from app.core.org_context import spawn_in_request
 from app.services.permissions.scope_fields import SCOPE_FENCE_FIELD, checked_fence
 from app.services.vector_db.errors import (
     OrgRequired,
@@ -121,7 +122,10 @@ from app.services.vector_db.models import (
 )
 from app.services.vector_db.qdrant import layout_tuning
 from app.services.vector_db.qdrant.config import QdrantConfig, qdrant_tls_options
-from app.services.vector_db.qdrant.errors import classify_qdrant_search_error
+from app.services.vector_db.qdrant.errors import (
+    classify_qdrant_search_error,
+    lacks_idf_modifier,
+)
 from app.services.vector_db.qdrant.memory_sizing import (
     assess_memory,
     named_dense_vectors,
@@ -1327,7 +1331,9 @@ class QdrantService(IVectorDBService):
         )
         return pending_patch.field
 
-    async def _server_version(self, *, for_layout: bool = False) -> Optional[tuple[int, int, int]]:
+    async def _server_version(
+        self, *, for_layout: bool = False, if_unknown: bool = False
+    ) -> Optional[tuple[int, int, int]]:
         """The server's release, read again after ``_SERVER_VERSION_TTL_SECONDS``: Qdrant is upgraded in place under a
         running service (the stepped upgrade restarts only Qdrant), and a release read before it would keep refusing
         what the new one supports. A failed read keeps the last known release rather than forgetting it; so does one
@@ -1336,12 +1342,16 @@ class QdrantService(IVectorDBService):
         ``for_layout``: the answer picks or allows a storage layout the collection keeps, so a release that is unknown,
         or no longer fresh from a successful read, is asked for now, past the searches' backoff and without their short
         bound (only the client's own timeout): a server upgraded or recovered meanwhile would otherwise get int8 for good,
-        or a refusal of a layout it can build."""
+        or a refusal of a layout it can build.
+
+        ``if_unknown``: the caller cannot go on without a release, so one that was never read is asked for past the
+        backoff (still within the short bound); a known one is served from the cache as usual."""
         ask_now = for_layout and (
             getattr(self, "_version", None) is None
             or time.monotonic() >= getattr(self, "_version_fresh_until", 0.0)
         )
-        if ask_now or time.monotonic() >= getattr(self, "_version_expires_at", 0.0):
+        unknown = if_unknown and getattr(self, "_version", None) is None
+        if ask_now or unknown or time.monotonic() >= getattr(self, "_version_expires_at", 0.0):
             try:
                 read = self.client.info()  # type: ignore[union-attr]
                 info = await (read if ask_now else asyncio.wait_for(read, timeout=_SERVER_VERSION_READ_TIMEOUT_SECONDS))
@@ -1795,7 +1805,7 @@ class QdrantService(IVectorDBService):
         acorn = await self._acorn_on() if dense else False
         scoped_idf = False
         if any(req.sparse_query is not None and (req.filter is not None or req.scope_filter is not None) for req in requests):
-            version = await self._server_version()
+            version = await self._server_version(if_unknown=True)
             if version is None:
                 # Running the filtered sparse leg now would count term rarity over the whole collection, letting points
                 # outside the filter move the scores; refuse and retry rather than score over records the search cannot read.
@@ -1804,13 +1814,25 @@ class QdrantService(IVectorDBService):
                     "records it may read; it is tried again"
                 )
             scoped_idf = version >= SCOPED_IDF_MIN_SERVER
-        legs = [
-            QdrantUtils.search_request_to_qdrant(req, quantization, acorn=acorn, scoped_idf=scoped_idf)
-            for req in requests
-        ]
+
+        def build(*, scoped: bool) -> tuple[list[list[Any]], list[Any]]:
+            built = [
+                QdrantUtils.search_request_to_qdrant(req, quantization, acorn=acorn, scoped_idf=scoped)
+                for req in requests
+            ]
+            return built, [leg for request_legs in built for leg in request_legs]
+
         # One round trip for every leg of every request, fused here, then one for the payloads.
-        flat = [leg for request_legs in legs for leg in request_legs]
-        raw_results = await self._query_legs(collection_name, flat) if flat else []
+        legs, flat = build(scoped=scoped_idf)
+        try:
+            raw_results = await self._query_legs(collection_name, flat) if flat else []
+        except Exception as error:
+            if not (scoped_idf and lacks_idf_modifier(error)):
+                raise
+            # A collection from an older release that ``reconcile_lexical_scoring`` has not switched yet: it counts no term
+            # rarity at all, so there is none to scope.
+            legs, flat = build(scoped=False)
+            raw_results = await self._query_legs(collection_name, flat)
         answers = [list(r.points) for r in raw_results]
         await self._read_boundary_ties(collection_name, requests, legs, flat, answers)
         position = iter(answers)
@@ -1835,10 +1857,18 @@ class QdrantService(IVectorDBService):
     async def _query_legs(self, collection_name: str, legs: list[Any]) -> list[Any]:
         """The legs' answers, in one call; one call per leg when their filters together could pass Qdrant's request size."""
         if len(legs) > 1 and sum(map(_filter_values, legs)) > _MAX_BATCH_FILTER_VALUES:
-            answers = await asyncio.gather(*(
-                self.client.query_batch_points(collection_name=collection_name, requests=[leg])  # type: ignore
+            tasks = [
+                spawn_in_request(self.client.query_batch_points(collection_name=collection_name, requests=[leg]))  # type: ignore
                 for leg in legs
-            ))
+            ]
+            try:
+                answers = await asyncio.gather(*tasks)
+            except BaseException:
+                # The search has failed or was cut off: a leg left running would load the store beside the retry.
+                for task in tasks:
+                    _ = task.cancel()
+                _ = await asyncio.gather(*tasks, return_exceptions=True)
+                raise
             return [answer for batch in answers for answer in batch]
         return await self.client.query_batch_points(collection_name=collection_name, requests=legs)  # type: ignore
 

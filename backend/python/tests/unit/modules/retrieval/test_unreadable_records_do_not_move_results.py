@@ -76,9 +76,11 @@ def _graph() -> AsyncMock:
     return graph
 
 
-async def _answers(records: dict[str, tuple[list[float], list[int]]]) -> tuple[list, list]:
+async def _answers(
+    records: dict[str, tuple[list[float], list[int]]], monkeypatch: pytest.MonkeyPatch
+) -> tuple[list, list]:
     """What the reader sees: (hits of the search, hits of the keyword search), ids and scores in order."""
-    mod._user_cache.clear()
+    monkeypatch.setattr(mod, "_user_cache", {})
     mod.narrow_access_memo.clear()
     registry = MagicMock(strategy_name="single", resolve_for_query=AsyncMock(return_value=["records"]))
     service = mod.RetrievalService(
@@ -105,8 +107,10 @@ async def _answers(records: dict[str, tuple[list[float], list[int]]]) -> tuple[l
 @pytest.mark.asyncio
 @pytest.mark.parametrize("term", [FALCON, RENEWAL])
 @pytest.mark.parametrize("dense", [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], ids=["closest", "far"])
-async def test_matching_records_the_reader_cannot_open_change_nothing(term: int, dense: list[float]) -> None:
-    alone = await _answers(READABLE)
+async def test_matching_records_the_reader_cannot_open_change_nothing(
+    term: int, dense: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alone = await _answers(READABLE, monkeypatch)
     assert {"vis-a", "vis-b"} <= {vrid for vrid, _ in alone[0]}
     assert alone[1]
-    assert await _answers({**READABLE, **_unreadable(term, dense)}) == alone
+    assert await _answers({**READABLE, **_unreadable(term, dense)}, monkeypatch) == alone
