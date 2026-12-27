@@ -112,24 +112,37 @@ async def _mark_ready(
         await graph_provider.count_connector_records_by_status(connector_id, [ProgressStatus.COMPLETED.value])
     ).get(ProgressStatus.COMPLETED.value, 0)
     logger.info(f"Connector {connector_id} finished its first sync: {searchable} record(s) searchable")
-    # A limited connector is searchable for its creator only (``AccessLimit.CREATOR``).
-    told = [app.get("createdBy"), None if app.get("accessLimit") == AccessLimit.CREATOR.value else app.get("lastSyncedBy")]
+    # A connector synced without a license for permission sync (``AccessLimit.CREATOR``): only its creator is told, and not
+    # that it can be searched. Its records carry no access unless a part of the sync ran licensed.
+    limited = app.get("accessLimit") == AccessLimit.CREATOR.value
+    told = [app.get("createdBy"), None if limited else app.get("lastSyncedBy")]
     recipients = [uid for uid in dict.fromkeys(told) if uid]
     if notification_service is None or not recipients:
         return True
     name = app.get("name") or app.get("type") or "Your connector"
     connector_type = app.get("type") or ""
-    sent = await notification_service.publish_notification(
-        org_id=org_id,
-        origin=NotificationOrigin.CONNECTOR,
-        type=NotificationType.CONNECTOR_SUCCESS,
-        severity=NotificationSeverity.SUCCESS,
-        title=f"{name} is ready",
-        message=(
+    if limited:
+        title = f"{name} finished its first sync"
+        message = (
+            f"{searchable:,} items from {name} are indexed, but access to them is limited, because the sync ran without a "
+            "license key that allows permission sync. Nobody can open an item whose access was not copied from the source."
+            if searchable
+            else f"The first sync of {name} found nothing to index."
+        )
+    else:
+        title = f"{name} is ready"
+        message = (
             f"{searchable:,} items from {name} are now searchable."
             if searchable
             else f"{name} finished its first sync. It found nothing to make searchable."
-        ),
+        )
+    sent = await notification_service.publish_notification(
+        org_id=org_id,
+        origin=NotificationOrigin.CONNECTOR,
+        type=NotificationType.CONNECTOR_WARNING if limited else NotificationType.CONNECTOR_SUCCESS,
+        severity=NotificationSeverity.WARNING if limited else NotificationSeverity.SUCCESS,
+        title=title,
+        message=message,
         payload={"kind": "connector_ready", "connectorId": connector_id, "searchable": searchable},
         redirect_link=(
             DEFAULT_CONNECTOR_NOTIFICATION_LINK

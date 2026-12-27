@@ -607,16 +607,25 @@ async def test_a_first_sync_is_announced_once_everything_is_searchable() -> None
     assert await check_first_syncs(gp, notifications, _LOG) == ["c1"]
     sent = notifications.publish_notification.await_args.kwargs
     assert sent["recipient_user_ids"] == ["u1", "u2"]
-    assert "1,200" in sent["message"]
+    assert (sent["title"], sent["message"]) == ("Drive is ready", "1,200 items from Drive are now searchable.")
+    assert sent["severity"].value == "success"
 
 
-async def test_a_limited_connector_is_announced_to_its_creator_only() -> None:
-    """Nobody else can search it, so nobody else is told that it is searchable."""
+@pytest.mark.parametrize("indexed", [1200, 0])
+async def test_a_limited_connector_is_announced_to_its_creator_only_and_never_as_searchable(indexed: int) -> None:
+    """Synced without a license for permission sync, its records carry no access, so not even its creator can open them."""
     from app.connectors.core.sync.first_sync_watch import check_first_syncs
 
+    gp = _watch_provider(_ready_app(accessLimit="CREATOR"), {})
+    gp.count_connector_records_by_status = AsyncMock(side_effect=[{}, {"COMPLETED": indexed}])
     notifications = AsyncMock()
-    assert await check_first_syncs(_watch_provider(_ready_app(accessLimit="CREATOR"), {}), notifications, _LOG) == ["c1"]
-    assert notifications.publish_notification.await_args.kwargs["recipient_user_ids"] == ["u1"]
+    assert await check_first_syncs(gp, notifications, _LOG) == ["c1"]
+    sent = notifications.publish_notification.await_args.kwargs
+    assert sent["recipient_user_ids"] == ["u1"]
+    said = f"{sent['title']} {sent['message']}".lower()
+    assert "ready" not in said and "searchable" not in said, said
+    assert sent["severity"].value == "warning"
+    assert not indexed or ("1,200" in said and "access" in said)
 
 
 async def test_the_watch_reads_each_org_under_that_org() -> None:
