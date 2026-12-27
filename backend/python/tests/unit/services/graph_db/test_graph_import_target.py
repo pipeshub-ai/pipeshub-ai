@@ -14,6 +14,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.core.org_context import MissingOrgContext, OrgContext, bind
+from app.schema.node_schema_registry import get_node_schema
+from app.schema.node_validator import NodeSchemaValidator, _compile
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.interface.graph_import import (
     GraphImportTarget,
@@ -112,3 +114,40 @@ async def test_a_sync_point_another_row_holds_is_refused_and_the_rest_written(pr
     reason = "another row holds this syncPointKey; a sync point is one row per key"
     assert refused == [ImportRefusal("syncPoints", k, reason) for k in ("sp_a", "sp_b", "sp_c")]
     assert tx.written == ["sp_d", "sp_same"]      # a re-copy of the stored point's own row is no clash
+
+
+_APP = {"_key": "app-1", "name": "Docs", "type": "DRIVE", "appGroup": "Google Workspace", "authType": "OAUTH", "scope": "personal",
+        "isActive": True, "isConfigured": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+
+
+class _ExtraFieldsValidator(NodeSchemaValidator):
+    """A validator whose schemas also allow fields they do not declare."""
+    def _full(self, collection: str):  # noqa: ANN202
+        schema = get_node_schema(collection)
+        return None if schema is None else _compile({**schema, "additionalProperties": True})
+
+
+def _provider_writing(written: list[str], validator: NodeSchemaValidator | None = None) -> PostgresGraphProvider:
+    p = PostgresGraphProvider(logging.getLogger("pg-graph-import"), MagicMock())
+    if validator is not None:
+        p._validator = validator
+
+    async def run(go: Callable[[_Tx], Awaitable[list[str]]], _transaction: str | None, *, write: bool) -> list[str]:
+        return await go(_Tx([]))
+    p._q = AsyncMock(side_effect=run)
+    return p
+
+
+async def test_a_provider_whose_validator_allows_an_extra_field_imports_a_node_with_it() -> None:
+    """The import checks a document with the provider's own validator, as every other write does."""
+    doc = {**_APP, "aFieldNoSchemaDeclares": "x"}
+    with bind(OrgContext("org-1", None, "job", "job:test", "t")):
+        refused = await _provider_writing([], _ExtraFieldsValidator()).import_nodes([doc], "apps")
+    assert refused == []
+
+
+async def test_the_default_validator_still_refuses_an_unknown_field() -> None:
+    doc = {**_APP, "aFieldNoSchemaDeclares": "x"}
+    with bind(OrgContext("org-1", None, "job", "job:test", "t")):
+        refused = await _provider_writing([]).import_nodes([doc], "apps")
+    assert any("aFieldNoSchemaDeclares" in r.reason for r in refused), refused
