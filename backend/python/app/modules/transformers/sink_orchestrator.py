@@ -32,6 +32,7 @@ from app.modules.indexing import keep_old_copy
 from app.modules.indexing.connector_off_events import (
     indexed_checksum_fields,
     indexed_revision_fields,
+    stamp_run_checksum,
 )
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
 from app.modules.indexing.entity_facets import has_item_type, item_types_of
@@ -362,6 +363,7 @@ class SinkOrchestrator(Transformer):
         record = ctx.record
         full_block_containers = record.block_containers
         record.block_containers = self._stored_block_containers(record)
+        stamp_run_checksum(record)
         try:
             await self.blob_storage.apply(ctx)
         finally:

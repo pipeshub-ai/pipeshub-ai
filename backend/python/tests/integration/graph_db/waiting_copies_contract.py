@@ -24,17 +24,22 @@ from app.modules.indexing.connector_off_events import (
 from app.services.graph_db.common.record_visibility import is_searchable_record
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 RECORDS = CollectionNames.RECORDS.value
 COMPLETED = ProgressStatus.COMPLETED.value
 LOG = logging.getLogger("waiting-copies")
-LOCK_WAIT_S = 1.0  # long enough for the write to reach the copy; it ends sooner where the store does not wait
+LOCK_WAIT_S = 10.0
 
 
 class World:
-    def __init__(self, provider: IGraphDBProvider) -> None:
+    """``is_waited_on`` says whether a session waits for a lock of the given transaction; None where the store refuses such a write."""
+
+    def __init__(self, provider: IGraphDBProvider, is_waited_on: Callable[[str], Awaitable[bool]] | None) -> None:
         self.provider = provider
+        self.is_waited_on = is_waited_on
         self.org = uuid.uuid4().hex[:24]
         self.made: list[str] = []
 
@@ -57,6 +62,16 @@ class World:
     async def finish(self, key: str, vrid: str) -> int:
         with for_org(self.org, job="waiting-copies-test"):
             return await self.provider.update_queued_duplicates_status(key, COMPLETED, vrid)
+
+    async def until_met(self, write: asyncio.Task[int], transaction: str) -> None:
+        """Returns once ``write`` has met what ``transaction`` holds: it waits for it, or the store has refused it."""
+        async with asyncio.timeout(LOCK_WAIT_S):
+            if self.is_waited_on is None:
+                await asyncio.wait([write])
+                return
+            while not await self.is_waited_on(transaction):
+                assert not write.done(), "the write ended without waiting for the copy"
+                await asyncio.sleep(0.05)
 
     async def clean_up(self) -> None:
         if self.made:
@@ -101,7 +116,7 @@ async def a_copy_being_replaced_while_the_write_waits_for_it_keeps_waiting(world
         try:
             assert await world.provider.update_node(waiting, RECORDS, {"md5Checksum": "new"}, transaction=replacing)
             promoting.append(asyncio.create_task(promote(*args, **kwargs)))
-            await asyncio.wait(promoting, timeout=LOCK_WAIT_S)
+            await world.until_met(promoting[0], replacing)
         finally:
             await world.provider.commit_transaction(replacing)
         return await promoting[0]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 from typing import TYPE_CHECKING
 
 import pytest
@@ -17,9 +18,17 @@ from tests.integration.real_graph import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(180)]
 
 logger = logging.getLogger("waiting-copies")
+
+
+async def _neo4j_is_waited_on(provider: Neo4jProvider, _transaction: str) -> bool:
+    rows = await provider.client.execute_query(
+        "SHOW TRANSACTIONS YIELD status WHERE status STARTS WITH 'Blocked' RETURN count(*) AS n")
+    return rows[0]["n"] > 0
 
 
 @pytest.fixture(params=["neo4j", "arango"])
@@ -27,11 +36,13 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     try:
         if request.param == "neo4j":
             provider = await connect_neo4j(logger, monkeypatch)
+            is_waited_on = partial(_neo4j_is_waited_on, provider)
         else:
             provider = await connect_arango(logger, "waiting_copies_it")
+            is_waited_on = None
     except Exception as exc:
         backend_unavailable(request.param, exc)
-    world = contract.World(provider)
+    world = contract.World(provider, is_waited_on)
     try:
         yield world
     finally:

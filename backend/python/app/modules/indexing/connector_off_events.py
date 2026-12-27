@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from logging import Logger
 
+    from app.models.entities import Record
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.services.messaging.config import StreamMessage
 
@@ -654,6 +655,15 @@ def note_run_checksum(record_id: str | None, md5_checksum: str | None) -> None:
     holder = _run_checksum.get()
     if holder is not None and record_id:
         holder[record_id] = md5_checksum
+
+
+def stamp_run_checksum(record: Record) -> None:
+    """Give the record this run stores the checksum of the bytes it indexed, when it hashed them.
+
+    The record is read from the graph after the hashing, so a save made in between leaves newer content's checksum on it."""
+    holder = _run_checksum.get()
+    if holder is not None and record.id in holder:
+        record.md5_hash = holder[record.id]
 
 
 def indexed_checksum_fields(record_id: str) -> dict[str, str | None]:

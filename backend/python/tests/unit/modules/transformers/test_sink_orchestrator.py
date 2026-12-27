@@ -1660,3 +1660,33 @@ class TestRevisionStampFollowsTheSource:
         await orch._update_indexing_status(ctx)
 
         assert orch.graph_provider.update_node_fields_if.await_args.args[2]["md5Checksum"] == "indexed"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("hashed", "stored"), [("indexed", "indexed"), (None, "saved-meanwhile")])
+    async def test_the_stored_blocks_carry_the_checksum_of_the_bytes_they_were_read_from(
+        self, hashed: str | None, stored: str,
+    ) -> None:
+        """The record is read from the graph after the bytes were hashed and a save came in between; a later rebuild trusts what
+        is stored with the blocks. A run that hashed nothing leaves the record's checksum."""
+        from app.models.entities import RecordType
+        from app.models.record_convert import convert_record_dict_to_record
+        from app.modules.indexing.connector_off_events import (
+            begin_run_revision,
+            note_run_checksum,
+        )
+
+        doc = {
+            "_key": "rec-001", "orgId": "o1", "recordName": "file", "recordType": RecordType.FILE.value,
+            "externalRecordId": "ext", "version": 1, "origin": "CONNECTOR", "connectorName": "DRIVE", "connectorId": "c1",
+            "md5Checksum": "saved-meanwhile", "virtualRecordId": "v1", "mimeType": "text/plain",
+        }
+        orch = _make_orchestrator(graph_doc=doc)
+        ctx = _make_ctx()
+        begin_run_revision(doc)
+        if hashed:
+            note_run_checksum("rec-001", hashed)
+        ctx.record = convert_record_dict_to_record(doc)
+
+        await orch.write_blob(ctx)
+
+        assert orch.blob_storage.apply.await_args.args[0].record.md5_hash == stored
