@@ -30,6 +30,7 @@ import contextlib
 import copy
 import datetime as dt
 import logging
+import random
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -63,7 +64,11 @@ from app.models.work_state import state_category_of
 from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
 from app.modules.retrieval.record_fields import PERSON_EDGES, ROLE_EDGES
 from app.modules.retrieval.record_query import extensions, paging
-from app.modules.retrieval.record_query.engine import NO_PERSON_ID, run_record_query
+from app.modules.retrieval.record_query.engine import (
+    NO_PERSON_ID,
+    prune_walk,
+    run_record_query,
+)
 from app.modules.retrieval.record_query.evaluate import state_category
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
@@ -78,9 +83,11 @@ from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
     LINKED_PER_ROW,
+    WALK_PARENTS_PER_RECORD,
     CandidateKey,
     WalkEdge,
 )
+from app.services.graph_db.conditions import NOT_NULL, Cond
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils import clock
 from tests.integration.real_graph import (
@@ -2042,6 +2049,116 @@ async def test_a_record_under_both_relations_is_one_walk_row_on_every_backend(se
     assert await _relations_between(g, "P", "Pa1") == ["ATTACHMENT", "PARENT_CHILD"]
     # Neo4j's level read and ArangoDB's parents read each return Pa1 once, not once per relation.
     assert await _walk_rows(g, "P") == sorted([("Pa1", "P"), ("Pa2", "P"), ("Ph", "P"), ("Pc", "P")])
+
+
+def _held_alone(below: dict[str, set[str]], roots: tuple[str, ...], levels: int) -> dict[str, int]:
+    """The reference: what each of ``roots`` alone contains, ``levels`` down, together, each record at its lowest level."""
+    out: dict[str, int] = {}
+    for root in roots:
+        seen, frontier = {root}, {root}
+        for level in range(1, levels + 1):
+            frontier = set().union(*(below[r] for r in frontier)) - seen
+            seen |= frontier
+            out |= {r: min(level, out.get(r, level)) for r in frontier}
+    return out
+
+
+async def _walk_of(g: Graph, roots: tuple[str, ...], depth: int, cap: int) -> tuple[set[tuple[str, str]], bool]:
+    from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
+
+    pushed = Pushdown(walk={"ids": [_drive_id(g, r) for r in roots], "link_relations": [], "depth": depth,
+                            "record_types": sorted(CONTENT_RECORD_TYPES), "max_nodes": cap})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[_drive_app(g)], pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-inside-"
+    return {(e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk}, found.walk_capped
+
+
+@pytest.mark.parametrize("seed", range(6))
+async def test_a_walk_from_several_roots_over_both_relations_is_whole_or_says_it_was_cut_on_every_backend(
+    seeded: Graph, seed: int,
+) -> None:
+    """Generated trees (even seeds) and graphs with several parents and cycles (odd): each record a child, an attachment
+    or both. A record met twice, by two roots or over two relations, never costs another one its place unsaid."""
+    g, rng = seeded, random.Random(seed)
+    names = [f"G{i}" for i in range(12)]
+    pairs = {(names[rng.randrange(max(0, i - 4), i)], name) for i, name in enumerate(names) if i}
+    if seed % 2:
+        pairs |= {tuple(rng.sample(names, 2)) for _ in range(6)}
+    contains = [(p, c, rel) for p, c in sorted(pairs)
+                for rel in rng.choice([("PARENT_CHILD",), ("ATTACHMENT",), ("PARENT_CHILD", "ATTACHMENT")])]
+    below = {n: {c for p, c in pairs if p == n} for n in names}
+    await _seed_contained(g, dict.fromkeys(names, ("page", True)), contains)
+    for size in (2, 4):
+        roots = tuple(rng.sample(names, size))
+        for depth in (1, 3):
+            want = _held_alone(below, roots, depth)
+            holds = len(_held_alone(below, roots, depth + 1).keys() - set(roots))
+            for cap in {1, 2, 4, 7, max(size, holds), 100}:
+                walked, capped = await _walk_of(g, roots, depth, cap)
+                got = prune_walk(roots, [WalkEdge(c, p, "") for c, p in walked], frozenset(names), depth).levels
+                why = (roots, depth, cap, contains)
+                assert all(c in below[p] for c, p in walked) and len({c for c, _ in walked} - set(roots)) <= cap, why
+                assert got.keys() <= want.keys() and (capped or got == want), why
+                # A cap that just holds a tree one level down is not called cut for the records met twice.
+                assert not capped or cap < holds or (cap < 100 and (seed % 2 or depth > 1)), why
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_named_pages_count_their_attachments_as_each_does_alone_and_archived_ones_never_on_every_backend(
+    seeded: Graph,
+) -> None:
+    from app.modules.retrieval.record_query import policy
+
+    g = seeded
+    await _seed_page_tree(g)
+    R = C.RECORDS.value
+    link = {"from_collection": R, "to_collection": R, "createdAtTimestamp": 1, "relationshipType": "LINKED_TO"}
+    await g.graph.batch_create_edges([{**link, "from_id": _drive_id(g, "Pca"), "to_id": _drive_id(g, n)}
+                                      for n in ("Pa1", "Pa2", "Ph")], C.RECORD_LINKS.value)
+    archived = [_drive_id(g, n) for n in ("Pc", "Pa1")]
+    assert len(await g.graph.update_nodes_if(
+        R, {i: {"contentState": "archived"} for i in archived}, [Cond("recordName", NOT_NULL)])) == 2
+
+    async def below(*parents: str, **query: Any) -> Any:  # noqa: ANN401
+        return await _inside_where(g, [{"field": "parent", "in": [_drive_id(g, p) for p in parents]}], query=query)
+
+    counted = {"describe": ["content_state"]}
+    # Ph is closed to ann: as a parent it names nothing, and below P it is not counted.
+    for parents, want in ((("P",), {"Pa1", "Pa2", "Pc"}), (("Pc",), {"Pca"}),
+                          (("Pc", "Ph", "P"), {"Pa1", "Pa2", "Pc", "Pca"})):
+        every, result = await below(*parents, **counted)
+        assert (every, result.total, result.approximate) == (want, len(want), False), parents
+        shown, result = await below(*parents)
+        left_out = want & {"Pc", "Pa1"}
+        # Pc is archived: it is not counted, and what it holds still is.
+        assert (shown, result.total, result.archived_not_counted) == (want - left_out, len(want - left_out), len(left_out))
+
+    # Each pointer counts what the question it gives answers with: Pa2 alone, and with content_state named the others too.
+    for query, sub_items, linked in (({}, 1, 1), (counted, 3, 2)):
+        ids, result = await _inside_where(g, [{"linked_to": {"ids": [_drive_id(g, "P")]}}], query=query)
+        assert ids == set()
+        assert policy.LINKED_ZERO_GUARD.format(record_id=_drive_id(g, "P"), n=sub_items) in result.notes
+        _, result = await _inside_where(g, [{"inside": {"id": _drive_id(g, "Pca")}}], query=query)
+        assert policy.INSIDE_ZERO_GUARD.format(record_id=_drive_id(g, "Pca"), n=linked) in result.notes
+        ids, _ = await _inside_where(g, [{"linked_to": {"ids": [_drive_id(g, "Pca")]}}], query=query)
+        assert len(ids) == linked
+
+
+@pytest.mark.parametrize("others", [WALK_PARENTS_PER_RECORD - 1, WALK_PARENTS_PER_RECORD])
+async def test_a_record_with_more_parents_than_a_store_reads_is_found_or_the_walk_says_it_was_cut_on_every_backend(
+    seeded: Graph, others: int,
+) -> None:
+    """Each parent over both relations, which is one parent. Neo4j walks down and reads no parents."""
+    g = seeded
+    outside = [f"N{i}" for i in range(others)]
+    root = "Z"
+    await _seed_contained(g, dict.fromkeys([*outside, root, "X"], ("page", True)),
+                          [(p, "X", relation) for p in (*outside, root) for relation in ("PARENT_CHILD", "ATTACHMENT")])
+    walked, capped = await _walk_of(g, (root,), 1, 100)
+    assert capped is (others == WALK_PARENTS_PER_RECORD and not isinstance(g.graph, Neo4jProvider))
+    assert walked == {("X", root)} or (capped and not walked)
 
 
 # Every file under its carrier over both relations, and Qd under Q and under Qc: a diamond.
