@@ -146,21 +146,27 @@ _BEFORE_DATE = re.compile(
 _MAIL_HEADER = re.compile(
     r"^[^\w\n]{0,9}(?:(?:from|sent|to|cc|bcc|date)[ \t]*:.*$|subject[ \t]*:)|[^\s@]{1,64}@\S+", re.IGNORECASE | re.MULTILINE
 )
+_HEADER_LABEL = (
+    r"^[^\w\n]{0,9}(?:from|sent|to|cc|bcc|date|subject|da|inviato|data|a|oggetto|von|gesendet|datum|an|betreff|de|envoyé|à|objet"
+    r"|enviado|fecha|para|asunto|assunto)[ \t]*:"
+)
 # The header of a quoted mail: two such lines or more, each perhaps folded. One alone may be the document's own ("Date: 08/26/2026").
-# An HTML mail can have a label and its value as two texts: "**Sent:**", then "08/26/2026 10:00 AM".
+# An HTML mail can have every label and its value as two texts: "**Sent:**", then "08/26/2026 10:00 AM".
 _QUOTED_HEADER = re.compile(
-    r"(?>^[^\w\n]{0,9}(?:from|sent|to|cc|bcc|date|subject|da|inviato|data|a|oggetto|von|gesendet|datum|an|betreff|de|envoyé|à|objet"
-    r"|enviado|fecha|para|asunto|assunto)[ \t]*:(?:[^\w\n]*+\n\s*+)?[^\n]*+(?:\n[ \t]++[^\s:][^\n:]*+(?=\n))*+(?:\n\s*+|\Z)){2,}",
+    rf"(?>{_HEADER_LABEL}[^\n]*+(?:\n[ \t]++[^\s:][^\n:]*+(?=\n))*+(?:\n\s*+|\Z)){{2,}}"
+    rf"|(?>{_HEADER_LABEL}[^\w\n]*+\n\s*+[^\n]*+(?:\n\s*+|\Z)){{2,}}",
     re.IGNORECASE | re.MULTILINE,
 )
 # The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:".
 _QUOTED_BY = re.compile(
-    r"^[^\w\n]{0,9}(?:on|il|am|le|el|em)\b[^\n]{0,300}(?:(?<![.!?])\n[^\n]{0,100})?\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu)\b"
+    r"^[^\w\n]{0,9}(?:on|il|am|le|el|em)\b[^\n]{0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu)\b"
     r"[^\n]{0,100}:[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 # A mail's subject or a heading. A mail file has its subject twice: as the title, and as the heading below it.
 _TITLE = re.compile(r"^(.{1,300})\n\n(?=# \1$)|^#{1,6} .*$|^[^\w\n]{0,9}subject[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
+# What a document opens with above its own header: nothing, or its title.
+_OPENING = re.compile(r"\s*(?:(.{1,300})\n\n(?=# \1$))?(?:#{1,6} .*\s*)*", re.MULTILINE)
 # The line a date is in, and its whole sentence: a PDF may break the line right before the date.
 _AROUND_A_DATE = (re.compile(r"\n|(?<=[.!?])\s+"), re.compile(r"\n\s*\n|(?<=[.!?])\s+"))
 _TOLD_BY_SCRIPT = frozenset({"ar", "bn", "hi", "ru", "ur"})  # day-first languages no name in Latin letters is taken for
@@ -193,8 +199,8 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     if not _YEAR_LAST.search(text):
         return False
     own = _QUOTED_BY.sub("\n", text)
-    # A header with nothing above it is not quoted: the document opens with it.
-    opening = len(own) - len(own.lstrip())
+    # A header with nothing but the title above it is not quoted: the document opens with it.
+    opening = _OPENING.match(own).end()
     settled = _settled(_QUOTED_HEADER.sub(lambda header: "\n" if header.start() > opening else header[0], own))
     if settled is not None:
         return settled

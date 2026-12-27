@@ -241,9 +241,14 @@ def test_the_day_a_quoted_mail_was_sent_does_not_settle_the_reply_above_it(quote
 
 
 @pytest.mark.parametrize("text", [
-    # A whole sentence above the line that names the quoted author, and a document that opens with its own header.
+    # A whole sentence above the line that names the quoted author, a document that opens with its own header.
     "Il contratto decorre dal 07/03/2026.\n\nIl 08/26/2026 abbiamo firmato il contratto.\nMarco ha scritto:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nIl 08/26/2026 abbiamo firmato il contratto.  \nMarco ha scritto:\n\nVa bene.",
     "From: Marco Rossi\nDate: 08/26/2026\nSubject: Contratto\n\nIl contratto decorre dal 07/03/2026.",
+    # A mail file has its subject twice above its own header.
+    "Contratto\n\n# Contratto\n\n**From:** Marco Rossi\n\n**Date:** 08/26/2026 10:00 AM\n\nIl contratto decorre dal 07/03/2026.",
+    # An empty subject does not take the first line of the text below it.
+    "Il contratto decorre dal 07/03/2026.\n\nFrom: John Smith\nSent: 26/08/2026 10:00\nSubject:\n\nConsegna 08/26/2026.",
 ])
-def test_the_authors_own_date_still_settles_the_order(text: str) -> None:
+def test_a_date_outside_a_quoted_header_still_settles_the_order(text: str) -> None:
     assert not writes_day_first([text])
