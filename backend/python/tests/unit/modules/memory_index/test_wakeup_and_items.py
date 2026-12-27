@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.core.envelope import EnvelopeRejected, open_envelope, sign
 from app.core.org_context import OrgContext, bind_optional, current_org_id
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.memory_index.items import InvalidPartitionKey, MemoryItem, PartitionKey
@@ -73,24 +74,30 @@ async def test_a_malformed_wake_up_is_never_retried(message: StreamMessage) -> N
 
 
 @pytest.mark.parametrize("message", [
-    # no context: the consumer's fallback would read the unsigned payload.orgId
+    # no context: the message's own orgId field is never read
     StreamMessage(eventType="memoryIndexWakeUp", payload={"orgId": "other", "partitionKey": "person:u1"}),
-    # a context the consumer built from the unsigned payload (legacy-payload)
+    # with signing on, a context the consumer built from the unsigned payload (a stripped message, shadow mode)
     StreamMessage(eventType="memoryIndexWakeUp", payload={"orgId": "other", "partitionKey": "person:u1"},
                   org_ctx=OrgContext("other", None, "service", "legacy-payload", "-")),
 ])
-async def test_an_unsigned_org_is_never_projected(message: StreamMessage) -> None:
+async def test_with_signing_on_an_unsigned_org_is_never_projected(message: StreamMessage, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENVELOPE_SIGN", "true")
     projector = AsyncMock()
     with pytest.raises(MalformedWakeUp):
         await MemoryWakeUpHandler(projector, logging.getLogger("t"))(message)
     projector.catch_up.assert_not_awaited()
 
 
-@pytest.mark.parametrize("source, delivered", [("envelope", True), ("legacy-payload", False)])
-async def test_the_generic_consumers_bound_context_is_the_one_used(source: str, delivered: bool) -> None:
-    """Kafka, Redis Streams and PostgreSQL build ``StreamMessage(**opened.message)`` with no ``org_ctx`` and bind the verified
-    context around the handler instead (``message_log.bind_opened`` / ``bind_optional``): that binding is honoured, a bound
-    unsigned fallback is not."""
+@pytest.mark.parametrize("sign, source, delivered", [
+    ("true", "envelope", True), ("true", "legacy-payload", False), ("false", "envelope", True), ("false", "legacy-payload", True),
+])
+async def test_the_generic_consumers_bound_context_is_the_one_used(
+    sign: str, source: str, delivered: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kafka, Redis Streams and PostgreSQL build ``StreamMessage(**opened.message)`` with no ``org_ctx`` and bind the context
+    around the handler instead (``message_log.bind_opened`` / ``bind_optional``): that binding is honoured; with signing on,
+    a bound unsigned fallback is not."""
+    monkeypatch.setenv("ENVELOPE_SIGN", sign)
     projector = AsyncMock()
     projector.catch_up.return_value = PassResult(complete=True)
     message = StreamMessage(eventType="memoryIndexWakeUp", payload={"partitionKey": "person:u1"})
@@ -102,6 +109,64 @@ async def test_the_generic_consumers_bound_context_is_the_one_used(source: str, 
             with pytest.raises(MalformedWakeUp):
                 await MemoryWakeUpHandler(projector, logging.getLogger("t"))(message)
             projector.catch_up.assert_not_awaited()
+
+
+KEY = b"k" * 32
+TOPIC = Topic.MEMORY_INDEX_EVENTS.value
+
+
+def _node_wake_up(org: str) -> dict:
+    """The wake-up as Node's outbox stores it (``memoryIndexWakeUp`` in ``domain/memory-index.ts``), before any signing."""
+    return {"eventType": "memoryIndexWakeUp", "payload": {"orgId": org, "partitionKey": "person:u1"}}
+
+
+async def _delivered(raw: dict) -> AsyncMock:
+    """Open the message as the consumers do and hand it to the handler under the context they bind."""
+    opened = await open_envelope(TOPIC, raw, keys=[KEY])
+    projector = AsyncMock()
+    projector.catch_up.return_value = PassResult(complete=True)
+    with bind_optional(opened.ctx):
+        assert await MemoryWakeUpHandler(projector, logging.getLogger("t"))(StreamMessage(**opened.message)) is True
+    return projector
+
+
+async def test_with_signing_off_a_default_installs_wake_up_is_projected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ENVELOPE_SIGN defaults to false in Compose: Node sends the wake-up unsigned, and it must not wait for the hourly round."""
+    monkeypatch.setenv("ENVELOPE_SIGN", "false")
+    projector = await _delivered(_node_wake_up("o1"))
+    projector.catch_up.assert_awaited_once_with("o1", PartitionKey("person", "u1"))
+
+
+async def test_with_signing_on_a_signed_wake_up_is_projected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENVELOPE_SIGN", "true")
+    signed = sign(KEY, TOPIC, {"orgId": "o1", "partitionKey": "person:u1"}, OrgContext("o1", None, "service", "test", "-"),
+                  event_type="memoryIndexWakeUp")
+    projector = await _delivered(signed)
+    projector.catch_up.assert_awaited_once_with("o1", PartitionKey("person", "u1"))
+
+
+@pytest.mark.parametrize("tamper", ["org", "payload"])
+async def test_a_tampered_signed_wake_up_is_refused(tamper: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENVELOPE_SIGN", "true")
+    signed = sign(KEY, TOPIC, {"orgId": "o1", "partitionKey": "person:u1"}, OrgContext("o1", None, "service", "test", "-"),
+                  event_type="memoryIndexWakeUp")
+    if tamper == "org":
+        signed["ctx"]["orgId"] = "o2"
+    else:
+        signed["payload"] = signed["payload"].replace("person:u1", "person:u2")
+    with pytest.raises(EnvelopeRejected) as caught:
+        await open_envelope(TOPIC, signed, keys=[KEY])
+    assert caught.value.reason == "bad_signature"
+
+
+async def test_with_signing_on_a_stripped_wake_up_is_refused_even_in_shadow_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENVELOPE_SIGN", "true")
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "shadow")
+    opened = await open_envelope(TOPIC, _node_wake_up("o1"), keys=[KEY])   # shadow mode lets the envelope layer through
+    projector = AsyncMock()
+    with bind_optional(opened.ctx), pytest.raises(MalformedWakeUp):
+        await MemoryWakeUpHandler(projector, logging.getLogger("t"))(StreamMessage(**opened.message))
+    projector.catch_up.assert_not_awaited()
 
 
 async def test_the_org_is_the_envelopes_verified_one_never_the_unsigned_field() -> None:
