@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from unittest.mock import AsyncMock
 
 from app.config.constants.arangodb import (
+    RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
     DeleteSource,
     ProgressStatus,
@@ -42,6 +43,7 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
     matches_visibility,
 )
+from app.services.graph_db.common.typed_record import typed_record
 from app.services.graph_db.common.utils import (
     RECORD_UPDATE_DROPPED_FIELDS,
     TRASH_STATE_FIELDS,
@@ -88,8 +90,8 @@ class TrashStore(MockTransactionStore):
             if stored is not None:
                 doc = {**stored, **{k: v for k, v in doc.items() if k not in RECORD_UPDATE_DROPPED_FIELDS}}
             self._s.upsert_node(RECORDS, {k: v for k, v in doc.items() if v is not None})
-            if isinstance(record, FileRecord):
-                self._s.upsert_node(CollectionNames.FILES.value, record.to_arango_record())
+            if type(record) is not Record:
+                self._s.upsert_node(RECORD_TYPE_COLLECTION_MAPPING[record.record_type.value], record.to_arango_record())
             self._s.written.append(record.external_record_id)
 
     # --- the trash --------------------------------------------------------------------------------------------
@@ -179,6 +181,26 @@ class TrashStore(MockTransactionStore):
         doc, file_doc = self._records.get(record_id), self._s.get_node(CollectionNames.FILES.value, record_id)
         return FileRecord.from_arango_record(file_doc, doc) if doc and file_doc else None
 
+    async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict[str, Record]:
+        docs = [self._records[i] for i in record_ids if i in self._records]
+        return {d["_key"]: typed_record(d, self._s.get_node(RECORD_TYPE_COLLECTION_MAPPING[d["recordType"]], d["_key"]))
+                for d in docs}
+
+    async def get_record_by_id(self, record_id: str, *, raise_on_error: bool = False) -> Record | None:
+        return (await self.get_typed_records_batch([record_id])).get(record_id)
+
+    async def update_nodes_fields_if_match(
+        self, collection: str, rows: list[tuple[str, dict, dict]], transaction: str | None = None,
+    ) -> list[str]:
+        """Each row's fields apply only while the expected ones hold (None: absent)."""
+        written = []
+        for key, updates, expected in rows:
+            doc = self._s.get_node(collection, key)
+            if doc is not None and all(doc.get(f) == v for f, v in expected.items()):
+                doc.update(updates)
+                written.append(key)
+        return written
+
     async def get_nodes_by_filters(
         self, collection: str, filters: dict, return_fields: list[str] | None = None, *, raise_on_error: bool = False,
     ) -> list[dict]:
@@ -259,6 +281,10 @@ class TrashStore(MockTransactionStore):
         return [{"id": d["_key"], "externalRecordId": d["externalRecordId"], "recordType": d["recordType"]}
                 for d in self._records.values() if d["_key"] in held and d["connectorId"] == connector_id]
 
+    async def remove_user_access_to_connector(self, connector_id: str, user_id: str) -> int:
+        held = [r["id"] for r in await self.get_user_granted_records(connector_id, user_id)]
+        return sum(self._s.delete_edge(PERMISSION, user_id, USERS, record_id, RECORDS) for record_id in held)
+
     async def get_app_users(self, org_id: str, connector_id: str, *, raise_on_error: bool = False) -> list[AppUser]:
         return await super().get_app_users(org_id, connector_id)
 
@@ -290,6 +316,11 @@ class TrashStore(MockTransactionStore):
 
 
 class _Provider(MockDataStoreProvider):
+    @property
+    def graph_provider(self) -> TrashStore:
+        """The graph store itself, for the calls the processor makes outside a transaction."""
+        return TrashStore(self._store)
+
     @asynccontextmanager
     async def transaction(self, explicit: bool | None = None) -> AsyncIterator[TrashStore]:
         yield TrashStore(self._store)

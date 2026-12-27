@@ -218,3 +218,44 @@ async def test_in_per_user_mode_it_comes_back_to_those_who_can_open_it_now(per_u
 
     assert per_user.where("notes") == [LIVE]
     assert per_user.trash.readers("notes") == {BEN}
+
+
+async def test_in_per_user_mode_its_old_copy_leaves_search_and_it_is_indexed_once(per_user: _PerUser) -> None:
+    await per_user.sync()
+    per_user.trash.settle()
+    per_user.trash.row("notes").update(virtualRecordId="old-copy", hasIndexedCopy=True)
+    per_user.delete()
+    await per_user.sync()
+    assert per_user.trash.readers("notes") == set()      # nobody could open it any more
+    per_user.trash.settle()
+
+    per_user.restore()
+    await per_user.sync()
+
+    row = per_user.trash.row("notes")
+    assert row["virtualRecordId"] != "old-copy"
+    assert row["hasIndexedCopy"] is False
+    assert [key for key, _ in per_user.trash.events].count(row["_key"]) == 1
+    assert per_user.trash.readers("notes") == {ANN, BEN}
+
+
+@pytest.mark.parametrize("edited", [False, True])
+async def test_in_per_user_mode_one_a_person_deleted_is_neither_granted_nor_queued(
+    per_user: _PerUser, edited: bool,
+) -> None:
+    await per_user.sync()
+    per_user.delete()
+    await per_user.sync()
+    per_user.trash.settle()
+    per_user.trash.deleted_by_user("notes")
+    per_user.trash.row("notes")["indexingStatus"] = "NOT_STARTED"      # never indexed before it was deleted
+    before = per_user.trash.snapshot("notes")
+
+    per_user.restore()
+    if edited:
+        per_user.notion.edit("notes")
+    await per_user.sync()
+
+    assert per_user.trash.snapshot("notes") == before
+    assert per_user.trash.events == []
+    assert per_user.trash.readers("notes") == set()
