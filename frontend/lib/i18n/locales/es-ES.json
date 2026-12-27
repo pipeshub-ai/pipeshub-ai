@@ -642,6 +642,7 @@
     "required": "Este campo es obligatorio",
     "invalidEmail": "Correo electrónico no válido",
     "invalidUrl": "URL no válida",
+    "invalidSignInAddress": "La dirección de inicio de sesión no es una dirección web válida, por lo que no se ha abierto.",
     "name": "Nombre",
     "optional": "(opcional)"
   },

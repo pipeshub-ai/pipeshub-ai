@@ -648,6 +648,7 @@
     "required": "此欄位為必填",
     "invalidEmail": "電子郵件地址無效",
     "invalidUrl": "URL 無效",
+    "invalidSignInAddress": "登入位址不是有效的網址，因此未開啟。",
     "name": "名稱",
     "optional": "（選填）"
   },

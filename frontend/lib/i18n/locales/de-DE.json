@@ -632,6 +632,7 @@
     "required": "Dieses Feld ist erforderlich",
     "invalidEmail": "Ungültige E-Mail-Adresse",
     "invalidUrl": "Ungültige URL",
+    "invalidSignInAddress": "Die Anmeldeadresse ist keine gültige Webadresse und wurde deshalb nicht geöffnet.",
     "name": "Name",
     "optional": "(optional)"
   },
