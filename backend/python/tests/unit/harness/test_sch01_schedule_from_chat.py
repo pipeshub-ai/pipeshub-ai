@@ -489,6 +489,11 @@ NODE_CRON_VERDICTS: dict[str, bool] = {
     "0 9 31 2,4 *": False, "0 9 30,31 2 *": False, "0 9 30-31 2 *": False, "0 9 31/1 2 *": False,
     "0 9 L-2 * *": False, "0 9 LW * *": False, "0 9 * * L": False, "0 9 * * 1#6": False, "0 9 * * 1#0": False,
     "0 9 * * 1,?": False,
+    # cron-parser 5 parity: it rejects a field whose comma items repeat a value, allows `?`/`L` that do not overlap,
+    # and accepts a Jenkins `H` in any field (rejected here, as it has no stable timetable without a hashSeed).
+    "0 9 1,1 * *": False, "0 9 * * 1,1": False, "0 9 1-3,2 * *": False, "0 9 1,2,1 * *": False,
+    "0 9 1 1,1 *": False, "0 9 ?,1 * *": False, "0 9 ?,L * *": True, "0 9 L,? * *": True,
+    "0 9 H * *": False, "0 9 * H *": False, "0 9 * * H": False, "0 9 * * THU": True,
     "0 9 * * 8#1": False, "0 9 * FEB-JAN *": False, "+5 9 * * *": False, "0 9 * * SUN,MON#1": False,
     "0,1-3/2 9 * * *": False, "1-2,4 9 * * *": False, "0 9 * * 7-0": False, "0 9 * * mon-sun": False,
     "0 9 * * fri-mon": False, "0 9 * *": False, "@daily": False,
@@ -519,7 +524,8 @@ def test_sch01_the_recorded_verdicts_are_nodes() -> None:
     script = (
         "const {CronExpressionParser}=require(process.argv[1]+'/node_modules/cron-parser');"
         "const out={};for(const c of JSON.parse(process.argv[2])){const f=c.trim().split(/\\s+/);"
-        "let ok=f.length===5&&!/[^0-9*/,-]/.test(f[0]||'')&&!/[^0-9*/,-]/.test(f[1]||''),s=[];"
+        "let ok=f.length===5&&!/[^0-9*/,-]/.test(f[0]||'')&&!/[^0-9*/,-]/.test(f[1]||'')"
+        "&&!/(?<![A-Za-z])[Hh](?![A-Za-z])/.test(c),s=[];"
         "if(ok){try{const it=CronExpressionParser.parse(c,{currentDate:new Date(Date.UTC(2026,10,27,12)),tz:'UTC'});"
         "for(let i=0;i<50;i++){try{s.push(it.next().getTime())}catch{break}}}catch{ok=false}}"
         "ok=ok&&s.length>0&&s.every((t,i)=>i===0||t-s[i-1]>=300000);out[c]=ok}console.log(JSON.stringify(out))"
