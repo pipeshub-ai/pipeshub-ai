@@ -15,7 +15,7 @@ const ALLOWED: Record<string, string> = {
   'libs/repositories/mongo.ts': 'the unit of work: runs the queue after the commit',
   'libs/repositories/agent-harness/audit-linking/mongo.ts': 'agent-harness audit rows only',
   'libs/repositories/agent-harness/run-admission-store/mongo.ts': 'agent-harness run rows only',
-  'libs/repositories/agent-harness/durable-transaction/mongo.ts': 'agent-harness run rows only',
+  'libs/repositories/agent-harness/durable-transaction/mongo.ts': 'the durable unit of work: runs the queue after the commit',
   'libs/repositories/agent-harness/audit/mongo.ts': 'agent-harness audit rows only',
   'libs/repositories/control-plane/control-plane-transaction/mongo.ts': 'control-plane rows only',
   'modules/enterprise_search/controller/es_controller.ts': 'conversation rows only',

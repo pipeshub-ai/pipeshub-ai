@@ -41,7 +41,11 @@ from harness_core.memories import (
 )
 from harness_core.memories.recall import memory_ref
 from harness_core.memories.recall_tool import RecallMemoriesTool
-from harness_core.testing.contracts.memories import MemorySourceContract, MemoryWorld
+from harness_core.testing.contracts.memories import (
+    FROM_RECORD,
+    MemorySourceContract,
+    MemoryWorld,
+)
 from harness_core.testing.run_spec import minimal_run_spec
 from harness_engines.claude_code.launch import FIXED_ENV
 from harness_engines.codex.launch import FEATURES_OFF
@@ -64,13 +68,11 @@ ORG = "org-contract"
 SESSION = "ses-memory"
 LOG = HarnessLog.named("tests.memories")
 PREF = RecalledMemory("mem_pref", "user", "preference", "Prefers German.", {"complete": True, "sources": []})
-FROM_RECORD = RecalledMemory(
-    "mem_rec", "user", "fact", "The Q3 plan names Dana.", {"complete": True, "sources": [{"kind": "indexed", "recordId": "r1"}]}
-)
 
 
 class _NodeWorld:
-    """Memories as Node stores them (accepted, the run's actor's, in this session), a run whose spec pins them."""
+    """Memories as Node stores them (accepted, the run's actor's, in this session), a run whose spec pins them.
+    ``unnamed_reads``: what each says of reads its label does not name; None, nothing, as one stored before they did."""
 
     def __init__(self, server: _NodeServer) -> None:
         self.control = server.control
@@ -80,7 +82,12 @@ class _NodeWorld:
         self.runs = 0
 
     async def source(
-        self, recalled: Sequence[RecalledMemory], write_scopes: Sequence[MemoryScope], *, created_at: object = None
+        self,
+        recalled: Sequence[RecalledMemory],
+        write_scopes: Sequence[MemoryScope],
+        *,
+        unnamed_reads: bool | None = False,
+        created_at: object = None,
     ) -> MemorySource:
         for i, memory in enumerate(recalled):
             _ = self.control.post(
@@ -91,6 +98,7 @@ class _NodeWorld:
                     "kind": memory.kind,
                     "content": memory.content,
                     "label": dict(memory.label),
+                    **({} if unnamed_reads is None else {"unnamedReads": unnamed_reads}),
                     "status": "accepted",
                     "agentKey": None,
                     "sessionId": SESSION,
@@ -114,7 +122,9 @@ class _NodeWorld:
         claim = await self.journal.claim(run_id, worker_id="w1", org_id=ORG)
         assert claim is not None
         route = self.journal.attempt_route(AttemptToken(claim.run_id, claim.attempt_id, claim.fence))
-        return NodeMemorySource(route if created_at is None else cast("Any", _SendsCreatedAt(route, created_at)))
+        return NodeMemorySource(
+            route if created_at is None else cast("Any", _SendsCreatedAt(route, created_at)), known_query=True
+        )
 
     async def forget(self, memory_id: str) -> None:
         _ = self.control.post("/memory/delete", json={"memoryId": memory_id}).raise_for_status()
@@ -144,12 +154,24 @@ class TestNodeMemorySource(MemorySourceContract):
         return _NodeWorld(node_server)
 
 
-async def test_a_pinned_memory_whose_record_the_person_cannot_read_is_withheld(node_server: _NodeServer) -> None:
+async def test_a_pinned_memory_with_sources_is_only_looked_up_and_only_where_the_person_can_read_them(
+    node_server: _NodeServer,
+) -> None:
     unreadable = RecalledMemory(
         "mem_other", "user", "fact", "The Q4 plan names Lee.", {"complete": True, "sources": [{"kind": "indexed", "recordId": "r2"}]}
     )
     source = await _NodeWorld(node_server).source([PREF, unreadable, FROM_RECORD], ["user"])
-    assert [m.memory_id for m in await source.recall()] == ["mem_pref", "mem_rec"]
+    assert [m.memory_id for m in await source.recall()] == ["mem_pref"]
+    assert [m.memory_id for m in await source.search("Who does the plan name?")] == ["mem_rec"]
+
+
+@pytest.mark.parametrize("unnamed_reads", [True, None], ids=["may-rest-on-one", "stored-before-it-was-said"])
+async def test_a_memory_not_known_to_be_learned_from_nothing_is_looked_up_by_its_owner_never_given(
+    node_server: _NodeServer, unnamed_reads: bool | None,
+) -> None:
+    source = await _NodeWorld(node_server).source([PREF], ["user"], unnamed_reads=unnamed_reads)
+    assert list(await source.recall()) == []
+    assert [m.memory_id for m in await source.search("German")] == ["mem_pref"]
 
 
 async def test_py3_a_proposal_reaches_node_pending_with_the_run_s_actor_and_session(node_server: _NodeServer) -> None:
@@ -162,6 +184,44 @@ async def test_py3_a_proposal_reaches_node_pending_with_the_run_s_actor_and_sess
     assert stored["status"] == "pending" and stored["label"] is None
     assert stored["ownerId"] == "actor-contract" and stored["sessionId"] == SESSION
     assert stored["runId"] == "run-memory-1" and stored["content"] == "Likes tea."
+
+
+@pytest.mark.parametrize("accepted", [True, False], ids=["journal-accepts", "older-journal"])
+@pytest.mark.parametrize("said", [{"unnamedReads": True}, {"unnamedReads": False}, {}], ids=["yes", "no", "not-said"])
+async def test_what_node_says_of_a_memory_s_unnamed_reads_goes_with_its_label_where_the_journal_accepts_it(
+    said: dict[str, bool], accepted: bool,
+) -> None:
+    item = {"memoryId": "m", "scope": "user", "kind": "fact", "content": "x", "label": {"complete": True, "sources": []}, **said}
+    response = SimpleNamespace(status_code=200, json=lambda: {"memories": [item]})
+
+    async def get(*_: object, **__: object) -> SimpleNamespace:
+        return response
+
+    source = NodeMemorySource(cast("Any", SimpleNamespace(get=get, log=lambda _: LOG)), unnamed_reads=accepted)
+    label = {"complete": True, "sources": [], **(said if accepted else {})}
+    for found in (await source.recall(), await source.search("x")):
+        assert [dict(m.label) for m in found] == [label]
+    slot = await MemoryRecallStep(source, log=LOG).run("hi")
+    data = recalled_data({MEMORY_SLOT: slot})
+    assert data is not None
+    _ = validate_contract(PipeshubMemoryRecalledData, data)
+    assert data["entries"][0]["label"] == label  # type: ignore[index, call-overload]
+
+
+@pytest.mark.parametrize("standing", [True, False], ids=["node-takes-known", "older-node"])
+async def test_memf_the_after_turn_reads_ask_for_known_only_of_a_node_that_takes_it(standing: bool) -> None:
+    asked: list[object] = []
+
+    async def get(_path: str, *, params: object = None, operation: str) -> SimpleNamespace:
+        asked.append(params)
+        return SimpleNamespace(status_code=200, json=lambda: {"memories": [], "proposed": []})
+
+    source = NodeMemorySource(cast("Any", SimpleNamespace(get=get, log=lambda _: LOG)), known_query=standing)
+    _ = await source.recall()
+    _ = await source.known()
+    _ = await source.turn_proposals()
+    known = {"known": "true"} if standing else None
+    assert asked == [None, known, known]
 
 
 async def test_b3_an_unreadable_policy_makes_memory_unavailable_for_the_run(node_server: _NodeServer) -> None:
@@ -207,22 +267,46 @@ def _run(memory: MemoryPinRef | None, timezone: str | None = None, *, shared: bo
 
 
 def test_fl1_no_pin_adds_no_step_shaper_or_tool() -> None:
-    claim = cast("Any", SimpleNamespace(memories=InMemoryMemorySource()))
+    claim = cast("Any", SimpleNamespace(journal_accepts=lambda _: False, memories=InMemoryMemorySource()))
     assert run_memory(_run(None), claim, LOG) is None
     assert run_memory(_run(MemoryPinRef()), claim, LOG) is None
 
 
 def test_py6_a_pin_wires_the_run_s_source_and_granted_scopes_only() -> None:
     source = InMemoryMemorySource()
-    claim = cast("Any", SimpleNamespace(memories=source))
+    claim = cast("Any", SimpleNamespace(journal_accepts=lambda _: False, memories=source))
     wired = run_memory(_run(MemoryPinRef(recalled=("m1",), write_scopes=("session", "org"))), claim, LOG)
     assert wired is not None and wired.source is source and wired.recalled
     assert wired.write_scopes == ("session",)
     assert run_memory(_run(MemoryPinRef(recalled=("m1",))), cast("Any", SimpleNamespace(memories=None)), LOG) is None
 
 
+@pytest.mark.parametrize(
+    ("run_kind", "sub_agent", "trigger", "message"),
+    [("root", None, None, "keep answers short"), ("child", None, None, None),
+     ("root", object(), None, None), ("root", None, object(), None)],
+)
+def test_f_a_claim_naming_memory_standing_guards_the_run_s_writes(
+    run_kind: str, sub_agent: object, trigger: object, message: str | None
+) -> None:
+    from app.harness.memories import MEMORY_STANDING
+    from harness_core.memories.standing import StandingGuard
+
+    source = InMemoryMemorySource()
+    claim = cast("Any", SimpleNamespace(
+        journal_accepts=lambda feature: feature == MEMORY_STANDING, memories=source,
+        spec=SimpleNamespace(run_kind=run_kind), trigger_context=trigger,
+    ))
+    run = _run(MemoryPinRef(recalled=("m1",), write_scopes=("user",)))
+    run.query, run.sub_agent = "keep answers short", sub_agent
+    wired = run_memory(run, claim, LOG)
+    assert wired is not None and isinstance(wired.source, StandingGuard)
+    # Only a person's own message is read as typed; a child's or a fired run's writes no directive.
+    assert wired.source._message == message
+
+
 async def test_py8_an_engine_is_given_only_memories_derived_from_no_record_as_instruction_text() -> None:
-    claim = cast("Any", SimpleNamespace(memories=InMemoryMemorySource([PREF, FROM_RECORD])))
+    claim = cast("Any", SimpleNamespace(journal_accepts=lambda _: False, memories=InMemoryMemorySource([PREF, FROM_RECORD])))
     run = cast("Any", _run(MemoryPinRef(recalled=("mem_pref", "mem_rec"))))
     rendered = await engine_memory(run, claim, LOG)
     assert [m.memory_id for m in rendered.shown] == ["mem_pref"]
@@ -233,7 +317,7 @@ async def test_py8_an_engine_is_given_only_memories_derived_from_no_record_as_in
     down = InMemoryMemorySource([PREF])
     down.down = True
     # A store that cannot be reached is told to the engine, never silence it would read as nothing remembered.
-    assert (await engine_memory(run, cast("Any", SimpleNamespace(memories=down)), LOG)).text == UNAVAILABLE_NOTE
+    assert (await engine_memory(run, cast("Any", SimpleNamespace(journal_accepts=lambda _: False, memories=down)), LOG)).text == UNAVAILABLE_NOTE
 
 
 async def test_b3_a_pin_marked_unavailable_tells_the_model_and_answers_every_memory_tool_incomplete() -> None:
@@ -296,7 +380,7 @@ def test_cb3_with_the_compiler_flag_on_a_run_given_memories_compiles_through_the
     shaper = cast("Any", SimpleNamespace(bands=None))
     model = cast("Any", SimpleNamespace(context_length=8_000, transport=None))
     source = InMemoryMemorySource()
-    claim = cast("Any", SimpleNamespace(memories=source))
+    claim = cast("Any", SimpleNamespace(journal_accepts=lambda _: False, memories=source))
     recalled = run_memory(_run(MemoryPinRef(recalled=("m1",), write_scopes=("user",))), claim, LOG)
     compiled = build_context_compiler(model, "scripted-1", _context_host(shaper, recalled))
     assert compiled is not None and isinstance(compiled.host, MemoryContextHost)
@@ -337,7 +421,7 @@ async def test_every_reader_renders_the_learned_day_in_the_run_s_zone_and_utc_wi
             m.setenv("TZ", "Asia/Tokyo")
             time.tzset()
             kept = RecalledMemory("mem_la", "user", "fact", "Moved to Lisbon.", {"complete": True, "sources": []}, EVENING_IN_LA)
-            claim = cast("Any", SimpleNamespace(memories=InMemoryMemorySource([kept])))
+            claim = cast("Any", SimpleNamespace(journal_accepts=lambda _: False, memories=InMemoryMemorySource([kept])))
             pin = MemoryPinRef(recalled=("mem_la",))
             for timezone, day in (("America/Los_Angeles", "2026-12-20"), (None, "2026-12-21"), ("Not/AZone", "2026-12-21")):
                 wired = run_memory(_run(pin, timezone), claim, LOG)
@@ -408,9 +492,9 @@ async def test_b3_an_engine_run_whose_recall_fails_after_admission_tells_the_per
     down = InMemoryMemorySource([PREF])
     down.down = True
     checked = cast("Any", _run(MemoryPinRef(recalled=("mem_pref",))))
-    failed = await engine_memory(checked, cast("Any", SimpleNamespace(memories=down)), LOG)
+    failed = await engine_memory(checked, cast("Any", SimpleNamespace(journal_accepts=lambda _: False, memories=down)), LOG)
     assert memory_unchecked_after_admission(checked, failed)
-    read = await engine_memory(checked, cast("Any", SimpleNamespace(memories=InMemoryMemorySource([PREF]))), LOG)
+    read = await engine_memory(checked, cast("Any", SimpleNamespace(journal_accepts=lambda _: False, memories=InMemoryMemorySource([PREF]))), LOG)
     assert not memory_unchecked_after_admission(checked, read)
     at_admission = cast("Any", _run(MemoryPinRef(unavailable=True)))
     assert not memory_unchecked_after_admission(

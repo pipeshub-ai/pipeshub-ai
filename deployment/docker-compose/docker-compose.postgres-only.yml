@@ -12,6 +12,15 @@
 # workers and the app; if the migration fails the app never starts (see postgres/README.md).
 # The PostgreSQL metrics exporters keep their `postgres-metrics` profile here too: install.sh adds it (PIPESHUB_PG_METRICS=off leaves it
 # out); by hand, add it to COMPOSE_PROFILES with PG_MONITOR_PASSWORD in .env.
+# No backup runs, and all data is in this one database: add docker-compose.postgres-backup.yml to turn backups on
+# (postgres/README.md, "Backups and point-in-time restore").
+# The app's log limit, as in docker-compose.yml (a YAML anchor does not reach another file).
+x-log-limit: &log-limit
+  driver: ${LOG_DRIVER:-local}
+  options:
+    max-size: "${LOG_MAX_SIZE:-20m}"
+    max-file: "${LOG_MAX_FILE:-15}"
+
 services:
   # Removed from the project, not moved to a profile: `--profile "*"` would start a profiled service again.
   mongodb: !reset null
@@ -60,12 +69,15 @@ services:
     depends_on:
       pipeshub-migrate:
         condition: service_completed_successfully
+        # An upgrade recreates the job: stop this service before it runs and start it after it exits 0 (as every service below).
+        restart: true
     restart: always
     deploy:
       resources:
         limits:
           memory: 256M
           pids: 512
+    logging: *log-limit
     networks:
       - pipeshub
 
@@ -85,12 +97,14 @@ services:
     depends_on:
       pipeshub-migrate:
         condition: service_completed_successfully
+        restart: true
     restart: always
     deploy:
       resources:
         limits:
           memory: 256M
           pids: 512
+    logging: *log-limit
     networks:
       - pipeshub
 
@@ -111,12 +125,14 @@ services:
     depends_on:
       pipeshub-migrate:
         condition: service_completed_successfully
+        restart: true
     restart: always
     deploy:
       resources:
         limits:
           memory: 256M
           pids: 512
+    logging: *log-limit
     networks:
       - pipeshub
 
@@ -129,6 +145,8 @@ services:
       - MESSAGE_BROKER=postgres
       - REDIS_MODE=postgres
       - CRAWL_SCHEDULER=postgres
+      # Empty: this project has no sandbox broker, so nothing waits for one.
+      - SANDBOX_BROKER_BACKEND=
       - PG_NODE_URL=postgresql://pipeshub_node_login:${PG_NODE_PASSWORD:?PG_NODE_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub?sslmode=disable
       - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub?sslmode=disable
       # Creating a vector collection or an org's first embedding space is a jobs path.
@@ -162,5 +180,6 @@ services:
         condition: service_healthy
       pipeshub-migrate:
         condition: service_completed_successfully
+        restart: true
       pipeshub-placement:
         condition: service_started

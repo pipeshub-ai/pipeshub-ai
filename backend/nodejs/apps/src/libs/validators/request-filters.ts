@@ -169,7 +169,9 @@ const MAX_EMAIL_LENGTH = 320;
  * that Python's `strip` treats differently; the query service trims exactly this set.
  */
 const asciiTrimLower = (value: string): string =>
-  value.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '').toLowerCase();
+  value
+    .replace(/^[ \t\n\r\f\v]+|(?<![ \t\n\r\f\v])[ \t\n\r\f\v]+$/g, '')
+    .toLowerCase();
 
 const sortedUnique = (values: string[]): string[] =>
   [...new Set(values)].sort();
@@ -391,7 +393,7 @@ const appliedFilterNodeSchema = z.object({
   mimeType: z.string().optional(),
   // Named in the question with @, so it is shown as a chip there.
   mentioned: z.boolean().optional(),
-  // Named with @ and also part of the chat's own selection, which a reopened chat goes on with.
+  // For one named with @: whether it is also part of the chat's own selection, which a reopened chat goes on with.
   picked: z.boolean().optional(),
 });
 

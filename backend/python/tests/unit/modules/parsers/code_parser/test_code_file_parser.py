@@ -1,9 +1,10 @@
 """Parsing source files into blocks and deferred edge facts."""
+import asyncio
 import time
 
 import pytest
 
-from app.modules.parsers.code_parser import CodeFileParser, code_file_parser
+from app.modules.parsers.code_parser import CodeFileParser, code_file_parser, engine
 from app.modules.parsers.code_parser.engine import decode_source, parse_code
 from app.modules.parsers.code_parser.languages import cython
 from app.modules.parsers.text_decoding import decode_text
@@ -673,3 +674,43 @@ def test_a_multiline_string_stays_inside_its_cython_declaration() -> None:
     masked = cython.mask(source)
     assert len(masked) == len(source) and masked.count(b"\n") == source.count(b"\n")
     assert {s.name for s in parse_code(source, "python", cython_source=True).symbols if s.name} == {"real"}
+
+
+async def test_source_the_grammar_cannot_get_through_in_time_is_left_to_the_text_parser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``None`` is what makes the pipeline index a file as text; and the event loop keeps turning meanwhile."""
+    monkeypatch.setattr(engine, "MAX_GRAMMAR_SECONDS", 0.2, raising=False)
+    source = b"/* a\n" * 4_000
+    turns = 0
+
+    async def count_turns() -> None:
+        nonlocal turns
+        while True:
+            await asyncio.sleep(0.01)
+            turns += 1
+
+    counting = asyncio.create_task(count_turns())
+    try:
+        assert await CodeFileParser().parse_to_blocks_off_loop(source, "a.js") is None
+    finally:
+        counting.cancel()
+    assert turns >= 3
+    assert parse_code(source, "javascript").skipped_reason == "too_slow"
+
+
+def test_reading_in_pieces_keeps_every_byte_of_a_file_longer_than_one() -> None:
+    source = "".join(f"def f{i}():\n    return 'é{i}'\n\n" for i in range(600)).encode()
+    parsed = parse_code(source, "python")
+    assert parsed.parse_error_line is None
+    assert [s.name for s in parsed.symbols if s.kind == "function"] == [f"f{i}" for i in range(600)]
+    assert b"".join(source[s.start_byte:s.end_byte] for s in parsed.symbols) == source
+
+
+@pytest.mark.parametrize("limit", ["MAX_GRAMMAR_SECONDS", "MAX_BLOCKS_PER_FILE"])
+async def test_the_parsing_service_gets_a_declined_files_own_lines(monkeypatch: pytest.MonkeyPatch, limit: str) -> None:
+    """It has no other reader to turn to: an empty answer would mark the file empty."""
+    monkeypatch.setattr(engine if limit == "MAX_GRAMMAR_SECONDS" else code_file_parser, limit, -1 if limit == "MAX_GRAMMAR_SECONDS" else 1)
+    source = "# ![x](https://pictures.example/a.png)\ndef a(): pass\n\ndef b(): pass\n"
+    result = await CodeFileParser().parse(source.encode(), "a.py")
+    assert result.metadata["skipped"] is True
+    assert "\n".join(b.data for b in result.block_container.blocks) == source.rstrip("\n")
+    assert not any(b.code_metadata for b in result.block_container.blocks)

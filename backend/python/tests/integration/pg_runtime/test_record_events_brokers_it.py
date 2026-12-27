@@ -15,7 +15,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app import plugins
 from app.config.constants.arangodb import ProgressStatus
+from app.modules.indexing.record_republish import record_event
+from app.services.messaging.kafka.handlers import record as record_handler
+from app.services.messaging.work_hold import WORK_HOLD
 from tests.integration.pg_runtime.fair_record_rigs import KafkaRig, PgRig, RedisRig
 from tests.integration.pg_runtime.fair_record_world import (
     DELETE,
@@ -224,6 +228,63 @@ async def test_5_connector_being_deleted(rig, w: World) -> None:
     assert w.status(r1) == C
 
 
+async def test_5c_a_paused_connector_waits_and_goes_on_without_duplicates(rig, w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """While it is on hold nothing of it runs and another connector goes on; afterwards each event runs once."""
+    paused = {w.conn}
+
+    class Hold:
+        async def held(self, _org_id: str, connector_id: str | None, *, fresh: bool, models: bool) -> bool:
+            return connector_id in paused
+
+    monkeypatch.setitem(plugins._capabilities, WORK_HOLD, Hold())
+    monkeypatch.setattr(record_handler, "held_delay_s", lambda: 1.0)
+    other = other_connector(w)
+    await rig.start(w)
+    held = [f"recev-r{n}" for n in range(1, 6)]
+    for r in held:
+        w.put(r, "v1")
+        await rig.publish(NEW, w.payload(r, f"held-{r}", forceReindex=True))  # one that waits in the queue itself
+    w.put("recev-o1", "v1", connectorId=other)
+    await rig.publish(NEW, w.payload("recev-o1", "other", connectorId=other))
+    await settle_tags_only(w, ["other"])
+    await until(lambda: w.entered["held-recev-r1"] >= 2, 30, "asked about again")
+    assert not any(w.runs_of(r) for r in held)
+    assert set(w.raised["held-recev-r1"]) == {"RecordOnHold"}
+    paused.clear()
+    await settle(rig, w, [f"held-{r}" for r in held], timeout=90)
+    await asyncio.sleep(3)
+    assert [(len(w.runs_of(r)), w.status(r)) for r in held] == [(1, C)] * 5
+
+
+async def test_5d_a_large_backlog_on_hold_leaves_the_queue_and_each_record_runs_once_after(rig, w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """More than a consumer buffers: were it handed back, the other connector's event would wait behind it."""
+    paused = {w.conn}
+
+    class Hold:
+        async def held(self, _org_id: str, connector_id: str | None, *, fresh: bool, models: bool) -> bool:
+            return connector_id in paused
+
+    monkeypatch.setitem(plugins._capabilities, WORK_HOLD, Hold())
+    await rig.start(w)
+    held = [f"recev-h{n}" for n in range(2500)]
+    for r in held:
+        w.put(r, "v1")
+        await rig.publish(NEW, w.payload(r, f"held-{r}"))
+    await until(lambda: all(w.records[r].get("deferralPending") for r in held), 240, "all set aside")
+    other = other_connector(w)
+    w.put("recev-o1", "v1", connectorId=other)
+    await rig.publish(NEW, w.payload("recev-o1", "other", connectorId=other))
+    await settle_tags_only(w, ["other"], timeout=30)
+    assert not any(w.runs_of(r) for r in held) and not w.raised.get("held-recev-h0")
+    paused.clear()
+    back = held[:200]
+    for r in back:  # as the stranded sweep does
+        kind, payload = record_event(w.records[r], record_key=r, connector_id=w.conn)
+        await rig.publish(kind, {**payload, "qaTag": f"back-{r}"})
+    await settle(rig, w, [f"back-{r}" for r in back], timeout=120)
+    assert {(len(w.runs_of(r)), w.status(r)) for r in back} == {(1, C)}
+
+
 async def settle_tags_only(w: World, tags: list[str], timeout: float = 60.0) -> None:
     await until(lambda: all(w.finished[t] >= 1 for t in tags), timeout, lambda: f"tags {tags} {dict(w.raised)}")
 
@@ -244,21 +305,42 @@ async def test_5b_connector_deleted_late_events_discarded(rig, w: World) -> None
 
 
 async def test_6_priority_event_passes_a_backlog_and_a_race_with_the_normal_lane(rig, w: World) -> None:
+    """The priority event is run while the normal lane is full and none of its runs ends: the backlog is held until the priority event has finished, so the case does
+    not measure how fast the events were published or a reader started."""
     await rig.start(w)
-    w.delay = 0.3
     c2 = other_connector(w)
-    backlog = [f"recev-b{i}" for i in range(160)]  # large enough that a slow start of the priority reader on a busy host still shows
-    for rid in backlog:
-        w.put(rid, "v1", connectorId=c2)
-        await rig.publish(NEW, w.payload(rid, f"b-{rid}", connectorId=c2))
-    p = "recev-prio1"
-    w.put(p, "v1")
-    await rig.publish(REINDEX, w.payload(p, "prio", forceReindex=True), priority=True)
-    await until(lambda: w.finished["prio"] >= 1, 60, lambda: f"prio {dict(w.raised)}")
-    done_by_then = sum(1 for t in w.finish_order if t.startswith("b-"))
-    print(f"case 6 [{rig.kind}] backlog events finished when the priority event finished: {done_by_then}/{len(backlog)}")
-    assert done_by_then < len(backlog) // 2, done_by_then
+    backlog = [f"recev-b{i}" for i in range(160)]  # more than the lane runs at once
+    gate = threading.Event()
+    try:        # from the first event on: a run that is held keeps the consumer from stopping
+        for rid in backlog:
+            w.put(rid, "v1", connectorId=c2)
+            w.holds[f"b-{rid}"] = gate
+            await rig.publish(NEW, w.payload(rid, f"b-{rid}", connectorId=c2))
+        held = await _held_runs(w, [f"b-{b}" for b in backlog])
+        p = "recev-prio1"
+        w.put(p, "v1")
+        await rig.publish(REINDEX, w.payload(p, "prio", forceReindex=True), priority=True)
+        await until(lambda: w.finished["prio"] >= 1, 60, lambda: f"prio {dict(w.raised)}")
+        print(f"case 6 [{rig.kind}] the priority event finished behind {held} held runs of a backlog of {len(backlog)}")
+        assert 0 < held < len(backlog), held
+        assert not [t for t in w.finish_order if t.startswith("b-")]
+    finally:
+        gate.set()
     await settle(rig, w, [f"b-{b}" for b in backlog], timeout=120)
+
+
+async def _held_runs(w: World, tags: list[str]) -> int:
+    """How many of the held runs the lane has started, once it starts no more."""
+    n, since, loop = 0, 0.0, asyncio.get_running_loop()
+    end = loop.time() + 60
+    while loop.time() < end:
+        now = sum(1 for t in tags if t in w.started and w.started[t].is_set())
+        if now != n:
+            n, since = now, loop.time()
+        elif n and loop.time() - since > 1:
+            return n
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"the lane had not settled: {n} runs started")
 
 
 async def test_6b_same_record_normal_and_priority_race(rig, w: World) -> None:

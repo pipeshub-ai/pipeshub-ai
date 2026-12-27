@@ -220,6 +220,17 @@ COPY --link --from=docling-models /out/opt /opt
 
 # Copy Playwright browser binaries
 COPY --chown=1000:1000 --from=python-deps /root/.cache/ms-playwright /root/.cache/ms-playwright
+# The system libraries the browser links against (libatk, libnss3, ...): the copy above brings only its own files. The
+# list is the installed Playwright's, for this Debian release. The build fails when a library is still missing: at run
+# time the web connector would only fall back to plain HTTP and store pages built by scripts nearly empty.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -e; \
+    python -m playwright install-deps chromium; \
+    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*; \
+    browsers=$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f \( -name chrome-headless-shell -o -name headless_shell -o -name chrome \)); \
+    test -n "$browsers" || { echo "no Chromium under $PLAYWRIGHT_BROWSERS_PATH" >&2; exit 1; }; \
+    missing=$(ldd $browsers | grep 'not found' || true); \
+    test -z "$missing" || { echo "Chromium cannot start, libraries missing: $missing" >&2; exit 1; }
 
 # Copy Node.js backend (already pruned)
 COPY --from=nodejs-backend /app/backend/dist ./backend/dist
@@ -287,9 +298,10 @@ LABEL ai.pipeshub.sandbox-plane.version="2"
 # and gets the upstream layout): the sandbox broker and egress proxy, SECRET_KEY read from a file, the agent harness,
 # the engine image build files under /app/engine-src, the Private AI modes (model calls held to local models), and the
 # shallow /health/live route of the parsing service (the chart probes liveness there only when the capability is listed),
-# and the app's /api/v1/health/ready route (the chart probes readiness there only when ready-probes is listed).
+# and the app's /api/v1/health/ready route (the chart probes readiness there only when ready-probes is listed),
+# and TLS to a Qdrant or Neo4j with a private CA (QDRANT_TLS_*, NEO4J_TLS_*).
 # release_tooling_test.sh keeps install.sh's list equal to this one.
-LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes"
+LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes,external-store-tls,kafka-env-config"
 
 # Which build this image is; each service returns it from /health. Declared
 # last so a new commit rebuilds only these layers. With no build args the

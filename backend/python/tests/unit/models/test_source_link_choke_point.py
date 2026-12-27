@@ -122,11 +122,11 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         SHAPED,
         ('m.web_url', 'm.web_url'),
     ),
-    ('agents/actions/knowledge_graph/views.py', '_row_line'): (
+    ('agents/actions/knowledge_graph/views.py', '_row_parts'): (
         SHAPED,
         ('row.web_url', 'row.web_url'),
     ),
-    ('agents/actions/knowledge_graph/views.py', 'render_navigation_view_with_ids'): (
+    ('agents/actions/knowledge_graph/views.py', '_render_navigation'): (
         SHAPED,
         ('view.web_url', 'view.web_url'),
     ),
@@ -164,11 +164,7 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     ),
     ('connectors/api/router.py', '<module>'): (
         PROJECTION,
-        ("'webUrl'",),
-    ),
-    ('connectors/api/router.py', '_record_as_of'): (
-        "the record after hide_record_parents_from_reader answered its link",
-        ("{**record, 'version': version, 'sizeInBytes': entry.get('sizeBytes'), 'updatedAtTimesta...",),
+        ("'webUrl'", "'webUrl'"),
     ),
     ('connectors/core/registry/connector_registry.py', 'ConnectorRegistry.update_connector_instance'): (
         NOT_RECORD,

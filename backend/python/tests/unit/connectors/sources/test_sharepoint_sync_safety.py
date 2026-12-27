@@ -550,13 +550,111 @@ class TestTokenFailure:
         connector.notify.assert_awaited_once()
 
 
+def _group_store(*, stored: object, deleted: bool | Exception) -> SimpleNamespace:
+    """A processor whose record group lookup answers ``stored`` and whose delete answers ``deleted`` (an exception is
+    raised by either)."""
+    return SimpleNamespace(
+        get_record_group_by_external_id=AsyncMock(side_effect=[stored] if isinstance(stored, Exception) else None,
+                                                  return_value=stored),
+        on_record_group_deleted=AsyncMock(side_effect=[deleted] if isinstance(deleted, Exception) else None,
+                                          return_value=deleted),
+        full_sync_running=MagicMock(return_value=False),
+    )
+
+
+class TestRemovedContainers:
+    """Each way the sync removes a site or library: the sync filters exclude it, or Graph answers 404 for it."""
+
+    @staticmethod
+    def _connector(processor: SimpleNamespace) -> object:
+        connector = _permission_connector([])
+        connector.connector_id = "c1"
+        connector.data_entities_processor = processor
+        connector._health = SyncHealth()
+        connector._discovery_complete, connector._discovered_site_ids = True, set()
+        connector._graph_probe = AsyncMock(return_value=(True, None))
+        return connector
+
+    async def _remove(self, connector: object, how: str) -> bool:
+        """Run one removal of ``x``; whether the next run still has it to remove."""
+        point = connector.drive_delta_sync_point
+        if how == "filtered out":
+            tracker = ContainerTracker(point, "k")
+            await connector._remove_filtered_out(tracker, {"x"}, AsyncMock())
+            return "x" not in await tracker.known()
+        if how == "deleted library":
+            tracker = ContainerTracker(point, "sharepoint-known-libraries/site")
+            await tracker.remember({"x"})
+            await connector._remove_deleted_libraries("site", set())
+        else:
+            tracker = ContainerTracker(point, "sharepoint-known-sites")
+            await tracker.remember({"x"})
+            assert await connector._remove_deleted_sites() == []
+        return "x" in await tracker.known()
+
+    @pytest.mark.parametrize("how", ["filtered out", "deleted library", "deleted site"])
+    async def test_one_never_stored_is_not_deleted_and_not_tried_again(self, how: str) -> None:
+        processor = _group_store(stored=None, deleted=False)
+
+        assert await self._remove(self._connector(processor), how) is False
+
+        processor.get_record_group_by_external_id.assert_awaited_once_with("c1", "x")
+        processor.on_record_group_deleted.assert_not_awaited()
+
+    @pytest.mark.parametrize("how", ["filtered out", "deleted library", "deleted site"])
+    async def test_one_whose_delete_failed_is_deleted_by_the_next_run(self, how: str) -> None:
+        processor = _group_store(stored=object(), deleted=False)
+        connector = self._connector(processor)
+
+        assert await self._remove(connector, how) is True
+
+        processor.on_record_group_deleted.return_value = True
+        assert await self._remove(connector, how) is False
+        assert processor.on_record_group_deleted.await_count == 2
+
+    @pytest.mark.parametrize("how", ["filtered out", "deleted library", "deleted site"])
+    async def test_one_whose_delete_raised_is_deleted_by_the_next_run(self, how: str) -> None:
+        """A write conflict or a busy database is let through by the delete: a failed removal, not the end of the sync."""
+        processor = _group_store(stored=object(), deleted=RuntimeError("write conflict"))
+
+        assert await self._remove(self._connector(processor), how) is True
+
+        processor.on_record_group_deleted.assert_awaited_once_with("x", "c1")
+
+    async def test_a_delete_that_raised_still_drops_the_delta_tokens_and_leaves_the_others_to_be_removed(self) -> None:
+        processor = _group_store(stored=object(), deleted=True)
+        processor.on_record_group_deleted.side_effect = [RuntimeError("write conflict"), True]
+        connector = self._connector(processor)
+        tracker, forget = ContainerTracker(connector.drive_delta_sync_point, "k"), AsyncMock()
+
+        await connector._remove_filtered_out(tracker, {"x", "y"}, forget)
+
+        assert [c.args for c in forget.await_args_list] == [("x",), ("y",)]
+        assert await tracker.known() == {"y"}
+
+    async def test_a_failed_lookup_is_not_taken_for_an_absent_one(self) -> None:
+        processor = _group_store(stored=RuntimeError("database unavailable"), deleted=False)
+
+        assert await self._remove(self._connector(processor), "filtered out") is True
+
+        processor.on_record_group_deleted.assert_awaited_once_with("x", "c1")
+
+    async def test_a_failed_delete_still_drops_the_delta_tokens(self) -> None:
+        connector = self._connector(_group_store(stored=object(), deleted=False))
+        forget = AsyncMock()
+
+        await connector._remove_filtered_out(ContainerTracker(connector.drive_delta_sync_point, "k"), {"x"}, forget)
+
+        forget.assert_awaited_once_with("x")
+
+
 class TestFilteredOutContainers:
     async def test_an_excluded_container_is_deleted_once_and_again_after_it_is_included_and_excluded_again(
         self,
     ) -> None:
         connector = _permission_connector([])
         connector.connector_id = "c1"
-        connector.data_entities_processor = SimpleNamespace(on_record_group_deleted=AsyncMock())
+        connector.data_entities_processor = _group_store(stored=object(), deleted=True)
         forgotten: list[str] = []
 
         async def forget(group_id: str) -> None:
@@ -571,3 +669,65 @@ class TestFilteredOutContainers:
         deleted = [c.args[0] for c in connector.data_entities_processor.on_record_group_deleted.await_args_list]
         assert deleted == ["site-a", "site-b", "site-a"]
         assert forgotten == deleted
+
+
+GUIDS = "11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222"
+ONEDRIVE_ID, SHARED_ID = f"contoso-my.sharepoint.com,{GUIDS}", f"contoso.sharepoint.com,{GUIDS}"
+
+
+def _site(site_id: str, web_url: str | None = None) -> SimpleNamespace:
+    return SimpleNamespace(id=site_id, web_url=web_url, name="s", display_name="S", is_personal_site=None,
+                           created_date_time=None, last_modified_date_time=None)
+
+
+class TestOneDriveSitesNeverJoin:
+    """Graph can list a site without its address, which is what told a person's OneDrive from a shared site."""
+
+    @staticmethod
+    def _connector(listed: list[SimpleNamespace], deleted: bool = True) -> object:
+        connector = TestRemovedContainers._connector(_group_store(stored=object(), deleted=deleted))
+        connector.filters = {"exclude_onedrive_sites": True}
+        connector.enable_subsite_discovery = False
+        connector.site_cache = {}
+        connector.client = MagicMock()
+        connector._filtered_out_site_ids, connector._filtered_out_sites = set(), []
+        connector._pass_site_ids_filters = MagicMock(return_value=True)
+        connector._graph_read = AsyncMock(side_effect=[None, SimpleNamespace(value=listed, odata_next_link=None)])
+        return connector
+
+    async def test_one_listed_without_its_address_is_left_out_and_a_shared_one_is_not(self) -> None:
+        sites, complete = await self._connector([_site(ONEDRIVE_ID), _site(SHARED_ID)])._discover_sites()
+        assert ([site.id for site in sites], complete) == ([SHARED_ID], True)
+
+    async def test_one_whose_kind_cannot_be_told_is_not_synced_and_nothing_is_removed_for_it(self) -> None:
+        sites, complete = await self._connector([_site("opaque-site-id"), _site(SHARED_ID)])._discover_sites()
+        assert ([site.id for site in sites], complete) == ([SHARED_ID], False)
+
+    @pytest.mark.parametrize("answer", [
+        _site(ONEDRIVE_ID), _site(ONEDRIVE_ID, "https://contoso-my.sharepoint.com/personal/a"),
+    ], ids=["no address", "address"])
+    async def test_one_that_had_joined_is_removed(self, answer: SimpleNamespace) -> None:
+        connector = self._connector([])
+        connector._graph_probe = AsyncMock(return_value=(False, answer))
+        tracker = ContainerTracker(connector.drive_delta_sync_point, "sharepoint-known-sites")
+        await tracker.remember({ONEDRIVE_ID})
+
+        assert await connector._remove_deleted_sites() == []
+
+        connector.data_entities_processor.on_record_group_deleted.assert_awaited_once_with(ONEDRIVE_ID, "c1")
+        assert await tracker.known() == set()
+
+    @pytest.mark.parametrize(("known", "answer", "synced"), [
+        (SHARED_ID, None, False), ("opaque-site-id", _site("opaque-site-id"), False), (SHARED_ID, _site(SHARED_ID), True),
+    ], ids=["not read", "kind unknown", "shared, no address"])
+    async def test_a_site_not_known_to_be_a_onedrive_is_kept(self, known: str, answer: object, synced: bool) -> None:
+        connector = self._connector([])
+        connector._graph_probe = AsyncMock(return_value=(False, answer))
+        tracker = ContainerTracker(connector.drive_delta_sync_point, "sharepoint-known-sites")
+        await tracker.remember({known})
+
+        assert [site.id for site in await connector._remove_deleted_sites()] == ([known] if synced else [])
+
+        assert connector._unread_site_ids == (set() if synced else {known})
+        connector.data_entities_processor.on_record_group_deleted.assert_not_awaited()
+        assert await tracker.known() == {known}

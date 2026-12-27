@@ -95,6 +95,8 @@ on:
       - 'backend/python/tests/integration/graph_db/test_vrid_mapping_release_real_backends.py'
       - 'backend/python/tests/integration/graph_db/postgres/test_vrid_mapping_release_pg.py'
       - 'backend/python/tests/integration/graph_db/vrid_mapping_release_cases.py'
+      # A record saved after it was read keeps what was stored since: one set of cases for every graph store.
+      - 'backend/python/tests/integration/graph_db/stale_record_writes_contract.py'
       # the app-level reach world the PostgreSQL case shares with the Neo4j and ArangoDB one
       - 'backend/python/tests/integration/graph_db/app_level_reach_support.py'
       - 'backend/python/tests/support/vrid_release_world.py'
@@ -126,6 +128,10 @@ on:
       - 'backend/python/tests/integration/graph_db/agent_people_support.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # postgres/test_agent_save_overlap.py saves one agent twice at the same moment on the store
+      - 'backend/python/tests/integration/graph_db/agent_save_overlap_support.py'
+      - 'backend/python/tests/integration/graph_db/limited_agent_save_overlap_support.py'
+      - 'backend/python/app/modules/agents/service/agent_service.py'
       # postgres/test_record_parent_twins_pg.py and test_record_depth_twins_pg.py: what a reader is told of a file under folders they cannot read
       - 'backend/python/tests/integration/graph_permissions/connectors/record_parent_twins.py'
       - 'backend/python/tests/integration/graph_permissions/connectors/record_depth_twins.py'
@@ -190,10 +196,14 @@ on:
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_accessible_containers_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
-      # The deletion log and claim write suites on PostgreSQL (shard 4), and the attribute code the claim writes go through.
+      # The deletion log, claim write and projection feed suites on PostgreSQL (shard 4), and the attribute code the claim writes go through.
       - 'backend/python/tests/integration/graph_db/test_deletion_log_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_claim_writes_real_backends.py'
+      - 'backend/python/tests/integration/graph_db/test_projection_feed_real_backends.py'
       - 'backend/python/app/modules/attributes/**'
+      # postgres/test_drive_simulated_sync_pg.py runs cases of this file against the simulated Google Drive.
+      - 'backend/python/tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py'
+      - 'backend/python/tests/unit/connectors/sources/google/behaviour/**'
       # postgres/test_drupal_wiki_access.py drives the connector through drupal_wiki_world.py.
       - 'backend/python/tests/integration/graph_db/drupal_wiki_world.py'
       - 'backend/python/app/connectors/sources/drupal_wiki/**'
@@ -201,6 +211,8 @@ on:
       - 'backend/python/tests/integration/graph_db/sync_point_contract.py'
       # What a code edge build reads of its repository (postgres/test_repository_reads.py).
       - 'backend/python/tests/integration/graph_db/repository_reads_contract.py'
+      # Files that wait for one with the same content (graph_db/postgres/test_waiting_copies_pg.py).
+      - 'backend/python/tests/integration/graph_db/waiting_copies_contract.py'
       # The GitLab deleted-item check's state document (postgres/test_gitlab_deletion_state.py) and the compare-and-set it goes through.
       - 'backend/python/tests/integration/graph_db/deletion_state_contract.py'
       - 'backend/python/app/connectors/sources/gitlab/deletion_state.py'
@@ -208,6 +220,11 @@ on:
       - 'backend/python/app/connectors/core/base/data_store/**'
       # The authenticator link cases postgres/test_authenticator_link_pg.py runs.
       - 'backend/python/tests/integration/graph_db/authenticator_link_support.py'
+      # Who opens a file made in a chat (postgres/test_artifact_source_access_pg.py): its cases, what they ask, and their storage.
+      - 'backend/python/tests/integration/graph_db/artifact_source_access_support.py'
+      - 'backend/python/tests/unit/services/artifact_registry/fakes.py'
+      - 'backend/python/app/services/artifact_registry/**'
+      - 'backend/python/app/services/record_content/authorizer.py'
       # The shared drivers of the record diagnostics tests that run on every store (their PostgreSQL files are in postgres/).
       - 'backend/python/tests/integration/graph_db/record_diagnostics_*.py'
       - 'backend/python/app/modules/indexing/record_diagnostics.py'
@@ -291,16 +308,16 @@ jobs:
       fail-fast: false
       matrix:
         # On a pull request PostgreSQL 17 runs only the shards that hold the plan tests (EXPLAIN-based index-seek and no-scan gates, in the files that
-        # run EXPLAIN or read plan_gate): shards 1 to 5 (shard 1 the pinned plan gates, 2 also tests/integration/pg_runtime). The plan
-        # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 5 and nowhere else, whatever the durations say, and shard-times
+        # run EXPLAIN or read plan_gate): shards 1 to 6 (shard 1 the pinned plan gates, 2 also tests/integration/pg_runtime). The plan
+        # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 6 and nowhere else, whatever the durations say, and shard-times
         # expects exactly these legs (expected_legs); scripts/test_pg_runtime_shards.py holds the three together. The failures seen on 17 alone were in
         # those gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12},{"pg":"17","shard":13}]' || '[]') }}
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12},{"pg":"17","shard":13},{"pg":"17","shard":14}]' || '[]') }}
         pg: ['17', '18']
         # Every shard runs the same command with its own number. scripts/pg_runtime_shards.py (a pytest plugin, --pg-shard) splits
         # tests/integration/graph_db/postgres by the per-test seconds in scripts/pg_runtime_shard_durations.json, so no file or test is
         # named here and a new test needs no entry. SHARDS there is this list's length (scripts/test_pg_runtime_shards.py checks).
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
@@ -351,6 +368,7 @@ jobs:
           sudo systemctl stop postgresql || true
 
       - name: Install the migration tool and the Python dependencies
+        id: installed
         run: |
           python -m venv "$RUNNER_TEMP/migrate-venv"
           "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
@@ -370,8 +388,9 @@ jobs:
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-db.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --junitxml="$RUNNER_TEMP/py-db-junit.xml"
 
+      # A red test step does not keep the later ones from running: each needs only what the steps up to `installed` set up.
       - name: Python runtime stores (tests/integration/pg_runtime)
-        if: ${{ matrix.shard == 2 }}
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 2 }}
         working-directory: backend/python
         run: |
           # the package does not always create "main" (the runner image already has PostgreSQL 16 configured), and the cluster that
@@ -385,7 +404,7 @@ jobs:
           python -m pytest "${args[@]}" --timeout=600 --junitxml="$RUNNER_TEMP/py-runtime-junit.xml"
 
       - name: Python runtime stores with key-value access by prefix in shadow, nothing outside a role's prefixes
-        if: ${{ matrix.shard == 2 }}
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 2 }}
         working-directory: backend/python
         run: |
           # the step above runs on the default, enforce, where a read outside a role's prefixes finds nothing instead of failing; in
@@ -407,7 +426,7 @@ jobs:
           fi
 
       - name: Python runtime window store as the indexing service, key-value access by prefix enforced
-        if: ${{ matrix.shard == 2 }}
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 2 }}
         working-directory: backend/python
         run: |
           # the coalesced re-purge window runs in the indexing service, whose login is not the connectors one the suite above uses
@@ -420,10 +439,14 @@ jobs:
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/py-runtime-indexing-junit.xml" --collected "$RUNNER_TEMP/py-runtime-indexing.collected"
 
       - name: PostgreSQL graph provider (tests/integration/graph_db/postgres, shard ${{ matrix.shard }})
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' }}
         working-directory: backend/python
         env:
           PYTHONPATH: ${{ github.workspace }}/scripts
           PG_SHARD_FOLDER_OUT: ${{ runner.temp }}/py-graph.folder
+          # the real consumer test of the resume licence (graph_db/postgres/test_resume_catch_up_consumer.py) keeps its claim store in this job's Redis service
+          REDIS_RUNTIME_TEST_URL: 127.0.0.1:6379
+          REQUIRE_SERVICES: '1'
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
@@ -435,16 +458,17 @@ jobs:
 
       # The PostgreSQL suites that write through the processor again, with every connector keeping its accounts as SourceAccount nodes
       # (PERM_SOURCE_ACCOUNTS=1, tests/support/in_memory_config.py): what anyone reads must not change. Its skips are designed (the address
-      # registry's immediate hand-over, the case of the setting off). Under a minute, in shard 4.
+      # registry's immediate hand-over, the case of the setting off). About three minutes, in shard 4.
       - name: PostgreSQL processor suites with the source-account writers on
-        if: ${{ matrix.shard == 4 }}
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 4 }}
         working-directory: backend/python
         env:
           PERM_SOURCE_ACCOUNTS: '1'
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_accounts)"
-          sel=(tests/integration/graph_db/postgres/test_identity.py tests/integration/graph_db/postgres/test_source_account_writers.py -m integration -p no:cacheprovider)
+          sel=(tests/integration/graph_db/postgres/test_identity.py tests/integration/graph_db/postgres/test_source_account_writers.py
+               tests/integration/graph_db/postgres/test_drive_simulated_sync_pg.py -m integration -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/accounts.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/accounts-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/accounts-junit.xml" --collected "$RUNNER_TEMP/accounts.collected" \
@@ -456,15 +480,15 @@ jobs:
           python -m pytest "${lic[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/licence-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/licence-junit.xml" --collected "$RUNNER_TEMP/licence.collected"
 
-      # The deletion log and claim write suites run once on each graph store: backend-matrix.yml runs their Neo4j and ArangoDB cases,
+      # The deletion log, claim write and projection feed suites run once on each graph store: backend-matrix.yml runs their Neo4j and ArangoDB cases,
       # this their PostgreSQL ones. About two minutes, counted in SHARD_EXTRA_SECONDS (scripts/pg_runtime_shards.py).
-      - name: PostgreSQL deletion log and claim write suites
-        if: ${{ matrix.shard == 4 }}
+      - name: PostgreSQL deletion log, claim write and projection feed suites
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 4 }}
         working-directory: backend/python
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_claims)"
-          sel=(tests/integration/graph_db/test_deletion_log_real_backends.py tests/integration/graph_db/test_claim_writes_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          sel=(tests/integration/graph_db/test_deletion_log_real_backends.py tests/integration/graph_db/test_claim_writes_real_backends.py tests/integration/graph_db/test_projection_feed_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/claims.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/claims-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/claims-junit.xml" --collected "$RUNNER_TEMP/claims.collected"
@@ -500,7 +524,9 @@ jobs:
             collected+=(--collected "$RUNNER_TEMP/py-db.collected" --collected "$RUNNER_TEMP/py-runtime.collected")
           fi
           # The Knowledge Hub placement gap is a strict xfail that raises only PlacementMismatch: it ran, so it passes; a skip there still fails.
-          python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}" --allow-xfail 'test_record_parent_twins_pg::'
+          # So is the hidden-volume time gap: only a time over the ratio is an expected failure, a wrong answer fails.
+          python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}" --allow-xfail 'test_record_parent_twins_pg::' \
+            --allow-xfail 'test_record_rows_hidden_volume_pg::'
 
   # Every graph case runs in exactly one shard. It collects the folder and every shard (a few minutes), so it is a job of its own:
   # in a shard's job it ran after the tests and the job timeout cut it off (python (17, 4) was cancelled after all its tests passed).
@@ -614,6 +640,7 @@ jobs:
           sudo systemctl stop postgresql || true
 
       - name: Install the migration tool and the Python dependencies
+        id: installed
         run: |
           python -m venv "$RUNNER_TEMP/migrate-venv"
           "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
@@ -633,6 +660,7 @@ jobs:
           python -m pytest "${args[@]}" --timeout=900 --durations=10 --junitxml="$RUNNER_TEMP/py-fault-junit.xml"
 
       - name: Killed consumers and lost LISTEN connections (tests/integration/pg_runtime -m chaos)
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' }}
         working-directory: backend/python
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
@@ -654,7 +682,7 @@ jobs:
   # 17 and 18 alike): the pull-request legs take about 17 minutes of pytest in all (the slow-server legs up to 0.5 s per reply about 14 of
   # them, the rest 3), each part with about 8 minutes of setup, against a 30 minute limit. The legs marked resume_gate (outages of 45 s and
   # more, doubles, the slow-server legs from 0.8 s and the 0.5 s legs at pool 1 and 2, the slow zombie) run on the nightly schedule and
-  # by hand, on both versions, in four more parts of about 29, 23 and 24 minutes of pytest (measured by QA on PostgreSQL 17 and 18: the slow-server legs from 0.5 s at pool 1 and 2 are the long ones), each with about 8 minutes of setup, against 60.
+  # by hand, on both versions, in four more parts of about 29, 23 and 24 minutes of pytest (measured on PostgreSQL 17 and 18: the slow-server legs from 0.5 s at pool 1 and 2 are the long ones), each with about 8 minutes of setup, against 60.
   resume-faults:
     if: >-
       github.event_name != 'pull_request' ||

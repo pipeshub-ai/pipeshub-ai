@@ -73,11 +73,14 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('config/configuration_service.py', 'dict', 'grant.reason'): 1,  # the audit line of an explicit replacement; never a record's
     ('config/configuration_service.py', 'dict', 'unreadable.reason'): 1,  # the same audit line: why the replaced value was unreadable
     ('config/recover_main.py', 'dict', 'reason'): 1,  # the recover command's quarantine record of an unreadable value
-    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'existing_record.reason'): 1,
+    ('connectors/core/base/content_cache/types.py', 'keyword', "getattr(record, 'reason', None)"): 1,  # the stored reason as the listing reads it; never written to a record
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'existing_record.reason'): 2,  # the stored text, kept with the stored status by a save that indexes nothing
     ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'None'): 2,  # cleared when indexing is switched off for a record
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'keyword', 'row.reason'): 1,  # a stored row's view for the save's decision; never written to a record
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'handover could not run: {e}'"): 1,
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'storage delete failed: {e}'"): 1,
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'{result.failed} shared virtual record(s) were not handed over'"): 1,
@@ -121,10 +124,11 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('events/events.py', 'keyword', "'duplicate'"): 1,
     ('events/events.py', 'keyword', "'metadata_file'"): 1,
     ('events/events.py', 'keyword', "'not_admitted'"): 1,
-    ('events/events.py', 'keyword', 'binary_text_file(code_ext)'): 1,
     ('events/events.py', 'keyword', 'exc.reason'): 1,
-    ('events/events.py', 'keyword', 'signed_file_without_content()'): 1,  # a final refusal, like binary_text_file
-    ('events/events.py', 'keyword', 'refusal'): 1,
+    ('events/events.py', 'keyword', 'signed_file_without_content()'): 1,  # a final refusal, like the file's below
+    # Both final, so the UI hides them while a record is queued: FAILED for work that isn't admitted, FILE_TYPE_NOT_SUPPORTED for a
+    # file that can't be read (binary_text_file, or the message of UnsupportedFormatError).
+    ('events/events.py', 'keyword', 'refusal'): 2,
     ('events/events.py', 'subscript', 'reason'): 1,
     ('events/processor.py', 'dict', 'reason'): 1,  # a picture read with the local OCR: EMPTY with why, a final state
     ('events/processor.py', 'keyword', "'code_file_skipped'"): 1,
@@ -136,6 +140,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('indexing_main.py', 'dict', 'None'): 1,  # the stranded sweep releases a manual connector's parked records (clears CONNECTOR_OFF)
     ('indexing_main.py', 'dict', 'RECOVERY_REQUEUED'): 2,
     ('indexing_main.py', 'dict', 'RECOVERY_RETRY'): 1,
+    ('indexing_main.py', 'dict', 'verdict.reason'): 1,  # a log field: why stored-record retention paused (untagged, stale); never a record's
     ('indexing_main.py', 'subscript', 'refresh_intent.REFRESH_EXPIRED_REASON'): 1,
     ('migrations/code_path_scope_migration.py', 'dict', "'rows remain that the backfill cannot fill'"): 1,
     # The GitLab re-index migration's skip and failure log lines; never a record's reason.
@@ -158,6 +163,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/indexing/page_limit.py', 'subscript', "snapshot['reason']"): 1,
     ('modules/indexing/record_diagnostics.py', 'text', 'A ``SET`` clause for a Cypher statement that writes the stat'): 1,
     ('modules/indexing/rate_limit_deferral.py', 'dict', 'reason'): 1,
+    ('modules/indexing/rate_limit_deferral.py', 'dict', 'None'): 1,  # clears the wait text when a hold ends
+    ('modules/indexing/rate_limit_deferral.py', 'keyword', "''"): 1,  # the same clearing: replaced by None before it is written
     ('modules/indexing/scope_sweep_loop.py', 'dict', "'graph_store_has_no_stamp_graph'"): 1,  # a log field: why the scope sweep did not start
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "reason or 'done'"): 1,
@@ -187,6 +194,19 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "'too few valid words'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "f'raster failed: {e!r}'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', 'hard_reject_reason'): 1,
+    # the table-structure shadow's job records and measurement lines (a table's route), never a record's field
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'dict', "'none'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'dict', "failure or 'none'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'dict', 'reason'): 2,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'keyword', "'collect_error'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'keyword', 'why'): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'budget'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'cap_hit'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'malformed'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'page_too_large'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'spool_full'"): 2,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', 'plan.reason'): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', 'reason'): 1,
     ('modules/parsers/pdf/page_ocr.py', 'dict', "'ai_mode'"): 1,  # a log field: page OCR skipped for the AI mode
     ('modules/parsers/pdf/page_ocr.py', 'dict', "'model_returned_no_text'"): 1,  # a log line's field, never a record's
     ('modules/parsers/pptx/chat_presentation.py', 'attribute', 'reason'): 1,
@@ -227,6 +247,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/artifact_registry/versioning.py', 'dict', 'PENDING_RECONCILE_REASON'): 3,
     ('services/artifact_registry/versioning.py', 'dict', "record.get('reason')"): 1,
     ('services/docling/client.py', 'attribute', 'reason'): 1,
+    ('services/docling/table_structure.py', 'attribute', 'reason'): 1,  # why the structure model's child could not start
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Agent not found or no permission'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Cannot reindex deleted record'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Folder not found'"): 1,
@@ -238,7 +259,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Only OWNER can update permissions'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Query execution failed'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Record group does not have a connector id or name'"): 1,
-    ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
+    ('services/graph_db/arango/arango_http_provider.py', 'dict', '"A file of a code repository cannot be reindexed on its own, because the repository\'s files form one code graph. Reindex the whole repository instead: a connector sync only picks up files that changed."'): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Validation failed'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'You do not have access to this record group'"): 1,
@@ -296,9 +317,10 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'No users or teams provided'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Only OWNER can update permissions'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Record group does not have a connector id or name'"): 1,
-    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
+    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', '"A file of a code repository cannot be reindexed on its own, because the repository\'s files form one code graph. Reindex the whole repository instead: a connector sync only picks up files that changed."'): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete records'"): 1,
+    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete this record'"): 1,  # the 403 answer of a refused delete, never a record's
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Validation failed'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'You do not have access to this record group'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'listing state not stamped yet'"): 1,
@@ -352,7 +374,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/postgres/sync_state.py', 'text', '/* pipeshub:graph.reset_indexing_status_for_connector */ UPD'): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "'Cannot reindex deleted record'"): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "'Record group does not have a connector id or name'"): 1,
-    ('services/graph_db/postgres/trash.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
+    ('services/graph_db/postgres/trash.py', 'dict', '"A file of a code repository cannot be reindexed on its own, because the repository\'s files form one code graph. Reindex the whole repository instead: a connector sync only picks up files that changed."'): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/postgres/trash.py', 'dict', "'You do not have access to this record group'"): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "action_failed('check access to this record group')"): 1,
@@ -363,6 +385,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/postgres/trash.py', 'dict', "f'User not found: {user_id}'"): 2,
     ('services/graph_db/postgres/trash.py', 'dict', 'str(e)'): 2,
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'attempts_exhausted'"): 1,
+    ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'keep_failed'"): 2,  # a field of index.end, never a record's
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'no_retry_tracker'"): 1,
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'terminal'"): 1,
     ('services/messaging/kafka/handlers/entity.py', 'dict', 'CONNECTOR_OFF'): 1,
@@ -409,6 +432,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'user_reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'subscript', 'reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'subscript', 'retry_reason(last_exception)'): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'on_hold'"): 1,  # a log field of an event set aside while its work is on hold
     ('services/messaging/lease.py', 'attribute', 'reason'): 1,
     ('services/messaging/postgres/consumer.py', 'dict', "'claim_lost'"): 1,
     ('services/paid_calls/caps.py', 'dict', 'self.ocr.reason'): 1,  # a field of the plan's wire form, the OCR route's name for its choice; never a record's

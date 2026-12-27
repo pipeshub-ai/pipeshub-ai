@@ -20,9 +20,18 @@ from test_qdrant_vector_storage import COMPOSE, container, helm, workload
 from test_node_logging import CHART
 
 CONFIG_ENV = (
-    "HIDE_EMAIL", "JANITOR_ORG_PURGE_DRY_RUN", "QUERY_MAX_TURNS_PER_WORKER", "SEARCH_CONTAINER_FILTER",
+    "HIDE_EMAIL", "INVITE_MAILS_PER_HOUR", "INDEX_MAX_REMOTE_IMAGES", "JANITOR_ORG_PURGE_DRY_RUN",
+    "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN", "QUERY_MAX_TURNS_PER_WORKER", "SEARCH_CONTAINER_FILTER",
     "RERANKER_URL", "RERANKER_MODEL", "RERANKER_WIRE_FORMAT", "RERANKER_API_KEY",
 )
+PDF_TABLES = {
+    "PDF_TABLE_EXTRACTION": "config.pdfTables.extraction",
+    "PDF_TABLE_HYBRID_SHADOW": "config.pdfTables.hybridShadow",
+    "PDF_TABLE_MODEL_MAX_TABLES_PER_DOC": "config.pdfTables.maxTablesPerDoc",
+    "PDF_TABLE_MODEL_TIMEOUT_S": "config.pdfTables.timeoutS",
+    "PDF_TABLE_MODEL_DOC_SECONDS": "config.pdfTables.docSeconds",
+    "PIPESHUB_TABLE_SPOOL_DIR": "config.pdfTables.spoolDir",
+}
 KNOWN_GAPS = Path(__file__).with_name("compose-env-not-in-chart.txt")
 OWNED_ELSEWHERE = ("VECTOR_", "QDRANT_")
 SLOW_QUERY = {
@@ -108,6 +117,33 @@ KEY_SECRET = ("--set", "config.reranker.apiKeySecret.name=reranker", "--set", "c
 
 
 @unittest.skipUnless(shutil.which("helm"), "helm not on PATH")
+class PdfTablesEnvTest(unittest.TestCase):
+    def test_empty_or_absent_values_leave_the_variables_unset(self) -> None:
+        # `--reuse-values` renders with the values an older chart stored: the whole block is absent.
+        for args in ((), ("--set", "config.pdfTables=null")):
+            with self.subTest(args=args):
+                self.assertFalse({e["name"] for e in app_env(*args)} & set(PDF_TABLES))
+
+    def test_each_value_reaches_the_app_and_the_parsing_pods(self) -> None:
+        # false is a setting, not an empty value.
+        given = {"PDF_TABLE_HYBRID_SHADOW": "false"}
+        expected = {name: given.get(name, f"v{i}") for i, name in enumerate(PDF_TABLES)}
+        args = [a for name, value in expected.items()
+                for a in ("--set" if name in given else "--set-string", f"{PDF_TABLES[name]}={value}")]
+        rendered = helm("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log", *args)
+        for owner, name in (("ci-pipeshub-ai", "pipeshub-ai"), ("ci-pipeshub-ai-parsing", "parsing")):
+            with self.subTest(owner):
+                env = container(workload(rendered, owner), name)["env"]
+                self.assertEqual({n: [e.get("value") for e in entries(env, n)] for n in PDF_TABLES},
+                                 {n: [v] for n, v in expected.items()})
+
+    def test_an_extraenv_entry_wins_and_is_not_repeated(self) -> None:
+        env = app_env("--set", "config.pdfTables.extraction=shadow",
+                      "--set", "extraEnv[0].name=PDF_TABLE_EXTRACTION", "--set", "extraEnv[0].value=evidence")
+        self.assertEqual(entries(env, "PDF_TABLE_EXTRACTION"), [{"name": "PDF_TABLE_EXTRACTION", "value": "evidence"}])
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm not on PATH")
 class ConfigEnvTest(unittest.TestCase):
     def test_empty_values_leave_the_variables_unset(self) -> None:
         self.assertFalse({e["name"] for e in app_env()} & set(CONFIG_ENV))
@@ -116,14 +152,17 @@ class ConfigEnvTest(unittest.TestCase):
         # false and 0 are settings, not empty values: "false" turns the purge on, 0 lifts the turn limit.
         env = app_env(
             "--set", "config.hideEmail=true", "--set", "config.janitorOrgPurgeDryRun=false",
+            "--set", "config.janitorConversationRecordRedactionDryRun=false",
             "--set", "config.queryMaxTurnsPerWorker=0", "--set-string", "config.searchContainerFilter=on",
             "--set-string", "config.reranker.url=http://tei:8080/rerank", "--set-string", "config.reranker.model=m",
             "--set-string", "config.reranker.wireFormat=voyage", *KEY_SECRET,
+            "--set", "config.inviteMailsPerHour=9000", "--set", "config.indexMaxRemoteImages=50",
         )
         expected = {
-            "HIDE_EMAIL": "true", "JANITOR_ORG_PURGE_DRY_RUN": "false", "QUERY_MAX_TURNS_PER_WORKER": "0",
+            "HIDE_EMAIL": "true", "JANITOR_ORG_PURGE_DRY_RUN": "false",
+            "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN": "false", "QUERY_MAX_TURNS_PER_WORKER": "0",
             "SEARCH_CONTAINER_FILTER": "on", "RERANKER_URL": "http://tei:8080/rerank", "RERANKER_MODEL": "m",
-            "RERANKER_WIRE_FORMAT": "voyage",
+            "RERANKER_WIRE_FORMAT": "voyage", "INVITE_MAILS_PER_HOUR": "9000", "INDEX_MAX_REMOTE_IMAGES": "50",
         }
         self.assertEqual({n: [e.get("value") for e in entries(env, n)] for n in expected},
                          {n: [v] for n, v in expected.items()})
@@ -160,7 +199,8 @@ class ConfigEnvTest(unittest.TestCase):
 
     def test_values_of_an_older_release_still_render(self) -> None:
         # `--reuse-values` renders the new templates with the values an older chart stored: the keys are absent.
-        args = [a for key in ("hideEmail", "janitorOrgPurgeDryRun", "queryMaxTurnsPerWorker",
+        args = [a for key in ("hideEmail", "inviteMailsPerHour", "indexMaxRemoteImages", "janitorOrgPurgeDryRun",
+                              "janitorConversationRecordRedactionDryRun", "queryMaxTurnsPerWorker",
                               "searchContainerFilter", "reranker")
                 for a in ("--set", f"config.{key}=null")]
         self.assertFalse({e["name"] for e in app_env(*args)} & set(CONFIG_ENV))

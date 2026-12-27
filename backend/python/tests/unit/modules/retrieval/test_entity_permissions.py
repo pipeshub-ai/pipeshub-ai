@@ -6,9 +6,7 @@ calls, and any failure raises ``EntityAccessError`` instead of looking like
 "no access".
 """
 import asyncio
-import base64
 import contextlib
-import json
 from collections.abc import Callable, Coroutine
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +25,7 @@ from app.modules.retrieval.entity_permissions import (
     search_entities_for_user,
 )
 from app.services.graph_db.common.utils import PermittedEntityRows
+from app.utils.turn_memo import one_call
 from harness_core.testing.virtual_time import run_on_virtual_time
 from tests.unit.modules.retrieval.entity_access_fakes import (
     RESOLVED_ACCESS,
@@ -42,10 +41,6 @@ def _on_virtual_time(monkeypatch: pytest.MonkeyPatch, main: Callable[[], Corouti
 
 ORG = "org-1"
 USER = "user-1"
-
-
-def _b64(payload: dict) -> str:
-    return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
 
 
 def _context(
@@ -106,7 +101,7 @@ class TestGetEntityAccessContext:
         graph = MagicMock()
         graph.get_entity_access_context = AsyncMock()
         with pytest.raises(EntityAccessError):
-            await get_entity_access_context({}, graph, org_id="", user_id=USER)
+            await get_entity_access_context(graph, org_id="", user_id=USER)
         graph.get_entity_access_context.assert_not_called()
 
     @pytest.mark.asyncio
@@ -114,36 +109,37 @@ class TestGetEntityAccessContext:
         graph = MagicMock()
         graph.get_entity_access_context = AsyncMock(return_value=None)
         with pytest.raises(EntityAccessError):
-            await get_entity_access_context({}, graph, org_id=ORG, user_id=USER)
+            await get_entity_access_context(graph, org_id=ORG, user_id=USER)
 
     @pytest.mark.asyncio
     async def test_provider_error_raises_access_error(self) -> None:
         graph = MagicMock()
         graph.get_entity_access_context = AsyncMock(side_effect=RuntimeError("db down"))
         with pytest.raises(EntityAccessError):
-            await get_entity_access_context({}, graph, org_id=ORG, user_id=USER)
+            await get_entity_access_context(graph, org_id=ORG, user_id=USER)
 
     @pytest.mark.asyncio
-    async def test_classifies_apps_and_caches_per_scope(self) -> None:
+    async def test_classifies_apps_and_reads_once_per_scope_in_a_tool_call(self) -> None:
         graph = MagicMock()
         graph.get_entity_access_context = AsyncMock(return_value={
             "user_key": "ukey",
             "apps": [
                 {"id": "kb-1", "name": "Team KB", "type": "KB", "permissionModel": None},
                 {"id": "s3-1", "name": "S3", "type": "S3", "permissionModel": "APP_LEVEL"},
-                {"id": "conf-1", "name": "Confluence", "type": "CONFLUENCE", "permissionModel": "RECORD_LEVEL"},
+                # limited to its creator: the stored model is not honoured
+                {"id": "conf-1", "name": "Confluence", "type": "CONFLUENCE", "permissionModel": "APP_LEVEL", "accessLimit": "CREATOR"},
                 {"id": "drive-1", "name": "Drive", "type": "DRIVE"},
             ],
             "record_group_ids": ["space-a", ""],
         })
-        state: dict = {}
 
-        context = await get_entity_access_context(
-            state, graph, org_id=ORG, user_id=USER, source_ids=["conf-1", "kb-1", "s3-1", "drive-1"],
-        )
-        again = await get_entity_access_context(
-            state, graph, org_id=ORG, user_id=USER, source_ids=["drive-1", "s3-1", "kb-1", "conf-1"],
-        )
+        with one_call():
+            context = await get_entity_access_context(
+                graph, org_id=ORG, user_id=USER, source_ids=["conf-1", "kb-1", "s3-1", "drive-1"],
+            )
+            again = await get_entity_access_context(
+                graph, org_id=ORG, user_id=USER, source_ids=["drive-1", "s3-1", "kb-1", "conf-1"],
+            )
 
         assert context.app_level_app_ids == {"kb-1", "s3-1"}
         assert context.record_level_app_ids == {"conf-1", "drive-1"}
@@ -159,7 +155,7 @@ class TestGetEntityAccessContext:
         graph.get_entity_access_context = AsyncMock()
 
         context = await get_entity_access_context(
-            {}, graph, org_id=ORG, user_id=USER, source_ids=[], strict=True,
+            graph, org_id=ORG, user_id=USER, source_ids=[], strict=True,
         )
 
         assert context.app_ids == frozenset()
@@ -174,26 +170,28 @@ class TestGetEntityAccessContext:
         })
 
         context = await get_entity_access_context(
-            {}, graph, org_id=ORG, user_id=USER, source_ids=["conf-1"], strict=True,
+            graph, org_id=ORG, user_id=USER, source_ids=["conf-1"], strict=True,
         )
 
         assert context.app_ids == {"conf-1"}
         graph.get_entity_access_context.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_exclusions_are_forwarded_and_part_of_the_cache_key(self) -> None:
+    async def test_exclusions_and_the_user_are_never_shared_in_a_tool_call(self) -> None:
         graph = MagicMock()
         graph.get_entity_access_context = AsyncMock(return_value={
             "user_key": "ukey", "apps": [], "record_group_ids": [],
         })
-        state: dict = {}
 
-        await get_entity_access_context(state, graph, org_id=ORG, user_id=USER)
-        await get_entity_access_context(
-            state, graph, org_id=ORG, user_id=USER, exclude_app_ids={"demo-1", ""},
-        )
+        with one_call():
+            await get_entity_access_context(graph, org_id=ORG, user_id=USER)
+            await get_entity_access_context(graph, org_id=ORG, user_id="someone-else")
+            await get_entity_access_context(graph, org_id="another-org", user_id=USER)
+            await get_entity_access_context(
+                graph, org_id=ORG, user_id=USER, exclude_app_ids={"demo-1", ""},
+            )
 
-        assert graph.get_entity_access_context.await_count == 2
+        assert graph.get_entity_access_context.await_count == 4
         assert graph.get_entity_access_context.call_args.kwargs == {
             "exclude_app_ids": frozenset({"demo-1"}),
         }
@@ -203,7 +201,7 @@ class TestGetEntityAccessContext:
         store = MagicMock()
         store.search_entities_passes = AsyncMock()
         context = await get_entity_access_context(
-            {}, MagicMock(), org_id=ORG, user_id=USER, strict=True,
+            MagicMock(), org_id=ORG, user_id=USER, strict=True,
         )
 
         hits = await search_entities_for_user(store, MagicMock(), context, "legal")
@@ -227,7 +225,7 @@ class TestListAccessibleEntityRecords:
         )
 
         assert [r["_key"] for r in page.records] == ["r1", "r2"]
-        assert page.next_cursor is None
+        assert page.next_offset is None
 
     @pytest.mark.asyncio
     async def test_the_query_only_pages_and_the_access_check_decides(self) -> None:
@@ -331,20 +329,20 @@ class TestListAccessibleEntityRecords:
             denied={"r1"},
         )
 
-        async def _page(cursor: str | None) -> ep.EntityRecordPage:
+        async def _page(offset: int) -> ep.EntityRecordPage:
             return await list_accessible_entity_records(
-                graph, _context(), entity_id="t1", entity_type="topic", limit=2, cursor=cursor,
+                graph, _context(), entity_id="t1", entity_type="topic", limit=2, offset=offset,
             )
 
-        first = await _page(None)
+        first = await _page(0)
         assert [r["_key"] for r in first.records] == ["r0", "r2"]
-        assert first.next_cursor == "3"
-        second = await _page(first.next_cursor)
+        assert first.next_offset == 3
+        second = await _page(first.next_offset)
         assert [r["_key"] for r in second.records] == ["r3", "r4"]
-        assert second.next_cursor == "5"
-        last = await _page(second.next_cursor)
+        assert second.next_offset == 5
+        last = await _page(second.next_offset)
         assert [r["_key"] for r in last.records] == ["r5"]
-        assert last.next_cursor is None
+        assert last.next_offset is None
 
     @pytest.mark.asyncio
     async def test_the_users_grants_are_resolved_once_for_the_request(self) -> None:
@@ -357,7 +355,7 @@ class TestListAccessibleEntityRecords:
 
         first = await list_accessible_entity_records(graph, context, entity_id="t1", entity_type="topic", limit=2)
         await list_accessible_entity_records(
-            graph, context, entity_id="t1", entity_type="topic", limit=2, cursor=first.next_cursor,
+            graph, context, entity_id="t1", entity_type="topic", limit=2, offset=first.next_offset,
         )
 
         assert graph.check_access.await_count == 2
@@ -379,7 +377,7 @@ class TestListAccessibleEntityRecords:
         )
 
         assert [r["_key"] for r in page.records] == ["r0", "r2", "r3", "r4", "r5"]
-        assert page.next_cursor is None
+        assert page.next_offset is None
 
     @pytest.mark.asyncio
     async def test_rows_from_connectors_outside_scope_are_dropped(self) -> None:
@@ -397,11 +395,11 @@ class TestListAccessibleEntityRecords:
         graph = _graph(candidates=lambda refs, org, **k: {"t1": rows[k["offset"]:k["offset"] + k["limit_per_entity"]]})
 
         page = await list_accessible_entity_records(
-            graph, _context(), entity_id="t1", entity_type="topic", limit=3, cursor="5",
+            graph, _context(), entity_id="t1", entity_type="topic", limit=3, offset=5,
         )
 
         assert [r["_key"] for r in page.records] == ["r5", "r6", "r7"]
-        assert page.next_cursor == "8"
+        assert page.next_offset == 8
 
     @pytest.mark.asyncio
     async def test_scan_cap_returns_scan_offset_cursor(self) -> None:
@@ -416,7 +414,7 @@ class TestListAccessibleEntityRecords:
         )
 
         assert page.records == []
-        assert page.next_cursor == "80"
+        assert page.next_offset == 80
 
     @pytest.mark.asyncio
     async def test_unreachable_record_group_only_queries_app_level_connectors(self) -> None:
@@ -449,54 +447,6 @@ class TestListAccessibleEntityRecords:
         with pytest.raises(EntityAccessError):
             await list_accessible_entity_records(
                 graph, _context(), entity_id="t1", entity_type="topic",
-            )
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "cursor",
-        [
-            "abc",
-            "-1",
-            _b64({"offset": -1}),
-            _b64({"page": 2}),
-            '{"offset": "50"}',
-            '{"offset": true}',
-            "eyJ!!!",
-        ],
-    )
-    async def test_invalid_cursor_rejected(self, cursor) -> None:
-        with pytest.raises(ValueError):
-            await list_accessible_entity_records(
-                _graph(), _context(), entity_id="t1", entity_type="topic", cursor=cursor,
-            )
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "cursor",
-        ["5", " 5 ", '{"offset": 5}', _b64({"offset": 5})],
-    )
-    async def test_cursor_envelopes_resolve_to_the_same_offset(self, cursor) -> None:
-        """Models reconstruct a cursor as an opaque base64 blob instead of
-        copying the integer back. The offset is unambiguous either way, and
-        every row it reaches is still permission-checked."""
-        rows = [_row(f"r{i}", "kb-1") for i in range(20)]
-        graph = _graph(
-            candidates=lambda refs, org, **k: {
-                "t1": rows[k["offset"]:k["offset"] + k["limit_per_entity"]]
-            }
-        )
-
-        page = await list_accessible_entity_records(
-            graph, _context(), entity_id="t1", entity_type="topic", limit=2, cursor=cursor,
-        )
-
-        assert [r["_key"] for r in page.records] == ["r5", "r6"]
-
-    @pytest.mark.asyncio
-    async def test_invalid_cursor_message_names_the_recovery(self) -> None:
-        with pytest.raises(ValueError, match="omit it to start from the first page"):
-            await list_accessible_entity_records(
-                _graph(), _context(), entity_id="t1", entity_type="topic", cursor="abc",
             )
 
 
@@ -1572,7 +1522,7 @@ class TestListingDeadline:
         )
 
         assert [r["_key"] for r in page.records] == ["d0"]
-        assert page.next_cursor == str(ep.LISTING_WINDOW_MIN)
+        assert page.next_offset == ep.LISTING_WINDOW_MIN
         assert graph.get_permitted_entity_records.await_count == 1
 
 
@@ -1632,7 +1582,7 @@ class TestPermissionOverWideningWindows:
         )
 
         assert [r["_key"] for r in page.records] == ["d10", "d700"]
-        assert page.next_cursor == "701"
+        assert page.next_offset == 701
         # Windows widen while access is sparse; the last is cut to the scan limit.
         assert [c.kwargs["window"] for c in graph.get_permitted_entity_records.call_args_list] == [100, 200, 400, 300]
 
@@ -1667,7 +1617,7 @@ class TestListingWindowPastTheDeadline:
         )
 
         assert [r["_key"] for r in page.records] == ["d5"]
-        assert page.next_cursor == str(ep.LISTING_WINDOW_MIN)
+        assert page.next_offset == ep.LISTING_WINDOW_MIN
 
 
 class TestListingFirstWindowPastTheDeadline:

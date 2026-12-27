@@ -3,6 +3,7 @@
 The graph is ``tests.support.record_rows_world.RowsGraph``: the real ``check_access`` body fed by the oracle, with a
 listing that names unreadable records too. Worlds come from the shared generator (``tests.permissions.gen.proptest``)
 at seeds 0, 1, 2 and one more per run (``RECORD_ROWS_SEED``, else the CI run id, else today's date; printed in the test id).
+The oracle comparison moves that last seed on to the next world in which somebody can read a document.
 
 Rows, total and groups equal the oracle's documents. A hidden crowd (copies with smaller ids, values before, among
 and after, values of its own) changes nothing a viewer sees, page by page. ``groupsTruncated`` and the "too broad" answer
@@ -28,6 +29,7 @@ from tests.support.record_rows_checks import (
     assert_matches_oracle,
     assert_twin_answers_equal,
     bodies,
+    oracle_docs,
 )
 from tests.support.record_rows_world import RowsGraph, answer_view, with_crowd
 
@@ -35,15 +37,30 @@ _FRESH = int(os.environ.get("RECORD_ROWS_SEED") or os.environ.get("GITHUB_RUN_ID
 SEEDS = [0, 1, 2, _FRESH]
 
 
-@pytest.mark.parametrize("seed", SEEDS)
+def _readable_seed(seed: int) -> int:
+    """The first seed from ``seed`` on whose world shows some viewer a document. A few worlds rightly show nobody any (an access
+    limit that admits no one on both apps, say) and would compare nothing. ``seed`` itself when none is near: the test then fails."""
+    for candidate in range(seed, seed + 50):
+        world = random_world(random.Random(candidate))
+        graph = RowsGraph(world)
+        if any(oracle_docs(graph, user, body) for user in world.users() for body in bodies(graph)):
+            return candidate
+    return seed
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, _readable_seed(_FRESH)])
 async def test_rows_total_and_groups_equal_the_oracle(seed: int) -> None:
-    world = random_world(random.Random(seed))
-    graph = RowsGraph(world)
+    rng = random.Random(seed)
     checked = 0
-    for user in world.users():
-        for body in bodies(graph):
-            checked += await assert_matches_oracle(graph, user, body)
-    assert checked > 0, f"seed {seed}: hollow world, nothing readable"
+    for _ in range(20):  # in about one world in seven no user can read anything: it is checked too, then another is drawn
+        world = random_world(rng)
+        graph = RowsGraph(world)
+        for user in world.users():
+            for body in bodies(graph):
+                checked += await assert_matches_oracle(graph, user, body)
+        if checked:
+            break
+    assert checked > 0, f"seed {seed}: hollow worlds, nothing readable"
 
 
 @pytest.mark.parametrize("size", [100, 1_000])

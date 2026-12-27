@@ -10,6 +10,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Coroutine,
     Iterable,
     Iterator,
     Mapping,
@@ -80,8 +81,11 @@ from app.modules.retrieval.lexical_search import (
 )
 from app.modules.retrieval.narrowing_chunks import (
     candidate_virtual_ids,
+    found_records,
+    is_refusal,
     is_storage_outage,
     join_flags,
+    join_published,
     merge_chunk_responses,
 )
 from app.modules.retrieval.people_filter import (
@@ -163,8 +167,12 @@ from app.services.vector_db.const.const import (
     RECORD_GROUP_IDS_FIELD,
     ROOT_RECORD_GROUP_IDS_FIELD,
 )
-from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
-from app.services.vector_db.errors import ExactSearchRefused
+from app.services.vector_db.embedder_fingerprint import (
+    REPAIR_COMMAND,
+    EmbedderLabelMissingError,
+    EmbedderMismatchError,
+)
+from app.services.vector_db.errors import ExactSearchRefused, SparseLegUnavailable
 from app.services.vector_db.filters import FilterTooLarge
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
@@ -201,7 +209,7 @@ from app.utils.chat_helpers import (
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.embedding_retry import await_with_retry, is_quota_exhausted
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import error_text, log_failure
+from app.utils.error_class import classify_error, error_text, log_failure
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.llm import (
     LLMUnavailableError,
@@ -214,6 +222,7 @@ from app.utils.logging_fields import log_event
 from app.utils.query_instruction import instruct_query
 from app.utils.stage_timer import nested_spans, span, spanned
 from app.utils.user_lookup import get_caller_user
+from harness_core.deadline import DependencyTimeout, extra_s
 from harness_core.knowledge.publications import (
     Publication,
     ScopeInputs,
@@ -245,11 +254,21 @@ class _PublicationScope:
     caller_own: dict[str, str] | None
 
 
+@dataclass(frozen=True)
+class _BesideOwn:
+    """The scope of the search that adds what is published to a reader's own answer: the records of that answer
+    (vrid -> recordId), checked again as their own, and the published ones, in one ranking."""
+
+    own: dict[str, str]
+    published: PublishedMap
+
+
 # Applied when a caller passes no limit at all. Matches `search_with_filters`'s
 # own default so the None path and the omitted path retrieve the same amount.
 DEFAULT_SEARCH_LIMIT = 20
 #: Seconds one search may spend running chunked narrowing (the chunks after the first are skipped past it, and the answer says it may be incomplete).
 _NARROWING_REQUEST_SECONDS = 30.0
+NOTICE_GATE_SECONDS = 1.0      # the most a search waits to learn which connectors a notice may name
 
 
 class _ChunkSink(dict):
@@ -566,6 +585,12 @@ class _QueryPlan:
     fill_after_check: bool = False
     # Every vector request of this search is exact (``HybridSearchRequest.exact``).
     exact: bool = False
+    # Seconds the query's dense embed may take before this search runs its sparse leg alone (None: it waits for the dense vector).
+    dense_wait: float | None = None
+    # The moment (``time.monotonic``) the wait ends at the latest, however late this search's embed began.
+    dense_by: float | None = None
+    # The dense vector did not come within ``dense_wait``: every request ran its sparse leg only, a ranking by the question's words.
+    sparse_only: bool = False
 
     def incomplete_notice(self) -> str | None:
         if self.failed_collections:
@@ -627,6 +652,13 @@ EMBEDDER_MISMATCH_MESSAGE = (
     "Search can't run because the knowledge base was indexed with a different embedding model than the one now "
     "configured. An admin can switch back to that model, or reindex."
 )
+# The index's entry names no model on an install held to a Private mode (EmbedderLabelMissingError): its vectors are usually
+# the configured model's (the label was lost), but an index adopted from before models were recorded can be another model's.
+# Allowlisted by the Node gateway like the messages above; the repair command is named in the admin log line only.
+EMBEDDER_LABEL_MISSING_MESSAGE = (
+    "Search is paused because the search index is missing its embedding-model label. An admin can restore it; "
+    "if the index was built with another embedding model, switch back to that model or reindex."
+)
 _SEARCH_INDEX_FAILURE_MESSAGES = {
     SearchFailureKind.TIMEOUT: SEARCH_INDEX_TIMEOUT_MESSAGE,
     SearchFailureKind.UNAVAILABLE: SEARCH_INDEX_UNREACHABLE_MESSAGE,
@@ -643,12 +675,28 @@ EMBEDDING_RATE_LIMITED_MESSAGE = (
     "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. "
     "Please try again in a minute."
 )
+# Nothing is sent to the embedding provider for now: it is down, or paused for this install.
+EMBEDDING_UNAVAILABLE_MESSAGE = (
+    "Search can't run because the embedding model's provider is not available right now, so no results are shown. "
+    "Please try again later."
+)
 # The embedding provider refused the query: a rejected key, an unknown model, or input it does not take (a query over
 # the model's length limit is one). Allowlisted by the Node gateway like the messages above.
 EMBEDDING_REFUSED_MESSAGE = (
     "Search can't run because the embedding model's provider refused the request. "
     "If your search is very long, try a shorter one; otherwise, an admin can check the embedding model in "
     "Workspace > AI Models."
+)
+# The embedding model did not answer the query in time. Allowlisted by the Node gateway like the messages above.
+EMBEDDING_TIMED_OUT_MESSAGE = (
+    "The embedding model took too long to respond, so no results are shown. "
+    "Please try again in a minute."
+)
+# The embedding model could not serve the query: a 5xx (a local model that is not installed is one) or no connection. Some of these pass and some need an admin, so it says both. Allowlisted by the Node gateway like the
+# messages above.
+EMBEDDING_DOWN_MESSAGE = (
+    "Search can't run because the embedding model isn't available right now. "
+    "Try again in a minute; if it keeps failing, an admin can check the embedding model in Workspace > AI Models."
 )
 # Some collections answered and some failed (timed out, or any other error):
 # the results stand, with this said.
@@ -886,17 +934,94 @@ class QueryEmbeddingRefusedError(Exception):
         super().__init__("the embedding provider refused the query")
 
 
+class QueryEmbeddingUnavailableError(Exception):
+    """The embedding model could not serve the query (a 5xx or no connection), after any retries."""
+
+    def __init__(self) -> None:
+        super().__init__("the embedding model is unavailable")
+
+
+class QueryEmbeddingTimedOutError(TimeoutError):
+    """The embedding model did not answer the query within its time limit, after any retries."""
+
+    def __init__(self) -> None:
+        super().__init__("the embedding model did not answer the query in time")
+
+
+class DenseEmbedLate(Exception):
+    """The query's dense vector did not come within the caller's wait (``dense_wait_seconds``), and this search cannot run its sparse leg
+    alone: the store keeps no sparse vectors, or the question has no word the sparse index keeps."""
+
+    def __init__(self) -> None:
+        super().__init__("the query's dense vector did not come in time")
+
+
+# What a caller's dense wait sleeps on: a test puts a fake clock here.
+_sleep = asyncio.sleep
+
+
+async def _embed_within(
+    queries: list[str], dense: list[Coroutine[Any, Any, list[float]]], sparse_embedder: SparseEmbedder | None, wait: float,
+) -> tuple[list[Any], list[Any], bool]:
+    """``(dense, sparse, sparse_only)`` vectors of ``queries``, the dense embed given ``wait`` seconds. The sparse vectors are computed in
+    this process, beside it. Past the wait the dense embed is cancelled and every request carries its sparse vector alone (the same
+    search, ranked by its sparse leg); ``DenseEmbedLate`` when a request would carry none, as a request with neither leg would rank
+    arbitrary passages."""
+
+    async def all_dense() -> list[Any]:
+        return list(await asyncio.gather(*dense))
+
+    async def all_sparse() -> list[Any]:
+        return list(await asyncio.gather(*(sparse_embedder.embed_query(q) for q in queries)))  # type: ignore[union-attr]
+
+    dense_task = spawn_in_request(all_dense(), name="query-dense-embed")
+    sparse_task = spawn_in_request(all_sparse(), name="query-sparse-embed") if sparse_embedder is not None else None
+    timer = spawn_in_request(_sleep(max(wait, 0.0)), name="query-dense-wait")
+    pending = {t for t in (dense_task, sparse_task, timer) if t is not None}
+    try:
+        await asyncio.wait({dense_task, timer}, return_when=asyncio.FIRST_COMPLETED)
+        if dense_task.done():
+            timer.cancel()
+            # Read first: a failed dense embed fails the search now, not once the sparse vectors are done.
+            vectors = dense_task.result()
+            sparse = await sparse_task if sparse_task is not None else [None] * len(queries)
+            return vectors, sparse, False
+        dense_task.cancel()
+        if sparse_task is None:
+            raise DenseEmbedLate
+        sparse = await sparse_task
+        if any(not getattr(vector, "indices", None) for vector in sparse):
+            raise DenseEmbedLate
+        return [None] * len(queries), sparse, True
+    finally:
+        # Also when the caller is cancelled: nothing started here runs on after the search.
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
 @contextmanager
 def _naming_provider_failures() -> Iterator[None]:
-    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError`` and its refusal as
-    ``QueryEmbeddingRefusedError``, anything else as it is."""
+    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError``, its refusal as
+    ``QueryEmbeddingRefusedError``, a call that ran out of time as ``QueryEmbeddingTimedOutError`` and the model's outage as
+    ``QueryEmbeddingUnavailableError``, anything else as it is."""
     try:
         yield
+    except _STORE_FAILURES:
+        # A 503 of the settings store, not of the model.
+        raise
     except Exception as exc:
-        if EmbeddingGateway.retry_kind(exc) is RetryKind.THROTTLE:
+        kind = EmbeddingGateway.retry_kind(exc)
+        if kind is RetryKind.THROTTLE:
             raise QueryEmbeddingRateLimitedError from exc
         if EmbeddingGateway.is_refusal(exc):
             raise QueryEmbeddingRefusedError from exc
+        # DependencyTimeout: the local client's own bound on a run's tool call, which carries no status.
+        if classify_error(exc) == "timeout" or isinstance(exc, DependencyTimeout):
+            raise QueryEmbeddingTimedOutError from exc
+        if kind is RetryKind.TRANSIENT:
+            raise QueryEmbeddingUnavailableError from exc
         raise
 
 
@@ -1331,6 +1456,8 @@ class RetrievalService:
         time_range: dict[str, int] | None,
         caller_user_id: str | None,
         people_self_user_id: str | None,
+        published_apart: PublishedMap | None = None,
+        beside_own: _BesideOwn | None = None,
     ) -> Scope:
         """``allowed_scope``, shared through ``flights`` only under people: an unfiltered or container
         search computes its own, inline."""
@@ -1339,7 +1466,9 @@ class RetrievalService:
             "caller_user_id": caller_user_id, "people_self_user_id": people_self_user_id,
         }
         if flights is None or not is_record_level(filter_groups):
-            return await self.allowed_scope(user_id, org_id, filter_groups, **kwargs)
+            return await self.allowed_scope(
+                user_id, org_id, filter_groups, **kwargs, published_apart=published_apart, beside_own=beside_own,
+            )
         key = scope_key(
             org_id=org_id, user_id=user_id, caller_user_id=caller_user_id, people_self_user_id=people_self_user_id,
             filter_groups=filter_groups, time_range=time_range, virtual_record_ids=virtual_record_ids_from_tool,
@@ -1358,8 +1487,14 @@ class RetrievalService:
         time_range: dict[str, int] | None = None,
         caller_user_id: str | None = None,
         people_self_user_id: str | None = None,
+        published_apart: PublishedMap | None = None,
+        beside_own: _BesideOwn | None = None,
     ) -> Scope:
         """The scope ``search_with_filters`` searches in, for these inputs (see ``allowed_scope.Scope``).
+
+        ``published_apart`` receives what is published to a reader searching as themselves, and the scope is then their
+        own access alone, by its containers as without publications. ``beside_own``: the scope is exactly the records
+        it names (``_BesideOwn``). Without either, the scope is both together, which lists every record the reader can read.
 
         Computed without the notes a search makes: the search notes ``trace_path`` and ``early_notices`` itself, so a
         scope shared by several searches is never noted by its computation.
@@ -1428,11 +1563,26 @@ class RetrievalService:
         # written for it: a filtered search never shares an entry with an unfiltered one.
         remembered = fallback_on and not record_level and narrow_access_memo.is_narrow(memo_key)
         try:
-            publication_scope = await self._publication_scope(
-                user_id, org_id, caller_user_id, filters, time_range,
-                record_level=record_level,
+            publication_scope = _PublicationScope(beside_own.published, None) if beside_own is not None else (
+                await self._publication_scope(
+                    user_id, org_id, caller_user_id, filters, time_range,
+                    record_level=record_level,
+                )
             )
-            if publication_scope is not None:
+            if published_apart is not None and publication_scope is not None and publication_scope.caller_own is None:
+                published_apart.update(publication_scope.published)
+                publication_scope = None
+            if beside_own is not None:
+                remembered = False
+                containers = None
+                accessible_virtual_id_to_record_id = {
+                    **{key: disclosed[0] for key, disclosed in beside_own.published.items()}, **beside_own.own,
+                }
+                published_via = {
+                    key: disclosed[1] for key, disclosed in beside_own.published.items() if key not in beside_own.own
+                }
+                user = await self._get_user_cached(user_id, org_id)
+            elif publication_scope is not None:
                 # The exact record-id path: the publication union (or the caller's bound) is built up
                 # front, so the narrow-access memo, which only picks a route for own access, has no say.
                 remembered = False
@@ -1500,6 +1650,10 @@ class RetrievalService:
         notice_apps = await self._notice_apps(
             await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
         )
+        if use_containers and access_status.notices(notice_apps, empty=True):
+            # The containers can be a few searches old (kept for the turn): name only what this person reaches now.
+            reached = await self._notice_app_ids(None, user, org_id, filters)
+            notice_apps = [a for a in notice_apps if str(a.get("id") or a.get("_key")) in reached]
 
         def nothing_found(message: str, status: Status = Status.ACCESSIBLE_RECORDS_NOT_FOUND) -> Scope:
             response = self._create_empty_response(message, status)
@@ -1811,6 +1965,8 @@ class RetrievalService:
         *,
         exact: bool = False,
         hosted_rerank: bool = True,
+        dense_wait_seconds: float | None = None,
+        dense_by: float | None = None,
     ) -> dict[str, Any]:
         """Perform semantic search on records the given user may access (graph permission checks).
 
@@ -1836,17 +1992,57 @@ class RetrievalService:
         ``hosted_rerank``: False from a caller that will not use the standard mode's rerank plan (a search over
         several sources, one call each), so no such plan is made and the search fetches only what was asked for.
 
+        ``dense_wait_seconds``: how long the query's dense embed may take. Past it the same search runs its sparse leg only (same
+        filter and access check, the sparse vector computed in this process) and the answer carries ``sparseOnly``: a ranking by the
+        question's words, never by its meaning. A store that keeps no sparse vectors, or a question with no word its sparse index keeps,
+        answers ``search_timed_out`` with ``denseLate`` instead. None: the search waits for the dense vector as it always did.
+        ``dense_by``: with it, the moment (``time.monotonic``) that wait ends at the latest, so a caller with a deadline keeps time to search.
+
         An edition's narrowing whose ids do not fit one query (``VectorNarrowing.chunks``) makes this run the search once per chunk, inside one deadline
-        (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter."""
-        started = time.monotonic()
-        sink = _ChunkSink()
+        (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter.
+
+        For a reader searching as themselves, their own access keeps its container filter, whatever its size. What is
+        published to them is found by a second search over the records of that answer and the published ones together
+        (``_BesideOwn``). It says at which places the published passages belong; the own answer keeps its order, and
+        ``limit`` counts matches. No second search when nothing is published to them, or the first one was refused.
+        shortcut: one search after the other, as the second needs the first one's records."""
         args = (queries, user_id, org_id, filter_groups, limit, virtual_record_ids_from_tool)
         opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id,
                 "people_self_user_id": people_self_user_id, "scope_flights": scope_flights,
                 "code_vector_scope": code_vector_scope,
                 # Only when set, so a search without them makes the calls it always made.
                 **({"evidence_for": evidence_for} if evidence_for else {}), **({"exact": True} if exact else {}),
-                **({} if hosted_rerank else {"hosted_rerank": False})}
+                **({} if hosted_rerank else {"hosted_rerank": False}),
+                **({} if dense_wait_seconds is None else {"dense_wait_seconds": dense_wait_seconds}),
+                **({} if dense_by is None else {"dense_by": dense_by})}
+        started = time.monotonic()
+        published: PublishedMap = {}
+        own = await self._search_in_chunks(args, {**opts, "_published_apart": published})
+        if not published or is_refusal(own):
+            return own
+        beside = _BesideOwn(found_records(own), published)
+        if dense_wait_seconds is not None:
+            # One wait for both searches: a vector that did come is cached, and needs none.
+            waited_until = started + dense_wait_seconds
+            opts["dense_by"] = waited_until if dense_by is None else min(waited_until, dense_by)
+        try:
+            joint = await self._search_in_chunks(args, {**opts, "_beside_own": beside})
+        except _STORE_FAILURES as exc:
+            if own.get("status") != Status.SUCCESS.value:
+                raise
+            log_failure(self.logger, "search.published_failed", exc, include_error_text=False)
+            joint = None
+        size = DEFAULT_SEARCH_LIMIT if limit is None else limit
+        if (evidence := own.get("evidencePlan")) is not None:
+            size = max(size, evidence.search_limit)
+        return join_published(own, joint, size)
+
+    async def _search_in_chunks(self, args: tuple[Any, ...], opts: dict[str, Any]) -> dict[str, Any]:
+        """One search, run once per chunk of an edition's narrowing (``search_with_filters``)."""
+        started = time.monotonic()
+        sink = _ChunkSink()
+        limit = args[4]
+        dense_wait_seconds, dense_by = opts.get("dense_wait_seconds"), opts.get("dense_by")
         deadline = started + _NARROWING_REQUEST_SECONDS
         # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
         # a search without chunks keeps its own timing.
@@ -1871,6 +2067,11 @@ class RetrievalService:
         if plan is None:
             return first
         size = DEFAULT_SEARCH_LIMIT if limit is None else limit
+        if dense_wait_seconds is not None:
+            # One wait for the whole search: once the first chunk waited it out, the others rank by words at once. A vector that
+            # did come is cached, and needs no wait.
+            waited_until = started + dense_wait_seconds
+            opts["dense_by"] = waited_until if dense_by is None else min(waited_until, dense_by)
         answers = [first]
         cut = False
         rest = plan.alternatives[1:] if plan.alternatives else [dataclasses.replace(plan, values=chunk, chunks=[]) for chunk in plan.chunks[1:]]
@@ -1935,8 +2136,12 @@ class RetrievalService:
         evidence_for: str | None = None,
         exact: bool = False,
         hosted_rerank: bool = True,
+        dense_wait_seconds: float | None = None,
+        dense_by: float | None = None,
         _narrowing: VectorNarrowing | None = None,
         _chunk_sink: dict[str, Any] | None = None,
+        _published_apart: PublishedMap | None = None,
+        _beside_own: _BesideOwn | None = None,
     ) -> dict[str, Any]:
         """One search; ``_narrowing`` stands in for the edition's, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk)."""
 
@@ -1977,6 +2182,7 @@ class RetrievalService:
                 user_id, org_id, filter_groups, scope_flights,
                 virtual_record_ids_from_tool=virtual_record_ids_from_tool, time_range=time_range,
                 caller_user_id=caller_user_id, people_self_user_id=people_self_user_id,
+                published_apart=_published_apart, beside_own=_beside_own,
             )
             if scope.trace_path is not None:
                 search_trace.note_path(scope.trace_path[0], memo=scope.trace_path[1])
@@ -2002,7 +2208,7 @@ class RetrievalService:
                 list(scope.narrowed_tool_vrids) if scope.narrowed_tool_vrids is not None else None
             )
             memo_key = scope.memo_key
-            plan = _QueryPlan(exact=exact)
+            plan = _QueryPlan(exact=exact, dense_wait=dense_wait_seconds, dense_by=dense_by)
             plan.fill_after_check = evidence_plan is not None
             plan.access_apps = notice_apps
             plan.access_notices = access_status.notices(notice_apps)
@@ -2027,6 +2233,8 @@ class RetrievalService:
                     response["searchDegraded"] = True
                 if plan.narrowing_incomplete:
                     response["narrowingIncomplete"] = True
+                if plan.sparse_only:
+                    response["sparseOnly"] = True
                 # Nothing found: a syncing connector is now worth saying, whatever its history.
                 notices = access_status.notices(plan.access_apps, empty=True)
                 if notices:
@@ -2090,12 +2298,13 @@ class RetrievalService:
             # the places a capped source gives up (SEARCH_SOURCE_DIVERSITY).
             # Not under a publication scope: the deeper read checks own access only, and would neither
             # admit what a publication discloses nor hold a delegated search to its caller's access.
+            # Beside a reader's own answer it is right: it keeps that answer's variety, and the published hits come from the plain read.
             diversity = (
                 active_source_diversity(
                     scope_ids=requested_scope_ids(filters),
                     scope_virtual_ids=scope_virtual_ids,
                 )
-                if knowledge_search and publication_scope is None and not caller_checked
+                if knowledge_search and (publication_scope is None or _beside_own is not None) and not caller_checked
                 else None
             )
             enumerated_map: dict[str, str] | None = None
@@ -2220,6 +2429,9 @@ class RetrievalService:
                     published_via = await self._published_hits(
                         search_results, enumerated, published_via, scopes, org_id,
                     )
+                    if _beside_own is not None and published_via:
+                        # Read before the reader's own search: one withdrawn since then discloses nothing.
+                        published_via = await self._still_published(published_via, user_id, org_id)
                     accessible_virtual_id_to_record_id.update(
                         {vrid: enumerated[vrid] for vrid in published_via}
                     )
@@ -2820,6 +3032,8 @@ class RetrievalService:
                     response_data["searchDegraded"] = True
                 if plan.narrowing_incomplete:
                     response_data["narrowingIncomplete"] = True
+                if plan.sparse_only:
+                    response_data["sparseOnly"] = True
                 if plan.access_notices:
                     response_data["accessNotices"] = plan.access_notices
 
@@ -2837,7 +3051,15 @@ class RetrievalService:
         except _STORE_FAILURES:
             raise
         except VectorSearchUnavailableError as exc:
-            self.logger.error("Filtered search could not reach the vector store: %s", error_text(exc))
+            # search_started=false, or a small budget, is a request deadline used up before the store was asked (a slow
+            # query embedding), not a store outage.
+            self.logger.error(
+                "Filtered search could not reach the vector store: %s", error_text(exc),
+                extra={
+                    "search_started": exc.started,
+                    "search_budget_seconds": None if exc.budget_seconds is None else round(exc.budget_seconds, 1),
+                },
+            )
             return self._create_empty_response(
                 _SEARCH_INDEX_FAILURE_MESSAGES[exc.kind], Status.SEARCH_INDEX_UNAVAILABLE,
             )
@@ -2857,6 +3079,10 @@ class RetrievalService:
             # The Redis index is still reading the documents already in it (after a restart or an upgrade): a search that leaves points out
             # by a field it is still filling would drop matches silently, so it is refused, with the answer the not-ready scope gives.
             return self._create_empty_response(CODE_SCOPE_NOT_READY_MESSAGE, Status.CODE_VECTOR_SCOPE_NOT_READY)
+        except EmbedderLabelMissingError as exc:
+            log_event(self.logger, "search.embedder_label_missing", level=logging.ERROR, collection=exc.collection,
+                      repair_command=REPAIR_COMMAND)
+            return self._create_empty_response(EMBEDDER_LABEL_MISSING_MESSAGE, Status.SEARCH_INDEX_UNAVAILABLE)
         except EmbedderMismatchError:
             self.logger.error("search.embedder_mismatch", extra={"org_id": org_id})
             return self._create_empty_response(EMBEDDER_MISMATCH_MESSAGE, Status.SEARCH_INDEX_UNAVAILABLE)
@@ -2873,6 +3099,13 @@ class RetrievalService:
         except QueryEmbeddingRateLimitedError as e:
             log_failure(self.logger, "search.failed", e, include_error_text=False)
             return self._create_empty_response(EMBEDDING_RATE_LIMITED_MESSAGE, Status.EMBEDDING_RATE_LIMITED)
+        except LLMUnavailableError as e:
+            log_failure(self.logger, "search.failed", e, include_error_text=False)
+            return self._create_empty_response(EMBEDDING_UNAVAILABLE_MESSAGE, Status.EMBEDDING_REFUSED)
+        except (DenseEmbedLate, SparseLegUnavailable):
+            # Either way there is no vector this store can rank by: the dense one is late, or its words alone rank nothing here.
+            self.logger.info("search.dense_embed_late", extra={"org_id": org_id})
+            return {**self._create_empty_response(SEARCH_TIMED_OUT_MESSAGE, Status.SEARCH_TIMED_OUT), "denseLate": True}
         except ExactSearchRefused as e:
             # A caller that asked for an exact search falls back to its own answer: a refusal, not a server fault.
             self.logger.info("search.exact_refused", extra={"org_id": org_id, "reason": e.reason})
@@ -2881,6 +3114,12 @@ class RetrievalService:
             # The provider's own error is logged, so the line keeps its type; its text is the provider's body.
             log_failure(self.logger, "search.failed", e.__cause__ or e, include_error_text=False)
             return self._create_empty_response(EMBEDDING_REFUSED_MESSAGE, Status.EMBEDDING_REFUSED)
+        except QueryEmbeddingTimedOutError as e:
+            log_failure(self.logger, "search.failed", e, include_error_text=False)
+            return self._create_empty_response(EMBEDDING_TIMED_OUT_MESSAGE, Status.EMBEDDING_TIMED_OUT)
+        except QueryEmbeddingUnavailableError as e:
+            log_failure(self.logger, "search.failed", e.__cause__ or e, include_error_text=False)
+            return self._create_empty_response(EMBEDDING_DOWN_MESSAGE, Status.EMBEDDING_UNAVAILABLE)
         except Exception as e:
             # A query embedding that failed another way lands here too, its text the provider's body.
             log_failure(self.logger, "search.failed", e, include_error_text=False)
@@ -3968,7 +4207,11 @@ class RetrievalService:
         answered = [(name, out) for name, out in zip(collections, outcomes) if not isinstance(out, BaseException)]
         failures = [out for out in outcomes if isinstance(out, BaseException)]
         if failures and not answered:
-            raise failures[0]
+            failure = next((f for f in failures if not isinstance(f, SparseLegUnavailable)), None)
+            if failure is None:
+                # No collection here keeps the vectors a keyword is looked up by: the same answer as a store with no lexical index.
+                raise LexicalSearchUnavailableError("no collection searched keeps a lexical index") from failures[0]
+            raise failure
         return answered, len(failures)
 
     async def _lexical_legs(self, queries: list[str]) -> list[tuple[Any, str | None]]:
@@ -4090,6 +4333,14 @@ class RetrievalService:
         search_trace.note_access_check(hits, admitted, via="publication")
         return admitted
 
+    async def _still_published(
+        self, published_via: dict[str, Publication], user_id: str, org_id: str,
+    ) -> dict[str, Publication]:
+        """The hits whose publication is live and meant for the reader now. Raises when that cannot be read."""
+        principal = await self.publications.principal(user_id, org_id) if await self.publications.enabled() else None
+        live = {p.id for p in await self.publications.admitting(principal)} if principal is not None else set()
+        return {vrid: publication for vrid, publication in published_via.items() if publication.id in live}
+
     async def _within_caller_access(
         self, permitted: dict[str, str], caller_user_id: str | None, org_id: str, *, record_exact: bool = False,
     ) -> dict[str, str]:
@@ -4172,7 +4423,8 @@ class RetrievalService:
         self, containers: "AccessibleContainers | None", user: dict[str, Any] | None, org_id: str, filters: dict[str, Any] | None,
     ) -> frozenset[str]:
         """The connectors a notice may be about: those the containers reach, or, on the record-id path, those this person is gated into
-        (the one connector gate), narrowed to the connectors the request is scoped to. Never a connector outside their reach."""
+        (the one connector gate), narrowed to the connectors the request is scoped to. Never a connector outside their reach. A gate
+        that is not read in ``NOTICE_GATE_SECONDS`` names none: a notice is an extra, and the search does not wait for it."""
         if filters and filters.get(STRICT_SCOPE_FILTER_KEY) and requested_scope_ids(filters) is None:
             # A project chat with nothing selected searches nothing, so no connector was reached: say nothing about any.
             return frozenset()
@@ -4182,7 +4434,8 @@ class RetrievalService:
         if not user_key:
             return frozenset()
         try:
-            gated = frozenset((await self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id)).get("gated_app_ids") or ())
+            async with asyncio.timeout(extra_s(NOTICE_GATE_SECONDS)):
+                gated = frozenset((await self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id)).get("gated_app_ids") or ())
         except Exception as exc:
             log_failure(self.logger, "search.notice_gate_failed", exc, include_error_text=False)
             return frozenset()
@@ -4354,30 +4607,46 @@ class RetrievalService:
         cache: QueryEmbeddingCache[float] | None = getattr(self, "_query_embeddings", None)
         instructed = [instruct_query(dense_embeddings, query) for query in queries]
 
+        # Read once: whether to wait and what to search with are answered by the same read, or a vector that expired in between
+        # would be fetched after the wait for it was dropped.
+        held = {text: cache.get(org_id, config_hash, text) for text in instructed} if cache is not None else {}
+
         async def embed(text: str) -> list[float]:
-            if cache is not None and (cached := cache.get(org_id, config_hash, text)) is not None:
+            if (cached := held.get(text)) is not None:
                 return cached
-            vector = await asyncio.wait_for(await_with_retry(
-                # A provider 429 pauses the key for the fleet; this search keeps retrying it for a bounded window.
-                lambda: reporting_throttles(
-                    dense_embeddings, asyncio.wait_for(dense_embeddings.aembed_query(text), timeout=attempt_timeout)
-                ),
-                max_retries=_RETRIEVAL_EMBED_MAX_RETRIES,
-                operation="aembed_query",
-                service_name="retrieval",
-                throttle_window_s=QUERY_EMBEDDING_THROTTLE_WINDOW_SECONDS,
-            ), timeout=deadline)
+            # Around the dense call only: a sparse embedder that fails beside it is not the configured model's failure.
+            with _naming_provider_failures():
+                vector = await asyncio.wait_for(await_with_retry(
+                    # A provider 429 pauses the key for the fleet; this search keeps retrying it for a bounded window.
+                    lambda: reporting_throttles(
+                        dense_embeddings, asyncio.wait_for(dense_embeddings.aembed_query(text), timeout=attempt_timeout)
+                    ),
+                    max_retries=_RETRIEVAL_EMBED_MAX_RETRIES,
+                    operation="aembed_query",
+                    service_name="retrieval",
+                    throttle_window_s=QUERY_EMBEDDING_THROTTLE_WINDOW_SECONDS,
+                ), timeout=deadline)
             if cache is not None and isinstance(vector, list):
                 cache.put(org_id, config_hash, text, vector)
             return vector
 
         dense_tasks = [embed(text) for text in instructed]
         supports_sparse = self._capabilities.supports_sparse_vectors
+        wait = plan.dense_wait if plan is not None else None
+        if wait is not None and all(held.get(text) is not None for text in instructed):
+            wait = None                     # nothing to wait for
+        if wait is not None and plan is not None and plan.dense_by is not None:
+            wait = min(wait, plan.dense_by - time.monotonic())
+        sparse_only = False
 
         # The tasks gather() starts copy the context when they are created, so the
         # scope has to be open across the awaits, not just where the coroutines are built.
-        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"), _naming_provider_failures():
-            if sparse_embedder is not None and supports_sparse:
+        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"):
+            if wait is not None:
+                dense_query_embeddings, sparse_query_embeddings, sparse_only = await _embed_within(
+                    queries, dense_tasks, sparse_embedder if supports_sparse else None, wait,
+                )
+            elif sparse_embedder is not None and supports_sparse:
                 # Parallelise dense and sparse embedding generation
                 sparse_tasks = [sparse_embedder.embed_query(query) for query in queries]
                 (dense_query_embeddings, sparse_query_embeddings) = await asyncio.gather(
@@ -4392,6 +4661,7 @@ class RetrievalService:
             plan.dense = dense_query_embeddings
             plan.sparse = sparse_query_embeddings
             plan.embedding_model = embedding_model
+            plan.sparse_only = sparse_only
 
         return await self._run_searches(
             queries, filter, limit, org_id, user_id,
@@ -4625,6 +4895,8 @@ class RetrievalService:
             Status.EMBEDDING_OUT_OF_CREDIT: 503,
             Status.EMBEDDING_RATE_LIMITED: 503,
             Status.EMBEDDING_REFUSED: 503,
+            Status.EMBEDDING_TIMED_OUT: 503,
+            Status.EMBEDDING_UNAVAILABLE: 503,
             Status.SELECTION_TOO_LARGE: 422,
             Status.SELECTION_NOT_READY: 422,
             Status.SELECTION_EMPTY: 404,

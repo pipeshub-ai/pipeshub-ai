@@ -79,7 +79,7 @@ async def full_sync(connector: SlackConnector, store: FakeSlackStore, checkpoint
         for group, _ in groups:
             seen[GROUPS].add(group.id)
 
-    def note_kept_records(connector_id: str, record_ids: list[str]) -> None:
+    def note_kept_records(connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         seen[RECORDS].update(record_ids)
 
     async def note_kept_record_group(connector_id: str, external_group_id: str) -> None:

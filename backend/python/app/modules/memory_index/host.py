@@ -1,8 +1,12 @@
 """The memory projector's host in the harness worker (MEM-V2 V1.3): the wake-up consumer and the reconcile round.
 
+Its search (``MemoryIndexHost.searcher``) also serves the pre-run packet and ``recall_memories``, in the worker and in the
+query service's inline claimer (memory v2 B1i), which builds the same host but never projects: no consumer, no round.
+
 Why the worker: memory is a harness feature, the worker already holds the worker credential its authority reads Node
-with, and its PostgreSQL login (connectors) already has the watermark keys. It connects the vector store and the
-embedding model only when it first has an org to project, as a run's first need does (P0.9).
+with, and its PostgreSQL login (connectors) already has the watermark keys. On pgvector its vector store connects as the
+indexing login (``process_monitor.sh``, ``use_indexing_vector_login``): the vector store's write functions admit that one writer
+role. It connects the vector store and the embedding model only when it first has an org to project, as a run's first need does (P0.9).
 
 Only orgs whose agent harness is on (the server switch and the org's Labs flag) are projected: a wake-up of another org
 is acknowledged and dropped, and the round skips it. The index is the deployment's one memory collection, embedded with
@@ -19,6 +23,7 @@ from app.config.constants.service import config_node_constants
 from app.core.org_context import for_org
 from app.modules.memory_index.index import MemoryIndex
 from app.modules.memory_index.projector import MemoryProjector, PassResult
+from app.modules.memory_index.search import MemorySearch
 from app.modules.memory_index.wakeup import MemoryWakeUpHandler
 from app.modules.memory_index.watermarks import ProjectionWatermarks
 from app.services.featureflag.platform_settings import is_agent_harness_on
@@ -55,6 +60,9 @@ class ConfiguredMemoryEmbedder:
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         return [list(v) for v in await self.client.aembed_documents(list(texts))]
 
+    async def embed_query(self, text: str) -> list[float]:
+        return list(await self.client.aembed_query(text))
+
 
 class MemoryIndexHost:
     """Builds the projector on first use and again when the embedding model changes; routes wake-ups and rounds to it."""
@@ -73,7 +81,7 @@ class MemoryIndexHost:
         self._authority = authority
         self._logger = logger
         self._sparse = sparse
-        self._built: tuple[ConfiguredMemoryEmbedder, MemoryProjector] | None = None
+        self._built: tuple[ConfiguredMemoryEmbedder, MemoryProjector, MemorySearch] | None = None
         self._lock = asyncio.Lock()
 
     async def _model(self) -> str:
@@ -83,6 +91,13 @@ class MemoryIndexHost:
         return embedding_identity(chosen) or "default"
 
     async def _projector(self) -> MemoryProjector:
+        return (await self._build())[1]
+
+    async def searcher(self) -> MemorySearch:
+        """The search over the index the projector writes, with its embedder and BM25 (memory v2 B1's pre-run packet)."""
+        return (await self._build())[2]
+
+    async def _build(self) -> tuple[ConfiguredMemoryEmbedder, MemoryProjector, MemorySearch]:
         retrieval = await self._retrieval()
         # The retrieval service's client follows the configuration (a new key or endpoint builds a new one), so it is asked
         # for every time. The model it serves is read before and after: a default changed in between is read again, so a
@@ -99,7 +114,7 @@ class MemoryIndexHost:
         async with self._lock:
             if self._built is not None and self._built[0].model == model:
                 self._built[0].client = embeddings  # same model, maybe new credentials: same vectors, current client
-                return self._built[1]
+                return self._built
             [probe] = await embeddings.aembed_documents(["dimension probe"])
             index = MemoryIndex(
                 retrieval.vector_db_service,
@@ -112,8 +127,8 @@ class MemoryIndexHost:
             projector = MemoryProjector(
                 index, self._authority, embedder, ProjectionWatermarks(self._config), self._logger, sparse=sparse,
             )
-            self._built = (embedder, projector)
-            return projector
+            self._built = (embedder, projector, MemorySearch(index, embedder, self._logger, sparse))
+            return self._built
 
     async def _on(self, org_id: str) -> bool:
         with for_org(org_id, job="memory_projection"):
@@ -126,6 +141,11 @@ class MemoryIndexHost:
     async def catch_up(self, org_id: str, partition: PartitionKey) -> PassResult:
         """The wake-up handler's projector: an org without the harness is acknowledged and left alone."""
         if not await self._on(org_id):
+            return PassResult(complete=True)
+        # A wake-up is a hint (unsigned while ENVELOPE_SIGN is off): a partition Node never marked costs this one read, and
+        # no call scope, embedder, dimension probe or state.
+        feed = await self._authority.changes_since(org_id, partition, 0)
+        if feed is not None and feed.seq == 0:
             return PassResult(complete=True)
         async with self._as_indexing(org_id):
             return await (await self._projector()).catch_up(org_id, partition)

@@ -91,7 +91,8 @@ _SCALE = rf"(?:\s?(?i:{SCALE_WORDS})\b)?"
 # cut short of its next group ("₹2,50" of "₹2,50,000,000") is no amount at all.
 _END = r"(?![A-Za-z\d]|[.,]\d)"
 _SYMBOL = r"(?:US\$|R\$|C\$|A\$|HK\$|NZ\$|S\$|CN¥|RMB|Rs\.?|[$€£¥₹₩₽₺₪₫₱])"
-_TRAILING = rf"(?:(?:{_CODES}|{LOWER_CODES})\b|[€£₹](?!\d)|(?i:dollar|euro|yen|rupee)s?\b)"
+# "3 milioni di euro": Italian puts "di" between the scale and the currency.
+_TRAILING = rf"(?:(?i:di)\s)?(?:(?:{_CODES}|{LOWER_CODES})\b|[€£₹](?!\d)|(?i:dollar|euro|yen|rupee)s?\b)"
 _RANGE_TO = r"(?:\s?[–—-]\s?|\sto\s)"
 # A range whose scale or currency is written once ("$5-10M", "500-1000 EUR"), tried
 # first so "$5" of "$5-10M" is not read alone. With the currency in front the high

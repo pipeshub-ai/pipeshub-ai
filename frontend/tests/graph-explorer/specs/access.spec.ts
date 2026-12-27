@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
-import { cyNodeIds, fake, fileOfId, openExplorer, tableLabels, urlParams, waitForNodes, FOCUS_BADGE, UI, rowName } from './helpers';
+import en from '../../../lib/i18n/locales/en-US.json';
+import { drawnNodeIds, fake, fileOfId, openExplorer, tableLabels, urlParams, waitForNodes, FOCUS_BADGE, UI, rowName } from './helpers';
 
 /** Files whose functions Bob cannot read: file % 5 == 3. */
 const hiddenFromBob = (id: string) => fileOfId(id) % 5 === 3;
@@ -16,14 +17,14 @@ async function openWithClock(page: import('@playwright/test').Page, node = 'bloc
 test.describe('access', () => {
   test('a revoked file leaves the screen within one check, with no trace in the table, the URL or the notices', async ({ page }) => {
     await openWithClock(page);
-    const before = await cyNodeIds(page);
+    const before = await drawnNodeIds(page);
     const focusFile = fileOfId('block:b0001');
     const victim = before.map(fileOfId).find((f) => f !== focusFile)!;
     const victims = before.filter((id) => fileOfId(id) === victim);
     expect(victims.length).toBeGreaterThan(0);
     await fake(page, (f, file) => f.revoked.add(file), victim);
     await page.clock.runFor(36_000);
-    const after = await cyNodeIds(page);
+    const after = await drawnNodeIds(page);
     for (const id of victims) expect(after).not.toContain(id);
     expect(after.length).toBe(before.length - victims.length - (await orphans(page, before, victims)));
     await page.getByRole('button', { name: UI.showList }).click();
@@ -37,7 +38,7 @@ test.describe('access', () => {
     await fake(page, (f, file) => f.revoked.add(file), fileOfId('block:b0001'));
     await page.clock.runFor(36_000);
     await expect(page.getByText('The item you were looking at is no longer available.')).toBeVisible();
-    expect(await cyNodeIds(page)).toEqual([]);
+    expect(await drawnNodeIds(page)).toEqual([]);
     expect(urlParams(page).has('node')).toBe(false);
   });
 
@@ -68,7 +69,7 @@ test.describe('access', () => {
   test('Bob sees nothing from files he cannot read, in the picture, the table or the panel, and no hint that anything is missing', async ({ page }) => {
     await openExplorer(page, '/?node=block:b0000', { persona: 'bob' });
     await waitForNodes(page, 2);
-    const drawn = await cyNodeIds(page);
+    const drawn = await drawnNodeIds(page);
     expect(drawn.filter(hiddenFromBob)).toEqual([]);
     const expected = await fake(page, (f) => f.visibleNeighbours('block:b0000', 'any', false));
     // First page: every one of them is a node Bob may read.
@@ -80,18 +81,23 @@ test.describe('access', () => {
   });
 
   test('Bob has the same words for a node he cannot read as for one that does not exist', async ({ page }) => {
-    await openExplorer(page, '/?node=block:b0075', { persona: 'bob' });
-    await expect(page.getByText("This item isn't available.")).toBeVisible();
-    const hidden = await page.locator('.graph-explorer').innerText();
-    await openExplorer(page, '/?node=block:b9999', { persona: 'bob' });
-    await expect(page.getByText("This item isn't available.")).toBeVisible();
-    expect(await page.locator('.graph-explorer').innerText()).toBe(hidden);
+    const whole = async (node: string) => {
+      await openExplorer(page, `/?node=${node}`, { persona: 'bob' });
+      await expect(page.getByText("This item isn't available.")).toBeVisible();
+      // The start page under the message reads each repository's list: compare once both have arrived.
+      await expect(page.getByRole('list')).toHaveCount(2);
+      await expect(page.getByText(en.graph.code.finding)).toHaveCount(0);
+      expect(await drawnNodeIds(page)).toEqual([]);
+      return page.locator('body').innerText();
+    };
+    const hidden = await whole('block:b0075');
+    expect(await whole('block:b9999')).toBe(hidden);
   });
 
   test('Bob fills each group with nodes he may read, so a group\'s size says nothing about what he may not', async ({ page }) => {
     await openExplorer(page, '/?node=block:b0001', { persona: 'bob' });
     await waitForNodes(page, 2);
-    const drawn = (await cyNodeIds(page)).filter((id) => id !== 'block:b0001');
+    const drawn = (await drawnNodeIds(page)).filter((id) => id !== 'block:b0001');
     const readable = await fake(page, (f) => f.visibleNeighbours('block:b0001', 'any', false));
     const callers = await fake(page, (f) => f.visibleNeighbours('block:b0001', 'inbound', false));
     const callees = await fake(page, (f) => f.visibleNeighbours('block:b0001', 'outbound', false));
@@ -104,6 +110,6 @@ test.describe('access', () => {
 
 /** Nodes left with no link once the victims went: the explorer drops them too, so they are not on screen. */
 async function orphans(page: import('@playwright/test').Page, before: string[], victims: string[]): Promise<number> {
-  const after = await cyNodeIds(page);
+  const after = await drawnNodeIds(page);
   return before.filter((id) => !victims.includes(id) && !after.includes(id)).length;
 }

@@ -1010,6 +1010,51 @@ describe('Knowledge base page — inside a collection', () => {
     expect(screen.queryByRole('row', { name: 'Engineering' })).toBeNull();
   });
 
+  it('says why an open collection is refused as too large, and offers no Try again, which could not help', async () => {
+    withCollections([ENGINEERING]);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reason = 'This folder has too many items to list. Narrow it with a filter.';
+    api.hub.loadFolderData.mockRejectedValue(serverRefusal(422, nodeError('HTTP_UNPROCESSABLE_ENTITY', reason)));
+    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    expect(await screen.findByText(reason)).toBeTruthy();
+    expect(screen.queryByText(/Please try again/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Try again/ })).toBeNull();
+  });
+
+  it('keeps the search in reach for a collection refused as too large, whose message says to use it', async () => {
+    withCollections([ENGINEERING]);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reason = 'This view has too many records to list at once. Open a folder, or narrow by search.';
+    const refuse = async (_type: string, _id: string, params?: { q?: string }) => {
+      if (params?.q !== 'spec') throw serverRefusal(422, nodeError('HTTP_UNPROCESSABLE_ENTITY', reason));
+      return engineeringContents([SPEC]);
+    };
+    api.hub.loadFolderData.mockImplementation(refuse);
+    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    await screen.findByText(reason);
+    // Without the open node, New folder would create a collection.
+    expect(screen.queryByTestId('new-dropdown-trigger')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Find/ }));
+    typeInto(screen.getByPlaceholderText('eg: Sales Docs'), 'spec');
+    expect(await screen.findByRole('row', { name: 'spec.pdf' })).toBeTruthy();
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(screen.getByTestId('new-dropdown-trigger')).toBeTruthy();
+  });
+
+  it('offers Try again for the collections list after leaving a collection refused as too large', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.hub.getNavigationNodes.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down', statusCode: 500 });
+    const reason = 'Too many to list.';
+    api.hub.loadFolderData.mockRejectedValue(serverRefusal(422, nodeError('HTTP_UNPROCESSABLE_ENTITY', reason)));
+    openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
+    await screen.findByText(reason);
+
+    act(() => nav.current!.setUrl('/knowledge-base'));
+    expect(await screen.findByRole('button', { name: /Try again/ })).toBeTruthy();
+    expect(screen.queryByText(reason)).toBeNull();
+  });
+
   it('loads the members of an open collection once, even as the tree fills in', async () => {
     await openEngineering();
     await waitFor(() => expect(share.getSharedMembers).toHaveBeenCalledTimes(1));
@@ -3749,7 +3794,7 @@ describe('Knowledge base page — an edition\'s extra listing parameters', () =>
     expect(urlNow()).toContain(`groupIds=${ID}`);
   });
 
-  it('holds the listing while it is unknown whether they are in use, and keeps the link intact (R2-6)', async () => {
+  it('holds the listing while it is unknown whether they are in use, and keeps the link intact', async () => {
     extraEdition.set({ keys: ['groupIds', 'groupMode'], known: false });
     withCollections();
     api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));

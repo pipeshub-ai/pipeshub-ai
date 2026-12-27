@@ -28,8 +28,10 @@ export interface LicenseStatusView {
   hadPurchasedKey: boolean;
   /** Null until the first check; `endsAt` null for an install that needs no grace. */
   upgradeGrace: { endsAt: string | null; affected: boolean | null } | null;
-  /** People holding a seat of the key in force; null when nothing caps seats. */
-  seatLimit: { used: number } | null;
+  /** People holding a seat of the key in force, and whether being over them turned the paid features off; null when nothing caps seats. */
+  seatLimit: { used: number; refusing: boolean } | null;
+  /** What support needs to move a subscription here; null until this install first talked to the billing service. */
+  installId: string | null;
 }
 
 export interface InstallResult {
@@ -61,6 +63,9 @@ export interface SubscriptionView {
   renewalSeats: number | null;
   licenseExpiresAt: string;
 }
+
+/** What a seat change answers: done, or Stripe's page where its charge still has to be confirmed or paid. */
+export type SeatChange = (InstallResult & { subscription: SubscriptionView }) | { paymentUrl: string };
 
 /** What GET /api/v1/license/subscription answers. */
 export interface SubscriptionAnswer {

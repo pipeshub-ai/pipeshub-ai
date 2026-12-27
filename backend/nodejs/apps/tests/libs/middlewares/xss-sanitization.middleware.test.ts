@@ -802,72 +802,34 @@ describe('XSS Sanitization Middleware', () => {
   })
 
   // -----------------------------------------------------------------------
-  // Non-breaking on unexpected errors
+  // A body that cannot be checked
   // -----------------------------------------------------------------------
-  describe('Non-breaking behavior', () => {
-    it('should continue on unexpected non-BadRequestError errors during sanitization', () => {
-      // Create a pathological object whose property access throws
-      const req = createMockRequest({
-        body: {},
-        query: {},
-        params: {},
-      })
-      const res = createMockResponse()
+  describe('a body that cannot be checked', () => {
+    const refused = (body: any) => {
       const next = createMockNext()
-
-      // Even with normal data, middleware should never throw
-      xssSanitizationMiddleware(req, res, next)
-
+      xssSanitizationMiddleware(createMockRequest({ body }), createMockResponse(), next)
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
-    })
+      return next.firstCall.args[0]
+    }
 
-    it('should log and continue when a non-BadRequestError is thrown during processing', () => {
-      // Create a body with a getter that throws a TypeError (not BadRequestError)
-      const body: any = {}
+    it('is refused when reading it fails, not let through', () => {
+      const body: any = { safe: 'value' }
       Object.defineProperty(body, 'bad', {
         get() { throw new TypeError('unexpected getter error') },
         enumerable: true,
       })
-      body.safe = 'value'
-
-      const req = createMockRequest({ body })
-      const res = createMockResponse()
-      const next = createMockNext()
-
-      xssSanitizationMiddleware(req, res, next)
-
-      // Should have called next without error (non-breaking)
-      expect(next.calledOnce).to.be.true
-      // The error was non-BadRequestError, so next() is called without args
-      // (the error was caught and logged)
-      expect(next.firstCall.args).to.have.length(0)
+      expect(refused(body)).to.be.instanceOf(BadRequestError)
     })
 
-    it('should handle array query param', () => {
-      const req = createMockRequest({
-        query: ['not', 'an', 'object'],
-      })
-      const res = createMockResponse()
-      const next = createMockNext()
-
-      xssSanitizationMiddleware(req, res, next)
-
-      expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
+    it('is refused when it is nested deeper than the call stack', () => {
+      let body: any = { text: '<script>alert(1)</script>' }
+      for (let i = 0; i < 200_000; i++) body = { a: body }
+      expect(refused(body)).to.be.instanceOf(BadRequestError)
     })
 
-    it('should handle array params', () => {
-      const req = createMockRequest({
-        params: ['not', 'an', 'object'],
-      })
-      const res = createMockResponse()
-      const next = createMockNext()
-
-      xssSanitizationMiddleware(req, res, next)
-
-      expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
+    it('is checked although it names itself a file: only bytes tell an uploaded one', () => {
+      const claimed = { fieldname: 'f', originalname: 'x.txt', note: '<script>alert(1)</script>' }
+      expect(refused({ item: claimed })).to.be.instanceOf(BadRequestError)
     })
   })
 
@@ -1483,5 +1445,59 @@ describe('XSS Sanitization Middleware: prototype keys', () => {
     expect(Object.keys(req.query)).to.deep.equal(['q'])
     expect((req.query as any).admin).to.equal(undefined)
     expect(Object.keys(req.params)).to.deep.equal(['id'])
+  })
+})
+
+describe('xssSanitizationMiddleware - names of teams, collections, folders and files', () => {
+  const NAMES: [string, string][] = [
+    ['/api/v1/teams', 'name'],
+    ['/api/v1/teams/team-1', 'name'],
+    ['/api/v1/knowledgeBase', 'kbName'],
+    ['/api/v1/knowledgeBase/kb-1/folder', 'folderName'],
+    ['/api/v1/knowledgeBase/record/r-1', 'recordName'],
+  ]
+  const send = (path: string, field: string, value: unknown, part = 'body') => {
+    const req = createMockRequest({ path, method: part === 'body' ? 'POST' : 'GET', [part]: { [field]: value } })
+    const next = sinon.stub()
+    xssSanitizationMiddleware(req, createMockResponse(), next)
+    return { stored: req[part][field], error: next.firstCall.args[0] }
+  }
+
+  for (const [path, field] of NAMES) {
+    it(`keeps > as typed in ${field} of ${path}`, () => {
+      expect(send(path, field, ' Sales > EMEA & "R" ').stored).to.equal('Sales > EMEA & "R"')
+      expect(send(path, 'search', 'Sales > E', 'query').stored).to.equal('Sales > E')
+    })
+
+    it(`lets no markup through in ${field} of ${path}`, () => {
+      const hostile = [
+        '<script>alert(1)</script>', '<img src=x onerror=alert(1)>', '"><svg onload=alert(1)>', '--><b>x</b>',
+        '<img src=x onerror=alert(1)//', '< script >alert(1)</ script >', '<<b>>', 'a > b <i', '<!-- x -->', '<',
+        '></title><script', '&lt;script&gt;alert(1)&lt;/script&gt;', '\u0000<b\u0000>', '<a\n href=x>', '<?x?>', '<![CDATA[x]]>',
+      ]
+      for (const value of hostile) {
+        const { stored, error } = send(path, field, value)
+        // Refused outright, or stored with nothing that can open a tag.
+        if (error === undefined) expect(stored, value).to.not.include('<')
+        else expect(error, value).to.be.instanceOf(BadRequestError)
+      }
+    })
+  }
+
+  it('leaves a name that holds < to the sanitizer, whole', () => {
+    expect(send('/api/v1/teams', 'name', 'c > a < b').stored).to.equal('c &gt; a')
+  })
+
+  it('changes no other field and no other route: a password must reach its check as it was stored', () => {
+    expect(send('/api/v1/teams', 'description', 'a > b').stored).to.equal('a &gt; b')
+    expect(send('/api/v1/userAccount/authenticate', 'name', 'a > b').stored).to.equal('a &gt; b')
+    expect(send('/api/v1/teamsters', 'name', 'a > b').stored).to.equal('a &gt; b')
+  })
+
+  it('is not led by an inherited or a non-text name', () => {
+    expect(send('/api/v1/teams', 'name', { nested: 'a > b' }).stored).to.deep.equal({ nested: 'a &gt; b' })
+    const req = createMockRequest({ path: '/api/v1/teams', method: 'POST', body: JSON.parse('{"__proto__":{"name":"a > b"}}') })
+    xssSanitizationMiddleware(req, createMockResponse(), sinon.stub())
+    expect(req.body.name).to.equal(undefined)
   })
 })

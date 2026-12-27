@@ -28,8 +28,12 @@ from app.modules.artifacts.models import WrittenRevision
 from app.modules.artifacts.store import ArtifactStoreError, NodeArtifactStore
 from app.modules.artifacts.writer import ArtifactWriter
 from app.modules.citation_verifier.indexed_events import publish_record_indexed_later
-from app.modules.indexing import keep_old_copy
-from app.modules.indexing.connector_off_events import indexed_revision_fields
+from app.modules.indexing import keep_old_copy, run_copy
+from app.modules.indexing.connector_off_events import (
+    indexed_checksum_fields,
+    indexed_revision_fields,
+    stamp_run_checksum,
+)
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
 from app.modules.indexing.entity_facets import has_item_type, item_types_of
 from app.modules.indexing.parse_now_marker import (
@@ -97,7 +101,7 @@ from app.services.graph_db.common.record_visibility import (
     indexed_copy_fields,
     is_live_record,
 )
-from app.services.graph_db.conditions import NOT_TRUE, Cond
+from app.services.graph_db.conditions import EQ, IS_NULL, NOT_TRUE, Cond
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.services.parsing.wait_reason import clearing_fields
@@ -357,12 +361,15 @@ class SinkOrchestrator(Transformer):
         rewrite after enrichment) would store every row the limit exists to drop.
         """
         record = ctx.record
-        full_block_containers = record.block_containers
+        full_block_containers, saved_md5 = record.block_containers, record.md5_hash
         record.block_containers = self._stored_block_containers(record)
+        stamp_run_checksum(record)
         try:
             await self.blob_storage.apply(ctx)
         finally:
-            record.block_containers = full_block_containers
+            # The checksum is for the stored copy only: the vector store compares the record's with the saved one to tell whether
+            # another run replaced this one, and then leaves missing points to that run.
+            record.block_containers, record.md5_hash = full_block_containers, saved_md5
 
     @staticmethod
     def _activity_labels(record: Record) -> tuple[str, str, str]:
@@ -645,8 +652,8 @@ class SinkOrchestrator(Transformer):
         if not rev or ctx.settings.get(RUN_SUPERSEDED):
             return
         try:
-            stored = await self.graph_provider.update_node(
-                ctx.record.id, CollectionNames.RECORDS.value, marker_fields(ParseNowStatus.STORED, str(rev)),
+            stored = await run_copy.write_while_held(
+                self.graph_provider, ctx.record.id, marker_fields(ParseNowStatus.STORED, str(rev)),
             )
         except Exception:
             if required:
@@ -1216,6 +1223,7 @@ class SinkOrchestrator(Transformer):
             # Only a run that read the source stamps its revision: a vector-only rebuild re-embeds the stored blob, which may be older
             # than the record's revision now, and stamping it would make the queued content update look already indexed.
             status.update(indexed_revision_fields(record.id))
+        status.update(indexed_checksum_fields(record.id))
         if current_attempt() is not None:
             status.update(cleared_fields())
         # Whatever the run (parse-now, no embed attempt), the write that ends it takes the parsing-capacity wait text away.
@@ -1241,9 +1249,16 @@ class SinkOrchestrator(Transformer):
             updated = await self.swap.commit(ctx, swap, fields)
         else:
             # Not on a trashed record: its vectors stay for a restore, and the purge removes them.
+            run = run_copy.held(record.id)
+            holds = [] if run is None else [Cond("virtualRecordId", EQ, run.vrid) if run.vrid else Cond("virtualRecordId", IS_NULL)]
             updated = await self.graph_provider.update_node_fields_if(
-                record.id, CollectionNames.RECORDS.value, fields, [Cond("isDeleted", NOT_TRUE)],
+                record.id, CollectionNames.RECORDS.value, fields, [Cond("isDeleted", NOT_TRUE), *holds],
             )
+            if not updated and run is not None:
+                updated = await run_copy.raise_if_left(
+                    self.graph_provider, run, record.virtual_record_id, ProgressStatus.COMPLETED.value)
+        if updated:
+            run_copy.moved(record.id, record.virtual_record_id)
         if landed is not None:
             landed.append(bool(updated))
         if not updated:

@@ -129,6 +129,10 @@ function pruneDrafts(storage: Storage, now: number): void {
   }
 }
 
+/** `text` before what the box holds by now; once only, when the box has it already. */
+export const withGivenBack = (text: string, current: string): string =>
+  !current.trim() ? text : `\n${current}\n`.includes(`\n${text}\n`) ? current : `${text}\n${current}`;
+
 /** Empty text and no excerpt removes the draft. Over-long text is left unsaved. */
 export function saveDraft(key: string, text: string, quote?: DraftQuote): void {
   if (areChatDraftWritesBlocked()) return;

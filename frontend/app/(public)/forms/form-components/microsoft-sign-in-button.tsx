@@ -11,6 +11,7 @@ import {
   runDesktopOAuth,
 } from '@/lib/electron';
 import { makeDesktopState } from '@/lib/auth/desktop-oauth';
+import { rememberSignInState, takeSignInState } from '@/lib/auth/sign-in-state';
 import ProviderButton from './provider-button';
 import { microsoftSignInErrorMessage } from './microsoft-error-message';
 
@@ -230,7 +231,7 @@ export default function MicrosoftSignInButton({
       codeVerifierRef.current = verifier;
       // Only the web callback page can read this back; the desktop one runs in
       // a different browser with its own storage.
-      if (!desktop) localStorage.setItem('microsoft_oauth_state', state);
+      if (!desktop) rememberSignInState('microsoft', state);
 
       const redirectUri = desktop
         ? buildDesktopRedirectUri('microsoft')
@@ -300,6 +301,7 @@ export default function MicrosoftSignInButton({
       );
 
       if (!popup) {
+        takeSignInState('microsoft', state);
         resetFlow();
         onError(
           'Popup was blocked. Please allow popups for this site and try again.',
@@ -318,7 +320,7 @@ export default function MicrosoftSignInButton({
           window.setTimeout(() => {
             if (codeVerifierRef.current === snapshot) {
               try {
-                localStorage.removeItem('microsoft_oauth_state');
+                takeSignInState('microsoft', state);
               } catch {
                 // ignore
               }

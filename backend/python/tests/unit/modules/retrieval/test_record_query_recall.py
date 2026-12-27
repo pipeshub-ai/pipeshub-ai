@@ -13,6 +13,7 @@ import pytest
 from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import recall
+from app.modules.retrieval.record_query.evaluate import settle
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
@@ -101,6 +102,13 @@ def test_the_terms_are_names_values_and_mention_text_never_ids_or_filters() -> N
     }
 
 
+def test_a_content_state_is_a_filter_never_a_search_word() -> None:
+    query = RecordQuery.model_validate({"where": [
+        {"field": "content_state", "in": ["archived"]}, {"mentions": {"name": "roadmap"}},
+    ]})
+    assert recall.recall_terms(query, {}) == ["roadmap"]
+
+
 def test_a_query_search_has_nothing_to_look_for_is_skipped() -> None:
     query = RecordQuery.model_validate({"where": [{"field": "source", "in": ["JIRA"]}]})
     assert recall.recall_terms(query, {}) == []
@@ -142,6 +150,30 @@ async def test_a_hit_the_mention_did_not_find_is_possible(readable: set[str]) ->
     assert [r["_key"] for r in check.possible] == ["r2"]
 
 
+async def test_a_hit_of_a_type_that_never_has_the_field_is_no_possible_match(readable: set[str]) -> None:
+    file = {**_row("file"), "recordType": "FILE", "ticket": None}
+    rows = [file, {**file, "_key": "mail", "recordType": "MAIL"}, _row("ticket")]
+    readable.update(r["_key"] for r in rows)
+    labels = {"field": "labels", "in": ["urgent"]}
+    for where in ([labels], [{"not": labels}], [labels, {"organization": {"ids": ["o"]}}]):
+        check = await recall.reconcile(_Graph(rows), CONTEXT, _result(_query(where), set()), [r["_key"] for r in rows])
+        # A mail's labels are stored and not read, and the ticket was stored before they were: both may match.
+        assert (sorted(r["_key"] for r in check.possible), check.dropped) == (["mail", "ticket"], 1), where
+    check = await recall.reconcile(
+        _Graph(rows), CONTEXT, _result(_query([{"any_of": [labels, {"organization": {"ids": ["o"]}}]}]), set()), ["file"])
+    assert [r["_key"] for r in check.possible] == ["file"]
+
+
+async def test_a_hit_that_may_still_match_by_a_person_the_graph_did_not_link_is_possible(readable: set[str]) -> None:
+    """Labels are not kept of files, but search reads a missing person as not known, where a count reads a miss."""
+    file = {**_row("file"), "recordType": "FILE", "ticket": None}
+    readable.add("file")
+    query = _query([{"any_of": [{"field": "labels", "in": ["urgent"]}, {"person": {"role": "assignee", "ids": ["ravi"]}}]}])
+    assert settle(query.where, file).value is False
+    check = await recall.reconcile(_Graph([file]), CONTEXT, _result(query, set()), ["file"])
+    assert [r["_key"] for r in check.possible] == ["file"] and check.dropped == 0
+
+
 async def test_the_log_carries_counts_and_the_correlation_id_never_content(
     readable: set[str], caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -175,6 +207,28 @@ async def test_no_terms_is_reported_as_skipped() -> None:
     query = RecordQuery.model_validate({"where": []})
     check = await recall.finish_recall(_Graph([]), CONTEXT, _result(query, set()), None)
     assert check.skipped == "no_terms" and not check.ran
+
+
+async def test_names_added_first_are_searched_for_and_none_added_is_nothing_to_search_for() -> None:
+    seen: list[str] = []
+
+    async def search(text: str, time_range: Any) -> list[str]:  # noqa: ANN401
+        seen.append(text)
+        return []
+
+    query = RecordQuery.model_validate({"where": [{"entity": {"type": "topic", "id": "t1"}}]})
+
+    async def run(found: dict[str, str]) -> recall.RecallCheck:
+        names: dict[str, str] = {}
+
+        async def add_names() -> None:
+            names.update(found)
+
+        task = recall.start_search(query, names, search, add_names=add_names)
+        return await recall.finish_recall(_Graph([]), CONTEXT, _result(query, set()), task)
+
+    assert (await run({"t1": "Harbor Plan"})).ran and seen == ["Harbor Plan"]
+    assert (await run({})).skipped == "no_terms" and seen == ["Harbor Plan"]
 
 
 async def test_the_search_runs_beside_the_engine_with_the_query_terms_and_window() -> None:

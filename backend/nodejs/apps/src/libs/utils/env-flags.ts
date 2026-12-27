@@ -25,6 +25,10 @@ export const ENV_FLAG_DEFAULTS = {
   AGENT_HARNESS_KILL_SWITCH: false,
   // The egress proxy opens host-level tunnels (P5.4b); read by Node only as a deployment fact (`deploymentTunnels`).
   EGRESS_CONNECT_TUNNELS: false,
+  // Memory v2 B1: Node serves the pre-run memory packet and names `memory_packet` on claims; off until slice C measures it.
+  HARNESS_MEMORY_PACKET: false,
+  // Memory v2 F: a directive a run proposes waits for its person, and the worker keeps none from quoted text; off by default.
+  HARNESS_MEMORY_STANDING: false,
 } as const;
 
 export type EnvFlagName = keyof typeof ENV_FLAG_DEFAULTS;

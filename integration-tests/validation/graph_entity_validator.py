@@ -13,6 +13,7 @@ entity's properties.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
@@ -104,6 +105,8 @@ _DEFAULT_SKIP_COMPARE_BY_ENTITY: Final[dict[str, frozenset[str]]] = {
 }
 
 
+_MD5_HEX: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
+
 _GOOGLE_FILE_HOSTS: Final[frozenset[str]] = frozenset({"docs.google.com", "drive.google.com"})
 
 
@@ -129,13 +132,16 @@ def _comparable_weburl(url: object) -> object:
 
 def _field_values_equal(key: str, expected: object, actual: object) -> bool:
     """Return True if expected and actual match for this field (special cases for empty
-    semantic_metadata, cleared edition_fields keys and Google file links)."""
+    semantic_metadata, cleared edition_fields keys, Google file links and a checksum only indexing set)."""
     if key == "semantic_metadata" and expected in (None, {}) and actual in (None, {}):
         return True
     if key == "weburl":
         return _comparable_weburl(expected) == _comparable_weburl(actual)
     if key == "edition_fields":
         return _held_edition_fields(expected) == _held_edition_fields(actual)
+    if key == "md5_hash" and expected is None:
+        # Indexing stores the checksum of the bytes it read on a record whose source gave none.
+        return actual is None or (isinstance(actual, str) and _MD5_HEX.fullmatch(actual) is not None)
     return expected == actual
 
 

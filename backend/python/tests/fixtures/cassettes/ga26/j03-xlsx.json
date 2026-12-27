@@ -52,7 +52,9 @@
        "output_tokens": 5,
        "cache_read_tokens": 0,
        "cache_write_tokens": 0,
-       "reasoning_tokens": 0
+       "reasoning_tokens": 0,
+       "cache_write_1h_tokens": 0,
+       "cache_reported": false
       },
       "stop_reason": "tool_use",
       "model": "scripted-brain"
@@ -107,7 +109,9 @@
        "output_tokens": 13,
        "cache_read_tokens": 0,
        "cache_write_tokens": 0,
-       "reasoning_tokens": 0
+       "reasoning_tokens": 0,
+       "cache_write_1h_tokens": 0,
+       "cache_reported": false
       },
       "stop_reason": "tool_use",
       "model": "scripted-brain"
@@ -163,7 +167,9 @@
        "output_tokens": 17,
        "cache_read_tokens": 0,
        "cache_write_tokens": 0,
-       "reasoning_tokens": 0
+       "reasoning_tokens": 0,
+       "cache_write_1h_tokens": 0,
+       "cache_reported": false
       },
       "stop_reason": "tool_use",
       "model": "scripted-brain"
@@ -210,7 +216,9 @@
        "output_tokens": 6,
        "cache_read_tokens": 0,
        "cache_write_tokens": 0,
-       "reasoning_tokens": 0
+       "reasoning_tokens": 0,
+       "cache_write_1h_tokens": 0,
+       "cache_reported": false
       },
       "stop_reason": "end_turn",
       "model": "scripted-brain"

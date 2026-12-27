@@ -79,6 +79,7 @@ from app.services.messaging.utils import MessagingUtils
 from app.utils import error_class
 from app.utils.env_flags import validate_env_flags
 from app.utils.gc_startup import freeze_startup_heap
+from app.utils.loop_lag_monitor import loop_lag_monitor_from_env
 from app.utils.process_hardening import mark_process_non_dumpable
 from harness_core.access.token_count import preload_in_background
 from harness_core.clock import SystemClock
@@ -186,6 +187,15 @@ async def run_worker(
     preempt = PreemptRequests() if overcommit > 0 else None
     # G-45: the loop's own model calls take the same provider slots as engine calls at the model gateway.
     admission = await provider_admission(services.config_service(), clock)
+    # MEM-V2 V1.3: the memory projector's host (production only: a scripted assembler is a test); its search also serves
+    # each run's pre-run memory packet (memory v2 B1).
+    memory = None
+    if assembler is None:
+        from app.modules.memory_index.host import (
+            memory_index_host,  # the vector and embedding code only with the host (P0.9)
+        )
+
+        memory = memory_index_host(services, run_services, credentials, logger)
     driver = driver_type(
         journal=journal,
         assembler=assembler
@@ -194,6 +204,7 @@ async def run_worker(
             activity=sinks.activity(),
             policies=policies,
             admission=admission,
+            memory_search=memory.host.searcher if memory is not None else None,
         ),
         clock=clock,
         live=sinks.chat,
@@ -235,13 +246,8 @@ async def run_worker(
         consumer_type=ConsumerType.SIMPLE,
     )
     # MEM-V2 V1.3: the memory projector's wake-ups and reconcile round (production only: a scripted assembler is a test).
-    memory = memory_consumer = None
-    if assembler is None:
-        from app.modules.memory_index.host import (
-            memory_index_host,  # the vector and embedding code only with the host (P0.9)
-        )
-
-        memory = memory_index_host(services, run_services, credentials, logger)
+    memory_consumer = None
+    if memory is not None:
         memory_consumer = MessagingFactory.create_consumer(
             logger=logger,
             config=await MessagingUtils.create_consumer_config(
@@ -252,6 +258,7 @@ async def run_worker(
             ),
             broker_type=get_message_broker_type(),
             consumer_type=ConsumerType.SIMPLE,
+            dedupe=False,  # a wake-up is a stateless hint: no inbox row for it, an unsigned one least of all
         )
     log = HarnessLog.named(WORKER_LOGGER, workerId=worker_id, role="dispatched")
     # Before the first claim: a SIGTERM from then on drains (RU-1), however long the broker takes to join.
@@ -339,8 +346,12 @@ async def run_worker(
     await usage.start(services.config_service())
     engines_joining = None
     stop = None
+    # Every run, lease renewal and tool call here shares this loop: a step that holds it is logged, with its stack when long.
+    loop_lag_monitor = loop_lag_monitor_from_env(logger, "harness")
     memory_tasks: tuple[asyncio.Task[object], ...] = ()
     try:
+        if loop_lag_monitor is not None:
+            _ = loop_lag_monitor.start()
         claimer.start()
         log_capabilities(log, capabilities)
         # After the first claim can go out: the chat's runs start now, whatever the broker does.
@@ -373,11 +384,17 @@ async def run_worker(
             _ = engines_joining.cancel()
             with suppress(asyncio.CancelledError):
                 await engines_joining
-        for fills in jobs:
-            await fills.stop()
-        await claimer.stop()
-        # After the claimer: the runs it drained have recorded their spend.
-        await usage.stop()
+        try:
+            for fills in jobs:
+                await fills.stop()
+            await claimer.stop()
+            # After the claimer: the runs it drained have recorded their spend.
+            await usage.stop()
+        finally:
+            # Watched through the drain, when the last runs still share the loop; stopped even when the drain
+            # raises or is cancelled, or the watchdog thread would outlive the loop.
+            if loop_lag_monitor is not None:
+                loop_lag_monitor.stop()
         try:
             _ = await process_mcp_hub.aclose()
         except Exception as exc:

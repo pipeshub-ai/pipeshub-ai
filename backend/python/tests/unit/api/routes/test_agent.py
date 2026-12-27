@@ -374,6 +374,7 @@ class TestBuildPriorRoutingMessages:
         blob.get_record_from_storage = AsyncMock()
         graph = _readable_graph()
         InMemoryRecordAccess().user("u1", "org-x").record("rec-1", "org-x").serve(graph)
+        graph.get_document = AsyncMock(return_value={"id": "rec-1", "orgId": "org-x", "recordType": "FILE"})
         history = {
             "previous_conversations": [{
                 "role": "user_query",
@@ -3100,6 +3101,7 @@ class TestUpdateAgent:
                 [{"from_id": "o1", "from_collection": "organizations", "to_id": "a1",
                   "to_collection": "agentInstances"}],
                 "permission",
+                transaction=None,
             )
             services["graph_provider"].delete_edge.assert_not_awaited()
 
@@ -3164,6 +3166,7 @@ class TestUpdateAgent:
         services["graph_provider"].get_org_apps = AsyncMock(return_value=[{"_key": "google_drive"}])
 
         request = MagicMock()
+        request.state.user = {"userId": "u1", "orgId": "o1"}
         body = json.dumps({"knowledge": [{"connectorId": "google_drive", "filters": {}}]})
         request.body = AsyncMock(return_value=body.encode())
 
@@ -3335,6 +3338,7 @@ class TestCreateAgentWithToolsetsAndKnowledge:
         services["graph_provider"].get_org_apps = AsyncMock(return_value=[{"_key": "google_drive"}])
 
         request = MagicMock()
+        request.state.user = {"userId": "u1", "orgId": "o1"}
         body = json.dumps({
             "name": "Agent With Tools",
             "models": [{"modelKey": "mk1", "modelName": "mn1", "isReasoning": True}],
@@ -3906,6 +3910,8 @@ class TestUpdateAgentToolsetDeletion:
         services["graph_provider"].begin_transaction = AsyncMock(return_value="txn-1")
         services["graph_provider"].get_edges_from_node = AsyncMock(side_effect=RuntimeError("db error"))
         services["graph_provider"].rollback_transaction = AsyncMock()
+        services["graph_provider"].opens_explicit_transaction = MagicMock(return_value=True)
+        services["graph_provider"].is_write_conflict = MagicMock(return_value=False)
 
         request = MagicMock()
         request.body = AsyncMock(return_value=b'{"toolsets":[]}')

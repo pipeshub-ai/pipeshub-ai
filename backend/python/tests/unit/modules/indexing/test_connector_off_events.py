@@ -35,7 +35,7 @@ from app.services.messaging.connector_off import (
 )
 from app.services.messaging.kafka.handlers import record as record_module
 from app.services.messaging.kafka.handlers.record import RecordEventHandler
-from app.utils.user_errors import CONNECTOR_OFF
+from app.utils.user_errors import CONNECTOR_OFF, INDEXING_STOPPED
 from tests.support.fake_connector_graph import FakeConnectorGraph
 
 NEW = EventTypes.NEW_RECORD.value
@@ -91,6 +91,10 @@ class TestReadTimeOutcome:
 
     def test_a_queued_record_of_a_removed_connector_is_settled_without_a_write(self) -> None:
         assert read_time_outcome(NEW, _payload(), _record(), REMOVED) is ReadTimeOutcome.SETTLE
+
+    def test_a_record_stopped_by_hand_is_left_to_the_handler(self) -> None:
+        stopped = _record(indexingStatus="AUTO_INDEX_OFF", reason=INDEXING_STOPPED)
+        assert read_time_outcome(NEW, _payload(), stopped, OFF) is ReadTimeOutcome.PASS
 
     def test_a_vector_store_rebuild_is_never_settled(self) -> None:
         """The rebuild deliberately re-embeds disabled connectors from blob."""
@@ -901,6 +905,13 @@ _OFF = ProgressStatus.AUTO_INDEX_OFF.value
 )
 def test_auto_indexing_turned_off(event_type: str, payload: dict, record: dict, skipped: bool) -> None:
     assert auto_indexing_turned_off(event_type, payload, record) is skipped
+
+
+@pytest.mark.parametrize(("automatic", "status", "skipped"), [
+    (True, _OFF, True), (True, "QUEUED", False), (True, "NOT_STARTED", False), (False, _OFF, False)])
+def test_a_forced_reindex_nobody_asked_for_is_skipped_once_indexing_is_off(automatic: bool, status: str, skipped: bool) -> None:
+    payload = {"forceReindex": True, **({"automatic": True} if automatic else {})}
+    assert auto_indexing_turned_off(REINDEX, payload, {"indexingStatus": status}) is skipped
 
 
 def test_a_record_parked_while_off_is_skipped_when_its_connector_waits_for_manual_indexing() -> None:

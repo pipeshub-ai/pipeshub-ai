@@ -9,4 +9,5 @@ data:
   "DOC_STORE": "mongo"
   "VECTOR_DB_TYPE": "qdrant"
   "REDIS_DB": "0"
+  "PIPESHUB_STORES_CHANGE": ""
   "REDIS_KV_PREFIX": "pipeshub:kv:"

@@ -1,4 +1,4 @@
-import { pinsHistory } from '../domain/admission';
+import { pinnedByHost } from '../domain/admission';
 import { APPROVAL_NOT_POSSIBLE_MESSAGE } from '../domain/not-approvable';
 import type { NotApprovableReason } from '../contracts/generated/core/enums';
 import {
@@ -11,6 +11,7 @@ import {
   HarnessConflictError,
   HarnessDecisionRefusedError,
   HarnessNotFoundError,
+  HistoryUncheckedError,
 } from '../domain/errors';
 import {
   CommitReceipt,
@@ -80,7 +81,7 @@ export interface DecideInteraction extends SessionExecutionScope {
    * the decision's command id: the run sees a one-time decision.
    */
   remember?: boolean;
-  /** The decider's own credential, which saves their rule. */
+  /** The decider's own credential, which saves their rule and, for the run's actor, checks what the run was given. */
   authorization?: string;
 }
 
@@ -179,6 +180,11 @@ export interface SessionInteractionServiceOptions {
   /** FLOWGRANT: takes a conversation grant to the conversation's other runs; absent, it holds where it was given. */
   grants?: Pick<ConversationGrantReach<unknown>, 'reach'> &
     Partial<Pick<ConversationGrantReach<unknown>, 'answerHeld'>>;
+  /**
+   * Whether what the run was given of its chat may still be told to its actor (`ExecutionService.recheckHistory`), with
+   * the actor's own credential when they are the one deciding; throws when the run ended for it, or can't be checked.
+   */
+  recheckHistory?: (run: HarnessRun, authorization?: string) => Promise<void>;
 }
 
 /**
@@ -196,6 +202,7 @@ export class SessionInteractionService {
   private readonly toolRules: ToolRuleWriter | undefined;
   private readonly rules: ApprovalRules;
   private readonly grants: SessionInteractionServiceOptions['grants'];
+  private readonly recheckHistory: SessionInteractionServiceOptions['recheckHistory'];
 
   constructor(options: SessionInteractionServiceOptions) {
     this.executions = options.executions;
@@ -207,6 +214,7 @@ export class SessionInteractionService {
     this.toolRules = options.toolRules;
     this.rules = options.rules ?? usualApprovalRules;
     this.grants = options.grants;
+    this.recheckHistory = options.recheckHistory;
   }
 
   /**
@@ -373,6 +381,28 @@ export class SessionInteractionService {
         'EDIT_HAS_SECRET',
         EDIT_HAS_SECRET_MESSAGE,
       );
+    }
+    // Any decision sets the run going, a denial too: its model reads the chat's earlier answers again.
+    try {
+      await this.recheckHistory?.(
+        subject,
+        decider.isRunActor ? command.authorization : undefined,
+      );
+    } catch (error) {
+      if (!(error instanceof HistoryUncheckedError)) throw error;
+      // Sent again after it was stored, it sets nothing going: whoever may decide it is told what was decided.
+      const stored = await this.executions.interactionDecisions(
+        command.orgId,
+        command.runId,
+      );
+      const interactions = command.interactionIds.flatMap((interactionId) => {
+        const decision = stored.get(interactionId);
+        return decision === undefined
+          ? []
+          : [{ interactionId, decision, alreadyDecided: true as const }];
+      });
+      if (interactions.length < command.interactionIds.length) throw error;
+      return { receipt: null, interactions };
     }
     const fenceFor = (ids: readonly string[]): CommitFence | undefined =>
       this.decisionFence(command, decider, participant, rules, ids);
@@ -747,7 +777,7 @@ export class SessionInteractionService {
     // A turn whose host pinned its history (a group chat's), and any child of it, is its asker's alone, as today's loop
     // shows its card to them only: to anyone else, whatever their role or standing, it is no run.
     if (
-      (pinsHistory(run) || run.askerOnly === true) &&
+      (pinnedByHost(run) || run.askerOnly === true) &&
       run.actorId !== scope.actorId
     ) {
       return null;

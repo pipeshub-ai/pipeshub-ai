@@ -1025,7 +1025,95 @@ E3 and E8's change feed (the memory index's marks, which tell the projector what
   burst of 100 delays its marks by seconds, against the day a lost mark used to wait. **Before B1 serves from the
   index**, measure the same on PostgreSQL (where the writes queue on the row lock) and with two Node processes.
 
+E11's pre-run push of the person's earlier words (the memory packet, `harness_core/memories/packet.py`), off by default:
+
+- **One switch.** `HARNESS_MEMORY_PACKET` on Node binds the packet's gate (`MemoryPacketService`,
+  `application/memory-packet.ts`) and names `memory_packet` on its claims; a worker pushes a packet only under a claim
+  that names it, so the switch also covers a rolling upgrade. It stays off until E15's pollution gate is measured.
+- **Who gets one.** A person's own top-level loop run: never a child run, a sub-agent, an engine run or a run a schedule
+  or trigger fired (`run_packet` in `assembly/assembler.py`).
+- **Search, then gate.** The worker searches the person's own partition of the memory index (`MemorySearch`: a dense and a
+  BM25 leg, each a single-leg request, fused by RRF) with the request and the person's previous message. Node gates the
+  candidates on the `packet` path (`POST …/internal/runs/{runId}/memories/packet`, attempt token): the run's person's own
+  live words only, read from the conversation store and checked against the content key, through `MemoryServeGate`. The
+  index only nominates content keys; the words served are never the index's. The answer names only what is served.
+- **Three outcomes**, with a 2 s deadline: passages as a resolved note of the run's own key (`memory.packet.<runId>`,
+  references and a hash in the journal, left in history and re-resolved through the gate on each request); "found
+  nothing" only when the index has caught up and every leg ran; otherwise the fixed note that memory could not be
+  checked. Memory off gives the model nothing. A passage an earlier note of the conversation gave is not given again.
+- **Flow rule.** A run's packet that gave passages makes its session private (`SessionSourceLedger`, from the pre-run
+  slot), as a recalled memory does.
+- **Not built:** the person's assistant answers (their labels are not read per part yet, so the gate's label check would
+  refuse them); paste detection (no entry point sends paste marks, so a person's words are of unrecorded origin and
+  marked so); a typed query for counts and lists; time ranges; one-per-conversation fill; a budget relative to the
+  model's window (a fixed 1,500 tokens); the answer's reference set for passages (a harness answer is shown only to its
+  asker under strict labels, which is the only mode on main).
+
+E12's search tool for the person's earlier words, as `recall_memories` (memory v2 B2; `harness_core/memories/passage_recall.py`), under the packet's switch:
+
+- **The same gated search, asked by the model.** In a run that has the packet, `recall_memories` searches the passages
+  as the packet does (Node's `packet` path, with `via: tool` on its log line) besides the kept notes, and reorders the
+  gated passages, at most 50, with the reranker the org's search would use. Only that choice is taken, none of search's
+  floors or cuts; a mode that cannot be read means no rerank, never the hosted service. A hosted reranker gets a
+  person's passages only where the admin's `ENABLE_SEARCH_RERANK` already sends org documents to it, and the flag's
+  text says so. The name and `query` are kept (E12: a renamed pinned tool fails closed).
+- **Dates the model writes.** `said_from`/`said_to`, calendar dates, either alone, in the person's zone (else UTC, which
+  the answer names); the tool says when they could not be applied (kept notes, or a run without passages). A passage
+  said outside them is marked. No relative phrase is resolved by code.
+- **No loops.** An identical query answered in full is told it was searched; a search that finds only what the run was
+  given (by earlier calls or a packet note) says so; at most 5 calls an attempt. An answer that could not check every
+  section is never remembered as answered. "Nothing found" needs every section complete; else "could not be checked".
+- **Not built:** an agentic loop or a second pass (slice E); a budget relative to the window (a fixed 2,000 tokens);
+  the count of calls across a retried attempt.
+
+E6's rule that untrusted text never writes standing memory, and E5's that pasted ranges never become claims about
+the person, for kept memories (memory v2 F; `harness_core/memories/standing.py`), off by default:
+
+- **One switch.** `HARNESS_MEMORY_STANDING` on Node holds settlement (`MemoryService` `holdForPerson`) and names
+  `memory_standing` on its claims; a worker applies its half only under a claim naming it, so Node's half works with
+  any worker during a rolling upgrade.
+- **Shown first.** Nothing a run proposes, of either kind, settles `accepted` on its own: recall pushes a person's
+  memories unmatched (the newest 8 preferences always, the rest while they hold few, since ADR-MEM-05 D9 is not built
+  for kept memories) and the model picks the kind. Each waits for its person; the answer already says "waiting for
+  your review". A held memory is never given. A memory whose correction from its owner waits is withdrawn from
+  admission and search until the person decides: withdrawing is the safe direction. Session scope is held too; the
+  conversation's own history still carries what was said.
+- **Found and left out by code.** `quoted_ranges` finds fenced blocks, `>` lines, forwarded or replied mail (to the
+  end of the message) and quoted spans of four or more words. `StandingGuard`, at the run's one memory source
+  (`run_memory`), refuses a memory with a word found only in those ranges, a directive with fewer than half its words
+  typed, and any directive from a child run or a fired run (`MEMORY_UNTRUSTED_SOURCE`, fixed text, never the quoted
+  words). Words are Node's `memoryTerms` tokens; a run of a script written without spaces counts by character pairs.
+  The after-turn pass is shown only the typed text, each quoted range a fixed marker.
+- **Where withdrawal stops** (PR #9153 review). Withdrawal follows the reviewer: an agent-scoped correction, which no
+  OSS route reviews, withdraws nothing, or any run of the agent could hide shared memory from everyone for good; it
+  ships with an agent-scope review route. The after-turn pass's `known` read keeps withdrawn memories in: a worker
+  mode on the attempt's worker-only route, not an authority boundary, and only `MemoryExtractionStep` makes it (a
+  test pins it). Nor does that pass take a call's raw `remember` items as known: Node's list of what the turn
+  proposed holds only what passed the guard. The switch is read per Node process, so it must be the same on every
+  replica; a replica with it off, or a rollback, serves an original while its correction waits, as main does, and
+  the correction stays reviewable. When the switch is retired the scan runs on the persisted state alone.
+- **Derived data (enterprise E2, E5).** A held or accepted memory keeps the proposing turn's label and is re-checked
+  at every recall; `eraseSession` removes every memory derived from the conversation whatever its status, and review
+  never detaches it.
+- **Not built:** paste marks from the composer (E17; an unmarked paste with no structure reads as typed, and the
+  review covers it); the earlier turns' quoted text (the guard reads this turn's message; the typed-share rule and the
+  review cover them); ADR-MEM-05 D5's `profile` kind and its 12-entry, 1,500-character bound (8 preferences of 500
+  characters can reach 4,000 today); re-review of preferences accepted before the switch. The switch defaults on once
+  the typed-share rule's false refusals on ordinary preferences and the review load are measured against D1's lines.
+
 ## Deviations
+
+- **`recall_memories` journals the passages' words** (B2), against E13 and ADR-MEM-05 D11, which want tool-result
+  events of memory to hold references. No tool-result note exists in the kernel (it would be a new fold version), and
+  the kept-note recall already journals text. Bounds: the gate runs on every call; each passage's reference
+  (`passage:<contentKey>:<start>-<end>`, at most about 100 characters) is noted in the call's `skillLabels` with the
+  person's own-words label, so the session reads private for the flow rule and a redaction can find every journal
+  holding a copy without scanning text. Through `skillLabels`, the reference also joins the turn label's `memories`,
+  where the reader check finds no kept memory by that id and reads it as erased: the answer is shown to its asker and
+  to no other reader, which is the strict-labels behaviour a harness answer already has. Limit: erasing the source
+  conversation leaves the copy in this run's journal until this conversation or the person is erased. Upgrade trigger
+  and release gate: `HARNESS_MEMORY_PACKET` stays off by default until tool results are references or an erasure
+  redacts journaled recall results by those references.
 
 - The reference set rides the turn label as its own field rather than beside it. Labels already join the turns a
   run saw on main, which is the reference set E4 describes for a one-person conversation; record sources and
@@ -1039,6 +1127,12 @@ E3 and E8's change feed (the memory index's marks, which tell the projector what
 
 ## Owner amendments
 None recorded yet. The 2026-12-24 amendments under Status came from review and await the owner.
+
+Proposed with the memory packet, awaiting the owner: E11's "a hook never gives ... unknown-origin items" stays for the
+hook path. The packet gets a path of its own, `packet` (`MemoryServePath`), because a passage is quoted evidence of what
+the person said and never a card that counts as their claim: it takes the person's own first-party words typed or of
+unrecorded origin, marks the second "origin not recorded", and the reader cites such text and does not infer from it
+(E10). Pasted, attached, imported and derived text, and assistant answers, stay refused there.
 
 ## Status
 

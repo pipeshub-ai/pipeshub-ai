@@ -11,6 +11,16 @@ if [ "$(id -u)" = "0" ]; then
         /root/.cache/huggingface/.pipeshub-ownership-v1 || true
 fi
 
+# Refuses to start on stores other than the ones this install has been running on (the store record in the data
+# volume, backend/nodejs/apps/src/libs/config/store-record.ts), before any process opens a store or changes a schema.
+# Only that refusal (78) stops the start. The parsing role has no data volume, so only the app checks.
+if [ "${PIPESHUB_ROLE:-all}" != "parsing" ] && [ -f /app/backend/dist/scripts/store-record.js ]; then
+    store_check=0
+    (cd /app/backend 2>/dev/null && timeout 60 node dist/scripts/store-record.js check) || store_check=$?
+    if [ "$store_check" = 78 ]; then exit 78; fi
+    [ "$store_check" = 0 ] || echo "WARNING: the store record could not be checked (exit ${store_check}); starting anyway" >&2
+fi
+
 CHECK_INTERVAL=${CHECK_INTERVAL:-20}
 NODEJS_PORT=${NODEJS_PORT:-3000}
 EMBEDDING_PORT=${EMBEDDING_SERVER_PORT:-8002}
@@ -55,6 +65,23 @@ while IFS= read -r capacity_line; do
             ;;
     esac
 done <<< "$capacity_facts"
+
+# PIPESHUB_* proxy and private CA, worked out once and inherited by every service: NODE_USE_ENV_PROXY
+# must be set before Node starts. Never evaluated. Standard proxy variables alone are left as they are.
+outbound_settings=""
+if [ -n "${PIPESHUB_HTTP_PROXY:-}${PIPESHUB_HTTPS_PROXY:-}${PIPESHUB_CA_CERT_FILE:-}" ]; then
+    outbound_settings=$(cd /app/python && timeout 30 python -m app.utils.outbound_proxy) || {
+        log "Could not apply the proxy or CA settings; see the error above."
+        exit 1
+    }
+fi
+while IFS= read -r outbound_line; do
+    case "$outbound_line" in
+        HTTP_PROXY=*|HTTPS_PROXY=*|ALL_PROXY=*|NO_PROXY=*|http_proxy=*|https_proxy=*|all_proxy=*|no_proxy=*|NODE_USE_ENV_PROXY=*|SSL_CERT_FILE=*|NODE_EXTRA_CA_CERTS=*|REQUESTS_CA_BUNDLE=*|CURL_CA_BUNDLE=*|HTTPLIB2_CA_CERTS=*|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH=*)
+            export "${outbound_line?}"
+            ;;
+    esac
+done <<< "$outbound_settings"
 unset capacity_facts capacity_line capacity_value
 
 # A Private AI mode calls no public model hub: every Python process loads its models from HF_HOME (the image or
@@ -217,26 +244,7 @@ start_nodejs() {
     node dist/index.js &
     NODEJS_PID=$!
     log "Node.js started with PID: $NODEJS_PID"
-    
-    log "Waiting for Node.js health check..."
-    local MAX_RETRIES=30
-    local RETRY_COUNT=0
-    local HEALTH_CHECK_URL="http://localhost:${NODEJS_PORT}/api/v1/health"
-    
-    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
-        if curl -s -f "$HEALTH_CHECK_URL" > /dev/null 2>&1; then
-            log "Node.js health check passed!"
-            break
-        fi
-        RETRY_COUNT=$((RETRY_COUNT + 1))
-        log "Health check attempt $RETRY_COUNT/$MAX_RETRIES failed, retrying in 2 seconds..."
-        sleep 2
-    done
-    
-    if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
-        log "ERROR: Node.js health check failed after $MAX_RETRIES attempts"
-        return 1
-    fi
+    wait_ready "Node.js" "$NODEJS_PID" "http://localhost:${NODEJS_PORT}/api/v1/health"
 }
 
 start_slackbot() {
@@ -287,6 +295,17 @@ use_own_pg_login() {
     # The pgvector store connects with the same login (it reads PGVECTOR_DSN, else a DSN in the configuration store, which every service would share).
     export PG_RUNTIME_SERVICE="$1" PG_CORE_URL="${!url_var}" PGVECTOR_DSN="${!url_var}"
     if [ -n "${!pool_var:-}" ]; then export PG_POOL_MAX="${!pool_var}"; fi
+}
+
+# The harness worker's pgvector store: the memory projector writes vectors, and the vector store's write functions (an org's first
+# space, its leaf request, a collection's stamp) admit one writer role, indexing. So the worker holds two logins (connectors for
+# everything else); a worker moved to a container of its own must be given both URLs.
+use_indexing_vector_login() {
+    if [ -n "${PG_CORE_INDEXING_URL:-}" ]; then
+        export PGVECTOR_DSN="$PG_CORE_INDEXING_URL"
+    elif [ "${VECTOR_DB_TYPE:-}" = "pgvector" ]; then
+        log "WARNING: PG_CORE_INDEXING_URL is not set: the harness worker writes the memory index on pgvector only if PGVECTOR_DSN names the indexing login"
+    fi
 }
 
 start_indexing() {
@@ -340,7 +359,8 @@ start_agent_harness_worker() {
     cd /app/python
     # The worker and the model gateway connect as the connectors role (PG_CORE_CONNECTORS_URL when set): platform_0012 grants that
     # role the harness keys they write; there is no harness role. Each keeps its own capacity name.
-    (use_own_pg_login connectors; PIPESHUB_SERVICE=harness exec python -m app.harness_main) &
+    # Its pgvector store alone takes the indexing login (use_indexing_vector_login).
+    (use_own_pg_login connectors; use_indexing_vector_login; PIPESHUB_SERVICE=harness exec python -m app.harness_main) &
     AGENT_HARNESS_WORKER_PID=$!
     log "Agent harness worker started with PID: $AGENT_HARNESS_WORKER_PID"
 }

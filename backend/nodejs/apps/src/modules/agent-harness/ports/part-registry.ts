@@ -26,6 +26,13 @@ export interface PartChangeMarks<Tx = unknown> {
  * `PartRegistry` (design 3.11): the parts layer's authoritative rows, one per content with the part versions that hold
  * it. Every write is idempotent, so a change row seen twice, late or out of order, and the reconciler, write the same
  * rows. A content left with no holder is removed in the same unit as the holder that left it.
+ *
+ * Before anything reads this registry: in a chat that changed owner before hand-overs noted who said each turn (#8109),
+ * a turn that names nobody is registered as the present owner's. The chat's journal says who owned it and until when
+ * (`session.owner_changed`); those entries must be repaired from it first.
+ *
+ * A copy made from such a chat between #8678 and #8685 can also note its earlier owner (`metadata.partAuthorId`) on a
+ * turn that was itself copied in and named nobody. That note reads like a correct one, so nothing here finds those rows.
  */
 export interface PartRegistry {
   /**

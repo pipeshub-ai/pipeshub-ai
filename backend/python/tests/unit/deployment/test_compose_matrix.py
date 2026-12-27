@@ -433,15 +433,18 @@ def test_the_log_driver_docs_name_the_services_it_does_not_reach(path: Path) -> 
 
     _Tags.add_multi_constructor("!", lambda loader, suffix, node: None)
     services: dict[str, bool] = {}
+    inherits: dict[str, str] = {}  # a service without `logging` of its own takes that of the one it extends
     for file in sorted(COMPOSE_DIR.glob("docker-compose*.yml")):
         if file.name.startswith(("docker-compose.build", "docker-compose.dev")):
             continue
         for name, svc in (yaml.load(file.read_text(encoding="utf-8"), Loader=_Tags).get("services") or {}).items():
             logging = (svc or {}).get("logging") or {}
             services[name] = services.get(name, False) or "${LOG_DRIVER" in str(logging.get("driver"))
+            if not logging and (base := ((svc or {}).get("extends") or {}).get("service")):
+                inherits[name] = base
     text = path.read_text(encoding="utf-8")
     paragraph = next(p for p in re.split(r"\n\s*\n|\n#\s*\n", text) if "LOG_DRIVER" in p and "log driver of" in p)
-    unnamed = [n for n, reached in services.items() if not reached and n not in paragraph]
+    unnamed = [n for n, reached in services.items() if not reached and not services.get(inherits.get(n, "")) and n not in paragraph]
     assert not unnamed, f"{path.name}: {unnamed} keep the engine's own log driver"
 
 

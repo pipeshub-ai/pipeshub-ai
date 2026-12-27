@@ -258,11 +258,11 @@ class TestGetRecordContent:
         assert result.is_error
         assert "recordId" in result.text
 
-    def test_a_record_that_does_not_exist_is_forbidden(self, call: CallTool) -> None:
+    def test_a_record_that_does_not_exist_is_not_found(self, call: CallTool) -> None:
         result = call("pipeshub_get_record_content", recordId=str(uuid.uuid4()))
 
         assert result.is_error
-        assert "403" in result.text, result.text
+        assert "404" in result.text, result.text
 
     def test_thread_mode_on_a_document_is_a_tool_error(self, call: CallTool, mcp_seeded_record: dict) -> None:
         result = call("pipeshub_get_record_content", mode="thread", recordId=mcp_seeded_record["record_id"])

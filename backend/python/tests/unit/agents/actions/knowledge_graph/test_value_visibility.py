@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.agents.actions.knowledge_graph.ops import values
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
+from app.modules.retrieval import listing_cursor
 from app.modules.retrieval.selection_scope import SelectionScope
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
@@ -248,11 +249,11 @@ async def test_a_resumed_page_cut_by_its_deadline_lists_what_follows_its_cursor_
     assert ok and _listed(second) == ["r090"] and "That was the last page." in second
 
 
-async def test_a_position_cursor_cut_by_its_deadline_resumes_after_that_position(
+async def test_a_place_cut_by_its_deadline_resumes_after_that_place(
     env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     graph = _slow(_graph(_rows(100), {"r003", "r060"}), monkeypatch)
-    ok, body = await _ask(graph, kinds=["date"], cursor="10")
+    ok, body = await _ask(graph, kinds=["date"], cursor="9991:r009")
     assert ok and _listed(body) == ["r060"]
 
 
@@ -309,7 +310,7 @@ async def test_a_readable_set_that_shrinks_between_calls_never_skips_a_hit_still
     env: AsyncMock, monkeypatch: pytest.MonkeyPatch, nonce: bytes | None,
 ) -> None:
     if nonce is not None:
-        monkeypatch.setattr(values.os, "urandom", lambda size: nonce[:size])
+        monkeypatch.setattr(listing_cursor.os, "urandom", lambda size: nonce[:size])
     # The first call's walk runs out of time on hits whose grants went, so it hands back a continuation. Before the
     # next call the readable set itself drops them. The continuation must still lead to r095: a position in the
     # longer list would start past it in the shorter one.

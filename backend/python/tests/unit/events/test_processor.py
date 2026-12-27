@@ -24,6 +24,7 @@ from app.exceptions.indexing_exceptions import AISettingsUnavailableError, Docum
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 from app.services.docling.client import DoclingParseError
 from app.models.entities import RecordType
+from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
 from app.services.messaging.config import IndexingEvent, PipelineEvent, PipelineEventData
 import logging
 
@@ -607,6 +608,26 @@ class TestProcessPdfWithDoclingEvents:
 
         assert raised.value is stop
         assert MessageErrorClassifier.classify_by_exception(raised.value) == MessageErrorType.TERMINAL
+
+    @pytest.mark.asyncio
+    async def test_a_provider_that_cannot_serve_now_passes_through_with_its_wait(self) -> None:
+        """As DOCLING_FAILED it became 'Docling failed after parsing completed', which names no wait and spends an attempt."""
+        from app.modules.indexing.rate_limit_deferral import provider_rate_limit_wait
+        from app.services.llm_gateway.gateway import RateLimited
+
+        limited = RateLimited("slow down", provider="p", retry_after=120.0)
+        proc, _, _gp, _ = _make_processor()
+        proc.docling_client = AsyncMock()
+        proc.docling_client.parse_pdf_batched.return_value = MagicMock()
+        proc.docling_processor = AsyncMock()
+        proc.docling_processor.create_blocks.side_effect = limited
+
+        with pytest.raises(RateLimited) as raised:
+            await _collect(proc.process_pdf_with_docling(
+                recordName="test.pdf", recordId="rec-1", pdf_binary=b"pdf-content", virtual_record_id="vr-1",
+            ))
+
+        assert provider_rate_limit_wait(raised.value) == 120.0
 
 
 # ===========================================================================
@@ -4074,7 +4095,7 @@ class TestProjectCodeBlocksToGraph:
         base = {
             "record_id": "rec-1", "org_id": "org-1", "record_group_id": "repo-1",
             "connector_id": "conn-1", "record_name": "a.py", "file_path": "src/a.py",
-            "language": "python", "block_containers": MagicMock(),
+            "language": "python", "block_containers": MagicMock(blocks=[MagicMock()], block_groups=[]),
         }
         base.update(overrides)
         return base
@@ -4086,6 +4107,17 @@ class TestProjectCodeBlocksToGraph:
                    AsyncMock(side_effect=RuntimeError("graph down"))):
             assert await proc.project_code_blocks_to_graph(**self._kwargs()) is None
         assert logger.error.called
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("given", [{"block_containers": plain_text_to_blocks("x = 1")}, {"block_containers": None, "content": b"x = 1"}])
+    async def test_a_file_its_code_reader_gave_up_on_leaves_no_symbols(self, given: dict) -> None:
+        proc, _, _, _ = _make_processor()
+        proc._drop_code_blocks = AsyncMock()
+        proc.parsers = {"code": MagicMock(parse_to_blocks_off_loop=AsyncMock(return_value=None))}
+        with patch("app.events.processor.write_code_file_blocks_to_graph", AsyncMock()) as write:
+            await proc.project_code_blocks_to_graph(**self._kwargs(**given))
+        write.assert_not_awaited()
+        proc._drop_code_blocks.assert_awaited_once_with("rec-1")
 
     @pytest.mark.asyncio
     async def test_a_failed_write_raises_when_asked(self) -> None:

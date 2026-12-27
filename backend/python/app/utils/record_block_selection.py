@@ -28,6 +28,8 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.utils.block_headings import is_heading_block
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -340,8 +342,8 @@ async def select_relevant_blocks(
 
 
 def _is_heading(block: dict[str, Any]) -> bool:
-    """A heading as records store it: its own type or sub-type, or a text block written as a markdown heading."""
-    if "heading" in (block.get("type"), block.get("sub_type")):
+    """A heading as records store it: its own type, sub-type or level, or a text block written as a markdown heading."""
+    if block.get("type") == "heading" or is_heading_block(block):
         return True
     data = block.get("data")
     return block.get("type") == "text" and isinstance(data, str) and data.lstrip().startswith("#")
@@ -422,6 +424,8 @@ class ReadHints:
     # How to read the Slack thread a record's messages started (`slack_replies`).
     # No tool is named: the assistant has its thread tool only with Slack knowledge.
     thread: str = "fetch the whole Slack thread for this record"
+    # How to reach the mails before and after a mail (`record_header_metadata`).
+    mail_thread: str = "call knowledgegraph__navigate with this Record ID as node_id"
 
     def again_from(self, start: int) -> str:
         return self.again.format(start=start)
@@ -446,6 +450,7 @@ API_READ_HINTS = ReadHints(
     named="request record {label} again with startBlock={start}",
     in_order="startBlock=0",
     thread="request this record again with mode=thread",
+    mail_thread="request this record again with mode=thread",
 )
 
 

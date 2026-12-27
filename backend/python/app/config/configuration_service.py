@@ -299,6 +299,18 @@ def with_node_endpoint(document: ConfigValue, url: str) -> ConfigValue:
 # How stale the cached endpoints document may be when rewrite_node_served_url compares a signed URL's origin with it.
 _STORED_ORIGIN_MAX_AGE_S = 60.0
 
+_KAFKA_CONFIG_FROM_ENV = "KAFKA_CONFIG_FROM_ENV"
+
+
+def _kafka_config_from_env() -> bool:
+    """Whether brokers, TLS and login come from the environment as one set, whatever is stored (the Helm chart sets this
+    for an external Kafka). Only "true" says so; any other value is refused, as in the Node service."""
+    value = os.getenv(_KAFKA_CONFIG_FROM_ENV) or ""
+    if value not in ("", "true"):
+        raise ValueError(f'{_KAFKA_CONFIG_FROM_ENV} must be "true" or unset')
+    return value == "true"
+
+
 class ConfigurationService:
     """Service to manage configuration using etcd or Redis store with caching."""
 
@@ -382,6 +394,12 @@ class ConfigurationService:
 
     async def get_config(self, key: str, default: ConfigValue = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True, max_age_seconds: float | None = None) -> ConfigValue:
         """Get a configuration value (see ``_get_config_stored``); the Node-served endpoints follow ``PIPESHUB_NODE_ENDPOINT``."""
+        if key == config_node_constants.KAFKA.value and _kafka_config_from_env():
+            declared = self._get_env_fallback(key)
+            brokers = [b for b in (declared or {}).get("brokers", []) if b]
+            if not brokers:
+                raise ValueError(f"{_KAFKA_CONFIG_FROM_ENV}=true needs KAFKA_BROKERS")
+            return {**declared, "brokers": brokers, "bootstrap_servers": brokers}
         value = await self._get_config_stored(
             key, default, use_cache=use_cache, raise_on_error=raise_on_error, keep_in_cache=keep_in_cache, max_age_seconds=max_age_seconds,
         )
@@ -475,17 +493,17 @@ class ConfigurationService:
                     )
                     if key in self.cache and fresh:
                         cached = self.cache[key]
-                        if cached is not None:
+                        if cached is not None and cached != {}:
                             # Not the key: cached entries hold credentials, and nothing derived
                             # from them belongs in a log line.
                             self.logger.debug("Config cache hit")
                             return cached
-                        # A remembered absence. A cache that never expires (Redis, etcd) trusts it only so long, in
-                        # case the change notification for a write was lost.
+                        # A remembered absence, or an empty entry still to be filled. A cache that never expires (Redis,
+                        # etcd) trusts either only so long, in case the change notification for a write was lost.
                         if isinstance(self.cache, TTLCache) or (
                             time.monotonic() - self._cached_at.get(key, float("-inf")) <= _ABSENT_MAX_AGE_SECONDS
                         ):
-                            return default
+                            return default if cached is None else cached
 
             # Only passed when set, so the default call is unchanged for every
             # store and test double; the encrypted stores swallow a failed read
@@ -611,9 +629,17 @@ class ConfigurationService:
             kafka_brokers = os.getenv("KAFKA_BROKERS")
             if kafka_brokers:
                 brokers_list = [broker.strip() for broker in kafka_brokers.split(",")]
+                # "host", "host:port", "[fd00::1]:port" or a bare IPv6 address.
+                first = brokers_list[0]
+                host, port = first, ""
+                if first.startswith("["):
+                    host, _, rest = first[1:].partition("]")
+                    port = rest.removeprefix(":")
+                elif first.count(":") == 1:
+                    host, _, port = first.partition(":")
                 config = {
-                    "host": brokers_list[0].split(":")[0] if ":" in brokers_list[0] else brokers_list[0],
-                    "port": int(brokers_list[0].split(":")[1]) if ":" in brokers_list[0] else 9092,
+                    "host": host,
+                    "port": int(port or 9092),
                     "topic": "records",
                     "bootstrap_servers": brokers_list,
                     "brokers": brokers_list,
@@ -681,7 +707,10 @@ class ConfigurationService:
                     "username": os.getenv("OPENSEARCH_USERNAME", "admin"),
                     "password": os.getenv("OPENSEARCH_PASSWORD", "admin"),
                     "useSsl": os.getenv("OPENSEARCH_USE_SSL", "false").lower() == "true",
-                    "verifyCerts": os.getenv("OPENSEARCH_VERIFY_CERTS", "false").lower() == "true",
+                    # Empty is "not said", which OpenSearchConfig decides from the security profile.
+                    "verifyCerts": (os.getenv("OPENSEARCH_VERIFY_CERTS") or "").strip().lower() == "true"
+                    if (os.getenv("OPENSEARCH_VERIFY_CERTS") or "").strip() else None,
+                    "caCerts": os.getenv("OPENSEARCH_CA_CERTS") or None,
                     # HNSW / quantization tuning — all optional; defaults match OpenSearchConfig.
                     "m": int(os.getenv("OPENSEARCH_HNSW_M", "16")),
                     "efConstruction": int(os.getenv("OPENSEARCH_EF_CONSTRUCTION", "128")),

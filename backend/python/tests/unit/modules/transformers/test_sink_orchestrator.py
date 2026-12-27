@@ -1026,7 +1026,7 @@ class TestTheReplaySetIsWrittenAfterTheCompletedWrite:
 
     @pytest.mark.asyncio
     async def test_a_cleanup_that_dropped_the_runs_points_saves_no_metadata(self) -> None:
-        """QA-CIT3b-4: the save comes after the epoch check. Metadata naming points a cleanup dropped would let the
+        """The save comes after the epoch check. Metadata naming points a cleanup dropped would let the
         redelivery skip re-embedding them."""
         from app.modules.transformers.vectorstore import WRITTEN_UNDER
 
@@ -1641,3 +1641,58 @@ class TestRevisionStampFollowsTheSource:
         row = orch.graph_provider.update_node_fields_if.await_args.args[2]
         assert (row.get(INDEXED_REVISION_FIELD) == "rev-2") is stamped
         assert (INDEXED_REVISION_FIELD in row) is stamped
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("skip_blob", [False, True])
+    async def test_the_checksum_of_what_was_indexed_is_stored_with_completed(self, skip_blob: bool) -> None:
+        """A save during the run stored a newer checksum; beside this run's COMPLETED it would describe content nobody indexed."""
+        from app.modules.indexing.connector_off_events import (
+            begin_run_revision,
+            note_run_checksum,
+        )
+
+        orch = _make_orchestrator()
+        ctx = _make_ctx()
+        ctx.settings = {"skip_blob": True} if skip_blob else {}
+        begin_run_revision({"_key": "rec-001"})
+        note_run_checksum("rec-001", "indexed")
+
+        await orch._update_indexing_status(ctx)
+
+        assert orch.graph_provider.update_node_fields_if.await_args.args[2]["md5Checksum"] == "indexed"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("hashed", "stored"), [("indexed", "indexed"), (None, "saved-meanwhile")])
+    async def test_the_stored_blocks_carry_the_checksum_of_the_bytes_they_were_read_from(
+        self, hashed: str | None, stored: str,
+    ) -> None:
+        """The record is read from the graph after the bytes were hashed and a save came in between; a later rebuild trusts what
+        is stored with the blocks. A run that hashed nothing leaves the record's checksum."""
+        from app.models.entities import RecordType
+        from app.models.record_convert import convert_record_dict_to_record
+        from app.modules.indexing.connector_off_events import (
+            begin_run_revision,
+            note_run_checksum,
+        )
+
+        doc = {
+            "_key": "rec-001", "orgId": "o1", "recordName": "file", "recordType": RecordType.FILE.value,
+            "externalRecordId": "ext", "version": 1, "origin": "CONNECTOR", "connectorName": "DRIVE", "connectorId": "c1",
+            "md5Checksum": "saved-meanwhile", "virtualRecordId": "v1", "mimeType": "text/plain",
+        }
+        orch = _make_orchestrator(graph_doc=doc)
+        ctx = _make_ctx()
+        begin_run_revision(doc)
+        if hashed:
+            note_run_checksum("rec-001", hashed)
+        ctx.record = convert_record_dict_to_record(doc)
+
+        written = []
+        orch.blob_storage.apply = AsyncMock(side_effect=lambda c: written.append(c.record.md5_hash))
+
+        await orch.write_blob(ctx)
+
+        assert written == [stored]
+        # What the record was read with stays: with another checksum than the saved one the vector store takes this run for replaced
+        # and doesn't write its missing points again.
+        assert ctx.record.md5_hash == "saved-meanwhile"

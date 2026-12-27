@@ -98,7 +98,7 @@ class TestHandleInitException:
     async def test_init_general_exception(self, service):
         """An exception during init reaches the consumer, which logs it once (F27)."""
         service.graph_provider.get_document = AsyncMock(
-            return_value={"_key": "c1", "scope": "personal", "createdBy": "u1"}
+            return_value={"_key": "c1", "orgId": "org1", "scope": "personal", "createdBy": "u1"}
         )
         with patch("app.connectors.services.event_service.ConnectorFactory") as mock_factory, \
              patch("app.connectors.services.event_service.GraphDataStore"):
@@ -319,7 +319,7 @@ class TestReindexBatchPaging:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("force", [True, False])
     async def test_a_users_force_is_set_for_the_length_of_the_walk_and_no_longer(self, service, force) -> None:
-        """D-180: the reindex events a walk publishes carry ``refreshPaidOutputs`` only for a user's Force reindex."""
+        """The reindex events a walk publishes carry ``refreshPaidOutputs`` only for a user's Force reindex."""
         from app.connectors.services.reindex_force import user_forced_reindex
 
         seen: list[bool] = []

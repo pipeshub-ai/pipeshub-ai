@@ -300,6 +300,7 @@ async def holders(
                     else await catalog.binding(query.attribute_keys, deadline=deadline)),
         anchor=anchor,
         scan_cap=scan_cap, deadline_seconds=_left(deadline), until_deadline=until_deadline, holders_only=holders_only,
+        pointers=False,
         people_and_companies=knowledge_graph_policy_in(state).people_and_companies,
     )
     summary = result.attribute_summaries.get(key) or attr.AttributeSummary(key)
@@ -586,7 +587,7 @@ async def held_keys(
         result = await run_record_query(
             state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
             user_id=knowledge_user_id_of(state), attributes=catalog.holder_binding(left), anchor=anchor,
-            scan_cap=cap, deadline_seconds=_left(deadline), until_deadline=True, holders_only=True,
+            scan_cap=cap, deadline_seconds=_left(deadline), until_deadline=True, holders_only=True, pointers=False,
         )
         scans += 1
         # Only a readable record whose claims name the key: an unknown one may never have held it (``Holders.held``).
@@ -603,6 +604,12 @@ async def held_keys(
     log_event(logger, "catalog.visibility", level=logging.DEBUG, query_id=correlation_id, path="batch",
               keys=len(keys), held=len(held), scans=scans, outcome="complete" if finished else "deadline")
     return held, finished
+
+
+#: How a condition value matches, as the values a condition that matched nothing could have matched say.
+VALUES_MATCH = "matched exactly, case included"
+#: An option is matched by its name in any case; an unknown option cannot be asked for by name, so the line says so.
+OPTIONS_MATCH = "options, matched by name in any case; an unknown or removed option cannot be asked for"
 
 
 async def unmatched_value_lines(
@@ -622,7 +629,8 @@ async def unmatched_value_lines(
         if not held.summary.values:
             continue
         d = catalog.definitions[cond.field]
-        lines.append(f"Values of {d.label} on records you can open (matched exactly, case included): "
+        how = OPTIONS_MATCH if d.type is AttributeType.ENUM else VALUES_MATCH
+        lines.append(f"Values of {d.label} on records you can open ({how}): "
                      + ", ".join(f"{v} ({n})" for v, n in held.summary.values))
     return lines
 

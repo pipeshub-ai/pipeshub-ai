@@ -42,7 +42,6 @@ from helper.local_auth import obtain_user_session_token
 from helper.mcp_client import mcp_url
 from helper.mcp_oauth import (
     authorization_code_token,
-    client_credentials_token,
     create_oauth_app,
     delete_oauth_app,
     refresh_token_grant,
@@ -54,6 +53,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.security, pytest.mark.mcp]
 
 PATS = "/api/v1/personal-access-tokens"
 OUTSIDE_MESSAGE = "not shared with this connected app"
+# A knowledge limit is for apps people connect; one that also has client_credentials cannot have it.
+USER_GRANTS = ["authorization_code", "refresh_token"]
 
 
 # ---------------------------------------------------------------------------
@@ -437,7 +438,7 @@ class TestOAuthApps:
         self, base_url, user_jwt, corpus,
     ) -> None:
         app = create_oauth_app(base_url, user_jwt, name=f"pp7-it-{uuid.uuid4().hex[:10]}",
-                               knowledge_limit={"apps": [corpus["kb_in"]]})
+                               grant_types=USER_GRANTS, knowledge_limit={"apps": [corpus["kb_in"]]})
         try:
             first = authorization_code_token(base_url, user_jwt, app)
             assert _claims(first["access_token"])["knowledgeLimit"]["apps"] == [corpus["kb_in"]]
@@ -451,11 +452,17 @@ class TestOAuthApps:
             assert corpus["inside_record"] in _rest_search(
                 base_url, refreshed["access_token"], corpus["inside_needle"],
             )
-
-            machine = client_credentials_token(base_url, app)["access_token"]
-            assert _claims(machine)["knowledgeLimit"]["apps"] == [corpus["kb_in"]]
         finally:
             delete_oauth_app(base_url, user_jwt, app.id)
+
+    def test_a_client_credentials_app_cannot_be_given_a_limit(self, base_url, user_jwt, oauth_app, corpus) -> None:
+        """Neither when it is created nor later: ``oauth_app`` has every grant."""
+        limit = {"apps": [corpus["kb_in"]]}
+        with pytest.raises(RuntimeError, match="HTTP 403 .*client_credentials cannot be given a knowledge limit"):
+            create_oauth_app(base_url, user_jwt, name=f"pp7-it-{uuid.uuid4().hex[:10]}", knowledge_limit=limit)
+        edited = requests.put(f"{base_url}/api/v1/oauth-clients/{oauth_app.id}", headers=_bearer(user_jwt),
+                              json={"knowledgeLimit": limit}, timeout=30)
+        assert edited.status_code == 403, f"{edited.status_code} {edited.text[:300]}"
 
     def test_an_app_without_a_limit_sees_everything(self, base_url, user_jwt, oauth_app, corpus) -> None:
         token = authorization_code_token(base_url, user_jwt, oauth_app)["access_token"]
@@ -470,7 +477,7 @@ class TestOAuthApps:
     def test_a_new_limit_revokes_the_apps_tokens_and_a_lifted_one_keeps_them_at_their_limit(
         self, base_url, user_jwt, corpus,
     ) -> None:
-        app = create_oauth_app(base_url, user_jwt, name=f"pp7-it-{uuid.uuid4().hex[:10]}")
+        app = create_oauth_app(base_url, user_jwt, name=f"pp7-it-{uuid.uuid4().hex[:10]}", grant_types=USER_GRANTS)
         edit = f"{base_url}/api/v1/oauth-clients/{app.id}"
         try:
             before = authorization_code_token(base_url, user_jwt, app)

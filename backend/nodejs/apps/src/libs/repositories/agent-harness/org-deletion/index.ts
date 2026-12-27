@@ -1,10 +1,11 @@
+import type { OwnedForHandover } from '../../conversation/types';
 import type { StoreSession } from '../durable-transaction';
 import { pickHarnessStore } from '../stores';
 import * as mongo from './mongo';
 import { PgOrgDeletionData } from './pg';
 import type { OrgDeletionData } from './types';
 
-export type { OrgDeletionData };
+export type { OrgDeletionData, OwnedForHandover };
 
 const MONGO: OrgDeletionData = {
   earliestActiveAdmin: mongo.earliestActiveAdmin,
@@ -26,8 +27,9 @@ export const orgDeletionData = (): OrgDeletionData =>
 export const earliestActiveAdmin = (
   orgId: string,
   except: string,
+  tx?: StoreSession,
 ): Promise<string | null> =>
-  orgDeletionData().earliestActiveAdmin(orgId, except);
+  orgDeletionData().earliestActiveAdmin(orgId, except, tx);
 export const setAccountDisabled = (
   orgId: string,
   userId: string,
@@ -37,8 +39,9 @@ export const setAccountDisabled = (
 export const ownedConversations = (
   orgId: string,
   userId: string,
-): Promise<Array<{ sessionId: string; shared: boolean }>> =>
-  orgDeletionData().ownedConversations(orgId, userId);
+  tx?: StoreSession,
+): Promise<OwnedForHandover[]> =>
+  orgDeletionData().ownedConversations(orgId, userId, tx);
 export const transferConversations = (
   orgId: string,
   fromUserId: string,
