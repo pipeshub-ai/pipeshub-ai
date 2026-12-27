@@ -6,6 +6,7 @@ import {
   sessionEndNow,
   sessionNow,
   sessionStartAfter,
+  signInStart,
   setSessionClockSource,
   syncSessionClock,
 } from '../../../src/libs/utils/session-clock'
@@ -155,17 +156,44 @@ describe('the shared session clock', () => {
   }
 
   it('reads again after a slow reading, and uses the closest of three', async () => {
-    const slowOnce = stage(0, [{ before: 1000, after: 0 }, { before: 2, after: 2 }])
+    const slowOnce = stage(0, [{ before: 700, after: 0 }, { before: 2, after: 2 }])
     await syncSessionClock()
     expect(slowOnce.asked()).to.equal(2)
     expect(sessionEndNow() - sessionNow()).to.be.at.most(10)
     clock.restore()
 
-    const alwaysSlow = stage(0, [{ before: 1000, after: 0 }, { before: 300, after: 0 }, { before: 900, after: 0 }])
+    const alwaysSlow = stage(0, [{ before: 500, after: 0 }, { before: 300, after: 0 }, { before: 400, after: 0 }])
     await syncSessionClock()
     expect(alwaysSlow.asked()).to.equal(3)
-    expect(sessionEndNow() - sessionNow()).to.be.at.most(310 + 900) // the 300 ms one, moved on by the 900 ms after it
+    expect(sessionEndNow() - sessionNow()).to.be.at.most(310) // the 300 ms one
     expect(sessionNow()).to.be.at.most(alwaysSlow.store())
+  })
+
+  for (const [answerMs, readings] of [[300, 3], [700, 2], [1200, 1], [1900, 1]] as Array<[number, number]>) {
+    it(`a store that takes ${answerMs} ms to answer still starts a session: ${readings} reading(s)`, async () => {
+      const { store, asked } = stage(0, [{ before: 0, after: answerMs }])
+      const began = store()
+      const start = await signInStart()
+      expect(asked()).to.equal(readings)
+      expect(start, 'not after the store\'s time').to.be.at.most(store())
+      expect(start).to.be.at.least(began)
+    })
+  }
+
+  it('a further reading that does not answer is given up on, and the first one serves', async () => {
+    const fake = sinon.useFakeTimers({ now: real, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] })
+    try {
+      let asked = 0
+      setSessionClockSource(() => new Promise((resolve) => {
+        if (asked++ === 0) setTimeout(() => resolve(real), 200)
+      }))
+      const waiting = signInStart()
+      await fake.tickAsync(1_600)
+      expect(await waiting).to.be.at.most(real + 1_600)
+      expect(asked).to.equal(2)
+    } finally {
+      fake.restore()
+    }
   })
 
   it('keeps the closer of two readings', async () => {
@@ -248,7 +276,7 @@ describe('the shared session clock', () => {
     expect(refused).to.be.instanceOf(ServiceUnavailableError)
     expect(asked).to.equal(1)
     expect(await sessionStartAfter(undefined)).to.be.a('number')
-    expect(asked).to.equal(2) // the same measurement took its second, better reading; none was started over
+    expect(asked).to.equal(1) // the same reading; none was started over
   }).timeout(6000)
 
   it('a store that does not answer is given up on: 503, and the next sign-in asks again', async () => {

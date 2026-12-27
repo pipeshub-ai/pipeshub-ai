@@ -21,9 +21,11 @@ import {
   BadRequestError,
   ForbiddenError,
   NotFoundError,
+  UnauthorizedError,
 } from '../../../../libs/errors/http.errors';
 import { SessionService } from '../../../../modules/auth/services/session.service';
 import { signInStart } from '../../../../libs/utils/session-clock';
+import { SESSION_EXPIRED_MESSAGE } from '../../../../libs/utils/user-session.utils';
 import { hasSessionStart } from '../../../../libs/utils/userActivities.utils';
 import { SessionRotation } from '../../../../modules/auth/session-rotation';
 import {
@@ -507,6 +509,14 @@ export function createSamlRouter(container: Container): Router {
           refuse(SAML_ERROR_ACCOUNT_CHANGED, 'account_changed');
           return;
         }
+        // The session begins at the first step, and the later ones carry that start. A later step without one had its first
+        // step before the upgrade that added it, so nothing says when that was: sign in again.
+        if (currentStep > 0 && !hasSessionStart(samlSession.sst)) {
+          throw authRefusal(
+            new UnauthorizedError(SESSION_EXPIRED_MESSAGE),
+            'session_ended',
+          );
+        }
 
         if (samlSession.userId === 'NOT_FOUND' && !user) {
           const jitConfig = samlSession.jitConfig as
@@ -530,7 +540,7 @@ export function createSamlRouter(container: Container): Router {
           );
         }
 
-        // The session begins at the first step, and the later ones carry that start. One start for both tokens.
+        // One start for both tokens.
         const sessionStart = hasSessionStart(samlSession.sst)
           ? samlSession.sst
           : ((req as SamlRequestContext).signInStart as number);

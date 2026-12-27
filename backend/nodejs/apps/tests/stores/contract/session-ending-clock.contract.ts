@@ -293,6 +293,13 @@ export function describeSessionEndingClock(store: string, world: () => ClockWorl
         expect(tokens.map((t) => t.sst)).to.deep.equal([first.stored?.sst, first.stored?.sst]);
       });
 
+      it('a sign-in whose first step carries no start: sign in again', async () => {
+        const p = await admin();
+        const first = await attempt(p, session(p, [STEP, CODE]));
+        const { sst: _start, ...without } = first.stored as SessionData;
+        expect(await refusal(attempt(p, without as SessionData, undefined, 'otp'))).to.equal(ENDED.api);
+      });
+
       for (const [what, type, change] of EVENTS) {
         const happens = async (p: Person): Promise<void> => {
           await change(p);

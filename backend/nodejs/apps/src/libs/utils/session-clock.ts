@@ -19,6 +19,11 @@ const REFRESH_MS = 15_000;
 /** A reading whose bounds are further than twice this apart is taken again at once. */
 const GOOD_ERROR_MS = 50;
 const MEASURE_ATTEMPTS = 3;
+/**
+ * Another reading is taken only while it can end within this, so the first one serves the sign-ins that wait for it. A less
+ * exact reading only makes a start earlier and an end later.
+ */
+const FURTHER_READINGS_MS = 1_500;
 /** A reading that takes longer has failed, so a store that does not answer cannot hold every sign-in. */
 const READ_LIMIT_MS = 5_000;
 /** After this long such a reading is replaced as soon as a session starts or ends. */
@@ -76,10 +81,10 @@ function boundsNow(m: Measurement): Bounds {
   };
 }
 
-async function measureOnce(): Promise<Measurement> {
+async function measureOnce(limitMs: number): Promise<Measurement> {
   const asked = performance.now();
   const askedWall = Date.now();
-  const server = await withTimeout((source ?? defaultSource)(), READ_LIMIT_MS);
+  const server = await withTimeout((source ?? defaultSource)(), limitMs);
   const monotonic = performance.now();
   const wall = Date.now();
   const roundTrip = Math.max(monotonic - asked, wall - askedWall);
@@ -97,11 +102,17 @@ async function measureOnce(): Promise<Measurement> {
 async function measure(): Promise<Measurement> {
   let best: Measurement | undefined;
   let failure: unknown;
+  let asked = performance.now();
+  const endBy = asked + FURTHER_READINGS_MS;
   for (let i = 0; i < MEASURE_ATTEMPTS; i++) {
     try {
-      const m = await measureOnce();
+      const m = await measureOnce(
+        best === undefined ? READ_LIMIT_MS : endBy - asked,
+      );
       if (best === undefined || errorOf(m) < errorOf(best)) best = m;
-      if (errorOf(m) <= GOOD_ERROR_MS) break;
+      const now = performance.now();
+      if (errorOf(m) <= GOOD_ERROR_MS || now + (now - asked) > endBy) break;
+      asked = now;
     } catch (error) {
       failure = error;
       break;

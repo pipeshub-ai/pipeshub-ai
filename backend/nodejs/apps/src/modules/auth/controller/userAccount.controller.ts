@@ -104,6 +104,7 @@ import {
 } from '../session-cookie';
 import { SessionReuseDetected, SessionRotation } from '../session-rotation';
 import { signInStart } from '../../../libs/utils/session-clock';
+import { SESSION_EXPIRED_MESSAGE } from '../../../libs/utils/user-session.utils';
 import {
   chainSessionReplayAudit,
   type SessionReplayAudit,
@@ -2474,6 +2475,13 @@ export class UserAccountController {
       // The session begins before the first credential is checked and before the account is read, and the later steps carry
       // that start: a sign-in that a role change, password change or sign-out overtakes is asked to start again.
       if (!hasSessionStart(sessionInfo.sst)) {
+        // Its first step was before the upgrade that added the start, so nothing says when that was.
+        if (Number(sessionInfo.currentStep) > 0) {
+          throw authRefusal(
+            new UnauthorizedError(SESSION_EXPIRED_MESSAGE),
+            'session_ended',
+          );
+        }
         sessionInfo.sst = await signInStart();
       }
 
