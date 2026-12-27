@@ -384,13 +384,12 @@ export function MessageList({
   );
   // The slot has an older page a commit before its rows reach the list. After the last page the button's row waits for
   // them: gone first, a list near its top has nowhere to scroll, and the row being read would move up by its height.
-  const firstLoadedId = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.messages?.[0]?.id : undefined));
-  const offersOlder = isLoadingOlder || (hasOlderMessages && messagePairs.length > 0);
-  const offeredOverRef = useRef<readonly unknown[] | null>(null);
-  if (offersOlder) offeredOverRef.current = threadMessages;
-  const showsOlderRow =
-    offersOlder
-    || (offeredOverRef.current === threadMessages && firstLoadedId !== undefined && firstLoadedId !== threadMessages[0]?.id);
+  const firstRowId = threadMessages[0]?.id;
+  const olderRowsToCome = useChatStore((s) => {
+    const loaded = s.activeSlotId ? s.slots[s.activeSlotId]?.messages : undefined;
+    return firstRowId !== undefined && loaded !== undefined && loaded.findIndex((m) => m.id === firstRowId) > 0;
+  });
+  const showsOlderRow = isLoadingOlder || (hasOlderMessages && messagePairs.length > 0) || olderRowsToCome;
   // A built-in's result row sits after the pairs shown when it was typed (SLASH2 §3).
   const builtinRowKey = activeSlotId ?? NEW_CHAT_KEY;
   const builtinRows = useBuiltinRows(builtinRowKey);
