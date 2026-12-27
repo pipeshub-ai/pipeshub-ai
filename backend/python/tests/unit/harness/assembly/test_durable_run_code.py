@@ -337,13 +337,22 @@ async def test_a_file_an_executed_call_saved_that_cannot_be_looked_up_is_told_an
             raise ArtifactLookupError("the chat's files could not be read")
         return await look_up(actor, name, **more)
 
-    monkeypatch.setattr(artifacts, "resolve_by_logical_name", away)
     runtime = await _build(w.pinned_spec(tool_ids=[], sandbox="agent-code"))
-    result = await _call(runtime)
+    with monkeypatch.context() as down:
+        down.setattr(artifacts, "resolve_by_logical_name", away)
+        result = await _call(runtime)
     assert executions == [] and result.status == "ok"
     assert _data(result)["stdout"] == "rows 1\n" and _data(result)["artifacts"] == []
     (unread,) = _data(result)["artifact_errors"]
     assert unread["file"] == "report.csv" and "could not be checked" in unread["error"]
+    assert "artifact_errors_note" not in _data(result)      # it says to run the code again
+    # Not settled: a later try looks for the file again, and still does not run the code.
+    kept = await _receipts(artifacts).get(KEY)
+    assert kept is not None and kept.state == "executed"
+    again = await _call(runtime)
+    assert executions == [] and "could not be checked" not in str(_data(again))
+    settled = await _receipts(artifacts).get(KEY)
+    assert settled is not None and settled.state == "done"
     await runtime.close()  # type: ignore[misc]
 
 

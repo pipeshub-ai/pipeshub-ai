@@ -7,8 +7,8 @@ answers the same cases. Storage is the unit tests' fake: what is asked here is w
 
 from __future__ import annotations
 
-import asyncio
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 import pytest
 
@@ -27,6 +27,7 @@ from app.services.artifact_registry.gallery import (
 )
 from app.services.artifact_registry.models import Actor, ArtifactProvenance
 from app.services.artifact_registry.registry import ArtifactRegistryService
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore
 
 if TYPE_CHECKING:
@@ -286,13 +287,16 @@ async def a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(
 
 async def of_several_files_of_a_name_the_one_written_to_last_is_taken(w: SourceWorld) -> None:
     async def write(artifact_id: str, content: bytes) -> None:
-        await asyncio.sleep(0.005)      # so that no two are written in one millisecond
-        _ = await w.registry.add_version(actor=w.maker, artifact_id=artifact_id, content=content)
+        nonlocal now
+        now += 1000     # no two are written in one millisecond
+        with patch("app.services.artifact_registry.versioning.get_epoch_timestamp_in_ms", return_value=now):
+            _ = await w.registry.add_version(actor=w.maker, artifact_id=artifact_id, content=content)
 
     async def taken() -> str:
         return (await w.registry.resolve(actor=w.maker, ref="report.md", conversation_id=w.conversation)).artifact_id
 
     several = [await w.make([]) for _ in range(7)]      # more than one page was once read, in no order
+    now = get_epoch_timestamp_in_ms()
     for n in (4, 0, 6, 2):
         await write(several[n], f"by {n}".encode())
         assert await taken() == several[n]

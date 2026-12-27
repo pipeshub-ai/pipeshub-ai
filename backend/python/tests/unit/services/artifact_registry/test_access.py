@@ -126,13 +126,18 @@ class TestAuthorizeReadWrite:
         with pytest.raises(ArtifactNotFoundError):
             await policy.authorize_read(Actor(org_id=ORG, user_id=USER), "does-not-exist")
 
-    async def test_cross_org_record_raises_not_found_not_denied(self) -> None:
+    @pytest.mark.parametrize("org", ["other-org", "", None, "missing"])
+    async def test_cross_org_record_raises_not_found_not_denied(self, org: str | None) -> None:
         """A cross-org probe must get the SAME error as a missing artifact
         — never a distinguishable "access denied", which would leak
         existence across tenants."""
         graph = FakeGraphProvider()
         graph.add_user(USER)
         _seed_record(graph, "art-1", org_id="other-org")
+        record = graph.nodes["records"]["art-1"]
+        record["orgId"] = org
+        if org == "missing":
+            del record["orgId"]
         policy = AccessPolicy(graph)
         with pytest.raises(ArtifactNotFoundError):
             await policy.authorize_read(Actor(org_id=ORG, user_id=USER), "art-1")

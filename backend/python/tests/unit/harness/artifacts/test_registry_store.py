@@ -30,6 +30,7 @@ from harness_core.testing.contracts.artifacts import (
 )
 from harness_core.workspace.memory import InMemoryBinaryObjectStore
 from harness_core.workspace.types import ObjectScope
+from tests.support.log_capture import assert_text_free
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
@@ -267,7 +268,8 @@ async def test_a_file_whose_name_cannot_be_looked_up_is_told_as_not_saved(
             await publisher.prepare(binding(), [output])
         report = await publish()
     assert report.published == () and [r.reason_code for r in report.refused] == ["artifact_not_storable"]
-    assert "op=register_output errorType=ConnectionError" in caplog.text and "the graph is away" not in caplog.text
+    assert "op=register_output errorType=ConnectionError" in caplog.text
+    assert_text_free(caplog.records, "the graph is away")
     assert (await store.current(binding(), first.artifact_id)).version == 1
     (saved,) = (await publish()).published
     assert (saved.artifact_id, saved.version) == (first.artifact_id, 2)

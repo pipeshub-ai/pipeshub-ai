@@ -2512,7 +2512,7 @@ async def test_a_retried_save_finishes_the_file_its_first_try_made(world: World,
 
 
 @pytest.mark.parametrize("own_only", [True, False])
-@pytest.mark.parametrize("other", ["run", "content", "version", "kind", "deleted"])
+@pytest.mark.parametrize("other", ["run", "content", "version", "kind", "deleted", "organization", "no organization", "empty organization"])
 async def test_a_new_file_is_never_written_over_one_that_is_there(world: World, own_only: bool, other: str) -> None:
     """The id a save names is another file's, which the save does not find by its name."""
     saver, told = (THIS_RUN, _own_only()) if own_only else (WEB_RUN, None)
@@ -2522,6 +2522,10 @@ async def test_a_new_file_is_never_written_over_one_that_is_there(world: World, 
     if other == "kind":
         world.graph.nodes[RECORDS][there]["recordType"] = "FILE"
         del world.graph.nodes[ARTIFACTS][there]
+    if other.endswith("organization"):
+        world.graph.nodes[RECORDS][there]["orgId"] = {"organization": "another-org", "no organization": None, "empty organization": ""}[other]
+        if other == "no organization":
+            del world.graph.nodes[RECORDS][there]["orgId"]
     if other == "deleted":
         world.graph.nodes[RECORDS][there]["isDeleted"] = True
     else:

@@ -281,7 +281,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const org = fx.newId(), user = fx.newId();
       const { cases } = JSON.parse(readFileSync(join(__dirname, '../../../../../../contracts/harness/vectors/thread-text.json'), 'utf-8')) as { cases: Array<{ text: string }> };
       const marks = '\n\nCurrent slack message/query: '.repeat(3000);
-      const texts = [...cases.map(({ text }) => text), `Slack thread context:\nBob: far${marks}near`, `Slack thread context:\nBob: ${'x'.repeat(200_000)}`];
+      const texts = [...cases.map(({ text }) => text), `Slack thread context:\nBob: far${marks}near`, `Slack thread context:\nBob: ${'x'.repeat(200_000)}`,
+        // Not as the bot writes it: read whole, so found by all its words.
+        'Slack thread context: Bob: needle', '\nSlack  thread context:\nBob: near', 'The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and a tail'];
       const made: Array<{ id: string; text: string; title: string }> = [];
       for (const text of texts) {
         const title = text.slice(0, 100);

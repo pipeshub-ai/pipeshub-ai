@@ -29,7 +29,7 @@ from app.utils.user_lookup import get_caller_user
 from .models import Actor
 
 if TYPE_CHECKING:
-    from collections.abc import Container, Sequence
+    from collections.abc import Container, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +44,7 @@ __all__ = [
     "ArtifactNotFoundError",
     "ArtifactNotVisibleError",
     "is_direct_share",
+    "of_actors_org",
     "reader_edge",
 ]
 
@@ -110,6 +111,11 @@ class ArtifactNotVisibleError(ArtifactNotFoundError, AccessDeniedError):
     It is a not-found to every caller that maps errors to answers, so a guessed
     or leaked id tells a colleague no more than it tells another org; it stays
     an `AccessDeniedError` for the callers that refuse on either."""
+
+
+def of_actors_org(actor: Actor, record: Mapping[str, Any]) -> bool:
+    """Whether `record` is of `actor`'s organization; one that names no organization is not."""
+    return record.get("orgId") == actor.org_id
 
 
 class AccessPolicy:
@@ -226,7 +232,7 @@ class AccessPolicy:
         record = await self._graph_provider.get_document(artifact_id, CollectionNames.RECORDS.value)
         if not record:
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
-        if record.get("orgId") != actor.org_id:
+        if not of_actors_org(actor, record):
             # Same message as "not found" — never leak cross-org existence.
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
         if not include_deleted and not is_live_record(record):

@@ -11,6 +11,7 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.models.entities import ArtifactType, ArtifactVisibility
+from app.modules.agents.context.told_files import ToldFiles
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
@@ -453,6 +454,43 @@ class TestListForConversation:
 
         results = await service.list_for_conversation(actor=actor, conversation_id="conv-1")
         assert [r.name for r in results] == ["a.pdf"]
+
+    @pytest.mark.parametrize("visible", [None, ArtifactVisibility.VISIBLE])
+    async def test_a_turn_kept_to_its_own_files_lists_them_among_many(self, visible: ArtifactVisibility | None) -> None:
+        service, graph, _ = _make_service()
+        reads = 0
+        page = graph.get_documents_paginated
+
+        async def counted(collection: str, **more: object) -> list[dict]:
+            nonlocal reads
+            reads += 1
+            return await page(collection, **more)
+
+        graph.get_documents_paginated = counted
+        ids: list[str] = []
+        for n in range(20):
+            made = await service.register(
+                actor=Actor(org_id=ORG, user_id=USER, run_id="earlier"), name=f"{n}.pdf", artifact_type=ArtifactType.OTHER,
+                mime_type="application/pdf", content=b"x", conversation_id="conv-1",
+            )
+            ids.append(made.artifact_id)
+        # Its own is the last of them in every order a store may have.
+        artifacts = graph.nodes[CollectionNames.ARTIFACTS.value]
+        last = max(ids)
+        artifacts[last] = {**artifacts.pop(last), "runId": "this-run"}
+        told = ToldFiles(this_run_only=True, run_ids=frozenset({"this-run"}))
+        listed = await service.list_for_conversation(
+            actor=Actor(org_id=ORG, user_id=USER, run_id="this-run"), conversation_id="conv-1", limit=2,
+            visibility_filter=visible, told=told,
+        )
+        assert [r.artifact_id for r in listed] == [last]
+        # A chat of any size costs a bounded number of reads.
+        with patch("app.services.artifact_registry.registry._LIST_PAGES", 2):
+            reads = 0
+            _ = await service.list_for_conversation(
+                actor=Actor(org_id=ORG, user_id=USER, run_id="this-run"), conversation_id="conv-1", limit=2, told=told,
+            )
+        assert reads == 2
 
     async def test_visibility_filter_keeps_artifacts_written_before_the_field_existed(self) -> None:
         """An artifact doc predating `visibility` has no such field, so an

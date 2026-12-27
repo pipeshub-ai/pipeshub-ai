@@ -2038,6 +2038,13 @@ export function inferThreadMessageSpeaker(
 const blockText = (part: unknown): string => {
   if (Array.isArray(part)) return part.map(blockText).join('');
   if (part === null || typeof part !== 'object') return '';
+  const { type, rows, url, text } = part as Record<string, unknown>;
+  if (type === 'table' && Array.isArray(rows))
+    return rows
+      .map((row) => (Array.isArray(row) ? row.map(blockText).join(' | ') : ''))
+      .join('\n');
+  if (type === 'link' && typeof url === 'string')
+    return typeof text === 'string' && text !== '' ? `${text} (${url})` : url;
   return Object.entries(part)
     .map(([key, value]) =>
       key === 'text' && typeof value === 'string' ? value : blockText(value),

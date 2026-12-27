@@ -17,7 +17,7 @@ import type {
 } from '../../../../modules/enterprise_search/types/conversation.interfaces';
 import { asQueryFilter } from '../../../utils/mongo-filter';
 import { THREAD_TITLE, UNTITLED_CHAT } from '../../../utils/quoted-selection';
-import { THREAD_FORMS, THREAD_OPENING } from '../../../utils/thread-text';
+import { THREAD_FORMS } from '../../../utils/thread-text';
 import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../../../modules/enterprise_search/schema/schema-extensions';
 import { toPlain } from '../../plain';
@@ -203,7 +203,13 @@ export const wordsMatch = (escaped: string): Filter => ({
   $and: [
     {
       $or: [
-        { content: { $not: { $regex: `^${THREAD_OPENING}` } } },
+        {
+          content: {
+            $not: {
+              $regex: `^(${THREAD_FORMS.map(({ open }) => open).join('|')})`,
+            },
+          },
+        },
         // After the last mark of the form the question opens with, as `typedQuestion` reads it: found once, never sought again.
         ...THREAD_FORMS.map(({ open, mark }) => ({
           content: {

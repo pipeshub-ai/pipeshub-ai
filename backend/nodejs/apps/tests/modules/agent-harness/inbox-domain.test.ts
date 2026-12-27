@@ -118,6 +118,19 @@ describe('G2 Inbox domain (ADR-INBOX-01)', () => {
     expect(rowForToken(undefined, plain)).to.deep.equal(plain);
   });
 
+  it('a notice that names something other than a chat keeps the name whole', () => {
+    const name = 'Slack thread context: notes';
+    for (const [type, message] of [
+      ['team.deleted', `The team "${name}" you were in was deleted.`],
+      ['collection.shared', `You were given access to the collection "${name}".`],
+      ['agent.deleted', `The agent "${name}" shared with you was deleted.`],
+      ['projectAdded', 'You can now open its chats and files.'],
+    ] as const) {
+      const stored = row({ type, title: `About "${name}"`, message, payload: { projectName: name } });
+      expect(rowForToken(undefined, stored), type).to.deep.equal(stored);
+    }
+  });
+
   it('IBX-D3: only an in-app path is ever a link', () => {
     expect(safeLink('/chat/?conversationId=c1')).to.equal('/chat/?conversationId=c1');
     expect(safeLink('//evil.example/')).to.equal('/');

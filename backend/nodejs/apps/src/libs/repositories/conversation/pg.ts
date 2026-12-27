@@ -16,7 +16,7 @@ import {
   THREAD_TITLE,
   UNTITLED_CHAT,
 } from '../../../libs/utils/quoted-selection';
-import { THREAD_FORMS, THREAD_OPENING } from '../../../libs/utils/thread-text';
+import { THREAD_FORMS } from '../../../libs/utils/thread-text';
 import { STEP_KEYS } from './message-label-fields';
 import { randomUUID } from 'crypto';
 import { pgRuntime, withJobsUow } from '../../db';
@@ -334,11 +334,12 @@ const AGENT_WRITE = `(s.user_id = $5::text OR (s.is_shared AND NOT s.is_archived
 
 const quotedSql = (text: string): string => `'${text.replace(/'/g, "''")}'`;
 /** A row's words as they are read (`asTyped`): of a question kept with what its thread said, the typed ones. */
-const TYPED_WORDS = `CASE WHEN m.content !~ ${quotedSql(`^${THREAD_OPENING}`)} THEN m.content
-${THREAD_FORMS.map(
+const TYPED_WORDS = `CASE ${THREAD_FORMS.map(
   ({ open, mark }) =>
     `  WHEN m.content ~ ${quotedSql(`^${open}`)} AND m.content ~ ${quotedSql(mark)} THEN regexp_replace(m.content, ${quotedSql(`^.*${mark}`)}, '')`,
-).join('\n')} ELSE '' END`;
+).join(
+  '\n',
+)} ${THREAD_FORMS.map(({ open }) => `WHEN m.content ~ ${quotedSql(`^${open}`)} THEN ''`).join(' ')} ELSE m.content END`;
 
 const MACROS = {
   S: `${SESSION_COLS}, ${SHARED_WITH}`,

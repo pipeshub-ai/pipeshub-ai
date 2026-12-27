@@ -1193,9 +1193,9 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         ann,
       );
 
-    it('the chat a turn was asked in shows its answer in every view, but for what a later turn is told', async () => {
+    it('the chat a turn was asked in shows its answer to who asked it in every view, and tells it to their next turn', async () => {
       const org = fx.newId(), ann = fx.newId();
-      expect(await viewsShowing(org, ann, await ofOneTurn(org, ann, {}))).to.include.members(['page', 'page of one', 'stored rows', 'one stored row', 'end of a run', 'search']);
+      expect(await viewsShowing(org, ann, await ofOneTurn(org, ann, {}))).to.have.members(['page', 'page of one', 'model', 'stored rows', 'one stored row', 'end of a run', 'search']);
     });
 
     for (const [whose, noteOf] of [

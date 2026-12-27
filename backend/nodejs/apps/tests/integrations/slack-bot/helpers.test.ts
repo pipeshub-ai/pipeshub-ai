@@ -1945,6 +1945,13 @@ describe('slack-bot/helpers', () => {
         expect(threadMessageText({ user: 'UBOT', ts: '1', text: '', blocks }, 'UBOT')).to.equal('Leave is 25 days.\nAsk HR');
       });
 
+      it('keeps the cells and rows of a table apart, and where a link leads', () => {
+        const table = buildSlackTableBlock([['Plan', 'Days'], ['Leave', '25'], ['[Form](https://a.example/form)', 'https://a.example/x']]);
+        expect(threadMessageText({ user: 'UBOT', ts: '1', text: '', blocks: [table] }, 'UBOT')).to.equal(
+          'Plan | Days\nLeave | 25\nForm (https://a.example/form) | https://a.example/x',
+        );
+      });
+
       it('takes the text of a message that has one, and no blocks of anybody else', () => {
         expect(threadMessageText({ user: 'UBOT', ts: '1', text: 'As text', blocks }, 'UBOT')).to.equal('As text');
         expect(threadMessageText({ user: 'U1', ts: '1', text: '', blocks }, 'UBOT')).to.equal('');

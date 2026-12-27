@@ -40,7 +40,12 @@ from app.models.entities import (
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
-from .access import AccessDeniedError, AccessPolicy, ArtifactNotFoundError
+from .access import (
+    AccessDeniedError,
+    AccessPolicy,
+    ArtifactNotFoundError,
+    of_actors_org,
+)
 from .limits import input_max_bytes
 from .lineage import (
     LineageTracker,
@@ -161,6 +166,9 @@ _MAX_VERSION_CONFLICT_RETRIES = 1
 
 # A chat can hold several files of one name: they are read a page at a time, all of them.
 _NAME_PAGE = 100
+
+# How many pages a listing reads for a run kept to its own files, which are picked out in Python, before it goes without.
+_LIST_PAGES = 20
 
 # A non-owner's read of a conversation artifact may need a remote decision per
 # artifact; check them in small concurrent windows rather than one at a time.
@@ -422,7 +430,7 @@ class ArtifactRegistryService:
         if not record and not artifact_doc:
             return False
         if (
-            not record or record.get("orgId") != actor.org_id or record.get("recordType") != RecordType.ARTIFACT.value
+            not record or not of_actors_org(actor, record) or record.get("recordType") != RecordType.ARTIFACT.value
             or record.get("recordName") != name or int(record.get("version") or 1) != 1 or not is_live_record(record)
         ):
             return True
@@ -993,6 +1001,27 @@ class ArtifactRegistryService:
             from .access import ArtifactNotFoundError
             raise ArtifactNotFoundError(str(e)) from e
 
+    async def _files_to_list(
+        self, actor: Actor, conversation_id: str, told: ToldFiles | None, limit: int,
+    ) -> list[dict]:
+        """Up to `limit` files of the chat; for a run `told` keeps to its own files, of those that may be its own."""
+        filters: dict[str, Any] = {"orgId": actor.org_id, "conversationId": conversation_id}
+        if told is None or not told.this_run_only:
+            return await self._graph_provider.get_documents_paginated(
+                CollectionNames.ARTIFACTS.value, skip=0, limit=limit, filters=filters,
+            )
+        own: list[dict] = []
+        after: str | None = None
+        for _ in range(_LIST_PAGES):
+            page = await self._graph_provider.get_documents_paginated(
+                CollectionNames.ARTIFACTS.value, limit=limit, sort_field="_key", after_key=after, filters=filters,
+            )
+            own += [doc for doc in page if _may_be_own(told, doc)]
+            if len(page) < limit or len(own) >= limit:
+                break
+            after = page[-1].get("_key") or page[-1].get("id")
+        return own[:limit]
+
     async def list_for_conversation(
         self, *, actor: Actor, conversation_id: str, include_lineage: bool = True, limit: int = 100,
         visibility_filter: ArtifactVisibility | None = None, told: ToldFiles | None = None,
@@ -1014,11 +1043,8 @@ class ArtifactRegistryService:
 
         ``told`` is which files the run's model may be told about (`told_files`): in a run others read, each
         artifact the request did not pick is listed only at the newest version every member of the chat may open."""
-        filters: dict[str, Any] = {"orgId": actor.org_id, "conversationId": conversation_id}
-        docs = await self._graph_provider.get_documents_paginated(
-            CollectionNames.ARTIFACTS.value, skip=0,
-            limit=limit * _VISIBILITY_FILTER_OVERFETCH if visibility_filter is not None else limit,
-            filters=filters,
+        docs = await self._files_to_list(
+            actor, conversation_id, told, limit * _VISIBILITY_FILTER_OVERFETCH if visibility_filter is not None else limit,
         )
         # One check for every version of every file listed, over the documents just read.
         withheld = await withheld_versions(self._graph_provider, actor, docs)
