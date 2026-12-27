@@ -283,6 +283,14 @@ export interface MemoryServiceOptions {
       namesNothing?: boolean,
     ): Promise<boolean | undefined>;
   };
+  /**
+   * Memory v2 F (`HARNESS_MEMORY_STANDING`): nothing a run proposes is accepted on its own. Recall pushes a person's
+   * memories into later runs unmatched (their preferences always, the rest while they hold few), and the model picks
+   * the kind, so every proposal waits for its person, who sees it under the answer before it is ever pushed. A memory
+   * whose correction from its owner waits is no longer served meanwhile: withdrawing is the safe direction. Absent:
+   * settled by the policy.
+   */
+  holdForPerson?: boolean;
   logger?: HarnessLogger;
   now?: () => number;
   /** The sweep's back-off jitter, in [0, 1). */
@@ -319,6 +327,7 @@ export class MemoryService {
   private readonly actors: Pick<ActorAuthority, 'authorize'> | undefined;
   private readonly journal: MemoryServiceOptions['journal'];
   private readonly chats: MemoryServiceOptions['chats'];
+  private readonly holdForPerson: boolean;
   private readonly logger: HarnessLogger;
   /**
    * What the sweep leaves until `until`: an org whose memory policy, or a person (`<org>\u0000<person>`) whose switch,
@@ -340,6 +349,7 @@ export class MemoryService {
     this.actors = options.actors;
     this.journal = options.journal;
     this.chats = options.chats;
+    this.holdForPerson = options.holdForPerson === true;
     this.logger = options.logger ?? silentHarnessLogger;
     this.now = options.now ?? Date.now;
     this.random = options.random ?? Math.random;
@@ -382,7 +392,28 @@ export class MemoryService {
             limit: MAX_MEMORY_LIST,
           })
         : [];
-    return [...own, ...agent];
+    return this.withoutWithdrawn(orgId, subject, [...own, ...agent]);
+  }
+
+  /** Memory v2 F: what `entries` keeps once the memories its owner's waiting corrections name are left out. */
+  private async withoutWithdrawn(
+    orgId: string,
+    subject: RecallSubject,
+    entries: MemoryEntry[],
+  ): Promise<MemoryEntry[]> {
+    if (!this.holdForPerson) return entries;
+    const waiting = await this.store.list(orgId, {
+      ownerId: subject.actorId,
+      scopes: OWN_SCOPES,
+      statuses: ['proposed'],
+      limit: MAX_MEMORY_LIST,
+    });
+    const withdrawn = new Set(
+      waiting.flatMap((entry) =>
+        typeof entry.replaces === 'string' ? [entry.replaces] : [],
+      ),
+    );
+    return entries.filter((entry) => !withdrawn.has(entry.memoryId));
   }
 
   /**
@@ -1184,6 +1215,7 @@ export class MemoryService {
       : await this.sourcedByKey(run, tombstoneIds);
     for (const entry of pending) {
       let decided = off ? 'discarded' : settlement(entry.scope, label, policy);
+      if (decided === 'accepted' && this.holdForPerson) decided = 'proposed';
       // ADR-MEM-03 D4: what the person deleted is never kept again on its own; they see it and decide.
       const tombstoneId = tombstoneIds.get(entry.memoryId) ?? null;
       if (

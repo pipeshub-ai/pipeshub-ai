@@ -46,6 +46,9 @@ MEMORY_UNAVAILABLE_NOTICE = "memory_unavailable_notice"
 # A Node that serves the pre-run memory packet's gate names this on its claims (memory v2 B1); a worker pushes none
 # under any other.
 MEMORY_PACKET = "memory_packet"
+# A Node whose deployment turned the standing layer's rule on names this (memory v2 F): the worker keeps nothing from
+# quoted text, no directive the person did not type, and shows the after-turn pass only the typed text.
+MEMORY_STANDING = "memory_standing"
 _PATH = "/memories"
 
 
@@ -254,6 +257,7 @@ def source_free(memories: Sequence[RecalledMemory]) -> list[RecalledMemory]:
 
 __all__ = [
     "MEMORY_PACKET",
+    "MEMORY_STANDING",
     "MEMORY_UNAVAILABLE_NOTICE",
     "RECALLED_EVENT",
     "NodeMemorySource",

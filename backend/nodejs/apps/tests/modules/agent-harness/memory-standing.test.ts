@@ -1,0 +1,208 @@
+/**
+ * Memory v2 F (`HARNESS_MEMORY_STANDING`): nothing a run proposes is pushed into a later run before its person has
+ * seen it. Settlement holds every run's proposal for review; a memory whose owner's correction waits is no longer
+ * served; a held, unauthorised or erased memory is never given; an outage never reads as "nothing to hold".
+ */
+import { expect } from 'chai';
+import { InMemoryMemoryStore } from '../../../src/modules/agent-harness/adapters/in-memory-memory-store';
+import { InMemoryRecordReadAccess } from '../../../src/modules/agent-harness/adapters/in-memory-record-access';
+import {
+  MemoryService,
+  type MemoryServiceOptions,
+} from '../../../src/modules/agent-harness/application/memory-service';
+import { SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
+import type { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
+import type {
+  MemoryEntry,
+  MemoryPolicy,
+} from '../../../src/modules/agent-harness/domain/memory';
+import type { TurnLabel } from '../../../src/modules/agent-harness/domain/turn-labels';
+import { memoryFixture } from './support/memory-store-contract';
+
+const ORG = 'org-standing';
+const RUN = {
+  orgId: ORG,
+  runId: 'run-f',
+  actorId: 'alice',
+  sessionId: 'ses-f',
+} as HarnessRun;
+const CLEAN: TurnLabel = {
+  complete: true,
+  sources: [],
+  integrity: 'first_party',
+};
+
+describe('memory v2 F: the standing layer is shown to its person first', () => {
+  let store: InMemoryMemoryStore;
+  let records: InMemoryRecordReadAccess;
+  let policy: MemoryPolicy;
+
+  const serviceWith = (
+    holdForPerson: boolean,
+    overrides: Partial<MemoryServiceOptions> = {},
+  ): MemoryService =>
+    new MemoryService({
+      chats: { readByOthers: async () => false },
+      store,
+      settings: { read: async () => policy },
+      access: new SharedCitationService(records),
+      runs: {
+        readClaimSubject: async () => null,
+        readEnding: async () => null,
+      },
+      journal: { runEvents: async () => [], unnamedReads: async () => false },
+      holdForPerson,
+      now: () => 9_000,
+      ...overrides,
+    });
+
+  const seed = async (
+    overrides: Partial<MemoryEntry>,
+  ): Promise<MemoryEntry> => {
+    const entry = memoryFixture({
+      orgId: ORG,
+      ownerId: 'alice',
+      sessionId: RUN.sessionId,
+      ...overrides,
+    });
+    await store.propose(entry);
+    return entry;
+  };
+  const pending = (overrides: Partial<MemoryEntry> = {}) =>
+    seed({ runId: RUN.runId, status: 'pending', label: null, ...overrides });
+  const given = async (service: MemoryService): Promise<string[]> =>
+    (
+      await service.admission({
+        orgId: ORG,
+        actorId: 'alice',
+        authorization: 'Bearer alice',
+        sessionId: RUN.sessionId,
+      })
+    )?.recalled.map((m) => m.memoryId) ?? [];
+  const statusOf = async (memoryId: string) =>
+    (await store.get(ORG, memoryId))?.status;
+
+  beforeEach(() => {
+    store = new InMemoryMemoryStore();
+    records = new InMemoryRecordReadAccess();
+    policy = { mode: 'user', review: 'auto' };
+  });
+
+  it('a directive and a fact a first-party turn proposed wait for the person; without the switch they are kept as before', async () => {
+    const directive = await pending({ kind: 'preference' });
+    const fact = await pending({ kind: 'fact', content: 'Works on billing.' });
+    const held = serviceWith(true);
+    await held.settleRun(RUN, CLEAN);
+    expect(await statusOf(directive.memoryId)).to.equal('proposed');
+    expect(await statusOf(fact.memoryId)).to.equal('proposed');
+    // The answer's chip says "waiting for your review" for both.
+    expect(await held.savedInTurn(RUN)).to.deep.equal({
+      saved: 0,
+      waiting: 2,
+      settling: 0,
+    });
+
+    const before = await pending({
+      runId: 'run-off',
+      content: 'Prefers tables.',
+    });
+    await serviceWith(false).settleRun({ ...RUN, runId: 'run-off' }, CLEAN);
+    expect(await statusOf(before.memoryId)).to.equal('accepted');
+  });
+
+  it('a held directive is never given to a run; once the person accepts it, it is', async () => {
+    const service = serviceWith(true);
+    const directive = await pending();
+    await service.settleRun(RUN, CLEAN);
+    expect(await given(service)).to.deep.equal([]);
+    await service.reviewOwn(
+      { orgId: ORG, userId: 'alice', authorization: 'Bearer alice' },
+      directive.memoryId,
+      'accepted',
+    );
+    expect(await given(service)).to.deep.equal([directive.memoryId]);
+  });
+
+  it("nothing unauthorised is served: another person's directive, one drawn from a record the person cannot read, a pending one", async () => {
+    const service = serviceWith(true);
+    const own = await seed({ content: 'Prefers short answers.' });
+    await seed({ ownerId: 'bob', content: 'Prefers French.' });
+    await seed({
+      content: 'Prefers the format in the policy doc.',
+      label: {
+        complete: true,
+        sources: [{ kind: 'indexed', recordId: 'r-secret' }],
+      },
+    });
+    await seed({ status: 'pending', label: null, content: 'Prefers emoji.' });
+    expect(await given(service)).to.deep.equal([own.memoryId]);
+  });
+
+  it('a directive whose correction from its owner waits is withdrawn until the person decides; rejecting it brings it back', async () => {
+    const service = serviceWith(true);
+    const old = await seed({ content: 'Always answer in French.' });
+    const correction = await pending({
+      content: 'Answer in English.',
+      replaces: old.memoryId,
+    });
+    await service.settleRun(RUN, CLEAN);
+    expect(await statusOf(correction.memoryId)).to.equal('proposed');
+    expect(await given(service)).to.deep.equal([]);
+    // Without the switch the old one is still served while a correction waits (it would be kept at once anyway).
+    expect(await given(serviceWith(false))).to.deep.equal([old.memoryId]);
+    await service.reviewOwn(
+      { orgId: ORG, userId: 'alice', authorization: 'Bearer alice' },
+      correction.memoryId,
+      'rejected',
+    );
+    expect(await given(service)).to.deep.equal([old.memoryId]);
+  });
+
+  it("another person's waiting correction withdraws nothing of alice's", async () => {
+    const service = serviceWith(true);
+    const mine = await seed({ content: 'Prefers short answers.' });
+    await seed({
+      ownerId: 'bob',
+      status: 'proposed',
+      replaces: mine.memoryId,
+      content: 'x',
+    });
+    expect(await given(service)).to.deep.equal([mine.memoryId]);
+  });
+
+  it('a policy that cannot be read leaves the directive pending: an outage is never "nothing to hold" or "keep it"', async () => {
+    const directive = await pending();
+    const failing = serviceWith(true, {
+      settings: {
+        read: async () => {
+          throw new Error('kv down');
+        },
+      },
+    });
+    let failed = false;
+    try {
+      await failing.settleRun(RUN, CLEAN);
+    } catch {
+      failed = true;
+    }
+    expect(failed).to.equal(true);
+    expect(await statusOf(directive.memoryId)).to.equal('pending');
+  });
+
+  it('erasing the conversation a directive was learned in removes it, accepted after review or still waiting', async () => {
+    const service = serviceWith(true);
+    const accepted = await pending({ content: 'Prefers short answers.' });
+    const waiting = await pending({ content: 'Prefers tables.' });
+    await service.settleRun(RUN, CLEAN);
+    await service.reviewOwn(
+      { orgId: ORG, userId: 'alice', authorization: 'Bearer alice' },
+      accepted.memoryId,
+      'accepted',
+    );
+    expect(await given(service)).to.deep.equal([accepted.memoryId]);
+    expect(await store.eraseSession(ORG, RUN.sessionId)).to.equal(2);
+    expect(await store.get(ORG, accepted.memoryId)).to.equal(null);
+    expect(await store.get(ORG, waiting.memoryId)).to.equal(null);
+    expect(await given(service)).to.deep.equal([]);
+  });
+});

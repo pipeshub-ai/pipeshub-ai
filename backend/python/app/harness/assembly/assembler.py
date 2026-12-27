@@ -154,7 +154,11 @@ from app.harness.labels import (
     spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
-from app.harness.memories import MEMORY_PACKET, MEMORY_UNAVAILABLE_NOTICE
+from app.harness.memories import (
+    MEMORY_PACKET,
+    MEMORY_STANDING,
+    MEMORY_UNAVAILABLE_NOTICE,
+)
 from app.harness.memory_asks import memory_asks
 from app.harness.plugin_metrics import read_cache_metrics
 from app.harness.presentation import PipesHubPresenter
@@ -246,6 +250,7 @@ from harness_core.memories.packet import (
     PacketContextShaper,
     RoutedNoteResolver,
 )
+from harness_core.memories.standing import StandingGuard
 from harness_core.provenance.ledger import (
     ProvenanceFeed,
     ProvenanceLedger,
@@ -1161,6 +1166,7 @@ class PipesHubRuntimeAssembler:
                 child=claim.spec.run_kind == "child" or run.sub_agent is not None,
                 fired=getattr(claim, "trigger_context", None) is not None,
                 log=log,
+                typed_only=claim.journal_accepts(MEMORY_STANDING),
             )),
         ]
         composed = _compose(
@@ -1974,7 +1980,14 @@ def run_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> _RunMemory
         log.warning("memory.unavailable", reason="memory_unavailable", detail="no_memory_route")
         return None
     scopes = tuple(cast("MemoryScope", scope) for scope in pin.write_scopes if scope in MEMORY_SCOPES)
-    return _RunMemory(claim.memories, bool(pin.recalled), scopes, resolve_zone(run.timezone))
+    source: MemorySource = claim.memories
+    if claim.journal_accepts(MEMORY_STANDING):
+        # Memory v2 F: no person typed a child's or a fired run's message, so it writes no directive.
+        typed_by_person = claim.spec.run_kind != "child" and run.sub_agent is None and (
+            getattr(claim, "trigger_context", None) is None
+        )
+        source = StandingGuard(source, run.query if typed_by_person else None)
+    return _RunMemory(source, bool(pin.recalled), scopes, resolve_zone(run.timezone))
 
 
 def _context_host(
