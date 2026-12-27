@@ -224,6 +224,35 @@ async def test_a_limit_a_deadline_set_in_a_released_block_stays_in_force(read_on
     assert _limits(con) == [1_000]
 
 
+@pytest.mark.parametrize(("sql", "args", "known"), [
+    ("SELECT set_config('statement_timeout', '10s', true)", (), 10_000),
+    ("SELECT set_config('jit', 'off', true), set_config('statement_timeout', $2, true)", ("x", "1500"), 1_500),
+    ("SELECT set_config('statement_timeout', '2min', true)", (), 120_000),
+    ("SELECT set_config('statement_timeout', '0', true)", (), None),
+    ("SELECT set_config('statement_timeout', '1h', true)", (), None),
+    ("SELECT set_config('statement_timeout', '1s' || $1, true)", ("0",), None),
+    ("SELECT set_config('statement_timeout', least($1::bigint, 90000)::text, true)", (1,), None),
+    ("SELECT set_config('statement_timeout', '1s', true), set_config('statement_timeout', '9s', true)", (), None),
+    ("SET LOCAL statement_timeout = 9000", (), None),
+    ("RESET statement_timeout", (), None),
+    ("SELECT current_setting('statement_timeout')", (), 5_000),
+])
+async def test_a_unit_knows_the_limit_its_own_statement_set_or_that_it_does_not_know(sql: str, args: tuple, known: int | None) -> None:
+    """An unknown limit costs a deadline one round trip; a wrong one would let a statement run past it."""
+    from app.core.db import DbConfig
+    from app.core.db.uow import _DEADLINE_SQL, Tx
+    from app.services.vector_db.pgvector.dense import _CHECK_BUDGET
+
+    con = _Con()
+    tx = Tx(con, KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db")), klass="read", idempotent=True, request_id="r")  # type: ignore[arg-type]
+    tx.statement_limit_ms = 5_000
+    await tx.execute(sql, *args)
+    assert tx.statement_limit_ms == known
+    for lowers in (_DEADLINE_SQL, _CHECK_BUDGET):
+        await tx.execute(lowers, 100)
+        assert tx.statement_limit_ms == known
+
+
 async def test_a_postgres_statement_outside_a_deadline_sends_nothing_more() -> None:
     from app.core.db import DbConfig
     from app.core.db.uow import Tx

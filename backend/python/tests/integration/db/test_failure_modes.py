@@ -29,6 +29,7 @@ from app.core.db import (
     UowUsageError,
     notify,
 )
+from app.services.graph_db.postgres.kg import hierarchy, net
 from app.utils.store_deadline import store_deadline
 
 if TYPE_CHECKING:
@@ -204,10 +205,11 @@ async def test_a_slow_statement_after_an_undone_block_ends_at_the_units_own_limi
     db = await make("indexing", pool_max=1)
     with as_org(ORGS[0]), store_deadline(time.monotonic() + 60):
         with pytest.raises(DbTimeout):
-            async with db.uow(write=write, timeout_ms=400) as tx:
+            async with db.uow(write=write, timeout_ms=800, pool_wait_ms=30_000) as tx:
+                own = await _limit_ms(tx)
                 pid = await tx.fetchval("SELECT pg_backend_pid()")
                 await _undone(tx, how, body=_OWN_LIMIT)
-                assert await _limit_ms(tx) == tx.statement_limit_ms == 400
+                assert await _limit_ms(tx) == tx.statement_limit_ms == own <= 800
                 await tx.execute("SELECT pg_sleep(3)")
         async with db.uow() as tx:
             assert await tx.fetchval("SELECT pg_backend_pid()") == pid
@@ -217,12 +219,13 @@ async def test_a_slow_statement_after_an_undone_block_ends_at_the_units_own_limi
 async def test_nested_undone_blocks_give_the_units_limit_back(env, make, how, write) -> None:
     db = await make("indexing")
     with as_org(ORGS[0]), store_deadline(time.monotonic() + 60):
-        async with db.uow(write=write, timeout_ms=5_000) as tx:
+        async with db.uow(write=write, timeout_ms=5_000, pool_wait_ms=30_000) as tx:
+            own = await _limit_ms(tx)
             async with tx.savepoint("s_outer", discard=True):
                 await tx.execute("SELECT set_config('statement_timeout', '900ms', true)")
                 await _undone(tx, how, "s_inner", _OWN_LIMIT)
                 assert await _limit_ms(tx) == 900      # the outer block's own, which the inner one's rollback puts back
-            assert await _limit_ms(tx) == tx.statement_limit_ms == 5_000
+            assert await _limit_ms(tx) == tx.statement_limit_ms == own <= 5_000
 
 
 @_undone_blocks
@@ -260,6 +263,33 @@ async def test_a_deadline_never_raises_a_shorter_limit_a_block_set(env, make) ->
             await tx.execute(_OWN_LIMIT)
             with store_deadline(time.monotonic() + 5):      # nearer than the unit's limit, further than the block's
                 assert await _limit_ms(tx) == 150
+
+
+_RAISES = [
+    pytest.param(net.SAMPLE_LIMITS, (), id="sample"), pytest.param(hierarchy.SAMPLE_WALK, (), id="hierarchy-sample"),
+    pytest.param(net.CHUNK_PROFILE, (net.VERIFY_TIMEOUT,), id="verify"), pytest.param("SET LOCAL statement_timeout = '20s'", (), id="set-local"),
+    pytest.param("SELECT set_config('statement_timeout', '0', true)", (), id="no-limit"),
+]
+
+
+@pytest.mark.parametrize(("sql", "args"), _RAISES)
+@pytest.mark.parametrize("undone", [None, "error", "discard"])
+@pytest.mark.parametrize("write", [False, True])
+async def test_a_deadline_holds_a_unit_that_raised_its_own_limit(env, make, write, undone, sql, args) -> None:
+    """Raised before the deadline, with or without an undone block after it, and raised again inside: every next statement gets the time left."""
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(write=write, timeout_ms=5_000, pool_wait_ms=30_000) as tx:
+            await tx.execute(sql, *args)
+            raised = await _limit_ms(tx)
+            assert raised == 0 or raised > 7_000
+            if undone:
+                await _undone(tx, undone, body=_OWN_LIMIT)
+                assert await _limit_ms(tx) == raised
+            with store_deadline(time.monotonic() + 7):      # further away than the limit the unit began with, nearer than the raised one
+                assert 0 < await _limit_ms(tx) <= 7_000
+                await tx.execute(sql, *args)
+                assert 0 < await _limit_ms(tx) <= 7_000
 
 
 async def test_statements_cannot_rebind_the_unit_or_use_raw_savepoints_in_the_lint(env, make) -> None:

@@ -330,7 +330,7 @@ class Tx:
         self.access_known: Any = None  # the node info the check running in this unit has read (access._known), while it runs
         self.settings: Mapping[str, str] | None = None  # the ``settings`` the unit started under, until the read they are for ends (kg.reader.seeks)
         self.owed: tuple[str, tuple[object, ...]] | None = None  # puts planner settings back: sent before the next statement, never when the unit ends first
-        self.statement_limit_ms: int | None = None  # the statement_timeout in force: what the unit began with, or a deadline lowered it to
+        self.statement_limit_ms: int | None = None  # the statement_timeout in force, never less than the server's; None when unknown (a deadline then sets it)
         self._open = True
 
     @staticmethod
@@ -392,6 +392,8 @@ class Tx:
         if threshold and (time.perf_counter() - t0) * 1000 >= threshold:
             self._record(op, site, t0)
         self._verify_in_transaction()
+        if text.sets_limit is not None:      # a savepoint's prelude included: a deadline compares with the limit really in force
+            self.statement_limit_ms = _limit_set(text.sets_limit, args if op != "executemany" else ())
         if not internal:
             self.completed += 1
         return result
@@ -566,6 +568,7 @@ class _Text(NamedTuple):
     on_graph: bool  # it names the graph schema: a graph call for the metrics
     writes: bool | None  # what _writes answers for a fetch of it
     site: str
+    sets_limit: str | int | None  # the statement_timeout it sets: its text, the number of its parameter, "" when unreadable; None: it raises none
 
 
 def _refusal(sql: str) -> str | None:
@@ -576,6 +579,33 @@ def _refusal(sql: str) -> str | None:
     if any(_SQL_PREPARE.match(" ".join(st.lower().split())) for st in _SQL_NOISE.sub(" ", sql).split(";")):
         return "SQL-level PREPARE, EXECUTE and DEALLOCATE are not allowed inside a unit"
     return None
+
+
+_SETS_LIMIT = re.compile(r"set_config\s*\(\s*'statement_timeout'\s*,\s*(?:'([^']*)'\s*,|\$(\d+)\s*,)?"
+                         r"|\b(?:re)?set\s+(?:(?:local|session)\s+)?statement_timeout\b", re.I)
+# the forms that only lower it (_DEADLINE_SQL's): the limit known before them still is an upper bound
+_LOWERS_LIMIT = re.compile(r"set_config\s*\(\s*'statement_timeout'\s*,\s*least\(\$\d+::bigint,\s*coalesce\(nullif\(\(extract\(epoch FROM "
+                           r"current_setting\('statement_timeout'\)", re.I)
+_LIMIT_VALUE = re.compile(r"\s*(\d+)\s*(ms|s|min)?\s*")
+_LIMIT_UNIT_MS = {None: 1, "ms": 1, "s": 1000, "min": 60_000}
+
+
+def _sets_limit(sql: str) -> str | int | None:
+    found = list(_SETS_LIMIT.finditer(_LOWERS_LIMIT.sub(" ", sql)))
+    if not found:
+        return None
+    text, param = found[0].groups()
+    if len(found) > 1 or (text is None and param is None):
+        return ""
+    return text if text is not None else int(param)
+
+
+def _limit_set(sets: str | int, args: Sequence[object]) -> int | None:
+    """The limit in ms that a statement with ``_Text.sets_limit`` put in force; None when it cannot be read, or is 0 (no limit)."""
+    if isinstance(sets, int):
+        sets = str(args[sets - 1]) if sets <= len(args) else ""
+    m = _LIMIT_VALUE.fullmatch(sets)
+    return int(m[1]) * _LIMIT_UNIT_MS[m[2]] or None if m else None
 
 
 # The regex passes above cost about a tenth of a listing's event-loop time when run per statement, and the texts repeat: they are kept per
@@ -590,7 +620,8 @@ def _text_memo(sql: str) -> _Text:
 
 
 def _judge(sql: str) -> _Text:
-    return _Text(_refusal(sql), bool(_GRAPH_DML.search(_SQL_NOISE.sub(" ", sql))), _on_graph(sql), _writes("fetch", sql), _site(sql))
+    return _Text(_refusal(sql), bool(_GRAPH_DML.search(_SQL_NOISE.sub(" ", sql))), _on_graph(sql), _writes("fetch", sql), _site(sql),
+                 _sets_limit(sql))
 
 
 def _text(sql: str) -> _Text:
