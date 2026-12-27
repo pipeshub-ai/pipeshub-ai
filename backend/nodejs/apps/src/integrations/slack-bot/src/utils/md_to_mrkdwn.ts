@@ -397,7 +397,7 @@ export function markdownToText(md: string): string {
   s = s.replace(/~~(.*?)~~/g, "$1"); // strikethrough
 
   // 14) Tables: remove separator lines and convert pipes to " | "
-  s = s.replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*$/gm, ""); // header separator row like |---|---|
+  s = s.replace(/^\s*(?:\|\s*)?:?-+:?\s*\|(?:\s*:?-+:?\s*\|)*\s*$/gm, ""); // header separator row like |---|---|
   s = s.replace(/\|/g, " | ");
 
   // 15) Remove any remaining HTML tags
