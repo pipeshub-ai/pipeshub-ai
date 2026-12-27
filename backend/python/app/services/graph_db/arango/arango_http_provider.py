@@ -3065,9 +3065,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 with expecting(ARANGO_CONFLICT):      # the answer while another transaction holds a lock: waited out here
                     held = await self.http_client.execute_aql(f"{_lock_docs_aql('@orgs', '@apps')}\n            RETURN APPEND(lock_orgs, lock_apps)",
                                                               {"orgs": orgs, "apps": apps}, txn_id=txn)
-            except Exception as exc:
-                with contextlib.suppress(Exception):      # it wrote nothing; an abort that fails leaves it to the server's idle timeout
-                    await self.http_client.abort_transaction(txn)
+            except BaseException as exc:      # a cancelled caller too: left open, it would hold its locks until the server drops it
+                await asyncio.shield(self._abort_quietly(txn))
+                if not isinstance(exc, Exception):
+                    raise
                 if not _is_write_conflict(exc) or time.monotonic() + delay > deadline:
                     self._said_lock_wait(began, len(lost), taken=False)
                     raise
@@ -3109,9 +3110,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 await self.commit_transaction(txn)
                 self._said_lock_wait(began, 0, taken=True)
                 return result
-            except Exception as exc:
-                with contextlib.suppress(Exception):
-                    await self.rollback_transaction(txn)
+            except BaseException as exc:      # a cancelled request too, as in _begin_holding
+                self._forget_held(txn)
+                await asyncio.shield(self._abort_quietly(txn))
+                if not isinstance(exc, Exception):
+                    raise
                 if not _is_write_conflict(exc) or time.monotonic() + delay > began + wait_seconds:
                     self._said_lock_wait(began, 0, taken=False)
                     raise

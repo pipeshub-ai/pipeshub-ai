@@ -8,6 +8,7 @@ and ``test_arango_stale_grant_writer_real_backend.py``; these pin the statements
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
@@ -245,3 +246,39 @@ async def test_a_conditional_write_of_a_record_stays_one_statement_of_its_own(pr
     provider.http_client.execute_aql = AsyncMock(side_effect=[HELD, ["a1"]])
     assert await _mark_deleting(provider, "records") == ["a1"]
     provider.http_client.begin_transaction.assert_not_awaited()
+
+
+class _Hangs:
+    """A server call that is still open when its caller is cancelled."""
+
+    def __init__(self) -> None:
+        self.reached = asyncio.Event()
+
+    async def __call__(self, *_: object, **__: object) -> None:
+        self.reached.set()
+        await asyncio.Event().wait()
+
+
+async def _cancelled_at(hangs: _Hangs, work_: asyncio.Task) -> None:
+    await hangs.reached.wait()
+    work_.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await work_
+
+
+@pytest.mark.parametrize("step", ["execute_aql", "commit_transaction"])
+async def test_a_cancelled_conditional_write_of_an_app_ends_its_transaction(provider: ArangoHTTPProvider, step: str) -> None:
+    """The request is gone, but the document stays locked for everyone until the server drops the transaction."""
+    hangs = _Hangs()
+    setattr(provider.http_client, step, hangs)
+    await _cancelled_at(hangs, asyncio.create_task(_mark_deleting(provider)))
+    provider.http_client.abort_transaction.assert_awaited_once_with("t1")
+    provider.http_client.begin_transaction.assert_awaited_once()
+
+
+async def test_a_begin_cancelled_while_it_takes_the_lost_locks_ends_its_transaction(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = hangs = _Hangs()
+    with retried_work():
+        module._LOCKS_LOST.set((work(), frozenset({"apps/a1"})))
+        await _cancelled_at(hangs, asyncio.create_task(provider.begin_transaction(["records"], WRITE)))
+    provider.http_client.abort_transaction.assert_awaited_once_with("t1")
