@@ -20,6 +20,7 @@ import {
   StoredId,
 } from '../types/conversation.interfaces';
 import { AppConfig } from '../../tokens_manager/config/config';
+import { isThreadTurn } from '../services/conversation/http/thread-turn';
 import { conversationGrantOf } from '../services/conversation/http/conversation-context';
 import {
   inShortTransaction,
@@ -205,33 +206,34 @@ export async function plainFollowUpContext(
     String(conversation.orgId),
   );
   const [{ history, sourcesGiven }, project] = await Promise.all([
-    deps.feed
-      .historyBefore(conversation._id, userRow.seq, {
-        orgId: String(conversation.orgId),
-        withLabels: true,
-      })
-      .then(async (rows) => {
-        // What the stored history read (FG2): every row before the question, as regenerate reads it.
-        label = historyLabel(rows);
-        const given = await historyForSender(deps, turn, rows);
-        return {
-          history: given,
-          sourcesGiven: await givenWithPicks(
-            deps.appConfig,
-            sender,
-            userRow.appliedFilters,
-            sourcesGivenBy(sender, rows, given, {
-              ownerId: String(conversation.userId),
-              ...(isAgents && { agentKey }),
-              ...(agentChat && { agentChat }),
-            }),
-            {
-              agentChat,
-              sent: searchedScopeOf(req?.body as Record<string, unknown>),
-            },
-          ),
-        };
-      }),
+    (isThreadTurn(req)
+      ? Promise.resolve([])
+      : deps.feed.historyBefore(conversation._id, userRow.seq, {
+          orgId: String(conversation.orgId),
+          withLabels: true,
+        })
+    ).then(async (rows) => {
+      // What the stored history read (FG2): every row before the question, as regenerate reads it.
+      label = historyLabel(rows);
+      const given = await historyForSender(deps, turn, rows);
+      return {
+        history: given,
+        sourcesGiven: await givenWithPicks(
+          deps.appConfig,
+          sender,
+          userRow.appliedFilters,
+          sourcesGivenBy(sender, rows, given, {
+            ownerId: String(conversation.userId),
+            ...(isAgents && { agentKey }),
+            ...(agentChat && { agentChat }),
+          }),
+          {
+            agentChat,
+            sent: searchedScopeOf(req?.body as Record<string, unknown>),
+          },
+        ),
+      };
+    }),
     loadProjectForSession(
       conversation.orgId.toString(),
       conversation.userId.toString(),

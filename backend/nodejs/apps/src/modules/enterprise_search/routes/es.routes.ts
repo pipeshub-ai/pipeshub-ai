@@ -1,3 +1,4 @@
+import { threadTurn } from '../services/conversation/http/thread-turn';
 import { requireChatCompareEnabled } from '../utils/chat-compare-feature';
 import {
   chooseCompare,
@@ -663,6 +664,7 @@ export function createConversationalRouter(container: Container): Router {
     defaultChatModel,
     ...firstSend,
     guards.caller(),
+    threadTurn,
     slackChatRun,
     legacyChatTurn,
     streamChatInternal(appConfig, turnDeps),
@@ -762,6 +764,7 @@ export function createConversationalRouter(container: Container): Router {
       ),
     ),
     defaultChatModel,
+    threadTurn,
     slackChatRun,
     legacyChatTurn,
     guards.authorize('send', 'chat'),
@@ -1535,6 +1538,7 @@ export function createAgentConversationalRouter(container: Container): Router {
       ),
     ),
     agentModel,
+    threadTurn,
     slackAgentRun,
     legacyAgentTurn,
     guards.authorize('send', 'agent'),
@@ -1561,6 +1565,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     agentModel,
     ...firstSend,
     guards.caller(),
+    threadTurn,
     slackAgentRun,
     legacyAgentTurn,
     streamAgentConversationInternal(appConfig, turnDeps, keyValueStoreService),

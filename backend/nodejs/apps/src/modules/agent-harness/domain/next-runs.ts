@@ -4,7 +4,11 @@
  * the other person's. It is kept as the admission it was decided to be, and
  * admitted as its sender when the active run ends.
  */
-import type { AdmitRunCommand, QueuedNextRun } from './admission';
+import {
+  type AdmitRunCommand,
+  pinnedByHost,
+  type QueuedNextRun,
+} from './admission';
 import type { HarnessRun } from './execution';
 
 /** A message waiting for the session's active run to end. */
@@ -48,12 +52,16 @@ export interface NextRunEraser {
   dropNextRuns(orgId: string, sessionId: string): Promise<number>;
 }
 
-/** Whether a message to a session whose active run is `active` waits as a next run. */
+/**
+ * Whether a message to a session whose active run is `active` waits as a next run: another person's run, or one whose
+ * host chose what it is given (`pinnedByHost`), which a message sent to the chat is no part of.
+ */
 export const waitsAsNextRun = (
-  active: Pick<HarnessRun, 'actorId'>,
+  active: Pick<HarnessRun, 'actorId' | 'requires' | 'historyWithheld'>,
   command: Pick<AdmitRunCommand, 'actorId' | 'nextRunId'>,
 ): boolean =>
-  command.nextRunId === undefined && active.actorId !== command.actorId;
+  command.nextRunId === undefined &&
+  (active.actorId !== command.actorId || pinnedByHost(active));
 
 export const nextRunIdempotencyKey = (id: string): string => `next-run:${id}`;
 
