@@ -189,7 +189,7 @@ describe('LicenseBanners', () => {
     });
     show(<LicenseBanners />);
     expect(screen.getByText(/2 company-wide connectors are limited/)).toBeTruthy();
-    expect(screen.getByText(/can open only what they could already open\. Nobody can open the content of a connector added without a key/)).toBeTruthy();
+    expect(screen.getByText(/can open only what they could already open\. If such a connector was added without a key, nobody can open its content/)).toBeTruthy();
     expect(screen.getByText(/Nothing was deleted/)).toBeTruthy();
   });
 
