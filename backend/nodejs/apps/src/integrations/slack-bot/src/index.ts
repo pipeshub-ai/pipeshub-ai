@@ -128,7 +128,7 @@ interface TypedSlackContext {
 
 /** Mid-stream: hide normalized record citation links (final message rewrites them). */
 const INLINE_RECORD_CITATION_LINK_PATTERN =
-  /\[(\d+)\]\(([^)]*?\/record\/[^)]*?)\)/g;
+  /\[(\d+)\]\((?=([^)]*?\/record\/))\2[^)]*\)/g;
 
 async function buildThreadContextualQuery(
   query: string,

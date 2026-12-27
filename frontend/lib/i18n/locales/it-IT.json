@@ -10169,6 +10169,7 @@
       "unavailable": "PipesHub non è riuscito ad avviarla in tempo",
       "templateMissing": "il suo prompt non esiste più",
       "catchUpSkip": "persa mentre PipesHub era inattivo",
+      "cronUnreadable": "non è stato più possibile leggere la sua pianificazione; ricreala per impostare un nuovo orario",
       "byActor": "messa in pausa dal suo proprietario",
       "byAdmin": "messa in pausa da un amministratore",
       "other": "PipesHub ha rifiutato questa esecuzione"

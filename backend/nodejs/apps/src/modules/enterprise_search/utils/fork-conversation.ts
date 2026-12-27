@@ -59,6 +59,7 @@ import {
   referenceIdsOf,
   sourceIdsOf,
   turnLabelMayLack,
+  type CopiedMemories,
   withMemoryWord,
   withoutOthersSteps,
 } from './viewer-redaction';
@@ -918,6 +919,7 @@ export async function copySessionUpToMessage(
     );
     messageCount += rows.length;
   };
+  const memories: CopiedMemories = {};
   try {
     let afterSeq: number | undefined;
     for (;;) {
@@ -941,6 +943,7 @@ export async function copySessionUpToMessage(
       const batch = await withMemoryWord(
         orgId,
         await withLabelFields(page, orgId, repo),
+        memories,
       ).catch((error: unknown) => {
         throw error instanceof CopyUncheckedError
           ? new ServiceUnavailableError(FORK_UNCHECKED)

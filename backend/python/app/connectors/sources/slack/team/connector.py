@@ -2965,7 +2965,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 org_id=self.data_entities_processor.org_id,
                 record_name=unfurl.get("title") or url[:100],
                 record_type=RecordType.LINK,
-                external_record_id=hashlib.md5(url.encode()).hexdigest(),
+                external_record_id=hashlib.md5(url.encode(), usedforsecurity=False).hexdigest(),
                 # A link in a thread reply sits in the thread group with its message.
                 external_record_group_id=parent.external_record_group_id or ctx.channel_id,
                 record_group_id=parent.record_group_id or ctx.channel_groups_map.get(ctx.channel_id),
@@ -3590,7 +3590,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         processor = self.data_entities_processor
         children = await processor.get_records_by_parent(self.connector_id, record.external_record_id)
         live_links = {
-            hashlib.md5(url.encode()).hexdigest()
+            hashlib.md5(url.encode(), usedforsecurity=False).hexdigest()
             for m in live_msgs for url in self._extract_urls(m.get("text", ""))
         }
         for child in children:

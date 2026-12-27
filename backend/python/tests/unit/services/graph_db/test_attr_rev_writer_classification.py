@@ -14,6 +14,7 @@ from app.services.graph_db.neo4j.neo4j_provider import (
     _RECORD_TYPE_COLLECTIONS,
     collection_to_label,
 )
+from tests.support.function_sources import segment, split_lines
 from tests.unit.connectors.graph_provider_classes import (
     HARMLESS,
     PATCH,
@@ -114,10 +115,11 @@ def test_a_writer_that_takes_a_node_collection_is_a_node_writer_or_says_why_not(
 def _functions(source: str) -> list[tuple[str, str, set[str]]]:
     """``(name, source without its docstring and comments, names it uses)``: the source, so an f-string keeps ``{label}``."""
     tree = ast.parse(source)
+    lines = split_lines(source)
     out = []
     for fn in ast.walk(tree):
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            text = ast.get_source_segment(source, fn) or ""
+            text = segment(lines, fn)
             doc = ast.get_docstring(fn, clean=False)
             if doc:
                 text = text.replace(doc, "", 1)
