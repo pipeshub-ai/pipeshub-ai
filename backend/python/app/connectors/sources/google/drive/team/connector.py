@@ -261,6 +261,9 @@ PLACES_LISTED = "places_listed"
 # the feed just removed, so the next run reads the same changes once more: until the listing ended, each run saves the
 # page token the one before it reached, and here its own.
 FEED_READ_TO = "feed_read_to"
+# On a person's checkpoint: the runs in a row, below MAX_UNRECOGNISED_403_RUNS, in which a folder above a selected one could
+# not be read for now. No listing or feed has it, so each next run reads those folders again.
+ANCESTORS_UNREAD = "ancestors_unread"
 # On a user's checkpoint: read the files shared with them again before the token moves on (a drive's limits changed).
 RESEED_SHARED_WITH_ME = "reseed_shared_with_me"
 # On a checkpoint: items its listing failed to read, read again by id on later runs until each one succeeds, so a
@@ -586,8 +589,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._manager_sources: dict[str, GoogleDriveDataSource] = {}
         # (item id, None for a member of its drive, else the reader): the item's list read as a Manager, this run.
         self._manager_reads: dict[tuple[str, str | None], tuple | None] = {}
-        # Per run: item id -> its folder as a drive member who is shown it sees it; None when nobody asked is.
-        # An item's drive, its folder as last seen in this run, and whether someone was asked for it.
+        # Per run and item: its drive, its folder as last seen in this run, and whether someone was asked for it.
         self._manager_parents: dict[str, tuple[str, list[str] | None, bool]] = {}
         self._manager_read_locks: dict[tuple[str, str | None], asyncio.Lock] = {}
         # This run: drives listed again once (STAND_IN_CLEANUP_SYNC_POINT_KEY), and per drive the folders that turned
@@ -710,9 +712,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._run_started_at = 0
         # Folders above a selected one this run failed to read: no checkpoint keeps them.
         self._unread_ancestor_ids: dict[str, set[str]] = {}
-        # This run: whether a checkpoint without PLACES_LISTED owes a listing, and the people with a listing that ended.
+        # This run: whether a checkpoint without PLACES_LISTED owes a listing, and the people beside whose sync the folders
+        # above the selected ones are read, with their ANCESTORS_UNREAD: a listing of theirs ended, or some were unread.
         self._owes_listings = False
-        self._listed_this_run: set[str] = set()
+        self._reads_ancestors: dict[str, int] = {}
 
     async def init(self) -> bool:
         """Initialize the Google Drive enterprise connector with service account credentials and services."""
@@ -897,14 +900,25 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
     def _owes_listing(self, sync_point: dict | None) -> bool:
         return self._owes_listings and bool(sync_point) and not sync_point.get(PLACES_LISTED)
 
-    async def _list_again_for_unread_ancestors(self) -> None:
-        """A folder above a listed one that nobody could read for now is in no listing of the connector, and is read
-        only beside one: whoever's listing led to it lists their own Drive again next run."""
-        emails = {e for file_id, who in self._unread_ancestor_ids.items() if file_id not in self._sync_ledger.seen for e in who}
+    async def _note_unread_ancestors(self) -> None:
+        """Whose next run reads the folders above the selected ones again (``ANCESTORS_UNREAD``): one was unread beside
+        their sync, and nobody else read it."""
+        unread = {e for file_id, who in self._unread_ancestor_ids.items() if file_id not in self._sync_ledger.seen for e in who}
         for user in self.synced_users:
-            if (user.email or "").lower() in emails & self._listed_this_run:
+            email = (user.email or "").lower()
+            before = self._reads_ancestors.get(email)
+            if before is None:
+                continue
+            runs = before + 1 if email in unread else 0
+            if runs >= MAX_UNRECOGNISED_403_RUNS:
+                runs = 0
+                self.logger.warning(
+                    f"A folder above a selected one could not be read in {MAX_UNRECOGNISED_403_RUNS} runs in a row; the next "
+                    "full sync reads it again"
+                )
+            if runs != before:
                 await self.drive_delta_sync_point.update_sync_point(
-                    generate_record_sync_point_key(RecordType.DRIVE.value, "users", user.source_user_id), {PLACES_LISTED: False}
+                    generate_record_sync_point_key(RecordType.DRIVE.value, "users", user.source_user_id), {ANCESTORS_UNREAD: runs}
                 )
 
     full_sync_deletes_unseen = True
@@ -997,7 +1011,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._sharing_read = set()
         self._holder_sources = {}
         self._listed_to_end = set()
-        self._listed_this_run = set()
+        self._reads_ancestors = {}
+        # Without access to copy, no place is written either; when that changes, a full sync lists everything.
         self._owes_listings = not await self._copies_no_source_access()
         self._asked_files = {}
         self._asking_ended = False
@@ -1069,7 +1084,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 else "a selected folder could not be listed by any synced user"
             )
         await self._keep_records_no_listing_may_show()
-        await self._list_again_for_unread_ancestors()
+        await self._note_unread_ancestors()
         self._sync_ledger.see_kept_ancestors()
         await reconcile_unseen_records(
             self.data_entities_processor,
@@ -4945,7 +4960,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             user_id, user_email, drive_data_source, personal_drive_id
         )
         rewrite_real_ancestors = bool(self._folder_seed_ids) and (
-            not self._sync_ledger.incremental or user_email.lower() in self._listed_this_run
+            not self._sync_ledger.incremental or user_email.lower() in self._reads_ancestors
         )
         seeds = await self.data_entities_processor.get_placeholder_records(self.connector_id)
         if rewrite_real_ancestors:
@@ -5380,6 +5395,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         sync_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
         page_token = sync_point.get("pageToken") if sync_point and not list_again else None
 
+        if runs := (sync_point or {}).get(ANCESTORS_UNREAD):
+            self._reads_ancestors[user.email.lower()] = int(runs)
         self.logger.debug(f"Sync point key: {sync_point_key}")
         self.logger.debug(f"Page token: {page_token[:20] if page_token else 'None'}...")
 
@@ -5536,7 +5553,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                  **({PLACES_LISTED: True} if self._owes_listings else {})}
             )
             await self._trim_feed_queue(user, rest)
-            self._listed_this_run.add(user.email.lower())
+            self._reads_ancestors.setdefault(user.email.lower(), 0)
 
             self.logger.info(f"✅ Full sync completed for user {user.source_user_id}. Processed {total_files} files. Saved page token: {start_page_token[:20]}...")
 
@@ -6880,7 +6897,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                 {**token, FAILED_ITEMS: sorted(drive_failed),
                                  **({PLACES_LISTED: True} if self._owes_listings else {})}
                             )
-                            self._listed_this_run.add(user.email.lower())
+                            self._reads_ancestors.setdefault(user.email.lower(), 0)
 
                             self.logger.debug(
                                 f"✅ Full sync completed for shared drive '{drive_name}' for user {user.email}. "
