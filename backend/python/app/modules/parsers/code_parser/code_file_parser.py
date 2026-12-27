@@ -248,8 +248,8 @@ class CodeFileParser:
         *,
         cython_source: bool = False,
     ) -> BlocksContainer | None:
-        """Return blocks, or ``None`` when the file was skipped (oversized, or
-        more than ``MAX_BLOCKS_PER_FILE`` definitions).
+        """Return blocks, or ``None`` when the file was skipped (oversized, too
+        slow for its grammar, or more than ``MAX_BLOCKS_PER_FILE`` definitions).
 
         Callers receiving ``None`` should fall back to an alternative parser
         rather than treating the file as empty.

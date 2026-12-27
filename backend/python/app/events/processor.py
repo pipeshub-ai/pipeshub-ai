@@ -2679,10 +2679,10 @@ class Processor:
                 return
 
             if block_containers is None:
-                # Too many definitions for the code graph (or no grammar build):
-                # still searchable, just not as graph nodes.
+                # Too many definitions for the code graph, syntax its grammar cannot get through in time, or no
+                # grammar build: still searchable, just not as graph nodes.
                 self.logger.debug(
-                    f"{recordId} has too many definitions for the code graph; indexing it as text"
+                    f"{recordId} cannot be read as code for the code graph; indexing it as text"
                 )
                 await self._drop_code_blocks(recordId)
                 async for event in self.process_md_document(
