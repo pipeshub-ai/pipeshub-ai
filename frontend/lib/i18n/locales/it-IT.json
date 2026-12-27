@@ -970,6 +970,7 @@
       "notStarted": "Non avviato",
       "queued": "In coda",
       "waitingForParsingCapacity": "In attesa di capacità di parsing. L'indicizzazione continua automaticamente.",
+      "stoppedByAdmin": "L'indicizzazione di questo file è stata interrotta da un amministratore. Reindicizzalo per riavviarla; per un file di un repository di codice occorre reindicizzare l'intero repository.",
       "manualIndexing": "Indicizzazione manuale",
       "empty": "Vuoto",
       "paused": "In pausa",

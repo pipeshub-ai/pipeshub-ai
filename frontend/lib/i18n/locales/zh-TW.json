@@ -954,6 +954,7 @@
       "notStarted": "尚未開始",
       "queued": "已排入佇列",
       "waitingForParsingCapacity": "正在等待解析容量。索引會自動繼續。",
+      "stoppedByAdmin": "管理員已停止此檔案的索引。重新索引即可再次開始；程式碼儲存庫中的檔案需要重新索引整個儲存庫。",
       "manualIndexing": "手動索引",
       "empty": "空白",
       "paused": "已暫停",

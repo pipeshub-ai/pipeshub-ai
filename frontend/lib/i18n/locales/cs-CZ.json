@@ -983,6 +983,7 @@
       "notStarted": "Nezahájeno",
       "queued": "Ve frontě",
       "waitingForParsingCapacity": "Čeká se na kapacitu zpracování. Indexování pokračuje automaticky.",
+      "stoppedByAdmin": "Indexování tohoto souboru zastavil správce. Znovu ho spustíte přeindexováním; u souboru z repozitáře kódu je třeba přeindexovat celý repozitář.",
       "manualIndexing": "Ruční indexování",
       "empty": "Prázdné",
       "paused": "Pozastaveno",

@@ -935,6 +935,7 @@
       "notStarted": "Not started",
       "queued": "Queued",
       "waitingForParsingCapacity": "Waiting for parsing capacity. Indexing continues automatically.",
+      "stoppedByAdmin": "Indexing of this file was stopped by an administrator. Reindex it to start again; a file of a code repository starts again when the whole repository is reindexed.",
       "manualIndexing": "Manual indexing",
       "empty": "Empty",
       "paused": "Paused",

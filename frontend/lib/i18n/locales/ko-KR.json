@@ -954,6 +954,7 @@
       "notStarted": "시작 전",
       "queued": "대기열에 있음",
       "waitingForParsingCapacity": "파싱 용량을 기다리는 중입니다. 인덱싱은 자동으로 계속됩니다.",
+      "stoppedByAdmin": "관리자가 이 파일의 인덱싱을 중지했습니다. 다시 시작하려면 재인덱싱하세요. 코드 저장소의 파일은 저장소 전체를 재인덱싱하면 다시 시작됩니다.",
       "manualIndexing": "수동 인덱싱",
       "empty": "비어 있음",
       "paused": "일시 중지됨",
