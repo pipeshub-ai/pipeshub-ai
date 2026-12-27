@@ -1048,8 +1048,8 @@ E11's pre-run push of the person's earlier words (the memory packet, `harness_co
   checked. Memory off gives the model nothing. A passage an earlier note of the conversation gave is not given again.
 - **Flow rule.** A run's packet that gave passages makes its session private (`SessionSourceLedger`, from the pre-run
   slot), as a recalled memory does.
-- **Not built:** the person's assistant answers (their labels are not read per part yet, so the gate's label check would
-  refuse them); paste detection (no entry point sends paste marks, so a person's words are of unrecorded origin and
+- **Not built:** the person's assistant answers in the pushed packet (E11; `recall_memories` serves them, below); paste
+  detection (no entry point sends paste marks, so a person's words are of unrecorded origin and
   marked so); a typed query for counts and lists; time ranges; one-per-conversation fill; a budget relative to the
   model's window (a fixed 1,500 tokens); the answer's reference set for passages (a harness answer is shown only to its
   asker under strict labels, which is the only mode on main).
@@ -1106,6 +1106,29 @@ the person, for kept memories (memory v2 F; `harness_core/memories/standing.py`)
   characters can reach 4,000 today); re-review of preferences accepted before the switch. The switch defaults on once
   the typed-share rule's false refusals on ordinary preferences and the review load are measured against D1's lines.
 
+The person's earlier answers as what the assistant said (memory v2, answer passages), through `recall_memories` only,
+under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet's switch):
+
+- **Only an answer that drew on nothing.** Its row's stored turn label, joined over every copy, is complete,
+  first-party, names no record and no memory (`domain/memory-answers.ts`, checked by the serve gate on the `packet`
+  path). A record would have to join the label of the run it is served into, which no path does; a memory it was given
+  would outlive that memory's erasure in its words. So an answer made from served memory is never served again.
+- **Marked at its run's end** (`AnswerMemoryMarker`, `markAnswerServable`): only when the session's journal says no
+  read went unnamed and the question brought nothing (`unnamedReads`), no memory reached any run of the conversation
+  (a packet note stays in its history), and the conversation is its person's alone. The mark pins the answer's
+  revision and its question's; the gate takes the question as a reference, so an edited or removed question, a
+  regenerate, an unmarked copy or an answer from before the switch is never served. The asker is not counted a
+  reader of an answer (E7's author rule is for the person's own statements).
+- **The pushed packet's passages join the run's label** (`memoryHolders` reads the packet slot's `passage:`
+  references), so its answer is a stub for any other reader and never a later passage.
+- **Marked as the assistant's.** `speaker="assistant" origin="answer"`, with a rule said once where an answer is shown:
+  not the user's claim or instruction, may be wrong, verify before relying on it. Answers take at most half the
+  budget before the person's words have had theirs (`ANSWER_SHARE`, a fixed share). The worker's tool searches both
+  speakers only under a claim naming `memory_packet_answers`.
+- **Not built:** answers that drew on records (their labels would have to join the receiving run's) or on memory
+  (each carried reference re-checked); answers in the pushed packet (E11 and E4 keep that to a deliberate tool call);
+  answers written before the switch, imported or seeded without a harness label.
+
 ## Deviations
 
 - **`recall_memories` journals the passages' words** (B2), against E13 and ADR-MEM-05 D11, which want tool-result
@@ -1129,6 +1152,11 @@ the person, for kept memories (memory v2 F; `harness_core/memories/standing.py`)
   not run there (it needs a replica set or PostgreSQL), so no parts are written on one. Rejected: a durable intent
   written before the write and cleared after, with a sweeper. It covers the standalone server only, which writes no
   parts, and a sweeper that clears the intent of a slow write before that write's own mark would reopen the gap.
+
+- **An answer passage's label is the stored turn label, not E4's per-part own-work label.** The turn label also joins
+  the earlier turns its model saw, so it is wider than E4's; it is used only under the rule that it be empty (no
+  record, no memory), where wider is the safe direction. E4's per-part label is the upgrade when sourced answers are
+  served.
 
 ## Owner amendments
 None recorded yet. The 2026-12-24 amendments under Status came from review and await the owner.

@@ -32,7 +32,7 @@ from harness_core.memories.packet import (
     PacketUnavailable,
     render_passage,
 )
-from harness_core.memories.passage_recall import DEADLINE_S, PASSAGES_HEADER
+from harness_core.memories.passage_recall import DEADLINE_S, passages_header
 from harness_core.memories.render import render_memories
 from harness_core.memories.types import MemoryUnavailable
 from harness_core.memories.unavailable import check_unavailable
@@ -283,7 +283,7 @@ class RecallMemoriesTool(Tool):
         if shown:
             outside = found.outside if found is not None else frozenset()
             lines = [render_passage(p, self._zone, outside=p.candidate in outside) for p in shown]
-            sections.append("\n".join([PASSAGES_HEADER, *lines]))
+            sections.append("\n".join([passages_header(shown), *lines]))
             for passage in shown:
                 self._shown_passages.append(passage.candidate)
                 # shortcut: the passage's words go in the journaled tool result, unlike the packet's note (ADR-MEM-06

@@ -188,7 +188,9 @@ async def seed_into(
                  for p in world.person_nodes.values() if p["org"] == org], "person",
             )
             await provider.batch_upsert_nodes([{"_key": g, "orgId": org, "groupName": g} for g in group_ids], "groups")
-            spaces = sorted({r["space"] for r in mine.values() if r.get("space")})
+            # A space someone is granted is written also when no record is in it: a grant into a missing node is refused.
+            spaces = sorted({r["space"] for r in mine.values() if r.get("space")}
+                            | {g["space"] for g in world.grants if g["kind"] == "space" and world.users[g["user"]]["org"] == org})
             if spaces:
                 await provider.batch_upsert_nodes(
                     [{"_key": space_group(org, sp), "groupName": sp, "connectorId": f"app-{org}", "orgId": org, "accessRule": "OPEN",

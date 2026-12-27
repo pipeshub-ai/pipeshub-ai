@@ -419,6 +419,8 @@ export interface IMessage {
    * read unless selected by name (it names sources a reader may not see).
    */
   label?: PipeshubTurnLabel;
+  /** Memory v2: the answer drew on nothing and may be served as the assistant's words (`markAnswerServable`). */
+  memoryServable?: unknown;
   /** Tools the agent had but the requester could not use on this turn; the answer ran without them. */
   unavailableTools?: IUnavailableTool[];
   /**

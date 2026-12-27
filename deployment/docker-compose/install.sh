@@ -2209,7 +2209,10 @@ derive_compose_profiles() {
   # Guard the empty-array case: on bash 3.2 under `set -u`, "${p[*]}" on an empty
   # array is an unbound-variable error.
   if (( ${#p[@]} == 0 )); then echo ""; return; fi
-  (IFS=','; echo "${p[*]}")
+  # Joined without touching IFS: each name gets a trailing comma, and the last one is dropped.
+  local joined
+  printf -v joined '%s,' "${p[@]}"
+  echo "${joined%,}"
 }
 
 # The key-value store a store record names, or nothing where the app would not take the record (store-record.ts): no
