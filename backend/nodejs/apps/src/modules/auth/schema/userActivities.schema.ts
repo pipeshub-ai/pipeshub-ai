@@ -4,7 +4,7 @@ import { SESSION_INVALIDATING_ACTIVITIES } from '../../../libs/utils/userActivit
 import { afterCommit } from '../../../libs/utils/transaction-follow-up';
 import {
   ensureSessionClock,
-  sessionNow,
+  sessionEndNow,
 } from '../../../libs/utils/session-clock';
 import {
   USER_ACTIVITY_TYPES,
@@ -90,7 +90,7 @@ UserActivitySchema.pre('validate', async function () {
     )
   ) {
     await ensureSessionClock();
-    this.createdAt = new Date(sessionNow());
+    this.createdAt = new Date(sessionEndNow());
   }
 });
 

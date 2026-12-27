@@ -73,6 +73,7 @@ UNTOUCHED = {
     "create_taxonomy_node_if_absent": "taxonomy nodes",
     "delete_node_if_match": "deletes a node: its edges and their index entries go with it",
     "delete_nodes_if": "deletes nodes: their edges and their index entries go with them",
+    "delete_record_entity_relations": "entity relation edges, and the record's orgId set to itself to take the write lock",
     "delete_records_recursive": "deletes records and sets a survivor's external parent id",
     "ensure_app_membership": "a principal's edge to an App",
     "ensure_taxonomy_hierarchy_edge": "taxonomy edges",

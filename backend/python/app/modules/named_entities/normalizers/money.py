@@ -78,14 +78,25 @@ _SCALES = {
     "tsd": Decimal(10) ** 3,
     "mio": Decimal(10) ** 6,
     "mrd": Decimal(10) ** 9,
+    # Italian: "€ 45 mila", "3 milioni di euro", "1,2 mld €".
+    "mila": Decimal(10) ** 3,
+    "milione": Decimal(10) ** 6,
+    "milioni": Decimal(10) ** 6,
+    "mln": Decimal(10) ** 6,
+    "miliardo": Decimal(10) ** 9,
+    "miliardi": Decimal(10) ** 9,
+    "mld": Decimal(10) ** 9,
 }
-SCALE_WORDS = r"thousand|million|billion|trillion|lakhs?|lacs?|crores?|mio|mrd|tsd|bn|mn|mm|tn|cr|k|m|b"
+SCALE_WORDS = (
+    r"thousand|million|billion|trillion|lakhs?|lacs?|crores?|mio|mrd|tsd"
+    r"|mila|milion[ei]|mln|miliard[oi]|mld|bn|mn|mm|tn|cr|k|m|b"
+)
 # Codes read in lower case after a number ("1500 usd"); codes that are also words
 # ("try", "pen", "rub", "top", "cad" drawings) are left out.
 LOWER_CODES = r"usd|eur|gbp|inr|aud|chf|jpy|cny|sgd|hkd|nzd|sek|nok|dkk|zar|brl|mxn|aed"
 _LOWER_CODE = re.compile(rf"\b(?P<code>{LOWER_CODES})\b")
 # The abbreviation's dot goes with it: "2,5 Mrd. €" must not leave "2,5. €".
-_SCALE = re.compile(rf"(?<=\d)\s?(?P<scale>{SCALE_WORDS})\.?(?=\s|$|[^\w]|[A-Z]{{3}}\b)", re.IGNORECASE)
+_SCALE = re.compile(rf"(?<=\d)\s?(?P<scale>{SCALE_WORDS})\.?(?=\s|$|[^\w]|(?-i:[A-Z]{{3}})\b|(?:{LOWER_CODES})\b)", re.IGNORECASE)
 # Dashes that are a minus before an amount or a range's "to" between two.
 _DASHES = "-−‒–—"
 # A minus sign, or accounting parentheses: "-$500", "−€20", "($1,200)".
@@ -103,7 +114,7 @@ _SCALE_WORD = rf"\s?(?:{SCALE_WORDS})\b\.?"
 _RANGE = re.compile(
     rf"^(?P<lo>(?:(?:{_SYMBOL}|{_ANY_CODE})\s?)?{_NUM}(?:{_SCALE_WORD})?)"
     rf"(?:\s?[{_DASHES}]\s?|\s+to\s+)"
-    rf"(?P<hi>(?:{_SYMBOL}\s?)?{_NUM}(?P<scale>{_SCALE_WORD})?(?P<currency>\s?(?:{_ANY_CODE}|[€£₹$]|(?:dollar|euro|yen|rupee)s?\b))?)$",
+    rf"(?P<hi>(?:{_SYMBOL}\s?)?{_NUM}(?P<scale>{_SCALE_WORD})?(?P<currency>\s?(?:di\s)?(?:{_ANY_CODE}|[€£₹$]|(?:dollar|euro|yen|rupee)s?\b))?)$",
     re.IGNORECASE,
 )
 _YEARS = re.compile(rf"^(?:19|20)\d\d\s?(?:[{_DASHES}]|\s+to\s+)\s?(?:19|20)\d\d\b(?!\s?(?:{SCALE_WORDS})\b)", re.IGNORECASE)

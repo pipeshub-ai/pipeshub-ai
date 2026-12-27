@@ -61,6 +61,10 @@ NOT_SOURCE_ACCOUNTS = frozenset({
 })
 
 
+class SourceAccountModeUnread(RuntimeError):
+    """The connector's source-account setting could not be read, so what its accounts hold was left as stored: try again."""
+
+
 BUCKETS = 256     # the state is split by address so no one config value grows with the directory
 # How long a loaded state is trusted before a grant decision checks it again: another instance of the connector may
 # have admitted a new account for an address since (a reindex worker beside a sync).
@@ -1190,6 +1194,11 @@ class SourceAccounts:
         account held before."""
         holder = self._holder(email.lower())
         return _holder_set(holder) if holder is not None else set()
+
+    def other_id(self, email: str, account: str) -> str | None:
+        """For a loaded bucket: the second id noted for ``account`` at a re-used address (``note_other_ids``)."""
+        email = email.lower()
+        return self._other.get(_bucket(email), {}).get(email, {}).get(account)
 
     def _holder(self, email: str) -> str | list[str] | None:
         part = self._reused.get(_bucket(email), {})

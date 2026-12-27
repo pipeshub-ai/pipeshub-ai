@@ -263,6 +263,9 @@ CLASSIFICATION: dict[str, str] = {
     # a note on existing permission edges (a list of principal ids), set and cleared: no document field the validator owns
     "stash_external_memberships": _I,
     "restore_external_memberships": _I,
+    # folds one person into another: a merge mark or an account key built by the job and a timestamp, and stored edges moved as they are
+    "mark_people_merged": _I, "move_merged_person_relations": _I,
+    "delete_merged_person": _D,
 }
 
 # Names filled in below from the first run of the classification test (deletes and maintenance).

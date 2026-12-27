@@ -189,6 +189,21 @@ describe('security headers (SEC-D-07, ADR-WEB-01)', () => {
     expect(connect).to.not.include('https:')
   })
 
+  // Fonts and stylesheets ship with the build, so a server that cannot reach the internet draws the same page.
+  it('allows no external font or stylesheet host on the app or the API docs page', async () => {
+    const policy = securityHeaderPolicy({ PIPESHUB_HARDENED: 'true' }, NONE)
+    const app = documentCsp(policy, '/chat/', [])
+    expect(directive(app, 'font-src')).to.deep.equal(["'self'", 'data:'])
+    // Google's sign-in button brings its own stylesheet; it is fetched only where Google sign-in is configured.
+    expect(directive(app, 'style-src')).to.deep.equal(["'self'", "'unsafe-inline'", 'https://accounts.google.com'])
+    await serve({}, async (base) => {
+      const docs = (await fetch(base + '/api/v1/docs/')).headers.get('content-security-policy')
+      expect(directive(docs, 'font-src')).to.deep.equal(["'self'", 'data:'])
+      expect(directive(docs, 'style-src')).to.deep.equal(["'self'", "'unsafe-inline'"])
+      for (const csp of [app, docs]) expect(csp).to.not.match(/fonts\.googleapis|fonts\.gstatic|jsdelivr|unpkg|cdnjs/)
+    })
+  })
+
   it('allows the one script of the sandboxed file preview, whose frame inherits this policy, on every page', () => {
     const csp = documentCsp(securityHeaderPolicy({ PIPESHUB_HARDENED: 'true' }, NONE), '/chat/', [])
     expect(directive(csp, 'script-src').filter((s) => s.startsWith("'sha256-"))).to.have.length(1)

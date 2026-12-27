@@ -12,6 +12,7 @@ import contextlib
 import copy
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import math
@@ -284,6 +285,7 @@ from app.services.graph_db.common.record_visibility import (
     cypher_searchable_record,
     indexed_copy_fields,
     is_live_record,
+    reference_still_stands,
 )
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLES,
@@ -1885,7 +1887,7 @@ def _cypher_expectations(expected: dict[str, Any], parameters: dict[str, Any], n
     same keys in another order are another text."""
     conditions = []
     for i, (field, value) in enumerate(expected.items()):
-        parameters[f"f{i}"] = field
+        parameters[f"f{i}"] = "id" if field == "_key" else field  # the key is stored as ``id`` here
         if value is None:
             conditions.append(f"{node}[$f{i}] IS NULL")
         else:
@@ -2784,6 +2786,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         indexes.append(
             "CREATE INDEX mail_thread IF NOT EXISTS "
             "FOR (n:Mail) ON (n.threadId, n.conversationIndex)"
+        )
+        # SINGLE: threadId. A thread's mails (mail_thread) are looked up by it alone, which a composite index does not serve.
+        indexes.append(
+            "CREATE INDEX mail_thread_id IF NOT EXISTS "
+            "FOR (n:Mail) ON (n.threadId)"
         )
 
         # ==================== MESSAGE INDEXES (Medium Priority) ====================
@@ -4047,6 +4054,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         fields: dict[str, Any],
         now: int | None = None,
         transaction: str | None = None,
+        *,
+        expected: dict[str, Any] | None = None,
     ) -> bool:
         """See :meth:`IGraphDBProvider.write_attempt_start`."""
         collection = CollectionNames.RECORDS.value
@@ -4059,11 +4068,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         }
         if rev is not None:
             parameters["rev"] = rev
+        conditions = ["true", *_cypher_expectations(expected or {}, parameters)]
         rows = await self.client.execute_query(
             f"""
             MATCH (n:{collection_to_label(collection)} {{id: $key}})
             SET n.{_MATCH_LOCK} = true
             REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE {" AND ".join(conditions)}
             {run_with}
             SET n += {run_patch}, n += $updates
             {_cypher_kh_state_for("n", collection_to_label(collection), updates)}
@@ -7510,7 +7522,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             params.append({
                 "key": key,
                 "updates": neo4j_updates,
-                "fields": list(expected),
+                "fields": ["id" if field == "_key" else field for field in expected],
                 "values": [_as_stored(value) for value in expected.values()],
             })
         # Expected values travel as parallel lists: a null inside a map
@@ -10528,6 +10540,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         *,
         entities_owed: bool = False,
         promoted_ids: list[str] | None = None,
+        run_md5: str | None = None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -10539,6 +10552,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             virtual_record_id (Optional[str]): Optional virtual record ID to set
             transaction (Optional[str]): Optional transaction ID
             promoted_ids (Optional[list[str]]): When given, the ids of the duplicates updated are appended to it
+            run_md5 (Optional[str]): The checksum of the content the status is about; a reference record that holds
+                other content by now updates nothing
 
         Returns:
             int: Number of records updated
@@ -10584,6 +10599,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # this org's virtualRecordId. No orgId fails closed, as dedup does.
             if not org_id:
                 self.logger.debug(f"Record {record_id} missing orgId, skipping queued duplicate update")
+                return 0
+
+            if not reference_still_stands(ref_record, new_indexing_status, virtual_record_id, run_md5):
+                self.logger.debug(f"Record {record_id} is being indexed again, skipping queued duplicate update")
                 return 0
 
             # Find all queued duplicate records directly from RECORDS collection
@@ -10659,6 +10678,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "lastIndexTimestamp": current_timestamp,
                     "isDirty": False,
                     "virtualRecordId": virtual_record_id,
+                    "md5Checksum": md5_checksum,
                     # The status and the owed-enrichment markers are one write: a copy is searchable
                     # as soon as its twin is indexed, and carries what it still owes from then on.
                     **copy_enrichment_fields(
@@ -10704,9 +10724,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     async def _promote_queued_copies(
         self, updates: list[dict], transaction: str | None, promoted_ids: list[str] | None = None
     ) -> int:
-        """Write each copy's new status only while it is still QUEUED and holds no Force reindex request, in the statement that
-        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written;
-        ``promoted_ids``, when given, gets their ids."""
+        """Write each copy's new status only while it is still QUEUED, has the ``md5Checksum`` its update names and holds no
+        Force reindex request, in the statement that checks it (what was stored after the copies were read is not
+        overwritten). Returns how many copies were written; ``promoted_ids``, when given, gets their ids."""
         if not updates:
             return 0
         collection = CollectionNames.RECORDS.value
@@ -10714,11 +10734,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             self.validator.validate_node_update(collection, node)
         nodes = [self._arango_to_neo4j_node(node, collection) for node in updates]
         label = collection_to_label(collection)
+        # The lock comes first, as in update_node_fields_if_match: the check reads a write that committed while this waited.
         rows = await self.client.execute_query(
             f"""
             UNWIND $nodes AS node_data
             MATCH (n:{label} {{id: node_data.id}})
-            WHERE n.indexingStatus = 'QUEUED' AND n.refreshIntentId IS NULL
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n, node_data
+            WHERE n.indexingStatus = 'QUEUED' AND n.refreshIntentId IS NULL AND n.md5Checksum = node_data.md5Checksum
             SET n += node_data
             {_cypher_kh_state_for("n", label, {k for node in nodes for k in node})}
             RETURN n.id AS id
@@ -23016,19 +23040,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     async def get_people_by_source_key_range(
         self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
     ) -> list[dict[str, Any]]:
-        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`: a prefix seek on the (orgId, sourceKey) index."""
+        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`. With ``STARTS WITH`` in the statement the planner seeks
+        the prefix and filters by ``after_key`` afterwards, so a page deep in a long range reads the range from its start;
+        with ``ORDER BY`` the key alone it reads all the later keys and sorts them.
+        So the statement takes the next ``limit`` keys in the (orgId, sourceKey) index's order, and the page ends at the
+        first one without the prefix."""
         if not prefix:
             raise ValueError("a source key range needs a prefix")
         label = collection_to_label(CollectionNames.PEOPLE.value)
         rows = await self.client.execute_query(
             f"""
-            MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $prefix AND p.sourceKey > $after
+            MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey > $after
             RETURN {self._PERSON_ROW}
-            ORDER BY p.sourceKey LIMIT $limit
+            ORDER BY p.orgId, p.sourceKey LIMIT $limit
             """,
-            parameters={"org_id": org_id, "prefix": prefix, "after": max(after_key or "", prefix), "limit": max(1, limit)},
+            parameters={"org_id": org_id, "after": max(after_key or "", prefix), "limit": max(1, limit)},
         )
-        return [dict(r) for r in rows or []]
+        return [dict(r) for r in itertools.takewhile(lambda r: str(r["sourceKey"]).startswith(prefix), rows or [])]
 
     async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_people_by_source_keys`."""
@@ -23108,19 +23136,33 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             raise
 
     async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
-        """See :meth:`IGraphDBProvider.move_merged_person_relations`. One statement, so one transaction."""
+        """See :meth:`IGraphDBProvider.move_merged_person_relations`. One statement, so one transaction. A delete waits
+        for its relationship only in the commit, so two writers could both work from an edge one of them removes. The records
+        named, which every writer of a record's links locks, and then both persons are write-locked first, each in id order;
+        only edges read after that are moved. A record first named meanwhile is left to the next batch."""
         label = collection_to_label(CollectionNames.PEOPLE.value)
         entity_rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         rows = await self.client.execute_query(
             f"""
+            OPTIONAL MATCH (:{label} {{id: $from_id, orgId: $org_id}})-[:{entity_rel}]-(o)
+            // The limit comes before the order, or each batch would read every neighbour that is left.
+            WITH DISTINCT o LIMIT $limit
+            WITH o ORDER BY o.id
+            SET o.orgId = o.orgId
+            WITH collect(o) AS others
+            MATCH (x:{label}) WHERE x.id IN [$from_id, $into_id] AND x.orgId = $org_id
+            WITH others, x ORDER BY x.id
+            SET x.orgId = x.orgId
+            WITH others, count(x) AS locked
             OPTIONAL MATCH (p:{label} {{id: $from_id}}) WHERE p.orgId = $org_id AND p.sourceKey = $marked
             OPTIONAL MATCH (into:{label} {{id: $into_id}})
                 WHERE into.orgId = $org_id AND NOT coalesce(into.sourceKey, '') STARTS WITH $merged
-            WITH p, into, p IS NOT NULL AND into IS NOT NULL AS ok
+            WITH others, p, into, p IS NOT NULL AND into IS NOT NULL AS ok
             CALL {{
-                WITH p, into, ok
-                WITH p, into WHERE ok
-                MATCH (p)-[r:{entity_rel}]-()
+                WITH others, p, into, ok
+                WITH others, p, into WHERE ok
+                UNWIND others AS o
+                MATCH (p)-[r:{entity_rel}]-(o)
                 WITH DISTINCT p, into, r LIMIT $limit
                 WITH r, CASE WHEN startNode(r) = p THEN into ELSE startNode(r) END AS a,
                         CASE WHEN endNode(r) = p THEN into ELSE endNode(r) END AS b
@@ -23148,11 +23190,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
     async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
         """See :meth:`IGraphDBProvider.delete_merged_person`."""
-        label = collection_to_label(CollectionNames.PEOPLE.value)
         rows = await self.client.execute_query(
-            f"""
-            MATCH (p:{label} {{id: $id}})
-            WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $merged AND NOT EXISTS {{ (p)--() }}
+            """
+            MATCH (p:Person {id: $id})
+            WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $merged AND NOT EXISTS { (p)--() }
             DELETE p
             RETURN count(*) AS deleted
             """,
@@ -31847,7 +31888,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         to_label = collection_to_label(to_collection)
         rows = await self.client.execute_query(
             f"""
-            MATCH (:Record {{id: $record_id}})-[e:{rel}]->(:{to_label})
+            MATCH (rec:Record {{id: $record_id}})
+            SET rec.orgId = rec.orgId
+            WITH rec, count(*) AS locked
+            MATCH (rec)-[e:{rel}]->(:{to_label})
             WHERE coalesce(e.origin, $inferred) = $origin
             DELETE e
             RETURN count(e) AS deleted
@@ -31898,7 +31942,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         # One statement: a failure in the creates rolls the delete back, whatever NEO4J_EXPLICIT_TRANSACTIONS says.
         await self.client.execute_query(
             f"""
-            OPTIONAL MATCH (:Record {{id: $record_id}})-[old:{rel}]->(target)
+            // Locked before its links are read, so nobody copies one that goes here (move_merged_person_relations).
+            OPTIONAL MATCH (rec:Record {{id: $record_id}})
+            SET rec.orgId = rec.orgId
+            WITH rec, count(*) AS locked
+            OPTIONAL MATCH (rec)-[old:{rel}]->(target)
             WHERE any(l IN labels(target) WHERE l IN $labels) AND coalesce(old.origin, $inferred) = $origin
               AND NOT coalesce(old.edgeType, '') IN $keep
             DELETE old
@@ -33770,6 +33818,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         transaction: str | None = None,
         *,
         include_service_accounts: bool = False,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get users in an organization with pagination and search.
@@ -33854,6 +33903,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return converted_results if converted_results else [], total_count
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_organization_users")
             return [], 0

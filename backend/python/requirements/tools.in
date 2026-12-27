@@ -8,7 +8,7 @@ pyyaml
 pytest
 coverage
 requests
-# backend/python/Dockerfile freezes the services into binaries.
+# Freezes the Python services into standalone binaries for a native build.
 pyinstaller
 # The hot-reload image's watchmedo.
 watchdog

@@ -63,6 +63,7 @@ from app.modules.retrieval.record_query.evaluate import (
     evaluate,
     field_value,
     is_work_item,
+    may_be_in_another_group,
     other_group,
     raw_status,
     state_category,
@@ -118,7 +119,7 @@ from app.utils.logging_fields import log_event
 from app.utils.time_conversion import utc_day
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Mapping, Sequence
 
     from app.modules.retrieval.entity_permissions import EntityAccessContext
     from app.modules.retrieval.record_query.evaluate import Row
@@ -356,7 +357,8 @@ async def run_record_query(
     # Split only now, over admitted rows, so the count in the archived line tells of no record the user cannot read.
     admitted_rows, archived = split_archived(query, admitted_rows)
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
-                     binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume)
+                     binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
+                     not_exact=_qualifiers(query, walk), stopped=stopped is not None)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
         found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
     ):
@@ -379,7 +381,6 @@ async def run_record_query(
             [str(r.get("recordType") or "") for r in archived_matched],
             None if result.approximate else len(archived_matched),
         ))
-    result.not_exact = _qualifiers(query, walk)
     if parents is not None:
         await parents.name_groups(result, query, deadline=deadline)
     if not result.total and not result.approximate:
@@ -1032,7 +1033,8 @@ def _person_entities_as_people(conditions: list[Condition]) -> list[Condition]:
 def _result(
     query: RecordQuery, admitted: list[Row], *, approximate: bool, app_names: Mapping[str, str] | None = None,
     binding: attr.AttributeBinding | None = None, group_key_cap: int = policy.MAX_GROUP_KEYS,
-    stop: SortKey | None = None, resume: SortKey | None = None,
+    stop: SortKey | None = None, resume: SortKey | None = None, not_exact: Sequence[str] = (),
+    stopped: bool = False,
 ) -> RecordQueryResult:
     found = tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
     matched = found.matched
@@ -1052,18 +1054,23 @@ def _result(
     unstated = sum(1 for r in unsearchable if r.get("indexingStatus") is None)
     no_state_category = Counter(found.no_state_category)
     grouped_by_state_category = query.group_by is not None and query.group_by.field == STATE_CATEGORY
-    grouped = _grouped_rows(query, matched, binding)
-    shown_groups, groups_capped = bounded_groups(query, grouped, key_cap=group_key_cap, app_names=app_names)
+    to_group = _grouped_rows(query, matched, binding)
+    grouped = bounded_groups(query, to_group, key_cap=group_key_cap, app_names=app_names)
     if STATE_CATEGORY in query.describe and not grouped_by_state_category:
         # A grouping by state category lists these as its unassigned groups already.
         no_state_category.update(raw_status(r) for r in matched if is_work_item(r) and state_category(r) is None)
     return RecordQueryResult(
         total=len(matched), approximate=approximate, value=value, value_missing=missing,
         extension_value=added.compute(query, matched, grouped=False) if added is not None else None,
-        groups=shown_groups, groups_capped=groups_capped,
-        other=other_group(query, grouped, shown_groups) if _reconciles(query) else None,
-        unassigned=unassigned(query, grouped),
-        unknown=dict(found.unknown), lacking=dict(found.lacking),
+        groups=grouped.shown, groups_capped=grouped.capped, other_groups=grouped.beyond,
+        # A record the conditions could not judge may match, in a group of its own, and so may one a stopped scan did
+        # not reach: ``approximate`` leaves that out when the scan stopped before any record the user can read.
+        other_groups_at_least=query.group_by is not None and (
+            grouped.capped or approximate or stopped or bool(not_exact) or bool(found.unknown)
+            or any(may_be_in_another_group(query, r) for r in matched)),
+        other=other_group(query, to_group, grouped.shown) if _reconciles(query) else None,
+        unassigned=unassigned(query, to_group), not_exact=list(not_exact),
+        unknown=dict(found.unknown), unjudged=found.unjudged, lacking=dict(found.lacking),
         included_without_value=dict(found.included), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
         no_state_category_unjudged=sum(found.no_state_category.values()),
         rows=[row_view(r, app_names) for r in shown], offset=start, next_cursor=next_cursor, page_stopped=page_stopped,
@@ -1095,10 +1102,13 @@ def _grouped_rows(query: RecordQuery, matched: list[Row], binding: attr.Attribut
 
 
 def _reconciles(query: RecordQuery) -> bool:
-    """Groupings whose answer adds an other group, so its parts add up to the total: so far a grouping by parent."""
+    """Groupings whose answer adds an other group, so its parts add up to the total: a grouping by parent, and the
+    latest months, whose other group is the older ones."""
     by = query.group_by
-    return (by is not None and by.field is not None and not is_attribute_key(by.field)
-            and field_spec(by.field).store is Store.PARENT)
+    return query.latest_months or (
+        by is not None and by.field is not None and not is_attribute_key(by.field)
+        and field_spec(by.field).store is Store.PARENT
+    )
 
 
 def _counts_extracted(query: RecordQuery, binding: attr.AttributeBinding | None, matched: list[Row]) -> bool:

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import logging
+import re
+from pathlib import Path
 
 import pytest
+import yaml
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
@@ -75,3 +78,55 @@ def test_a_stored_configuration_uses_the_environment_authority_unless_it_names_i
     assert OpenSearchConfig.from_dict({**stored, "caCerts": ""}).ca_certs == "/etc/ssl/own-ca.pem"
     assert OpenSearchConfig.from_dict({**stored, "caCerts": "/stored.pem"}).ca_certs == "/stored.pem"
     assert "caCerts" not in stored
+
+
+COMPOSE_DIR = Path(__file__).resolve().parents[6] / "deployment" / "docker-compose"
+OPENSEARCH_COMPOSE = COMPOSE_DIR / "beta" / "docker-compose.build.opensearch.neo4j.yml"
+
+
+class _ComposeLoader(yaml.SafeLoader):
+    """Reads Compose's `!reset` and `!override` tags as nothing: no app setting uses them."""
+
+
+_ComposeLoader.add_multi_constructor("!", lambda _loader, _suffix, _node: None)
+
+
+def _compose_app_env() -> dict[str, str]:
+    services = yaml.load(OPENSEARCH_COMPOSE.read_text(encoding="utf-8"), Loader=_ComposeLoader)["services"]
+    return dict(item.split("=", 1) for item in services["pipeshub-ai"]["environment"] if "=" in item)
+
+
+def _rendered(value: str, dotenv: dict[str, str]) -> str:
+    """What Compose passes for `${NAME:-default}`, given the operator's .env."""
+    match = re.fullmatch(r"\$\{(\w+):-(.*)\}", value)
+    return (dotenv.get(match.group(1)) or match.group(2)) if match else value
+
+
+@pytest.mark.parametrize(
+    ("dotenv", "checked"),
+    [
+        ({"PIPESHUB_HARDENED": "true"}, True),
+        ({"PIPESHUB_HARDENED": "true", "OPENSEARCH_VERIFY_CERTS": "false"}, False),
+        ({"PIPESHUB_HARDENED": "false"}, False),
+        ({}, False),
+    ],
+    ids=["hardened", "hardened-but-said-no", "compatibility", "no-profile"],
+)
+def test_the_opensearch_compose_file_hands_the_profile_to_the_app(
+    monkeypatch: pytest.MonkeyPatch, dotenv: dict[str, str], checked: bool
+) -> None:
+    for name, value in _compose_app_env().items():
+        if name == "PIPESHUB_HARDENED" or name.startswith("OPENSEARCH_"):
+            monkeypatch.setenv(name, _rendered(value, {"OPENSEARCH_USE_SSL": "true", **dotenv}))
+    config = _from_env()
+    assert config.use_ssl is True
+    assert config.verify_certs is checked
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["STORE_AUTH_CHECK", "CSP_FRAME_ANCESTORS", "CSP_REPORT_ONLY", "CSP_CONNECT_SRCS",
+     "CSP_SCRIPT_SRCS", "CSP_FRAME_SRCS", "SECRET_KEY_PREVIOUS", "SECRET_KEY_NEXT"],
+)
+def test_the_opensearch_compose_file_passes_what_an_operator_may_set_apart_from_the_profile(name: str) -> None:
+    assert _compose_app_env()[name] == f"${{{name}:-}}"

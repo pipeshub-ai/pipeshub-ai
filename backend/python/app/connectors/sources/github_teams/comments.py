@@ -278,6 +278,16 @@ def _file_type_from_url(url: str, filename: str = "") -> str:
     return "unknown"
 
 
+# Linear on any text: where an opener has no complete image or link after it, none can start before the tag (or, for
+# Markdown, the line) ends, so the second alternative takes all of that at once. Its groups are None: nothing to replace.
+_HTML_IMAGE = re.compile(
+    r"""<img\s(?:(?!src=["'])[^>])*+(?:src=["']([^"']*+)["'][^>]*+>|(?:src=["'].*+)?)""", re.IGNORECASE | re.DOTALL,
+)
+_LINK_OR_REST = r"\[(?:((?:(?!\]\().)*+)\]\(([^)\n]*+)\)|.*+)"
+_MD_IMAGE = re.compile("!" + _LINK_OR_REST)
+_MD_LINK = re.compile(_LINK_OR_REST)
+
+
 class CommentsHelper:
     """Attachment parsing + comment block building for ``GitHubTeamsConnector``."""
 
@@ -298,7 +308,7 @@ class CommentsHelper:
 
         def html_img_handler(match: re.Match[str]) -> str:
             url = match.group(1)
-            if not _is_github_attachment_url(url, image_only=True):
+            if url is None or not _is_github_attachment_url(url, image_only=True):
                 return match.group(0)
             alt_match = re.search(r'alt=["\'](.*?)["\']', match.group(0))
             attachments.append({
@@ -310,13 +320,12 @@ class CommentsHelper:
             return _image_placeholder(len(attachments) - 1)
 
         text = re.sub(
-            r'<img\s+[^>]*?src=["\'](.*?)["\'][^>]*?/?>', html_img_handler, text,
-            flags=re.IGNORECASE | re.DOTALL,
+            _HTML_IMAGE, html_img_handler, text,
         )
 
         def md_image_handler(match: re.Match[str]) -> str:
             alt_text, url = match.group(1), match.group(2)
-            if not _is_github_attachment_url(url, image_only=True):
+            if url is None or not _is_github_attachment_url(url, image_only=True):
                 return match.group(0)
             attachments.append({
                 "type": GitHubLiterals.IMAGE.value,
@@ -326,11 +335,11 @@ class CommentsHelper:
             })
             return _image_placeholder(len(attachments) - 1)
 
-        text = re.sub(r"!\[(.*?)\]\((.*?)\)", md_image_handler, text)
+        text = re.sub(_MD_IMAGE, md_image_handler, text)
 
         def md_link_handler(match: re.Match[str]) -> str:
             link_text, url = match.group(1), match.group(2)
-            if not _is_github_attachment_url(url):
+            if url is None or not _is_github_attachment_url(url):
                 return match.group(0)
             attachments.append({
                 "type": _file_type_from_url(url, link_text),
@@ -339,7 +348,7 @@ class CommentsHelper:
             })
             return ""
 
-        text = re.sub(r"\[(.*?)\]\((.*?)\)", md_link_handler, text)
+        text = re.sub(_MD_LINK, md_link_handler, text)
 
         text = re.sub(r"\n{3,}", "\n\n", text).strip()
         return text, attachments

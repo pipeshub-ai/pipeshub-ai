@@ -320,6 +320,7 @@ class FakeEntitiesProcessor:
         self.active_users: list[Any] = []
         self.inactive_users: list[Any] = []  # stored users who cannot sign in; their grants are still read
         self.account_grants: set[tuple[str, str]] = set()  # (external id, email) granted to a source account, not a user
+        self.fail_active_users = False
         self.deleted: list[str] = []
         self.metadata_updates: list[Any] = []
         self.content_updates: list[Any] = []
@@ -413,7 +414,12 @@ class FakeEntitiesProcessor:
     def by_id(self, record_id: str) -> Record | None:
         return next((r for r in self.records.values() if r.id == record_id), None)
 
-    async def inheritance_when_unreadable(self, collection: str, stored_id: str | None) -> bool:
+    async def _access_changed(self, connector_ids: list[str], org_id: str | None = None) -> None:
+        """The fake caches no access lists."""
+
+    async def inheritance_when_unreadable(
+        self, collection: str, stored_id: str | None, *, raise_on_error: bool = False, written_back: bool = True
+    ) -> bool:
         """Whether the stored record inherits. The fake keeps that as the flag it was saved with."""
         stored = self.by_id(stored_id) if stored_id else None
         return bool(stored is not None and stored.inherit_permissions)
@@ -482,7 +488,8 @@ class FakeEntitiesProcessor:
         group = await self.get_record_group_by_external_id(connector_id, external_group_id)
         if group is None:
             return []
-        return [r for r in self.records.values() if getattr(r, "external_record_group_id", None) == external_group_id
+        return [r for r in sorted(self.records.values(), key=lambda r: r.id)
+                if getattr(r, "external_record_group_id", None) == external_group_id
                 and getattr(r, "connector_id", None) == connector_id and matches_visibility(r, visibility)
                 and (after_key is None or r.id > after_key)][:limit]
 
@@ -508,6 +515,19 @@ class FakeEntitiesProcessor:
         if group is not None and getattr(group, "connector_id", None) not in (None, connector_id):
             return None
         return group
+
+    async def get_users_on_record_group(self, record_group_id: str) -> set[str]:
+        return {
+            p.email.lower() for external_id, group in self.record_groups.items() if group.id == record_group_id
+            for p in self.record_group_permissions.get(external_id, []) if p.email
+        }
+
+    async def get_record_groups_of_type(self, connector_id: str, group_type: object) -> list[dict]:
+        return [
+            {"externalGroupId": external_id, "groupName": group.name, "description": group.description}
+            for external_id, group in self.record_groups.items()
+            if getattr(group, "connector_id", None) in (None, connector_id) and group.group_type == group_type
+        ]
 
     async def on_record_group_deleted(
         self, external_group_id: str, connector_id: str, *, trash_live_records: bool = False
@@ -563,7 +583,12 @@ class FakeEntitiesProcessor:
     async def get_placeholder_records(self, connector_id: str, *_: object, **__: object) -> list[Any]:
         return [r for r in self.records.values() if getattr(r, "is_placeholder", False)]
 
-    async def get_all_active_users(self) -> list[Any]:
+    async def get_all_active_users(self, *, raise_on_error: bool = False) -> list[Any]:
+        if self.fail_active_users:
+            # As the store: the failure is logged and answered [] unless asked to raise.
+            if raise_on_error:
+                raise RuntimeError("graph unavailable while reading the active users")
+            return []
         return list(self.active_users)
 
     async def get_user_by_user_id(self, user_id: str, **_: object) -> object | None:
@@ -627,6 +652,9 @@ class FakeEntitiesProcessor:
 
     async def delete_principal_permission_from_record(self, record_id: str, email: str, connector_id: str) -> None:
         await self.delete_permission_from_record(record_id, email, connector_id)
+
+    async def drop_withdrawn_grants(self, record_id: str, connector_id: str, drops: object) -> None:
+        """The fake keeps no accounts in a graph, so no grant sits on a withdrawn one."""
 
     # writes
     async def on_new_records(
@@ -729,6 +757,13 @@ class FakeEntitiesProcessor:
         record = self.by_id(record_id)
         if record is not None:
             self.stopped_inheriting.add(record.external_record_id)
+
+    async def forget_record_place(self, record: Record) -> bool:
+        stored = self.records.get(record.external_record_id)
+        if stored is None or stored.parent_external_record_id != record.parent_external_record_id:
+            return False
+        stored.parent_external_record_id, stored.inherit_permissions = None, False
+        return True
 
     async def delete_group_permission_from_record(self, record_id: str, group_external_id: str, connector_id: str) -> None:
         record = self.by_id(record_id)
@@ -890,6 +925,11 @@ class FakeSyncPointStore:
 
     async def delete_sync_point(self, key: str) -> None:
         self.sync_points.pop(key, None)
+
+    def prepare_full_sync(self) -> None:
+        """What a full sync's preparation deletes (``delete_sync_points_by_connector_id``): every sync point but those stored
+        with ``keepOnFullSync``."""
+        self.sync_points = {k: v for k, v in self.sync_points.items() if v.get("keepOnFullSync") is True}
 
     def value(self, key_suffix: str) -> dict[str, Any] | None:
         matches = [v for k, v in self.sync_points.items() if k.endswith(key_suffix)]

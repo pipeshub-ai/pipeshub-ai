@@ -624,7 +624,8 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       }
 
       it('in a PostgreSQL transaction, fails the write with its own error, so the unit can retry', async () => {
-        const { out, failure } = await regenerate({ store: 'postgres' } as Tx)
+        const kernel = { afterCommit: () => undefined }
+        const { out, failure } = await regenerate({ store: 'postgres', pgTx: { kernel } } as unknown as Tx)
         expect(out).to.equal(failure)
       })
 
