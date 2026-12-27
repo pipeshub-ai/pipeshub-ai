@@ -6,6 +6,7 @@ import { setConversationRepository } from '../../../../src/libs/repositories/con
 import { answersShownTo, countedAnswers } from '../../../../src/modules/enterprise_search/adapters/shown-answers';
 import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker';
+import { configureHeldSources } from '../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils';
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config';
 import { FakeAIBackend } from '../controller/chat-test-harness';
@@ -41,6 +42,8 @@ const cite = (recordId: string) => ({
   citationData: { _id: `c-${recordId}`, chunkIndex: 1, metadata: { recordId } },
 });
 const read = (...recordIds: string[]) => ({ recordIds, complete: true });
+/** The label of a turn that a memory learned from the closed file reached; its list says so too. */
+const FROM_MEMORY = { label: { complete: true, sources: [], memories: ['mem-1'] } };
 /** What the chat loop says of a run that called no tool: nothing of what it was given before the model ran. */
 const NO_TOOL = { label: { complete: true, sources: [] } };
 
@@ -70,6 +73,7 @@ describe('the answers a copy of a chat may take', () => {
         rows.filter(() => id === CHAT && q.orgId === ORG).map((dto) => ({ dto: structuredClone(dto) })),
       listRedactedRecordIds: async () => [],
     } as never);
+    configureHeldSources(async (_reader, ids) => new Map(ids.map((id) => [id, [{ kind: 'indexed', recordId: 'rec-closed' }]])));
     let reader = CAROL;
     backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => ({
       status: accessStatus,
@@ -90,6 +94,7 @@ describe('the answers a copy of a chat may take', () => {
   });
 
   afterEach(() => {
+    configureHeldSources(undefined);
     setConversationRepository();
     resetVisibility();
     registerUpstreams({});
@@ -167,7 +172,7 @@ describe('the answers a copy of a chat may take', () => {
       const { given = {}, ...question } = picks as { given?: object; appliedFilters?: object };
       rows = [
         row(1, 'user_query', { senderId: DANA, ...question }),
-        row(2, 'bot_response', { runId: 'run-1', senderId: DANA, sourcesRead: read('rec-closed'), sourcesGiven: { ...read(), ...given } }),
+        row(2, 'bot_response', { ...FROM_MEMORY, runId: 'run-1', senderId: DANA, sourcesRead: { ...read('rec-closed'), memories: true }, sourcesGiven: { ...read(), ...given } }),
       ];
       readable[CAROL] = ['kb-open'];
       expect(await shownTo(CAROL)).to.deep.equal([]);
@@ -179,7 +184,10 @@ describe('the answers a copy of a chat may take', () => {
   it('the end of a run\'s stream shows a reader the answers the page does', async () => {
     const told = (seq: number, ...recordIds: string[]) => [
       row(seq, 'user_query', { senderId: DANA }),
-      row(seq + 1, 'bot_response', { runId: `run-${String(seq)}`, senderId: DANA, sourcesRead: read(...recordIds), sourcesGiven: read() }),
+      row(seq + 1, 'bot_response', {
+        ...(recordIds.length > 0 && FROM_MEMORY), runId: `run-${String(seq)}`, senderId: DANA,
+        sourcesRead: { ...read(...recordIds), memories: recordIds.length > 0 }, sourcesGiven: read(),
+      }),
     ];
     // From a memory of the closed file alone, and from it beside a search that found the open one.
     for (const closed of [['rec-closed'], ['rec-closed', 'rec-open']]) {

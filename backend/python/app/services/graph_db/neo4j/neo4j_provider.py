@@ -1197,13 +1197,19 @@ def _link_endpoint_label(edge: dict, end: str) -> str | None:
 
 
 def _cypher_kh_tree_refresh(rel_types: str, *node_vars: str) -> str:
-    """Tree-label rewrites for the endpoints of edges just written or deleted, when
-    `rel_types` (a type or an `A|B` pattern) includes NODE_RELATION or
-    INHERIT_PERMISSIONS; empty otherwise. Both ends are rewritten: a deleted
-    inheritance edge changes its start, a deleted hierarchy edge its end."""
+    """Tree-label rewrites for the given endpoints of edges just written or deleted,
+    when `rel_types` (a type or an `A|B` pattern) includes NODE_RELATION or
+    INHERIT_PERMISSIONS; empty otherwise. An inheritance edge can change only its
+    start, a hierarchy edge only its end (`_kh_changed_end`)."""
     if not set(rel_types.split("|")) & set(_KH_TREE_TYPES):
         return ""
     return "\n            ".join(_cypher_kh_tree_state(v) for v in node_vars)
+
+
+def _kh_changed_end(rel_type: str, start: str, end: str) -> str:
+    """The one end whose tree state (`_cypher_kh_tree_state`) a `rel_type` edge from `start` to `end` can change: a node's state is read
+    from the hierarchy edges into it and the inheritance edges out of it. Rewriting the other end too only makes the statement longer to plan."""
+    return start if rel_type == Neo4jRelationshipType.INHERIT_PERMISSIONS.value else end
 
 
 def _in_lock_order(rows: list[dict], key: Callable[[dict], tuple[str, ...]]) -> list[dict]:
@@ -4543,7 +4549,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "{relationshipType: edge.props.relationshipType}]->(to)"
                     if is_link else f"MERGE (from)-[r:{relationship_type}]->(to)"
                 )
-                refresh = "" if is_link else _cypher_kh_tree_refresh(relationship_type, "from", "to")
+                refresh = "" if is_link else _cypher_kh_tree_refresh(relationship_type, _kh_changed_end(relationship_type, "from", "to"))
                 query = f"""
                 UNWIND $edges AS edge
                 MATCH (from:{from_label} {{id: edge.from_key}})
@@ -4597,8 +4603,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 return 0 if count_created else None
 
             relationship_type = edge_collection_to_relationship(collection)
-            # A hierarchy or inherit edge keeps its ends' tree state and its children order stamps, as batch_create_edges does.
-            refresh = _cypher_kh_tree_refresh(relationship_type, "from", "to")
+            # A hierarchy or inherit edge keeps the tree state of the end it changes and its children order stamps, as batch_create_edges does.
+            refresh = _cypher_kh_tree_refresh(relationship_type, _kh_changed_end(relationship_type, "from", "to"))
 
             for (from_label, to_label), group_edges in self._edges_by_labels(edges).items():
                 query = f"""
@@ -10958,13 +10964,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             {self._kh_gate_cypher(org="gateOrg", carry="gateOrg")}
             UNWIND gatedApps AS appId
             MATCH (app:App {{id: appId}})
-            RETURN DISTINCT app
+            WITH DISTINCT app
+            RETURN properties(app) AS app
             """
-            results = await self.client.execute_query(
-                query,
-                parameters={"user_id": user_id},
-                txn_id=transaction,
-            )
+            # Seconds to plan, over one user: through `_kh_query` a request keeps the cached plan and requests that meet share the planning.
+            results = await self._kh_query(query, parameters={"user_id": user_id}, txn_id=transaction)
 
             apps = []
             for r in results:
@@ -11394,7 +11398,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     {"ids": list(ids), "after": after, "page": page},
                 )
 
-            seed_rows = await self.client.execute_query(seed_query, parameters=parameters, plain=True)
+            # Seconds to plan, over one user: the plan is kept (`_kh_query`). Only what the statement reads is sent: a filter or a date
+            # bound of this search would make it another statement to plan.
+            seed_rows = await self._kh_query(
+                seed_query, parameters={k: parameters[k] for k in self._kh_lists_read(seed_query, tuple(parameters))})
             seeds = (seed_rows[0].get("seeds") if seed_rows else None) or []
             # An app-level app admits a record the walk does not reach: one that belongs to the app, or that sits under it by the
             # hierarchy or under a group that declares its own scope (RULE-K01, RULE-K02). Of such an app, the candidates are its
@@ -11986,7 +11993,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             "__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace("__LIMIT_ORG__", AccessLimit.ORG.value).replace("__LIMIT_ADMITS__", _cypher_limit_admits("app", "u")).replace(
             "__APP_OF_ORG__", cypher_app_in_org("app", "$org_id")).replace(
             "__TEAM_APP_IN_ORG__", cypher_app_in_org("app", "$org_id"))
-        rows = await self.client.execute_query(
+        # Seconds to plan, over one user: the plan is kept (`_kh_query`), so a question does not wait for it.
+        rows = await self._kh_query(
             query,
             parameters={
                 "user_id": user_id,
@@ -13010,7 +13018,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 ]
                 if not group:
                     continue
-                refresh = _cypher_kh_tree_refresh(rel_type, "from", "to")
+                refresh = _cypher_kh_tree_refresh(rel_type, _kh_changed_end(rel_type, "from", "to"))
                 if rel_type == Neo4jRelationshipType.RECORD_LINK.value:
                     # A link endpoint is a Record or a code Block, and the id indexes
                     # are per-label, so an unlabelled MATCH degrades to an
@@ -15399,11 +15407,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         if not org_id or not self.client:
             return 0
         deleted = 0
+        # A composite index serves only a query on all its properties, so the code files' (orgId, id) index needs a filter on id too:
+        # every id is above ''. The other type labels have no such index; there the filter could only draw the plan to every org's ids.
+        code_file_label = collection_to_label(CollectionNames.CODE_FILES.value)
         for label in self._record_type_labels():
+            by_id = "t.id > '' AND " if label == code_file_label else ""
             results = await self.client.execute_query(
                 f"""
                 MATCH (t:`{label}` {{orgId: $org_id}})
-                WHERE NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
+                WHERE {by_id}NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
                   AND NOT EXISTS {{ MATCH (:Record)-[:IS_OF_TYPE]->(t) }}
                 WITH t, t.id AS id
                 DETACH DELETE t
@@ -17482,11 +17494,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # its records stay out. A record in several groups (a Drive file and a
             # sharee's Shared-with-Me group) counts once. A folder is told by the
             # record's own mimeType, not a hop to its File node.
+            # Groups are found by connectorId and walked UP to the App: records hang
+            # from a group by the same relationship, so a walk down reads every record
+            # just to find the groups. The App is compared outside the pattern, so the
+            # planner cannot start the walk from it. A group that a sync created from a
+            # record may have no orgId.
             linkage = (
                 "MATCH (:App {id: $connector_id})<-[:BELONGS_TO]-(r:Record)"
                 if is_kb
-                else "MATCH (:App {id: $connector_id})<-[:BELONGS_TO*1..10]-(:RecordGroup)"
-                     "<-[:BELONGS_TO]-(r:Record)"
+                else "MATCH (g:RecordGroup {connectorId: $connector_id}) "
+                     "WHERE coalesce(g.orgId, '') IN ['', $org_id] "
+                     "AND $connector_id IN [(g)-[:BELONGS_TO*1..10]->(a:App) | a.id] "
+                     "WITH g MATCH (g)<-[:BELONGS_TO]-(r:Record)"
             )
             # Named entities have no record field: their stage state on the record's revision, by id.
             entities_match = (
@@ -17515,6 +17534,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 query,
                 parameters={
                     "connector_id": connector_id,
+                    "org_id": org_id,
                     "folder_mime_types": FOLDER_MIME_TYPES,
                     "reasoned_statuses": list(STATS_REASONED_STATUSES),
                 },
@@ -23742,11 +23762,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             rel_type = self._rel_pattern(collection)
             from_label = collection_to_label(from_collection)
             keep = "AND rel.matchedBy IS NULL" if keep_address_matched else ""
+            # A link is no part of the tree the listing labels describe, so deleting links alone rewrites none
+            # (batch_create_edges skips the rewrite for them too). The MATCH still covers both types: a link the
+            # record link migration has not moved yet sits on NODE_RELATION, and the labels are stamped, and read, only after it.
+            links_only = (collection == CollectionNames.NODE_RELATIONS.value
+                          and HIERARCHY_RELATION_TYPES.isdisjoint(relationship_types))
+            tree_type = Neo4jRelationshipType.RECORD_LINK.value if links_only else rel_type
             query = f"""
             MATCH (r:{from_label} {{id: $from_id}})-[rel:{rel_type}]->(to)
             WHERE rel.relationshipType IN $relationship_types {keep}
             DELETE rel
-            {self._kh_after_edge_delete(rel_type, "rel", "r", "to", count_as="deleted_count")}
+            {self._kh_after_edge_delete(tree_type, "rel", "r", "to", count_as="deleted_count")}
             """
             results = await self.client.execute_query(
                 query,
@@ -24997,8 +25023,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         question goes through it.
         """
         keep = f"u, {carry}" if carry else "u"
-        gate = (f"{cypher_app_in_org('gatedApp', org)} AND {_cypher_links_count('gatedApp', 'u')} AND {cypher_app_served('gatedApp')}"
-                f" AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB') OR {_kb_edge_role_ok('gateRel')})")
+        # What depends on the edge is tested in each arm; what depends on the App alone, once after them: Neo4j plans every EXISTS
+        # as a query of its own, and the org test holds several.
+        edge_ok = f"(NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB') OR {_kb_edge_role_ok('gateRel')})"
         scan_max = GATE_GRANTEE_SCAN_MAX
         return f"""
         OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(principal:Group|Role|Teams)
@@ -25014,12 +25041,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         WITH {keep}, granteeIds, grantee, COUNT {{ (grantee)-[:PERMISSION]->() }} AS kh_deg
         CALL (grantee, {keep}, kh_deg) {{
             OPTIONAL MATCH (grantee)-[gateRel:USER_APP_RELATION]->(gatedApp:App)
-            WHERE {gate}
+            WHERE {edge_ok}
             RETURN gatedApp
             UNION
             WITH grantee, {keep}, kh_deg WHERE kh_deg <= {scan_max}
             MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp:App)
-            WHERE {gate}
+            WHERE {edge_ok}
             RETURN gatedApp
             UNION
             // Same edges, found from the org's Apps (any App the gate admits has the org's orgId or the org's ORG_APP_RELATION).
@@ -25031,9 +25058,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             }}
             WITH grantee, {keep}, kh_ga AS gatedApp
             MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp)
-            WHERE {gate}
+            WHERE {edge_ok}
             RETURN gatedApp
         }}
+        // An App held is not yet gated: it must be of the org, not limited (or limited to this user, its creator), and served (not being
+        // deleted, not hidden while off).
+        WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS kh_heldIds
+        OPTIONAL MATCH (gatedApp:App)
+        WHERE gatedApp.id IN kh_heldIds AND {cypher_app_in_org('gatedApp', org)}
+          AND {_cypher_links_count('gatedApp', 'u')} AND {cypher_app_served('gatedApp')}
         WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS gatedApps
         OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_gate_src:User|SourceAccount) WHERE coalesce(kh_gate_src.state, '') <> 'withdrawn'
         OPTIONAL MATCH (kh_linkedApp:App {{id: kh_link.connectorId}})
@@ -25059,11 +25092,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         {self._kh_gate_cypher()}
         UNWIND gatedApps AS appId
         MATCH (app:App {{id: appId}})
-        RETURN DISTINCT app
+        WITH DISTINCT app
+        RETURN properties(app) AS app
         """
-        results = await self.client.execute_query(
-            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
-        )
+        # Seconds to plan, over one user: the plan is kept, as `get_user_apps` keeps its own.
+        results = await self._kh_query(query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction)
         return [
             self._neo4j_to_arango_node(dict(r["app"]), CollectionNames.APPS.value)
             for r in results or [] if r.get("app")
@@ -25506,7 +25539,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         n = len(value)
         return n if n <= 1 else 10 ** math.ceil(math.log10(n))
 
-    def _kh_seen(self, key: str, query: str, parameters: dict[str, Any]) -> None:
+    def _kh_seen(self, key: str, query: str, parameters: dict[str, Any]) -> list[Any]:
         # One entry per size class as well: a search string of another length is another cached plan, kept fresh on its own.
         sizes = sorted((k, c) for k, v in parameters.items() if (c := self._kh_size_class(v)) is not None)
         if sizes:
@@ -25515,10 +25548,42 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         entry = seen.get(key)
         if entry is not None:
             entry[3] = now
-            return
+            return entry
         if len(seen) >= self._KH_PLANNED_MAX:
             del seen[min(seen, key=lambda k: seen[k][3])]
-        seen[key] = [query, self._kh_plan_parameters(parameters), now, now]
+        entry = seen[key] = [query, self._kh_plan_parameters(parameters), now, now]
+        return entry
+
+    # The plan keeper runs in the services that list the knowledge hub. A process without one (the query service) runs these statements
+    # too, and a kept plan (`replan=skip`) is never made again on its own: one made on very different data would stay.
+    # So a statement in use whose plan has gone this many refresh ages without being renewed is renewed by its next use.
+    _KH_PLAN_UNKEPT_AGES = 3
+
+    def _kh_renew_if_unkept(self, entry: list[Any]) -> None:
+        """Plan ``entry``'s statement again in the background when no plan keeper does. The caller runs on the plan it has."""
+        now = time.monotonic()
+        if self._KH_PLAN_REFRESH_S <= 0 or now - entry[2] < self._KH_PLAN_UNKEPT_AGES * self._KH_PLAN_REFRESH_S:
+            return
+        entry[2] = now  # taken before the planning starts, so that one use renews it
+        spawn_detached(self._kh_renew(entry), name="kh-plan-renew")
+
+    async def _kh_renew(self, entry: list[Any]) -> None:
+        if not await self._kh_plan_again(entry):
+            # Not renewed: the plan keeps counting as old, one refresh age short of the next try by a request.
+            entry[2] = time.monotonic() - (self._KH_PLAN_UNKEPT_AGES - 1) * self._KH_PLAN_REFRESH_S
+
+    async def _kh_plan_again(self, entry: list[Any]) -> int:
+        """Plan a statement again (``EXPLAIN``, ``replan=force``). How many were planned: 1, or 0 when it failed."""
+        done = 0
+        try:
+            await self.client.execute_query(
+                "CYPHER replan=force EXPLAIN " + entry[0].lstrip(), parameters=entry[1], plain=True, timeout=self._KH_QUERY_TIMEOUT_S)
+            entry[2] = time.monotonic()
+            done = 1
+        except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                    op="_kh_plan_again", step="explain")
+        return done
 
     async def kh_refresh_plans(self, max_age: float | None = None) -> int:
         """Plan again (``EXPLAIN``, ``replan=force``) each listing statement run since its plan was made, once that plan
@@ -25529,7 +25594,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return 0
         seen, done = self._kh_statements(), 0
         for key, entry in list(seen.items()):
-            query, typed, planned_at, ran_at = entry
+            _query, _typed, planned_at, ran_at = entry
             now = time.monotonic()
             if now - ran_at > self._KH_PLAN_IDLE_S:
                 seen.pop(key, None)
@@ -25537,15 +25602,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # A plan no request has used since it was made is left to age: planning it again would serve nobody.
             if now - planned_at < max_age or ran_at <= planned_at:
                 continue
-            try:
-                await self.client.execute_query(
-                    "CYPHER replan=force EXPLAIN " + query.lstrip(), parameters=typed, plain=True, timeout=self._KH_QUERY_TIMEOUT_S)
-            except Exception as e:
-                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                        op="kh_refresh_plans", step="explain")
-                continue
-            entry[2] = time.monotonic()
-            done += 1
+            done += await self._kh_plan_again(entry)
         return done
 
     async def _kh_run(
@@ -25570,9 +25627,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         # Neo4j keys a cached plan on the text and on the type of each parameter (a null sort key is another plan).
         types = sorted((k, type(v).__name__) for k, v in parameters.items())
         key = hashlib.sha1(f"{query}\n{types}".encode()).hexdigest()
-        self._kh_seen(key, query, parameters)
+        self._kh_renew_if_unkept(self._kh_seen(key, query, parameters))
         # A caller's own limit (the access check's) bounds its wait for a plan and every statement it runs, the
-        # planning included: that check answers, or fails closed, within its limit.
+        # planning excepted: that check answers, or fails closed, within its limit. The planning is not the caller's
+        # alone, so it keeps the planner's limit: ended at the caller's, a statement slower to plan than that would
+        # never be planned, and every check would fail.
         limit = self._KH_QUERY_TIMEOUT_S if timeout is None else timeout
         # One wait budget per request, even when a failed planner hands the planning on.
         deadline = time.monotonic() + (self._KH_PLAN_WAIT_S if timeout is None else timeout)
@@ -25586,7 +25645,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 caller = CALLER_FRAME.set(caller_origin(()))
                 try:
                     task = spawn_in_request(
-                        self.client.execute_query(self._kh_explain(query), parameters=parameters, plain=True, timeout=limit),
+                        self.client.execute_query(
+                            self._kh_explain(query), parameters=parameters, plain=True, timeout=self._KH_QUERY_TIMEOUT_S),
                         name="kh-plan",
                     )
                 finally:
@@ -26449,7 +26509,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         seed = f"({c}.id IN $grantedIds AND coalesce({c}.accessRule, 'OPEN') = 'OPEN')"
         declared_p = (f"({p}:RecordGroup AND coalesce({p}.permissionModel, '') = 'RECORD_GROUP_LEVEL'"
                       f" AND coalesce({p}.connectorId, '') = app.id)")
-        member_p = f"({p}:Record AND EXISTS {{ ({p})-[:BELONGS_TO]->(kh_mg:RecordGroup) WHERE kh_mg.id IN $declaredScope }})"
+        # An empty declared scope has no member: its size is asked first, so that the walk reads no group edge of any node for it.
+        member_p = (f"({p}:Record AND size($declaredScope) > 0"
+                    f" AND EXISTS {{ ({p})-[:BELONGS_TO]->(kh_mg:RecordGroup) WHERE kh_mg.id IN $declaredScope }})")
         walk = f"(NOT {declared_p} OR {seed})"
         below_member = f"(NOT {member_p} OR {p}.id IN $grantedIds OR {seed})"
         # Below a node the walk from the App does not reach (admitted by the check as a seed, or by a declaration) only a seed lists on: a group
@@ -26473,12 +26535,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                   AND NOT {hides(p, state=state)}
                   AND {self._kh_v3_seed_hop(c, p, state=state)} AND {walk_seeded} AND {below_member_seeded}
                   AND ({seed} OR {self._kh_v3_below_a_seed(p, state=state, inline=grant_once if inline_seeds is None else inline_seeds, reached=parent_reached)}))
-                OR (NOT {deleted(c, state=state)}
-                  AND NOT {hides(p, state=state)}
+                OR (NOT {deleted(c, state=state)} AND NOT {hides(p, state=state)}
                   AND ({c}.id IN $declaredScope
-                       OR ({c}:Record AND EXISTS {{
-                           ({c})-[:BELONGS_TO]->(sg:RecordGroup) WHERE sg.id IN $declaredScope
-                       }}))))
+                    OR ({c}:Record AND size($declaredScope) > 0 AND EXISTS {{ ({c})-[:BELONGS_TO]->(sg:RecordGroup) WHERE sg.id IN $declaredScope }}))))
                 AND {visible}))"""
 
     def _kh_v3_below_a_seed(self, p: str, *, state: bool, inline: bool = False, reached: str = "false") -> str:
@@ -28326,10 +28385,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             placed_below_start = f"""{placed_nodes}
             UNWIND rawNodes + kh_placed + [null] AS kh_n
             WITH app, start, collect(DISTINCT kh_n) AS rawNodes""" if not flatten else ""
+            # A flatten from a seed knows that each parent it meets lies below a seed (`_kh_v3_below_a_seed`), so it does not climb back up from
+            # that parent for every child. With no declared scope, in an App that does not open everything, every step below such a start passes the
+            # seed hop, and a parent is at most 49 steps below the start: the climb would always find the start. Anywhere else it is still made.
+            below_seed_start = "($kh_start_is_seed AND NOT coalesce(appOpensEverything, true))" if flatten else "false"
+
             def child_rule(c: str, p: str) -> str:
                 """What lists ``c`` under ``p`` below the start: the same test for the walk and for keeping the stubs it lists out of `reached_stubs`."""
                 return self._kh_v3_child_rule(c, p, from_app="fromApp", opens="appOpensEverything", state=state, grant_once=grant_once,
-                                              inline_seeds=probe is not None)
+                                              parent_reached=below_seed_start, inline_seeds=probe is not None)
 
             # Beside what the rules select, a browse lists every child of the start the batch check admits: the statement hands back the
             # children the rules leave undecided, and the page is read again with those the check admits (`_kh_v3_browse_undecided`).
@@ -28494,6 +28558,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             "admittedAncestors": admitted_ancestors,
             "declaredScope": declared_scope,
             "seedIds": seed_ids,
+            "kh_start_is_seed": start_id in seed_ids and not declared_scope,
             "seedScope": seed_scope,
             "kh_placed": placed_ids,
             "kh_candidates": name_matches or [],

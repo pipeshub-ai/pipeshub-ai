@@ -29,7 +29,7 @@ import { type FrameSink, RunStreamService } from '../../../../src/modules/agent-
 import { configureVisibility, resetVisibility, rowAuthorOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { withoutReadAsAgent } from '../../../../src/modules/agent-harness/domain/sources-read'
 import { formatPreviousConversations, redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils'
-import { historyForModel, messageActor, redactMessagesFor, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { configureHeldSources, historyForModel, messageActor, redactMessagesFor, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { parseSse, readJournal } from '../../../contracts/support/durable'
 import { recordCitation, withCitations } from '../../agent-harness/support/citations'
 import { testCipher } from '../../agent-harness/support/data-protection'
@@ -75,6 +75,9 @@ const answer = (seq: number, content: string, over: Record<string, unknown> = {}
 
 const NONE = { recordIds: [], complete: true }
 const FROM_1 = { recordIds: ['rec-1'], complete: true }
+/** What a run writes that it read, with its word that no memory reached it. */
+const READ_NONE = { ...NONE, memories: false }
+const READ_1 = { ...FROM_1, memories: false }
 
 describe("the harness's checks of a person's own answers", () => {
   let rows: Row[]
@@ -141,6 +144,7 @@ describe("the harness's checks of a person's own answers", () => {
     } as never)
   })
   afterEach(() => {
+    configureHeldSources(undefined)
     setConversationRepository()
     registerUpstreams({})
     sinon.restore()
@@ -350,6 +354,20 @@ describe("the harness's checks of a person's own answers", () => {
         expect(run.requires?.features).to.not.include(PINNED_HISTORY_FEATURE)
         expect(run.sourcesGiven?.recordIds).to.deep.equal(['rec-1'])
       })
+
+      it("the check of the history took all its time and no run's journal answers: the turn goes on, marked as one a memory may have reached", async () => {
+        readable = ['rec-1', 'kb-1']
+        const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+        onCheck = () => clock.tick(5_001)
+        let asked = 0
+        configureHeldSources(undefined, () => {
+          asked += 1
+          return new Promise<never>(() => undefined)
+        })
+        const run = await third(picked, {})
+        expect(run.sourcesGiven?.memories).to.equal(true)
+        expect(asked, 'journals asked past the deadline').to.equal(0)
+      })
     })
 
     describe("another person's answers in a chat that is the sender's alone", () => {
@@ -549,6 +567,8 @@ describe("the harness's checks of a person's own answers", () => {
           for (const citations of [[], [cite('rec-9')]])
             it(`${whose}, whose run read ${what}${citations.length > 0 ? ', cited' : ''}`, async () => {
               chat = of
+              // An answer with no list: its run's journal says that no memory reached it.
+              configureHeldSources(undefined, async () => false)
               readable = ['rec-1']
               rows = [
                 ask(1, 'theirs?', over),
@@ -626,13 +646,13 @@ describe("the harness's checks of a person's own answers", () => {
     })
 
     it('once the agent itself can no longer open it, the answer and its repeat go with nothing; back with the access', async () => {
-      const read = { recordIds: ['rec-agent'], complete: true, asAgent: true }
+      const read = { recordIds: ['rec-agent'], complete: true, memories: false, asAgent: true }
       const used = { recordIds: [], read: ['rec-agent'], asAgents: [{ agentKey: 'agent-1', recordIds: ['rec-agent'] }], complete: true }
       rows = [
         ask(1, 'budget?'),
         answer(2, FACT, { sourcesRead: read, sourcesGiven: { recordIds: [], complete: true } }),
         ask(3, 'again'),
-        answer(4, `Again: ${FACT}`, { sourcesRead: { recordIds: [], complete: true }, sourcesGiven: used }),
+        answer(4, `Again: ${FACT}`, { sourcesRead: READ_NONE, sourcesGiven: used }),
       ]
       expect((await check({ agentKey: 'agent-1' }))?.given).to.deep.equal(used)
       agentOpens = []
@@ -678,7 +698,7 @@ describe("the harness's checks of a person's own answers", () => {
         readable = ['kb-2']
         rows = []
         expect(await given({ sessionId: undefined, picks })).to.deep.equal({ ...NONE, unopened: ['kb-1'] })
-        rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', { sourcesRead: NONE, sourcesGiven: NONE })]
+        rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', { sourcesRead: READ_NONE, sourcesGiven: NONE })]
         expect(await given({ picks })).to.deep.equal({ ...NONE, unopened: ['kb-1'] })
         expect(await given({})).to.deep.equal(NONE)
       })
@@ -688,7 +708,7 @@ describe("the harness's checks of a person's own answers", () => {
         readable = ['kb-2']
         rows = []
         expect(await given({ sessionId: undefined, picks: hidden })).to.deep.equal({ ...NONE, picked: ['kb-2'], unopened: ['kb-1'] })
-        rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', { sourcesRead: NONE, sourcesGiven: NONE })]
+        rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', { sourcesRead: READ_NONE, sourcesGiven: NONE })]
         expect(await given({ picks: hidden })).to.deep.equal({ ...NONE, picked: ['kb-2'], unopened: ['kb-1'] })
       })
 
@@ -776,15 +796,15 @@ describe("the harness's checks of a person's own answers", () => {
     it('once the source is lost: the repeat and the repeat of the repeat go with it, an answer given neither stays', async () => {
       rows = [
         ask(1, 'budget?'),
-        answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }),
+        answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: READ_1, sourcesGiven: NONE }),
         ask(3, 'in other words'),
-        answer(4, `Put differently: ${FACT}`, { sourcesRead: NONE, sourcesGiven: FROM_1 }),
+        answer(4, `Put differently: ${FACT}`, { sourcesRead: READ_NONE, sourcesGiven: FROM_1 }),
         ask(5, 'as a table'),
-        answer(6, `| ${FACT} |`, { sourcesRead: NONE, sourcesGiven: FROM_1 }),
+        answer(6, `| ${FACT} |`, { sourcesRead: READ_NONE, sourcesGiven: FROM_1 }),
         ask(7, 'a haiku about rain'),
-        answer(8, 'Rain on the tin roof.', { sourcesRead: NONE, sourcesGiven: NONE }),
+        answer(8, 'Rain on the tin roof.', { sourcesRead: READ_NONE, sourcesGiven: NONE }),
         ask(9, 'make it rhyme'),
-        answer(10, 'Rain and pain.', { sourcesRead: NONE, sourcesGiven: NONE }),
+        answer(10, 'Rain and pain.', { sourcesRead: READ_NONE, sourcesGiven: NONE }),
       ]
       const checked = await check()
       expect(contents(checked?.withheld?.turns ?? null)).to.deep.equal([
@@ -878,9 +898,9 @@ describe("the harness's checks of a person's own answers", () => {
       readable = ['rec-1', 'rec-2']
       rows = [
         ask(1, 'launch date?'),
-        answer(2, '3 May.', { citations: [cite('rec-2')], sourcesRead: { recordIds: ['rec-2'], complete: true }, sourcesGiven: NONE }),
+        answer(2, '3 May.', { citations: [cite('rec-2')], sourcesRead: { recordIds: ['rec-2'], complete: true, memories: false }, sourcesGiven: NONE }),
         ask(3, 'budget?'),
-        answer(4, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }),
+        answer(4, FACT, { citations: [cite('rec-1')], sourcesRead: READ_1, sourcesGiven: NONE }),
       ]
       expect(await check({ leaving: rows[3]!._id })).to.deep.equal({
         given: { recordIds: ['rec-2'], read: ['rec-1'], mayLack: ['rec-1'], complete: true },

@@ -12,6 +12,7 @@ import {
   parseSourcesGiven,
   sourcesOfCopy,
 } from '../../agent-harness/domain/sources-given';
+import { CopyUncheckedError } from '../../agent-harness/domain/errors';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type {
@@ -58,6 +59,7 @@ import {
   referenceIdsOf,
   sourceIdsOf,
   turnLabelMayLack,
+  withMemoryWord,
   withoutOthersSteps,
 } from './viewer-redaction';
 import type { SourcesForCopier } from '../../agent-harness/ports/session-forks';
@@ -936,7 +938,14 @@ export async function copySessionUpToMessage(
         break;
       }
       // Each copy keeps its answer's label; the append binds it to the copy's own version and text.
-      const batch = await withLabelFields(page, orgId, repo);
+      const batch = await withMemoryWord(
+        orgId,
+        await withLabelFields(page, orgId, repo),
+      ).catch((error: unknown) => {
+        throw error instanceof CopyUncheckedError
+          ? new ServiceUnavailableError(FORK_UNCHECKED)
+          : error;
+      });
       const seen = await forkerMaySee(
         source,
         forkId,
@@ -1078,8 +1087,7 @@ export async function resolveForks(
   }
 }
 
-const FORK_UNCHECKED =
-  'This conversation cannot be copied right now. Please try again in a moment.';
+const FORK_UNCHECKED = new CopyUncheckedError().message;
 
 /**
  * The rows of a batch the forker may take into a chat of their own: what they may see whole now. An

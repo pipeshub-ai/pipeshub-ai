@@ -448,6 +448,11 @@ async def test_content_below_a_seed_is_visible(v3_graph, neo4j_provider) -> None
     assert "v3-seed-child" in await _visible(neo4j_provider)
 
 
+async def test_a_flatten_started_at_a_seed_lists_what_is_open_below_it(v3_graph, neo4j_provider) -> None:
+    """The walk down from a seed does not climb back up from each parent; it still lists only the live child that inherits."""
+    assert await _visible(neo4j_provider, start_id="v3-seed", start_type="record") == {"v3-seed-child"}
+
+
 async def test_an_undeclared_groups_contents_stay_out(
     v3_graph, neo4j_provider
 ) -> None:
