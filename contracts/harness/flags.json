@@ -1182,7 +1182,7 @@
         "helm": null,
         "installSh": null
       },
-      "notes": "Off by default until the guard's false-refusal rate on ordinary preferences and the review load are measured against ADR-MEM-05 D1's lines; then on. Preferences accepted before it stay served (not re-reviewed). One switch covers rollout and a rolling upgrade: Node's hold works with any worker, a worker keys on the claim feature only.",
+      "notes": "Off by default until the guard's false-refusal rate on ordinary preferences and the review load are measured against ADR-MEM-05 D1's lines; then on. Preferences accepted before it stay served (not re-reviewed). One switch covers rollout and a rolling upgrade: Node's hold works with any worker, a worker keys on the claim feature only. Set it alike on every Node replica: one with it off, or a rollback, serves a memory while its correction waits, as before, and the correction stays reviewable.",
       "parser": "env_flag"
     },
     {
