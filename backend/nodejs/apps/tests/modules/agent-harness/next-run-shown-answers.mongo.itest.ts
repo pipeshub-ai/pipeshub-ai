@@ -14,9 +14,12 @@ import { InMemoryRecordReadAccess } from '../../../src/modules/agent-harness/ada
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
 import { SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
 import type { HarnessRun, RunInputSnapshot } from '../../../src/modules/agent-harness/domain/execution';
+import { countedAnswers } from '../../../src/modules/enterprise_search/adapters/shown-answers';
 import { getConversationById } from '../../../src/modules/enterprise_search/controller/es_controller';
+import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import { resetVisibility } from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { senderHistoryCheck } from '../../../src/modules/enterprise_search/utils/own-answers';
+import { configureHeldSources } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { ProjectService } from '../../../src/modules/projects/services/project.service';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { asRequestUser } from '../../helpers/request-org-context';
@@ -67,6 +70,7 @@ describe("a person's next run is given only the answers their chat shows them", 
   beforeEach(async () => {
     await resetHarnessMongo();
     resetVisibility();
+    configureHeldSources(undefined, async () => false);
     clock = contractClock();
     backend = mongoCollaboratorBackend(clock);
     records = new InMemoryRecordReadAccess();
@@ -98,6 +102,7 @@ describe("a person's next run is given only the answers their chat shows them", 
   afterEach(() => {
     sinon.restore();
     registerUpstreams({});
+    configureHeldSources(undefined);
     resetVisibility();
   });
 
@@ -111,6 +116,7 @@ describe("a person's next run is given only the answers their chat shows them", 
       roles: backend.roles,
       collaboratorTurns: { enabled: async () => true },
       turnLabels: new SharedCitationService(records),
+      countedAnswers,
       senderHistory: () => (query) =>
         asRequestUser({ orgId, userId: query.actorId }, () => senderHistoryCheck(() => appConfig)(query)),
     }).submit({
@@ -216,4 +222,85 @@ describe("a person's next run is given only the answers their chat shows them", 
       expect(await givenToBob(sessionId)).to.deep.equal([first]);
     });
   }
+
+  /** The run's model fails: it ends with an error answer, whose label is whole and names no source. */
+  const fail = async (run: HarnessRun): Promise<void> => {
+    const h = createContractHarness(backend, clock);
+    const workerId = `worker-${run.runId}`;
+    const { fence } = await h.claim(run, workerId);
+    await h.service.commit({
+      commandId: `fail-${run.runId}`,
+      orgId,
+      runId: run.runId,
+      workerId,
+      attemptId: `attempt-${workerId}`,
+      fence,
+      events: [
+        workerEvent(
+          'x.pipeshub.answer.finalized',
+          {
+            outcome: 'error',
+            answer: 'The model failed.',
+            partTexts: [],
+            citations: [],
+            confidence: 'Low',
+            answerMatchType: 'Error',
+            errorCode: 'model_failed',
+            label: { complete: true, sources: [] },
+          },
+          { critical: false },
+        ),
+      ],
+      legacyEvents: [],
+      transition: { status: 'failed', errorType: 'model_failed', detail: { kind: 'fail' } },
+      outbox: [],
+    });
+  };
+
+  it("another person's run that failed: the chat says only that it did, and their run is not given it", async () => {
+    const { sessionId, first, second } = await chat({});
+    const third = (await send(alice, sessionId)).run;
+    await fail(third);
+    const [stored] = (await ChatSessionMessage.find({ runId: third.runId }).lean()) as unknown as Array<{ messageType: string }>;
+    expect(stored?.messageType).to.equal('error');
+    expect(await shownToBob(sessionId)).to.deep.equal(['first', 'second']);
+    expect(await givenToBob(sessionId)).to.have.members([first, second]);
+  });
+
+  describe('a run with other rows beside its answer is given only where the chat shows each of its answers', () => {
+    /** Stored right after what `runId` wrote, with its fields. */
+    const beside = async (runId: string, rows: object[]): Promise<void> => {
+      const last = (await ChatSessionMessage.findOne({ runId, messageType: 'bot_response' }).lean()) as unknown as { seq: number };
+      await ChatSessionMessage.collection.insertMany(
+        rows.map((row, i) => ({ ...last, _id: new Types.ObjectId(), seq: last.seq + (i + 1) / 10, ...row })) as never,
+      );
+    };
+    const noAnswer = { label: null, sourcesRead: null, sourcesGiven: null };
+
+    for (const canOpen of [true, false])
+      it(`two answers, the second after a file they ${canOpen ? 'can' : "can't"} open: ${canOpen ? 'given' : 'not given'}`, async () => {
+        const { sessionId, first, second } = await chat({});
+        await beside(second, [
+          { ...noAnswer, messageType: 'user_query', content: 'and this file?', attachments: WITH_A_FILE.attachments },
+          { messageType: 'bot_response', content: 'after the file' },
+        ]);
+        if (canOpen) open = [SOURCE];
+        expect(await shownToBob(sessionId)).to.deep.equal(['first', 'second', ...(canOpen ? ['after the file'] : [])]);
+        expect(await givenToBob(sessionId)).to.have.members(canOpen ? [first, second] : [first]);
+      });
+
+    for (const canOpen of [true, false])
+      it(`a card, and an answer from before one said what it was given, after one they ${canOpen ? 'can' : "can't"} read: ${canOpen ? 'given' : 'not given'}`, async () => {
+        const { sessionId, first, second } = await chat(WITH_A_PICK);
+        const third = (await send(alice, sessionId)).run;
+        await answer(third, 'third');
+        await ChatSessionMessage.collection.updateMany({ runId: third.runId }, { $unset: { sourcesGiven: 1 } } as never);
+        await beside(third.runId, [
+          { ...noAnswer, messageType: 'tool_call', content: '', tools: [{ toolName: 'ask_user_question', toolResult: 'Which?' }] },
+        ]);
+        if (canOpen) open = [SOURCE];
+        expect(await shownToBob(sessionId)).to.deep.equal(canOpen ? ['first', 'second', 'third'] : ['first']);
+        expect(await givenToBob(sessionId)).to.have.members(canOpen ? [first, second, third.runId] : [first]);
+      });
+  });
 });

@@ -86,7 +86,9 @@ from app.modules.indexing.connector_off_events import (
     connector_gated_event,
     connector_state,
     gating_connector_id,
+    indexed_checksum_fields,
     indexing_stopped,
+    note_run_checksum,
     replay_candidate,
     replayed_delivery,
 )
@@ -1134,6 +1136,7 @@ class RecordEventHandler(BaseEventService):
 
         Does not re-run indexing for queued copies. Re-OCR on identical content
         would usually repeat the same failure (e.g. rate limits) and waste resources.
+        A record that was replaced while the run worked holds other content than the one that failed, so its copies keep waiting.
         """
         try:
             propagated_reason = (
@@ -1146,6 +1149,7 @@ class RecordEventHandler(BaseEventService):
                 status.value,
                 virtual_record_id,
                 reason=propagated_reason,
+                run_md5=indexed_checksum_fields(record_id).get("md5Checksum"),
             )
             if updated > 0:
                 self.logger.info(
@@ -2461,6 +2465,10 @@ class RecordEventHandler(BaseEventService):
         # which after the delete would acknowledge a record whose vectors are
         # already gone and never revisit it.
         try:
+            if blob.get("md5_hash"):
+                # Nothing is hashed here. The record may already have the checksum of newer content than the stored blocks,
+                # so the checksum stored with them is the one of what this run indexes.
+                note_run_checksum(record_id, blob["md5_hash"])
             record_obj = convert_record_dict_to_record(record)
             record_obj.virtual_record_id = virtual_record_id
             record_obj.block_containers = BlocksContainer.model_validate(

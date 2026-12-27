@@ -11,7 +11,9 @@ from app.modules.indexing.connector_off_events import (
     INDEXED_REVISION_FIELD,
     already_indexed,
     begin_run_revision,
+    indexed_checksum_fields,
     indexed_revision_fields,
+    note_run_checksum,
     revision_indexed,
 )
 
@@ -86,3 +88,38 @@ def test_the_stamp_reaches_a_task_the_run_starts() -> None:
         return await asyncio.create_task(read())
 
     assert asyncio.run(main()) == {INDEXED_REVISION_FIELD: "rev-2"}
+
+
+def test_the_checksum_of_the_bytes_indexed_goes_with_the_completing_write() -> None:
+    """Also when a task the run started hashed them, and only for the record that was hashed."""
+    async def run() -> tuple[dict, dict, dict]:
+        begin_run_revision(_record(md5Checksum="saved-later"))
+        before = indexed_checksum_fields("r1")
+
+        async def check() -> None:
+            note_run_checksum("r1", "indexed")
+
+        await asyncio.create_task(check())
+        return before, indexed_checksum_fields("r1"), indexed_checksum_fields("other")
+
+    assert asyncio.run(run()) == ({}, {"md5Checksum": "indexed"}, {})
+    assert indexed_checksum_fields("r1") == {}  # outside a run nothing is stamped
+
+
+def test_bytes_with_nothing_to_compare_clear_the_checksum() -> None:
+    def run() -> dict:
+        begin_run_revision(_record())
+        note_run_checksum("r1", None)
+        return indexed_checksum_fields("r1")
+
+    assert contextvars.copy_context().run(run) == {"md5Checksum": None}
+
+
+def test_the_next_run_does_not_inherit_the_checksum() -> None:
+    def run() -> dict:
+        begin_run_revision(_record())
+        note_run_checksum("r1", "indexed")
+        begin_run_revision(_record())
+        return indexed_checksum_fields("r1")
+
+    assert contextvars.copy_context().run(run) == {}

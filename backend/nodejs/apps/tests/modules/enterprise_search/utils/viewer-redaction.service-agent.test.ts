@@ -685,6 +685,9 @@ describe("the per-record view of a service agent's answer, read by its asker", (
 })
 
 describe("the history sent to a person's model, each answer by its own asker", () => {
+  // An answer hidden from this person is asked for its label too: a later one may repeat it.
+  beforeEach(() => setConversationRepository({ listRedactedRecordIds: async () => [], listMessages: async () => [] } as never))
+  afterEach(() => setConversationRepository())
   const read = { recordIds: [AGENT_READ], complete: true, asAgent: true }
   const plain = question({ appliedFilters: undefined })
   const given = async (over: Record<string, unknown>, opens: string[] = [], owner = ASKER) =>
