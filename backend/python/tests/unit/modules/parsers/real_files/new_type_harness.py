@@ -37,6 +37,7 @@ class _Store:
         self.provider = AsyncMock()
         self.provider.get_document = AsyncMock(side_effect=self._get)
         self.provider.update_node = AsyncMock(side_effect=self._update)
+        self.provider.update_node_fields_if_match = AsyncMock(side_effect=self._update_if_match)
         self.provider.update_queued_duplicates_status = AsyncMock(return_value=0)
 
     async def _get(self, _doc_id: str, collection: str, **_k: object) -> dict[str, Any]:
@@ -47,6 +48,13 @@ class _Store:
     async def _update(self, _doc_id: str, _collection: str, fields: dict[str, Any]) -> bool:
         self.record.update(fields)
         return True
+
+    async def _update_if_match(
+        self, key: str, collection: str, fields: dict[str, Any], expected: dict[str, Any], **_: object,
+    ) -> bool:
+        if any(self.record.get(name) != value for name, value in expected.items()):
+            return False
+        return bool(await self._update(key, collection, fields))
 
 
 def processor(store: _Store, captured: list[BlocksContainer], docling_inputs: list[bytes]) -> Processor:

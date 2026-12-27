@@ -1,4 +1,5 @@
 import { test, expect } from '../fixtures/base.fixture';
+import { getRows } from '../helpers/entity-table.helper';
 
 test.describe('Users Bulk Operations', () => {
   test.beforeEach(async ({ page }) => {
@@ -8,8 +9,8 @@ test.describe('Users Bulk Operations', () => {
 
   test('select all checkbox toggles all rows', async ({ page }) => {
     // The logged-in admin is always listed, so an empty table is a failure.
-    await expect(page.locator('[role="row"]').first()).toBeVisible({ timeout: 15_000 });
-    const rowCount = await page.locator('[role="row"]').count();
+    await expect(getRows(page).first()).toBeVisible({ timeout: 15_000 });
+    const rowCount = await getRows(page).count();
 
     // Click the header "select all" checkbox (first checkbox on page)
     const headerCheckbox = page.locator('button[role="checkbox"]').first();
@@ -30,7 +31,7 @@ test.describe('Users Bulk Operations', () => {
   });
 
   test('individual row checkbox selection', async ({ page }) => {
-    const rows = page.locator('[role="row"]');
+    const rows = getRows(page);
     await expect(rows.first()).toBeVisible({ timeout: 15_000 });
     const rowCount = await rows.count();
     test.skip(rowCount < 2, 'needs at least two users; only the admin exists in this environment');
