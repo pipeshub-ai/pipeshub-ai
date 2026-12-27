@@ -104,27 +104,26 @@ describe('Try again in place of the failed copy', () => {
     useChatStore.setState({ slots: {}, activeSlotId: null });
   });
 
-  it("drops the failed question and its reply from the answer's own slot before asking again, so the question shows once", () => {
+  it('names the failed reply, which stays until the question goes, so a send that is refused loses nothing', () => {
     const active = openSlot('c-active', { messages: failedTurn() });
     const beside = openSlot('c-beside', { messages: failedTurn() });
     useChatStore.setState({ activeSlotId: active });
-    let rowsWhenAsked: string[] = [];
-    const onRetry = vi.fn(() => {
-      rowsWhenAsked = textsOf(beside);
-    });
+    const onRetry = vi.fn();
 
     retryIn(beside, onRetry);
 
-    expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ question: 'How many?' }));
-    expect(rowsWhenAsked, 'gone before the question is asked again').toEqual(['Earlier', 'Answered']);
+    expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ question: 'How many?', failedReply: 'p1' }));
+    expect(textsOf(beside)).toHaveLength(4);
     expect(textsOf(active), 'another slot is untouched').toHaveLength(4);
   });
 
   it('does so in the active chat when no slot is provided', () => {
     const active = openSlot('c-active', { messages: failedTurn() });
     useChatStore.setState({ activeSlotId: active });
-    retryIn(null, vi.fn());
-    expect(textsOf(active)).toEqual(['Earlier', 'Answered']);
+    const onRetry = vi.fn();
+    retryIn(null, onRetry);
+    expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ failedReply: 'p1' }));
+    expect(textsOf(active)).toHaveLength(4);
   });
 
   // Try again asked again as a new message, and the failed one stayed above it.

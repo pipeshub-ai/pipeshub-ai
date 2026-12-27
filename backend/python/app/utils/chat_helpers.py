@@ -73,7 +73,7 @@ from app.models.source_dates import (
     epoch_ms,
     stated_day_ms,
 )
-from app.modules.agents.privacy.ledger import note_shown
+from app.modules.agents.privacy.ledger import note_named, note_shown
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.qna.prompt_templates import (
     agent_block_group_prompt,
@@ -90,6 +90,7 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.vector_db.collection_registry import CollectionRegistry  # noqa: TC001
 from app.services.vector_db.filters import org_for_filter
 from app.services.vector_db.strategy import QueryContext
+from app.utils.block_headings import hit_sub_type
 from app.utils.citation_fields import (
     CHAT_SOURCE_KIND,
     CONTENT_REVISION,
@@ -127,12 +128,14 @@ from app.modules.transformers.blob_storage import StorageDocumentNotFoundError  
 from app.utils.error_class import error_text, log_failure  # noqa: E402
 from app.utils.record_block_selection import (  # noqa: E402
     API_READ_HINTS,
+    BLOCK_RENDER_OVERHEAD,
     FETCH_RECORD_HINTS,
     RECORD_CLOSE,
     ReadHints,
     block_positions,
     continuation_hint,
     describe_gaps,
+    estimate_block_chars,
     grouped_row_indexes,
     no_fit_hint,
     record_trailer_reserve,
@@ -778,13 +781,13 @@ class CitationRefMapper:
         """Re-adds ``(url, ref)`` mappings recorded by an earlier process, keeping
         their numbers, so refs a model already saw resolve the same way."""
         for url, ref in pairs:
+            number = ref.removeprefix("ref")
+            if number.isdigit():  # also of an address already here: the model was shown its number too
+                self._counter = max(self._counter, int(number))
             if url in self._url_to_ref:
                 continue
             self._url_to_ref[url] = ref
             self._ref_to_url[ref] = url
-            number = ref.removeprefix("ref")
-            if number.isdigit():
-                self._counter = max(self._counter, int(number))
 
     @property
     def url_to_ref(self) -> dict[str, str]:
@@ -2060,6 +2063,7 @@ async def accessible_node_names(
     org_id: str,
     *,
     with_placeholders: bool = False,
+    opening: bool = False,
     timeout: float | None = None,
 ) -> dict[str, str]:
     """The nodes among ``node_ids`` (records, record groups, apps) the user may
@@ -2070,8 +2074,10 @@ async def accessible_node_names(
     A placeholder record is left out: it is shown in listings, but it is not a
     record to read, so a caller that serves a record's content or metadata gets
     the same answer as for one the user cannot read. ``with_placeholders`` keeps
-    placeholders in, for a caller that only names related records. ``timeout``
-    is the check's limit per statement (``check_access``)."""
+    placeholders in, for a caller that only names related records. ``opening``
+    is for a caller about to open what it asks about: a record the check could
+    not decide raises, where a list goes on without it. ``timeout`` is the
+    check's limit per statement (``check_access``)."""
     if not node_ids or not user_id or not org_id:
         return {}
     from app.edition_config import user_lookup_scope
@@ -2086,6 +2092,8 @@ async def accessible_node_names(
     found = await graph_provider.check_access(
         user_key, org_id, node_ids=node_ids, **({"timeout": timeout} if timeout is not None else {}),
     )
+    if opening and found.undecided:
+        raise PermissionVerificationUnavailableError()
     ids = found.node_ids if with_placeholders else found.node_ids - found.placeholder_ids
     return {node_id: found.names.get(node_id, "") for node_id in ids}
 
@@ -2097,10 +2105,11 @@ async def accessible_node_ids(
     org_id: str,
     *,
     with_placeholders: bool = False,
+    opening: bool = False,
 ) -> set[str]:
     """The subset of ``node_ids`` the user may access (``accessible_node_names``)."""
     return set(await accessible_node_names(
-        graph_provider, node_ids, user_id, org_id, with_placeholders=with_placeholders,
+        graph_provider, node_ids, user_id, org_id, with_placeholders=with_placeholders, opening=opening,
     ))
 
 
@@ -2111,9 +2120,10 @@ async def accessible_node_ids_for_enrichment(
     org_id: str,
 ) -> set[str]:
     """``accessible_node_ids`` for context enrichment, which is optional: when the
-    check cannot answer, no neighbour is named and the turn goes on."""
+    check cannot answer, no neighbour is named and the turn goes on. A placeholder
+    is not named: nobody can open it, so no reader could be given what it says."""
     try:
-        return await accessible_node_ids(graph_provider, node_ids, user_id, org_id, with_placeholders=True)
+        return await accessible_node_ids(graph_provider, node_ids, user_id, org_id)
     except PermissionVerificationUnavailableError as exc:
         logger.warning("Enrichment access check unavailable; naming no neighbours: %s", error_text(exc))
         return set()
@@ -3135,8 +3145,7 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
     for relations in record_id_to_fk_relations.values():
         for key in ("children", "parents"):
             relations[key] = [rel for rel in relations[key] if rel.get("record_id") in allowed]
-    # A placeholder table is named in the relation lists above, but it is not a record to read: its blob, metadata, DDL and
-    # sample rows are not added to the context. A check that cannot answer adds no related content.
+    # Asked again for the content: a check that cannot answer adds no related content.
     try:
         related_record_ids &= await accessible_node_ids(graph_provider, allowed, user_id, org_id)
     except PermissionVerificationUnavailableError:
@@ -3393,8 +3402,10 @@ def _raise_group_score(unit: dict[str, Any], score: float, hit_block_index: int 
                 child["score"] = score
 
 
-async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: BlobStorage, org_id: str, is_multimodal_llm: bool, virtual_record_id_to_result: dict[str, dict[str, Any]],virtual_to_record_map: dict[str, dict[str, Any]]=None,from_retrieval_service: bool = False,graph_provider: IGraphDBProvider | None = None) -> list[dict[str, Any]]:  # noqa: FBT001, FBT002
+async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: BlobStorage, org_id: str, is_multimodal_llm: bool, virtual_record_id_to_result: dict[str, dict[str, Any]],virtual_to_record_map: dict[str, dict[str, Any]]=None,from_retrieval_service: bool = False,graph_provider: IGraphDBProvider | None = None,*,user_id: str | None = None) -> list[dict[str, Any]]:  # noqa: FBT001, FBT002
     """Resolve search hits into renderable units: blocks, list and section groups, tables.
+
+    ``user_id`` is who the records are read for (``get_record``).
 
     Neighbouring context blocks are not added here: they are added after
     ranking, around the units kept (``app/modules/retrieval/context``).
@@ -3528,7 +3539,7 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
         # fail the whole search; treat it like a record that fetched empty.
         record_id = ((virtual_to_record_map or {}).get(virtual_record_id) or {}).get("_key")
         try:
-            await get_record(virtual_record_id,virtual_record_id_to_result,blob_store,org_id,virtual_to_record_map,graph_provider,frontend_url,batched_lookups.get(virtual_record_id),type_docs)
+            await get_record(virtual_record_id,virtual_record_id_to_result,blob_store,org_id,virtual_to_record_map,graph_provider,frontend_url,batched_lookups.get(virtual_record_id),type_docs,user_id=user_id)
         except StorageDocumentNotFoundError as e:
             # The store says it is gone: an answer, not an outage.
             log_failure(logger, "record_fetch.gone", e, level=logging.WARNING, include_error_text=False,
@@ -3709,8 +3720,8 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
         result["block_type"] = block_type
         # What a text block is within its document (heading, paragraph, list item...),
         # when the parser said: /retrieve joins a lone heading to the passage it heads.
-        if block.get("sub_type"):
-            result["block_sub_type"] = block["sub_type"]
+        if sub_type := hit_sub_type(block):
+            result["block_sub_type"] = sub_type
 
         # Fragment block: split from a container due to inline images inside a group.
         # Route through the container's parent group rather than treating as standalone.
@@ -4179,8 +4190,8 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
         result["block_type"] = block_type
         # What a text block is within its document (heading, paragraph, list item...),
         # when the parser said: /retrieve joins a lone heading to the passage it heads.
-        if block.get("sub_type"):
-            result["block_sub_type"] = block["sub_type"]
+        if sub_type := hit_sub_type(block):
+            result["block_sub_type"] = sub_type
         result["virtual_record_id"] = virtual_record_id
         result["block_index"] = index
         enhanced_metadata = get_enhanced_metadata(record,block,meta)
@@ -4365,7 +4376,16 @@ def extract_bounding_boxes(citation_metadata) -> list[dict[str, float]]:  # noqa
         except Exception as e:
             raise e
 
-async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[str, dict[str, Any]],blob_store: BlobStorage,org_id: str,virtual_to_record_map: dict[str, dict[str, Any]]=None,graph_provider: IGraphDBProvider | None = None,frontend_url: str | None = None,lookup_result: dict[str, Any] | None = None,type_docs: dict[str, dict[str, Any]] | None = None) -> None:
+async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[str, dict[str, Any]],blob_store: BlobStorage,org_id: str,virtual_to_record_map: dict[str, dict[str, Any]]=None,graph_provider: IGraphDBProvider | None = None,frontend_url: str | None = None,lookup_result: dict[str, Any] | None = None,type_docs: dict[str, dict[str, Any]] | None = None,*,user_id: str | None = None) -> None:
+    """Read a stored record into ``virtual_record_id_to_result``, described from its own graph document.
+
+    ``user_id`` is who the record is read for: a deal's text lists the products
+    this person can open, and none without one. So the record belongs to this
+    reader's run and is not to be handed to another's.
+    """
+    async def readable_ids(ids: set[str]) -> set[str]:
+        return await accessible_node_ids(graph_provider, ids, user_id or "", org_id)
+
     try:
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id, lookup=lookup_result)
         if record:
@@ -4450,6 +4470,7 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                         record["context_metadata"] = await record_instance.to_llm_context_with_graph(
                             frontend_url=frontend_url,
                             graph_provider=graph_provider,
+                            readable_ids=readable_ids if user_id else None,
                         )
                     else:
                         record["context_metadata"] = record_instance.to_llm_context(
@@ -5141,8 +5162,8 @@ def build_group_blocks(block_groups: list[dict[str, Any]], blocks: list[dict[str
             "citationType": "vectordb|document",
         }
         # As for a top-level hit: /retrieve tells a lone heading by it.
-        if block.get("sub_type"):
-            child["block_sub_type"] = block["sub_type"]
+        if sub_type := hit_sub_type(block):
+            child["block_sub_type"] = sub_type
         child_results.append(child)
     return child_results
 
@@ -5438,6 +5459,17 @@ def _fk_lines_text(record: dict[str, Any]) -> str:
     return "\n".join(fk_lines) + "\n"
 
 
+def _slide_line(slide: object, last: object) -> str:
+    """The line that says where a deck's next slide starts: its blocks carry the slide as metadata only, so without
+    it the model cannot tell one slide's text, table or notes from the next one's."""
+    return f"Slide {slide}:\n" if slide and slide != last else ""
+
+
+def _slide_of(block: dict[str, Any]) -> int | None:
+    meta = block.get("citation_metadata")
+    return meta.get("slide_number") if isinstance(meta, dict) else None
+
+
 def record_to_message_content(
     record: dict[str, Any],
     ref_mapper: CitationRefMapper | None = None,
@@ -5576,22 +5608,26 @@ def record_to_message_content(
         # Index order, not list order: the walk compares `block.index` against
         # the window, and nothing guarantees the stored list is sorted.
         # `blocks` itself stays untouched — group expansion indexes into it.
-        pending_gap: tuple[int, int] | None = None
+        # What introduces a block (the gap before it, the slide it starts):
+        # its place, its size, whether it is a gap, and the slide it names.
+        pending_marker: tuple[int, int, bool, int | None] | None = None
+        shown_slide: int | None = None
 
-        def _settle_gap() -> None:
-            nonlocal pending_gap, gaps_emitted
-            if pending_gap is None:
+        def _settle_marker() -> None:
+            nonlocal pending_marker, gaps_emitted, shown_slide
+            if pending_marker is None:
                 return
-            position, chars = pending_gap
+            position, chars, is_gap, slide = pending_marker
             if len(content) - 1 == position:
                 content.pop()
                 render_budget.refund_framing_chars(chars)
             else:
-                gaps_emitted = True
-            pending_gap = None
+                gaps_emitted = gaps_emitted or is_gap
+                shown_slide = slide or shown_slide
+            pending_marker = None
 
         for block in sorted(blocks, key=lambda b: b.get("index", 0)):
-            _settle_gap()
+            _settle_marker()
             block_index = block.get("index", 0)
             block_type = block.get("type")
 
@@ -5630,17 +5666,34 @@ def record_to_message_content(
                 )
                 break
 
-            if block_index in gap_markers:
-                # Printed tentatively: taken back below if the block it
-                # introduces prints nothing, so no gap ever dangles.
-                if not render_budget.can_afford(gap_markers[block_index]):
-                    if _truncated_at is None:
-                        _truncated_at = block_index
-                    render_budget.stop_at(block_index)
-                    break
-                render_budget.charge_framing(gap_markers[block_index])
-                content.append({"type": "text", "text": gap_markers[block_index]})
-                pending_gap = (len(content) - 1, len(gap_markers[block_index]))
+            # Printed tentatively: taken back below if the block it
+            # introduces prints nothing, so no gap ever dangles.
+            if block_index in gap_markers and not render_budget.can_afford(gap_markers[block_index]):
+                if _truncated_at is None:
+                    _truncated_at = block_index
+                render_budget.stop_at(block_index)
+                break
+            marker = gap_markers.get(block_index, "")
+            slide = _slide_of(block)
+            slide_line = _slide_line(slide, shown_slide)
+            block_needs = _MIN_PROGRESS_CHARS
+            if block_type != BlockType.TABLE_ROW.value:  # a table prints its header too, or is clipped with a marker
+                block_needs = min(block_needs, estimate_block_chars(block) + BLOCK_RENDER_OVERHEAD)
+            if slide_line and render_budget.can_afford_chars(len(marker) + len(slide_line) + block_needs):
+                marker += slide_line
+            elif slide_line and _renderable_rendered:
+                # Without its line the block would read as part of the slide
+                # before it; the next read starts here and names it.
+                if _truncated_at is None:
+                    _truncated_at = block_index
+                render_budget.stop_at(block_index)
+                break
+            else:
+                slide = None
+            if marker:
+                render_budget.charge_framing(marker)
+                content.append({"type": "text", "text": marker})
+                pending_marker = (len(content) - 1, len(marker), block_index in gap_markers, slide)
 
             block_web_url = build_block_web_url(rec_frontend_url, rec_record_id, block_index)
             # Minted only once the block is printed: a ref for a block that is
@@ -6055,7 +6108,7 @@ def record_to_message_content(
             else:
                 continue
 
-        _settle_gap()
+        _settle_marker()
         if pending_images:
             content = _resolve_pending_images(
                 content, pending_images, admission, collected_images, record_vrid,
@@ -6149,8 +6202,15 @@ def record_to_text(record: dict[str, Any]) -> str:
         fragment_map = _build_fragment_map(blocks)
 
         seen_block_groups = set()
+        shown_slide = slide = None
+
+        def show(text: str) -> None:
+            nonlocal shown_slide
+            content.append(f"{_slide_line(slide, shown_slide)}{text}")
+            shown_slide = slide
 
         for block in blocks:
+            slide = _slide_of(block)
             block_type = block.get("type")
 
             # Skip fragment blocks — they are rendered via their container's group expansion.
@@ -6162,13 +6222,13 @@ def record_to_text(record: dict[str, Any]) -> str:
             if block_type == BlockType.IMAGE.value:
                 continue
             elif block_type == BlockType.TEXT.value and block.get("parent_index") is None:
-                content.append(f"* Block Type: {block_type}\n* Block Content: {data}\n\n")
+                show(f"* Block Type: {block_type}\n* Block Content: {data}\n\n")
             elif block_type == BlockType.CODE.value and block.get("parent_index") is None:
                 locator = format_code_locator(
                     record.get("file_path", "") or "", block_qualified_name(block)
                 )
                 header = f"* Symbol: {locator}\n" if locator else ""
-                content.append(
+                show(
                     f"* Block Type: {block_type}\n{header}"
                     f"* Block Content: {_safe_stringify_content(data)}\n\n"
                 )
@@ -6227,7 +6287,7 @@ def record_to_text(record: dict[str, Any]) -> str:
                                 label=GroupType.TABLE.value,
                                 blocks=child_results,
                             )
-                            content.append(f"{rendered_form}\n\n")
+                            show(f"{rendered_form}\n\n")
             elif(block.get("parent_index") is not None):
                 parent_index = block.get("parent_index")
                 block_group_id = f"{record.get('virtual_record_id', '')}-{parent_index}"
@@ -6254,7 +6314,7 @@ def record_to_text(record: dict[str, Any]) -> str:
                     blocks=group_blocks,
                     file_path=record.get("file_path", "") or "",
                 )
-                content.append(f"{rendered_form}\n\n")
+                show(f"{rendered_form}\n\n")
             else:
                 continue
 
@@ -6399,6 +6459,8 @@ def build_message_content_array(
     # True so the first record's blocks get "Record blocks (sorted):"; later records reopen
     # pending when the previous record is closed, before the next record's metadata.
     pending_record_blocks_sorted_header = True
+    shown_slide = None
+    result_slide = None
     record_page_url_for_summary: str | None = None
     summary_citation_insert_index: int | None = None
     current_record_has_blocks = False
@@ -6428,7 +6490,9 @@ def build_message_content_array(
         current_record_has_blocks = False
 
     def prepend_record_blocks_sorted_header(text: str) -> str:
-        nonlocal pending_record_blocks_sorted_header
+        nonlocal pending_record_blocks_sorted_header, shown_slide
+        text = f"{_slide_line(result_slide, shown_slide)}{text}"
+        shown_slide = result_slide
         if pending_record_blocks_sorted_header:
             pending_record_blocks_sorted_header = False
             return f"Record blocks (sorted):\n{text}"
@@ -6456,6 +6520,7 @@ def build_message_content_array(
                 all_contents.append(content)
                 content = []
             seen_virtual_record_ids.add(virtual_record_id)
+            shown_slide = None
 
             current_frontend_url = record.get("frontend_url", "")
             current_record_id = record.get("id", "")
@@ -6492,6 +6557,7 @@ def build_message_content_array(
             seen_blocks.add(result_id)
             block_type = result.get("block_type")
             block_index = result.get("block_index")
+            result_slide = (result.get("metadata") or {}).get("slideNumber")
             block_web_url = build_block_web_url(current_frontend_url, current_record_id, block_index)
             result["block_web_url"] = block_web_url
             ref = ref_mapper.get_or_create_ref(block_web_url)
@@ -6691,14 +6757,96 @@ _FK_RELATION_KEYS = (
 def linked_tables_shown(result: dict[str, Any]) -> None:
     """The tables a SQL record's FK relation lists and shared-concept context name, with their record ids,
     are given to the model with it, so the answer's label names them as shown."""
+    if ids := _linked_table_ids(result):
+        note_shown(records=ids)
+
+
+def _linked_table_ids(result: dict[str, Any]) -> list[str]:
     ids = [
         str(rel["record_id"]) for key in _FK_RELATION_KEYS for rel in result.get(key) or []
         if isinstance(rel, dict) and rel.get("record_id")
     ]
     if result.get("concept_context"):
         ids.extend(str(rid) for rid in result.get("concept_context_record_ids") or [] if rid)
-    if ids:
-        note_shown(records=ids)
+    return ids
+
+
+def _address_link_ids(record: dict[str, Any]) -> list[str]:
+    links = record.get("address_links") or {}
+    return [str(row.get("record_id") or "") for direction, _ in _ADDRESS_LINK_SECTIONS for row in links.get(direction) or []]
+
+
+_LOCATION_LINE = re.compile(r"^Location: ", re.MULTILINE)
+_LOCATION_ID = re.compile(r"\((App ID|Record Group ID|Record ID): ([^()\s]+)\)")
+_OWN_APP_LINE = re.compile(r"^Connector ID: (\S+)$", re.MULTILINE)
+
+
+def _location_ids(record: dict[str, Any]) -> list[str]:
+    """The folders, groups and apps the ``Location:`` line of a record's header names, except the record's own app.
+
+    Read from the header as it is printed: a related record has only that, not the fields it was made from. A record
+    still held as its graph document has no header yet, so its ``location`` is read. From the line to the end of the
+    header, since a folder's name can hold a line break.
+    The line is checked for the asker only, so whoever reads the answer is judged by what it names. This is the one
+    place that says so: if the line stops naming folders, return nothing here."""
+    header = str(record.get("context_metadata") or f"Location: {record.get('location') or ''}")
+    line = _LOCATION_LINE.search(header)
+    if line is None:
+        return []
+    own_app = record.get("connector_id") or record.get("connectorId")
+    if not own_app and (said := _OWN_APP_LINE.search(header)):
+        own_app = said.group(1)
+    return [i for kind, i in _LOCATION_ID.findall(header, line.end()) if kind != "App ID" or i != own_app]
+
+
+def _own_text_ids(record: dict[str, Any]) -> list[str]:
+    """The other records and containers a record's own header names: its location, a deal's products, and the issues a
+    ticket's live fields name. A link's ``Linked Record ID`` is an id with no name or text, so it is not one of them."""
+    return [
+        *_location_ids(record),
+        *_RECORD_REF.findall(str(record.get("context_metadata") or "")),
+        *(record.get("live_issue_ids") or []),
+    ]
+
+
+def note_search_neighbours(
+    state: dict[str, Any] | None, units: Iterable[dict[str, Any]], records: Mapping[str, Any],
+    *, hinted: Iterable[dict[str, Any]] = (),
+) -> None:
+    """The other records a rendered search result names beside its hits (``build_message_content_array``): the record a
+    hit depends on, related and linked records, a table's linked tables, what the headers name (``_own_text_ids``).
+    The answer is judged by them too. ``hinted`` are the entries of the keyword hint, which prints a record's header
+    and nothing else beside it."""
+    ids: list[str] = []
+    seen: set[str] = set()
+    for unit in units:
+        vrid = unit.get("virtual_record_id") or ""
+        record = records.get(vrid)
+        if not isinstance(record, dict):
+            continue
+        parent = unit.get("parent_node_relation") or {}
+        ids.append(str(parent.get("record_id") or ""))
+        ids.extend(_own_text_ids(parent))
+        if unit.get("block_type") == GroupType.TABLE.value:
+            ids.extend(_linked_table_ids(unit))
+        if vrid not in seen:
+            seen.add(vrid)
+            for rel in record.get("node_relations") or []:
+                if isinstance(rel, dict):
+                    ids.extend([str(rel.get("record_id") or ""), *_own_text_ids(rel)])
+            ids.extend(_address_link_ids(record))
+            ids.extend(_own_text_ids(record))
+    for entry in hinted:
+        record = records.get(entry.get("virtual_record_id") or "")
+        if isinstance(record, dict):
+            ids.extend(_own_text_ids(record))
+    note_named(state, records=[i for i in dict.fromkeys(ids) if i])
+
+
+def note_read_neighbours(state: dict[str, Any] | None, record: dict[str, Any]) -> None:
+    """``note_search_neighbours`` for a record read by id (``record_to_message_content``)."""
+    ids = [*_address_link_ids(record), *_linked_table_ids(record), *_own_text_ids(record)]
+    note_named(state, records=[i for i in dict.fromkeys(ids) if i])
 
 
 def build_fk_info(result: dict[str, Any]) -> str:

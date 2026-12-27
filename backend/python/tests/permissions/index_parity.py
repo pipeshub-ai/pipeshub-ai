@@ -18,7 +18,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app.services.permissions.currency import app_is_current, app_is_served
+from app.services.permissions.currency import (
+    StampCurrency,
+    app_is_current,
+    app_is_served,
+)
 from app.services.permissions.pending import parse
 from app.services.permissions.scope_fields import (
     SCOPE_FIELDS_VERSION,
@@ -34,6 +38,8 @@ from .scope_layer import OracleScopeLayer
 from .stamp_world import ORG
 
 if TYPE_CHECKING:
+    from app.services.permissions.mode import AclFilterMode
+
     from .rewrite_kit import Env
 
 LIMIT = 100_000
@@ -57,12 +63,17 @@ class ParityLog:
                 f"leaks={self.leaks[:3]} missing={self.missing[:3]} overlap={self.overlap[:3]}")
 
 
-async def index_audit(env: Env, into: ParityLog, *, served: bool = True, state: str = "") -> None:
+async def index_audit(env: Env, into: ParityLog, *, served: bool = True, state: str = "", plan: AclFilterMode | None = None) -> frozenset[str]:
+    """Audit every viewer; the connectors whose stamps were read. With ``plan`` (the deployment's default mode) those are the ones the serving plan
+    reads (`StampCurrency.read`: served, and switched to `scopes` by their own mode or the default)."""
     index = env.vdb.record_index()
     assert index is not None
     world, layer, oracle = env.world, OracleScopeLayer(), OracleLayer()
     apps = {a: env.graph.app_docs.get(a) for a in env.apps}
-    if served:
+    if plan is not None:
+        current = set((await StampCurrency(env.graph).read(env.apps, default=plan))[0])
+        roots, blocked = {}, frozenset()
+    elif served:
         current = {a for a, doc in apps.items() if app_is_served(doc)}
         roots: dict[str, int] = {}
         blocked: frozenset[str] = frozenset()
@@ -89,6 +100,7 @@ async def index_audit(env: Env, into: ParityLog, *, served: bool = True, state: 
         into.t1 += not undecided
         into.leaks += [(state, viewer, p) for p in sorted(admitted - graph)]
         into.missing += [(state, viewer, p) for p in sorted(graph - answer)]
+    return frozenset(current)
 
 
 def _admits(truth: dict[str, Any], prefixed: str, env: Env) -> bool:

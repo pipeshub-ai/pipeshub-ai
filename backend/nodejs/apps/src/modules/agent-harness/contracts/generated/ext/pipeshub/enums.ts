@@ -14,7 +14,7 @@ export const INBOX_ITEM_KINDS = Object.freeze(["approval", "question", "skill_pr
 export type InboxItemKind = (typeof INBOX_ITEM_KINDS)[number];
 
 /** Every worker feature Node knows (worker-capabilities features): the harness core's run shapes (approval_edits, child_runs, steering, steering_by, steering_references) and PipesHub's. A feature is added here once workers advertise it. */
-export const KNOWN_WORKER_FEATURES = Object.freeze(["agent_code", "answers_only_history", "approval_edits", "assistant_agent", "caller", "chat", "child_asks", "child_models", "child_runs", "code_task_tool", "command_input", "compact_request", "deep_mode", "deliverable_pin", "descriptor_pins", "engine_inputs", "environment_pin", "executor_engine", "governed_memory", "inherited_grants", "inherited_labels", "keyword_search_budget", "knowledge_selection", "mcp_carried_pins", "mcp_first_use", "memory_unavailable", "model_fallback", "output_locale", "pinned_history", "region_aware", "release_pin", "resolved_config", "resolved_notes", "run_gates", "run_surface", "sandbox_command", "session_roles", "steering", "steering_by", "steering_references", "trace_content", "trigger_context", "turn_dates", "turn_filters", "turn_labels", "vendor_signin", "workspace_forks"] as const);
+export const KNOWN_WORKER_FEATURES = Object.freeze(["agent_code", "answers_only_history", "approval_edits", "assistant_agent", "caller", "chat", "child_asks", "child_models", "child_runs", "code_task_tool", "command_input", "compact_request", "deep_mode", "deliverable_pin", "descriptor_pins", "engine_inputs", "environment_pin", "executor_engine", "governed_memory", "inherited_grants", "inherited_labels", "inherited_unnamed_reads", "keyword_search_budget", "knowledge_selection", "mcp_carried_pins", "mcp_first_use", "memory_unavailable", "model_fallback", "output_locale", "pinned_history", "region_aware", "release_pin", "resolved_config", "resolved_notes", "run_gates", "run_surface", "sandbox_command", "session_roles", "steering", "steering_by", "steering_references", "trace_content", "trigger_context", "turn_dates", "turn_filters", "turn_labels", "vendor_signin", "workspace_forks"] as const);
 export type WorkerFeature = (typeof KNOWN_WORKER_FEATURES)[number];
 
 /** Where an item's text came from: typed, pasted or attached by the person, imported history, derived from what a run read, or unknown where the entry point sends no paste marks. */
@@ -29,8 +29,8 @@ export type MemoryItemStatus = (typeof MEMORY_ITEM_STATUSES)[number];
 export const MEMORY_SCOPE_KINDS = Object.freeze(["person", "conversation", "agent", "project", "team", "product", "org"] as const);
 export type MemoryScopeKind = (typeof MEMORY_SCOPE_KINDS)[number];
 
-/** How an item would leave memory: pushed into a run (hook), by a call the model made (tool), or the person's own export and Memories page, which feed no model (export). */
-export const MEMORY_SERVE_PATHS = Object.freeze(["hook", "tool", "export"] as const);
+/** How an item would leave memory: pushed into a run (hook), pushed into a run as a passage of an earlier conversation found by a search for its request (packet), by a call the model made (tool), or the person's own export and Memories page, which feed no model (export). */
+export const MEMORY_SERVE_PATHS = Object.freeze(["hook", "packet", "tool", "export"] as const);
 export type MemoryServePath = (typeof MEMORY_SERVE_PATHS)[number];
 
 /** A stored account: a user's own key, or an org's cloud account. */

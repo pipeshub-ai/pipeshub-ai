@@ -2,7 +2,10 @@ import { NextFunction, Response } from 'express';
 import { ProjectService } from '../../projects/services/project.service';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { AICommandOptions } from '../../../libs/commands/ai_service/ai.service.command';
-import { BadRequestError } from '../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  NotFoundError,
+} from '../../../libs/errors/http.errors';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -50,6 +53,7 @@ import {
   RunReservation,
   streamFrameOf,
 } from '../utils/utils';
+import { liveSourcesFor } from '../utils/own-answers';
 import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
 import { givesEarlierResults } from '../utils/earlier-turns';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
@@ -119,6 +123,8 @@ export const followUpStream = (
           String(conversationId),
           { orgId: String(orgId), userId: String(userId) },
         );
+        // The chat was deleted or got another owner since the request was let in.
+        if (!reservation) throw new NotFoundError('Conversation not found');
         gate = reservedGate(reservation);
       }
 
@@ -163,6 +169,15 @@ export const followUpStream = (
         extension: turns.streamFor(req, deps),
         question: turn.userRow,
         frame: streamFrameOf(req),
+        liveSources: liveSourcesFor(
+          appConfig,
+          viewerOf(
+            userId,
+            orgId,
+            'user' in req ? connectionLimitOf(req.user) : undefined,
+          ),
+          String(turn.conversation._id),
+        ),
         countRecordsUsed: true,
         // An earlier answer that used a record the caller can no longer read is hidden, as a fetch hides it; an agent
         // its label names is checked as the caller, when the request names a person (a scoped token's, once hydrated).
@@ -193,6 +208,8 @@ export const followUpStream = (
       const context = await followUpContext(req, turn, deps);
       if (givesEarlierResults(context.previousConversations))
         pump.markEarlierResults();
+      if (context.sourcesGiven !== undefined)
+        pump.markSourcesGiven(context.sourcesGiven);
       const aiRequest = buildAiChatRequest(
         responder.target,
         aiRequestBody(body, attachments, turn.run),
@@ -202,12 +219,16 @@ export const followUpStream = (
           ...(context.historyLabel !== undefined
             ? { historyLabel: context.historyLabel }
             : {}),
+          ...(context.sourcesGiven !== undefined
+            ? { sourcesGiven: context.sourcesGiven }
+            : {}),
           isNewConversation: false,
           extraPayload: {
             ...turns.aiPayloadFields(turn.conversation),
             ...context.aiPayload,
           },
           project: context.project,
+          inProject: turn.conversation.projectId != null,
           guestAgent: responder.respondingAgentKey !== undefined,
           measurementFrames:
             body.includeRetrievalContext === true &&

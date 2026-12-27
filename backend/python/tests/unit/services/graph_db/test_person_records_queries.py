@@ -198,7 +198,7 @@ class TestFindUsers:
         users = await p.find_users("org1", "  Ann   LEE ", limit=5)
         assert users == [{"id": "u1", "fullName": "Ann Lee", "email": "ann@x.io"}]
         binds = call.await_args.kwargs.get("parameters") or call.await_args.kwargs["bind_vars"]
-        assert binds == {"org_id": "org1", "q": "ann lee", "limit": 5}
+        assert binds == {"org_id": "org1", "q": "ann lee", "limit": 5, "match_email": True}
 
     async def test_org_scoped_any_activity_and_same_email_nodes_together(self, provider) -> None:
         p, call = provider
@@ -251,3 +251,18 @@ class TestFindUsers:
         p, call = provider
         assert await p.find_users("org1", "   ") == []
         call.assert_not_awaited()
+
+    async def test_with_emails_hidden_an_email_matches_no_member_and_reads_nothing(self, provider) -> None:
+        p, call = provider
+        assert await p.find_users("org1", "ann@x.io", match_email=False) == []
+        call.assert_not_awaited()
+
+    async def test_with_emails_hidden_neither_the_address_nor_its_local_part_is_a_match_key(self, provider) -> None:
+        p, call = provider
+        await p.find_users("org1", "ann", match_email=False)
+        query = call.await_args.args[0]
+        binds = call.await_args.kwargs.get("parameters") or call.await_args.kwargs["bind_vars"]
+        assert binds["match_email"] is False
+        gate = "$match_email AND" if "$match_email" in query else "@match_email AND"
+        # Both email tests sit behind the switch: the whole address (exact) and the local part (prefix).
+        assert query.count(gate) == 2

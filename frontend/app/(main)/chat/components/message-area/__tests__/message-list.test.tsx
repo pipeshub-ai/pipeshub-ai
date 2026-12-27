@@ -652,6 +652,26 @@ describe('MessageList — scrolling', () => {
     expect(loadOlder).not.toHaveBeenCalled();
   });
 
+  it('does not ask for a page of a chat that is opened just after a page landed in another', () => {
+    const pagination = (currentPage: number) => ({ messagePagination: { currentPage, hasOlderMessages: true, isLoadingOlder: false } });
+    thread.messages = TWO_TURNS;
+    const first = openConversation('conv-1', pagination(1));
+    const second = useChatStore.getState().createSlot('conv-2');
+    useChatStore.getState().updateSlot(second, { isInitialized: true, savedScrollTop: 0, ...pagination(2) });
+    render(<MessageList />);
+    settle();
+
+    act(() => useChatStore.getState().updateSlot(first, pagination(2)));
+    act(() => {
+      thread.messages = [user('v1', 'Another chat'), assistant('b1', 'Another answer')];
+      useChatStore.getState().setActiveSlot(second);
+    });
+    settle();
+
+    expect(scroller().scrollTop).toBe(0);
+    expect(loadOlder).not.toHaveBeenCalled();
+  });
+
   describe('at the very top, where the browser does not keep the reader in place', () => {
     const page = (n: number): ThreadMessage[] => [
       user(`p${n}-u`, `Question on page ${n}`),
@@ -712,6 +732,31 @@ describe('MessageList — scrolling', () => {
       await landed();
       expect(loadOlder).toHaveBeenCalledTimes(2);
       expect(scroller().scrollTop).toBe(600);
+    });
+
+    it('asks for no page of the chat switched to, when a page of the one left landed just before', () => {
+      // Frames that can be cancelled, as a browser's are.
+      let lastFrame = 0;
+      const live = new Set<number>();
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        const id = (lastFrame += 1);
+        live.add(id);
+        frames.push((at) => {
+          if (live.delete(id)) cb(at);
+        });
+        return id;
+      });
+      vi.stubGlobal('cancelAnimationFrame', (id: number) => live.delete(id));
+      thread.messages = TWO_TURNS;
+      const other = openConversation('conv-2', pagination(2));
+      const slotId = openConversation('conv-1', pagination(1));
+      render(<MessageList />);
+      settle();
+      scroller().scrollTop = 0;
+      act(() => useChatStore.getState().updateSlot(slotId, pagination(2)));
+      act(() => useChatStore.getState().setActiveSlot(other));
+      act(() => flushFrames());
+      expect(loadOlder).not.toHaveBeenCalled();
     });
 
     it.each([

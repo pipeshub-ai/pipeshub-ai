@@ -13,7 +13,7 @@ logged and (``ORG_CONTEXT_MODE=enforce``) rejected.
 
 Replay: a signature older than ``ENVELOPE_MAX_AGE_SECONDS`` (default 900) is stale (counted and
 logged in shadow mode, rejected in enforce mode). The one exception is a message of ``WAIT_TOLERANT_EVENT_TYPES``
-(the events that index a record, and the jobs of the pipeline stages) whose transport says when the broker took it (``accepted_at``): it is judged by its age at that moment, so the
+(the events that index a record or its name, and the jobs of the pipeline stages) whose transport says when the broker took it (``accepted_at``): it is judged by its age at that moment, so the
 time it then waited in a backlog is not held against it (:func:`fresh_when_accepted`). Inside that window a consumer given an
 :class:`Inbox` skips an event id it already finished (:func:`open_configured` raises
 ``DuplicateEnvelope``); the id is recorded only after the handler succeeded
@@ -58,9 +58,13 @@ DEFAULT_ADMITTED_MAX_AGE_SECONDS = 86400  # how long an admission of a delivery 
 # by compare-and-set. A stage job whose revision moved on, whose records are gone or in the trash, or whose output is
 # current does nothing (a forced one runs once for the claim that asked, however many copies of it arrive); a follower
 # job of an older run, or whose copies are settled, does nothing.
+# recordTitle: names a record whose name entry may be out of date. Its handler reads the record again and writes the
+# entry from what is stored, or removes it only when the record is gone or in the trash; never from the event.
 # An event whose effect depends on when or in what order it runs (a delete, a purge hop, a membership sync)
 # keeps the plain age check.
-WAIT_TOLERANT_EVENT_TYPES = frozenset({"newRecord", "updateRecord", "reindexRecord", "stageJob", "followerJob"})
+WAIT_TOLERANT_EVENT_TYPES = frozenset(
+    {"newRecord", "updateRecord", "reindexRecord", "stageJob", "followerJob", "recordTitle"}
+)
 
 
 _logger = logging.getLogger(__name__)

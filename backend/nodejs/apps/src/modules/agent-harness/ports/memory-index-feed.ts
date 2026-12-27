@@ -7,6 +7,9 @@
  * A mark and the sequence move together (one unit): a reader that sees sequence `n` sees every part marked at `n` or
  * before. A standalone MongoDB server has no transactions, so there a reader can see the sequence before the parts it
  * covers; the projector's full pass, on its period, brings those in.
+ *
+ * `tx`: the unit of the parts-registry write the mark is for (ADR-MEM-06, As built), so the mark commits or rolls back
+ * with it. Without one a mark is a unit of its own; a PostgreSQL store also joins the unit open in its async context.
  */
 export interface FeedPage {
   /** The partition's sequence the page is as of. */
@@ -15,18 +18,19 @@ export interface FeedPage {
   contentKeys: string[];
 }
 
-export interface MemoryIndexFeed {
+export interface MemoryIndexFeed<Tx = unknown> {
   /** Records that these contents of the partition changed; the partition's sequence after the mark. */
   mark(
     orgId: string,
     partitionKey: string,
     contentKeys: readonly string[],
+    tx?: Tx,
   ): Promise<number>;
   /**
    * Forgets every change of the partition (its author was erased): the sequence moves on and no earlier watermark can
    * be caught up from the feed, so the projector reconciles the partition whole.
    */
-  reset(orgId: string, partitionKey: string): Promise<number>;
+  reset(orgId: string, partitionKey: string, tx?: Tx): Promise<number>;
   /** The partition's sequence now; 0 when nothing was ever marked. */
   seq(orgId: string, partitionKey: string): Promise<number>;
   /**

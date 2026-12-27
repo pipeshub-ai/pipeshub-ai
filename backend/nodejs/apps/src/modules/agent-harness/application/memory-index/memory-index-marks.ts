@@ -1,16 +1,17 @@
 import type { OutboxRepository } from '../../../../libs/repositories/outbox/types';
+import type { Tx } from '../../../../libs/repositories/uow';
 import { changedContents, memoryIndexWakeUp } from '../../domain/memory-index';
 import type { MemoryIndexFeed } from '../../ports/memory-index-feed';
-import type { PartRegistry, StoredHolder } from '../../ports/part-registry';
+import type { PartChangeMarks, StoredHolder } from '../../ports/part-registry';
 
 /**
- * Marks changed contents in the feed and wakes the projector. The wake-up goes after the mark has committed, through
- * the outbox, so it is delivered at least once and the projector always finds the mark it was woken for. A wake-up
- * lost to a crash between the two is made up by the partition's next one or the projector's full pass.
+ * Marks changed contents in the feed and wakes the projector, in the unit of the registry write that changed them
+ * (`tx`): the registry change, its mark and the wake-up's outbox row commit or roll back together, so the projector
+ * always finds the mark it was woken for and a failed mark leaves the registry as it was for the retry to change again.
  */
-export class MemoryIndexMarks {
+export class MemoryIndexMarks implements PartChangeMarks<Tx> {
   constructor(
-    private readonly feed: MemoryIndexFeed,
+    private readonly feed: MemoryIndexFeed<Tx>,
     private readonly outbox: Pick<OutboxRepository, 'append'>,
   ) {}
 
@@ -18,37 +19,25 @@ export class MemoryIndexMarks {
     orgId: string,
     before: readonly StoredHolder[],
     after: readonly StoredHolder[],
+    tx?: Tx,
   ): Promise<void> {
-    for (const [partitionKey, keys] of changedContents(before, after)) {
-      await this.feed.mark(orgId, partitionKey, keys);
-      await this.outbox.append(memoryIndexWakeUp(orgId, partitionKey));
+    // In partition order: two PostgreSQL writes that mark the same partitions lock their rows in one order.
+    const changed = [...changedContents(before, after)].sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+    for (const [partitionKey, keys] of changed) {
+      await this.feed.mark(orgId, partitionKey, keys, tx);
+      await this.outbox.append(memoryIndexWakeUp(orgId, partitionKey), tx);
     }
   }
 
   /** A person's erasure: the partition is reconciled whole, and every point of it goes. */
-  async erased(orgId: string, partitionKey: string): Promise<void> {
-    await this.feed.reset(orgId, partitionKey);
-    await this.outbox.append(memoryIndexWakeUp(orgId, partitionKey));
+  async erased(orgId: string, partitionKey: string, tx?: Tx): Promise<void> {
+    await this.feed.reset(orgId, partitionKey, tx);
+    await this.outbox.append(memoryIndexWakeUp(orgId, partitionKey), tx);
   }
 
   eraseOrg(orgId: string): Promise<number> {
     return this.feed.eraseOrg(orgId);
   }
 }
-
-/** A conversation's erasure of its holders that marks what it removed, so the projector removes their points. */
-export const markedHolderRemoval = (
-  registry: Pick<PartRegistry, 'holdersOfSession' | 'removeHolders'>,
-  marks: Pick<MemoryIndexMarks, 'changed'>,
-): Pick<PartRegistry, 'removeHolders'> => ({
-  async removeHolders(orgId, sessionId, messageIds) {
-    const before = await registry.holdersOfSession(orgId, sessionId);
-    const removed = await registry.removeHolders(orgId, sessionId, messageIds);
-    await marks.changed(
-      orgId,
-      before,
-      await registry.holdersOfSession(orgId, sessionId),
-    );
-    return removed;
-  },
-});

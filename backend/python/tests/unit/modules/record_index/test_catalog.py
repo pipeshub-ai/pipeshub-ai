@@ -122,14 +122,14 @@ def test_definitions_survive_the_store_and_unreadable_rows_are_dropped() -> None
 def test_the_cache_reads_the_store_once_within_its_lifetime() -> None:
     store = cat.InMemoryCatalogStore()
     calls = 0
-    real_load = store.load
+    real_load = store.load_by_scope
 
-    async def counting(org_id: str) -> list[AttributeDefinition]:
+    async def counting(org_id: str) -> cat.ScopedDefinitions:
         nonlocal calls
         calls += 1
         return await real_load(org_id)
 
-    store.load = counting  # type: ignore[method-assign]
+    store.load_by_scope = counting  # type: ignore[method-assign]
 
     async def run() -> None:
         await store.save_scope("org", "jira-1", [_definition("jira-1", "c1", "Story points")])

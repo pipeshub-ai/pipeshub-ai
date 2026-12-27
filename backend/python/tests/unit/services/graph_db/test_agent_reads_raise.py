@@ -119,8 +119,6 @@ class TestNeo4jSteps:
     def _template_store(*, own_grant: bool = True) -> Neo4jProvider:
         """The caller's user is there and (``own_grant``) holds an OWNER grant on the template; only the team lookup fails."""
         async def answer(query: str, *_a: object, **_k: object) -> list:
-            if "RETURN u\n" in query:
-                return [{"u": {"id": USER_KEY, "userId": USER}}]
             if "RETURN t.id AS team_id" in query:
                 raise _Down("graph down at 10.0.0.7:7687")
             if "'INDIVIDUAL' AS access_type" in query and own_grant:

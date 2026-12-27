@@ -250,7 +250,7 @@ CLASSIFICATION: dict[str, str] = {
     "update_record_fields_for_ids": "update", "update_queued_duplicates_status": "targeted",
     **dict.fromkeys(["batch_update_connector_status", "compare_and_set_indexing_status", "update_indexing_status_for_record_ids",
                      "stage_state_compare_and_set", "soft_delete_records", "restore_records", "record_purge_failure", "retag_push_record",
-                     "claim_push_record", "take_back_kept_record_group", "update_kb_permission", "set_owed_due_time", "stage_state_followers_cas", "reset_indexing_status_for_connector",
+                     "claim_push_record", "take_back_kept_record_group", "update_kb_permission", "set_project_files_team_level", "set_owed_due_time", "stage_state_followers_cas", "reset_indexing_status_for_connector",
                      "update_drive_sync_state", "stamp_external_org_parents", "transition_unsupported", "mark_waiting_records"], "targeted"),
     **dict.fromkeys(["batch_create_edges", "create_edges_if_absent", "batch_upsert_node_relations", "ensure_app_membership", "ensure_team_app_edge",
                      "upsert_authenticated_as", "set_directory_link", "link_record_to_group", "batch_update_team_member_roles", "update_edge", "update_user_sync_state",
@@ -270,13 +270,15 @@ CLASSIFICATION: dict[str, str] = {
     "batch_upsert_app_users": "delegates",       # builds users and edges, then calls batch_upsert_nodes and batch_create_edges
     # the legacy migrations write what is already stored and constants (no caller payload); they validate what they build anyway
     **dict.fromkeys(["migrate_legacy_kb_to_app", "migrate_agent_hub_knowledge", "migrate_legacy_relation_edge"], "none"),
+    # Link facts: digests, tokens and edges the provider derives from what a save already stored.
+    **dict.fromkeys(["replace_record_refs", "attach_link_keys", "set_link_eligibility", "materialise_links", "finish_key_probe"], "none"),
     "migrate_person_to_user": "none",            # moves a person's stored edges onto a user
     # a note on stored permission edges (principal ids the reaper may remove), set on trash and cleared on restore: no caller payload
     **dict.fromkeys(["stash_external_memberships", "restore_external_memberships"], "none"),
     **dict.fromkeys([
         "backfill_block_name_folded", "backfill_code_path_scope", "backfill_indexed_copy_flags", "batch_delete_edges", "copy_document_relationships", "delete_all_edges_for_node",
         "delete_blocks_for_records", "delete_edges_between_collections", "delete_edges_by_relationship_types", "delete_edges_by_source_keys",
-        "delete_all_team_permissions", "remove_user_access_to_connector", "remove_kb_permission", "delete_kb_hub_app", "delete_connector_sync_edges", "reap_stale_external_app_relations", "delete_edges_from", "delete_edges_to", "delete_edges_to_groups", "delete_edges_touching_nodes", "delete_nodes", "delete_node_if_match", "delete_parent_child_edge_to_record",
+        "delete_all_team_permissions", "remove_user_access_to_connector", "remove_kb_permission", "limit_project_files_access", "delete_kb_hub_app", "delete_connector_sync_edges", "reap_stale_external_app_relations", "delete_edges_from", "delete_edges_to", "delete_edges_to_groups", "delete_edges_touching_nodes", "delete_nodes", "delete_node_if_match", "delete_parent_child_edge_to_record",
         "delete_connector_instance", "delete_record", "delete_records_and_relations", "delete_records_recursive", "delete_single_record", "delete_team_member_edges",
         "delete_record_entity_relations",
         "increment_node_field", "purge_trash_kept_record_groups", "purge_trashed_records", "remove_authenticated_as", "remove_listed_authenticator_links", "remove_nodes_by_field",
@@ -354,6 +356,7 @@ INVALID: list[tuple[str, str, tuple, dict]] = [
     ("replace unknown key", "update_node_if_match", ("r1", "records", rec(bogusKey=1), "version", 1), {}),
     # targeted
     ("cas_indexing_status bad", "compare_and_set_indexing_status", (["r1"], "NOT_STARTED", "NOT_A_STATUS"), {}),
+    ("project files team level bad", "set_project_files_team_level", ("kb1", ["t1"], "NOT_A_ROLE", ORG), {"only_missing": True}),
     ("transition_unsupported bad", "transition_unsupported", (["r1"], "NOT_A_STATUS"), {}),
     ("mark_waiting_records bad clock", "mark_waiting_records", ("org-1", [("r1", "not a number")]), {}),
     ("stage_state cas bad status", "stage_state_compare_and_set", ("s1", "NOT_STARTED", 7, {}), {}),
@@ -418,6 +421,7 @@ VALID: list[tuple[str, str, tuple, dict]] = [
     ("replace", "update_node_if_match", ("r1", "records", rec(version=2), "version", 1), {}),
     ("batch_update_connector_status", "batch_update_connector_status", ("apps", ["a1"]), {"is_active": True, "is_agent_active": False}),
     ("cas_indexing_status", "compare_and_set_indexing_status", (["r1"], "NOT_STARTED", "IN_PROGRESS"), {}),
+    ("project files team level", "set_project_files_team_level", ("kb1", ["t1"], "WRITER", ORG), {"only_missing": True}),
     ("transition_unsupported", "transition_unsupported", (["r1"], "QUEUED"), {}),
     ("mark_waiting_records", "mark_waiting_records", ("org-1", [("r1", 1700000000000.0)]), {}),
     ("update_indexing_status_for_record_ids", "update_indexing_status_for_record_ids", (["r1"], "COMPLETED"), {}),

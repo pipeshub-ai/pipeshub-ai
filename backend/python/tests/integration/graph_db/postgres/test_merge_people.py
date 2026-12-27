@@ -1,0 +1,197 @@
+"""One person node per Atlassian Cloud account on PostgreSQL: the cases of ``people_merge_support``, as Neo4j and
+ArangoDB run them in ``test_merge_people_real_backends.py``.
+
+Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_POOLER=none.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from app.core.db import uow
+from tests.integration.graph_db import people_merge_support as cases
+
+from .pg_support import OrgBound, StandInProvider, new_org
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+async def store(pg_db) -> AsyncIterator[cases.Store]:
+    org = new_org()
+    graph = OrgBound(StandInProvider(logging.getLogger("pm"), pg_db), org)
+    try:
+        yield cases.Store(graph, org, _edges, _persons, _dangling, _self_loops)
+    finally:
+        from app.core.org_context import OrgContext, bind
+
+        with bind(OrgContext(org, None, "job", "job:test", "t")):
+            await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org), write=True)
+            await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org), write=True)
+
+
+async def _edges(graph: Any, org: str) -> list[tuple[str, str, str]]:  # noqa: ANN401
+    rows = await graph._q(lambda tx: tx.fetch(
+        "SELECT CASE WHEN e.to_coll = 'person' THEN e.from_id ELSE e.to_id END AS r, e.doc->>'edgeType' AS t, "
+        "CASE WHEN e.to_coll = 'person' THEN e.to_id ELSE e.from_id END AS p FROM graph.edges e WHERE e.org_id = $1 "
+        "AND e.coll = 'entityRelations' AND (e.to_coll = 'person' OR e.from_coll = 'person') "
+        "AND NOT (e.to_coll = 'person' AND e.from_coll = 'person')", org), None)
+    return [(str(row["r"]), str(row["t"]), str(row["p"])) for row in rows]
+
+
+async def _persons(graph: Any, org: str) -> dict[str, dict[str, Any]]:  # noqa: ANN401
+    rows = await graph._q(lambda tx: tx.fetch(
+        "SELECT id, doc->>'sourceKey' AS sk, doc->>'email' AS email, doc->'updatedAtTimestamp' AS ts FROM graph.nodes "
+        "WHERE org_id = $1 AND coll = 'person'", org), None)
+    return {str(r["id"]): {"sourceKey": r["sk"], "email": r["email"], "updatedAtTimestamp": r["ts"]} for r in rows}
+
+
+async def _dangling(graph: Any, org: str) -> int:  # noqa: ANN401
+    return int(await graph._q(lambda tx: tx.fetchval(
+        "SELECT count(*) FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND ("
+        "NOT EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = e.org_id AND n.coll = e.from_coll AND n.id = e.from_id) OR "
+        "NOT EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = e.org_id AND n.coll = e.to_coll AND n.id = e.to_id))", org), None))
+
+
+async def _self_loops(graph: Any, org: str) -> int:  # noqa: ANN401
+    return int(await graph._q(lambda tx: tx.fetchval(
+        "SELECT count(*) FROM graph.edges WHERE org_id = $1 AND coll = 'entityRelations' AND from_coll = to_coll AND from_id = to_id",
+        org), None))
+
+
+async def test_apps_typed_as_the_connector_factory_writes_them_are_found(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_apps_typed_as_the_factory_writes_them(store, monkeypatch)
+
+
+async def test_one_account_is_one_person_and_every_record_names_the_same_accounts(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_one_node_per_account(store, monkeypatch)
+
+
+async def test_a_rerun_changes_nothing_and_folds_what_an_older_pod_wrote(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_rerun_and_old_pod(store, monkeypatch)
+
+
+async def test_a_folded_node_is_deleted_only_after_the_grace(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_a_folded_node_waits_for_the_grace(store, monkeypatch)
+
+
+async def test_an_edge_written_to_an_id_read_before_the_merge_ends_on_the_survivor(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_read_then_link_race(store, monkeypatch)
+
+
+async def test_an_emailed_person_survives_an_older_one_without_email(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_emailed_survives_older_no_email(store, monkeypatch)
+
+
+async def test_an_emailed_person_takes_the_key_from_the_namespace_holder(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_emailed_takes_the_key_from_the_holder(store, monkeypatch)
+
+
+async def test_two_people_with_different_emails_both_stay(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_two_emails_both_stay(store, monkeypatch)
+
+
+async def test_edges_move_in_bounded_batches(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_moves_in_batches(store, monkeypatch)
+
+
+async def test_an_edge_without_an_edge_type_moves(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_null_edge_type(store, monkeypatch)
+
+
+async def test_an_edge_between_the_two_nodes_is_dropped_not_looped(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_no_self_loop(store, monkeypatch)
+
+
+async def test_a_run_stopped_between_any_two_steps_leaves_each_account_once(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_crash_between_batches(store, monkeypatch)
+
+
+_MERGE_STATEMENTS = ("pipeshub:graph.mark_people_merged", "pipeshub:graph.move_merged_person_relations",
+                     "pipeshub:graph.delete_merged_person", "pipeshub:graph.merge_people")
+
+
+async def test_a_failure_inside_any_transaction_leaves_each_account_once(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail_at(n: int) -> Callable[[], None]:
+        seen = {"writes": 0}
+        originals = {name: getattr(uow.Tx, name) for name in ("execute", "fetch", "fetchval")}
+
+        def wrap(name: str) -> Any:  # noqa: ANN401
+            real = originals[name]
+
+            async def failing(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
+                if any(s in sql for s in _MERGE_STATEMENTS):
+                    seen["writes"] += 1
+                    if seen["writes"] == n:
+                        raise RuntimeError("injected")
+                return await real(self, sql, *args)
+            return failing
+        for name in originals:
+            setattr(uow.Tx, name, wrap(name))
+        return lambda: [setattr(uow.Tx, name, fn) for name, fn in originals.items()] and None
+    await cases.check_crash_inside_a_transaction(store, monkeypatch, fail_at)
+
+
+@contextlib.asynccontextmanager
+async def _hold(graph: Any, org: str, folded: str) -> AsyncIterator[None]:  # noqa: ANN401
+    """The row locks of every entity relation of ``folded``, held by an open transaction."""
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def go(tx: Any) -> None:  # noqa: ANN401
+        rows = await tx.fetch("SELECT 1 FROM graph.edges WHERE org_id = $1 AND coll = 'entityRelations' AND to_coll = 'person' "
+                              "AND to_id = $2 FOR UPDATE", org, folded)
+        assert len(rows) == 3
+        held.set()
+        await release.wait()
+    task = asyncio.create_task(graph._q(go, None, write=True))
+    waiting = asyncio.create_task(held.wait())
+    try:
+        await asyncio.wait({task, waiting}, return_when=asyncio.FIRST_COMPLETED, timeout=20)
+        assert held.is_set(), task
+        yield
+    finally:
+        waiting.cancel()
+        release.set()
+        await task
+
+
+async def _together(graph: Any, org: str, folded: str, actors: list[Any]) -> list[Any]:  # noqa: ANN401
+    async def blocked() -> int:
+        return int(await graph._q(lambda tx: tx.fetchval(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0"), None))
+    return await cases.held_together(_hold(graph, org, folded), blocked, actors)
+
+
+@pytest.mark.parametrize(("first", "second"), cases.CONCURRENT)
+async def test_two_writers_on_a_folded_node_leave_one_edge_per_record(
+    store: cases.Store, monkeypatch: pytest.MonkeyPatch, first: str, second: str,
+) -> None:
+    await cases.check_concurrent_writers(store, monkeypatch, _together, first, second)
+
+
+async def test_a_survivor_folded_later_takes_every_person_folded_into_it(store: cases.Store) -> None:
+    await cases.check_repoint_is_paged(store)
+
+
+async def test_a_settled_namespace_costs_a_few_range_reads(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_a_settled_namespace_is_cheap(store, monkeypatch)
+
+
+async def test_an_upsert_of_the_key_racing_a_rekey_leaves_one_holder(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    writer = "mark_people_merged" if hasattr(store.graph, "mark_people_merged") else "merge_people"
+    await cases.check_upsert_races_a_rekey(store, monkeypatch, writer)
+
+
+async def test_a_group_that_cannot_fold_is_not_rewritten(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_a_blocked_group_is_not_rewritten(store, monkeypatch)
+
+
+async def test_the_merge_methods_fold_only_people_of_the_org_that_hold_no_access(store: cases.Store) -> None:
+    await cases.check_provider_contract(store)

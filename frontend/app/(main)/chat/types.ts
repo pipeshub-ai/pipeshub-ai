@@ -14,6 +14,7 @@ import type {
   RuleLayer,
 } from '@/lib/contracts/harness/generated/core/enums';
 import type { ChatStreamErrorInfo } from './stream-error';
+import { openSources } from './utils/tree-selection';
 import type { TurnGatesRequest } from './run-gates';
 import type { ResolvedRunConfig } from '@/lib/contracts/control-plane/generated/resolved-run-config';
 import type { RepoActivity } from './repository-steps';
@@ -406,12 +407,14 @@ export interface AppliedFilterNode {
   mimeType?: string;
   /** Named in the question with @. Absent on messages saved before this was kept. */
   mentioned?: boolean;
+  /** For one named with @: whether it is also part of the chat's own selection, which a reopened chat goes on with. */
+  picked?: boolean;
   /**
    * A project's source the person can't open (the server checked): its name is empty, and it is never shown.
    * An empty name without this flag means the check could not answer.
    */
   unavailable?: boolean;
-  /** The source was deleted since the question was asked. */
+  /** The person can't open the source now, whether it is still there or not. */
   deleted?: boolean;
 }
 
@@ -421,7 +424,10 @@ export interface AppliedFilters {
   recordGroups?: AppliedFilterNode[];
   records?: AppliedFilterNode[];
   recordsExact?: AppliedFilterNode[];
-  /** In a project chat, whether its sources were narrowed when the question was asked. Absent on older messages. */
+  /**
+   * In a project chat, whether its sources were narrowed when the question was asked. Absent on older messages. In any
+   * other chat `true` with no picked source: the chat was limited, to nothing it can name (`lostPicks`).
+   */
   narrowed?: boolean;
   /**
    * The people clauses with the names the asker saw, for replay. The server leaves this out for
@@ -441,8 +447,9 @@ export interface AppliedPeopleClause {
   labels: string[];
 }
 
-/** Shallow copy for stream/search payloads (keeps a stable object shape for callers). */
-export function buildAssistantApiFilters(filters: ChatKnowledgeFilters): ChatKnowledgeFilters {
+/** Shallow copy for stream/search payloads (keeps a stable object shape for callers), of what can be searched. */
+export function buildAssistantApiFilters(selection: ChatKnowledgeFilters): ChatKnowledgeFilters {
+  const filters = openSources(selection);
   return {
     apps: [...(filters.apps ?? [])],
     kb: [...(filters.kb ?? [])],
@@ -1639,6 +1646,8 @@ export type ToolCallPartStatus = 'running' | 'completed' | 'failed' | 'blocked' 
 export type ApprovalStubStatus = 'approved' | 'not_run' | 'denied' | 'expired';
 
 export interface MessagePart {
+  /** `user_input` of another person's answer: whether someone other than the reader added the message. */
+  askedByOther?: boolean;
   /** `text`: an answer a failed run gave earlier, withheld from its asker as a whole answer is (`answerHidden`). */
   answerHidden?: ConversationMessage['answerHidden'];
   /** `user_input`: a message the user sent while the run worked, where the run took it. */
@@ -1718,7 +1727,7 @@ export interface MessagePart {
   step?: ToolStepFacts;
   /** On an `awaiting_approval` call: what the approval card shows. */
   approval?: ToolApprovalDetails;
-  /** The call a person approved, run when they answered. */
+  /** A call a person approved on a card, or one that acts outside the chat and ran without a card. */
   approved?: boolean;
   /** How a call that waited for approval was settled (Python `tool_approvals.Outcome.answer`). */
   approvalAnswer?: 'allowed' | 'declined' | 'expired';
@@ -2241,9 +2250,9 @@ export interface ChatSlot {
   agentStreamTools: string[] | null;
   /**
    * Project this thread is linked to (`/chat?projectId=…`), or null.
-   * Only used to seed `StreamChatRequest.projectId` on the first message of
-   * a brand-new chat — once `convId` is assigned, the session row is the
-   * source of truth and this field is not sent on follow-ups.
+   * Seeds `StreamChatRequest.projectId` on the first message of a brand-new
+   * chat; once `convId` is assigned the session row is the source of truth and
+   * this field is not sent. It follows the chat when it is moved.
    */
   projectId: string | null;
   /**
@@ -2271,6 +2280,13 @@ export interface ChatSlot {
   isTemporaryChat: boolean;
   /** The person closed this temporary chat, which deletes it: nothing about it is announced any more. */
   temporaryChatDeleted?: boolean;
+  /** The first question of a chat waits for what it needs (the model list) before it is sent. */
+  sendPending?: boolean;
+  /**
+   * A temporary chat opened by its address, not started here: marked as one, and deleted only by its close button.
+   * Leaving it deletes nothing, because it may still be open in the tab that started it.
+   */
+  openedTemporaryChat?: boolean;
   /** Title of the loaded conversation, for the pane header when the sidebar has not loaded its row. */
   conversationTitle?: string;
   /** True once messages have been loaded (or immediately for new chats). */
@@ -2463,6 +2479,8 @@ export interface ChatSlot {
   queue?: QueuedSend[];
   /** Text to give back to the composer (an edited queued question, a refused send); the composer takes it and clears it. */
   composerRestore?: string | null;
+  /** The texts `composerRestore` was joined from, oldest first, so that each is compared with the box on its own. */
+  composerRestoreTexts?: string[];
   /** The composer holds text: a queued question is edited only into an empty box. */
   composerHasText?: boolean;
 }
@@ -2577,7 +2595,8 @@ export interface UnindexedMatch {
 }
 
 export interface SearchResponse {
-  searchId: string;
+  /** Absent when nothing was saved: `saveHistory: false`, or a name-only answer storage left incomplete. */
+  searchId?: string;
   searchResponse: {
     searchResults: SearchResultItem[];
     /** The search store answered with less than its full search (e.g. it was busy). */

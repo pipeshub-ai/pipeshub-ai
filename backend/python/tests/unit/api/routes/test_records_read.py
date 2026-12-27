@@ -15,11 +15,14 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.routes import records as route
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.blocks import BlockType
+from app.modules.authz import chat_content_access
 from app.modules.demo_data import access as demo_access
 from app.utils.fetch_full_record import STORAGE_ERROR, UNAVAILABLE
 from app.utils.user_messages import DATABASE_UNREACHABLE
 from tests.support.record_access import InMemoryRecordAccess
+from tests.unit.services.artifact_registry.fakes import stored_provenance
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
@@ -128,6 +131,74 @@ class TestAccess:
                 pytest.raises(HTTPException) as err:
             await _read(request)
         assert err.value.status_code == 404
+
+
+class TestChatFiles:
+    """A chat's file is the installed chat access's to open, whatever the graph says of it alone."""
+
+    FILES = (
+        {"connectorId": "attachments_o-1", "connectorName": "ATTACHMENTS", "recordType": "FILE"},
+        {"connectorId": "sandbox", "connectorName": "CODING_SANDBOX", "recordType": "ARTIFACT"},
+    )
+
+    @staticmethod
+    def _installed(monkeypatch: pytest.MonkeyPatch, *, opens: bool) -> AsyncMock:
+        access = MagicMock(graph_grants_chat_content=False, can_read_chat_content=AsyncMock(return_value=opens))
+        monkeypatch.setattr(chat_content_access, "get_chat_content_access", lambda: access)
+        return access.can_read_chat_content
+
+    @staticmethod
+    def _made_from(graph: MagicMock, *versions: list[str] | None) -> None:
+        """What each version of the file is known to be made from; the reader is not its owner."""
+        graph.get_edge = AsyncMock(return_value=None)
+        graph.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "r-1", "provenance": stored_provenance(*versions)}])
+
+    async def test_a_made_file_needs_what_it_was_made_from_to_be_known(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        request, graph, _ = _request(access=False)
+        graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **self.FILES[1]})
+        self._made_from(graph, None)
+        self._installed(monkeypatch, opens=True)
+        fetch = AsyncMock()
+        with patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+            await _read(request)
+        assert (err.value.status_code, err.value.detail) == (404, "Record not found")
+        fetch.assert_not_awaited()
+
+    @pytest.mark.parametrize("doc", FILES)
+    async def test_a_file_the_chat_opens_is_read_without_a_graph_grant(
+        self, monkeypatch: pytest.MonkeyPatch, doc: dict[str, str],
+    ) -> None:
+        request, graph, _ = _request(access=False)
+        graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **doc})
+        self._made_from(graph, [])
+        asked = self._installed(monkeypatch, opens=True)
+        fetch = AsyncMock(return_value={"ok": True, "records": [_record("r-1", "in the file")]})
+        with patch.object(route, "_fetch_multiple_records_impl", fetch):
+            body = await _read(request)
+        assert "in the file" in body["content"]
+        assert fetch.await_args.kwargs["accessible"] == {"r-1"}
+        assert (asked.await_args.kwargs["user_id"], asked.await_args.kwargs["org_id"]) == ("u-1", "o-1")
+
+    @pytest.mark.parametrize("doc", FILES)
+    async def test_a_file_the_chat_does_not_open_is_the_same_404(
+        self, monkeypatch: pytest.MonkeyPatch, doc: dict[str, str],
+    ) -> None:
+        request, graph, _ = _request(access=False)
+        graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **doc})
+        self._installed(monkeypatch, opens=False)
+        fetch = AsyncMock()
+        with patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+            await _read(request)
+        assert (err.value.status_code, err.value.detail) == (404, "Record not found")
+        fetch.assert_not_awaited()
+
+    async def test_a_check_that_cannot_be_made_is_a_503(self) -> None:
+        request, graph, _ = _request()
+        graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **self.FILES[0]})
+        InMemoryRecordAccess().fail_with(PermissionVerificationUnavailableError()).serve(graph)
+        with pytest.raises(HTTPException) as err:
+            await _read(request)
+        assert (err.value.status_code, err.value.headers) == (503, {"Retry-After": "5"})
 
 
 class TestRecordMode:

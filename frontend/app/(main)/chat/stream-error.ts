@@ -27,6 +27,12 @@ export interface ChatStreamErrorInfo {
 /** The code a refused turn had none for: it never reached the server. */
 export const NO_RESPONSE_CODE = 'no_response';
 
+/** The server saved the answer and only could not show it: the turn stands, so the chat is read again. */
+export const ANSWER_SAVED = 'answer_saved';
+
+export const answerWasSaved = (error: unknown): boolean =>
+  error instanceof ChatStreamError && error.code === ANSWER_SAVED;
+
 export function streamErrorInfo(error: unknown): ChatStreamErrorInfo | undefined {
   if (error instanceof DurableAdmissionError) return { code: error.code ?? NO_RESPONSE_CODE, source: 'admission' };
   return error instanceof ChatStreamError && error.code

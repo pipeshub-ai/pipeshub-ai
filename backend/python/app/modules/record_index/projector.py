@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from app.core.org_context import for_org, spawn_detached, spawn_in_request, system
 from app.exceptions.graph_db_exceptions import GraphIndexNotReady
+from app.modules.attributes.catalog_store import CatalogUnreadable
 from app.modules.attributes.governance import NoGovernanceStore
 from app.modules.attributes.keys import ANY_SOURCE, ORG_SCOPE
 from app.modules.record_index.projection import core_row, project_record, type_row_of
@@ -58,6 +59,7 @@ if TYPE_CHECKING:
 
     from app.modules.attributes.definition import AttributeDefinition
     from app.modules.attributes.governance import GovernanceStore
+    from app.modules.record_index.catalog import ScopedDefinitions
     from app.modules.record_index.projector_state import ProjectorState
     from app.services.vector_db.record_index import IndexWriterV2, InsertScope
 
@@ -112,7 +114,7 @@ def switched_on() -> bool:
 
 
 class CatalogReader(Protocol):
-    async def load(self, org_id: str) -> list[AttributeDefinition]: ...
+    async def load_by_scope(self, org_id: str) -> ScopedDefinitions: ...
 
     async def load_scopes(self, org_id: str, scopes: Sequence[str]) -> list[AttributeDefinition]: ...
 
@@ -171,6 +173,14 @@ class ProjectReport:
 class _Catalog:
     definitions: dict[str, AttributeDefinition]
     epochs: dict[str, int]
+    #: The org's other scopes as the run read them: a record that moved here from another connector still carries that
+    #: connector's keys. Kept when the connector's own scopes are read again.
+    others: tuple[AttributeDefinition, ...] = ()
+
+
+def _catalog(connector_id: str, own: Iterable[AttributeDefinition], others: tuple[AttributeDefinition, ...]) -> _Catalog:
+    mine = list(own)
+    return _Catalog({d.key: d for d in (*others, *mine)}, _connector_epochs(mine, connector_id), others)
 
 
 def _scopes(connector_id: str) -> tuple[str, str, str]:
@@ -243,32 +253,48 @@ class RecordIndexProjector:
     def _lock(self, org_id: str, connector_id: str) -> asyncio.Lock:
         return self._locks.setdefault((org_id, connector_id), asyncio.Lock())
 
-    async def _load_catalog(self, org_id: str, connector_id: str) -> _Catalog:
-        # Every scope: a record that moved here from another connector still carries that connector's keys.
-        definitions = await self._catalog.load(org_id)
-        return _Catalog({d.key: d for d in definitions}, _connector_epochs(definitions, connector_id))
+    def _connector_catalog(self, scoped: ScopedDefinitions, connector_id: str, cid: str) -> _Catalog:
+        """The connector's view of the org's catalog. Its own scope and the two every source shares must be readable,
+        or the run stops: a key with no definition would be projected as absent. Another connector's scope that cannot
+        be read is left out, so a record that moved here projects without that connector's keys (they are counted as
+        keys with no definition, and no coverage of this connector names them), rather than one rolled-back scope
+        stopping every connector of the org."""
+        own = _scopes(connector_id)
+        for scope in own:
+            if scope in scoped.unreadable:
+                raise CatalogUnreadable(f"catalog scope {scope} of the connector could not be read") \
+                    from scoped.unreadable[scope]
+        if skipped := [s for s in scoped.unreadable if s not in own]:
+            log_event(logger, "record_index.project.scope_unreadable", level=logging.WARNING, correlation_id=cid,
+                      connector_id=connector_id, store=self._store, unreadable_scopes=len(skipped))
+        return _catalog(connector_id, (d for s in own for d in scoped.scopes.get(s, ())),
+                        tuple(scoped.definitions(skip=own)))
 
-    async def _moved_catalog(self, org_id: str, connector_id: str, epochs: Mapping[str, int]) -> _Catalog | None:
-        """The catalog again when the connector's key epochs differ from ``epochs``, else None. A page asks twice, so
-        this reads the connector's three scopes only, not every connector's catalog of the org."""
+    async def _moved_catalog(self, org_id: str, connector_id: str, catalog: _Catalog) -> _Catalog | None:
+        """The catalog again when the connector's key epochs differ from ``catalog``'s, else None. A page asks twice, so
+        this reads the connector's three scopes only; the other connectors' scopes stay as the run read them."""
         definitions = await self._catalog.load_scopes(org_id, _scopes(connector_id))
-        if _connector_epochs(definitions, connector_id) == epochs:
+        if _connector_epochs(definitions, connector_id) == catalog.epochs:
             return None
-        return await self._load_catalog(org_id, connector_id)
+        return _catalog(connector_id, definitions, catalog.others)
 
     # one connector -------------------------------------------------------------------------------------------------
 
-    async def run_connector(self, org_id: str, connector_id: str) -> ProjectReport:
-        """One run of the connector: a slice of its full pass when one is due, else the feed up to now."""
+    async def run_connector(self, org_id: str, connector_id: str, *,
+                            scoped: ScopedDefinitions | None = None) -> ProjectReport:
+        """One run of the connector: a slice of its full pass when one is due, else the feed up to now. ``scoped`` is
+        the org's catalog as this round read it; without it the run reads it."""
         async with self._lock(org_id, connector_id):
-            return await self._run_connector(org_id, connector_id)
+            return await self._run_connector(org_id, connector_id, scoped)
 
-    async def _run_connector(self, org_id: str, connector_id: str) -> ProjectReport:
+    async def _run_connector(self, org_id: str, connector_id: str, scoped: ScopedDefinitions | None) -> ProjectReport:
         cid = uuid.uuid4().hex[:12]
         # The epochs are read before the data: a page built from data read after an epoch moved is built at that epoch
         # or a later one, never at the one before.
         epoch = await self._state.proj_epoch(org_id)
-        catalog = await self._load_catalog(org_id, connector_id)
+        if scoped is None:
+            scoped = await self._catalog.load_by_scope(org_id)
+        catalog = self._connector_catalog(scoped, connector_id, cid)
         held = await self._state.load(org_id, connector_id, self._store) or {}
         if (held.get("watermark") is not None and not await self._writer.holds_any(org_id, connector_id)
                 and await self._graph.get_connector_record_keys(org_id, connector_id, after_key=None, limit=1)):
@@ -451,7 +477,7 @@ class RecordIndexProjector:
         async with self._slots:
             # The page's own copy: a page beside it that finds the catalog changed replaces the shared one's epochs, and this
             # page would compare the reload with those instead of the ones it wrote with.
-            snapshot = _Catalog(catalog.definitions, catalog.epochs)
+            snapshot = _Catalog(catalog.definitions, catalog.epochs, catalog.others)
             wrote = False
             for _ in range(MAX_PAGE_REBUILDS + 1):
                 try:
@@ -462,7 +488,7 @@ class RecordIndexProjector:
                     fresh = moved.fresh
                 else:
                     wrote = True
-                    moved = await self._moved_catalog(org_id, connector_id, snapshot.epochs)
+                    moved = await self._moved_catalog(org_id, connector_id, snapshot)
                     if moved is None:
                         return
                     fresh = moved
@@ -500,7 +526,7 @@ class RecordIndexProjector:
         await self._org_writable(org_id)
         # Right before the write: a page then writes with a catalog at most one read old, and lands within the
         # writer's deadline of that read. The catalog settle rests on both.
-        if (fresh := await self._moved_catalog(org_id, connector_id, catalog.epochs)) is not None:
+        if (fresh := await self._moved_catalog(org_id, connector_id, catalog)) is not None:
             raise _CatalogMoved(fresh)
         outcome = await self._writer.upsert_attributes_fenced([p.document for p in projections],
                                                               insert_scope=self._insert_scope, repair=repair)
@@ -763,7 +789,10 @@ class RecordIndexProjector:
             log_event(logger, "record_index.project.org_erasable", level=logging.DEBUG, store=self._store)
             return
         await self.run_deletions(org_id)
-        results = await asyncio.gather(*(self.run_connector(org_id, c) for c in connector_ids), return_exceptions=True)
+        # Read once for the round, each scope once, however many connectors read it. A store failure stops the round.
+        scoped = await self._catalog.load_by_scope(org_id) if connector_ids else None
+        results = await asyncio.gather(*(self.run_connector(org_id, c, scoped=scoped) for c in connector_ids),
+                                       return_exceptions=True)
         for connector_id, result in zip(connector_ids, results):
             if isinstance(result, BaseException) and not isinstance(result, Exception):
                 raise result

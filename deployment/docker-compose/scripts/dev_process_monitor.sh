@@ -39,6 +39,8 @@ if [ "$EMBEDDING_RETRIES" -eq "$EMBEDDING_MAX_RETRIES" ]; then
     log "WARNING: Embedding service health check timed out; continuing startup"
 fi
 
+# Unlike the image's process monitor, the Python services start before Node here. On the first start after moving from
+# etcd to Redis one of them can write a Redis key first; Node's copy then stops and names it: delete it and restart.
 log "Starting Python services..."
 cd /app/python
 watchmedo auto-restart --recursive --pattern="*.py" --directory="." -- python -m app.connectors_main &

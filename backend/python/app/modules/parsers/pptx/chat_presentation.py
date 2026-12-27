@@ -37,6 +37,8 @@ _XML_CHUNK_BYTES = 64 * 1024
 # zipfile parses the whole central directory before anything can be counted (as in ``ooxml_repair``).
 _MAX_DIRECTORY_BYTES = 4 * 1024 * 1024
 _DIAGRAM_URI = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+# What tells a slide's notes from its own text; indexing writes the same words (``docling_doc_to_blocks``).
+SPEAKER_NOTES_PREFIX = "Speaker notes: "
 _DRAWING_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 # What the read imports; ``_read`` loads them before it sets the memory limit.
@@ -603,7 +605,7 @@ def _slide(builder: _Builder, slide: Any, number: int) -> None:  # noqa: ANN401
         notes = slide.notes_slide.notes_text_frame
         text = notes.text.strip() if notes is not None else ""
         if text:
-            builder.text(number, f"Speaker notes: {text}")
+            builder.text(number, f"{SPEAKER_NOTES_PREFIX}{text}")
 
 
 def presentation_to_blocks(content: bytes, caps: PresentationCaps) -> BlocksContainer:

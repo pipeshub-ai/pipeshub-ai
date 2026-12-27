@@ -245,7 +245,7 @@ CLASSIFICATION: dict[str, str] = {
     "create_record_groups_relation": _E, "create_inherit_permissions_relation_record_group": _E,
     "create_kb_permissions": _E, "batch_upsert_record_permissions": _E, "replace_edges_to": _E,
     "replace_record_permissions": _E, "link_record_to_group": _E, "batch_update_team_member_roles": _E,
-    "update_agent_permission": _E, "update_kb_permission": _E, "copy_document_relationships": _E,
+    "update_agent_permission": _E, "update_kb_permission": _E, "set_project_files_team_level": _E, "copy_document_relationships": _E,
     "copy_named_entity_mentions": _E, "add_user_to_all_team": _E, "ensure_all_team_with_users": _E,
     "move_taxonomy_edges": _E, "migrate_legacy_relation_edge": _E, "split_link_edges": _E,
     # ---- exempt
@@ -254,6 +254,8 @@ CLASSIFICATION: dict[str, str] = {
     # a property set and removed on existing edges: a lock, nothing kept
     "lock_external_app_memberships": _I,
     "lock_grant_apps": _I,
+    # deletes grants, or gives one a lower role of the model (common.project_files_limit), never a caller's text
+    "limit_project_files_access": _I,
     # a property set and removed on the nodes it reads: a lock, nothing kept
     "get_nodes_to_compare_and_set": _I,
     # the fixed resolved value properties, from rows ResolvedValuesRow has checked (names and types), and the matchLock flag set and removed
@@ -265,6 +267,8 @@ CLASSIFICATION: dict[str, str] = {
 
 # Names filled in below from the first run of the classification test (deletes and maintenance).
 CLASSIFICATION.update(dict.fromkeys(("delete_node_if_match", "batch_delete_edges", "delete_record_entity_relations", "delete_all_edges_for_node", "delete_all_team_permissions", "delete_edge", "delete_edges_between_collections", "delete_edges_by_relationship_types", "delete_edges_by_source_keys", "delete_edges_from", "delete_edges_to", "delete_edges_to_groups", "delete_edges_touching_nodes", "delete_kb_hub_app", "delete_nodes", "delete_nodes_and_edges", "delete_parent_child_edge_to_record", "delete_records_and_relations", "delete_records_recursive", "delete_single_record", "delete_team_member_edges", "hard_delete_agent", "hard_delete_all_agents", "reap_stale_external_app_relations", "remove_authenticated_as", "remove_listed_authenticator_links", "remove_kb_permission", "remove_nodes_by_field", "remove_sync_point", "remove_user_access_to_connector", "remove_user_access_to_record", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "delete_agent", "delete_agent_template", "delete_blocks_by_connector_id", "delete_blocks_for_records", "delete_connector_instance", "delete_connector_sync_edges", "delete_dangling_named_entity_mentions", "delete_dangling_named_entity_values", "delete_inherit_permissions_relation_record_group", "delete_orphan_named_entities", "delete_record", "delete_record_by_external_id", "delete_sync_points_by_connector_id", "purge_trash_kept_record_groups", "purge_trashed_records", "drop_redundant_group_edges", "remove_dangling_team_edges", "delete_orphan_nodes", "delete_org_data_page", "remove_grants_on_records_owned_by"), _D))
+# Link facts: digests, tokens and edges the provider derives from what a save already stored.
+CLASSIFICATION.update(dict.fromkeys(("replace_record_refs", "attach_link_keys", "materialise_links", "finish_key_probe"), _I))
 CLASSIFICATION.update(dict.fromkeys(("backfill_app_org_ids", "backfill_block_name_folded", "backfill_code_path_scope", "backfill_hierarchy", "backfill_indexed_copy_flags", "heal_taxonomy_alias_nodes", "remove_orphan_owed_markers", "set_owed_due_time", "settle_owed_copy", "stage_state_followers_cas", "migrate_legacy_kb_to_app", "migrate_person_to_user", "normalize_folder_mime_types", "restore_records", "soft_delete_records", "stamp_kh_listing_state", "stamp_kh_children_order", "kh_scope_forget", "kh_scope_mark_changed", "kh_scope_mark_stale", "kh_scope_reset_syncing", "kh_scope_restamp_stale", "kh_scope_stamp", "kh_scope_sync_ended", "clear_named_entity_persist_retry", "clear_orphan_named_entity_marks", "mark_orphan_named_entities", "schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject", "migrate_agent_hub_knowledge", "name_knowledge_hub_parents", "reindex_record_group_records", "reindex_single_record", "unlink_nodes_missed_by_full_sync", "reset_stuck_purges", "backfill_trash_timestamps", "delete_nodes_if", "delete_unlinked_taxonomy_nodes", "delete_edges_of_nodes", "delete_dangling_edges", "backfill_role_carriers", "set_connector_declaration"), _I))
 
 # Names a method must start with to count as a write when its body holds no Cypher write keyword
@@ -1079,7 +1083,7 @@ COVERAGE_GAPS: dict[str, str] = {
           "create_inherit_permissions_relation_record_group", "create_kb_permissions",
           "batch_upsert_record_permissions", "replace_edges_to", "replace_record_permissions", "replace_record_entity_relations",
           "link_record_to_group", "batch_update_team_member_roles", "update_agent_permission",
-          "update_kb_permission", "copy_document_relationships", "copy_named_entity_mentions",
+          "update_kb_permission", "set_project_files_team_level", "copy_document_relationships", "copy_named_entity_mentions",
           "add_user_to_all_team", "ensure_all_team_with_users", "move_taxonomy_edges",
           "migrate_legacy_relation_edge", "split_link_edges"),
          "edge writers with provider-built properties or multi-statement; wire them to validate_edge"),

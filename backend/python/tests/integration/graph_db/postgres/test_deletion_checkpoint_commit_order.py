@@ -14,6 +14,7 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.modules.record_index import projector as projector_module
+from app.modules.record_index.catalog import ScopedDefinitions
 from app.modules.record_index.memory_writer import InMemoryIndexWriter
 from app.modules.record_index.projector import RecordIndexProjector
 from app.modules.record_index.projector_state import InMemoryProjectorState
@@ -74,8 +75,8 @@ async def test_a_delete_committed_after_a_later_one_was_read_is_still_tombstoned
 
 
 class _NoCatalog:
-    async def load(self, org_id: str) -> list[Any]:
-        return []
+    async def load_by_scope(self, org_id: str) -> ScopedDefinitions:
+        return ScopedDefinitions({})
 
     async def load_scopes(self, org_id: str, scopes: object) -> list[Any]:
         return []

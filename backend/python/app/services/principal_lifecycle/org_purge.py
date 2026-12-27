@@ -17,7 +17,9 @@ from app.connectors.core.base.version_time import drop_version_time_demand
 from app.connectors.services import late_write_sweep, storage_release
 from app.connectors.services.connector_intents import ConnectorIntentStore
 from app.connectors.sources.local_repo import store as local_repo_store
+from app.core.org_context import org_of
 from app.modules.indexing.deleted_org import settle_deleted_org_records
+from app.services.graph_db.common.utils import NOBODYS_ORG, held_by_another_org
 from app.services.principal_lifecycle.org_state import org_node_erasable
 from app.services.principal_lifecycle.purge_results import org_purge_requested
 from app.services.vector_db.collection_epoch import (
@@ -217,8 +219,19 @@ async def _projector_quiesce(deps: OrgPurgeDeps, org_id: str, now: int) -> dict[
     state = await deps.config_service.get_config(key, use_cache=False, raise_on_error=True)
     since = state.get("since") if isinstance(state, dict) else None
     if not isinstance(since, (int, float)):
-        await deps.config_service.update_config(key, lambda _current: {"since": now}, keep_in_cache=False)
-        since = now
+        started = now
+
+        def start(current: Any) -> Any:  # noqa: ANN401
+            # Another pass may have started the wait since the read; restarting it would hold the erase past the quiesce.
+            nonlocal started
+            stored = current.get("since") if isinstance(current, dict) else None
+            if isinstance(stored, (int, float)):
+                started = stored
+                return NO_CHANGE
+            return {"since": now}
+
+        await deps.config_service.update_config(key, start, keep_in_cache=False)
+        since = started
     if now - since < ORG_PURGE_PROJECTOR_QUIESCE_S * 1000:
         return {"state": "busy", "at": now, "reason": "projector", "waitingSince": since}
     return None
@@ -232,8 +245,33 @@ async def _apps(
         await graph.get_org_apps(org_id, active_only=False, raise_on_error=True) if has_org_node
         else await graph.get_nodes_by_filters(CollectionNames.APPS.value, {"orgId": org_id}, raise_on_error=True)
     )
+    # One that names no org and that another org links too is not this org's to erase.
+    apps = [a for a in apps if not await held_by_another_org(graph, _id(a), a, org_id)]
     kb = Connectors.KNOWLEDGE_BASE.value
     return [a for a in apps if a.get("type") != kb], [a for a in apps if a.get("type") == kb]
+
+
+async def _stamp_org(graph: IGraphDBProvider, org_id: str, apps: list[dict[str, Any]]) -> None:
+    """Write the org on its apps that name none, before anything of them goes: a delete that stops part way may have removed
+    the link, and the next pass then still finds the app, and what names only the app, by the org it names."""
+    for app in apps:
+        if not org_of(app) and not await graph.update_node(_id(app), CollectionNames.APPS.value, {"orgId": org_id}):
+            raise RuntimeError(f"connector {_id(app)} could not be marked as the org's")
+
+
+async def _leave_to_nobody(graph: IGraphDBProvider, org_id: str, log: Logger) -> None:
+    """Mark each app that names no org and that another org links too as nobody's, before this org's link goes with it:
+    linked by the other org alone, it would become that org's."""
+    links = await graph.get_edges_from_node(
+        f"{CollectionNames.ORGS.value}/{org_id}", CollectionNames.ORG_APP_RELATION.value, raise_on_error=True,
+    )
+    for app_id in {str(link.get("to_id") or link.get("_to")).rsplit("/", 1)[-1] for link in links or []}:
+        app = await graph.get_document(app_id, CollectionNames.APPS.value, raise_on_error=True)
+        if not app or org_of(app) or not await held_by_another_org(graph, app_id, app, org_id):
+            continue
+        if not await graph.update_node(app_id, CollectionNames.APPS.value, {"orgId": NOBODYS_ORG}):
+            raise RuntimeError(f"connector {app_id} could not be left to nobody")
+        log.warning("Connector %s is left to nobody: its owner is not certain", app_id)
 
 
 async def _counts(deps: OrgPurgeDeps, org_id: str) -> dict[str, int]:
@@ -261,6 +299,7 @@ def org_keyed_directories() -> tuple[str, ...]:
     org alone. A test checks that every key this service writes named by an org is under one of them or is removed by
     another step of the erase. Not the session ends: Node writes them and its org erase removes them."""
     # Deferred: these modules import widely.
+    from app.agents.agent_tool_confirmation import CONFIRMATIONS_PREFIX
     from app.connectors.services.conversation_redaction_intents import (
         DIRECTORY as REDACTION_INTENTS,
     )
@@ -277,7 +316,7 @@ def org_keyed_directories() -> tuple[str, ...]:
 
     return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY,
             f"{CATALOG_ROOT}/", f"{CHECKPOINT_ROOT}/", REDACTION_INTENTS, WATERMARK_DIRECTORY, f"{ATTRIBUTE_CATALOG_ROOT}/",
-            f"{COVERAGE_ROOT}/", f"{PROJECTOR_ROOT}/")
+            f"{COVERAGE_ROOT}/", f"{PROJECTOR_ROOT}/", f"{CONFIRMATIONS_PREFIX}/")
 
 
 async def delete_org_global_keys(config_service: ConfigurationService, org_id: str) -> None:
@@ -285,7 +324,7 @@ async def delete_org_global_keys(config_service: ConfigurationService, org_id: s
     storage migration state, demo data choices, harness credentials, the record index's attribute catalog
     and backfill checkpoints, the record index projector's watermarks, the conversation redaction intents of deleted connectors,
     the memory index's projection watermarks,
-    the attribute catalog and coverage), and the epoch state and precision pins of the
+    the attribute catalog and coverage, the tool confirmations of the org's agents), and the epoch state and precision pins of the
     org's collections and its pins in shared collections (``<collection>/<org>``). Org ids are unique tokens, so a
     collection whose name carries the id is the org's."""
     for directory in org_keyed_directories():
@@ -368,6 +407,9 @@ async def purge_org(
         if (waiting := await _indexing_gate(deps, org_id, now)) is not None:
             return waiting
         connectors, kbs = await _apps(deps.graph, org_id, has_org_node=org is not None)
+        await _stamp_org(deps.graph, org_id, [*connectors, *kbs])
+        if org is not None:
+            await _leave_to_nobody(deps.graph, org_id, log)
         # Before the connectors go (their ids go with them): the ids of the org's records waiting for a version-time read.
         await drop_version_time_demand([_id(a) for a in connectors])
 

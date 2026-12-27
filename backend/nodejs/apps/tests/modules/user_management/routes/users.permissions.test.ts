@@ -22,6 +22,7 @@ import {
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { MongoUserRepository } from '../../../../src/libs/repositories/user/mongo';
+import { setProjectRepository } from '../../../../src/libs/repositories/project';
 import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
 import { InMemorySessionFamilies } from '../../../support/auth/in-memory-session-families';
 import { UserCredentials } from '../../../../src/modules/auth/schema/userCredentials.schema';
@@ -563,7 +564,10 @@ describe('User routes: who may do what', () => {
         activities.push({ ...row, disabledThen: users.get(String(row.userId))?.isDisabled === true });
         return row;
       }) as unknown as typeof UserActivities.create);
+      // A person who is back has their projects' files checked: these people have no project.
+      setProjectRepository({ list: async () => ({ rows: [], total: 0 }) } as never);
     });
+    afterEach(() => setProjectRepository());
 
     it('DEACT-7: only an admin of the same org may, never on themselves, another admin or a deleted account', async () => {
       const member = await call('PUT', `/${ids.otherMemberA}/deactivate`, sessionFor(ids.memberA));
@@ -602,7 +606,7 @@ describe('User routes: who may do what', () => {
       expect(users.get(ids.memberA)!.isDisabled).to.equal(true);
       expect(activities).to.have.length(1);
       expect(activities[0]).to.include({ activityType: 'ACCOUNT DISABLED', disabledThen: false });
-      expect(tokenRevoker.revokeEveryTokenForUser.calledOnceWithExactly(ids.memberA)).to.equal(true);
+      expect(tokenRevoker.revokeEveryTokenForUser.calledOnceWithExactly(ids.memberA, 'owner_deactivated')).to.equal(true);
       expect(deactivation.deactivate.calledOnceWithExactly(orgA, ids.memberA, ids.adminA)).to.equal(true);
       expect(tokenRevoker.revokeEveryTokenForUser.calledBefore(deactivation.deactivate)).to.equal(true);
       const session = await call('GET', `/${ids.otherMemberA}`, sessionFor(ids.memberA));

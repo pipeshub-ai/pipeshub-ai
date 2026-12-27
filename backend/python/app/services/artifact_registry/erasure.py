@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import org_of
@@ -22,8 +22,11 @@ from app.models.entities import (
     deserialize_artifact_versions,
 )
 
-from .lineage import _parse_provenance
+from .lineage import parse_provenance
 from .registry import DRAFT_DISCARDED_REASON
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +63,7 @@ def _derived_from(document: dict[str, Any], record_ids: frozenset[str], run_ids:
         v.get(ARTIFACT_VERSION_RUN_KEY) in run_ids for v in deserialize_artifact_versions(document.get("versions"))
     )):
         return True
-    for entry in _parse_provenance(str(_key(document) or ""), document.get("provenance")):
+    for entry in parse_provenance(str(_key(document) or ""), document.get("provenance")):
         if entry.run_id in run_ids or record_ids.intersection(entry.source_record_ids or ()):
             return True
     return False
@@ -140,8 +143,11 @@ class ArtifactEraser:
             await self._graph.delete_nodes_and_edges(keys, CollectionNames.ARTIFACTS.value)
         return ArtifactErasureReport(len(keys), 0, remaining=len(orphans) > self._page)
 
-    async def erase_owned_by(self, org_id: str, user_key: str) -> ArtifactErasureReport:
-        """Up to one page of the artifacts a deleted user owns, whatever their conversation; `remaining` while more exist."""
+    async def erase_owned_by(
+        self, org_id: str, user_key: str, *, stays: Callable[[str], bool] = lambda _conversation: False,
+    ) -> ArtifactErasureReport:
+        """Up to one page of the artifacts a deleted user owns, but for those made in a conversation that ``stays``;
+        `remaining` while more exist."""
         # shortcut: reads every permission edge of the user to find the OWNER ones on artifact records; a store-side
         # filter would be cheaper for a user with many record permissions, add one if purges get slow.
         edges = await self._graph.get_edges_from_node(
@@ -155,6 +161,11 @@ class ArtifactEraser:
                 continue
             record = await self._graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True)
             if record is not None and record.get("recordType") == RecordType.ARTIFACT.value:
+                # A failed read raises: an artifact whose conversation is not known would be erased.
+                artifact = await self._graph.get_document(key, CollectionNames.ARTIFACTS.value, raise_on_error=True)
+                conversation = (artifact or {}).get("conversationId")
+                if conversation and stays(str(conversation)):
+                    continue
                 owned.append(key)
                 if len(owned) > self._page:
                     break

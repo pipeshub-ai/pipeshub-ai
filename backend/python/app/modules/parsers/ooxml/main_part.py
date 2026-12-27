@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Literal
 
 from lxml import etree
 
+from app.modules.parsers.zip_members import read_zip_member
 from app.services.parsing.interface import UnreadableFileError, damaged_file_reason
 
 if TYPE_CHECKING:
@@ -180,7 +181,7 @@ def as_plain_package(content: bytes, family: Family, *, label: str) -> bytes:
                     if main_rels is not None and info.filename == main_rels_name:
                         rewritten.writestr(info, _serialize(main_rels))
                     else:
-                        rewritten.writestr(info, archive.read(info))
+                        rewritten.writestr(info, read_zip_member(archive, info, info.file_size))
         except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as exc:
             # A member whose data does not match its directory entry (bad CRC, truncated, bad DEFLATE).
             raise damaged from exc

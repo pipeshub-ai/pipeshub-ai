@@ -311,7 +311,7 @@ marker, when a shard list and the job matrix disagree, when the `demo` job and
 well past the others. The measurements
 live in `scripts/shard_durations.json`; refresh them from a recent nightly's
 `reports-neo4j-<shard>` and `reports-arango-<shard>` artifacts (`*-results.xml`) when they look stale. The same
-check runs in CI through `python3 -m unittest discover -s scripts`.
+check runs in CI through `python3 scripts/run_script_tests.py`.
 
 Some suites are in no shard and run only when you pick their marker in *Run workflow*
 (`HELD_OUT_CONNECTORS` in `scripts/shard_balance.py`, left out of `core` by name). Four of them, `servicenow`,

@@ -423,6 +423,9 @@ function stubMongooseFind(model: any, methodName: string, resolveValue: any): si
     populate: sinon.stub().returnsThis(),
     lean: sinon.stub().returnsThis(),
     exec: sinon.stub().resolves(resolveValue),
+    async *cursor() {
+      yield* resolveValue
+    },
   }
   const stub = sinon.stub(model, methodName).returns(chain)
   return stub
@@ -493,7 +496,8 @@ describe('Enterprise Search Controller', () => {
     // The run reservation writes the session itself; these tests don't care. The real
     // reservation is covered in utils.persistence.test.ts and es_controller.streaming.test.ts.
     if (!(searchUtils.reserveRun as any).restore) {
-      sinon.stub(searchUtils, 'reserveRun').resolves(null)
+      sinon.stub(searchUtils, 'reserveRun').resolves({ sessionId: VALID_OID, runId: 'run-1', previousStatus: 'Complete' })
+      sinon.stub(searchUtils, 'releaseRun').resolves()
     }
     // The run heartbeat is covered in utils.persistence.test.ts. These fake streams never close, so the real
     // one would keep a 60 s interval alive after the test and log into whichever test file runs next.
@@ -519,6 +523,8 @@ describe('Enterprise Search Controller', () => {
     // The session a run saves is written through the conversation repository; the mock
     // documents below stand in for the stored row (their `save` stub is the write).
     restoreSessionDocs = installSessionDocRegistry()
+    // On that repository: a fake stream's frames arrive outside the request, where the real one has no organization to look in.
+    sinon.stub(getConversationRepository(), 'holdRun').resolves(true)
   })
 
   afterEach(() => useConversationExtensions(undefined))
@@ -1549,7 +1555,8 @@ describe('Enterprise Search Controller', () => {
       })
       // The owner, not the viewer, is the grantor; the viewer's token is never forwarded.
       expect(serviceTokenClaims(artifactCall!)).to.include({ userId: VALID_OID, orgId: VALID_OID3 })
-      expect(artifactCall!.timeoutMs).to.equal(3000)
+      // Of a view's 3 s, what its store lookups (1 s at most) left.
+      expect(artifactCall!.timeoutMs).to.be.within(2000, 3000)
       expect(artifactCall!.maxAttempts).to.equal(1)
 
       expect(next.called).to.be.false
@@ -1597,6 +1604,19 @@ describe('Enterprise Search Controller', () => {
           ],
         },
       ])
+      // Who attached a cited file is read from all of the chat's messages.
+      sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves([
+        { messageType: 'user_query', senderId: VALID_OID, attachments: [{ recordId: 'att-chip' }], citations: [] },
+        {
+          messageType: 'bot_response',
+          requestedBy: VALID_OID,
+          attachments: [],
+          citations: [
+            { citationId: { metadata: { recordId: 'att-cite', connector: 'ATTACHMENTS' } } },
+            { citationId: { metadata: { recordId: 'kb-doc', connector: 'KNOWLEDGE_BASE' } } },
+          ],
+        },
+      ])
       stubUsersFindForSharedBy()
 
       useConversationExtensions({ acl: testAcl })
@@ -1625,7 +1645,8 @@ describe('Enterprise Search Controller', () => {
         userId: VALID_OID,
         orgId: VALID_OID3,
       })
-      expect(attachmentCall!.timeoutMs).to.equal(3000)
+      // Of a view's 3 s, what its store lookups (1 s at most) left.
+      expect(attachmentCall!.timeoutMs).to.be.within(2000, 3000)
       expect(attachmentCall!.maxAttempts).to.equal(1)
 
       expect(next.called).to.be.false
@@ -1648,13 +1669,15 @@ describe('Enterprise Search Controller', () => {
       sinon.stub(ChatSession, 'findOne').returns(findOneChain as any)
       restoreIfStubbed(ChatSessionMessage, 'countDocuments')
       sinon.stub(ChatSessionMessage, 'countDocuments').resolves(40)
-      stubGetMessages(ChatSessionMessage, [
+      const messages = [
         {
           messageType: 'user_query',
           content: 'old ss',
           attachments: [{ recordId: 'att-old' }],
         },
-      ])
+      ]
+      stubGetMessages(ChatSessionMessage, messages)
+      sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves(messages)
       stubUsersFindForSharedBy()
 
       useConversationExtensions({ acl: testAcl })
@@ -3361,6 +3384,27 @@ describe('Enterprise Search Controller', () => {
       expect(response).to.not.have.property('searchId')
       expect(response.searchResponse.searchResults).to.have.length(1)
       expect(response.searchResponse.records[0]).to.include({ _key: 'r1' })
+    })
+
+    it('saves no history for a name-only answer storage left incomplete: the saved copy would keep neither', async () => {
+      const handler = search(createMockAppConfig())
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: {
+          searchResults: [], records: [], status: 'success', storageIncomplete: true,
+          unindexedMatches: [{ recordId: 'r1', recordName: 'Runbook' }],
+        },
+      } as any)
+      const saveStub = sinon.stub(EnterpriseSemanticSearch.prototype, 'save')
+      const res = createMockResponse()
+      await handler(
+        createMockRequest({ body: { query: 'q', limit: 10 }, user: { userId: VALID_OID, orgId: VALID_OID2 } }),
+        res, createMockNext(),
+      )
+      expect(saveStub.called).to.be.false
+      const response = res.json.firstCall.args[0]
+      expect(response).to.not.have.property('searchId')
+      expect(response.searchResponse.unindexedMatches).to.have.length(1)
     })
 
     it('forwards the date bounds a caller set, and only those', async () => {
@@ -5588,6 +5632,34 @@ describe('Enterprise Search Controller', () => {
       expect(JSON.stringify(savedSearch)).to.not.contain('Board Restructuring')
     })
 
+    it('saves the organization with every hit', async () => {
+      const handler = search(createMockAppConfig())
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: {
+          searchResults: [
+            { content: 'a', chunkIndex: 0, metadata: { recordId: 'rec1', orgId: '' } },
+            { content: 'b', chunkIndex: 0, metadata: { recordId: 'rec2' } },
+          ],
+          records: [],
+        },
+      } as any)
+      const insertMany = sinon.stub(Citation, 'insertMany').resolves([] as any)
+      sinon.stub(EnterpriseSemanticSearch.prototype, 'save').callsFake(async function (this: any) {
+        return this
+      })
+      const req = createMockRequest({ body: { query: 'test search', limit: 10 }, user: { userId: VALID_OID, orgId: VALID_OID2 } })
+      const next = createMockNext()
+
+      await handler(req, createMockResponse(), next)
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      expect((insertMany.firstCall.args[0] as any[]).map((hit) => hit.metadata)).to.deep.equal([
+        { recordId: 'rec1', orgId: VALID_OID2 },
+        { recordId: 'rec2', orgId: VALID_OID2 },
+      ])
+    })
+
     it('should handle search with records array in response', async () => {
       const handler = search(createMockAppConfig())
 
@@ -7234,6 +7306,7 @@ describe('Enterprise Search Controller', () => {
         ],
       })
       sinon.stub(ChatSession, 'findOne').returns(resolvingTo(mockConversation))
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -7314,6 +7387,7 @@ describe('Enterprise Search Controller', () => {
         then: (resolve: any) => resolve(mockConversation),
       }
       sinon.stub(ChatSession, 'findOne').returns(thenableResult)
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -7347,6 +7421,7 @@ describe('Enterprise Search Controller', () => {
       const userQueryId = new mongoose.Types.ObjectId()
       const mockConversation = createMockConversationDoc({ messages: [] })
       sinon.stub(ChatSession, 'findOne').returns({ then: (resolve: any) => resolve(mockConversation) } as any)
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -10002,6 +10077,7 @@ describe('Enterprise Search Controller', () => {
         previousStatus: 'Complete',
       }
       ;(searchUtils.reserveRun as sinon.SinonStub).resolves(reservation)
+      restoreIfStubbed(searchUtils, 'releaseRun')
       release = sinon.spy(searchUtils, 'releaseRun')
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       restore = sinon.stub(ChatSession, 'findOneAndUpdate').returns({ lean: () => Promise.resolve({}) } as any)

@@ -29,6 +29,11 @@ describe('projectMentionRoots', () => {
     ]);
   });
 
+  it("leaves out a source the person can't open", () => {
+    const closed = { id: 'hidden-1', label: '', connectorKind: '', nodeType: 'hidden', unavailable: true };
+    expect(projectMentionRoots({ ...scope, connectors: [...scope.connectors, closed] })).toEqual(projectMentionRoots(scope));
+  });
+
   it('lists a source once', () => {
     const twice = { ...scope, knowledgeCollectionRows: [...scope.knowledgeCollectionRows, { id: 'jira', name: 'Jira again' }] };
     expect(projectMentionRoots(twice).filter((node) => node.id === 'jira')).toHaveLength(1);

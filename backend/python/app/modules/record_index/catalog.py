@@ -47,10 +47,26 @@ class AttributeMatch:
     score: float
 
 
+@dataclass(frozen=True)
+class ScopedDefinitions:
+    """An org's definitions, read one scope at a time. A scope whose stored catalog could not be read is in
+    ``unreadable`` with its error, never in ``scopes`` and never read as empty; a store that could not be reached at all
+    raises instead, since an outage is not an unreadable scope."""
+
+    scopes: Mapping[str, tuple[AttributeDefinition, ...]]
+    unreadable: Mapping[str, Exception] = field(default_factory=dict)
+
+    def definitions(self, *, skip: Iterable[str] = ()) -> list[AttributeDefinition]:
+        left_out = set(skip)
+        return [d for scope, defs in self.scopes.items() if scope not in left_out for d in defs]
+
+
 class CatalogStore(Protocol):
     """Where an org's definitions persist, one set per scope (connector instance or ``*``)."""
 
     async def load(self, org_id: str) -> list[AttributeDefinition]: ...
+
+    async def load_by_scope(self, org_id: str) -> ScopedDefinitions: ...
 
     async def save_scope(self, org_id: str, scope: str, definitions: Sequence[AttributeDefinition]) -> None: ...
 
@@ -94,6 +110,8 @@ class AttributeCatalog:
 
     org_id: str
     definitions: dict[str, AttributeDefinition] = field(default_factory=dict)
+    #: Scopes whose stored catalog could not be read: a name not found may still be one of theirs.
+    unreadable: frozenset[str] = frozenset()
 
     def add(self, definitions: Iterable[AttributeDefinition]) -> None:
         for d in definitions:
@@ -153,6 +171,9 @@ class InMemoryCatalogStore:
     async def load(self, org_id: str) -> list[AttributeDefinition]:
         return [d for defs in self._scopes.get(org_id, {}).values() for d in defs]
 
+    async def load_by_scope(self, org_id: str) -> ScopedDefinitions:
+        return ScopedDefinitions({scope: tuple(defs) for scope, defs in self._scopes.get(org_id, {}).items()})
+
     async def save_scope(self, org_id: str, scope: str, definitions: Sequence[AttributeDefinition]) -> None:
         self._scopes.setdefault(org_id, {})[scope] = list(definitions)
 
@@ -175,14 +196,17 @@ class CatalogCache:
         return hit[1] if hit is not None and time.monotonic() - hit[0] < self._ttl else None
 
     async def catalog(self, org_id: str) -> AttributeCatalog:
-        """The org's catalog; a failed read raises and caches nothing. Lookups that miss together share one read."""
+        """The org's catalog, built from the scopes that could be read; the others are named in ``unreadable`` (cached
+        like the rest, so a scope that heals is seen within the lifetime). A store failure raises and caches nothing.
+        Lookups that miss together share one read."""
         if (hit := self._fresh(org_id)) is not None:
             return hit
         async with self._loading.setdefault(org_id, asyncio.Lock()):
             if (hit := self._fresh(org_id)) is not None:
                 return hit
-            catalog = AttributeCatalog(org_id)
-            catalog.add(await self._store.load(org_id))
+            scoped = await self._store.load_by_scope(org_id)
+            catalog = AttributeCatalog(org_id, unreadable=frozenset(scoped.unreadable))
+            catalog.add(scoped.definitions())
             self._cached[org_id] = (time.monotonic(), catalog)
             return catalog
 

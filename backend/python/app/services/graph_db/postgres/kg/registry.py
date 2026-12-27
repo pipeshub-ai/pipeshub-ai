@@ -16,9 +16,17 @@ _SYNC = "sync points hold a connector's cursor"
 _OWED = "the owed-enrichment markers and due times of a duplicate copy: kg holds no field of them"
 _STATUS = "indexing and extraction status fields: kg.record_state, written by the indexing role"
 _ENTITY = "entity and taxonomy collections and their enrichment edges"
+_LINK_KEYS = "link keys, link states, their edges and a record's link digests and join-pending flag: kg holds none of them"
 _NAMED = "entityRelations edges (a record and the people and organizations it names): not part of the access data"
 
 WRITERS: dict[str, tuple[str, str]] = {
+    # link keys, link states and their edges (linkKeys, linkStates, linkRefs), a record's link digests, and the address-matched
+    # links derived from them: kg holds no field of the first three nor of the digests
+    "replace_record_refs": (NO_PROJECTION, _LINK_KEYS),
+    "attach_link_keys": (NO_PROJECTION, _LINK_KEYS),
+    "set_link_eligibility": (NO_PROJECTION, _LINK_KEYS),
+    "finish_key_probe": (NO_PROJECTION, _LINK_KEYS),
+    "materialise_links": (PROJECTED, ""),
     "backfill_block_name_folded": (NO_PROJECTION, _CODE),
     # code files are not access data; a record group's repoKey is not a projected field (kg.proj_doc), so its capture logs no change
     "backfill_code_path_scope": (PROJECTED, ""),
@@ -103,7 +111,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "delete_record": (PROJECTED, ""), "delete_edges_of_nodes": (PROJECTED, ""), "delete_dangling_edges": (PROJECTED, ""), "link_record_to_group": (PROJECTED, ""), "update_node_if_match": (PROJECTED, ""),
     "remove_nodes_by_field": (PROJECTED, ""),
     # kb.py
-    "update_kb_permission": (PROJECTED, ""), "remove_kb_permission": (PROJECTED, ""),
+    "update_kb_permission": (PROJECTED, ""), "set_project_files_team_level": (PROJECTED, ""), "remove_kb_permission": (PROJECTED, ""), "limit_project_files_access": (PROJECTED, ""),
     "delete_kb_hub_app": (PROJECTED, ""),
     # legacy_migrations.py: a knowledge base that was a record group becomes an app, the hierarchy edge moves onto its current collection
     "migrate_legacy_kb_to_app": (PROJECTED, ""), "migrate_legacy_relation_edge": (PROJECTED, ""),
@@ -144,6 +152,10 @@ WRITERS: dict[str, tuple[str, str]] = {
     "delete_record_entity_relations": (NO_PROJECTION, _NAMED),
     "replace_record_entity_relations": (NO_PROJECTION, _NAMED),
     "replace_records_entity_relations": (NO_PROJECTION, _NAMED),
+    # the people merge: a folded person's key and the survivor's key, and the delete of a folded person with no edge left
+    "mark_people_merged": (PROJECTED, ""),
+    "move_merged_person_relations": (NO_PROJECTION, _NAMED),
+    "delete_merged_person": (PROJECTED, ""),
     "stamp_external_org_parents": (NO_PROJECTION, "parentOrgId of an external organization: kg holds that an organization exists, no field of its document"),
 }
 

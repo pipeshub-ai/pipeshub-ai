@@ -50,6 +50,7 @@ from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import note_server_ms, query_logged
 from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
+from app.utils.store_deadline import store_timeout
 from app.utils.store_tls import env_flag, store_ssl_context
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
@@ -72,6 +73,10 @@ DEFAULT_LIVENESS_CHECK_TIMEOUT = 30.0
 # caller that will never commit or abort it.
 DEFAULT_STALE_SESSION_MAX_AGE = 1800.0 + 300.0
 DEFAULT_REBUILD_COOLDOWN = 30.0
+# After the second failed connect in a row: a server that refuses at once would otherwise be dialled, and logged, by
+# every query. Not after the first, so work in flight can still move to a server that only dropped its connections.
+# Short, because a server that is back stays unused for as long.
+DEFAULT_CONNECT_COOLDOWN = 2.0
 # Server-side bound on one explicit transaction. Shorter than the record
 # budget on purpose: a transaction is one graph write at the end of a record,
 # not the whole record.
@@ -160,6 +165,11 @@ _SKIP = (__name__,)
 _CONSTRAINT_FAILED = "Neo.ClientError.Schema.ConstraintValidationFailed"
 
 
+def is_constraint_failure(error: BaseException) -> bool:
+    """The statement was refused by a uniqueness (or other) constraint."""
+    return isinstance(error, Neo4jError) and error.code == _CONSTRAINT_FAILED
+
+
 def _is_pool_exhausted(error: BaseException) -> bool:
     """Driver 6 has a class for it, outside ``ClientError``; before it was a ``ClientError`` known by its text."""
     return isinstance(error, ConnectionAcquisitionTimeoutError) or (
@@ -178,7 +188,7 @@ def describe_neo4j_error(error: Exception) -> tuple[str | None, str, dict[str, o
     gql_status = getattr(error, "gql_status", None) if isinstance(error, Neo4jError) else None
     if isinstance(error, (ServiceUnavailable, SessionExpired)):
         cls = "unavailable"
-    elif is_write_conflict(error) or lost_to_a_delete(error) or code == _CONSTRAINT_FAILED:
+    elif is_write_conflict(error) or lost_to_a_delete(error) or is_constraint_failure(error):
         cls = "conflict"
     elif isinstance(code, str) and code.startswith("Neo.ClientError.Security."):
         cls = "misconfigured"
@@ -298,6 +308,7 @@ class Neo4jClient:
         liveness_check_timeout: float = DEFAULT_LIVENESS_CHECK_TIMEOUT,
         stale_session_max_age: float = DEFAULT_STALE_SESSION_MAX_AGE,
         rebuild_cooldown: float = DEFAULT_REBUILD_COOLDOWN,
+        connect_cooldown: float = DEFAULT_CONNECT_COOLDOWN,
         explicit_transactions: bool = True,
         honour_explicit_requests: bool = True,
         transaction_timeout: float = DEFAULT_TRANSACTION_TIMEOUT,
@@ -323,6 +334,9 @@ class Neo4jClient:
                 nobody committed or aborted is closed by ``_reap_stale_sessions``
             rebuild_cooldown: minimum seconds between two rebuilds of one
                 loop's driver
+            connect_cooldown: seconds after the second or later failed connect in
+                a row during which this loop's callers fail at once instead of
+                dialling again
             explicit_transactions: open a real Neo4j transaction per
                 ``begin_transaction`` so ``abort_transaction`` rolls back.
                 On by default. Off, each query in a "transaction" is its own
@@ -359,6 +373,7 @@ class Neo4jClient:
         )
         self._stale_session_max_age = float(stale_session_max_age)
         self._rebuild_cooldown = float(rebuild_cooldown)
+        self._connect_cooldown = float(connect_cooldown)
         self._explicit_transactions = bool(explicit_transactions)
         self._honour_explicit_requests = bool(honour_explicit_requests)
         self._transaction_timeout = float(transaction_timeout)
@@ -371,6 +386,8 @@ class Neo4jClient:
         # Failed connects per loop: callers that waited on the connect lock while one failed share its answer, so an
         # unroutable server costs one connect timeout per wave of callers, not one per caller.
         self._connect_failures: dict[Any, int] = {}
+        # Per loop: how many connects in a row have failed, and the monotonic time of the last one.
+        self._connect_down: dict[Any, tuple[int, float]] = {}
         # A Neo4j driver's connection pool binds to the loop that created it,
         # so one driver cannot be shared across loops — the indexing service
         # builds this client on the main loop and runs its pipeline on a worker
@@ -459,6 +476,7 @@ class Neo4jClient:
         A caller that waited on the connect lock while a connect failed returns False without trying: one attempt
         answers the whole wave. In one rare sequence this also happens when the loop connected and was disconnected
         again before the caller got the lock; it then fails as ``Neo4jUnavailableError`` and the work is retried.
+        A caller that comes within ``connect_cooldown`` of a second failed connect in a row gets the same answer.
 
         Returns:
             bool: True if connection successful
@@ -473,6 +491,9 @@ class Neo4jClient:
             with self._drivers_lock:
                 if self._connect_failures.get(loop, 0) != failures_before:
                     return False  # a connect failed while this caller waited: that was its attempt too
+                failed, failed_at = self._connect_down.get(loop, (0, 0.0))
+            if failed > 1 and time.monotonic() - failed_at < self._connect_cooldown:
+                return False
             return await self._connect_inner()
 
     async def _connect_inner(self) -> bool:
@@ -514,6 +535,8 @@ class Neo4jClient:
             if not self._database_ensured:
                 self._database_ensured = await self._ensure_database_exists()
 
+            with self._drivers_lock:
+                self._connect_down.pop(self._current_loop(), None)
             return True
 
         except Exception as e:
@@ -521,6 +544,7 @@ class Neo4jClient:
             loop = self._current_loop()
             with self._drivers_lock:
                 self._connect_failures[loop] = self._connect_failures.get(loop, 0) + 1
+                self._connect_down[loop] = (self._connect_down.get(loop, (0, 0.0))[0] + 1, time.monotonic())
             await self._close_driver_safely(driver)
             return False
 
@@ -665,6 +689,8 @@ class Neo4jClient:
                 self._forget_session(txn_id)
 
             with self._drivers_lock:
+                # A client that is connected again starts afresh. For every loop: one whose connects all failed has no driver here.
+                self._connect_down.clear()
                 owned = list(self._drivers.items())
             override = self._driver_override
             if override is not None:
@@ -959,7 +985,8 @@ class Neo4jClient:
             # takes the requested limit like any other.
             tx = self._active_txs.get(txn_id)
             runner = tx if tx is not None else session
-            statement = Query(query, timeout=timeout) if tx is None and timeout is not None else query
+            limit = store_timeout(timeout) if tx is None else None
+            statement = Query(query, timeout=limit) if limit is not None else query
 
             async def run() -> list[dict[str, Any]]:
                 # Serialize access to the session to prevent concurrent operations
@@ -1094,7 +1121,8 @@ class Neo4jClient:
     ) -> list[dict[str, Any]]:
         async def run() -> list[dict[str, Any]]:
             async with (await self._live_driver()).session(database=self.database) as session:
-                statement = Query(query, timeout=timeout) if timeout is not None else query
+                limit = store_timeout(timeout)  # read per attempt: a retry has less time left
+                statement = Query(query, timeout=limit) if limit is not None else query
                 return await self._run_and_read(session, statement, parameters, plain=plain, notices=notices)
 
         try:

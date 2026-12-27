@@ -5,7 +5,7 @@
   A replace by itself is a change: that transaction conflicts instead, so it cannot write from a snapshot older than the holder's commit.
 - A statement that fails keeps what it wrote earlier in the transaction, so it cannot simply be sent again.
 
-If an ArangoDB upgrade changes one of these, ``_app_lock_aql`` and ``_begin_holding`` in ``arango_http_provider.py`` must be looked at again.
+If an ArangoDB upgrade changes one of these, ``_lock_docs_aql``, ``_app_lock_aql`` and ``_begin_holding`` in ``arango_http_provider.py`` must be looked at again.
 Runs in backend-matrix's ArangoDB job. Environment: ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 """
 from __future__ import annotations
@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
-from app.services.graph_db.arango.arango_http_provider import _SAME_AGAIN
 from tests.integration.real_graph import backend_unavailable, connect_arango
 
 if TYPE_CHECKING:
@@ -28,7 +27,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.arango_only, pytest.mark.time
 
 A, ORG = CollectionNames.APPS.value, CollectionNames.ORGS.value
 EMPTY = f"FOR d IN {A} FILTER d._key == @k UPDATE d WITH {{}} IN {A} RETURN 1"
-SAME = f"FOR d IN {A} FILTER d._key == @k {_SAME_AGAIN.format(doc='d', coll=A)} RETURN 1"
+SAME = f'FOR d IN {A} FILTER d._key == @k REPLACE d WITH UNSET(d, "_id", "_key", "_rev") IN {A} OPTIONS {{ skipDocumentValidation: true }} RETURN 1'
 
 
 @pytest.fixture

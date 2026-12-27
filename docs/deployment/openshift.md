@@ -10,15 +10,17 @@
 - The data stores name no user or group id, so they run under `restricted-v2` with no grant.
 - The app keeps uid 1000, which the image needs to read its bundled models. Its service account needs the
   `nonroot-v2` SCC. Nothing needs `anyuid` or `privileged`.
+- MongoDB runs three data members and no arbiter, so a write is confirmed by a majority and survives a failover,
+  and durable agent runs can start.
 - Code execution is off.
 - Network policies allow DNS on port 5353 in `openshift-dns` and traffic from the OpenShift routers.
 - An Ingress, which OpenShift turns into an edge-terminated Route with the router's certificate.
 
 ## Install
 
-**Size the cluster first.** With the settings below, the pods request about 17 CPU and 34 GiB of memory, beside what
+**Size the cluster first.** With the settings below, the pods request about 18 CPU and 35 GiB of memory, beside what
 OpenShift itself uses, and the two app pods take 4 CPU and 8 GiB each. On a smaller cluster pods stay `Pending`. One app
-pod (`replicaCount: 1` in your settings file) brings the total to 12.7 CPU and 25.5 GiB.
+pod (`replicaCount: 1` in your settings file) brings the total to 13.2 CPU and 27 GiB.
 
 Use the release name `pipeshub-ai`, and a namespace of its own. Grant the app its SCC first:
 
@@ -89,6 +91,8 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai -n pipeshub --c
 ```
 
 **4. Create the admin account** through a port-forward: open `http://localhost:3001` and sign up.
+Releases after 1.3.0 ask for a one-time setup token. The chart makes it; read it with
+`kubectl get secret pipeshub-ai-secrets -n pipeshub -o jsonpath='{.data.setup-token}' | base64 -d`.
 On the Storage step, choose Amazon S3, not Local: in this release the chart writes Local uploads to a temporary disk,
 and they are lost when the app pod is replaced. The setup page of 1.3.0 offers only those two. The access key needs `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on the bucket;
 [step 8 of the EKS guide](aws-eks.md#8-store-files-in-s3) shows how to create the bucket and its policy.
@@ -98,7 +102,10 @@ kubectl port-forward -n pipeshub svc/pipeshub-ai 3001:3001
 ```
 
 **5. Publish it:** in your settings file change `enabled: false` to `enabled: true` under `ingress`, then run the command of
-step 3 again. Upgrades use that same command.
+step 3 again. Upgrades use that same command. A release installed while this preset still ran a MongoDB arbiter
+must finish its first upgrade as "Upgrading a release that runs an arbiter" in
+`deployment/helm/pipeshub-ai/README.md` says, right after the `helm upgrade`: until then, one MongoDB pod down stops
+every write.
 
 Without a ReadWriteMany class, run one app pod: set `replicaCount: 1` and `ReadWriteOnce` in the settings file.
 

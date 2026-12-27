@@ -31,7 +31,8 @@ STACKS = (
     ("agent-harness", "monitoring", "monitoring-postgres"), ("egress-tunnels",), ("secret-key-file",),
     ("postgres-docstore",), ("docstore-shadow",), ("postgres-docstore", "postgres-graph"), ("parsing",),
     ("postgres-only",), ("postgres-docstore", "postgres-backup"), ("postgres-only", "postgres-backup"),
-    ("mongo-app-user",),
+    ("mongo-app-user",), ("https",), ("external-mongodb",), ("external-redis",), ("external-qdrant",), ("external-neo4j",),
+    ("parsing", "external-redis", "external-redis.parsing"), ("postgres-only", "parsing", "postgres-only.parsing"),
 )
 NOT_OVERLAYS = {"podman", "build.neo4j", "prod-legacy", "sandbox-legacy"}
 
@@ -139,6 +140,20 @@ def test_the_guides_env_step_leaves_the_sandbox_off(tmp_path: Path) -> None:
     assert not {"docker-socket-proxy", "sandbox-broker", "egress-proxy"} & set(services)
     assert services["pipeshub-ai"]["environment"]["SANDBOX_MODE"] == ""
     assert "neo4j" in services
+
+
+@pytest.mark.parametrize(
+    ("before", "driver"),
+    [("", "k8s-file"), ("LOG_DRIVER=\n", "k8s-file"), ('LOG_DRIVER=""\n', "k8s-file"), ("LOG_DRIVER=''", "k8s-file"),
+     ("# LOG_DRIVER=local\n", "k8s-file"), ("LOG_DRIVER=journald\n", "journald"), ('LOG_DRIVER="journald"\n', '"journald"')],
+    ids=["absent", "empty", "double-quoted-empty", "single-quoted-empty", "commented", "journald", "quoted"],
+)
+def test_the_guides_env_step_names_a_log_driver(tmp_path: Path, before: str, driver: str) -> None:
+    (line,) = re.findall(r"^(grep .*LOG_DRIVER.*>> \.env)$", GUIDE.read_text(), re.M)
+    (tmp_path / ".env").write_text(before)
+    subprocess.run(["bash", "-c", line], cwd=tmp_path, timeout=30, check=True)
+    # Compose takes the last assignment.
+    assert re.findall(r"^LOG_DRIVER=(.*)$", (tmp_path / ".env").read_text(), re.M)[-1] == driver
 
 
 @pytest.mark.parametrize("line", ["", "APP_BIND_ADDRESS=\n"])

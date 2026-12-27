@@ -577,6 +577,7 @@ class EventProcessor:
                 org_id=org_id,
                 provider=provider,
                 file_path=file_path,
+                record_id=record_id,
                 # Only a plain-tables parse names the flag, so every other request stays exactly as it was.
                 **({"skip_table_enrichment": True} if skip_table_enrichment else {}),
             )
@@ -3814,19 +3815,28 @@ class EventProcessor:
             if dispatch is not None and not lines_route and needs_preparing(dispatch.file_type):
                 # Ahead of both pipelines: the password check reads the file as it arrived, and
                 # each pipeline then parses the plain package or the decoded text.
-                prepared = await prepare_file(
-                    file_content, dispatch.file_type, extension=extension, mime_type=mime_type
-                )
+                refusal = binary_text_file(code_ext)
+                try:
+                    prepared = await prepare_file(
+                        file_content, dispatch.file_type, extension=extension, mime_type=mime_type
+                    )
+                except UnsupportedFormatError as e:
+                    prepared, refusal = None, e.message
                 if prepared is None:
                     await self.processor._mark_record(
                         record_id,
                         ProgressStatus.FILE_TYPE_NOT_SUPPORTED,
-                        reason=binary_text_file(code_ext),
+                        reason=refusal,
                     )
                     yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
                     yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                     return
                 file_content, extension, mime_type = prepared.content, prepared.extension, prepared.mime_type
+            elif not lines_route and (extra := file_types.extra_type_of_text(dispatch, code_ext)) is not None:
+                with contextlib.suppress(UnsupportedFormatError):
+                    prepared = await prepare_file(file_content, extra, extension=extension, mime_type=mime_type)
+                    file_content, extension, mime_type = prepared.content, prepared.extension, prepared.mime_type
+                    route = Route.MD
             elif route in _TEXT_ROUTES and not lines_route and file_types.is_bounded_text(code_ext) and file_content:
                 # A .log/.cfg read as text (the text path, Markdown, the code parser) has the same
                 # cap, so its embedding cost is bounded. One whose content is a PDF, an image, JSON
@@ -3918,6 +3928,9 @@ class EventProcessor:
                         if service_extension in file_types.CODE_LANGUAGE_BY_EXTENSION:
                             # No grammar: the extension alone would also decide another connector's file.
                             service_extension = file_types.LINE_SPAN_SERVICE_EXTENSION
+                if route is Route.EML:
+                    # The service would read a repository's .eml, stored as text/plain, as text: encoded attachments and all.
+                    service_mime_type = MimeTypes.EML.value
 
                 async for event in self._orchestrate_via_services(
                     record_id=record_id,
@@ -4375,7 +4388,7 @@ class EventProcessor:
                         file_content = content_bytes = None
                     yield event
 
-            elif route is Route.MSG:
+            elif route in (Route.MSG, Route.EML):
                 async for event in self.processor.process_msg_document(
                     recordName=record_name,
                     recordId=record_id,
@@ -4386,6 +4399,7 @@ class EventProcessor:
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
+                    extension=route.value,
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None

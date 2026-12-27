@@ -257,6 +257,37 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect((await registry.holdersOfSession(ORG, 's2')).map((h) => [h.authorId, h.suspended])).to.deep.equal([[OWNER, true]]);
     });
 
+    it('an erased member\'s turn that names nobody goes too, though the conversation is another\'s now', async () => {
+      const CAROL = '0000000000000000000000c1';
+      const erased = new Set<string>();
+      ingestion = new PartIngestion(store, registry, (_org, ids) => Promise.resolve(new Set(ids.filter((id) => erased.has(id)))));
+      const messages = turn('m1', 1000);
+      messages[0]!.authorUserId = CAROL;
+      store.sessions.set('s1', { messages });
+      await ingestion.syncSession(ORG, 's1');
+      // Registered as Carol's; the row itself doesn't say so.
+      delete messages[0]!.authorUserId;
+      erased.add(CAROL);
+      expect(await ingestion.syncSession(ORG, 's1')).to.deep.include({ removed: 1 });
+      expect((await registry.holdersOfSession(ORG, 's1')).map((h) => h.messageId)).to.deep.equal(['m1a']);
+    });
+
+    it('a copied question that an edit gave its author during the sync keeps its entry', async () => {
+      store.sessions.set('s1', { messages: turn('m1', 1000) });
+      await ingestion.syncSession(ORG, 's1');
+      const read = store.currentPartVersions.bind(store);
+      let reads = 0;
+      store.currentPartVersions = async (org, ids) => {
+        reads += 1;
+        const named = reads > 1;
+        return (await read(org, ids)).map((v) =>
+          v.messageId === 'm1q' ? { ...v, copied: true, ...(named ? { metadata: { partAuthorId: OWNER } } : {}) } : v,
+        );
+      };
+      expect(await ingestion.syncSession(ORG, 's1')).to.deep.include({ removed: 0 });
+      expect((await registry.holdersOfSession(ORG, 's1')).map((h) => h.messageId).sort()).to.deep.equal(['m1a', 'm1q']);
+    });
+
     it('erasedAuthorsVia: a person the user store no longer has live is erased; a non-person id never is', async () => {
       const [live, gone] = ['0000000000000000000000d1', '0000000000000000000000d2'];
       const asked: string[][] = [];
@@ -755,6 +786,143 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect(await registry.counts(ORG)).to.deep.equal({ parts: 2, holders: 2 });
     });
 
+    describe('a stop during a pass, which comes before running answers are saved', () => {
+      /** A pass over `a` and `b` that is held at `a` until `release`. */
+      const held = async (chatNodes?: ConstructorParameters<typeof PartReconciler>[0]['chatNodes']) => {
+        store.sessions.set('a', { messages: turn('a', 1000) });
+        store.sessions.set('b', { messages: turn('b', 2000) });
+        const at: string[] = [];
+        let release = (): void => undefined;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const released: string[] = [];
+        const r = new PartReconciler({
+          ingestion: Object.assign(Object.create(ingestion) as PartIngestion, {
+            syncSession: async (org: string, s: string) => {
+              at.push(s);
+              await gate;
+              return ingestion.syncSession(org, s);
+            },
+          }),
+          registry,
+          conversations: store,
+          orgs: () => Promise.resolve([ORG]),
+          orgDeleted: () => Promise.resolve(false),
+          lease: { ...ALWAYS, release: (name: string) => Promise.resolve(void released.push(name)) },
+          holderId: 'h',
+          logger: silentHarnessLogger,
+          chatNodes,
+        });
+        const pass = r.tick();
+        for (let i = 0; i < 50 && at.length === 0; i += 1) await new Promise((x) => setImmediate(x));
+        return { r, pass, at, release, released };
+      };
+
+      it('starts no chat-node traversal for the org it stopped in: the next pass has it', async () => {
+        const traversed: string[] = [];
+        const { r, pass, release } = await held({
+          reconcileOrg: (org: string) => Promise.resolve((traversed.push(org), { put: 0, removed: 0 })),
+          eraseOrg: () => Promise.resolve(0),
+        });
+        const stopped = r.stop();
+        release();
+        await stopped;
+        await pass;
+        expect(traversed).to.deep.equal([]);
+      });
+
+      it('ends after the conversation it is at, and starts no other pass', async () => {
+        const { r, pass, at, release } = await held();
+        const stopped = r.stop();
+        r.reconcileSoon(ORG);
+        release();
+        await stopped;
+        await pass;
+        expect(at).to.deep.equal(['a']);
+        expect(await registry.counts(ORG)).to.deep.equal({ parts: 2, holders: 2 });
+        expect(await r.tick()).to.equal(null);
+      });
+
+      /** Runs `stop()` on a fake clock: whether it is still waiting just before 2 s, and that it ends at 2 s. */
+      const stopAtLimit = async (r: PartReconciler): Promise<boolean> => {
+        const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          let ended = false;
+          const stopped = r.stop().then(() => (ended = true));
+          await clock.tickAsync(1_999);
+          const waiting = !ended;
+          await clock.tickAsync(1);
+          await stopped;
+          return waiting;
+        } finally {
+          clock.restore();
+        }
+      };
+
+      it('waits two seconds for a store that never answers, and still asks for the lease to be given up', async () => {
+        const { r, released } = await held();
+        expect(await stopAtLimit(r)).to.equal(true);
+        expect(released).to.deep.equal(['memory-part-reconciler']);
+      });
+
+      const reconciler = (over: Partial<ConstructorParameters<typeof PartReconciler>[0]>) =>
+        new PartReconciler({
+          ingestion,
+          registry,
+          conversations: store,
+          orgs: () => Promise.resolve([ORG]),
+          orgDeleted: () => Promise.resolve(false),
+          lease: ALWAYS,
+          holderId: 'h',
+          logger: silentHarnessLogger,
+          ...over,
+        });
+
+      it('waits no longer when the lease store never answers either', async () => {
+        const r = reconciler({ lease: { ...ALWAYS, release: () => new Promise(() => undefined) } });
+        expect(await stopAtLimit(r)).to.equal(true);
+      });
+
+      it('gives a lease back that came only after the stop', async () => {
+        const released: string[] = [];
+        let grant: (held: boolean) => void = () => undefined;
+        const r = reconciler({
+          lease: {
+            ...ALWAYS,
+            tryAcquire: () => new Promise<boolean>((resolve) => (grant = resolve)),
+            release: (name: string) => Promise.resolve(void released.push(name)),
+          },
+        });
+        const pass = r.tick();
+        await stopAtLimit(r);
+        grant(true);
+        expect(await pass).to.equal(null);
+        expect(released).to.have.length(2);
+      });
+
+      it('ends while removed orgs are swept, before the next one and before any conversation', async () => {
+        store.sessions.set('a', { messages: turn('a', 1000) });
+        const asked: string[] = [];
+        let answer = (): void => undefined;
+        const r = reconciler({
+          registry: Object.assign(Object.create(registry) as typeof registry, {
+            orgs: () => Promise.resolve(['gone-1', 'gone-2']),
+          }),
+          orgDeleted: (org: string) => {
+            asked.push(org);
+            return new Promise<boolean>((resolve) => (answer = () => resolve(false)));
+          },
+        });
+        const pass = r.tick();
+        for (let i = 0; i < 50 && asked.length === 0; i += 1) await new Promise((x) => setImmediate(x));
+        const stopped = r.stop();
+        answer();
+        await stopped;
+        await pass;
+        expect(asked).to.deep.equal(['gone-1']);
+        expect(await registry.counts(ORG)).to.deep.equal({ parts: 0, holders: 0 });
+      });
+    });
+
     it('one conversation that cannot be processed is skipped and logged; the rest of its org is reconciled', async () => {
       store.sessions.set('a', { messages: turn('a', 1000) });
       store.sessions.set('b', { messages: turn('b', 2000) });
@@ -774,7 +942,7 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect((await registry.holdersOfSession(ORG, 'b')).length).to.equal(2);
     });
 
-    it('QA-P3-5: removes the registry rows of an org that no longer exists (erased by a node without the registry)', async () => {
+    it('removes the registry rows of an org that no longer exists (erased by a node without the registry)', async () => {
       store.sessions.set('a', { messages: turn('a', 1000) });
       await ingestion.syncSession(ORG, 'a');
       const GONE = '0000000000000000000000ff';
@@ -792,7 +960,7 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect((await reconciler([ORG], ALWAYS, deleted).tick([ORG]))?.erasedOrgs).to.equal(0);
     });
 
-    it('QA-P3-10: an org missing from the active list is erased only when its own record says it is deleted; a failed lookup erases nothing', async () => {
+    it('an org missing from the active list is erased only when its own record says it is deleted; a failed lookup erases nothing', async () => {
       const ORG2 = '0000000000000000000000a2';
       const part = (org: string) =>
         registrationOf(`s-${org}`, OWNER, { messageId: `m-${org}`, messageType: 'user_query', content: org, createdAt: 1 }, {

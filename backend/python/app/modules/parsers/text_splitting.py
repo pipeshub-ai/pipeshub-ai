@@ -319,3 +319,15 @@ def detect_language(text: str, default: str = "en") -> str:
     if detected is None:
         return default
     return detected.iso_code_639_1.name.lower()
+
+
+def language_confidences(text: str) -> dict[str, float]:
+    """How likely each language is for *text*, most likely first, by ISO 639-1 code; empty when the detector fails.
+
+    Reads the same sample as ``detect_language``; for a caller that must know how clear the answer is.
+    """
+    try:
+        values = _get_detector().compute_language_confidence_values((text or "").strip()[:_DETECTION_SAMPLE_CHARS])
+    except Exception:
+        return {}
+    return {value.language.iso_code_639_1.name.lower(): value.value for value in values}

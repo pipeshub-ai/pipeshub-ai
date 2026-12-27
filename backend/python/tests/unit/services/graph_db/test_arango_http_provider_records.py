@@ -3197,6 +3197,11 @@ class TestDeleteIsoftypeTargetsFromCollected:
 # ===================================================================
 
 class TestDeleteNodesByKeys:
+    @pytest.fixture(autouse=True)
+    def _no_link_statement(self, connected_provider):
+        # A records delete first runs the link-key statement (TestLinkFactsGoOnlyWithTheirRecords); these count delete batches.
+        connected_provider._link_hard_delete = AsyncMock()
+
     async def test_success(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = [1, 1]
         deleted, failed = await connected_provider._delete_nodes_by_keys(

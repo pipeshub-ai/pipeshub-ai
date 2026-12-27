@@ -6,6 +6,7 @@ import {
 } from '../../../src/libs/repositories/fence'
 import { DocStoreFencedError, DocStoreReadOnlyError } from '../../../src/libs/repositories/errors'
 import { ServiceUnavailableError } from '../../../src/libs/errors/http.errors'
+import { envGuard } from '../../helpers/env-guard'
 
 type Fence = { mode?: string } | null | Error | 'stalled'
 
@@ -39,6 +40,9 @@ function makeCollectionClass(state: { fence: Fence; log: unknown[][] }) {
 }
 
 describe('Mongo store fence', () => {
+  // The tests here, and the code they run, change process.env: the file leaves it as it found it.
+  const fileEnv = envGuard()
+  before(() => fileEnv.snapshot())
   beforeEach(() => forgetFenceCache());
   // the tests below read the fence on every write; the trust window has its own test
   before(() => { process.env.DOC_STORE_FENCE = 'on'; setFenceTrustMsForTests(0) })
@@ -403,4 +407,6 @@ describe('Mongo store fence', () => {
       expect(await f.untilMongoWritable(() => running, 5)).to.equal(false)
     })
   })
+
+  after(() => fileEnv.restore())
 })

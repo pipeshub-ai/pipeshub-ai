@@ -13,13 +13,12 @@ import type { NewOutboxEvent } from '../../../src/libs/repositories/outbox/types
 import { BrokerTopic } from '../../../src/libs/types/messaging.types';
 import { InMemoryPartRegistry } from '../../../src/modules/agent-harness/adapters/in-memory-part-registry';
 import { InMemoryMemoryIndexFeed } from '../../../src/modules/agent-harness/adapters/in-memory-memory-index-feed';
-import type { PartSourceStore } from '../../../src/modules/agent-harness/application/memory-parts/part-ingestion';
-import { IndexedPartIngestion } from '../../../src/modules/agent-harness/application/memory-index/indexed-part-ingestion';
-import { MemoryIndexAuthority } from '../../../src/modules/agent-harness/application/memory-index/memory-index-authority';
 import {
-  MemoryIndexMarks,
-  markedHolderRemoval,
-} from '../../../src/modules/agent-harness/application/memory-index/memory-index-marks';
+  PartIngestion,
+  type PartSourceStore,
+} from '../../../src/modules/agent-harness/application/memory-parts/part-ingestion';
+import { MemoryIndexAuthority } from '../../../src/modules/agent-harness/application/memory-index/memory-index-authority';
+import { MemoryIndexMarks } from '../../../src/modules/agent-harness/application/memory-index/memory-index-marks';
 import { withMemoryParts } from '../../../src/modules/agent-harness/application/memory-parts/part-erasure';
 import {
   changedContents,
@@ -139,13 +138,12 @@ describe('memory index wiring (MEM-V2 V1.3)', () => {
   let registry: InMemoryPartRegistry;
   let feed: InMemoryMemoryIndexFeed;
   let outbox: NewOutboxEvent[];
-  let ingestion: IndexedPartIngestion;
+  let ingestion: PartIngestion;
   let authority: MemoryIndexAuthority;
   const erased = new Set<string>();
 
   beforeEach(() => {
     store = new FakeConversations();
-    registry = new InMemoryPartRegistry(() => 7);
     feed = new InMemoryMemoryIndexFeed();
     outbox = [];
     erased.clear();
@@ -155,7 +153,8 @@ describe('memory index wiring (MEM-V2 V1.3)', () => {
         return Promise.resolve();
       },
     });
-    ingestion = new IndexedPartIngestion(store, registry, undefined, marks);
+    registry = new InMemoryPartRegistry(() => 7, marks);
+    ingestion = new PartIngestion(store, registry);
     authority = new MemoryIndexAuthority({
       registry,
       conversations: store,
@@ -213,13 +212,11 @@ describe('memory index wiring (MEM-V2 V1.3)', () => {
     it("a conversation's erasure marks the contents it removed; a person's erasure resets their partition", async () => {
       store.sessions.set('s1', { messages: turn('t1', 1_000, 'q', 'a') });
       await ingestion.syncSession(ORG, 's1');
-      const marks = new MemoryIndexMarks(feed, { append: (e) => (outbox.push(e), Promise.resolve()) });
-      expect(await markedHolderRemoval(registry, marks).removeHolders(ORG, 's1')).to.equal(2);
+      expect(await registry.removeHolders(ORG, 's1')).to.equal(2);
       expect((await feed.since(ORG, PERSON, 1, 10))?.contentKeys).to.have.length(2);
       const eraser = withMemoryParts(
         { eraseUser: () => Promise.resolve(0), eraseOrg: () => Promise.resolve(0), eraseAgent: () => Promise.resolve(0) },
         registry,
-        marks,
       );
       await eraser.eraseUser(ORG, OWNER);
       expect(await feed.since(ORG, PERSON, 2, 10)).to.equal(null);

@@ -8,6 +8,7 @@ from app.models.blocks import (
     BlockGroup,
     BlockGroupChildren,
     BlocksContainer,
+    BlockSubType,
     BlockType,
     CitationMetadata,
     DataFormat,
@@ -17,6 +18,7 @@ from app.models.blocks import (
     TableMetadata,
     summary_with_captions,
 )
+from app.modules.parsers.pptx.chat_presentation import SPEAKER_NOTES_PREFIX
 from app.services.paid_calls.accessors import tables_allowed
 from app.utils.error_class import error_text
 from app.utils.indexing_metrics import track_indexing_enrichment
@@ -101,6 +103,14 @@ def collect_reachable_table_refs(doc_dict: dict[str, Any]) -> list[str]:
 
 
 
+def _is_speaker_notes(item: dict[str, Any], doc_dict: dict[str, Any]) -> bool:
+    """Docling keeps a slide's notes and its comments in one layer, and Word comments too."""
+    if item.get("content_layer") != "notes" or "presentation" not in ((doc_dict.get("origin") or {}).get("mimetype") or ""):
+        return False
+    parent = _resolve_ref(doc_dict, (item.get("parent") or {}).get(DOCLING_REF_NODE, "")) or {}
+    return parent.get("label") != "comment_section"
+
+
 def table_row_citation(
     table_citation: CitationMetadata | None,
     grid_row: list[dict[str, Any]] | None,
@@ -144,6 +154,17 @@ def table_row_citation(
         if any(c[0] < min(tx) - slack or c[0] > max(tx) + slack or c[1] < min(ty) - slack or c[1] > max(ty) + slack for c in corners):
             return table_citation
     return table_citation.model_copy(update={"bounding_boxes": [Point(x=c[0], y=c[1]) for c in corners]})
+
+def heading_level_of(item: dict[str, Any]) -> int | None:
+    """A Docling text item's heading level: a section header's own (1 when it has none), 0 for the title, else None."""
+    label = item.get("label")
+    if label == "title":
+        return 0
+    if label == "section_header":
+        level = item.get("level")
+        return level if isinstance(level, int) and not isinstance(level, bool) and level > 0 else 1
+    return None
+
 
 class DoclingDocToBlocksConverter():
     def __init__(self, logger: Any, config: Any) -> None:  # noqa: ANN401
@@ -261,13 +282,19 @@ class DoclingDocToBlocksConverter():
 
         async def _handle_text_block(item: dict[str, Any], doc_dict: dict[str, Any], parent_index: int | None, ref_path: str,level: int,doc: DoclingDocument) -> Block | None:
             block = None
+            text = item.get("text", "")
+            if text and _is_speaker_notes(item, doc_dict):
+                text = f"{SPEAKER_NOTES_PREFIX}{text}"
             if item.get("text") != "":
+                heading_level = heading_level_of(item)
                 block = Block(
                         id=str(uuid.uuid4()),
                         index=len(blocks),
                         type=BlockType.TEXT,
+                        # Marked as every other parser marks a heading, so readers need not know Docling's labels.
+                        sub_type=BlockSubType.HEADING if heading_level is not None else None,
                         format=DataFormat.TXT,
-                        data=item.get("text", ""),
+                        data=text,
                         comments=[],
                         source_creation_date=None,
                         source_update_date=None,
@@ -275,6 +302,7 @@ class DoclingDocToBlocksConverter():
                         source_name=None,
                         source_type=None,
                         parent_index=parent_index,
+                        heading_level=heading_level,
                     )
                 _enrich_metadata(block, item, doc_dict, default_page_number=page_number)
                 blocks.append(block)

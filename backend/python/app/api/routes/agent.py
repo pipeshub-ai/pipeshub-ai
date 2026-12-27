@@ -10,6 +10,7 @@ import logging
 import uuid
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
+from dataclasses import replace
 from logging import Logger
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -76,6 +77,14 @@ from app.agents.versions import (
     pinned_agent,
     without_replaced_skills,
 )
+from app.api.agent_knowledge_limit import (
+    hide_sources_outside_connection,
+    knowledge_to_save,
+)
+from app.api.connection_limit import (
+    connector_outside_connection,
+    connectors_inside_connection,
+)
 from app.api.middlewares.admin_gate import require_admin_caller
 from app.api.middlewares.auth import (
     confirmed_role,
@@ -128,6 +137,7 @@ from app.core.org_context import bound_org_id, current_org_id
 from app.harness.agent_deletion import agent_deletion_state
 from app.harness.agent_names import MAX_AGENT_KEYS, agent_names, latest_versions
 from app.harness.credentials.sources import configured_llm_entries
+from app.harness.knowledge.service import KnowledgePublications
 from app.harness.legacy.resolved_request import (
     bind_resolved_stages,
     bound_installations,
@@ -142,15 +152,19 @@ from app.modules.agents.capability_summary import (
 )
 from app.modules.agents.knowledge_scope import (
     NO_KB_SELECTED_FILTER,
+    KnowledgeCheck,
     admit_caller_project_collections,
+    hide_closed_own_collections,
     hide_gone_nodes,
     hide_limited_names,
     hide_names_the_viewer_cannot_open,
     keep_gone_nodes,
     keep_hidden_titles,
+    limits_widened_unseen,
     project_files_knowledge,
     resolve_agent_filters,
     service_account_knowledge,
+    sources_not_open_to,
     with_current_limits,
 )
 from app.modules.agents.qna.router import (
@@ -238,7 +252,8 @@ from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 from app.web.config import resolve_web_search, web_search_switched_off
 
 if TYPE_CHECKING:
-    pass
+    from app.harness.assembly.descriptor_pins import ToolDescriptors
+    from app.harness.mcp_hub.run_pinning import McpRunPinning
 
 from app.agents.agent_loop.tool_approvals import agent_credentials_admin_only
 from app.modules.agents.chat_extension import get_chat_extension
@@ -394,6 +409,10 @@ class ChatQuery(BaseModel):
     previousConversations: list[dict] = []
     # What the conversation so far read (FG2): its messages' labels joined by Node; absent, nobody vouches for it.
     historyLabel: dict[str, Any] | None = None
+    # The records the answers in it used (`recordIds`) and whether they are all named (`complete`); absent, not known.
+    sourcesGiven: dict[str, Any] | None = None
+    # What the asker brought with this question: the ids of what they named with @ and of the files they attached.
+    askerSources: list[str] | None = None
     quickMode: bool = False
     filters: dict[str, Any] | None = None
     retrievalMode: str | None = "HYBRID"
@@ -1717,6 +1736,54 @@ def _write_hooks(
     async def document_fields(org_key: str, agent_key: str, stored: dict[str, Any] | None) -> dict[str, Any]:
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
+    async def checked(check: KnowledgeCheck, *args: object, **options: bool) -> Any:  # noqa: ANN401 - what `check` answers
+        # Outside the try: trying again does not help a request with no organization or person.
+        user_id, org_id = _get_user_context(request)["userId"], current_org_id()
+        try:
+            return await check(
+                services["graph_provider"], *args, user_id, user_key, org_id, is_admin=is_request_admin(request), **options,
+            )
+        except Exception as e:
+            error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
+            raise AgentError(
+                "This agent's knowledge couldn't be checked, so it can't be saved right now. Please try again in a moment.",
+                status_code=503,
+            ) from e
+
+    async def check_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any], *, by_editor: bool) -> None:
+        needs_access = by_editor and not is_request_admin(request)
+        sources, nodes = await checked(sources_not_open_to, incoming, stored_knowledge, needs_access=needs_access)
+        if sources:
+            raise InvalidRequestError(f"Knowledge source(s) not found: {', '.join(sources)}.")
+        if nodes:
+            raise InvalidRequestError(f"Folder(s) or item(s) not found: {', '.join(nodes)}.")
+
+    async def closed_sources(source_ids: list[str]) -> list[str]:
+        return (await checked(sources_not_open_to, {cid: {} for cid in source_ids}, []))[0]
+
+    not_brought_back = "This version searches a source that is gone or that you can't open, so it can't be brought back."
+
+    async def check_limits(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        # The sources a save adds are not weighed here: check_sources or check_version_sources answers for them.
+        if await checked(limits_widened_unseen, incoming, stored_knowledge):
+            raise AgentError(
+                "You can keep, reduce or remove what this agent searches in a source you can't open, not extend it. "
+                "Load the agent again if it has changed."
+                if keep_gone else not_brought_back,
+                status_code=400,
+            )
+
+    async def check_version_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any], *, by_editor: bool) -> None:
+        if by_editor and not is_request_admin(request):
+            # What the version adds goes by the rule of a save, its folders and records too.
+            if any(await checked(sources_not_open_to, incoming, stored_knowledge, needs_access=True)):
+                raise AgentError(not_brought_back, status_code=400)
+            return
+        # Only the sources: a folder or record the version was limited to may have gone for ordinary reasons.
+        on_agent = {str(k.get("connectorId") or "").strip() for k in stored_knowledge if isinstance(k, dict)}
+        if await closed_sources([cid for cid in incoming if cid not in on_agent]):
+            raise AgentError(not_brought_back, status_code=400)
+
     async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
         # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back. A rollback writes a stored
         # version, which no editor filtered: it stands as it is.
@@ -1728,8 +1795,24 @@ def _write_hooks(
             current_org_id(), is_admin=is_request_admin(request),
         )
 
+    kept_sources: set[str] = set()  # over the tries of this one save
+
+    async def bounded_knowledge(
+        incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any],
+    ) -> dict[str, dict[str, Any]]:
+        # Only a rollback writes a stored version (keep_gone is False).
+        return await knowledge_to_save(
+            request, services["graph_provider"], _get_user_context(request)["userId"], current_org_id(),
+            incoming, stored_knowledge, restores_version=not keep_gone, kept_before=kept_sources,
+        )
+
     return AgentWriteHooks(
         check_mcp_tools=check_mcp_tools, document_fields=document_fields, keep_hidden_titles=keep_titles,
+        knowledge_to_save=bounded_knowledge if connection_limit(request.state.user) is not None else None,
+        may_name_source=lambda connector_id: not connector_outside_connection(request, connector_id),
+        check_sources=check_sources if keep_gone else check_version_sources,
+        closed_sources=closed_sources,
+        check_limits=check_limits,
     )
 
 
@@ -1910,6 +1993,13 @@ async def get_agent(request: Request, agent_id: str) -> JSONResponse:
             services["graph_provider"], [agent.get("knowledge") or []], user_context["userId"], org_key,
             is_admin=is_request_admin(request),
         )
+        await hide_sources_outside_connection(
+            request, services["graph_provider"], [agent.get("knowledge") or []], user_context["userId"], org_key,
+        )
+        await hide_closed_own_collections(
+            services["graph_provider"], [(agent.get("createdBy"), agent.get("knowledge") or [])], user_doc["_key"], org_key,
+            services["logger"],
+        )
         await hide_gone_nodes(services["graph_provider"], [agent.get("knowledge") or []], org_key, services["logger"])
         agent["skills"] = await _skills_as_the_caller_may_see_them(
             agent.get("skills") or [], user_doc["_key"], services["graph_provider"],
@@ -2041,7 +2131,7 @@ async def get_agent_version(request: Request, agent_id: str, version: int) -> JS
         await hide_gone_nodes(
             services["graph_provider"], [wire["definition"].get("knowledge") or []], current_org_id(), services["logger"],
         )
-        await _hide_frozen_names(request, services["graph_provider"], wire["definition"], user_context["userId"])
+        await _hide_frozen_names(request, services["graph_provider"], agent_id, wire["definition"], user_context["userId"])
         return JSONResponse(status_code=200, content={"version": wire})
     except HTTPException:
         raise
@@ -2178,13 +2268,22 @@ def _first_problem(error: ValidationError) -> str:
     return f"{where}: {first.get('msg', 'not valid')}"
 
 
-async def _hide_frozen_names(request: Request, graph: IGraphDBProvider, definition: dict[str, Any], user_id: str) -> None:
-    """A frozen definition's sources, named only where their connector's limit, as it is now, admits the reader."""
+async def _hide_frozen_names(
+    request: Request, graph: IGraphDBProvider, agent_id: str, definition: dict[str, Any], user_id: str,
+) -> None:
+    """A frozen definition's sources, named only where their connector's limit, as it is now, admits the reader, and a
+    collection in the reader's own agent only while they can open it."""
     knowledge = definition.get("knowledge") or []
     await with_current_limits(graph, knowledge)
     await hide_names_the_viewer_cannot_open(
         graph, [knowledge], user_id, current_org_id(), is_admin=is_request_admin(request),
     )
+    agent = await graph.get_document(agent_id, CollectionNames.AGENT_INSTANCES.value, raise_on_error=True)
+    user_doc = await _get_user_document(user_id, graph, _log)
+    await hide_closed_own_collections(
+        graph, [((agent or {}).get("createdBy"), knowledge)], user_doc["_key"], current_org_id(), _log,
+    )
+    await hide_sources_outside_connection(request, graph, [knowledge], user_id, current_org_id())
 
 
 async def _exported_definition(
@@ -2220,7 +2319,7 @@ async def export_agent(request: Request, agent_id: str, version: str | None = No
         )
         # A source hidden from the reader is named by its id, which the portable form leaves out as a gone source.
         definition = copy.deepcopy(definition)
-        await _hide_frozen_names(request, graph, definition, user_context["userId"])
+        await _hide_frozen_names(request, graph, agent_id, definition, user_context["userId"])
         llm_entries = await configured_llm_entries(services["config_service"], fresh=True)
         try:
             agent = portable_agent(definition, llm_entries)
@@ -2350,6 +2449,8 @@ async def import_agent(request: Request) -> JSONResponse:
         catalog = await _import_catalog(
             services, current_org_id(), user_context["userId"], is_admin=is_request_admin(request),
         )
+        # As the save would refuse it, a source outside the calling app's limit binds as one that does not exist.
+        catalog = replace(catalog, connectors=connectors_inside_connection(request, catalog.connectors))
         try:
             plan = plan_import(body["agent"], catalog, sole_instance=body.get("bind") == "sole_instance")
         except ValueError as e:
@@ -2421,8 +2522,8 @@ async def get_agent_run_definition(
     agent has none: a run that ran before versions is never refused for a missing version.
 
     ``mcpFirstUse`` (ADR-OWD-07 D-LAZY-2): Node's claim is for a worker that lists each MCP server at the run's first use
-    of it, so nothing here lists one. A saved agent's servers grant their attached tools unpinned; the default chat's
-    servers are granted whole (``atFirstUse``); under an edition's approval gate the stored approvals are pinned, as
+    of it, so nothing here lists one. A saved agent's servers grant their attached tools unpinned; its ``allTools``
+    servers and the default chat's are granted whole (``atFirstUse``); under an edition's approval gate the stored approvals are pinned, as
     before. Absent (an older worker): the listing pins what the servers offer now, as before.
 
     ``actionsOff``: the turn switched Actions off. The default chat's definition is built without its toolsets, API
@@ -2503,6 +2604,9 @@ async def get_agent_run_definition(
                 agent["mcpServers"], config_service, org_key, user_context["userId"], agent=agent, agent_id=agent_id,
             )
             agent = {**agent, "mcpServers": usable}
+        pinning = await mcp_run_pinning(org_key, config_service, hub=mcp_hub_enabled(harness=True))
+        if first_use and mcp_enabled:
+            agent = await _with_all_tools_servers(agent, pinning, ToolDescriptors(config_service))
         definition = build_run_definition(
             agent,
             agent_key=agent_id,
@@ -2530,7 +2634,6 @@ async def get_agent_run_definition(
             )
             return McpListing(live, answered, failures)
 
-        pinning = await mcp_run_pinning(org_key, config_service, hub=mcp_hub_enabled(harness=True))
         listing_due = not first_use and mcp_enabled and bool(servers) and bool(definition.mcp_servers)
         definition = await pinning.agent_definition(
             definition, ToolDescriptors(config_service), list_servers if listing_due else None
@@ -2548,6 +2651,24 @@ async def get_agent_run_definition(
     except Exception as e:
         _log.error(f"Error resolving agent run definition: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("load this agent")) from e
+
+
+async def _with_all_tools_servers(
+    agent: dict[str, Any], pinning: "McpRunPinning", descriptors: "ToolDescriptors",
+) -> dict[str, Any]:
+    """The agent with each ``allTools`` server granted as the default chat's servers are: whole at first use, or the
+    approved tools under an edition's approval gate. A server granted whole keeps its saved list, which is what a turn
+    that names its tools may choose from."""
+    servers = agent.get("mcpServers") or []
+    every = [server for server in servers if server.get("allTools") is True and server.get("instanceId")]
+    if not every:
+        return agent
+    named, _ = await pinning.assistant_servers(every, descriptors, first_use=True, list_servers=None)
+    granted = {
+        server["instanceId"]: {**server, "tools": saved.get("tools") or []} if server.get("atFirstUse") else server
+        for saved, server in zip(every, named, strict=True)
+    }
+    return {**agent, "mcpServers": [granted.get(server.get("instanceId"), server) for server in servers]}
 
 
 async def _assistant_run_definition(
@@ -2767,6 +2888,20 @@ async def get_agents(
             user_context["userId"],
             org_key,
             is_admin=is_request_admin(request),
+        )
+        await hide_sources_outside_connection(
+            request,
+            services["graph_provider"],
+            [agent.get("knowledge") or [] for agent in agents if isinstance(agent, dict)],
+            user_context["userId"],
+            org_key,
+        )
+        await hide_closed_own_collections(
+            services["graph_provider"],
+            [(agent.get("createdBy"), agent.get("knowledge") or []) for agent in agents if isinstance(agent, dict)],
+            user_key,
+            org_key,
+            services["logger"],
         )
         await hide_gone_nodes(
             services["graph_provider"],
@@ -3842,6 +3977,11 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     graph_provider, agent_knowledge, user_context.get("userId", ""), org_key, logger,
                     is_admin=is_request_admin(request),
                 )
+                # Read here: a policy may answer as another identity than the person asking.
+                asking = await get_user_or_503(graph_provider, user_context.get("userId", "")) or {}
+                await hide_closed_own_collections(
+                    graph_provider, [(agent.get("createdBy"), agent_knowledge)], asking.get("_key") or "", org_key, logger,
+                )
                 # Anyone the agent is shared with may use a service agent, so it keeps only the sources
                 # shared with the org, and a collection (the caller's project collection included) only
                 # when it is bound. Both flags are the agent record's own, never the request's.
@@ -4044,6 +4184,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "messages": [],
                     "previous_conversations": previous_conversations,
                     "historyLabel": chat_query.historyLabel,
+                    "sourcesGiven": chat_query.sourcesGiven,
+                    "askerSources": chat_query.askerSources,
                     "quickMode": chat_query.quickMode,
                     "chatMode": chat_query.chatMode,
                     "retrievalMode": chat_query.retrievalMode,
@@ -4238,6 +4380,12 @@ async def _assistant_api_toolset_tools(
         return []
 
 
+#: The user may hold no role on a published collection, so the source list does not show its name.
+PUBLISHED_COLLECTION_LABEL = "Published collection"
+#: Each publication's container is read on its own; a turn does not wait longer than this for all of them.
+PUBLISHED_COLLECTIONS_SECONDS = 5.0
+
+
 async def get_assistant_agent(
     user_id: str,
     org_id: str,
@@ -4404,6 +4552,29 @@ async def get_assistant_agent(
                 knowledge_sources.append(knowledge_entry)
         except Exception as e:
             error_class.log_failure(logger, "assistant_agent.part_unread", e, part="connectors", include_error_text=False)
+
+        try:
+            listed = {source["connectorId"] for source in knowledge_sources}
+            # A search admits a published record only when its source is in the scope. Collections only: the code tools take
+            # the assistant's apps as apps the user can open.
+            published = await asyncio.wait_for(
+                KnowledgePublications(graph_provider, config_service).collections_for(user_id, org_id),
+                timeout=PUBLISHED_COLLECTIONS_SECONDS,
+            )
+            knowledge_sources.extend(
+                {
+                    "connectorId": collection_id,
+                    "name": PUBLISHED_COLLECTION_LABEL,
+                    "displayName": PUBLISHED_COLLECTION_LABEL,
+                    "type": Connectors.KNOWLEDGE_BASE.value,
+                    "filters": {},
+                    "filtersParsed": {"records": []},
+                }
+                for collection_id in published
+                if collection_id not in listed
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "assistant_agent.part_unread", e, part="publications", include_error_text=False)
     except Exception as e:
         error_class.log_failure(logger, "assistant_agent.part_unread", e, part="knowledge", include_error_text=False)
         knowledge_sources = []

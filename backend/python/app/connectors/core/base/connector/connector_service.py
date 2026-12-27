@@ -129,6 +129,45 @@ class ActionItem(BaseModel):
     params: dict[str, str] | None = None
 
 
+def access_limit_kept_item(held_by: str | None = None) -> dict[str, object]:
+    """The item of a connector that stays limited (``AccessLimit``) after a full sync that could not account for all it
+    holds (part of the source was not read, or nothing was listed), in the stored shape. Composed when the
+    connector is listed, from ``accessLimitKept``. ``held_by`` (``accessLimitHeldBy``): how many nodes of each
+    collection kept access the sync could not confirm, as JSON; the item then says so."""
+    try:
+        held = json.loads(held_by) if held_by else {}
+    except ValueError:
+        held = {}
+    if isinstance(held, dict) and held:
+        params = {
+            "groups": str(held.get(CollectionNames.GROUPS.value, 0) + held.get(CollectionNames.ROLES.value, 0)),
+            "places": str(held.get(CollectionNames.RECORD_GROUPS.value, 0)),
+            "items": str(held.get(CollectionNames.RECORDS.value, 0)),
+        }
+        return ActionItem(
+            code="access_limit_held",
+            title="Access could not be brought back",
+            message=(
+                "Access to this connector's content stays limited. Some people may not be able to open content here that "
+                "they can open in the source. The last full sync could not confirm who has access to some of it. Groups "
+                f"and roles: {params['groups']}. Folders, channels and spaces: {params['places']}. Files and other items: "
+                f"{params['items']}. Check that the connector's account can read them and their members, then run a full "
+                "sync again."
+            ),
+            params=params,
+        ).model_dump(by_alias=True)
+    return ActionItem(
+        code="access_limit_kept",
+        title="Access could not be brought back",
+        message=(
+            "Access to this connector's content stays limited. Some people may not be able to open content here that they "
+            "can open in the source. The last full sync could not confirm all content and access with the source. Run a full "
+            "sync again. If this message comes back, check that the connector's account can read everything it syncs, including "
+            "groups and roles."
+        ),
+    ).model_dump(by_alias=True, exclude={"params"})
+
+
 def replace_action_item(connector: object, code: str, item: ActionItem | None) -> None:
     """Set or clear the connector's item ``code`` for this run, keeping its other items.
 
@@ -586,7 +625,9 @@ class BaseConnector(ABC):
                 self.connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True},
             )
             return
-        spec = SyncSpec(connector_id=self.connector_id, connector_name=self.connector_name.value, org_id=org_id)
+        # A few connectors keep the name as its plain value, not the enum member.
+        connector_name = getattr(self.connector_name, "value", self.connector_name)
+        spec = SyncSpec(connector_id=self.connector_id, connector_name=connector_name, org_id=org_id)
         result = await dispatcher.submit(spec)
         if result is SubmitResult.DECLINED_RUNNING:
             # The running sync may have read the source before this change; its finalizer re-issues the request.
@@ -808,7 +849,7 @@ class BaseConnector(ABC):
                     )
                     if user and user.get("email"):
                         self.creator_email = user.get("email")
-                        self.logger.debug(f"Cached creator email: {self.creator_email}")
+                        self.logger.debug(f"Read the address of creator {self.created_by}")
             except Exception as e:
                 if raise_on_error:
                     raise
@@ -857,7 +898,7 @@ class BaseConnector(ABC):
             self.logger.warning(
                 "USER_APP_RELATION upsert failed for connector %s creator %s: %s.",
                 self.connector_id,
-                self.creator_email,
+                self.created_by,
                 e,
             )
 
@@ -987,7 +1028,7 @@ class BaseConnector(ABC):
                 "USER_APP_RELATION upsert failed for connector %s creator %s: %s. "
                 "Continuing with ConnectorGroup upsert.",
                 self.connector_id,
-                self.creator_email,
+                self.created_by,
                 e,
             )
 
@@ -1016,7 +1057,7 @@ class BaseConnector(ABC):
         self.logger.info(
             "ConnectorGroup ensured for connector %s (members: %s)",
             self.connector_id,
-            self.creator_email,
+            self.created_by,
         )
         return self._connector_group_permission
 
@@ -1312,7 +1353,8 @@ class BaseConnector(ABC):
             "severity": severity,
             "title": title,
             "message": message,
-            "payload": payload,
+            # Its reader's token may be limited to some connectors, so the notice says which one it is about.
+            "payload": {"connectorId": self.connector_id, **(payload or {})},
             "redirect_link": redirect_link,
             "recipient_user_ids": recipient_user_ids,
             "recipient_roles": recipient_roles,

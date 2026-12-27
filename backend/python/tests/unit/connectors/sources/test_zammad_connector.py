@@ -2167,6 +2167,8 @@ class TestStreamRecord:
         record = MagicMock(spec=FileRecord)
         record.record_type = RecordType.FILE
         record.external_record_id = "42_1_99"
+        record.record_name = "notes.txt"
+        record.mime_type = "text/plain"
 
         resp = await connector.stream_record(record)
         assert resp.status_code == 200
@@ -3822,7 +3824,7 @@ class TestFetchTicketAttachmentsAutoResponse:
         )
         if stored:
             connector.data_entities_processor.note_kept_records.assert_called_once_with(
-                connector.connector_id, ["att-rec-1"]
+                connector.connector_id, ["att-rec-1"], access_read=True
             )
             assert kept == {"42_1_10"}
         else:

@@ -145,6 +145,9 @@ if TYPE_CHECKING:
     from app.services.vector_db.qdrant.record_index import QdrantRecordIndex
 
 logger = create_logger("qdrant_service")
+# Points one exact search scans (``exact_search_max_points``): a full-precision scan of 100k filtered points, quantized collection,
+# vectors on disk, stayed inside the hybrid search's budget on a laptop-sized node.
+EXACT_SEARCH_MAX_POINTS = 100_000
 
 # Qdrant cannot see its own container limit (its telemetry reports host RAM), so
 # the deployment states it here; compose and Helm set it from the same value
@@ -1015,6 +1018,9 @@ class QdrantService(IVectorDBService):
     # ------------------------------------------------------------------
     # Capabilities and health
     # ------------------------------------------------------------------
+
+    def exact_search_max_points(self) -> int:
+        return EXACT_SEARCH_MAX_POINTS
 
     def get_capabilities(self) -> VectorDBCapabilities:
         return _QDRANT_CAPABILITIES

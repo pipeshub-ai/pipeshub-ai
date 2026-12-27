@@ -48,7 +48,7 @@ describe('NotificationService', () => {
       expect(refused).to.equal(expired)
       const lines = warn.getCalls().filter((call) => call.args[0] === 'socket.auth.rejected')
       expect(lines).to.have.length(1)
-      expect(lines[0]!.args[1]).to.include({ error_class: 'auth_expired', error: expired })
+      expect(lines[0]!.args[1]).to.include({ outcome: 'failure', error_class: 'auth_expired', error: expired })
     })
   })
 

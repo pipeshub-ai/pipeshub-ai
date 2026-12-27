@@ -1,5 +1,6 @@
 import type { ClientSession } from 'mongoose';
 import { MongoUnitOfWork, sessionOf } from '../../mongo';
+import type { Tx } from '../../uow';
 import { isReplicaSet } from '../../../utils/replica-set';
 import type {
   FeedPage,
@@ -14,13 +15,17 @@ const rowId = (orgId: string, partitionKey: string, contentKey = ''): string =>
 /**
  * `MemoryIndexFeed` over `agentMemoryIndexFeed`. On a replica set a mark is one transaction: the partition row's
  * increment is a write, so two marks of one partition conflict and one re-runs, and the sequence a reader sees covers
- * every content marked at it. A standalone server writes the increment, then the contents (see the port).
+ * every content marked at it. A standalone server writes the increment, then the contents (see the port). Given the
+ * transaction of a registry write, a mark is part of it.
  */
-export class MongoMemoryIndexFeed implements MemoryIndexFeed {
+export class MongoMemoryIndexFeed implements MemoryIndexFeed<Tx> {
   private inUnit<T>(
+    tx: Tx | undefined,
     fn: (s: ClientSession | undefined) => Promise<T>,
   ): Promise<T> {
-    return new MongoUnitOfWork(isReplicaSet()).run((tx) => fn(sessionOf(tx)));
+    const session = sessionOf(tx);
+    if (session !== undefined) return fn(session);
+    return new MongoUnitOfWork(isReplicaSet()).run((t) => fn(sessionOf(t)));
   }
 
   private async bump(
@@ -56,9 +61,10 @@ export class MongoMemoryIndexFeed implements MemoryIndexFeed {
     orgId: string,
     partitionKey: string,
     contentKeys: readonly string[],
+    tx?: Tx,
   ): Promise<number> {
     if (contentKeys.length === 0) return this.seq(orgId, partitionKey);
-    return this.inUnit(async (session) => {
+    return this.inUnit(tx, async (session) => {
       const seq = await this.bump(orgId, partitionKey, session, false);
       await AgentMemoryIndexFeedModel.bulkWrite(
         [...new Set(contentKeys)].map((contentKey) => ({
@@ -77,8 +83,8 @@ export class MongoMemoryIndexFeed implements MemoryIndexFeed {
     });
   }
 
-  reset(orgId: string, partitionKey: string): Promise<number> {
-    return this.inUnit(async (session) => {
+  reset(orgId: string, partitionKey: string, tx?: Tx): Promise<number> {
+    return this.inUnit(tx, async (session) => {
       const seq = await this.bump(orgId, partitionKey, session, true);
       await AgentMemoryIndexFeedModel.deleteMany(
         { orgId, partitionKey, contentKey: { $ne: '' } },

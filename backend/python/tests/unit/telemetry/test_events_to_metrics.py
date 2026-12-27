@@ -39,8 +39,9 @@ def _delta(sample: str, emit) -> float:
 def test_the_plugin_listens_to_every_catalogued_event() -> None:
     """Nothing the application says goes unheard. The two governor events are heard by the ops exporter wiring;
     the broker events and the per-call ones (a model call, a tool call, an indexing stage, a retrieval, an outbound
-    request, a pool sample) are announced for other plug-ins: no usage metric is defined on them, so this one
-    records nothing from them. The record status counts and a job's exit are heard by the ops exporter wiring too. So
+    request, a pool sample, a refused address, the warning that scope-filter serving was switched on in the start that first turned the
+    scope fields on) are announced for other plug-ins: no usage metric is defined on them, so this one records nothing
+    from them. The record status counts and a job's exit are heard by the ops exporter wiring too. So
     are the ends of searches, chat and agent turns, sync runs and connector removals:
     this plug-in's records stay as they were."""
     unheard = set(catalog.EVENTS) - set(listeners.handlers())
@@ -49,7 +50,9 @@ def test_the_plugin_listens_to_every_catalogued_event() -> None:
         "message.published", "message.consumed",
         "llm.call.completed", "tool.call.completed", "indexing.stage.completed", "retrieval.completed",
         "http.client.request.completed", "db.pool.sampled",
+        "permission.serving.switched_on_with_fields",
         "search.completed", "answer.completed", "connector.sync.completed", "connector.removed",
+        "outbound_address.refused",
     }
     for name, handler in listeners.handlers().items():
         assert platform_events.is_listening(name, handler), name
@@ -144,6 +147,9 @@ def catalog_numbers() -> set[str]:
         ("connector.sync.start_not_recorded", {"connector": "t_conn2"},
          'pipeshub_activity_total{activity="sync_start_not_recorded",connector="t_conn2",domain="unknown",kb="none",'
          'mimetype="none",org="unknown",service="connector_service",status="failed"}', 1),
+        ("connector.sync.start_refused", {"connector": "t_conn3", "reason": "live_run_full_not_recorded", "trigger": "boot"},
+         'pipeshub_activity_total{activity="sync_start_refused_boot",connector="t_conn3",domain="unknown",kb="none",'
+         'mimetype="none",org="unknown",service="connector_service",status="live_run_full_not_recorded"}', 1),
         ("llm.call.finished", {"call_site": "t_site", "outcome": "ok"}, 'pipeshub_indexing_llm_calls_total{call_site="t_site",outcome="ok"}', 1),
         ("llm.tokens.used", {"call_site": "t_site", "direction": "input", "count": 120.0},
          'pipeshub_indexing_llm_tokens_total{call_site="t_site",direction="input"}', 120),

@@ -16,6 +16,7 @@ Stamps:
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Iterable  # noqa: TC003
 from dataclasses import dataclass, field
 from enum import Enum
@@ -52,8 +53,26 @@ _resolved: dict[str, int | None] = {"generation": None}
 UNAVAILABLE_GENERATION = -2  # the shared state could not be read: this process's stamps are never trusted
 
 
+_raise_lock = threading.Lock()  # the indexing service sweeps on a loop of its own: two raisers must not lower each other's value
+
+
 def set_resolved_generation(value: int | None) -> None:
     _resolved["generation"] = value
+
+
+def resolved_generation() -> int | None:
+    return _resolved["generation"]
+
+
+def raise_resolved_generation(value: int) -> bool:
+    """Move this process's generation up to ``value``; whether it moved. Never down (a lower generation would trust stamps the higher one made
+    stale), and never from unset or `UNAVAILABLE_GENERATION`: those were not resolved from the shared state, so there is nothing to follow."""
+    with _raise_lock:
+        held = _resolved["generation"]
+        if held is None or held < 0 or value <= held:
+            return False
+        _resolved["generation"] = value
+        return True
 
 
 def env_scope_generation(env: dict[str, str] | None = None) -> int:

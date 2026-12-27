@@ -40,6 +40,8 @@ on:
       - 'backend/python/tests/integration/vector_db/test_org_delete_contract.py'
       - 'backend/python/tests/integration/vector_db/test_connector_purge_slices.py'
       - 'backend/python/tests/integration/vector_db/test_memory_index_real_stores.py'
+      - 'backend/python/tests/integration/vector_db/test_embed_probe_real_stores.py'
+      - 'backend/python/app/services/vector_db/embed_probe.py'
       - 'backend/python/tests/support/memory_index_contract.py'
       - 'backend/python/tests/support/memory_authority.py'
       - 'backend/python/app/modules/memory_index/**'
@@ -59,6 +61,7 @@ on:
       - 'backend/python/tests/permissions/serving_corpus.py'
       - 'backend/python/tests/permissions/gen/**'
       - 'backend/python/tests/permissions/test_scope_projector.py'
+      - 'backend/python/tests/permissions/test_scopes_reference_filter.py'
       - 'backend/python/tests/permissions/scope_layer.py'
       - 'backend/python/tests/permissions/stamp_world.py'
       - 'backend/python/tests/permissions/store_harness.py'
@@ -151,6 +154,7 @@ jobs:
             tests/integration/vector_db/test_connector_purge_slices.py::TestPgVector
             tests/integration/record_index/test_pgvector_record_index_v2.py
             tests/integration/vector_db/test_memory_index_real_stores.py::TestPgVector
+            tests/integration/vector_db/test_embed_probe_real_stores.py::TestPgVector
             tests/integration/vector_db/test_pgvector_memory_columns.py
             -m integration -p no:cacheprovider
           )

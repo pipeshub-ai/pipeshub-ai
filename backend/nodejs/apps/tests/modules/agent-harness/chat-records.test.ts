@@ -6,7 +6,7 @@ import { expect } from 'chai';
 import { ChatRecords, chatMemoryAllowance, type ChatMemoryAllowance, type ChatRecordStore } from '../../../src/modules/agent-harness/application/chat-records';
 import { MEMORY_OFF, PERSONAL_MEMORY } from '../../../src/modules/agent-harness/domain/memory';
 import { contentHashOf, partVersionIdOf } from '../../../src/modules/agent-harness/domain/memory-parts';
-import type { HarnessSessionRow, MessageRow, PartVersionDto } from '../../../src/libs/repositories/conversation/types';
+import { PartVersionsUnsettledError, type HarnessSessionRow, type MessageRow, type PartVersionDto } from '../../../src/libs/repositories/conversation/types';
 
 const SESSION = 's1';
 const audience = { owner: 'u1', shareUsers: [], shareTeams: [] };
@@ -89,6 +89,18 @@ describe('ChatRecords', () => {
     };
     const record = await new ChatRecords(s, ALLOW).resolve('o1', `chat:${SESSION}`);
     expect(record?.blocks.map((b) => b.messageId)).to.deep.equal(['m0', 'm1']);
+    expect(record?.omitted).to.deep.equal({ unsettled: 1, unreadable: 0 });
+  });
+
+  it('D1: a part whose revision the store could not pin on any read is left out and counted; the rest are blocks', async () => {
+    const s = store(3);
+    const versions = s.currentPartVersions.bind(s);
+    s.currentPartVersions = async (org: string, ids: readonly string[]) => {
+      const all = await versions(org, ids);
+      throw new PartVersionsUnsettledError(all.filter((v) => v.messageId !== 'm1'), ['m1']);
+    };
+    const record = await new ChatRecords(s, ALLOW).resolve('o1', `chat:${SESSION}`);
+    expect(record?.blocks.map((b) => b.messageId)).to.deep.equal(['m0', 'm2']);
     expect(record?.omitted).to.deep.equal({ unsettled: 1, unreadable: 0 });
   });
 

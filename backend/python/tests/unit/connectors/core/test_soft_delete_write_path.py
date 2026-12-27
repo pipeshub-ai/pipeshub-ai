@@ -175,7 +175,7 @@ class TestFlagOff:
         with flag(False), patch.object(proc, "_collect_orphans", AsyncMock(return_value=orphans)),                 patch.object(proc, "_reparent_orphans", AsyncMock()) as reparented:
             await proc.on_record_deleted("r1")
         store.delete_single_record.assert_awaited_once_with("r1")
-        reparented.assert_awaited_once_with(store, orphans)
+        reparented.assert_awaited_once_with(store, orphans, "c1")
         # The delete takes the parent edge with it; a separate edge delete is a
         # statement that can commit on its own and leave the record live.
         store.delete_parent_child_edge_to_record.assert_not_called()
@@ -486,6 +486,8 @@ class _MoveStore(AsyncMock):
         super().__init__()
         self.docs = {r.id: r for r in records}
         self.get_edges_from_node = AsyncMock(return_value=[])
+        self.replace_record_refs = AsyncMock(return_value=[])
+        self.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
 
     def _get_child_mock(self, **kwargs: object) -> AsyncMock:
         return AsyncMock(**kwargs)
