@@ -658,6 +658,7 @@ def _unfinished(server: FakeServer) -> Awaitable[int]:
 def _assert_timed_out_logged_only_at(caplog: pytest.LogCaptureFixture, level: int) -> None:
     event = "Task timed out during shutdown"
     line = logged_line(caplog.records, level, event)
+    assert line.getMessage() == event
     assert_event_absent([r for r in caplog.records if r is not line], event)
 
 
