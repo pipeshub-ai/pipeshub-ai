@@ -57,6 +57,8 @@ import {
 } from '../../../libs/repositories/conversation';
 import { earlierFileOwnersOf } from '../../../libs/repositories/conversation/chat-files';
 import { idOf, isValidId, newObjectId } from '../../../libs/repositories/ids';
+import { getUserRepository } from '../../../libs/repositories/user';
+import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 import {
   getSemanticSearchRepository,
   type SearchQuery,
@@ -204,7 +206,6 @@ import {
 } from '../services/conversation/conversation-extensions';
 import { attachUpstreamAbort, runGuarded } from '../utils/stream-lifecycle';
 import { ChatStreamRun, type StreamEnd } from '../utils/chat-stream-run';
-import { IAMServiceCommand } from '../../../libs/commands/iam/iam.service.command';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { SharedCitationService } from '../../agent-harness/application/shared-citations';
 import { SharedArtifactService } from '../../agent-harness/application/shared-artifacts';
@@ -5861,6 +5862,38 @@ export const deleteSearchById = async (
   }
 };
 
+/**
+ * Refuses any id `GET /users/:id` would not show this caller: unknown here, removed, or a service account to
+ * someone who is no admin. Read from the store, because asking that route with the caller's own token needs
+ * `user:read`, which a token that may share does not have.
+ */
+async function assertKnownPeople(
+  userIds: string[],
+  orgId: string,
+  callerId: string,
+  options: { readonly refuseSwitchedOff?: boolean } = {},
+): Promise<void> {
+  const malformed = userIds.find((id) => !isValidId(id));
+  if (malformed !== undefined) {
+    throw new BadRequestError(`Invalid user ID format: ${malformed}`);
+  }
+  const people = await getUserRepository().listLiveByIds(orgId, userIds);
+  const hidesServiceAccounts =
+    people.some((person) => person.kind === 'service') &&
+    !(await isUserOrgAdmin(callerId, orgId));
+  const known = new Set(
+    people
+      .filter((person) => person.kind !== 'service' || !hidesServiceAccounts)
+      // Nothing new goes to an account that is switched off; it can still be taken off.
+      .filter((person) => !(options.refuseSwitchedOff && person.isDisabled))
+      .map((person) => idOf(person._id)),
+  );
+  const unknown = userIds.find((id) => !known.has(id));
+  if (unknown !== undefined) {
+    throw new BadRequestError(`User not found: ${unknown}`);
+  }
+}
+
 export const shareSearch =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
@@ -5899,34 +5932,16 @@ export const shareSearch =
 
       const shareLink = `${appConfig.frontendUrl}/api/v1/search/${search._id}`;
 
-      // Validate all user IDs
-      const validUsers = await Promise.all(
-        userIds.map(async (id: string) => {
-          if (!isValidId(id)) {
-            throw new BadRequestError(`Invalid user ID format: ${id}`);
-          }
-          try {
-            const iamCommand = new IAMServiceCommand({
-              uri: `${appConfig.iamBackend}/api/v1/users/${encodeURIComponent(id)}`,
-              method: HttpMethod.GET,
-              headers: req.headers as Record<string, string>,
-            });
-            const userResponse = await iamCommand.execute();
-            if (userResponse && userResponse.statusCode !== 200) {
-              throw new BadRequestError(`User not found: ${id}`);
-            }
-          } catch (exception) {
-            logger.debug(`User does not exist: ${id}`, {
-              requestId,
-            });
-            throw new BadRequestError(`User not found: ${id}`);
-          }
-          return {
-            userId: id,
-            accessLevel: accessLevel || 'read',
-          };
-        }),
+      await assertKnownPeople(
+        userIds as string[],
+        String(orgId),
+        String(userId),
+        { refuseSwitchedOff: true },
       );
+      const validUsers = (userIds as string[]).map((id) => ({
+        userId: id,
+        accessLevel: accessLevel || 'read',
+      }));
 
       // Get existing shared users
       const existingSharedWith = search.sharedWith || [];
@@ -5943,7 +5958,7 @@ export const shareSearch =
       const mergedSharedWith = [...existingSharedWith];
 
       for (const newUser of validUsers) {
-        const existingUser = existingUserMap.get(newUser.userId.toString());
+        const existingUser = existingUserMap.get(newUser.userId);
         if (existingUser) {
           // Update access level if user already exists
           existingUser.accessLevel = newUser.accessLevel;
@@ -5992,7 +6007,7 @@ export const shareSearch =
   };
 
 export const unshareSearch =
-  (appConfig: AppConfig) =>
+  (_appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     const requestId = req.context?.requestId;
     const searchId = req.params.searchId;
@@ -6026,29 +6041,10 @@ export const unshareSearch =
         throw new NotFoundError('Search Id not found or unauthorized');
       }
 
-      // Validate all user IDs
-      await Promise.all(
-        userIds.map(async (id: string) => {
-          if (!isValidId(id)) {
-            throw new BadRequestError(`Invalid user ID format: ${id}`);
-          }
-          try {
-            const iamCommand = new IAMServiceCommand({
-              uri: `${appConfig.iamBackend}/api/v1/users/${encodeURIComponent(id)}`,
-              method: HttpMethod.GET,
-              headers: req.headers as Record<string, string>,
-            });
-            const userResponse = await iamCommand.execute();
-            if (userResponse && userResponse.statusCode !== 200) {
-              throw new BadRequestError(`User not found: ${id}`);
-            }
-          } catch (exception) {
-            logger.debug(`User does not exist: ${id}`, {
-              requestId,
-            });
-            throw new BadRequestError(`User not found: ${id}`);
-          }
-        }),
+      await assertKnownPeople(
+        userIds as string[],
+        String(orgId),
+        String(userId),
       );
 
       // Get existing shared users

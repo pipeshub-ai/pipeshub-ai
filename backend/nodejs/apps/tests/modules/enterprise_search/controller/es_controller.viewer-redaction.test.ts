@@ -22,6 +22,8 @@ import EnterpriseSemanticSearch from '../../../../src/modules/enterprise_search/
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { setSemanticSearchRepository } from '../../../../src/libs/repositories/semantic-search'
 import { IAMServiceCommand } from '../../../../src/libs/commands/iam/iam.service.command'
+import { getUserRepository } from '../../../../src/libs/repositories/user'
+import { runWithRequestContext } from '../../../../src/libs/context/request-context'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
@@ -588,6 +590,7 @@ describe('shared chats: per-viewer citations', () => {
       setSharing: async () => ({ ...stored, isShared: true }),
     } as never)
     sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
+    sinon.stub(getUserRepository(), 'listLiveByIds').callsFake(async (_orgId: string, ids: string[]) => ids.map((_id) => ({ _id })) as never)
     const r = res()
     const next = sinon.stub()
     try {
@@ -599,6 +602,36 @@ describe('shared chats: per-viewer citations', () => {
     expect(next.firstCall?.args[0]).to.equal(undefined)
     const out = r.json.firstCall.args[0]
     expect(out.isShared).to.equal(true)
+    expect(Object.keys(out.records)).to.deep.equal(['rec-ok'])
+    expect(JSON.stringify(out)).to.not.contain(SECRET)
+  })
+
+  it('a search shared with a limited token answers only with what that token may read', async () => {
+    const asked = stubAccess(['rec-ok'])
+    const stored = { _id: SESSION, userId: VIEWER, query: 'q', sharedWith: [], citationIds: [], records: { 'rec-ok': '{"name":"ok"}', 'rec-no': `{"name":"${SECRET}"}` } }
+    setSemanticSearchRepository({
+      findVisible: async () => stored,
+      setSharing: async () => ({ ...stored, isShared: true }),
+    } as never)
+    sinon.stub(getUserRepository(), 'listLiveByIds').callsFake(async (_orgId: string, ids: string[]) => ids.map((_id) => ({ _id })) as never)
+    const knowledgeLimit = { apps: ['app-1'], recordGroups: [], records: [] }
+    // As the token's request is set up: the limit on the account and on the request's context.
+    const token = { userId: VIEWER, orgId: ORG, isOAuth: true, oauthScopes: ['search:write'], knowledgeLimit }
+    const r = res()
+    const next = sinon.stub()
+    try {
+      await runWithRequestContext({ userId: VIEWER, knowledgeLimit }, () =>
+        shareSearch(appConfig)(req(VIEWER, { user: token, params: { searchId: SESSION }, body: { userIds: [OWNER], accessLevel: 'read' } }), r, next),
+      )
+    } finally {
+      setSemanticSearchRepository()
+    }
+
+    expect(next.firstCall?.args[0]).to.equal(undefined)
+    expect(asked, 'the owner was asked about').to.have.length.greaterThan(0)
+    const access = (AIServiceCommand.prototype.execute as sinon.SinonStub).thisValues.find((c: any) => c.uri.endsWith('/chat/records/access')) as { body: string }
+    expect(JSON.parse(access.body).knowledgeLimit, 'the token limit goes with the question').to.deep.equal(knowledgeLimit)
+    const out = r.json.firstCall.args[0]
     expect(Object.keys(out.records)).to.deep.equal(['rec-ok'])
     expect(JSON.stringify(out)).to.not.contain(SECRET)
   })
