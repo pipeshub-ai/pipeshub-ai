@@ -22,7 +22,6 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.sync.sync_coordinator import leader_owner_identity
 from app.connectors.services.connector_intents import (
     ConnectorIntentStore,
-    held_by_another_org,
     owner_of,
 )
 from app.core.org_context import for_org
@@ -30,6 +29,7 @@ from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
 )
 from app.services.graph_db.common.app_visibility import is_app_deleting
+from app.services.graph_db.common.utils import held_by_another_org
 from app.services.messaging.utils import MessagingUtils
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -165,7 +165,7 @@ class LateWriteSweeper:
                 # Raised, not None: a failed read must never pass for a gone app.
                 app = await self.graph.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
                 if app is not None:
-                    if held_by_another_org(app, org_id):
+                    if await held_by_another_org(self.graph, connector_id, app, org_id):
                         self.logger.warning(
                             "Late-write sweep skipped; the connector is another org's | org=%s connector=%s",
                             org_id, connector_id,

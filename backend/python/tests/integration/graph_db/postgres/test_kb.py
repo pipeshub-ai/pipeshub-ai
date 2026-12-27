@@ -150,7 +150,7 @@ async def test_a_limit_and_a_change_of_owners_take_turns_so_an_owner_stays(w: Wo
         # "a" gives up the role: the collection is locked, and "b" is counted as the owner who stays.
         assert await w.p.update_node_fields_if_match("kb1", "apps", {}, {"type": "KB"}, transaction=txn)
         assert await w.p.count_kb_owners("kb1", txn, besides=["a"]) == 1
-        limit = asyncio.create_task(w.p.limit_project_files_access("kb1", w.org, {"uid-a": "OWNER"}, []))
+        limit = asyncio.create_task(w.p.limit_project_files_access("kb1", w.org, {"uid-a": "OWNER"}, {}))
         done, _ = await asyncio.wait({limit}, timeout=1)
         assert not done, "the limit judged the owners while they were being changed"
         assert (await w.p.update_kb_permission("kb1", "a", ["a"], [], "READER", transaction=txn))["success"]
@@ -583,11 +583,13 @@ async def test_uploaded_document_ids_are_the_files_of_the_connector_under_the_ro
 NAMES = sorted(n for n, f in vars(KbMixin).items() if not n.startswith("__") and callable(f) and n not in ("_fetch_kb_name", "_kb_writer"))
 CALLS = {
     "kb_exists": ("k",), "list_user_knowledge_bases": ("u", "o", 0, 1), "create_kb_permissions": ("k", "r", [], [], "READER"), "update_kb_permission": ("k", "r", ["u"], [], "READER"),
-    "limit_project_files_access": ("k", "o", {"u": "OWNER"}, []), "remove_kb_permission": ("k", [], []), "list_kb_permissions": ("k",), "get_kb_permissions": ("k", ["u"]), "count_kb_owners": ("k",), "validate_folder_exists_in_kb": ("k", "f"),
+    "limit_project_files_access": ("k", "o", {"u": "OWNER"}, {}), "remove_kb_permission": ("k", [], []), "list_kb_permissions": ("k",), "get_kb_permissions": ("k", ["u"]), "count_kb_owners": ("k",), "validate_folder_exists_in_kb": ("k", "f"),
     "validate_folder_in_kb": ("k", "f"), "get_and_validate_folder_in_kb": ("k", "f"), "find_folder_by_name_in_parent": ("k", "n"), "get_folder_depth": ("f",),
     "get_folder_subtree_height": ("f", []), "is_record_folder": ("f",), "get_uploaded_document_ids": ("c",), "_validate_folder_creation": ("k", "u"),
     "_validate_upload_context": ("k", "u", "o"), "validate_folder_for_upload": ("k", "f", "u", "o"),
+    "set_project_files_team_level": ("k", ["t"], "READER", "o"),
 }
+NAMED = {"set_project_files_team_level": {"only_missing": True}}
 
 
 def test_every_method_of_the_module_is_in_the_no_org_cases() -> None:
@@ -597,9 +599,9 @@ def test_every_method_of_the_module_is_in_the_no_org_cases() -> None:
 @pytest.mark.parametrize("name", sorted(CALLS))
 async def test_no_org_is_an_error_even_where_a_failed_read_answers_a_default(pg_provider, name: str) -> None:
     with pytest.raises(MissingOrgContext):
-        await getattr(pg_provider, name)(*CALLS[name])
+        await getattr(pg_provider, name)(*CALLS[name], **NAMED.get(name, {}))
     with org_context.system("test.no-org"), pytest.raises(Exception, match="(?i)system|org"):
-        await getattr(pg_provider, name)(*CALLS[name])
+        await getattr(pg_provider, name)(*CALLS[name], **NAMED.get(name, {}))
 
 
 def test_the_connector_constant_is_the_collection_type() -> None:

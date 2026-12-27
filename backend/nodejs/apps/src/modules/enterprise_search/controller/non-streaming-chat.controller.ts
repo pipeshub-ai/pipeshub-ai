@@ -61,6 +61,7 @@ import {
   holdLease,
   openTurnGate,
   outcomeForError,
+  reservedOrBesideGate,
   TurnGate,
   unleasedGate,
 } from '../services/conversation/turn/turn-gate';
@@ -156,6 +157,15 @@ const nonStreamingTurn =
       };
       if (mode !== 'create') {
         gate = openTurnGate(req, onLost);
+        if (!gate.lease) {
+          gate = await reservedOrBesideGate(
+            target.kind === 'agent'
+              ? { kind: 'agent', agentKey: target.agentKey }
+              : { kind: 'chat' },
+            String(req.params.conversationId),
+            { orgId: String(orgId), userId: String(userId) },
+          );
+        }
       }
       const { attachments } = body as FollowUpBody;
 

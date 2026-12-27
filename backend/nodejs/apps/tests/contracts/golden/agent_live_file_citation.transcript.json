@@ -103,7 +103,8 @@
         "recordIds": [
           "live:00000000000000000000000000000001"
         ],
-        "complete": true
+        "complete": false,
+        "callsCounted": true
       },
       "sourcesGiven": {
         "recordIds": [],

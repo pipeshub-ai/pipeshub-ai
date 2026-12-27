@@ -50,6 +50,7 @@ class TestAcceptedServiceScopes:
                 # Node's projects: grants on a project's files.
                 "project-files:grant",
                 "entity:user:ensure",
+                "project-files:level",
                 # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes.
                 "memory:graph",
             }

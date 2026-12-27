@@ -21,7 +21,8 @@ import type { SourcesGiven } from '../../../src/modules/agent-harness/domain/sou
 import { PgHarnessChatSessionRepository } from '../../../src/libs/repositories/agent-harness/chat-session-repository/pg';
 import { PgHarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/pg';
 import { PgHarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/pg';
-import { PgExecutionStore } from '../../../src/libs/repositories/agent-harness/execution/pg';
+import { PgExecutionStore, pgRunExists } from '../../../src/libs/repositories/agent-harness/execution/pg';
+import { PgSessionStoreEraser } from '../../../src/libs/repositories/agent-harness/session-store-eraser/pg';
 import { PgRunAdmissionStore } from '../../../src/libs/repositories/agent-harness/run-admission-store/pg';
 import { PgChildRunStore } from '../../../src/libs/repositories/agent-harness/child-runs/pg';
 import { PgJournalStore } from '../../../src/libs/repositories/agent-harness/journal/pg';
@@ -74,6 +75,8 @@ import {
   describeCollaboratorTurnsContract,
 } from './support/collaborator-turns-contract';
 import { describeMemoryAdmissionContract } from './support/memory-admission-contract';
+import { describeRegenerateActionContract } from './support/regenerate-action-contract';
+import { describeRegenerateAddedMessages, describeRegenerateInSharedChat } from './support/regenerate-added-messages-contract';
 import { describeRegeneratedHistoryContract } from './support/regenerated-history-contract';
 import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
 
@@ -127,7 +130,7 @@ import {
 
 /** The methods whose first argument is the org they are for (the contract calls them with no org bound). */
 const EXECUTION_ORG_ARGS = { activeRunsOfActor: 0, completedRootChildren: 0, failRun: 0, findReceipt: 0, get: 0, getActive: 0, markRunWaiting: 0, pendingApprovalRuns: 0, readClaimSubject: 0, readEnding: 0, readEvents: 0, relaxRequirement: 0, sessionRunParents: 0, storeFollowups: 0, unansweredQuestionRuns: 0 };
-const ADMISSION_ORG_ARGS = { answeredRun: 0, dropNextRuns: 0, labelledTurns: 0, nextPending: 0, requestCompact: 0, settleNextRun: 0 };
+const ADMISSION_ORG_ARGS = { answeredRun: 0, dropNextRuns: 0, holdsOtherAnswers: 0, labelledRunIds: 0, labelledTurns: 0, nextPending: 0, requestCompact: 0, settleNextRun: 0 };
 const CHILD_ORG_ARGS = { heads: 0, openChildren: 0 };
 
 /** The real conversation writer, able to fail its next transcript write after a partial write (L-11). */
@@ -317,6 +320,10 @@ for (const bin of pgBins()) {
         pgBackend(clock, options),
       );
 
+      describeRegenerateAddedMessages('postgres', (clock, options) =>
+        pgBackend(clock, options),
+      );
+
       describeChildRunContract('postgres', (clock) => pgBackend(clock));
 
       const pgCollaborators = (clock: StoreClock): CollaboratorBackend => {
@@ -326,6 +333,7 @@ for (const bin of pgBins()) {
           // NextRunQueue and NextRunEraser are served by the production admission store.
           admissionStore: base.admissionStore as PgRunAdmissionStore,
           roles: boundStore(new PgHarnessSessionRoles()),
+          chats: boundStore(new PgHarnessChatSessionRepository()),
           // The share route's write, on main's rows: the participant row and the conversation's shared flag.
           share: async (orgId, sessionId, userId, accessLevel) => {
             await stack.admin(async (c) => {
@@ -368,6 +376,39 @@ for (const bin of pgBins()) {
         };
       };
       describeCollaboratorTurnsContract('postgres', pgCollaborators);
+      describeRegenerateInSharedChat('postgres', pgCollaborators);
+      describeRegenerateActionContract('postgres', (clock) => ({
+        ...pgBackend(clock),
+        rows: async (_orgId, sessionId) =>
+          (
+            await stack.admin((c) =>
+              c.query<{ id: string; type: string; content: string }>(
+                `SELECT id::text AS id, message_type AS type, content FROM conversation.chat_messages
+                  WHERE session_id = $1 AND removed_at IS NULL ORDER BY seq`,
+                [sessionId],
+              ),
+            )
+          ).rows,
+        dropJournal: async (orgId, runId) => {
+          await stack.admin((c) =>
+            c.query(`DELETE FROM harness.session_events WHERE org_id = $1 AND run_id = $2`, [orgId, runId]),
+          );
+        },
+        eraseJournal: async (orgId, sessionId, runId) => {
+          await boundStore(new PgSessionStoreEraser(testCipher(), testRunKeys())).tombstoneJournal(orgId, sessionId, [runId]);
+        },
+        renameRun: async (orgId, _sessionId, rowId, runId) => {
+          const { rowCount } = await stack.admin((c) =>
+            c.query(
+              `UPDATE conversation.chat_messages SET harness = jsonb_set(harness, '{runId}', to_jsonb($3::text))
+                WHERE org_id = $1 AND id::text = $2`,
+              [orgId, rowId, runId],
+            ),
+          );
+          expect(rowCount).to.equal(1);
+        },
+        hasRun: boundStore({ hasRun: (orgId: string, runId: string) => pgRunExists(orgId, runId) }).hasRun,
+      }));
       // The PostgreSQL admission store's own shared decision (a shared context, a chat others read), not the in-memory one.
       describeMemoryAdmissionContract('postgres admission and memory', pgCollaborators, async () =>
         scopedStore(new PgMemoryStore(), MEMORY_ORG_ARGS),

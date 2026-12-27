@@ -94,7 +94,8 @@
       "labelVer": "oid-5",
       "sourcesRead": {
         "recordIds": [],
-        "complete": false
+        "complete": false,
+        "callsCounted": true
       },
       "sourcesGiven": {
         "recordIds": [],

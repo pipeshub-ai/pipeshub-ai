@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 PATH = "/api/v1/entity/internal/project-access/limit"
 SCOPED = {"token_type": AuthTokenType.SCOPED.value}
 SERVICE = {**SCOPED, "orgId": "org-1", "scopes": ["principal:erase"]}
-BODY = {"collectionId": "kb-1", "users": {"u-1": "OWNER", "u-2": "READER"}, "teamIds": ["t-1"]}
+BODY = {"collectionId": "kb-1", "users": {"u-1": "OWNER", "u-2": "READER"}, "teams": {"t-1": "READER"}}
 
 
 @pytest.fixture
@@ -52,13 +52,13 @@ def call(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Response]:
 def test_the_organization_is_the_tokens(call) -> None:
     answer = call()
     assert (answer.status_code, answer.json()) == (200, {"found": True, "closed": 1, "lowered": 0, "ownersLeft": 0, "owned": True})
-    call.graph.assert_awaited_once_with("kb-1", "org-1", BODY["users"], ["t-1"])
+    call.graph.assert_awaited_once_with("kb-1", "org-1", BODY["users"], BODY["teams"])
     call.notify.assert_awaited_once_with("kb-1", scope_org="org-1")
 
 
 def test_an_owner_who_is_gone_keeps_a_lower_role_and_no_other_owner_is_kept(call) -> None:
     assert call({**BODY, "ownerGone": True}).status_code == 200
-    call.graph.assert_awaited_once_with("kb-1", "org-1", {"u-1": "WRITER", "u-2": "READER"}, ["t-1"])
+    call.graph.assert_awaited_once_with("kb-1", "org-1", {"u-1": "WRITER", "u-2": "READER"}, BODY["teams"])
 
 
 def test_nothing_taken_drops_no_cache(call) -> None:
@@ -82,7 +82,7 @@ def test_only_a_service_token_with_the_scope_and_an_organization_may_call_it(cal
 
 @pytest.mark.parametrize("body", [
     {k: v for k, v in BODY.items() if k != "users"},
-    {k: v for k, v in BODY.items() if k != "teamIds"},
+    {k: v for k, v in BODY.items() if k != "teams"},
     {**BODY, "ownerGone": "yes"},
     {**BODY, "users": {"u-2": "READER"}, "ownerGone": True},
     {k: v for k, v in BODY.items() if k != "collectionId"},
@@ -92,9 +92,9 @@ def test_only_a_service_token_with_the_scope_and_an_organization_may_call_it(cal
     {**BODY, "users": {"u-1": "READER"}},
     {**BODY, "users": {"u-1": "OWNER", "u-2": "OWNER"}},
     {**BODY, "users": {"u-1": "OWNER", "u-2": "ADMIN"}},
-    {**BODY, "teamIds": None},
-    {**BODY, "teamIds": "t-1"},
-    {**BODY, "teamIds": [1]},
+    {**BODY, "teams": None},
+    {**BODY, "teams": ["t-1"]},
+    {**BODY, "teams": {"t-1": "OWNER"}},
     {**BODY, "orgId": "org-2"},
     [],
 ])

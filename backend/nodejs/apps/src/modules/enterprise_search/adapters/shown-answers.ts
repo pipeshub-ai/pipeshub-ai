@@ -1,9 +1,11 @@
 import { getConversationRepository } from '../../../libs/repositories/conversation';
+import type { CountedAnswers } from '../../agent-harness/ports/collaborator-turns';
 import type { ShownAnswers } from '../../agent-harness/ports/session-forks';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import {
   ANSWER_UNCONFIRMED,
   redactConversationFor,
+  turnLabelMayLack,
   viewerOf,
 } from '../utils/viewer-redaction';
 
@@ -48,3 +50,41 @@ export const answersShownTo =
     }
     return { shown, unconfirmed };
   };
+
+/** How many runs' answers are read at once. */
+const ANSWERS_READ_MAX = 100;
+
+/**
+ * The runs whose answer's steps and list allow it to a reader who did not ask (`turnLabelMayLack`). Every asked one after
+ * one that is left out is left out too: it was made with that one. A removed answer, or one deleted for its question to
+ * be asked again, says nothing of itself any more, and what its run left (the state a coding engine goes on from, its
+ * files) is still there for the turns after it, whenever they were asked.
+ */
+export const countedAnswers: CountedAnswers = async ({
+  orgId,
+  sessionId,
+  runIds,
+  signal,
+}) => {
+  const out = new Set<string>();
+  const inOrder = [...new Set(runIds)].reverse();
+  for (let at = 0; at < inOrder.length; at += ANSWERS_READ_MAX) {
+    signal?.throwIfAborted();
+    const asked = inOrder.slice(at, at + ANSWERS_READ_MAX);
+    const rows = await getConversationRepository().listStepsOfRuns(
+      orgId,
+      sessionId,
+      asked,
+    );
+    for (const id of asked) {
+      const answers = rows.filter((row) => row.runId === id);
+      if (
+        answers.length === 0 ||
+        answers.some((row) => row.removed || turnLabelMayLack(row))
+      )
+        return out;
+      out.add(id);
+    }
+  }
+  return out;
+};

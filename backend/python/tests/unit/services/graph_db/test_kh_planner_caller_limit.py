@@ -46,16 +46,26 @@ def provider(client: HeldClient, wait_s: float = 5.0) -> Neo4jProvider:
 
 
 @pytest.mark.asyncio
-async def test_a_check_plans_a_cold_statement_under_the_planners_limit_and_reads_under_its_own() -> None:
-    client = HeldClient()
+async def test_a_check_plans_a_cold_statement_under_the_planners_limit_and_reads_under_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [100.0]
+
+    class Client(HeldClient):
+        async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
+            now[0] += 0.5
+            return await super().execute_query(query, parameters, txn_id, **kw)
+
+    client = Client()
     client.release.set()
     p = provider(client)
+    monkeypatch.setattr("app.services.graph_db.neo4j.neo4j_provider.time", SimpleNamespace(monotonic=lambda: now[0]))
 
     await p._kh_query(STATEMENT, timeout=2.0)
 
     planning, read = [call.get("timeout") for call in client.calls]
     assert planning == Neo4jProvider._KH_QUERY_TIMEOUT_S
-    assert 0 < read < 2.0  # what the wait for the planning left of the limit: the two together stay within it
+    assert read == 1.5  # what the wait for the planning left of the limit: the two together stay within it
 
 
 @pytest.mark.asyncio
@@ -127,7 +137,7 @@ async def test_a_check_is_answered_at_its_limit_whatever_its_client_call_is_wait
 
 
 @pytest.mark.asyncio
-async def test_a_check_waits_for_another_requests_plan_no_longer_than_its_limit() -> None:
+async def test_a_check_waits_for_another_requests_plan_no_longer_than_its_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     client = HeldClient()
     # The planner's own wait outlasts the hang backstop: a check that waited for it would never settle.
     p = provider(client, wait_s=3600.0)
@@ -143,6 +153,8 @@ async def test_a_check_waits_for_another_requests_plan_no_longer_than_its_limit(
     client.release.set()
     await listing
     assert client.calls[0]["timeout"] == Neo4jProvider._KH_QUERY_TIMEOUT_S
+    # The look for a restarted server is taken off the limit: on a clock that stands still, nothing is.
+    monkeypatch.setattr("app.services.graph_db.neo4j.neo4j_provider.time", SimpleNamespace(monotonic=lambda: 100.0))
     await p._kh_query(STATEMENT, timeout=2.0)
     assert 0 < client.calls[-1]["timeout"] <= 2.0  # what the read of the server's start time left of it
     assert len(client.calls) == 3  # one planning, two reads

@@ -207,6 +207,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listMessages',
   'listMessagesOfRuns',
   'listShareMarks',
+  'listStepsOfRuns',
   'listMessagesOfSessions',
   'listNamesByIds',
   'listNamedActiveMembers',

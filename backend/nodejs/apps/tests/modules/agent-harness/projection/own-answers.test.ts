@@ -46,7 +46,7 @@ describe("a finished run's views follow the answer its actor's chat shows", () =
     expect(check.secondCall.args[0]).to.deep.equal({
       orgId: 'org-1',
       userId: 'user-1',
-      answers: [{ sessionId: 'ses-1', runId: 'run-2', agentChat: true }],
+      answers: [{ sessionId: 'ses-1', runId: 'run-2', agentKey: 'agent-1' }],
     });
   });
 

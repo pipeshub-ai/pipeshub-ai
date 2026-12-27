@@ -3,7 +3,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
-import { answersShownTo } from '../../../../src/modules/enterprise_search/adapters/shown-answers';
+import { answersShownTo, countedAnswers } from '../../../../src/modules/enterprise_search/adapters/shown-answers';
 import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils';
@@ -50,6 +50,8 @@ describe('the answers a copy of a chat may take', () => {
   let accessStatus: number;
   /** The places of the answers shown to `actorId`. */
   let shownTo: (actorId: string, orgId?: string) => Promise<number[]>;
+  /** Of the last such read, the answers hidden only because their access could not be checked. */
+  let unconfirmedOf: number[];
 
   beforeEach(() => {
     accessStatus = 200;
@@ -81,7 +83,8 @@ describe('the answers a copy of a chat may take', () => {
     }));
     shownTo = async (actorId, orgId = ORG) => {
       reader = actorId;
-      const { shown } = await answersShownTo(() => appConfig)({ orgId, sessionId: CHAT, actorId });
+      const { shown, unconfirmed } = await answersShownTo(() => appConfig)({ orgId, sessionId: CHAT, actorId });
+      unconfirmedOf = rows.filter((r) => unconfirmed.has(r._id)).map((r) => r.seq);
       return rows.filter((r) => shown.has(r._id)).map((r) => r.seq);
     };
   });
@@ -93,19 +96,22 @@ describe('the answers a copy of a chat may take', () => {
     sinon.restore();
   });
 
-  it('without a tool call: an answer from two files, one of them closed to the reader, is not among them, nor any after it', async () => {
+  it('without a tool call: an answer from two files, one of them closed to the reader, is not among them, nor any after it that was given it', async () => {
     rows = [
       row(1, 'user_query'),
       row(2, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read() }),
       row(3, 'user_query'),
       row(4, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open'), cite('rec-closed')], sourcesRead: read('rec-open', 'rec-closed'), sourcesGiven: read() }),
       row(5, 'user_query'),
-      // As the page has it for anyone but its asker: an answer after a hidden one is hidden with it.
-      row(6, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read() }),
+      // As its run is given the chat: both answers before it, so the closed file with them.
+      row(6, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read('rec-closed', 'rec-open') }),
+      row(7, 'user_query'),
+      // The asker had lost the file as they asked: this run was given neither answer that used it.
+      row(8, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read('rec-open') }),
     ];
-    expect(await shownTo(CAROL)).to.deep.equal([2]);
+    expect(await shownTo(CAROL)).to.deep.equal([2, 8]);
     readable[CAROL]!.push('rec-closed');
-    expect(await shownTo(CAROL)).to.deep.equal([2, 4, 6]);
+    expect(await shownTo(CAROL)).to.deep.equal([2, 4, 6, 8]);
   });
 
   it('nor one that cites only the open file and was given the closed one', async () => {
@@ -197,7 +203,86 @@ describe('the answers a copy of a chat may take', () => {
       row(2, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read() }),
     ];
     expect(await shownTo(CAROL, OTHER_ORG)).to.deep.equal([]);
+    expect(unconfirmedOf).to.deep.equal([]);
     accessStatus = 503;
     expect(await shownTo(CAROL)).to.deep.equal([]);
+    expect(unconfirmedOf, 'trying again may show it').to.deep.equal([2]);
+    accessStatus = 200;
+    accessCheckBreakers.reset();
+    readable[CAROL] = [];
+    expect(await shownTo(CAROL)).to.deep.equal([]);
+    expect(unconfirmedOf, 'one she may not read is settled').to.deep.equal([]);
+  });
+});
+
+describe("the runs whose answer another person's model may be given", () => {
+  const step = (toolName: string, status = 'completed') => ({ type: 'tool_call', toolCallId: `c-${toolName}`, toolName, status });
+  const text = { type: 'text', content: 'ok' };
+  let rows: Row[];
+  let asked: unknown[];
+  /** Of these runs, oldest first. */
+  const counted = async (...runIds: string[]) => [...(await countedAnswers({ orgId: ORG, sessionId: CHAT, runIds: [...runIds].reverse() }))];
+
+  beforeEach(() => {
+    asked = [];
+    setConversationRepository({
+      listStepsOfRuns: async (...args: unknown[]) => {
+        asked.push(args);
+        return rows.map(({ runId, removedAt, parts, sourcesRead }) => ({ runId, removed: removedAt != null, parts, sourcesRead }));
+      },
+    } as never);
+  });
+  afterEach(() => setConversationRepository());
+
+  it('leaves out one that used a connector or MCP tool, answered or failed, an old one too, and every one after it', async () => {
+    const whole = { parts: [step('knowledgegraph__search'), text], sourcesRead: read('rec-open') };
+    for (const over of [
+      { parts: [step('jira__search_issues', 'failed'), text], sourcesRead: read('rec-open') },
+      { parts: [step('mcp_tracker__list'), text] },
+      { parts: [text], sourcesRead: { recordIds: [], complete: false, callsCounted: true } },
+    ]) {
+      rows = [
+        row(6, 'bot_response', { runId: 'run-3', ...whole }),
+        row(2, 'bot_response', { runId: 'run-1', ...whole }),
+        row(4, 'bot_response', { runId: 'run-2', ...over }),
+      ];
+      expect(await counted('run-1', 'run-2', 'run-3'), JSON.stringify(over)).to.deep.equal(['run-1']);
+    }
+    expect(asked[0]).to.deep.equal([ORG, CHAT, ['run-1', 'run-2', 'run-3']]);
+    rows = [row(2, 'bot_response', { runId: 'run-1', ...whole }), row(4, 'bot_response', { runId: 'run-2', ...whole })];
+    expect(await counted('run-1', 'run-2')).to.deep.equal(['run-1', 'run-2']);
+  });
+
+  it('leaves out one with no answer to ask: none stored, another run\'s, or one removed', async () => {
+    rows = [row(2, 'bot_response', { runId: 'run-9', parts: [text] }), row(4, 'bot_response', { runId: 'run-1', removedAt: new Date(5), parts: [] })];
+    expect(await counted('run-1', 'run-2')).to.deep.equal([]);
+  });
+
+  it('leaves out every one after a removed answer, or one that is not there, whenever it was asked', async () => {
+    const whole = { parts: [step('knowledgegraph__search'), text], sourcesRead: read('rec-open') };
+    const first = row(2, 'bot_response', { runId: 'run-1', ...whole });
+    const third = row(6, 'bot_response', { runId: 'run-3', ...whole });
+    rows = [first, row(4, 'bot_response', { runId: 'run-2', removedAt: new Date(5), parts: [] }), third];
+    expect(await counted('run-1', 'run-2', 'run-3')).to.deep.equal(['run-1']);
+    rows = [first, third];
+    expect(await counted('run-1', 'run-2', 'run-3')).to.deep.equal(['run-1']);
+  });
+
+  it('asks of the oldest first, some at a time, and stops at the first that is left out', async () => {
+    const ids = Array.from({ length: 250 }, (_, i) => `run-${i}`);
+    const whole = { parts: [text], sourcesRead: read('rec-open') };
+    rows = ids.map((runId, i) => row(i, 'bot_response', { runId, ...whole }));
+    expect(await counted(...ids)).to.deep.equal(ids);
+    expect(asked.map((args) => (args as string[][])[2]!.length)).to.deep.equal([100, 100, 50]);
+    asked = [];
+    rows = rows.filter((r) => r['runId'] !== 'run-3');
+    expect(await counted(...ids)).to.deep.equal(['run-0', 'run-1', 'run-2']);
+    expect(asked).to.have.length(1);
+    const stopped = new AbortController();
+    stopped.abort();
+    asked = [];
+    const work = countedAnswers({ orgId: ORG, sessionId: CHAT, runIds: ids, signal: stopped.signal });
+    expect(await work.then(() => 'answered', () => 'stopped')).to.equal('stopped');
+    expect(asked, 'nobody waits for it').to.have.length(0);
   });
 });
