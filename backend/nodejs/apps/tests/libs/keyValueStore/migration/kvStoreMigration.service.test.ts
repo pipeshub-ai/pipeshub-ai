@@ -559,6 +559,61 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       }
     }
 
+    // etcd lists the name of a key it no longer gives: gone, or under a lease, between the listing and the read
+    it('copies nothing where the required key is listed and gives no value', async () => {
+      const data = new Map<string, string>()
+      const result = await start(data, { '/a': '1', '/required': 'x' }, { leased: ['/required'] }).migrate({
+        requires: '/required',
+      })
+      expect(result.success).to.equal(true)
+      expect([...data]).to.deep.equal([])
+    })
+
+    it('does not count the copy as done where the required key goes away while it runs', async () => {
+      const data = new Map<string, string>()
+      const etcd: Record<string, string> = { '/a': '1', '/required': 'x' }
+      let reads = 0
+      const result = await start(data, etcd, {
+        beforeRead: async () => {
+          // gone once the copy itself comes to read it: after the check and the two reads of the first pass
+          if (++reads === 4) delete etcd['/required']
+        },
+      }).migrate({ requires: '/required' })
+      expect(result.success).to.equal(false)
+      expect(result.error).to.contain('/required')
+      expect(data.get(flag)).not.to.equal('true')
+    })
+
+    // there are three reads of it, and it may be gone at any: only what Redis holds says whether the copy is whole
+    for (const [when, at] of [['the first pass', 2], ['the write', 3]] as const) {
+      it(`does not count the copy as done where the required key is gone by ${when}`, async () => {
+        const data = new Map<string, string>()
+        const etcd: Record<string, string> = { '/a': '1', '/required': 'x' }
+        let reads = 0
+        const result = await start(data, etcd, {
+          beforeRead: async () => {
+            // the check reads it first; then /a and it in the first pass, or the other way round
+            if (++reads >= at) delete etcd['/required']
+          },
+        }).migrate({ requires: '/required' })
+        expect(result.success).to.equal(false)
+        expect(result.error).to.contain('/required')
+        expect(data.get(flag)).not.to.equal('true')
+      })
+    }
+
+    it('names etcd and the way on where it stops answering at the check of the required key', async () => {
+      const data = new Map<string, string>()
+      const result = await start(data, { '/required': 'x' }, {
+        beforeRead: async () => {
+          throw new Error('14 UNAVAILABLE')
+        },
+      }).migrate({ requires: '/required' })
+      expect(result.success).to.equal(false)
+      expect(result.error).to.contain('etcd stopped answering').and.contain('ETCD_URL')
+      expect([...data]).to.deep.equal([])
+    })
+
     it('writes nothing, and names the keys, where Redis holds other values', async () => {
       const data = new Map([[a, 'saved in Redis']])
       const result = await start(data, { '/a': 'etcd', '/b': '2' }).migrate()
@@ -865,6 +920,20 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(result.success).to.equal(false)
       expect(result.error).to.contain('was not finished').and.contain(flag)
       expect(data.get(flag)).to.equal('copying')
+    })
+
+    it('names the move code for that mark where the record says etcd, not the flag alone', async () => {
+      const result = await start(new Map([[flag, 'copying']]), {}).migrate({ markEmpty: false, moveCode: 'move-0123456789' })
+      expect(result.error).to.contain('PIPESHUB_STORES_CHANGE=move-0123456789')
+      expect(result.error).not.to.contain('to true')
+    })
+
+    it('names no kind of code where keeping Redis would leave it without the signing secrets', async () => {
+      const result = await start(new Map([[a, 'other']]), { '/a': '1', '/services/secretKeys': 's' }).migrate({
+        requires: '/services/secretKeys',
+      })
+      expect(result.error).to.contain('Redis has no /services/secretKeys').and.contain('PIPESHUB_STORES_CHANGE code')
+      expect(result.error).not.to.contain('empty-')
     })
 
     it('stops reading etcd at its first failure while writing, and names every key left', async () => {

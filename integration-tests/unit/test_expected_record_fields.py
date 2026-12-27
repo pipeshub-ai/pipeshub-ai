@@ -345,3 +345,21 @@ def test_edition_fields_compare_as_the_stored_record_reads_them_back() -> None:
     assert _field_values_equal("edition_fields", None, None)
     assert not _field_values_equal("edition_fields", {"a": 1}, {"a": 2})
     assert not _field_values_equal("edition_fields", {"a": 1}, None)
+
+
+_MD5 = "9e107d9d372bb6826bd81d3542a419d6"
+
+
+@pytest.mark.parametrize(("expected", "stored", "same"), [
+    (None, None, True),
+    (None, _MD5, True),  # indexing has hashed what it read
+    (None, "", False),
+    (None, "not-a-checksum", False),
+    (_MD5, _MD5, True),
+    (_MD5, _MD5[::-1], False),
+    (_MD5, None, False),
+])
+def test_only_a_checksum_the_source_did_not_give_may_come_from_indexing(
+    expected: str | None, stored: str | None, *, same: bool,
+) -> None:
+    assert _field_values_equal("md5_hash", expected, stored) is same

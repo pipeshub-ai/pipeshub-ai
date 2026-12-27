@@ -52,6 +52,29 @@ async function refuseSecondOrg(
     throw new BadRequestError('There is already an organization');
 }
 
+/**
+ * The live organisations (at most 1) of the database at `uri`, on a connection of its own that creates and writes
+ * nothing: asked before the app has connected (libs/config/organisations.ts).
+ */
+export async function countLiveOrgsAt(
+  uri: string,
+  options: mongoose.ConnectOptions,
+): Promise<number> {
+  const connection = mongoose.createConnection(uri, {
+    ...options,
+    autoCreate: false,
+    autoIndex: false,
+  });
+  try {
+    await connection.asPromise();
+    return await connection
+      .collection(Org.collection.name)
+      .countDocuments({ isDeleted: { $ne: true } }, { limit: 1 });
+  } finally {
+    await connection.close().catch(() => undefined);
+  }
+}
+
 export class MongoOrgRepository implements OrgRepository {
   /** Every organisation the install has had, removed ones too; never one whose create failed. */
   async count(): Promise<number> {

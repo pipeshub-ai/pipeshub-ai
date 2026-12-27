@@ -20,7 +20,10 @@ from app.config.constants.arangodb import (
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.google.drive.team.drive_access import DrivePermissionBatch
-from app.ee.permission_sync.google_drive_workspace import _RemovalUndecided
+from app.ee.permission_sync.google_drive_workspace import (
+    ALL_MEMBERS_GROUP_ID,
+    _RemovalUndecided,
+)
 from app.models.entities import (
     AppUser,
     AppUserGroup,
@@ -2162,6 +2165,45 @@ class TestForeignSharedDrive:
         assert [call.args[1] for call in connector._user_can_open.await_args_list] == [b]
         connector._user_can_open = AsyncMock(return_value=False)
         assert await connector._another_synced_user_can_open(deep, a, {}) is False
+
+    @pytest.mark.parametrize(("answers", "kept"), [
+        ({"a": 403, "b": 403}, None), ({"a": 403, "b": 404}, False), ({"a": 404, "b": 404}, False), ({"a": 403, "b": 200}, True),
+        # "other" is no member of the drive: while there is somebody like that, only they answer for the audience.
+        ({"a": 404, "b": 404, "other": 403}, None), ({"a": 403, "b": 403, "other": 404}, False),
+    ])
+    async def test_a_foreign_drives_member_who_is_refused_does_not_speak_for_an_audience(
+        self, connector, answers: dict, kept: bool | None,
+    ) -> None:
+        """"a" and "b" are stored members of the drive, and no grant names them."""
+        from googleapiclient.errors import HttpError
+
+        state = self._store(connector)
+        state["foreign_shared_drives"] = {"drives": json.dumps({"0APG": {"members": ["a@example.com", "b@example.com"]}})}
+        users = [self._user(f"{name}@example.com") for name in answers]
+        connector.synced_users = users
+        connector._synced_user_emails = AsyncMock(return_value={u.email for u in users})
+        connector._listing_cut = False
+        connector._audience_members = {ALL_MEMBERS_GROUP_ID: {u.email for u in users}}
+        processor = connector.data_entities_processor
+        processor.get_users_with_permission_to_node = AsyncMock(return_value=[])
+        processor.get_groups_with_permission_to_node = AsyncMock(return_value=[MagicMock(source_user_group_id=ALL_MEMBERS_GROUP_ID)])
+
+        async def source(user: AppUser) -> MagicMock:
+            status = answers[user.email.split("@")[0]]
+            reason = "insufficientFilePermissions" if status == 403 else "notFound"
+            error = HttpError(MagicMock(status=status), json.dumps(
+                {"error": {"code": status, "errors": [{"reason": reason}]}}).encode())
+            return MagicMock(files_get=AsyncMock(return_value={"id": "f"}, side_effect=None if status == 200 else error))
+
+        connector._build_user_drive_data_source = AsyncMock(side_effect=source)
+        record = MagicMock(id="rec-1", external_record_id="f", external_record_group_id="0APG", record_name="f.txt")
+        # A removal, somebody no longer listed, and a move ask alike; the move takes an unread group as undecided.
+        for undecided in (False, True):
+            if kept is None:
+                with pytest.raises(_RemovalUndecided):
+                    await connector._another_synced_user_can_open(record, None, {}, unknown_is_undecided=undecided)
+            else:
+                assert await connector._another_synced_user_can_open(record, None, {}, unknown_is_undecided=undecided) is kept
 
     def _own_drive_viewer(self, connector, existing: MagicMock, *, inherits: bool) -> dict:
         """A Viewer's read of an item in a drive this Workspace holds, whose sharing no Manager can read."""

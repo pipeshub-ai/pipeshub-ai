@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.migrations.code_path_scope_migration import skipped_key
+from app.schema.node_schema_registry import get_node_schema
+from app.schema.node_validator import NodeSchemaValidator, _compile
 from app.services.graph_db.interface.graph_import import ImportRefusal
 
 if TYPE_CHECKING:
@@ -170,3 +172,22 @@ async def test_a_sync_point_another_row_holds_is_refused_so_a_reader_finds_one_p
         rows = await pg_db.run(lambda tx: tx.fetch("SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'syncPoints'", org))
         assert sorted(r["id"] for r in rows) == ["conn-1/drive", "sp_3mail"]
         assert (await _stored(pg_db, org, "syncPoints", "sp_3mail"))["pageToken"] == "m2"
+
+
+class _ExtraFieldsValidator(NodeSchemaValidator):
+    """A validator whose schemas also allow fields they do not declare."""
+    def _full(self, collection: str):  # noqa: ANN202
+        schema = get_node_schema(collection)
+        return None if schema is None else _compile({**schema, "additionalProperties": True})
+
+
+async def test_a_provider_whose_validator_allows_an_extra_field_imports_it_and_the_default_refuses_it(pg_provider, pg_db, org, org_ctx, monkeypatch) -> None:
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+    doc = _record("r1", aFieldNoSchemaDeclares="x")
+    with org_ctx(org):
+        refused = await pg_provider.import_nodes([doc], "records")
+        assert [(r.collection, r.key) for r in refused] == [("records", "r1")] and "aFieldNoSchemaDeclares" in refused[0].reason
+        assert await _stored(pg_db, org, "records", "r1") is None
+        pg_provider._validator = _ExtraFieldsValidator()
+        assert await pg_provider.import_nodes([doc], "records") == []
+        assert (await _stored(pg_db, org, "records", "r1"))["aFieldNoSchemaDeclares"] == "x"
