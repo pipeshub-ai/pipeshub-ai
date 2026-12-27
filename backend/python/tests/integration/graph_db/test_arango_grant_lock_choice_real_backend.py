@@ -236,8 +236,10 @@ async def test_records_moved_to_another_app_take_turns_with_a_writer_that_locked
                 await arango.delete_edges_to(key, A, P)
             await arango.http_client.execute_aql("FOR d IN recordGroups FILTER d._key == @k REMOVE d IN recordGroups", {"k": kb})
             await arango.delete_nodes([kb, hub], A)
-        await _unlog(arango, w.org)
-        await gw.remove(arango, w)
+        try:
+            await gw.remove(arango, w)
+        finally:      # after it: its deletes write rows too
+            await _unlog(arango, w.org)
 
 
 async def test_a_hub_app_whose_removal_meets_a_held_lock_keeps_its_links(arango: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
@@ -274,5 +276,7 @@ async def test_a_hub_app_whose_removal_meets_a_held_lock_keeps_its_links(arango:
             assert await arango.get_document(hub, A) is None
             assert await _logged(arango, w.org, hub) == [{"coll": A, "scope": "node", "connectorId": hub}]
     finally:
-        await _unlog(arango, w.org)
-        await gw.remove(arango, w)
+        try:
+            await gw.remove(arango, w)
+        finally:      # after it: its deletes write rows too
+            await _unlog(arango, w.org)
