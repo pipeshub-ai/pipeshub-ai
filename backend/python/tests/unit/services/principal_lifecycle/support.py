@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -12,12 +13,13 @@ if TYPE_CHECKING:
 
 
 class FakeGraph:
-    """A transaction writes at once; ``in_transaction`` runs, once, as one opens, for what another writer did just before it."""
+    """A transaction writes at once, and stays with ``rolls_back`` off; ``in_transaction`` runs, once, as one opens, for what another writer did just before it."""
 
     logger = logging.getLogger("fake-graph")
 
     def __init__(self) -> None:
         self.in_transaction: Callable[[], None] | None = None
+        self.rolls_back = False  # on: only for a test in which nobody else writes during a transaction
         self.docs: dict[str, dict[str, dict[str, Any]]] = {}
         # (edge collection, from coll, from key, to coll, to key) -> properties
         self.edges: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
@@ -37,11 +39,14 @@ class FakeGraph:
         meanwhile, self.in_transaction = self.in_transaction, None
         if meanwhile:
             meanwhile()
+        self._before = copy.deepcopy((self.docs, self.edges))
         return "txn"
 
     async def commit_transaction(self, transaction: str) -> None: ...
 
-    async def rollback_transaction(self, transaction: str) -> None: ...
+    async def rollback_transaction(self, transaction: str) -> None:
+        if self.rolls_back:
+            self.docs, self.edges = self._before
 
     def opens_explicit_transaction(self, explicit: bool | None) -> bool:
         return explicit is not False
@@ -52,11 +57,10 @@ class FakeGraph:
     async def lock_external_app_memberships(self, grants: list, transaction: str | None = None, *, lock: bool = True) -> list:
         return []
 
-    async def get_all_orgs(self, **_: Any) -> list[dict]:  # noqa: ANN401
-        return [dict(d) for d in self.docs.get("organizations", {}).values()]
-
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, **_: Any) -> dict | None:  # noqa: ANN401
-        return next((dict(d) for d in self.docs.get("users", {}).values() if d.get("userId") == user_id), None)
+    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None, **_: Any) -> dict | None:  # noqa: ANN401
+        """A user put without an organization is one of any."""
+        users = self.docs.get("users", {}).values()
+        return next((dict(d) for d in users if d.get("userId") == user_id and d.get("orgId", org_id) == org_id), None)
 
     async def get_document(self, key: str, coll: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         doc = self.docs.get(coll, {}).get(key)
@@ -151,6 +155,25 @@ class FakeGraph:
     ) -> dict | None:
         return self.edge(collection, from_collection, from_id, to_collection, to_id)
 
+    async def get_user_kb_permission(self, kb_id: str, user_id: str, transaction: str | None = None, *, org_id: str | None = None) -> str | None:
+        """The person's own role, else what a team of theirs is granted."""
+        if self.docs["apps"][kb_id].get("orgId") != org_id:
+            return None
+        own = self.edge("permission", "users", user_id, "apps", kb_id)
+        if own:
+            return own.get("role")
+        return next((
+            props.get("role") or "READER" for k, props in self.edges.items()
+            if k[:2] == ("permission", "teams") and k[3:] == ("apps", kb_id) and self.edge("permission", "users", user_id, "teams", k[2])
+        ), None)
+
+    async def external_memberships_kept(self, memberships: list[tuple], transaction: str | None = None) -> list[tuple]:
+        """Only the person's own grant on a live record of the app."""
+        return [
+            (coll, key, app) for coll, key, app in memberships
+            if any(k[:4] == ("permission", coll, key, "records") and self.docs["records"][k[4]]["connectorId"] == app for k in self.edges)
+        ]
+
     async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
         return [
             {"teamId": k[4], "role": props.get("role")} for k, props in self.edges.items()
@@ -162,7 +185,7 @@ class FakeGraph:
         assert match.direction == "in"
         out: dict[str, list[str]] = {}
         for (ec, fc, fk, tc, tk) in self.edges:
-            if ec == match.collection and tc == collection and tk in keys:
+            if ec == match.collection and tc == collection and tk in keys and match.other_collection in (None, fc):
                 out.setdefault(tk, []).append(f"{fc}/{fk}")
         return out
 

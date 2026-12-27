@@ -37,6 +37,7 @@ from harness_core.memories.packet import (
     PACKET_HEADER,
     PACKET_HEADER_REF,
     PACKET_SLOT,
+    GivenPassages,
     MemoryPacketResolver,
     MemoryPacketStep,
     PacketCandidate,
@@ -383,6 +384,16 @@ class TestRoutedNoteResolver(NoteResolverContract):
         return RoutedNoteResolver([(packet.handles, packet), (lambda _ref: True, standing)]), {
             HEADER_REF: HEADER,
             memory_ref("mem_pref"): render_entry(pref),
+            PACKET_HEADER_REF: PACKET_HEADER,
+            PASSAGE.candidate.ref: render_passage(PASSAGE),
+        }
+
+class TestGivenPassages(NoteResolverContract):
+    """Memory v2 B2: the run's resolver, noting the passages a request was given for ``recall_memories``."""
+
+    @pytest.fixture
+    def note_resolver(self) -> tuple[GivenPassages, dict[str, str]]:  # type: ignore[override]
+        return GivenPassages(MemoryPacketResolver(OnePassage()), set()), {
             PACKET_HEADER_REF: PACKET_HEADER,
             PASSAGE.candidate.ref: render_passage(PASSAGE),
         }

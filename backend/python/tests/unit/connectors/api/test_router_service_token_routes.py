@@ -13,6 +13,7 @@ from fastapi.responses import Response
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.api.router import _caller_org_and_user, get_record_content_internal
+from app.models.entities import RecordType
 from tests.support.record_access import InMemoryRecordAccess
 
 _ROUTER = "app.connectors.api.router"
@@ -26,7 +27,7 @@ _RECORD_CONTENT_CLAIMS = {
 
 
 def _record(org_id="org-1"):
-    return SimpleNamespace(id="rec-1", org_id=org_id)
+    return SimpleNamespace(id="rec-1", org_id=org_id, record_type=RecordType.FILE)
 
 
 def _access(*, readable: bool = True) -> InMemoryRecordAccess:

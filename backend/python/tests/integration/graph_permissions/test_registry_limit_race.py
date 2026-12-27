@@ -1,4 +1,4 @@
-"""The startup sweep puts a connector's permission model back from what it read, so a limit set or cleared between that read
+"""The startup sweep puts a connector's permission model right from what it read, so a limit set or cleared between that read
 and its write must win: the sweep writes only while the limit is the one it read. Needs the throwaway stores of
 `docker-compose.yml`."""
 
@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import uuid
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, PermissionModel
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.registry.connector_registry import ConnectorRegistry
 
 from .fixture_graph import _node, app
@@ -19,6 +20,7 @@ from .loaders import arango_shape, load_into_arango, load_into_neo4j
 pytestmark = pytest.mark.integration
 
 APPS = CollectionNames.APPS.value
+PROCESSOR = "app.connectors.core.base.data_processor.data_source_entities_processor"
 RECORD, APP_LEVEL = PermissionModel.RECORD_LEVEL.value, PermissionModel.APP_LEVEL.value
 
 
@@ -43,13 +45,15 @@ class _WriteAfterRead:
 
 
 @pytest.mark.parametrize(("stored", "concurrent", "kept"), [
-    # a limited connector holding its type's model; the limit is cleared before the sweep writes APP_LEVEL
-    ({"accessLimit": "CREATOR", "permissionModel": RECORD}, {"accessLimit": None, "permissionModel": RECORD}, (None, RECORD)),
-    # an open connector holding APP_LEVEL; a limit is set before the sweep writes its type's model
-    ({"permissionModel": APP_LEVEL}, {"accessLimit": "CREATOR", "permissionModel": APP_LEVEL}, ("CREATOR", APP_LEVEL)),
+    # a connector opened to the org while it held its type's model; the limit is cleared before the sweep writes APP_LEVEL
+    ({"accessLimit": "ORG", "permissionModel": RECORD}, {"accessLimit": None, "permissionModel": RECORD}, (None, RECORD)),
+    # an unlimited connector holding APP_LEVEL; it is opened to the org before the sweep writes its type's model
+    ({"permissionModel": APP_LEVEL}, {"accessLimit": "ORG", "permissionModel": APP_LEVEL}, ("ORG", APP_LEVEL)),
+    # one limited to its creator while the limit still made it app-level: put right, the limit it read is still there
+    ({"accessLimit": "CREATOR", "permissionModel": APP_LEVEL}, {"name": "renamed"}, ("CREATOR", RECORD)),
 ])
 async def test_a_limit_set_or_cleared_after_the_sweep_read_keeps_its_model(
-    provider, neo4j_settings, arango_settings, stored: dict, concurrent: dict, kept: tuple,
+    provider, neo4j_settings, arango_settings, monkeypatch, stored: dict, concurrent: dict, kept: tuple,
 ) -> None:
     suffix = uuid.uuid4().hex[:8]
     org, key = f"org-s-{suffix}", f"drive-{suffix}"
@@ -61,10 +65,13 @@ async def test_a_limit_set_or_cleared_after_the_sweep_read_keeps_its_model(
         await load_into_neo4j(neo4j_settings, nodes, [])
     container = MagicMock()
     container.logger.return_value = MagicMock()
+    graph = _WriteAfterRead(provider, key, concurrent)
+    container.data_store = AsyncMock(return_value=GraphDataStore(MagicMock(), graph))
+    monkeypatch.setattr(f"{PROCESSOR}.notify_connector_permissions_changed", AsyncMock())
     registry = ConnectorRegistry(container)
     registry._connectors = {"DRIVE": {"config": {"permissionModel": RECORD}}}
 
-    await registry._sync_org_with_database(_WriteAfterRead(provider, key, concurrent), org)
+    await registry._sync_org_with_database(graph, org)
 
     doc = await provider.get_document(key, APPS)
     assert (doc.get("accessLimit"), doc.get("permissionModel")) == kept

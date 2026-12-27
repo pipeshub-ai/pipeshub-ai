@@ -88,6 +88,16 @@ class TestDecisions(unittest.TestCase):
                 checks = runs(f"backend/nodejs/apps/tests/modules/storage/providers/{name}")
                 self.assertTrue({"node_unit", "python_unit"} <= checks)
 
+    def test_the_dashboard_contract_runs_both_readers(self) -> None:
+        # test_contract_vectors.py (Python) and contract-vectors.test.ts (Node) read the same files.
+        triggers = _workflow("unit-test.yml")[True]["pull_request"]["paths"]
+        self.assertIn("contracts/dashboards/**", triggers)
+        for name in ("definition.schema.json", "vectors/definitions.json"):
+            with self.subTest(name=name):
+                checks = runs(f"contracts/dashboards/{name}")
+                self.assertTrue({"node_unit", "python_unit"} <= checks)
+                self.assertFalse(checks & {"frontend", "node_build"})
+
     def test_a_migration_revision_runs_the_node_epoch_tests(self) -> None:
         checks = runs("backend/db/versions/conversation/0012_temporary_chat.py")
         self.assertIn("node_unit", checks)
@@ -132,6 +142,13 @@ class TestDecisions(unittest.TestCase):
         for name in ("messaging", "vector-db", "graph-db"):
             with self.subTest(name=name):
                 self.assertIn("matrix_graph", runs(f"deployment/docker-compose/integration/docker-compose.integration.{name}.yml"))
+
+    def test_a_test_stack_whose_ports_are_checked_runs_the_unit_tests(self) -> None:
+        stacks = [f"deployment/docker-compose/integration/docker-compose.integration.{name}.yml"
+                  for name in ("arango", "neo4j", "graph-db", "kv", "messaging", "redis-cluster", "vector-db")]
+        for path in (*stacks, "integration-tests/harness/fault/docker-compose.yml"):
+            with self.subTest(path=path):
+                self.assertIn("python_unit", runs(path))
 
     def test_node_storage_runs_the_storage_legs_only(self) -> None:
         self.assertEqual(runs("backend/nodejs/apps/src/modules/storage/storage.service.ts") & MATRIX, {"matrix_storage"})

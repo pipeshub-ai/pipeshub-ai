@@ -180,22 +180,25 @@ export class PostgresCacheService implements ICacheService {
     }
   }
 
-  async increment(key: string, options: CacheOptions = {}): Promise<number> {
+  async increment(
+    key: string,
+    options: CacheOptions & { by?: number } = {},
+  ): Promise<number> {
     try {
       const ttl = options.ttl ?? null;
       const r = await this.unit(true, (tx) =>
         tx.query<{ value: string }>(
-          // INCR (an expired counter starts again at 1), then EXPIRE when a ttl is given; without one an existing expiry stays,
+          // INCRBY (an expired counter starts again), then EXPIRE when a ttl is given; without one an existing expiry stays,
           // as INCR alone keeps it. A value that is not an integer fails, as INCR does.
           `/* pipeshub:cache.incr */ INSERT INTO platform.cache_entries AS c (key, value, expires_at, updated_at)
-           VALUES ($1, '1', CASE WHEN $2::double precision IS NULL THEN NULL ELSE now() + make_interval(secs => $2::double precision) END, now())
+           VALUES ($1, $3::bigint::text, CASE WHEN $2::double precision IS NULL THEN NULL ELSE now() + make_interval(secs => $2::double precision) END, now())
            ON CONFLICT (key) DO UPDATE SET
-             value = CASE WHEN c.expires_at <= now() THEN '1' ELSE (c.value::bigint + 1)::text END,
+             value = CASE WHEN c.expires_at <= now() THEN excluded.value ELSE (c.value::bigint + $3::bigint)::text END,
              expires_at = CASE WHEN $2::double precision IS NOT NULL THEN excluded.expires_at
                                WHEN c.expires_at <= now() THEN NULL ELSE c.expires_at END,
              updated_at = now()
            RETURNING value`,
-          [this.buildKey(key, options.namespace), ttl],
+          [this.buildKey(key, options.namespace), ttl, options.by ?? 1],
         ),
       );
       return Number(r.rows[0]?.value);

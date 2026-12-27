@@ -24,6 +24,7 @@ from app.sources.client.smb.errors import describe, is_sign_in_refusal, nt_statu
 from app.sources.client.smb.share_enum import enumerate_shares
 from app.utils.url_fetcher import (
     HostCheckError,
+    announce_refused,
     check_addresses,
     literal_ip,
     public_address_refusal,
@@ -131,7 +132,9 @@ def dial_address(server: str, *, public_only: bool = False) -> str:
         a.ipv4_mapped if isinstance(a, ipaddress.IPv6Address) and a.ipv4_mapped is not None else a
         for a in addresses
     ]
-    if any(a.is_loopback or a.is_unspecified or a.is_multicast for a in plain):
+    refused = next((a for a in plain if a.is_loopback or a.is_unspecified or a.is_multicast), None)
+    if refused is not None:
+        announce_refused(refused)
         raise NetworkShareAuthError(refusal or (
             f"The SMB server address {server} is not allowed: loopback, link-local and multicast "
             "addresses cannot be used."

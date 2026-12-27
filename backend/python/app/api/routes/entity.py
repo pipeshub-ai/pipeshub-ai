@@ -1,11 +1,17 @@
 import re
 import uuid
 from collections.abc import Collection, Iterable, Mapping
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 
 from app.agents.capability_sync import sync_capabilities
 from app.api.middlewares.auth import (
@@ -14,7 +20,7 @@ from app.api.middlewares.auth import (
     service_token_org,
 )
 from app.api.middlewares.caller_role import fetch_caller_role
-from app.api.request_body import json_object
+from app.api.request_body import json_object, read_json_object
 from app.api.routes.control_plane_directory import directory_events
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
@@ -29,6 +35,7 @@ from app.harness.memory_graph import MAX_PAGE as CHAT_NODE_PAGE
 from app.harness.memory_graph import ChatNode, MemoryGraph
 from app.services.cache.invalidation_hooks import (
     notify_connector_sync_completed,
+    notify_kb_records_changed,
     notify_principals_changed,
 )
 from app.services.graph_db.user_email_identity import GraphUserEmailConflictError
@@ -353,7 +360,6 @@ async def create_team(request: Request) -> JSONResponse:
     logger = services["logger"]
 
     body_dict = json_object(await request.body())
-    logger.info(f"Creating team: {body_dict}")
 
     user_info = {
         "userId": request.state.user.get("userId"),
@@ -384,7 +390,6 @@ async def create_team(request: Request) -> JSONResponse:
         role = body_dict.get("role", "READER")
         user_roles = [{"userId": uid, "role": role} for uid in body_dict.get("userIds", [])]
 
-    logger.info(f"Creating team with users: body_dict: {body_dict}")
     user_team_edges = []
     creator_key = user['_key']
     creator_mongo_id = user_info.get("userId")
@@ -435,7 +440,8 @@ async def create_team(request: Request) -> JSONResponse:
             "createdAtTimestamp": get_epoch_timestamp_in_ms(),
             "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
         })
-    logger.info(f"User team edges: {user_team_edges}")
+    # Counts only, as update_team: the body holds the team's name, its description and people's ids.
+    logger.info("Creating team %s with %d members", team_key, len(user_team_edges))
 
     async def write_team(tx_store: "TransactionStore") -> None:
         if not await tx_store.batch_upsert_nodes([team_body], CollectionNames.TEAMS.value):
@@ -455,7 +461,7 @@ async def create_team(request: Request) -> JSONResponse:
     finally:
         # Membership edges decide what people can read; the viewer-scope cache version moves with them.
         await _principals_changed([creator_mongo_id, *member_mongo_ids])
-    logger.info(f"Team created successfully: {team_body}")
+    logger.info("Team %s created", team_key)
 
     # The team is committed by now. The providers answer None to a failed read, and
     # any error response makes the dashboard say "try again", which would create
@@ -1210,10 +1216,66 @@ async def erase_personal_instances_route(request: Request, body: PersonalInstanc
     return JSONResponse(status_code=200, content=erased)
 
 
+class ProjectAccessLimitRequest(BaseModel):
+    """The most a project gives on its file collection: its people and its teams, each with a role. All required, no org.
+
+    ``ownerGone``: the owner can't be given the files now, as they are gone or deactivated, so no other owner is kept for them."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    collectionId: str = Field(min_length=1, max_length=128)
+    users: dict[str, Literal["OWNER", "WRITER", "READER"]]
+    teams: dict[str, Literal["WRITER", "READER"]]
+    ownerGone: bool = False
+
+    @field_validator("users")
+    @classmethod
+    def _one_owner(cls, users: dict[str, str]) -> dict[str, str]:
+        if list(users.values()).count("OWNER") != 1 or "" in users:
+            raise ValueError("a project has one owner")
+        return users
+
+
+@router.post(
+    "/internal/project-access/limit",
+    # The scope Node ends a removed principal's access with: this route, too, can only take access away.
+    dependencies=[Depends(require_service_token(TokenScopes.PRINCIPAL_ERASE))],
+)
+async def limit_project_access_route(request: Request) -> JSONResponse:
+    """Bring the grants on a project's file collection down to what the project gives; it never adds one or raises a role.
+
+    Node's background check calls it, for people who don't have to be signed in or active. The org is the token's, never the
+    body's: a collection of another org, or one that holds no project's files, answers as a missing one. A body that doesn't say
+    who may open the files is refused: it never means nobody or everybody.
+    """
+    services = await get_services(request)
+    logger = services["logger"]
+    org_id = service_token_org(request.state.user)
+    try:
+        body = ProjectAccessLimitRequest.model_validate(await read_json_object(request))
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail="The body must name the collection, its people with their roles and its teams") from e
+    # An owner who is gone keeps what lower role they hold.
+    users = {u: "WRITER" if body.ownerGone and role == "OWNER" else role for u, role in body.users.items()}
+    try:
+        limited = await services["graph_provider"].limit_project_files_access(body.collectionId, org_id, users, body.teams)
+    except Exception as e:
+        logger.error("project_access.limit_failed orgId=%s errorType=%s", org_id, type(e).__name__)
+        raise HTTPException(status_code=503, detail="The access could not be limited yet; try again") from e
+    if limited is None:
+        # Not a 404, which a service without this route answers too.
+        return JSONResponse(status_code=200, content={"found": False})
+    if limited["closed"] or limited["lowered"]:
+        await notify_kb_records_changed(body.collectionId, scope_org=org_id)
+        logger.info("project_access.limited orgId=%s closed=%d lowered=%d", org_id, limited["closed"], limited["lowered"])
+    return JSONResponse(status_code=200, content={"found": True, **limited})
+
+
 class ProjectAccessEndRequest(BaseModel):
     """Whose own access to project files ends, the collections of the projects that stay theirs, and whether the account
     is about to come back. Those have no default: a caller that could not tell must not have an owner's access taken. What
-    was given at ``givenBefore`` (epoch ms) or later stays."""
+    was given at ``givenBefore`` (epoch ms) or later stays. With ``only`` it ends on those collections alone, an empty list
+    being none."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -1221,6 +1283,7 @@ class ProjectAccessEndRequest(BaseModel):
     keep: list[str]
     restore: bool
     givenBefore: int | None = Field(default=None, gt=0)
+    only: list[str] | None = None
 
 
 class ProjectAccessTaken(BaseModel):
@@ -1258,7 +1321,7 @@ async def end_project_access_route(request: Request, body: ProjectAccessEndReque
     try:
         taken = await end_project_file_access(
             services["graph_provider"], request.app.container.config_service(), org_id, body.userId, keep=body.keep,
-            restore=body.restore, given_before=body.givenBefore,
+            restore=body.restore, given_before=body.givenBefore, only=body.only,
         )
     except Exception as e:
         logger.error("project_access.end_failed orgId=%s userId=%s errorType=%s", org_id, body.userId, type(e).__name__)

@@ -52,6 +52,7 @@ from app.exceptions.fastapi_responses import Status
 from app.models.work_state import StateCategory
 from app.modules.agents.privacy.ledger import note_shown, note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
+from app.modules.attributes.definition import AttributeType
 from app.modules.pipeline.first_use import classify_on_first_use_later
 from app.modules.retrieval.entity_permissions import (
     NAME_LOOKUP_MIN_SECONDS,
@@ -73,8 +74,11 @@ from app.modules.retrieval.record_query.engine import (
     NO_PERSON_ID,
     SELF_ID,
     QueryNotRunnable,
+    is_archived,
+    leaves_out_archived,
     row_view,
     run_record_query,
+    split_archived,
     without_people,
 )
 from app.modules.retrieval.record_query.evaluate import (
@@ -108,6 +112,8 @@ from app.modules.retrieval.record_query.policy import (
     ROLE_NOT_WRITTEN,
     STOPPED_BEFORE_ANY_MSG,
     TOP_GROUPS_CAPPED,
+    WORDS_ONLY_RANKING,
+    archived_not_listed,
 )
 from app.modules.retrieval.record_query.recall import (
     MAX_POSSIBLE_SHOWN,
@@ -118,6 +124,7 @@ from app.modules.retrieval.record_query.recall import (
 )
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
 from app.modules.retrieval.record_query.text_step import (
+    TEXT_EMBED_WAIT_SECONDS,
     Hits,
     Match,
     RankedWithin,
@@ -144,7 +151,7 @@ from app.utils.record_access import knowledge_user_id_of
 from harness_core.deadline import extra_s
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
 
     from app.modules.agents.qna.chat_state import ChatState
     from app.modules.retrieval.entity_permissions import EntityAccessContext
@@ -207,6 +214,16 @@ RANKED_IN_TOP_PASSAGES = (
 )
 RANKED_IN_SCOPE = (
     'No filter: ranked by relevance to "{about}" among the records you can open; this is not a count. To count, name a '
+    "condition (source, type, project, date)."
+)
+# The same three for a ranking by the question's words alone (``WORDS_ONLY``): never called relevance.
+WORDS_IN_FILTER = 'Ranked by the words of "{about}" among every match (an order, not a count):'
+WORDS_IN_TOP_PASSAGES = (
+    'Ranked among the passages that best match the words of "{about}" that you can read, matches only (an order over part of '
+    "the matches, not a count; a narrower filter ranks every match):"
+)
+WORDS_IN_SCOPE = (
+    'No filter: ranked by the words of "{about}" among the records you can open; this is not a count. To count, name a '
     "condition (source, type, project, date)."
 )
 NARROW_TO_RANK = (
@@ -352,13 +369,13 @@ async def execute_find_records(
     query.anchor_time(anchor)
     if query.text is not None and not query.where and not sources:
         return await _text_only(state, query)
-    # Every answer from here on may tell of records it does not list: totals, groups, values, who a name is.
-    note_unnamed(state)
     _resolve_ids(query, state)
     by_id = _names_by_id(conditions)
     qid = uuid.uuid4().hex[:12]
     try:
         context = await load_entity_access_context(state)
+        # Every answer from here on may tell of records it does not list: totals, groups, values, who a name is.
+        note_unnamed(state)
         refused, people = await resolve_person_names(state, context, query)
         if refused:
             return True, refused
@@ -436,7 +453,7 @@ async def execute_find_records(
         result.page_stopped = False
     recall = None if _no_recall(query) else await finish_recall(
         state["graph_provider"], context, result, recall_task, correlation_id=qid,
-        people_and_companies=policy.people_and_companies,
+        people_and_companies=policy.people_and_companies, attributes=binding,
     )
     if result.not_classified and state.get("config_service") is not None:
         # As a search does: records this query met that wait for classification
@@ -456,7 +473,7 @@ async def execute_find_records(
     judged = None
     if shown and judge_module.JUDGE_ENABLED:
         try:
-            judged = await _judge(state, query, people, names, shown, passages, qid, context.app_names)
+            judged = await _judge(state, query, people, names, shown, passages, qid, context.app_names, binding)
         except Exception as exc:  # the judge is advisory: its failure never fails the call
             logger.warning("record query %s judge: did not run (%s)", qid, type(exc).__name__)
             judged = JudgeOutcome(error=type(exc).__name__)
@@ -542,17 +559,23 @@ class _TextSearcher:
     async def count_points(self, virtual_record_ids: list[str]) -> int:
         return await self.retrieval.count_record_points(self.org_id, self.user_id, virtual_record_ids)
 
-    async def hybrid(self, query: str, virtual_record_ids: list[str] | None, *, exact: bool, limit: int) -> Hits:
+    async def hybrid(
+        self, query: str, virtual_record_ids: list[str] | None, *, exact: bool, limit: int,
+        dense_by: float | None = None,
+    ) -> Hits:
         turn: dict[str, Any] = {} if virtual_record_ids is not None else {
             "time_range": self.time_range, "people_self_user_id": self.self_user_id,
         }
         groups = {**self.groups, **(self.people if virtual_record_ids is None else {})}
         found = await self.retrieval.search_with_filters(
             queries=[query], org_id=self.org_id, user_id=self.user_id, limit=limit, filter_groups=groups,
-            virtual_record_ids_from_tool=virtual_record_ids, exact=exact, **turn,
+            virtual_record_ids_from_tool=virtual_record_ids, exact=exact, dense_wait_seconds=TEXT_EMBED_WAIT_SECONDS,
+            dense_by=dense_by, **turn,
         )
         if not isinstance(found, dict):
             return Hits([], "failed")
+        if found.get("denseLate"):
+            return Hits([], "timeout")
         if refused := found.get("exactRefused"):
             # Only "more points than the exact scan reads" says anything about the size; busy or unsupported is no ranking.
             return Hits([], {EXACT_TOO_MANY: "refused", EXACT_BUSY: "busy"}.get(refused, "failed"))
@@ -565,7 +588,7 @@ class _TextSearcher:
             meta = (hit.get("metadata") or {}) if isinstance(hit, dict) else {}
             if meta.get("recordId") or meta.get("virtualRecordId"):
                 pairs.append((str(meta.get("recordId") or ""), str(meta.get("virtualRecordId") or "")))
-        return Hits(pairs)
+        return Hits(pairs, words_only=bool(found.get("sparseOnly")))
 
     async def lexical(self, word: str, virtual_record_ids: list[str] | None) -> LexicalSearchResult:
         if virtual_record_ids is None and (self.people or self.time_range):
@@ -647,12 +670,21 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
     except RuntimeError:
         outcome = TextOutcome(TextStep.DID_NOT_RUN, reason="failed")
     else:
-        outcome = await run_text_step(query.text, None, searcher, limit=_ranked_limit(query), correlation_id=qid)
-    records = await _records_by_id(state, context, outcome.ranked)
+        keep = _phrase_holders_shown(state, context) if leaves_out_archived(query) else None
+        outcome = await run_text_step(query.text, None, searcher, limit=_ranked_limit(query), correlation_id=qid,
+                                      keep_holders=keep)
+    try:
+        records = await _records_by_id(state, context, outcome.ranked)
+    except Exception:  # without the rows the archived ones cannot be told apart, so nothing is listed
+        logger.warning("find_records text rows: read failed", exc_info=True)
+        return False, LOOKUP_FAILED_MSG
     # The policy the main query applies: a request without people and companies shows neither, whichever path ran.
     people = knowledge_graph_policy_in(state).people_and_companies
-    rows = [row_view(records[i] if people else without_people(records[i]), context.app_names)
-            for i in outcome.ranked if i in records]
+    # Left out as the counted route leaves them out, after ranking so the order is search's.
+    listed, archived = split_archived(query, [records[i] for i in outcome.ranked if i in records])
+    if archived:
+        result.notes.append(archived_not_listed([str(r.get("recordType") or "") for r in archived]))
+    rows = [row_view(r if people else without_people(r), context.app_names) for r in listed]
     _keep_outcome(result, outcome, rows)
     if outcome.contains:
         note_unnamed(state)  # how many records hold a phrase, those not listed too
@@ -668,20 +700,31 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
 
 async def _records_by_id(state: ChatState, context: EntityAccessContext, ids: list[str]) -> dict[str, dict[str, Any]]:
     """The rows of records search returned, read as the record query reads rows. The search checked them, and they
-    pass the access check again here: a record fact is read only with its proof. A failed check raises."""
+    pass the access check again here: a record fact is read only with its proof. A failed check or read raises: a
+    record listed without its row could be one the answer leaves out."""
     if not ids:
         return {}
     proof = await admit(state["graph_provider"], context, ids)
     if not proof.ids:
         return {}
-    try:
-        rows = await state["graph_provider"].get_record_query_rows(context.org_id, admitted=proof, pushdown={})
-    except Exception:  # the ranking stands without rows; they are listed by id
-        logger.warning("find_records text rows: read failed", exc_info=True)
-        # Only the records the check admitted now: one whose grant left since the search is never listed.
-        admitted = set(proof.ids)
-        return {i: {"_key": i} for i in ids if i in admitted}
+    rows = await state["graph_provider"].get_record_query_rows(context.org_id, admitted=proof, pushdown={})
     return {str(r["_key"]): r for r in rows}
+
+
+def _phrase_holders_shown(state: ChatState, context: EntityAccessContext) -> Callable[[set[str]], Awaitable[set[str]]]:
+    """For a phrase counted over the user's scope: of the virtual records holding it, those held by a live record the user
+    can open that the answer does not leave out as archived. A text whose only readable holders are archived is not counted,
+    as the ranking does not list them."""
+    graph = state["graph_provider"]
+
+    async def keep(virtual_record_ids: set[str]) -> set[str]:
+        holders = await graph.get_virtual_record_holders(sorted(virtual_record_ids), context.org_id)
+        ids = sorted({str(h["id"]) for held in holders.values() for h in held if not h.get("isDeleted")})
+        rows = await _records_by_id(state, context, ids)
+        shown = {i for i, row in rows.items() if not is_archived(row)}
+        return {v for v, held in holders.items() if any(str(h["id"]) in shown for h in held)}
+
+    return keep
 
 
 def _asks_for_caller(query: RecordQuery) -> bool:
@@ -807,9 +850,16 @@ def _search(
     return search
 
 
-def _judge_conditions(query: RecordQuery, people: Mapping[str, str], names: Mapping[str, str]) -> str:
-    """The conditions as find_records echoes them, with the names of the ids they hold."""
-    applied = _applied(query)
+def _judge_conditions(
+    query: RecordQuery, people: Mapping[str, str], names: Mapping[str, str], binding: attr.AttributeBinding | None,
+    rows: Iterable[Mapping[str, Any]] = (),
+) -> str:
+    """The conditions with the names of the ids they hold, for the judge of ``rows``."""
+    held: dict[str, set[str]] = {}
+    for row in rows:
+        for key, value in (row.get(attr.VALUES) or {}).items():
+            held.setdefault(key, set()).update(map(str, value) if isinstance(value, list) else [str(value)])
+    applied = _applied(query, binding, judged_beside=held)
     named = [f"{i} is {n}" for i, n in names.items() if i and f'"{i}"' in applied]
     named += [f'person "{asked}" is {label}' for asked, label in people.items()]
     return applied + (" (" + "; ".join(named) + ")" if named else "")
@@ -818,6 +868,7 @@ def _judge_conditions(query: RecordQuery, people: Mapping[str, str], names: Mapp
 async def _judge(
     state: ChatState, query: RecordQuery, people: Mapping[str, str], names: Mapping[str, str], shown: list[dict[str, Any]],
     passages: Mapping[str, list[str]], correlation_id: str, app_names: Mapping[str, str] | None = None,
+    binding: attr.AttributeBinding | None = None,
 ) -> JudgeOutcome:
     """The judge over ``shown``, possible matches the access check admitted:
     only their own passages from the user's search are sent."""
@@ -828,7 +879,8 @@ async def _judge(
         key = str(row.get("_key") or "")
         own = passages.get(_passage_key(key)) or passages.get(
             _passage_key(virtual_id=str(row.get("virtualRecordId") or ""))) or []
-        known = {k: v for k, v in row_view(row, app_names).items() if k != "record_id"}
+        # The judge reads a row as the answer shows it: enum options by label, never their stored ids.
+        known = {k: v for k, v in _with_attributes(row_view(row, app_names), binding).items() if k != "record_id"}
         candidates.append(Candidate(key, known, judge_module.bounded_passages(own)))
 
     async def model() -> Any:  # noqa: ANN401
@@ -841,7 +893,7 @@ async def _judge(
     except Exception:  # tracing never blocks the judge
         callbacks = []
     return await judge_module.judge(
-        model, _judge_conditions(query, people, names), candidates, correlation_id=correlation_id,
+        model, _judge_conditions(query, people, names, binding, shown), candidates, correlation_id=correlation_id,
         on_llm_usage=llm_usage_reporter(state, judge_module.USAGE_SOURCE), callbacks=callbacks,
     )
 
@@ -947,8 +999,29 @@ async def resolve_person_names(
     return None, labels
 
 
-def _applied(query: RecordQuery) -> str:
-    return json.dumps(query.model_dump(mode="json", by_alias=True, exclude_none=True)["where"], separators=(",", ":"))
+def _applied(
+    query: RecordQuery, binding: attr.AttributeBinding | None, *, judged_beside: Mapping[str, set[str]] | None = None,
+) -> str:
+    """The conditions as the engine runs them. An enum option stays in the asker's own words: naming the option of an id
+    they sent would tell them a name that no record they can read need hold, and a label two options share would not say
+    which was counted. ``judged_beside``: for the judge of rows holding those options (``attributes.judged_words``)."""
+    where = query.model_dump(mode="json", by_alias=True, exclude_none=True)["where"]
+    definitions = binding.definitions if binding is not None else {}
+    asked = {key: iter(words) for key, words in binding.asked.items()} if binding is not None else {}
+
+    def shown(node: Any) -> Any:  # noqa: ANN401 - a condition, a list of them, or a scalar
+        if isinstance(node, list):
+            return [shown(n) for n in node]
+        if not isinstance(node, dict):
+            return node
+        out = {k: shown(v) for k, v in node.items()}
+        d = definitions.get(str(node.get("field")))
+        if d is not None and d.type is AttributeType.ENUM and isinstance(node.get("in"), list):
+            words = next(asked.get(d.key, iter(())), node["in"])
+            out["in"] = list(words) if judged_beside is None else attr.judged_words(d, words, judged_beside.get(d.key, ()))
+        return out
+
+    return json.dumps(shown(where), ensure_ascii=False, separators=(",", ":"))
 
 
 def _number(value: float) -> str:
@@ -1012,7 +1085,7 @@ def render(
         # Every figure below counts only the sources the conversation is limited to.
         lines.append(scope_note)
     if query.where:
-        lines.append(f"Conditions as applied: {_applied(query)}")
+        lines.append(f"Conditions as applied: {_applied(query, attributes)}")
     if attributes is not None:
         lines += [f"Attribute {key} is {d.label} ({d.type.value})" for key, d in attributes.definitions.items()
                   if key not in query.describe]
@@ -1105,7 +1178,7 @@ def render(
             ", ".join(f"{g.key} ({g.count})" for g in values) or "none"))
     lines += attribute_lines or []
     if query.text is not None:
-        lines += _text_lines(query, result, cite_refs, shortener)
+        lines += _text_lines(query, result, cite_refs, shortener, attributes)
     if result.rows:
         start = result.offset
         order = "" if query.sort == NEWEST else f", {query.sort}"
@@ -1119,9 +1192,7 @@ def render(
         if cited:
             lines.append(CITE_NOTE.format(ref=cited[0]))
         for row in result.rows[:_TOP_ROWS_SHOWN_AS_IDS]:
-            shown = dict(row)
-            if shown.get("attributes"):
-                shown["attributes"] = _attribute_view(shown["attributes"], attributes)
+            shown = _with_attributes(row, attributes)
             if shown.get("record_id") in cite_refs:
                 shown["cite"] = cite_refs[shown["record_id"]]
             if shortener is not None and shown.get("record_id"):
@@ -1133,15 +1204,22 @@ def render(
     elif result.next_cursor:
         lines.append(f'More records: call again with the same arguments and cursor="{result.next_cursor}".')
     if recall is not None:
-        lines += _recall_lines(recall, possible or [], cite_refs, shortener, judged)
+        lines += _recall_lines(recall, possible or [], cite_refs, shortener, judged, attributes)
     elif query.cursor:
         lines.append(RECALL_ON_FIRST_PAGE)
     return "\n".join(lines)
 
 
+def _with_attributes(row: dict[str, Any], binding: attr.AttributeBinding | None) -> dict[str, Any]:
+    shown = dict(row)
+    if shown.get("attributes"):
+        shown["attributes"] = _attribute_view(shown["attributes"], binding)
+    return shown
+
+
 def _attribute_view(values: Mapping[str, Any], binding: attr.AttributeBinding | None) -> dict[str, Any]:
-    """A row's attribute values by label, dates as days. Labels are not unique: two keys that share one are each
-    shown with their key, so neither value replaces the other."""
+    """A row's attribute values by label, enum options by label (``attributes.shown_value``), dates as days. Labels
+    are not unique: two keys that share one are each shown with their key, so neither value replaces the other."""
     bound = [(key, value, binding.definitions[key]) for key, value in values.items()
              if binding is not None and key in binding.definitions]
     labels = Counter(d.label for _, _, d in bound)
@@ -1149,12 +1227,16 @@ def _attribute_view(values: Mapping[str, Any], binding: attr.AttributeBinding | 
     for key, value, d in bound:
         is_day = d.type.value == "date" and isinstance(value, (int, float))
         name = d.label if labels[d.label] == 1 else f"{d.label} ({key})"
-        out[name] = dt.datetime.fromtimestamp(value / 1000, tz=dt.UTC).date().isoformat() if is_day else value
+        out[name] = (dt.datetime.fromtimestamp(value / 1000, tz=dt.UTC).date().isoformat() if is_day
+                     else attr.shown_value(d, value))
     return out
 
 
-def _listed(row: dict[str, Any], cite_refs: Mapping[str, str], shortener: Any) -> str:  # noqa: ANN401
-    shown = dict(row)
+def _listed(
+    row: dict[str, Any], cite_refs: Mapping[str, str], shortener: Any,  # noqa: ANN401
+    binding: attr.AttributeBinding | None = None,
+) -> str:
+    shown = _with_attributes(row, binding)
     if shown.get("record_id") in cite_refs:
         shown["cite"] = cite_refs[shown["record_id"]]
     if shortener is not None and shown.get("record_id"):
@@ -1173,6 +1255,7 @@ def _not_searchable_why(result: RecordQueryResult) -> str:
 
 def _text_lines(
     query: RecordQuery, result: RecordQueryResult, cite_refs: Mapping[str, str], shortener: Any,  # noqa: ANN401
+    binding: attr.AttributeBinding | None = None,
 ) -> list[str]:
     """The text step's lines, each with its fixed label: a ranking is an order and never a count; a phrase count is a text test."""
     text = query.text
@@ -1194,10 +1277,16 @@ def _text_lines(
     elif result.text_step == TextStep.NARROW_TO_RANK.value:
         lines.append(NARROW_TO_RANK.format(about=about))
     elif about:
-        header = {RankedWithin.FILTER.value: RANKED_IN_FILTER, RankedWithin.TOP_PASSAGES.value: RANKED_IN_TOP_PASSAGES,
-                  RankedWithin.SCOPE.value: RANKED_IN_SCOPE}.get(result.ranked_within or "", RANKED_IN_FILTER)
+        words_only = result.text_step == TextStep.WORDS_ONLY.value
+        in_filter, in_top_passages, in_scope = (
+            (WORDS_IN_FILTER, WORDS_IN_TOP_PASSAGES, WORDS_IN_SCOPE) if words_only
+            else (RANKED_IN_FILTER, RANKED_IN_TOP_PASSAGES, RANKED_IN_SCOPE))
+        header = {RankedWithin.TOP_PASSAGES.value: in_top_passages,
+                  RankedWithin.SCOPE.value: in_scope}.get(result.ranked_within or "", in_filter)
+        if words_only:
+            lines.append(WORDS_ONLY_RANKING)
         lines.append(header.format(about=about) + ("" if result.ranked else " none."))
-        lines += [_listed(row, cite_refs, shortener) for row in result.ranked]
+        lines += [_listed(row, cite_refs, shortener, binding) for row in result.ranked]
     scope = ("records you can open" if not query.where
              else f"among the {searchable} matches searchable by text" if unsearchable else "matches")
     for found in result.contains:
@@ -1213,12 +1302,12 @@ def render_text_only(
     cite_refs: Mapping[str, str] | None = None, scope_note: str = "",
 ) -> str:
     lines = [scope_note] if scope_note else []
-    return "\n".join(lines + _text_lines(query, result, cite_refs or {}, shortener))
+    return "\n".join(lines + _text_lines(query, result, cite_refs or {}, shortener) + result.notes)
 
 
 def _recall_lines(
     recall: RecallCheck, possible: list[dict[str, Any]], cite_refs: Mapping[str, str], shortener: Any,  # noqa: ANN401
-    judged: JudgeOutcome | None = None,
+    judged: JudgeOutcome | None = None, binding: attr.AttributeBinding | None = None,
 ) -> list[str]:
     if recall.failed:
         return [RECALL_DID_NOT_RUN]
@@ -1228,7 +1317,7 @@ def _recall_lines(
         return []
 
     def listed(row: dict[str, Any]) -> str:
-        shown = dict(row)
+        shown = _with_attributes(row, binding)
         verdict = judged.verdicts.get(str(row.get("record_id"))) if judged is not None and judged.ran else None
         if verdict is not None and verdict.quote:
             shown["judge_quote"] = verdict.quote

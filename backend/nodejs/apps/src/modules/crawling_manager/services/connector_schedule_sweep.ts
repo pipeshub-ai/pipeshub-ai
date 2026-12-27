@@ -11,9 +11,14 @@ import {
   runWithRequestContext,
   newSystemRoot,
 } from '../../../libs/context/request-context';
+import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { CrawlingSchedulerService } from './crawling_service';
-import { crawlingQueuePrefix, crawlingRedisProvider } from './crawling_queue';
+import {
+  crawlingQueuePrefix,
+  crawlingRedisProvider,
+  jobStoreErrorListener,
+} from './crawling_queue';
 import { reconcileConnectorSchedule } from './connector_schedule_orchestrator';
 import * as scheduledConnectorsClient from '../utils/scheduled_connectors_client';
 
@@ -22,6 +27,9 @@ export const SWEEP_QUEUE_NAME = 'connector-schedule-sweep';
 const SWEEP_JOB_NAME = 'sweep';
 const SWEEP_STARTUP_JOB_ID = 'sweep-startup';
 const DEFAULT_SWEEP_INTERVAL_MINUTES = 15;
+// How BullMQ's worker begins the plain Error it emits when it could not add a repeatable job's next run.
+const NEXT_RUN_NOT_SCHEDULED =
+  'Failed to add repeatable job for next iteration';
 // The startup sweep runs while the connector service may still be starting (one container starts both),
 // so its listing is retried for about three minutes, like the scheduled-jobs backfill.
 const STARTUP_LISTING_ATTEMPTS = 10;
@@ -99,11 +107,14 @@ export class ConnectorScheduleSweepService {
           concurrency: 1,
         });
         // an emitted 'error' with no listener would crash the process on a transient database error
-        worker.on('error', (e: unknown) => {
-          this.logger.error('connector schedule sweep worker error', {
-            error: e,
-          });
-        });
+        worker.on(
+          'error',
+          jobStoreErrorListener((level, error) => {
+            this.logger[level]('connector schedule sweep worker error', {
+              error,
+            });
+          }),
+        );
         this.worker = worker;
         await queue.upsertJobScheduler(
           SWEEP_JOB_NAME,
@@ -127,30 +138,37 @@ export class ConnectorScheduleSweepService {
       }
       const provider = crawlingRedisProvider(this.redisConfig);
       const prefix = crawlingQueuePrefix(provider);
+      const queueClient = provider.createClient({ blocking: true });
+      const workerClient = provider.createClient({ blocking: true });
       this.queue = new Queue(SWEEP_QUEUE_NAME, {
-        connection: provider.createClient({ blocking: true }),
+        connection: queueClient,
         prefix,
         defaultJobOptions: { removeOnComplete: 10, removeOnFail: 10 },
       });
       this.worker = new Worker(SWEEP_QUEUE_NAME, run, {
-        connection: provider.createClient({ blocking: true }),
+        connection: workerClient,
         prefix,
         concurrency: 1,
       });
       // BullMQ emits 'error' asynchronously; without a listener Node treats it as uncaught.
-      const logAsyncError = (message: string) => (error: unknown) => {
-        this.logger.error(message, {
-          error,
-        });
-      };
-      this.queue.on(
-        'error',
-        logAsyncError('Connector schedule sweep queue error'),
-      );
-      this.worker.on(
-        'error',
-        logAsyncError('Connector schedule sweep worker error'),
-      );
+      // The Redis client reconnects by itself, and every failed attempt is one of these events.
+      const onQueueError = jobStoreErrorListener((level, error) => {
+        this.logger[level]('Connector schedule sweep queue error', { error });
+      });
+      const onWorkerError = jobStoreErrorListener((level, error) => {
+        this.logger[level]('Connector schedule sweep worker error', { error });
+      });
+      queueClient.on('ready', onQueueError.recovered);
+      workerClient.on('ready', onWorkerError.recovered);
+      this.queue.on('error', onQueueError);
+      this.worker.on('error', (error) => {
+        // Not a reconnect attempt: the next sweep was not scheduled, and nothing retries that.
+        if (error.message.startsWith(NEXT_RUN_NOT_SCHEDULED)) {
+          this.logger.error('Connector schedule sweep worker error', { error });
+          return;
+        }
+        onWorkerError(error);
+      });
 
       // Idempotent across replicas and restarts; a changed interval replaces the old one.
       await this.queue.upsertJobScheduler(
@@ -273,9 +291,16 @@ export class ConnectorScheduleSweepService {
         ),
       );
     } catch (error) {
-      this.logger.error('Connector schedule sweep aborted; nothing changed', {
-        error,
-      });
+      // The listing carries a token this server minted: a refusal is our configuration, not somebody's expired sign-in.
+      const { status } = error as { status?: unknown };
+      const errorClass =
+        status === 401 || status === 403
+          ? 'misconfigured'
+          : classifyError(error);
+      this.logger[levelFor(errorClass)](
+        'Connector schedule sweep aborted; nothing changed',
+        { error_class: errorClass, error },
+      );
       summary.aborted = true;
       return finish();
     }

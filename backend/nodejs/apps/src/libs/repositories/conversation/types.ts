@@ -64,6 +64,8 @@ export interface SessionErrorDto {
   messageId?: string;
   stack?: string;
   metadata?: Map<string, unknown> | Record<string, unknown>;
+  /** Who asked the run that failed; absent on failures saved before it was recorded. */
+  requestedBy?: string;
 }
 
 /** A session row. `sessionType`, `nextSeq` and `activeRunId` are internal and never read through here except where noted. */
@@ -298,22 +300,31 @@ export interface ConversationListQuery extends ConversationListPart {
   editionSelect?: string;
 }
 
+/** How much a content search reads: sessions, answers in all, and the newest answers of one session. */
+export interface ContentSearchLimits {
+  sessions: number;
+  answers: number;
+  answersPerSession: number;
+}
+
+/** An answer whose stored text matches a search, by its place: its text is read for the reader check. */
+export interface MatchingAnswer {
+  _id: string;
+  sessionId: string;
+  seq: number;
+}
+
 /** Sessions of a list whose owner's own words match a search, and the answers the reader check decides on. */
 export interface ContentCandidates {
   /** Sessions where a question or note of the caller's matched, at most the limit. */
   sessionIds: string[];
   /** More sessions matched than the limit: older matches may be missing. */
   truncated: boolean;
-  /** The caller's newest matching answers (and failed answers) outside those sessions, for the reader check. */
-  answers: Array<{
-    _id: string;
-    sessionId: string;
-    messageType: string;
-    requestedBy?: string;
-    labelVer?: string;
-    content: string;
-    parts?: unknown[];
-  }>;
+  /**
+   * The caller's newest matching answers (and failed answers) outside those sessions, newest first and of each session
+   * its newest few (`answersPerSession`), for the reader check.
+   */
+  answers: MatchingAnswer[];
 }
 
 /** An access policy's own change to a session (an edition's archive for one member), in the document store's terms. */
@@ -363,7 +374,8 @@ export interface RowWriteOptions {
 
 /** A turn's terminal write to its session: only the fields present are written. */
 export interface TurnSessionPatch {
-  lastActivityAt: number;
+  /** Left out by a turn answered beside another run, whose sign of life it is. */
+  lastActivityAt?: number;
   /** The edited first question moves the title with it. */
   title?: string;
   status?: string;
@@ -407,8 +419,16 @@ export interface MessageLabelRow {
   labelVer?: string;
   provenance?: unknown;
   labelHistory?: unknown[];
+  /** What its run read (`IMessage.sourcesRead`). */
+  sourcesRead?: unknown;
+  /** What the earlier answers its run was given used (`IMessage.sourcesGiven`). */
+  sourcesGiven?: unknown;
+  /** A copy of another chat's row (`IMessage.copied`). */
+  copied?: boolean;
   requestedBy?: string;
   authorUserId?: string;
+  /** Who sent a collaborator's turn the harness wrote. */
+  senderId?: string;
   runId?: string;
   respondingAgentKey?: string;
   sharedFrom?: unknown;
@@ -423,6 +443,15 @@ export interface MessageLabelRow {
   answersCard?: string;
   /** The agents the row is kept to the users of (`IMessage.agentUsersOnly`). A store that keeps none leaves it out. */
   agentUsersOnly?: string[];
+}
+
+/** What the rule on an answer's own steps and list reads of it (`turnLabelMayLack`), and nothing else of it. */
+export interface RunStepsRow {
+  runId: string;
+  removed: boolean;
+  /** Each step's kind, tool and state, with its sub-steps; no text, arguments or results. */
+  parts?: unknown[];
+  sourcesRead?: unknown;
 }
 
 /**
@@ -556,7 +585,7 @@ export interface QuestionFiles {
   putBy: string | readonly FilePutBy[];
 }
 
-/** Whose words an edit gives a question, and what they ask it with; to put an earlier version back, its own. */
+/** Whose words an edit gives a question, and what they ask it with. */
 export interface QuestionWriter {
   userId: string;
   appliedFilters?: NewMessage['appliedFilters'];
@@ -718,6 +747,13 @@ export interface VisibleSummaryRow {
   agentKey?: string;
   projectId?: string;
   isArchived?: boolean;
+}
+
+/** The messages of a session from one place (`seq`) to another, both included. */
+export interface SessionPlaces {
+  sessionId: string;
+  fromSeq: number;
+  toSeq: number;
 }
 
 export interface ContentMatches {
@@ -1055,6 +1091,15 @@ export interface SessionStateDto extends ConversationStateDto {
   sessionType: 'chat' | 'agent' | null;
 }
 
+/** A session of a person who leaves. */
+export interface OwnedForHandover {
+  sessionId: string;
+  /** Someone else holds a share of it. */
+  shared: boolean;
+  /** The project whose people it is open to. */
+  projectId?: string;
+}
+
 export interface ConversationRepository {
   /** False when the store is not connected (unit tests); callers skip optional reads then. */
   isConnected(): boolean;
@@ -1217,7 +1262,7 @@ export interface ConversationRepository {
       parts: readonly ConversationListPart[];
     },
     escapedSearch: string,
-    limits: { sessions: number; answers: number },
+    limits: ContentSearchLimits,
   ): Promise<ContentCandidates>;
   /** The projection the conversation page needs, for what the user can see. */
   findVisibleSummary(q: SessionListQuery): Promise<SessionSummary | null>;
@@ -1320,11 +1365,11 @@ export interface ConversationRepository {
     projectIds: string[],
     scope?: ListScope,
   ): Promise<Map<string, number>>;
-  /** Compare models: the hidden branches of a chat that its owner started, oldest first. */
+  /** Compare models: the hidden branches of a chat that `userId` started, or anyone when not given, oldest first. */
   listBranches(
     orgId: string,
     parentId: string,
-    userId: string,
+    userId: string | undefined,
     tx?: Tx,
   ): Promise<ChatSessionDto[]>;
   /** Compare models: every branch the user started, in any chat, last touched before `beforeMs`. */
@@ -1494,12 +1539,13 @@ export interface ConversationRepository {
   ): Promise<number>;
   /**
    * Soft-deletes every live session the person owns, dated `deletedAt` (epoch ms), so the chat purge takes them once that
-   * is past the grace window. Returns how many changed.
+   * is past the grace window; those in `keep` stay. Returns how many changed.
    */
   softDeleteByOwner(
     orgId: string,
     userId: string,
     deletedAt: number,
+    keep?: readonly string[],
   ): Promise<number>;
   setProjectLink(
     scope: SessionScope,
@@ -1524,6 +1570,15 @@ export interface ConversationRepository {
   ): Promise<RunReservation | null>;
   releaseRun(r: RunReservation): Promise<void>;
   touchRun(id: string, runId?: string): Promise<void>;
+  /**
+   * Whether no run has taken the chat since this reservation did, and holds it to the end of the unit: a run that takes
+   * it waits, so what the unit writes beside this is written by the run that has the chat. Not so on a standalone
+   * MongoDB, which has no transactions.
+   */
+  holdRun(
+    r: Pick<RunReservation, 'sessionId' | 'runId'>,
+    tx?: Tx,
+  ): Promise<boolean>;
   /**
    * Sessions of every org still in progress whose last activity is between the two times (epoch ms), oldest first. Left
    * out: a durable session, which waits on a person for as long as they take and is closed by its own engine, and a
@@ -1602,12 +1657,13 @@ export interface ConversationRepository {
    * (omitted keeps the stored ones); stamped. A file the question did not have counts as put there by the editor. Mentions and seq stay. Null when the id is not a live question of that session.
    * With `writer`, somebody else's question in a chat that was handed over becomes theirs in the same write, with what
    * they ask it with; its files stay with whoever put them there. Any other question stays whose it is.
+   * `content` null leaves the words as they are stored.
    */
   updateUserQueryContent(
     messageId: string,
     orgId: string,
     sessionId: string,
-    content: string,
+    content: string | null,
     files?: QuestionFiles,
     tx?: Tx,
     writer?: QuestionWriter,
@@ -1631,6 +1687,12 @@ export interface ConversationRepository {
     tx?: Tx,
   ): Promise<MessageDto | null>;
   /**
+   * Records on an answer that stays that a failed try to generate it again carried out an action
+   * (`metadata.ranAction`): for as long as the answer is there, unlike the chat's list of failures, which keeps only
+   * the newest. Not stamped: neither its text nor who can read it changes.
+   */
+  markAnswerActed(messageId: string, orgId: string, tx?: Tx): Promise<void>;
+  /**
    * Messages of the org by id, in any of its chats and removed ones included, with their labels: for the
    * reader check only. Ids that are not messages of the org are left out.
    */
@@ -1649,6 +1711,12 @@ export interface ConversationRepository {
     sessionIds: string[],
     runIds: string[],
   ): Promise<MessageLabelRow[]>;
+  /** The answers and errors these runs wrote in a chat of the org, removed ones included, by their current version. */
+  listStepsOfRuns(
+    orgId: string,
+    sessionId: string,
+    runIds: string[],
+  ): Promise<RunStepsRow[]>;
   /**
    * The stored closures of answer versions of the org, by key (`rowId@ver`); a key with none is left out. For the reader
    * check only. A store that keeps no closures finds none, and the reader check makes them on every read.
@@ -1712,10 +1780,13 @@ export interface ConversationRepository {
     },
     tx?: Tx,
   ): Promise<MessageRow[]>;
-  /** One page of sessions' messages in a single read, grouped by session, oldest first. */
+  /**
+   * One page of sessions' messages in a single read, grouped by session, oldest first; with `places`, only the messages
+   * at them.
+   */
   listMessagesOfSessions(
     sessionIds: string[],
-    q: { orgId: string; withCitations?: boolean },
+    q: { orgId: string; withCitations?: boolean; places?: SessionPlaces[] },
   ): Promise<Map<string, MessageRow[]>>;
   /**
    * The text of the owner's own live messages up to `lastSeq` that carry an artifact marker (`::artifact[`), for a
@@ -1998,11 +2069,13 @@ export interface ConversationRepository {
   /**
    * The record ids that unredacted citations of the org name, those of graph records only (`namesGraphRecord`), in
    * order after `after`, from at most `limit` citations; `next` is where the following page starts, null at the end.
+   * `among`: only those of these records.
    */
   listCitedRecordIds(
     orgId: string,
     after: string | null,
     limit: number,
+    among?: readonly string[],
   ): Promise<{ recordIds: string[]; next: string | null }>;
   /**
    * The record ids the org's answers say their tools read (`sourcesRead`, live items left out), from at most `limit`
@@ -2055,10 +2128,14 @@ export interface ConversationRepository {
   ): Promise<{ recordIds: string[]; next: string | null }>;
   /** Whether a redaction of the org is unfinished, or finished at or after `sinceMs`. */
   redactionsSince(orgId: string, sinceMs: number): Promise<boolean>;
-  /** For each record id some message of the org attaches, one session whose message does. */
+  /**
+   * For each record id some message of the org carries, one session whose message does. With the file's owner in
+   * `ownerOf`, one that someone else is noted to have put it on carries it only as a copy (`rowsCarrying`).
+   */
   findAttachmentCarriers(
     orgId: string,
     recordIds: readonly string[],
+    ownerOf?: ReadonlyMap<string, string>,
   ): Promise<Map<string, string>>;
   /**
    * The chats, not deleted, that hold one of `files` for its owner now, each with the ones it holds: the owner sent a
@@ -2077,11 +2154,28 @@ export interface ConversationRepository {
   ): Promise<Map<string, string>>;
 
   // ---- an org's or a person's deletion (ORGDEL, CLEANUP-G1, G2)
-  /** The person's own sessions that are not deleted, by id; `shared` when someone else holds a share of it. */
+  /** The person's own sessions that are not deleted, by id. In `tx`, they are held until it ends. */
   listOwnedForHandover(
     orgId: string,
     userId: string,
-  ): Promise<Array<{ sessionId: string; shared: boolean }>>;
+    tx?: Tx,
+  ): Promise<OwnedForHandover[]>;
+  /** The person's own sessions open to one of these projects are private from now on (deleted ones too); how many. Their named shares stay. */
+  closeToProjects(
+    orgId: string,
+    userId: string,
+    projectIds: readonly string[],
+    tx?: Tx,
+  ): Promise<number>;
+  /**
+   * Takes the sessions, not deleted, that were `userId`'s and are someone else's now (`transferOwners`) out of the
+   * project; returns their ids. Who a session is shared with stays.
+   */
+  unlinkTakenFrom(
+    orgId: string,
+    userId: string,
+    projectId: string,
+  ): Promise<string[]>;
   /** Up to `limit` sessions, not deleted, that were `userId`'s and are someone else's now (`transferOwners`), by id. */
   listTakenFrom(
     orgId: string,
@@ -2152,13 +2246,13 @@ export interface ConversationRepository {
   ): Promise<SessionAttachmentRef[]>;
   /**
    * Which of `recordIds` a message of the org carries, deleted sessions (unless `liveOnly`) and unmigrated legacy
-   * chats included, outside `exceptSessionId` when given.
+   * chats included, outside `exceptSessionId` when given. `ownerOf` as in `findAttachmentCarriers`.
    */
   listCarriedAttachments(
     orgId: string,
     recordIds: readonly string[],
     exceptSessionId?: string,
-    opts?: { liveOnly?: boolean },
+    opts?: { liveOnly?: boolean; ownerOf?: ReadonlyMap<string, string> },
   ): Promise<string[]>;
   /** Deleted sessions of every org that carry no `deletedAt`, by id after `after`. */
   listUndatedDeleted(
