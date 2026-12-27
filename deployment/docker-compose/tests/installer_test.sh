@@ -2724,7 +2724,20 @@ check "CA compose file is included while it exists" "$inner" 'COMPOSE_FILES+=(-f
 forced="$(grep -c -- 'up -d --force-recreate --no-deps pipeshub-ai; then' <<<"$inner")"
 [[ "$forced" == 1 && "$inner" != *_CA_CHANGED* ]] && pass "only rotated signing secrets force a recreate" \
   || fail "only rotated signing secrets force a recreate (${forced})"
-check "bundle is built after the signature check, before the prebuilt start" "$inner" $'require true >/dev/null || exit 1\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "$_APP_IMAGE"\n  # After the images are verified'
+check "bundle is built after the signature check, before the prebuilt start" "$inner" $'require true >/dev/null || exit 1\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"\n  # After the images are verified'
+(
+  # The installer's own call, run with and without a pin.
+  call="$TMP_ROOT/ca-bundle-call.sh"
+  sed -n '/^  # After the signature check, so the bundle is never cut/{n;p;}' "$INNER_INSTALLER" >"$call"
+  ensure_ca_bundle() { printf '%s' "$1"; }
+  # shellcheck disable=SC2034  # read by the call
+  _APP_IMAGE=registry.example/app:slim
+  # shellcheck disable=SC1090
+  check_exact "the bundle is cut from the digest the installer pinned" \
+    "$(PIPESHUB_APP_PINNED=registry.example/app:slim@sha256:0a0a; . "$call")" "registry.example/app:slim@sha256:0a0a"
+  # shellcheck disable=SC1090
+  check_exact "and from the tag when the image has no digest" "$(PIPESHUB_APP_PINNED=""; . "$call")" "registry.example/app:slim"
+)
 check "a local build builds the image and the bundle before anything starts" "$inner" $'if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then\n    docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \\\n      || die "Fix the build error above and re-run install.sh."\n    ensure_ca_bundle "$_APP_IMAGE"\n  fi'
 check "--remove-ca-certs drops only the override before the restart" "$inner" $'elif $FLAG_REMOVE_CA_CERTS; then\n  # The running app still has the certificates mounted; they are deleted once\n  # it has been recreated without the override (remove_ca_files).\n  rm -f "$CA_COMPOSE_FILE"\n  success'
 check "the mounted certificates go once the app is back without them" "$inner" $'fi\nif $FLAG_REMOVE_CA_CERTS; then\n  remove_ca_files\nfi\nrecord_qdrant_storage_version\n\n# ==============================================================================\n# 16. HEALTH WAIT'
@@ -3146,6 +3159,10 @@ echo "== In-tree installer: --print-env-only bundle command keeps the existing b
     fail "a failed printed bundle command keeps the existing bundle byte for byte"
   fi
   [[ -e "$work/certs/ca-bundle.pem.tmp" ]] && fail "a failed printed bundle command leaves no temp file" || pass "a failed printed bundle command leaves no temp file"
+  printf 'PIPESHUB_APP_PINNED=registry.example/app:0.6.0-slim@sha256:0a0a\n' >>"$work/.env"
+  out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --upgrade --print-env-only 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')" || true
+  step="$(printf '%s\n' "$out" | sed -n 's/^ *\(docker run .*\)/\1/p' | sed -n 1p)"
+  check "the printed bundle command runs the digest .env pins" "$step" "--entrypoint python3 registry.example/app:0.6.0-slim@sha256:0a0a -c"
 )
 
 echo "== SEC-D-08: the app port's bind address (real functions) =="
