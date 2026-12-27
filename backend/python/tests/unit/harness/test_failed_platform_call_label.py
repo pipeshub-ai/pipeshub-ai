@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from pathlib import Path
@@ -22,6 +23,7 @@ from app.harness.labels import (
     SessionSourceLedger,
     _accounted_call,
     _failed_opaque_calls,
+    known_tools,
     marks_unnamed,
 )
 from app.harness.tool_provenance import platform_rule
@@ -139,6 +141,23 @@ def test_a_call_still_open_when_its_run_ended_counts_unless_it_was_stopped_on_th
         assert not _unnamed(tool_id, status="cancelled", pinned=spec, denied=True), "refused before it ran"
 
 
+# Whose records are named beside the call's own, whose labels are, and what the web said: known only once those were kept.
+NAMED_BESIDE = ("knowledgegraph/lookup_record", "knowledgegraph/search", "knowledgegraph/fetch_record", "skills/load_skill", "memory/recall_memories", "schedules/find", "dynamic/web_search")
+
+
+@pytest.mark.parametrize("tool", NAMED_BESIDE)
+def test_a_call_that_names_what_it_read_counts_only_when_no_record_of_it_was_kept(tool: str) -> None:
+    tool_id, engine = f"{PLATFORM}@{tool}", {"executor": {"kind": "engine"}}
+    for status in ("error", "timeout"):
+        assert _unnamed(tool_id, status=status)
+        assert not _unnamed(tool_id, status=status, denied=True)
+        # What it named is in the same commit as its record.
+        for rule in ("records", "no_content", "web"):
+            assert not _unnamed(tool_id, status=status, rule=rule)
+    assert _unnamed(tool_id, status="cancelled", pinned=engine, completed=True)
+    assert not _unnamed(tool_id, status="cancelled", pinned={})
+
+
 def test_which_failed_calls_leave_what_a_run_read_unnamed() -> None:
     sql = f"{PLATFORM}@sql/execute_sql_query"
     assert _unnamed(sql) and _unnamed(sql, rule="opaque_failed")
@@ -148,7 +167,7 @@ def test_which_failed_calls_leave_what_a_run_read_unnamed() -> None:
     assert not _unnamed(sql, rule="opaque_refused") and not _unnamed(sql, denied=True)
     assert not _unnamed(f"{PLATFORM}@coding_sandbox/run_code", status="cancelled")
     # Nor did one whose results are accounted for by other means, or that only answers from its arguments or in its own words.
-    for tool_id in ("coding_sandbox/run_code", "agents/coding_agent", "artifacts/get_artifact_content", "calculator/evaluate_expression", "knowledgegraph/search"):
+    for tool_id in ("coding_sandbox/run_code", "agents/coding_agent", "artifacts/get_artifact_content", "calculator/evaluate_expression"):
         for rule in (None, "opaque_failed", "opaque") if "/run_code" in tool_id or "agents/" in tool_id or "artifacts/" in tool_id else (None,):
             assert not _unnamed(f"{PLATFORM}@{tool_id}", rule=rule), (tool_id, rule)
 
@@ -260,6 +279,49 @@ async def test_a_later_answer_does_not_say_it_names_all_after_a_query(
 FILES = [(call, table, when) for call in ("failed", "ok") for table in ("no record", "an open table record", "a closed table record") for when in ("same attempt", "new attempt", "the run after")]
 
 
+@pytest.mark.parametrize("kept", [False, True], ids=["no record", "a record"])
+@pytest.mark.parametrize("ending", ["error", "timeout", "cancelled"])
+@pytest.mark.parametrize("tool", ["lookup_record", "search"])
+async def test_a_file_made_after_a_search_nobody_kept_a_record_of_opens_for_its_maker_only(
+    world: tuple[Any, Any], tool: str, ending: str, *, kept: bool,  # noqa: F811
+) -> None:
+    """With a record, what the search had named by then was kept beside it, so the file has all its sources."""
+    graph, files = world
+    turn = _Turn(run_id="run-1")
+    await turn.sub_agent("internal_exploration_agent", "knowledgegraph__search", reads=["rec-open"])
+    _, invocation = turn.asked(f"knowledgegraph__{tool}", f"{PLATFORM}@knowledgegraph/{tool}")
+    _outcome(turn.stream, "run-1", invocation, ending)
+    if kept:
+        record = {"readers": "public", "integrity": "first_party", "sources": []}
+        _ = turn.stream.add(PROVENANCE_EVENT, {
+            "invocationId": invocation, "toolId": f"{PLATFORM}@knowledgegraph/{tool}", "rule": "records", "provenance": cast("Any", record),
+        }, run_id="run-1")
+    if ending == "cancelled":
+        # Still open when its run ended, on nobody knows what: the file is of the run after it.
+        turn = _Turn(stream=turn.stream, run_id="run-2")
+    turn.state["all_tool_results"] = []
+    _ = turn.asked("coding_agent")
+    turn.worked("run_code")
+    assert request_sources(turn.state) == ({"rec-open"} if kept else None)
+    made = await files.register(
+        actor=OWNER, name="report.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown", content=b"report", conversation_id="conv-1",
+    )
+    await files.record_derivation(output_artifact_id=made.artifact_id, output_version=1, provenance=request_provenance(turn.state, task_id="t"))
+    graph.add_user("carol")
+    graph.access.user("carol", ORG)
+    graph.access.grant(made.artifact_id, user="carol")
+    await graph.batch_create_edges([{
+        "from_id": "carol", "from_collection": "users", "to_id": made.artifact_id, "to_collection": CollectionNames.RECORDS.value,
+        "role": "READER", "type": "USER", "grantedVia": ARTIFACT_SHARE_GRANT,
+    }], CollectionNames.PERMISSION.value)
+    graph.add_record("rec-open", org_id=ORG, readers=("owner", "carol"))
+    assert await files.get_content(actor=OWNER, artifact_id=made.artifact_id) == b"report"
+    status = (await artifact_viewer_access(graph).decide(Actor(org_id=ORG, user_id="carol"), [made.artifact_id])).get(made.artifact_id)
+    assert (status == "readable") is kept
+    with contextlib.nullcontext() if kept else pytest.raises(ArtifactNotFoundError):
+        _ = await files.get_content(actor=Actor(org_id=ORG, user_id="carol"), artifact_id=made.artifact_id)
+
+
 @pytest.mark.parametrize(("call", "table", "when"), FILES, ids=[", ".join(f) for f in FILES])
 async def test_a_file_made_after_a_query_opens_for_its_maker_only(
     monkeypatch: pytest.MonkeyPatch, world: tuple[Any, Any], call: str, table: str, when: str,  # noqa: F811
@@ -331,6 +393,12 @@ def test_the_tools_accounted_for_by_other_means_are_the_ones_the_contract_lists(
             if _accounted_call(tool_id):
                 accounted.add(tool_id)
     assert accounted and accounted <= listed
+
+
+def test_every_tool_the_labels_know_is_accounted_for_only_when_the_contract_lists_it() -> None:
+    """One added to the labels' tables later counts until it is listed."""
+    known = frozenset[str]().union(*known_tools())
+    assert {name for name in known if _accounted_call(f"{PLATFORM}@builtin/{name}")} == known & VECTOR["tools"].keys()
 
 
 def test_only_tools_whose_refusals_were_read_answer_in_their_own_words() -> None:

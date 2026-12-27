@@ -1,5 +1,5 @@
 {
-  "$comment": "The platform's tools whose results are accounted for by other means than a list of names, answered or failed: what they were given, or their own arguments (labels.py _accounted_call, turn-labels.ts ACCOUNTED_TOOLS). By the name a model calls each by, with the id its calls are journaled under.",
+  "$comment": "The platform's tools whose results are accounted for by other means than a list of names, answered or failed: what they were given, or their own arguments; and those that bring nothing (the question to the user, planning, tool disclosure, remember). Every other tool counts when it failed, or was open at its run's end, and no record of it was kept: a listing's or a search's names, a skill's or a memory's label are journaled beside that record, and web results, which Node counted already, count too (labels.py _accounted_call, turn-labels.ts ACCOUNTED_TOOLS). By the name a model calls each by, with the id its calls are journaled under.",
   "tools": {
     "run_code": "pipeshub@sandbox/run_code",
     "install_packages": "pipeshub@sandbox/install_packages",
@@ -21,7 +21,16 @@
     "calculator__count_text": "pipeshub@calculator/count_text",
     "date_calculator__get_exclusion_dates": "pipeshub@date_calculator/get_exclusion_dates",
     "date_calculator__list_weekend_dates": "pipeshub@date_calculator/list_weekend_dates",
-    "date_calculator__parse_holiday_dates": "pipeshub@date_calculator/parse_holiday_dates"
+    "date_calculator__parse_holiday_dates": "pipeshub@date_calculator/parse_holiday_dates",
+    "internaltools__ask_user_question": "pipeshub@internaltools/ask_user_question",
+    "write_todos": "pipeshub@builtin/write_todos",
+    "create_plan": "pipeshub@builtin/create_plan",
+    "critique_plan": "pipeshub@builtin/critique_plan",
+    "verify_result": "pipeshub@builtin/verify_result",
+    "list_toolsets": "pipeshub@builtin/list_toolsets",
+    "fetch_tools": "pipeshub@builtin/fetch_tools",
+    "search_tools": "pipeshub@builtin/search_tools",
+    "remember": "pipeshub@memory/remember"
   },
   "subAgents": [
     "pipeshub@agents/web_agent",
@@ -35,7 +44,15 @@
     "pipeshub@artifacts/a_later_tool",
     "pipeshub@codegraph/read_code",
     "pipeshub@knowledgegraph/find_records",
+    "pipeshub@knowledgegraph/lookup_record",
+    "pipeshub@knowledgegraph/search",
+    "pipeshub@dynamic/web_search",
+    "pipeshub@dynamic/fetch_url",
+    "pipeshub@skills/load_skill",
     "pipeshub@skills/skill_manage",
+    "pipeshub@memory/recall_memories",
+    "pipeshub@memory/forget_memory",
+    "pipeshub@schedules/find",
     "pipeshub@sql/execute_sql_query",
     "jira@coding_sandbox/execute_python"
   ]

@@ -245,6 +245,10 @@ describe('agent-harness: turn labels (P2.5a)', () => {
     }
     for (const tool of ['coding_sandbox/run_code', 'calculator/evaluate_expression', 'date_calculator/parse_holiday_dates'])
       expect(failed([intent(`pipeshub@${tool}`), error]), tool).to.equal(false);
+    for (const tool of ['internaltools/ask_user_question', 'builtin/write_todos', 'builtin/search_tools', 'memory/remember'])
+      expect(failed([intent(`pipeshub@${tool}`), error]), tool).to.equal(false);
+    for (const tool of ['knowledgegraph/lookup_record', 'knowledgegraph/search', 'skills/load_skill', 'memory/recall_memories', 'schedules/find', 'dynamic/web_search'])
+      expect(failed([intent(`pipeshub@${tool}`), error]), tool).to.equal(true);
     expect(failed([sql, by('tool.outcome', { status: 'ok' })])).to.equal(false);
   });
 

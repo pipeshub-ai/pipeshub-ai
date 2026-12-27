@@ -348,21 +348,18 @@ def _unmarked_attempts(events: Iterable[JournalEvent]) -> bool:
 
 def _accounted_call(tool_id: str) -> bool:
     """Whether what the call brings is told by other means than its result's provenance, answered or failed: what code
-    was given, a file read back, a sub-agent's own calls, the call's own arguments."""
+    was given, a file read back, a sub-agent's own calls, the call's own arguments; or it brings nothing."""
     from app.agents.agent_loop.artifact_provenance import (
         adds_no_content,
         reads_chat_file,
     )
 
-    return adds_no_content(tool_id) or reads_chat_file(tool_id) or _is_sub_agent(tool_id) or derived_output(tool_id)
-
-
-def _opaque_call(tool_id: str) -> bool:
-    """Whether no table names what a journaled call brought: the platform's tools are listed by their bare name or with
-    their toolset's; any other source's, and a call whose tool nobody can tell, are not listed."""
     source, _, rest = tool_id.partition("@")
     toolset, _, name = rest.partition("/")
-    return source != "pipeshub" or (tool_kind(tool_id) == "opaque" and tool_kind(f"{toolset}__{name}") == "opaque")
+    return (
+        adds_no_content(tool_id) or reads_chat_file(tool_id) or _is_sub_agent(tool_id) or derived_output(tool_id)
+        or (source == "pipeshub" and not _brings_nothing().isdisjoint({name, f"{toolset}__{name}"}))
+    )
 
 
 def _ran_on_loop(spec: JsonValue) -> bool:
@@ -376,8 +373,9 @@ def _ran_on_loop(spec: JsonValue) -> bool:
 def _failed_opaque_calls(events: Sequence[JournalEvent]) -> bool:
     """Whether a platform tool nobody can name the results of ran and failed in one of these runs, or was still open
     when its run ended: it counts as a call that names nothing. Read from the records, and from the outcome itself where
-    none was kept (an older worker). An open one does not count when its run was stopped on the loop, which hands a model
-    nothing before the call has its outcome."""
+    none was kept (an older worker, one that died): there any tool counts but an accounted one, since what a search or a
+    listing named is journaled beside its record. An open one does not count when its run was stopped on the loop, which
+    hands a model nothing before the call has its outcome."""
     recorded = {(e.run_id, str(e.data.get("invocationId"))) for e in events if e.type == PROVENANCE_EVENT}
     denied = {(e.run_id, str(e.data.get("invocationId"))) for e in events if e.type == "tool.denied"}
     intents = {(e.run_id, str(e.data.get("invocationId"))): str(e.data.get("toolId") or "") for e in events if e.type == "tool.intent"}
@@ -394,11 +392,7 @@ def _failed_opaque_calls(events: Sequence[JournalEvent]) -> bool:
             or (event.data.get("status") == "cancelled" and event.run_id not in stopped_on_loop)
         ):
             call = (event.run_id, str(event.data.get("invocationId")))
-            tool_id = intents.get(call, "")
-            if (
-                call not in recorded and call not in denied and _opaque_call(tool_id)
-                and not _accounted_call(tool_id)
-            ):
+            if call not in recorded and call not in denied and not _accounted_call(intents.get(call, "")):
                 return True
     return False
 
@@ -461,6 +455,23 @@ LISTING_TOOL_NAMES: Final = frozenset(
 
 
 @cache
+def _brings_nothing() -> frozenset[str]:
+    """The tools whose results hold nothing the run did not have: the question to the user, planning over the model's
+    own context, tool disclosure, ``remember``'s id and status. Not the skill reads, ``recall_memories`` and the
+    schedule tools: what those hand over is named, if at all, beside the call's record."""
+    from app.agents.agent_loop.lazy_tools_wiring import META_TOOL_NAMES
+    from app.harness.assembly.deep import ROUTED_TOOLS
+    from app.harness.assembly.disclosure import ROUTED
+    from app.harness.assembly.plan import PLAN_TOOL
+    from app.harness.assembly.tool_sources import ASKS_USER
+    from harness_core.memories import REMEMBER_TOOL
+    from harness_core.tools.call_tool import CALL_TOOL
+
+    # ``call_tool`` is unwrapped into the call it makes.
+    return (ASKS_USER | {*ROUTED_TOOLS, *ROUTED, *META_TOOL_NAMES, REMEMBER_TOOL, PLAN_TOOL}) - {CALL_TOOL}
+
+
+@cache
 def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     """(tools whose results are drawn only from records they put in the citation state, tools whose
     results carry no record content: the question to the user, planning over the model's own context,
@@ -482,16 +493,11 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     from app.agents.agent_loop.knowledge_graph_policy import (
         SEARCH_BY_ENTITIES_TOOL_NAME,
     )
-    from app.agents.agent_loop.lazy_tools_wiring import META_TOOL_NAMES
     from app.agents.agent_loop.skills_wiring import DOMAIN_SHARED_SKILL_TOOL_NAMES
-    from app.harness.assembly.deep import ROUTED_TOOLS
-    from app.harness.assembly.disclosure import ROUTED
-    from app.harness.assembly.plan import PLAN_TOOL
-    from app.harness.assembly.tool_sources import ASKS_USER, WEB_TOOLS
+    from app.harness.assembly.tool_sources import WEB_TOOLS
     from app.harness.schedules import SCHEDULE_CREATE_TOOL
     from app.schedules.arguments import TOOL_IDS
-    from harness_core.memories import RECALL_MEMORIES_TOOL, REMEMBER_TOOL
-    from harness_core.tools.call_tool import CALL_TOOL
+    from harness_core.memories import RECALL_MEMORIES_TOOL
 
     # The delegate is a child run: its own label is joined by Node.
     # The quarantined summary (G-58) is drawn only from the records its search put in the citation state.
@@ -521,11 +527,9 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     # The skill reads answer the agent's own configuration: the skills its owner installed, pinned at admission, the
     # same text the start hooks preload into the prompt and an engine mounts in its workspace. What an agent wrote
     # into a skill is journaled with the read as its writing run's label (``skill_labels``). The write surface,
-    # ``skill_manage``, is not among them. ``call_tool`` is unwrapped into the call it makes.
-    meta = frozenset(META_TOOL_NAMES) - {CALL_TOOL}
+    # ``skill_manage``, is not among them.
     no_content = (
-        ASKS_USER | frozenset(ROUTED_TOOLS) | frozenset(ROUTED) | DOMAIN_SHARED_SKILL_TOOL_NAMES | meta
-        | {REMEMBER_TOOL, RECALL_MEMORIES_TOOL, PLAN_TOOL, SCHEDULE_CREATE_TOOL, *TOOL_IDS}
+        _brings_nothing() | DOMAIN_SHARED_SKILL_TOOL_NAMES | {RECALL_MEMORIES_TOOL, SCHEDULE_CREATE_TOOL, *TOOL_IDS}
     )
     return frozenset(records), no_content, frozenset(WEB_TOOLS)
 
