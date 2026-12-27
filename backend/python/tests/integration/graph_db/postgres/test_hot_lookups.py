@@ -42,6 +42,7 @@ async def world(pg_db) -> AsyncIterator[tuple[OrgBound, OrgBound]]:
         # two connectors' records, their keys interleaved; 40 of c1's 2,000 are queued, the last of them past its first page of 1,000
         await p.batch_upsert_nodes([{"_key": f"r{i:04d}", "orgId": p.org, "connectorId": "c2" if i % 6 == 5 else "c1", "indexingStatus": "QUEUED" if i % 60 == 0 else "COMPLETED",
                                      **({"reason": None} if i % 9 == 0 else {})} for i in range(2400)], "records")
+        await p.batch_upsert_nodes([{"_key": f"m{i}", "threadId": f"t{i % 3}", "conversationIndex": f"i{i}"} for i in range(9)], "mails")
     # a block of A alone, a code file of A alone
     await a.batch_upsert_nodes([{"_key": "only-a", "orgId": a.org, "recordId": "r1", "connectorId": "c1", "nameFolded": "n1"}], "blocks")
     await a.batch_upsert_nodes([{"_key": "fa", "orgId": a.org, "filePath": "src/only-a.py"}], "codeFiles")
@@ -85,6 +86,8 @@ def shapes(org) -> list[tuple[str, dict]]:
         ("codeFiles", {"orgId": org, "filePath": "src/p1/f4.py"}),
         ("codeFiles", {"orgId": org, "filePath": "src/only-a.py"}),
         ("codeFiles", {"orgId": org, "filePath": "src/none.py"}),
+        ("mails", {"threadId": "t1"}),
+        ("mails", {"threadId": "t1", "conversationIndex": "i4"}),
         ("blocks", {"orgId": org, "qualifiedName": "m::f3"}),                                       # no indexed key: the plain statement
         ("blocks", {"recordId": 5}),                                                               # not a string: the plain statement
         ("apps", {"orgId": org}),
@@ -134,9 +137,10 @@ async def test_a_hot_lookup_is_sent_to_its_vetted_read(world, monkeypatch) -> No
     await a.get_nodes_by_filters("codeFiles", {"orgId": a.org, "filePath": "src/p1/f4.py"})
     await a.get_nodes_by_filters("blocks", {"orgId": a.org, "recordId": "r1", "qualifiedName": "m::f3", "connectorId": "c1"})
     await a.get_documents_paginated("blocks", limit=5, filters={"orgId": a.org, "connectorId": "c1", "nameFolded": "n1"}, sort_field="_key")
+    await a.get_nodes_by_filters("mails", {"threadId": "t1", "conversationIndex": "i4"})
     await a.get_nodes_by_filters("blocks", {"orgId": a.org, "qualifiedName": "m::f3"})
-    served = ("code_files_by_path", "blocks_by_record", "blocks_by_name", "records_page_by_connector")
-    assert [next((n for n in served if n in s), "plain") for s in sent if "graph." in s] == ["code_files_by_path", "blocks_by_record", "blocks_by_name", "plain"]
+    served = ("code_files_by_path", "blocks_by_record", "blocks_by_name", "mails_by_thread", "records_page_by_connector")
+    assert [next((n for n in served if n in s), "plain") for s in sent if "graph." in s] == ["code_files_by_path", "blocks_by_record", "blocks_by_name", "mails_by_thread", "plain"]
     sent.clear()        # one connector's records: its own pages, as many as the matches take, never a walk of the organisation's records
     got = await a.get_documents_paginated("records", limit=200, filters={"orgId": a.org, "connectorId": "c1", "indexingStatus": "QUEUED"}, sort_field="_key")
     assert len(got) == 40 and {next((n for n in served if n in s), "plain") for s in sent if "graph." in s} == {"records_page_by_connector"} and len(sent) == 3

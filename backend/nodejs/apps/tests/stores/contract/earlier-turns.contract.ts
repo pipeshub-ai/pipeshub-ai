@@ -32,6 +32,7 @@ import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config
 import { FakeAIBackend, FakeSSEResponse, streamCalled, type RecordedCall } from '../../modules/enterprise_search/controller/chat-test-harness';
 import { behindGuard, realGuards } from '../../modules/enterprise_search/helpers/guarded-chat';
 import { turnDeps } from '../../modules/enterprise_search/helpers/turn-deps';
+import { FORK_COPY_BATCH_SIZE } from '../../../src/modules/enterprise_search/utils/fork-conversation';
 import { inOrg } from '../pg-store-harness';
 
 const appConfig = { aiBackend: 'http://ai.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never;
@@ -293,16 +294,16 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     expect(answersOf(all, 'plover')).to.have.length(1);
   });
 
-  it("another person's copied answer whose every record can be opened goes as its text, as the page shows it: without what its tools returned", async () => {
-    const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+  /** Bob's copied answer and Ann's own, in Ann's chat: `memory` is what their lists say of memories. */
+  const beside = (org: string, bob: string, ann: string, memory: { memories?: false }) => {
     const used = {
-      sourcesRead: { recordIds: [READ], complete: true },
+      sourcesRead: { recordIds: [READ], complete: true, ...memory },
       // A copied answer that keeps no list of what its run was given is unconfirmed to everyone but who asked for it.
-      sourcesGiven: { recordIds: [], complete: true },
+      sourcesGiven: { recordIds: [], complete: true, ...memory },
       parts: [{ type: 'tool_call', toolCallId: 't1', toolName: 'knowledgegraph__search', args: '{"query":"plans"}', result: 'the tool found this', status: 'completed' }],
       referenceData: [{ name: 'the reference', id: READ, type: 'record' }],
     };
-    const made = () => inOrg(
+    return inOrg(
       org,
       async () => {
         const opened = await repo.openSession(
@@ -315,6 +316,12 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       },
       ann,
     );
+  };
+
+  // A copy names no run to ask, so its lists have to say that no memory reached it, as the copy writes them.
+  it("another person's copied answer whose every record can be opened goes as its text, as the page shows it: without what its tools returned", async () => {
+    const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+    const made = () => beside(org, bob, ann, { memories: false });
     const page = await shownTo(org, ann, await made(), [READ]);
     expect(answersOf(page, 'avocet')).to.have.length(1);
     for (const how of ASKS) {
@@ -327,6 +334,46 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       expect(own, how).to.include.keys('tool_results', 'referenceData');
     }
   });
+
+  it("another person's copied answer whose lists don't say whether a memory reached it is not on the page, and goes to no model", async () => {
+    const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+    const made = () => beside(org, bob, ann, {});
+    const page = await shownTo(org, ann, await made(), [READ]);
+    expect(answersOf(page, 'avocet')).to.deep.equal([]);
+    expect(answersOf(page, 'plover')).to.have.length(1);
+    for (const how of ASKS) {
+      const all = await told(how, org, ann, await made(), [READ]);
+      sinon.restore();
+      expect(JSON.stringify(all), how).to.include('plover answered').and.not.include('avocet answered');
+    }
+  });
+
+  for (const [where, between] of [['in one batch', 0], ['in two batches', FORK_COPY_BATCH_SIZE]] as const)
+    it(`an answer that was given nothing a memory reached is copied saying so, after one a memory reached, ${where}`, async () => {
+      const org = fx.newId(), ann = fx.newId();
+      const none = { recordIds: [], complete: true };
+      const chat = await inOrg(
+        org,
+        async () => {
+          const opened = await repo.openSession(
+            { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
+            question('start'),
+          );
+          const rows = await repo.appendMessages(opened._id, org, [
+            ...plainTurn('avocet', { label: null, sourcesRead: { ...none, memories: true }, sourcesGiven: none }),
+            ...Array.from({ length: between }, (_, i) => question(`between ${i}`)),
+            ...plainTurn('plover', { label: null, sourcesRead: none, sourcesGiven: { ...none, memories: false } }),
+          ]);
+          return { chatId: opened._id, lastAnswer: rows.at(-1)!._id };
+        },
+        ann,
+      );
+      const copy = await copied(org, ann, chat);
+      const rows = await inOrg(org, () => repo.listMessages(copy.chatId, { orgId: org, withLabels: true }), ann);
+      const saidBy = (name: string) => rows.find(({ dto }) => dto.content === `${name} answered`)?.dto.sourcesRead;
+      expect(saidBy('avocet')).to.include({ memories: true });
+      expect(saidBy('plover')).to.include({ memories: false });
+    });
 
   for (const named of [false, true])
     it(`an earlier owner's answer from before one said what its run read is shown on the page by what it names, and goes to a model as another person's turn (${named ? 'naming' : 'not naming'} them)`, async () => {

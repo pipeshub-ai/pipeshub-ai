@@ -1,4 +1,4 @@
-"""The indexing status of each record as the listing reads it (``graph.record_status``, graph_0052): its connector, its status and when it last changed, in a row of a few bytes where the document
+"""The indexing status of each record as the listing reads it (``graph.record_status``, graph_0053): its connector, its status and when it last changed, in a row of a few bytes where the document
 that says it has a few kilobytes. A trigger keeps the row of every record written since the table was made, in the writer's transaction. :func:`run`, a phase of the kg worker in the connectors service,
 reads the records of before it into the table once, in pages of their ids; until the last page is in, the listing asks the documents (:func:`kept`).
 """
@@ -28,7 +28,7 @@ _YIELD = "/* pipeshub:graph.record_status_yield */ SELECT set_config('lock_timeo
 SWEEP = "/* pipeshub:graph.record_status_sweep */ SELECT after, done FROM graph.record_status_sweeps WHERE org_id = $1"
 SWEEP_SET = """/* pipeshub:graph.record_status_sweep_set */ INSERT INTO graph.record_status_sweeps (org_id, after, done) VALUES ($1, $2, $3)
     ON CONFLICT (org_id) DO UPDATE SET after = excluded.after, done = excluded.done"""
-# The fields as the trigger of graph_0052 reads them. A row that is there is a writer's, of this commit or a later one than the page read: it stays.
+# The fields as the trigger of graph_0053 reads them. A row that is there is a writer's, of this commit or a later one than the page read: it stays.
 FILL = """/* pipeshub:graph.record_status_fill */ WITH p AS MATERIALIZED (SELECT n.id, n.doc->>'connectorId' AS connector, n.doc->>'indexingStatus' AS status,
         coalesce(nullif(n.doc->'sourceLastModifiedTimestamp', 'null'), nullif(n.doc->'updatedAtTimestamp', 'null'), '0') AS at
       FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id > $2 ORDER BY n.id LIMIT $3),

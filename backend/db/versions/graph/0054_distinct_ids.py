@@ -2,8 +2,8 @@
 from alembic import op
 from db.lib.ddl import set_distinct
 
-revision = "graph_0053"
-down_revision = "graph_0052"
+revision = "graph_0054"
+down_revision = "graph_0053"
 branch_labels = None
 depends_on = None
 older_code_compatible = "changes the planner's estimates only; no read answers differently"

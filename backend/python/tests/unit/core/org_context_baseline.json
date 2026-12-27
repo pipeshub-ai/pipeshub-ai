@@ -154,6 +154,7 @@
   "app/connectors/api/router.py": 75,
   "app/connectors/api/user_access_router.py": 1,
   "app/connectors/core/base/data_processor/data_source_entities_processor.py": 3,
+  "app/connectors/core/base/data_processor/people_merge_job.py": 1,
   "app/connectors/core/base/data_processor/storage_cleanup.py": 1,
   "app/connectors/core/base/data_store/graph_data_store.py": 2,
   "app/connectors/core/base/token_service/toolset_token_refresh_service.py": 2,

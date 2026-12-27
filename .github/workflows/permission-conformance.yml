@@ -27,6 +27,12 @@ on:
       - 'backend/python/tests/integration/graph_permissions/**'
       # The Box write-path tests there drive the Box behaviour fakes.
       - 'backend/python/tests/unit/connectors/sources/box/behaviour/**'
+      # The Google Drive ones drive the simulated Workspace; they and the shadow user's cases use these helpers of other suites.
+      - 'backend/python/tests/unit/connectors/sources/google/behaviour/**'
+      - 'backend/python/tests/integration/real_graph.py'
+      - 'backend/python/tests/integration/graph_db/postgres/pg_support.py'
+      - 'backend/python/tests/integration/graph_db/postgres/kg_fresh.py'
+      - 'backend/python/tests/support/it_backends.py'
       - 'backend/python/tests/integration/kh_browse_cost/**'
       - 'backend/python/tests/integration/graph_db/test_kh_split_numbered_pages_real_neo4j.py'
       - 'backend/python/tests/unit/services/permissions/**'

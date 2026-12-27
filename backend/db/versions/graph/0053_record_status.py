@@ -3,8 +3,8 @@ lists and counts the records of a status"""
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "graph_0052"
-down_revision = "graph_0051"
+revision = "graph_0053"
+down_revision = "graph_0052"
 branch_labels = None
 depends_on = None
 older_code_compatible = "adds two tables and triggers on graph.nodes that only write one of them, as the writer of graph.nodes, which holds the grants; older code never reads them and writes the graph as before"

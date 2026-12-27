@@ -1,4 +1,4 @@
-"""The indexing status of each record in a row of its own (``graph.record_status``, graph_0052): the records of before the table are read in once, a page a unit (``record_status.run``), and the knowledge hub's
+"""The indexing status of each record in a row of its own (``graph.record_status``, graph_0053): the records of before the table are read in once, a page a unit (``record_status.run``), and the knowledge hub's
 status filter asks the documents until all of them are in, and then the table, by its keys. What the writes of a record do to its row is tested with the schema (``backend/db/tests/test_graph.py``).
 
 Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_ADMIN_URL, PG_POOLER=none.

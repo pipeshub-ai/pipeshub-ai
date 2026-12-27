@@ -87,7 +87,7 @@ def test_the_graph_carries_the_eight_capture_triggers_and_refuses_a_truncate(rdb
                            for x in ("log_insert", "log_update", "log_delete", "truncate")}      # migration_0002's rollback log
                         | {("graph.nodes", x, "A") for x in ("record_attr_rev", "record_type_rows_bump_records_ins", "record_type_rows_bump_records_upd",
                                                              "deletion_log_nodes")}      # the record revision and the deletion log
-                        | {("graph.nodes", f"record_status_{ev}", "A") for ev in ("insert", "update", "delete")})      # graph_0052's status rows
+                        | {("graph.nodes", f"record_status_{ev}", "A") for ev in ("insert", "update", "delete")})      # graph_0053's status rows
         with pytest.raises(psycopg.errors.FeatureNotSupported):
             c.execute("TRUNCATE graph.edges")
 

@@ -4,8 +4,8 @@ from pathlib import Path
 from alembic import op
 from db.lib.vetted import run_vetted
 
-revision = "graph_0054"
-down_revision = "graph_0053"
+revision = "graph_0055"
+down_revision = "graph_0054"
 branch_labels = None
 depends_on = None
 older_code_compatible = ("replaces the body of one function with the same signature, grants, owner and settings; it takes every pattern the old one took and "

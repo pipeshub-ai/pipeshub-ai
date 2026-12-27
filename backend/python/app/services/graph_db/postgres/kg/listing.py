@@ -257,7 +257,7 @@ def name_pattern(query: str | None, *, folds: bool = False) -> str | None:
     return pattern if any(len(p) >= 3 for p in pieces) and len(pattern) <= 2000 else None
 
 
-STATUS_KEPT = "status_kept"      # among the filters: graph.record_status holds the indexing status of every record of the organisation (graph_0052), which the documents are asked for otherwise
+STATUS_KEPT = "status_kept"      # among the filters: graph.record_status holds the indexing status of every record of the organisation (graph_0053), which the documents are asked for otherwise
 
 
 def in_states(p: Params, states: tuple[str, list[str]] | None, rows: str, cols: str) -> str:
@@ -468,7 +468,7 @@ STATUS_IDS = """/* pipeshub:kg.listing_status_ids */ SELECT s.id FROM (SELECT DI
 
 def status_page_sql(p: Params, app_id: str, states: str, boundary: dict[str, Any] | None, mark: str, admit: str | None = None, *, held_twice: bool = False) -> str:
     """:func:`page_sql` of the updatedAt order, descending, over the connector's records in one of the indexing states of the parameter ``states`` alone: the window is ``$3`` rows of ``graph.record_status`` (by
-    its index of the status in that order, graph_0052), each beside its kg row, and ``mark`` (what else the row must be, a live row of the connector first of all) is answered as ``hit``. kg keeps
+    its index of the status in that order, graph_0053), each beside its kg row, and ``mark`` (what else the row must be, a live row of the connector first of all) is answered as ``hit``. kg keeps
     no status: the indexing pipeline changes it several times a record and the projection does not follow. As a condition, each row of the sort order was looked up in the graph until
     the window was full: for a status few records have, the whole connector (a minute at a million). A record kg has no row of is a row of the window with no key, never a hit."""
     cols = ", ".join(c for c in page_cols("updatedAt").split(", ") if c not in ("r.id", "r.updated_ms"))
