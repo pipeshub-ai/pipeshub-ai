@@ -952,6 +952,32 @@ async def test_a_partners_drive_the_filter_lets_in_again_comes_back(partnership:
     await p.check()
 
 
+@pytest.mark.parametrize("then", ["sync", "full_resync"])
+@pytest.mark.parametrize("roles", ["viewers", "a writer"])
+@pytest.mark.parametrize("sharee", ["read first", "read last"])
+@pytest.mark.parametrize("what", ["moves", "stays"])
+async def test_a_file_shared_with_a_person_who_is_no_member_follows_its_folder(
+    sim: Sim, what: str, sharee: str, roles: str, then: str,
+) -> None:
+    """The person is not told the file's folder. The members are: a changed file that did not move stays theirs, one
+    moved below a limited folder does not."""
+    shared, members = (ALICE, (BOB, CAROL)) if sharee == "read first" else (CAROL, (ALICE, BOB))
+    foreign(sim, {members[0]: "writer" if roles == "a writer" else "reader", members[1]: "reader"}, files=0)
+    for folder in ("F", "G"):
+        sim.world.folder(folder, folder, parent=FOREIGN)
+    sim.world.limit("G")
+    sim.world.add_item("c", "c.txt", parent="F", perms=[{"type": "user", "role": "reader", "emailAddress": shared}])
+    await sim.sync()
+    assert await sim.wrong(["c"]) == [] and await sim.opens(members[1], "c")
+    if what == "moves":
+        sim.world.move("c", "G")
+    else:
+        sim.world.rename("c", "new.txt")
+    for step in (then, "sync", "full_resync", "sync"):
+        await (sim.sync() if step == "sync" else sim.full_resync())
+        assert await sim.wrong(["c"]) == [] and not sim.incomplete, step
+
+
 async def test_a_manager_keeps_an_item_whose_folder_its_first_reader_cannot_see(sim: Sim) -> None:
     """Alice writes the item first, with its folder hidden from her, and Bob's own pass does not get through: he is a
     Manager, who keeps access below a limited folder, so the grants Alice's pass stores are not hers alone."""

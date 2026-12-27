@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).parents[3] / "unit" / "connectors" / "sour
 from tests.integration.graph_permissions.connectors.test_foreign_drive_simulated_sync import (  # noqa: F401
     graph,
     sim,
+    test_a_file_shared_with_a_person_who_is_no_member_follows_its_folder,
     test_a_folder_limited_in_the_orgs_own_drive,
     test_a_leaver_who_was_gone_from_the_directory_comes_back,
     test_a_member_who_leaves_the_orgs_own_drive,

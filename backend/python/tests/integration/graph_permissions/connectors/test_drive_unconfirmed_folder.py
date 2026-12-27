@@ -1,0 +1,345 @@
+# ruff: noqa: F811 -- the fixtures imported below are the cases' own arguments
+"""Files of a shared drive whose folder no Manager can be asked for: the only one is of another Google account, or
+suspended. A person who holds a share of the file but is no member of the drive is not told its folder.
+On Neo4j and ArangoDB here, on PostgreSQL in ``graph_db/postgres/test_drive_unconfirmed_folder_pg.py``."""
+
+import pytest
+from drive_world import FOLDER
+
+from app.config.constants.arangodb import CollectionNames
+
+from .test_drive_returned_files import (  # noqa: F401
+    ADMIN,
+    ALICE,
+    BOB,
+    CAROL,
+    OWN,
+    PEOPLE,
+    Sim,
+    _back,
+    _person,
+    _right_from_the_first_run,
+    graph,
+    own,
+    run,
+    sim,
+    store,
+)
+
+pytestmark = pytest.mark.integration
+
+THEN = pytest.mark.parametrize("then", ["sync", "full_resync"])
+BOSS = {"outside": "boss@partner.org", "suspended": "boss@example.com"}
+TEAM = "team@example.com"
+
+
+def _limit(sim: Sim, monkeypatch: pytest.MonkeyPatch, *folders: str) -> None:
+    """Limited access as Google documents it: only the folder's own people and the drive's Managers find or open what it
+    holds, and the other members still get the folder's own metadata
+    (https://developers.google.com/workspace/drive/api/guides/limited-expansive-access). Whether someone with a share of
+    a file below is told its folder is not documented; here they are not."""
+    world = sim.world
+    role_of, open_to, caller, file_id_of = world.member_role, world.can_open, world._caller, world._file_id
+    asked: list[str] = []  # the file a request names
+
+    def member_role(file_id: str, email: str) -> str | None:
+        role = role_of(file_id, email)
+        return role if role == "organizer" or all(n.meta["id"] not in folders for n in world._chain(file_id)) else None
+
+    def can_open(file_id: str, email: str) -> bool:
+        return open_to(file_id, email) or (
+            file_id in folders and asked == [file_id] and bool(world.drive_role(world.files[file_id].meta["driveId"], email)))
+
+    def _caller(req: object) -> str:
+        asked.clear()
+        return caller(req)
+
+    def _file_id(req: object) -> str:
+        asked[:] = [file_id_of(req)]
+        return asked[0]
+
+    for name, patched in (("member_role", member_role), ("can_open", can_open), ("_caller", _caller), ("_file_id", _file_id)):
+        monkeypatch.setattr(world, name, patched)
+    for folder in folders:
+        world.files[folder].meta["inheritedPermissionsDisabled"] = True
+
+
+async def _drive(sim: Sim, members: tuple[str, ...], *, boss: str = "outside", folder_shares: tuple[str, ...] = ()) -> None:
+    """Folders F, G and H; ``c`` is not there yet."""
+    if boss == "suspended":
+        sim.world.add_user(BOSS[boss], suspended=True)
+    own(sim, {**dict.fromkeys(members, "reader"), BOSS[boss]: "organizer"}, files=0)
+    for folder in ("F", "G", "H"):
+        sim.world.add_item(
+            folder, folder, parent=OWN, mime=FOLDER, perms=[_person(p) for p in folder_shares] if folder == "F" else [])
+
+
+async def _stored_while_managed(sim: Sim, file_ids: tuple[str, ...] = ("c",), *, admin: str | None = "reader") -> None:
+    """Everything is stored while the admin manages the drive; then they do not any more."""
+    await sim.sync()
+    assert await sim.wrong(list(file_ids)) == []
+    if admin:
+        sim.world.drives[OWN]["members"][ADMIN] = admin
+    else:
+        del sim.world.drives[OWN]["members"][ADMIN]
+    await sim.sync()
+    assert await sim.wrong(list(file_ids)) == []
+
+
+@THEN
+@pytest.mark.parametrize(("boss", "sharee", "stood"), [
+    ("outside", "read first", "in a folder"), ("outside", "read first", "at the root"),
+    ("outside", "read last", "in a folder"), ("outside", "read last", "at the root"),
+    ("outside", "in a group", "in a folder"), ("outside", "nobody", "in a folder"),
+    ("suspended", "read last", "in a folder"),
+])
+async def test_a_file_moved_below_a_limited_folder_is_open_to_no_plain_member(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, boss: str, sharee: str, stood: str, then: str,
+) -> None:
+    shared_with = ALICE if sharee == "read first" else CAROL
+    await _drive(sim, tuple(p for p in PEOPLE if p != shared_with), boss=boss)
+    _limit(sim, monkeypatch, "G")
+    sim.world.add_group(TEAM, [CAROL])
+    shares = {"nobody": [], "in a group": [{"type": "group", "role": "reader", "emailAddress": TEAM, "id": "p-team"}]}
+    sim.world.add_item(
+        "c", "c.txt", parent="F" if stood == "in a folder" else OWN, perms=shares.get(sharee, [_person(shared_with)]))
+    await _stored_while_managed(sim)
+    sim.world.move("c", "G")
+    await _right_from_the_first_run(sim, then, ["c"])
+
+
+@THEN
+@pytest.mark.parametrize("sharee", [ALICE, CAROL])
+async def test_a_file_that_stays_keeps_its_readers(sim: Sim, sharee: str, then: str) -> None:
+    """Whoever is read first, a changed file that did not move stays open to the drive's members."""
+    await _drive(sim, tuple(p for p in PEOPLE if p != sharee))
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(sharee)])
+    sim.world.add_item("r", "r.txt", parent=OWN, perms=[_person(sharee)])
+    await _stored_while_managed(sim, ("c", "r"))
+    for file_id in ("c", "r"):
+        sim.world.rename(file_id, "new.txt")
+    await _right_from_the_first_run(sim, then, ["c", "r"])
+
+
+@THEN
+async def test_a_file_moved_to_another_folder_leaves_the_people_of_the_old_one(sim: Sim, then: str) -> None:
+    await _drive(sim, (ALICE,), folder_shares=(BOB,))
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim)
+    assert await sim.opens(BOB, "c")
+    sim.world.move("c", "H")
+    await _right_from_the_first_run(sim, then, ["c"])
+
+
+@THEN
+@pytest.mark.parametrize("moved", ["moved", "stays"])
+async def test_nothing_is_decided_while_the_members_cannot_be_asked(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, moved: str, then: str,
+) -> None:
+    await _drive(sim, (ALICE, BOB))
+    _limit(sim, monkeypatch, "G")
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim)
+    if moved == "moved":
+        sim.world.move("c", "G")
+    else:
+        sim.world.rename("c", "new.txt")
+    sim.http.fail("GET", "/drive/v3/files/c", 500, "backendError", when=lambda r: r.identity != CAROL)
+    await run(sim, then)
+    assert await sim.opens(CAROL, "c")
+    assert [await sim.opens(p, "c") for p in (ALICE, BOB)] == [True, True]
+    sim.http.clear_faults()
+    await _right_from_the_first_run(sim, then, ["c"])
+
+
+@THEN
+@pytest.mark.parametrize("sharee", [ALICE, CAROL])
+async def test_the_people_of_a_folder_keep_its_file_in_a_drive_without_a_member_to_ask(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, sharee: str, then: str,
+) -> None:
+    """Nobody of this Google account is a member. Bob has the folder, and is shown it with the file."""
+    await _drive(sim, (), folder_shares=(BOB,))
+    _limit(sim, monkeypatch, "G")
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(sharee)])
+    await _stored_while_managed(sim, admin=None)
+    assert await sim.opens(BOB, "c")
+    sim.world.rename("c", "new.txt")
+    await _right_from_the_first_run(sim, then, ["c"])
+    assert await sim.opens(BOB, "c")
+    sim.world.move("c", "G")
+    await _right_from_the_first_run(sim, then, ["c"])
+
+
+@THEN
+@pytest.mark.parametrize("through", ["person", "group"])
+@pytest.mark.parametrize("sharee", [ALICE, CAROL])
+async def test_a_file_moved_between_limited_folders_leaves_the_people_of_the_first(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, sharee: str, through: str, then: str,
+) -> None:
+    await _drive(sim, tuple(p for p in (ALICE, CAROL) if p != sharee), folder_shares=(BOB,) if through == "person" else ())
+    if through == "group":
+        sim.world.add_group(TEAM, [BOB])
+        sim.world.share("F", {"type": "group", "role": "reader", "emailAddress": TEAM, "id": "p-team"})
+    _limit(sim, monkeypatch, "F", "G")
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(sharee)])
+    await _stored_while_managed(sim)
+    assert await sim.opens(BOB, "c")
+    sim.world.rename("c", "new.txt")
+    await _right_from_the_first_run(sim, then, ["c"])
+    assert await sim.opens(BOB, "c")
+    sim.world.move("c", "G")
+    await _right_from_the_first_run(sim, then, ["c"])
+
+
+async def test_a_file_that_returns_below_a_limited_folder_is_open_to_no_plain_member(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _drive(sim, (ALICE, BOB))
+    _limit(sim, monkeypatch, "G")
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim)
+    sim.world.trash("c")
+    await sim.sync()
+    _back(sim, "c", parents=["G"])
+    await _right_from_the_first_run(sim, "full_resync", ["c"])
+
+
+@THEN
+async def test_a_member_group_the_directory_does_not_list_keeps_its_file_until_it_is_listed(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, then: str,
+) -> None:
+    """Nobody can be asked while who is in the group is not known, which is not the same as nobody being there."""
+    await _drive(sim, (TEAM,))
+    _limit(sim, monkeypatch, "G")
+    sim.world.add_group(TEAM, [ALICE, BOB])
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim, admin=None)
+    sim.world.unlistable_groups[TEAM] = 403
+    sim.world.rename("c", "new.txt")
+    await run(sim, then)
+    assert await sim.wrong(["c"]) == []
+    sim.world.unlistable_groups.clear()
+    sim.world.move("c", "G")
+    await _right_from_the_first_run(sim, then, ["c"])
+
+
+@THEN
+@pytest.mark.parametrize("directory", ["listed", "unlisted"])
+@pytest.mark.parametrize("sharee", [ALICE, CAROL])
+async def test_the_group_of_a_limited_folder_keeps_its_file(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, sharee: str, directory: str, then: str,
+) -> None:
+    """Bob has the folder through a group and is shown it with the file, whoever is read before him."""
+    await _drive(sim, ())
+    sim.world.add_group(TEAM, [BOB])
+    sim.world.share("F", {"type": "group", "role": "reader", "emailAddress": TEAM, "id": "p-team"})
+    _limit(sim, monkeypatch, "F", "G")
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(sharee)])
+    await _stored_while_managed(sim, admin=None)
+    assert await sim.opens(BOB, "c")
+    if directory == "unlisted":
+        sim.world.unlistable_groups[TEAM] = 403
+    sim.world.rename("c", "new.txt")
+    await run(sim, then)
+    assert await sim.wrong(["c"]) == []
+    sim.world.unlistable_groups.clear()
+    await _right_from_the_first_run(sim, then, ["c"])
+
+
+async def _group_folder_the_directory_does_not_list(sim: Sim, monkeypatch: pytest.MonkeyPatch, sharee: str) -> None:
+    """Bob has the limited folder F through a group that cannot be listed any more; ``c`` is in F."""
+    await _drive(sim, ())
+    sim.world.add_group(TEAM, [BOB])
+    sim.world.share("F", {"type": "group", "role": "reader", "emailAddress": TEAM, "id": "p-team"})
+    _limit(sim, monkeypatch, "F", "G")
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(sharee)])
+    await _stored_while_managed(sim, admin=None)
+    assert await sim.opens(BOB, "c")
+    sim.world.unlistable_groups[TEAM] = 403
+
+
+@THEN
+@pytest.mark.parametrize("sharee", [ALICE, CAROL])
+async def test_a_file_moved_out_of_a_folder_leaves_its_group_though_the_directory_does_not_list_it(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, sharee: str, then: str,
+) -> None:
+    await _group_folder_the_directory_does_not_list(sim, monkeypatch, sharee)
+    sim.world.move("c", "G")
+    await _right_from_the_first_run(sim, then, ["c"])
+
+
+async def test_the_group_of_a_limited_folder_has_its_file_again_once_one_of_them_reads_it(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Drive reports the change to Carol alone, who is not shown the folder, and nobody is known to ask."""
+    await _group_folder_the_directory_does_not_list(sim, monkeypatch, CAROL)
+    sim.world.rename("c", "new.txt")
+    sim.world.log[-1].affected.intersection_update({CAROL})
+    for _ in range(2):
+        await sim.sync()
+        assert await sim.wrong(["c"]) == ["LOST bob c"]
+    sim.world.rename("c", "newer.txt")
+    await _right_from_the_first_run(sim, "sync", ["c"])
+
+
+@THEN
+async def test_one_member_who_cannot_be_asked_does_not_hold_the_file(sim: Sim, then: str) -> None:
+    await _drive(sim, (ALICE, BOB))
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim)
+    sim.http.fail("GET", "/drive/v3/files/c", 500, "backendError", when=lambda r: r.identity == ALICE)
+    sim.world.rename("c", "new.txt")
+    await run(sim, then)
+    assert await sim.wrong(["c"]) == [] and (await sim.record("c")).record_name == "new.txt"
+    sim.http.clear_faults()
+    await _right_from_the_first_run(sim, then, ["c"])
+
+
+async def test_a_file_that_moves_to_another_drive_during_a_sync_does_not_take_its_folder_along(sim: Sim) -> None:
+    await _drive(sim, (ALICE, BOB))
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await sim.sync()
+    assert await sim.connector._parents_as_drive_manager({"id": "c", "driveId": OWN}) == ["F"]
+    assert await sim.connector._parents_as_drive_manager({"id": "c", "driveId": "0AOTHER"}) is None
+
+
+async def test_a_reindex_asks_again_where_a_file_is(sim: Sim) -> None:
+    await _drive(sim, (ALICE, BOB))
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim)
+    await sim.full_resync()
+    assert sim.connector._manager_parents[OWN, "c"] == ["F"]
+    sim.connector._holders_checked.add("c")
+    await sim.connector.reindex_records([])
+    assert (sim.connector._manager_parents, sim.connector._holders_checked) == ({}, set())
+
+
+async def test_what_an_earlier_version_left_filed_is_put_right_by_the_full_sync_it_owes(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The file was moved, and the version before filed it where it was: no feed reports it again."""
+    await _drive(sim, (ALICE, BOB))
+    _limit(sim, monkeypatch, "G")
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim)
+    sim.world.files["c"].meta["parents"] = ["G"]
+    with sim.bound():
+        await sim.connector.user_sync_point.delete_sync_point("files_read_again")
+
+    async def owed() -> bool:
+        with sim.bound():
+            app = await sim.provider.get_document(sim.connector_id, CollectionNames.APPS.value)
+        return bool(app.get("pendingFullSync"))
+
+    assert not await owed()
+    await sim.sync()
+    assert await sim.wrong(["c"]) == ["EXTRA alice c", "EXTRA bob c"] and await owed()
+
+    with sim.bound():
+        await sim.provider.delete_sync_points_by_connector_id(connector_id=sim.connector_id)
+        kept = await sim.connector.user_sync_point.read_sync_point("files_read_again")
+    assert kept.get("askedAt") and not kept.get("done"), "a full sync's preparation keeps when it was asked for"
+    await sim.full_resync()
+    assert await sim.wrong(["c"]) == []
+    with sim.bound():
+        assert (await sim.connector.user_sync_point.read_sync_point("files_read_again"))["done"] is True

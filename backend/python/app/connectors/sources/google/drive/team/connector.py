@@ -253,6 +253,10 @@ DRIVE_RESTRICTION_FLAGS = ("driveMembersOnly", "domainUsersOnly")
 DISCOVERABLE_SHARES_SYNC_POINT_KEY = "discoverable_shares_read"
 # The accounts at a re-used address whose permission id no run has read yet (``_note_holder_permission_ids``).
 UNREAD_PERMISSION_IDS_SYNC_POINT_KEY = "unread_permission_ids"
+# Set once a full sync has read where every file is by the present rules (``_reads_every_file_or_owes_it``).
+FILES_READ_AGAIN_SYNC_POINT_KEY = "files_read_again"
+# The full sync for it is asked for at most once in this time: one that never ends complete must not run again and again.
+FILES_READ_AGAIN_ASKED_EVERY_MS = 24 * 60 * 60 * 1000
 # On a user's checkpoint: read the files shared with them again before the token moves on (a drive's limits changed).
 RESEED_SHARED_WITH_ME = "reseed_shared_with_me"
 # On a checkpoint: items its listing failed to read, read again by id on later runs until each one succeeds, so a
@@ -579,7 +583,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # (item id, None for a member of its drive, else the reader): the item's list read as a Manager, this run.
         self._manager_reads: dict[tuple[str, str | None], tuple | None] = {}
         # Per run: item id -> its folder as a drive member who is shown it sees it; None when nobody asked is.
-        self._manager_parents: dict[str, list[str] | None] = {}
+        self._manager_parents: dict[tuple[str, str], list[str] | None] = {}  # by drive and item
         self._manager_read_locks: dict[tuple[str, str | None], asyncio.Lock] = {}
         # This run: drives listed again once (STAND_IN_CLEANUP_SYNC_POINT_KEY), and per drive the folders that turned
         # limited (every limited folder of a drive listed again once).
@@ -699,6 +703,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._reach_candidates: dict[str, list[dict]] = {}
         # When this run began: an answer or a look at a file from before it is from an earlier run.
         self._run_started_at = 0
+        # Folders above a selected one this run failed to read: no checkpoint keeps them.
+        self._unread_ancestor_ids: set[str] = set()
 
     async def init(self) -> bool:
         """Initialize the Google Drive enterprise connector with service account credentials and services."""
@@ -862,7 +868,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._sync_ledger = FullSyncLedger()
         self._my_drive_root_ids = set()
         self._run_report = self._new_run_report()
+        self._unread_ancestor_ids = set()
+        reads_every_file = False
         try:
+            reads_every_file = await self._reads_every_file_or_owes_it()
             await self._run_sync_steps()
             await keep_failed_items_linked(
                 self.data_entities_processor, self.connector_id, self._sync_ledger, self.logger
@@ -871,13 +880,54 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self._run_report.note_failure(e)
             self._run_report.note_unreadable_folders(sorted(self._blocked_folder_ids | self._unseen_folder_ids))
             await self._run_report.finish(complete=False)
+            if reads_every_file:
+                try:
+                    await self._note_every_file_read(done=False)
+                except Exception as note_error:
+                    self.logger.warning(f"When this full sync ended could not be stored ({type(note_error).__name__})")
             raise
         self._run_report.note_unreadable_folders(sorted(self._blocked_folder_ids | self._unseen_folder_ids))
         complete = not self._sync_ledger.has_gaps
         await self._run_report.finish(complete=complete)
+        if reads_every_file:
+            # An item a listing failed on is kept on its checkpoint and read again by id, or its listing is read again:
+            # that needs no other full sync. Anything else left unread does, and so does an ancestor folder.
+            await self._note_every_file_read(done=self._sync_ledger.unlink_safe and not self._unread_ancestor_ids)
         if not complete:
             raise incomplete_run_error(self._sync_ledger)
         self.logger.info("Google Drive enterprise connector sync completed successfully")
+
+    async def _reads_every_file_or_owes_it(self) -> bool:
+        """Where a file is filed follows the present rules once it is read by them, and no feed reports a file that did
+        not change. So a connector that synced before owes one full sync, until one has read every file. True when
+        this run may be that one: a full sync, or the first sync of a new connector. Asked for at most once a day,
+        counted from the end of the last full sync, or from the request while none ended. A failed read or write
+        raises."""
+        if await self._copies_no_source_access():
+            return False
+        mark = await self.user_sync_point.read_sync_point(FILES_READ_AGAIN_SYNC_POINT_KEY) or {}
+        if mark.get("done"):
+            return False
+        if self.data_entities_processor.full_sync_running(self.connector_id) is True:
+            return True
+        if not await self.data_entities_processor.get_records_by_status(self.connector_id, None, limit=1):
+            return True
+        last = mark.get("askedAt")
+        if last is None or get_epoch_timestamp_in_ms() - last >= FILES_READ_AGAIN_ASKED_EVERY_MS:
+            if last is not None:
+                self.logger.warning("No full sync has read every file of this Drive yet: another one is asked for")
+            # The request first: a stop in between costs one more full sync, never one too few.
+            await self.data_entities_processor.owe_full_sync(self.connector_id)
+            await self._note_every_file_read(done=False)
+        return False
+
+    async def _note_every_file_read(self, *, done: bool) -> None:
+        """Whether a full sync has read every file, and when one was last asked for or ended. A full sync's own
+        preparation keeps it."""
+        await self.user_sync_point.update_sync_point(
+            FILES_READ_AGAIN_SYNC_POINT_KEY,
+            {"keepOnFullSync": True, "done": done, "askedAt": get_epoch_timestamp_in_ms()},
+        )
 
     full_sync_deletes_unseen = True
 
@@ -5291,6 +5341,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
             # 9. Backfill placeholder ancestors that out-of-scope sync filters left
             # unreconciled, limited to the drives this user can actually read.
+            unread_ancestors = self._track_failed_items()
             await self._sweep_placeholder_records(
                 user_id=user_permission_id,
                 user_email=user.email,
@@ -5298,6 +5349,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 personal_drive_id=drive_id,
                 synced_drive_ids={drive_id} | synced_shared_drive_ids,
             )
+            self._unread_ancestor_ids |= unread_ancestors
 
             self.logger.debug(f"Completed Google Drive sync for user {user.email}")
 
@@ -7612,9 +7664,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
     async def reindex_records(self, records: List[Record]) -> None:
         """Reindex records for Google Drive enterprise."""
         try:
-            # Folder sharing may have changed since an earlier call cached it.
+            # Folder sharing, and where a file is, may have changed since an earlier call cached it.
             self._parent_grant_cache = {}
             self._grant_emails_this_run = {}
+            self._manager_parents = {}
+            self._holders_checked = set()
             if not records:
                 self.logger.debug("No records to reindex")
                 return

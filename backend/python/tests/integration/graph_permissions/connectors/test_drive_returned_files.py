@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from drive_world import FOLDER, GDOC, DriveWorld
 
 from app.config.constants.arangodb import CollectionNames, Connectors, DeleteSource
+from app.connectors.core.base.data_store.graph_data_store import GraphTransactionStore
 from app.connectors.core.sync.sync_runner import _unlink_what_full_sync_missed
 from app.connectors.sources.google.drive.individual import (
     connector as individual_connector,
@@ -319,6 +320,19 @@ def _back(sim: Sim, file_id: str, **changes: object) -> None:
     sim.world._mutate(file_id, lambda: sim.world._bump(file_id, trashed=False, **changes))
 
 
+def _trash_with(sim: Sim, folder: str, inside: str) -> None:
+    """Drive shows what is in a trashed folder as trashed too; no change is reported for it here."""
+    sim.world.files[inside].meta["trashed"] = True
+    sim.world.trash(folder)
+
+
+def _back_with(sim: Sim, folder: str, inside: str, *, reported: bool) -> None:
+    sim.world.files[inside].meta["trashed"] = False
+    _back(sim, folder)
+    if reported:
+        _back(sim, inside)
+
+
 async def _right_from_the_first_run(sim: Sim, then: str, files: list[str] | None = None, **people: object) -> None:
     for step in (then, "sync", "full_resync", "sync"):
         await run(sim, step)
@@ -430,29 +444,73 @@ async def test_a_share_that_stayed_returns_with_the_file_when_nobody_manages_its
     await _right_from_the_first_run(sim, "full_resync")
 
 
+@pytest.mark.parametrize("then", ["sync", "full_resync"])
+@pytest.mark.parametrize("through", ["its share", "its folder"])
+async def test_a_return_that_stops_halfway_opens_the_file_to_nobody_more(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, through: str, then: str,
+) -> None:
+    """The sync ends right after the file left the trash. Neo4j commits each statement alone here, as it does with its
+    transactions switched off; the other stores take the return back."""
+    client = getattr(sim.provider, "client", None)
+    if alone := hasattr(client, "_explicit_transactions"):
+        monkeypatch.setattr(client, "_explicit_transactions", False)
+        monkeypatch.setattr(client, "_honour_explicit_requests", False)
+    own(sim, {ALICE: "reader", BOB: "organizer"})
+    sim.world.add_item("F", "F", parent=OWN, mime=FOLDER, perms=[_person(CAROL)])
+    sim.world.add_item("c", "c.txt", parent="F" if through == "its folder" else OWN,
+                       perms=[_person(CAROL)] if through == "its share" else [])
+    await sim.sync()
+    assert await sim.wrong() == [] and await sim.opens(CAROL, "c")
+    sim.world.trash("c")
+    await sim.sync()
+    if through == "its share":
+        sim.world.unshare("c", CAROL)
+    _back(sim, "c", parents=[OWN])
+    restore, stopped = GraphTransactionStore.restore_records, []
+    stores = sim.processor.data_store_provider
+    transaction = stores.transaction
+
+    async def then_stop(store: GraphTransactionStore, *args: object, **kwargs: object) -> list[str]:
+        stopped.append(await restore(store, *args, **kwargs))
+        raise asyncio.CancelledError
+
+    def until_the_stop(*args: object, **kwargs: object) -> object:
+        if stopped:  # the other people's passes, which this one's end does not stop, write nothing either
+            raise asyncio.CancelledError
+        return transaction(*args, **kwargs)
+
+    with monkeypatch.context() as during:
+        during.setattr(GraphTransactionStore, "restore_records", then_stop)
+        during.setattr(stores, "transaction", until_the_stop)
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await sim.sync()
+    assert any(stopped) and (await sim.record("c")).is_deleted is not alone
+    assert not await sim.opens(CAROL, "c")
+    await _right_from_the_first_run(sim, then)
+
+
 @pytest.mark.parametrize("reported", ["with its file", "alone"])
 @pytest.mark.parametrize("where", ["shared drive", "my drive"])
 async def test_a_file_returns_with_its_folder_when_drive_reports_it_else_with_the_next_full_sync(
     sim: Sim, where: str, reported: str,
 ) -> None:
-    """Whether Drive reports the files of a folder that comes out of the trash is not documented."""
+    """Whether Drive reports the files of a folder that comes out of the trash is not documented. Not reported, a file may
+    wait for the full sync."""
     place, owner = ({"parent": OWN}, {}) if where == "shared drive" else ({"parent": "root-alice"}, {"owner": ALICE})
     own(sim, {ALICE: "reader", BOB: "organizer"})
     sim.world.add_item("F", "F", mime=FOLDER, perms=[_person(CAROL)], **place, **owner)
     sim.world.add_item("c", "c.txt", parent="F", **owner)
     await sim.sync()
     assert await sim.wrong() == [] and await sim.opens(CAROL, "c")
-    sim.world.trash("F")
+    _trash_with(sim, "F", "c")
     await sim.sync()
     assert not any([await sim.opens(p, f) for p in PEOPLE for f in ("F", "c")])
     sim.world.unshare("F", CAROL)
-    _back(sim, "F")
-    if reported == "with its file":
-        _back(sim, "c")
+    _back_with(sim, "F", "c", reported=reported == "with its file")
     for _ in range(2):
         await sim.sync()
-        assert await sim.wrong() == ([] if reported == "with its file" else ["LOST alice c"] if where == "my drive" else [
-            "LOST alice c", "LOST bob c"])
+        wrong = await sim.wrong()
+        assert wrong == [] or (reported == "alone" and not [w for w in wrong if w.startswith("EXTRA")])
     await _right_from_the_first_run(sim, "full_resync")
 
 
@@ -551,6 +609,24 @@ async def test_what_my_drive_takes_out_of_googles_trash_is_back(my_drive: MyDriv
         assert await sim.opens(ALICE, "x"), step
     record = await sim.record("x")
     assert (record.id, record.record_name) == (before, name)
+
+
+@pytest.mark.parametrize("reported", ["with its file", "alone"])
+async def test_a_my_drive_file_returns_with_its_folder_when_drive_reports_it(my_drive: MyDrive, reported: str) -> None:
+    """Else with the next full sync at the latest."""
+    my_drive.world.add_item("F", "F", mime=FOLDER, parent="root-alice", owner=ALICE)
+    my_drive.world.add_item("c", "c.txt", parent="F", owner=ALICE)
+    await my_drive.sync()
+    assert await my_drive.opens(ALICE, "c")
+    _trash_with(my_drive, "F", "c")
+    await my_drive.sync()
+    assert not await my_drive.opens(ALICE, "c")
+    _back_with(my_drive, "F", "c", reported=reported == "with its file")
+    for _ in range(2):
+        await my_drive.sync()
+        assert await my_drive.opens(ALICE, "c") or reported == "alone"
+    await my_drive.full_resync()
+    assert await my_drive.opens(ALICE, "c")
 
 
 async def test_a_my_drive_file_a_person_deleted_here_stays_away(my_drive: MyDrive) -> None:
