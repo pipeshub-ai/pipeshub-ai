@@ -134,11 +134,13 @@ def _words(text: str) -> str:
     return f" {' '.join(re.findall(r'[^\W_]+(?:(?<=\d)\.(?=\d)[^\W_]+)*', _plain_name(text)))} "
 
 
-def is_in_name(name: object, query: str) -> bool:
+def is_in_name(name: object, mime_type: object, query: str) -> bool:
     """Whether the words of ``query`` stand next to each other in ``name``, however the name joins them: "zanzibar 77" is a part
     of "Protocollo_Zanzibar_77". The extension is no word of a name, and the name of a source file is matched whole only."""
     stem, kind, _ = _without_extension(_plain_name(str(name or "")))
-    if kind is not None and (kind.grammar or kind.code_language):
+    # An uploaded source file is stored without its extension: only its type tells what it is.
+    kinds = (kind, file_types.by_mime(mime_type) if isinstance(mime_type, str) else None)
+    if any(k is not None and (k.grammar or k.code_language) for k in kinds):
         return False
     typed = _words(query)
     return bool(typed.strip()) and typed in _words(stem)
@@ -153,7 +155,7 @@ def named_records(hits: Iterable[EntityHit], query: str) -> tuple[str, ...]:
     exact = dict.fromkeys(row["virtualRecordId"] for row in rows if is_named(row.get("recordName"), row.get("mimeType"), query))
     if exact:
         return tuple(exact)[:MAX_EXACT_NAMES]
-    part = dict.fromkeys(row["virtualRecordId"] for row in rows if is_in_name(row.get("recordName"), query))
+    part = dict.fromkeys(row["virtualRecordId"] for row in rows if is_in_name(row.get("recordName"), row.get("mimeType"), query))
     return tuple(part) if len(part) <= MAX_EXACT_NAMES else ()
 
 
@@ -197,9 +199,11 @@ async def find_unindexed_matches(
     query: str,
     *,
     limit: int = MAX_UNINDEXED_MATCHES,
+    by_part: bool = False,
 ) -> NameMatches:
     """Permitted records matching ``query`` by name whose content is not indexed,
-    and beside them the indexed ones it names (``NameMatches.exact``).
+    and beside them the indexed ones it names (``NameMatches.exact``). With ``by_part``
+    a record that has the query in its name matches however low its cosine is.
 
     Raises what ``search_entities_for_user`` raises: ``EntitySearchTimedOut``
     and ``EntityAccessError``. Callers add a gap note; content results stand.
@@ -216,9 +220,14 @@ async def find_unindexed_matches(
     # The hit scores are rank fused (the best hit scores the same for any query),
     # so relevance is the dense cosine of the query to the name.
     cosines = await store.dense_similarities(query, [m.name for m in candidates])
+    # Asked of the stored names: a match carries its name cut for display.
+    parts = {
+        h.entity_id for h in hits if by_part and h.records
+        and is_in_name(h.records[0].get("recordName"), h.records[0].get("mimeType"), query)
+    }
     matches = [
         m for m, cosine in zip(candidates, cosines)
-        if cosine >= MIN_TITLE_COSINE or is_in_name(m.name, query)
+        if cosine >= MIN_TITLE_COSINE or m.record_id in parts
     ]
     return NameMatches(matches[:limit], exact=exact)
 

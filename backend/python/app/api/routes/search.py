@@ -697,7 +697,7 @@ async def _unindexed_matches(
             filters=filter_groups,
         )
         return await asyncio.wait_for(
-            find_unindexed_matches(store, graph_provider, context, query),
+            find_unindexed_matches(store, graph_provider, context, query, by_part=True),
             timeout=ENTITY_SEARCH_DEADLINE_SECONDS + 2.0,
         )
     except Exception as exc:
@@ -828,8 +828,8 @@ def _with_named_records(
         named.get("searchResults") or [], key=lambda h: (-(h.get("score") or 0), h.get("distanceFromMatch") or 0),
     ):
         metadata = hit.get("metadata") or {}
-        name = metadata.get("recordName")
-        if is_named(name, metadata.get("mimeType"), typed) or is_in_name(name, typed):
+        name = (metadata.get("recordName"), metadata.get("mimeType"))
+        if is_named(*name, typed) or is_in_name(*name, typed):
             best.setdefault(_virtual_id(hit), hit)
     leading = [best[vid] for vid in virtual_ids if vid in best][:limit]
     if not leading:
