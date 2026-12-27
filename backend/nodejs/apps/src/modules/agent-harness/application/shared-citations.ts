@@ -408,7 +408,11 @@ export class SharedCitationService {
     const entries = new Map<string, MemoryEntry | null>();
     let wave = [...new Set(memoryIds)];
     for (let depth = 0; wave.length > 0; depth += 1) {
-      if (depth >= MAX_HOLDER_DEPTH || entries.size > MAX_LABEL_MEMORIES)
+      // No id of a wave is in `entries` yet, so this is what they would hold with it.
+      if (
+        depth >= MAX_HOLDER_DEPTH ||
+        entries.size + wave.length > MAX_LABEL_MEMORIES
+      )
         return undefined;
       refusePast(deadline);
       const found = (await this.holders?.memories.byIds(orgId, wave)) ?? [];

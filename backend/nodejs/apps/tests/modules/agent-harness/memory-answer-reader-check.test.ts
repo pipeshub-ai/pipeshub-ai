@@ -98,6 +98,38 @@ describe('agent-harness: the reader check of memory-derived answers (ADR-MEM-06 
     });
   });
 
+  describe('how many memories one check follows', () => {
+    const at = Date.now() + 60_000;
+    const reader = { orgId: ORG, userId: 'bob', sessionId: 's' } as const;
+    const names = (n: number, of: string) => Array.from({ length: n }, (_, i) => `${of}${String(i)}`);
+    /** Bob's own memory `first` carries `carried` others of his; the ids each read asked for. */
+    const world = (carried: string[]) => {
+      const waves: number[] = [];
+      const byIds = async (_orgId: string, ids: readonly string[]) => {
+        waves.push(ids.length);
+        return ids.map((memoryId) => ({ memoryId, ownerId: 'bob', sessionId: null, agentKey: null, label: holding(memoryId === 'first' ? carried : []) }));
+      };
+      return { waves, service: new SharedCitationService(null, undefined, { memories: { byIds }, sessions: { findStreamAccess: async () => null } } as never) };
+    };
+
+    it('as many as the limit, asked for at once or carried by one', async () => {
+      const all = world([]);
+      expect((await all.service.heldSources(reader, names(MAX_LABEL_MEMORIES, 'm'), at)).size).to.equal(MAX_LABEL_MEMORIES);
+      const one = world(names(MAX_LABEL_MEMORIES - 1, 'm'));
+      expect((await one.service.heldSources(reader, ['first'], at)).get('first')).to.deep.equal([]);
+      expect(one.waves).to.deep.equal([1, MAX_LABEL_MEMORIES - 1]);
+    });
+
+    it('one more is not followed, nor read', async () => {
+      for (const [ids, carried, read] of [[names(MAX_LABEL_MEMORIES + 1, 'm'), [], []], [['first'], names(MAX_LABEL_MEMORIES, 'm'), [1]]] as const) {
+        const { waves, service } = world([...carried]);
+        const refused = await service.heldSources(reader, [...ids], at).then(() => 'answered', (error: Error) => error.message);
+        expect(refused).to.equal('too_deep');
+        expect(waves).to.deep.equal(read);
+      }
+    });
+  });
+
   describe('passingAnswers, with the reader\'s own identity', () => {
     const bob: CitationViewer = {
       authorization: 'Bearer bob',
