@@ -294,11 +294,18 @@ export class ScheduleFirer {
     if (trigger.kind === 'cron' && decision.nextFireAt === null) {
       // A recurring cron always has a next slot; a null cursor here means the stored expression no longer parses
       // (e.g. after a cron-parser upgrade tightened what it accepts). Disable it with an owner-visible reason instead
-      // of claiming this slot and then leaving it active forever with no next run.
+      // of claiming this slot and then leaving it active forever with no next run. The revision check makes a stale
+      // snapshot a no-op, so a repair the owner made since this tick read the schedule is never clobbered.
       const disabled = await this.store.setStatus(
         schedule.orgId,
         schedule.id,
-        { from: ['active'], to: 'disabled', reason: CRON_UNREADABLE, nextFireAt: null },
+        {
+          from: ['active'],
+          to: 'disabled',
+          reason: CRON_UNREADABLE,
+          nextFireAt: null,
+          expectedRevision: scheduleRevision(schedule),
+        },
         now,
       );
       if (disabled !== null) {

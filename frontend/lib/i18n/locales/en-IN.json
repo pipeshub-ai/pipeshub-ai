@@ -9992,6 +9992,7 @@
       "unavailable": "PipesHub could not start it in time",
       "templateMissing": "its prompt is gone",
       "catchUpSkip": "missed while PipesHub was down",
+      "cronUnreadable": "its schedule could no longer be read; recreate it to set a new timetable",
       "byActor": "paused by its owner",
       "byAdmin": "paused by an admin",
       "other": "PipesHub refused this run"
