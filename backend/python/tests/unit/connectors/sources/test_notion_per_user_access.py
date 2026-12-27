@@ -45,6 +45,7 @@ from app.ee.permission_sync.notion_per_user import with_user_grant
 from app.models.entities import Record, RecordGroup, RecordType
 from app.models.permission import EntityType, PermissionType
 from app.services.graph_db.common.typed_record import typed_record
+from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
 from tests.support.config_double import bridge_cas
 
 _MOD = "app.connectors.sources.notion.connector"
@@ -1137,7 +1138,7 @@ class TestDropIndexedCopies:
     @pytest.mark.parametrize("status", ["COMPLETED", "QUEUED", "AUTO_INDEX_OFF"])
     async def test_a_record_leaves_its_copy_for_one_of_its_own(self, status: str) -> None:
         held = {"indexingStatus": status, "virtualRecordId": "v", "md5Checksum": "m", "indexedRevisionId": "r1", "embedVrid": "v",
-                "embedDigest": "d"}
+                "embedDigest": "d", **dict.fromkeys(REVISION_BOUND_FIELDS, 7)}
         docs = {i: _stored(i, "WEBPAGE", **held) for i in ("a", "b")}
         processor, tx, published = _dropping_processor(_processor_class(), docs)
         await processor.drop_indexed_copies(_plain(tx), "c1")
@@ -1145,7 +1146,8 @@ class TestDropIndexedCopies:
         # Never blank: an event published before would then bring back the id it carries.
         assert a["virtualRecordId"] and b["virtualRecordId"] and len({a["virtualRecordId"], b["virtualRecordId"], "v"}) == 3
         for update in (a, b):
-            assert not any({**docs["a"], **update}[f] for f in ("md5Checksum", "indexedRevisionId", "embedVrid", "embedDigest"))
+            assert not any({**docs["a"], **update}[f] for f in ("md5Checksum", "indexedRevisionId", "embedVrid", "embedDigest",
+                                                                 "contentRev", *REVISION_BOUND_FIELDS))
         assert published == [], "nobody else held the copy"
 
     async def test_the_other_holder_of_a_copy_is_fenced_and_its_points_updated_after_the_write(self) -> None:
@@ -1289,6 +1291,28 @@ class TestQueueWaitingRecords:
         store.compare_and_set_indexing_status = AsyncMock(side_effect=compare_and_set)
         await processor.queue_waiting_records(records, "c1", refusals=_READ_REFUSALS)
         assert [e["payload"]["recordId"] for e in published] == ["still"]
+
+    async def test_two_passes_that_read_the_same_refused_records_send_each_once(self) -> None:
+        docs = {i: _waiting(i, indexingStatus="FAILED", reason=_READ_REFUSALS[0]) for i in ("a", "b")}
+        processor, tx, published = _dropping_processor(_processor_class(), docs)
+        records, store = _plain(tx), processor.data_store_provider
+        by_field, both_read = store.graph_provider.get_nodes_by_field_in.side_effect, asyncio.Barrier(2)
+
+        async def read_together(*args: object, **kw: object) -> list[dict]:
+            read = [dict(doc) for doc in by_field(*args, **kw)]
+            await both_read.wait()
+            return read
+
+        async def compare_and_set(ids: list[str], expected: str, new: str) -> list[str]:
+            changed = [i for i in ids if docs[i]["indexingStatus"] == expected]
+            for i in changed:
+                docs[i]["indexingStatus"] = new
+            return changed
+
+        store.graph_provider.get_nodes_by_field_in.side_effect = read_together
+        store.compare_and_set_indexing_status = AsyncMock(side_effect=compare_and_set)
+        await asyncio.gather(*(processor.queue_waiting_records(records, "c1", refusals=_READ_REFUSALS) for _ in range(2)))
+        assert sorted(e["payload"]["recordId"] for e in published) == ["a", "b"]
 
     @pytest.mark.parametrize("down", ["graph", "broker"])
     async def test_an_outage_fails_nothing_and_marks_nothing_queued(self, down: str) -> None:

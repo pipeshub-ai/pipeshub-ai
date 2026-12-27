@@ -123,8 +123,8 @@ class SwapCommitter:
             )
         if not won:
             return await self._refused(swap)
+        run_copy.moved(swap.record_id, swap.new_vrid)  # what the run writes after its commit is held to the new copy
         await self._confirm_after_commit(ctx, swap)
-        run_copy.moved(record.id, swap.new_vrid)
         # Only now is the record finished: until this write its status is the run's, so a failure anywhere above leaves the record an attempt
         # in flight (the handler requeues it, or the stale sweep does) and never COMPLETED on a copy nobody has shown to be whole.
         finished = await graph.update_node_fields_if(
@@ -175,6 +175,8 @@ class SwapCommitter:
                      Cond("indexingStatus", ONE_OF, list(keep_old_copy.COMMITTABLE)),
                      Cond("isDeleted", NOT_TRUE)],  # not over the pending copy of a newer attempt
                 )
+                if undone:
+                    run_copy.moved(swap.record_id, swap.old_vrid)
                 break
             except Exception as undo_exc:
                 self.logger.error("The move of record %s to its new copy could not be undone (attempt %d): %s", swap.record_id, attempt + 1, type(undo_exc).__name__)

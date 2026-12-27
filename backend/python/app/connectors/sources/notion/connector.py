@@ -1107,6 +1107,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 updated_at=get_epoch_timestamp_in_ms(),
             )
         elif record_group.permission_model != PermissionModel.RECORD_LEVEL:
+            # Never waits for indexing: an event that was lost would keep the workspace open. A run that already read a page
+            # in workspace mode cannot finish on it after the drop below (run_copy).
             # Close the way in through the workspace first, then the one through each parent.
             record_group.inherit_permissions = False
             await self.data_entities_processor.on_new_record_groups([(record_group, [])])

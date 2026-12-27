@@ -7515,7 +7515,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             params.append({
                 "key": key,
                 "updates": neo4j_updates,
-                "fields": list(expected),
+                "fields": ["id" if field == "_key" else field for field in expected],
                 "values": [_as_stored(value) for value in expected.values()],
             })
         # Expected values travel as parallel lists: a null inside a map

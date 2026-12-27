@@ -42,6 +42,7 @@ from app.services.graph_db.postgres.base import (
     PgBase,
     _arango,
     _doc,
+    _expected,
     _j,
     _node,
     _pgbool,
@@ -500,7 +501,7 @@ class RecordsMixin(PgBase):
         self._validator.validate_node_update(_RECORDS, upd)
         rev = upd.get("contentRev")
         run = sql_patch("doc", WriteKind.ATTEMPT_START, now="$4::bigint", rev="$6::text" if rev is not None else None)
-        args: list[Any] = [org, record_id, _j(upd), now if now is not None else get_epoch_timestamp_in_ms(), _j(expected or {})]
+        args: list[Any] = [org, record_id, _j(upd), now if now is not None else get_epoch_timestamp_in_ms(), _j(_expected(expected or {}))]
         if rev is not None:
             args.append(rev)
 

@@ -9562,8 +9562,12 @@ class DataSourceEntitiesProcessor:
                 refused = [i for i, doc in waits.items() if doc.get("indexingStatus") == ProgressStatus.FAILED.value]
                 if refused:
                     # Only a NOT_STARTED record is marked queued after its event is sent; left FAILED, the next call sends it again.
-                    await self.data_store_provider.compare_and_set_indexing_status(
-                        refused, ProgressStatus.FAILED.value, ProgressStatus.NOT_STARTED.value)
+                    # One whose reset did not apply was taken by another caller, which sends it.
+                    lost = set(refused) - set(await self.data_store_provider.compare_and_set_indexing_status(
+                        refused, ProgressStatus.FAILED.value, ProgressStatus.NOT_STARTED.value))
+                    batch = [i for i in batch if i not in lost]
+                    if not batch:
+                        continue
                 # A read by type returns plain ``Record``s, which carry no reindex event.
                 typed = (await self.get_typed_records_by_ids(batch, raise_on_error=True)).values()
                 # Indexing may have moved one on since it was read: a forced event would index it again.
