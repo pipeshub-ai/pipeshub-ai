@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import ReactDOM from 'react-dom';
 import { Theme } from '@radix-ui/themes';
 import {
+  isPinned,
   useToastStore,
   selectToasts,
   type Toast as ToastType,
@@ -35,6 +36,35 @@ type RegionKind = (typeof REGION_KINDS)[number];
 const NO_HEIGHTS: Record<RegionKind, number> = { status: 0, pinned: 0, alert: 0, action: 0, standing: 0 };
 const NO_STACK: CornerStack = { px: 0, gaps: 0 };
 
+/** In px: --space-3 between cards, --space-9 plus --space-6 of screen no card takes, and how much further in a `clear` one starts. */
+const GAP_PX = 12;
+const SCREEN_EDGES_PX = 96;
+const CLEAR_PX = 128;
+/** A line of text and the card's padding: on a screen too short for even this, the furthest card may pass its edge. */
+const LEAST_CARD_PX = 48;
+
+/**
+ * The height above which a card scrolls, so that all of them fit in `room`; undefined when they do. The short ones keep
+ * their height and the long ones share the rest, so every card can be read while its clock runs.
+ */
+function sharedCap(naturals: number[], room: number): number | undefined {
+  if (naturals.reduce((sum, h) => sum + h, 0) <= room) return undefined;
+  let left = room;
+  const long = [...naturals].sort((a, b) => a - b);
+  while (long.length > 1 && long[0] <= left / long.length) left -= long.shift()!;
+  return Math.max(LEAST_CARD_PX, Math.floor(left / long.length));
+}
+
+const onResize = (listener: () => void) => {
+  window.addEventListener('resize', listener);
+  return () => window.removeEventListener('resize', listener);
+};
+const useScreenHeight = () => useSyncExternalStore(onResize, () => window.innerHeight, () => 0);
+
+/** A clear card's bottom edge: past the page's buttons, and above the cards under it. */
+const clearBottom = (stacked: CornerStack) =>
+  stacked.from ? toastBottom(stacked) : `max(${TOAST_CLEAR_EDGE}, ${toastBottom(stacked)})`;
+
 /**
  * The region each card is drawn in. A card keeps its region for as long as it shows, so it is never read twice. An
  * error takes the region that suits it, or another error region that is free. `drawn` is newest first.
@@ -53,8 +83,8 @@ function placeCards(drawn: ToastType[], places: Map<string, RegionKind>): Map<st
   for (const toast of [...drawn].reverse()) {
     if (next.has(toast.id)) continue;
     if (toast.variant !== 'error') {
-      // A button with no clock stays until used, so a later notice needs a card of its own beside it.
-      take(toast.id, toast.action && !toast.duration && toast.variant !== 'loading' ? 'pinned' : 'status');
+      // One that stays until used has a card of its own, so that a later notice can show beside it.
+      take(toast.id, isPinned(toast) ? 'pinned' : 'status');
       continue;
     }
     const suits: RegionKind = !toast.action ? 'alert' : toast.duration ? 'action' : 'standing';
@@ -76,7 +106,10 @@ interface ToastRegionProps {
   placement: Exclude<ToastPlacement, 'clear'>;
   /** The cards under this one: those other hosts put in the corner, and ours that were there first. */
   stacked: CornerStack;
-  onHeight: (kind: RegionKind, height: number) => void;
+  /** The most the card may take, in px, when the cards together do not fit the screen. */
+  maxHeight: number | undefined;
+  /** The card's height as drawn, and what it would be with nothing scrolled out of sight. */
+  onHeight: (kind: RegionKind, height: number, natural: number) => void;
   pointerAt: PointerAt;
   onHoverChange: (source: ToastHoldSource, id: string | null) => void;
   onDismiss: (id: string, reason?: ToastCloseReason) => void;
@@ -95,24 +128,30 @@ interface ToastRegionProps {
  * would never leave that button: it pauses once the pointer has left it and
  * come back. A press on a card's text closes it, as its close button does.
  */
-function ToastRegion({ kind, toast, placement, stacked, onHeight, pointerAt, onHoverChange, onDismiss }: ToastRegionProps) {
+function ToastRegion({ kind, toast, placement, stacked, maxHeight, onHeight, pointerAt, onHoverChange, onDismiss }: ToastRegionProps) {
   const isTop = placement === 'top';
   const isClear = toast?.placement === 'clear';
   const topEdge = isClear
     ? `calc(${TOAST_CLEAR_EDGE} + env(safe-area-inset-top, 0px))`
     : `max(${TOAST_EDGE}, env(safe-area-inset-top, 0px))`;
   const top = stacked.gaps > 0 ? `calc(${topEdge} + ${stacked.px}px + ${stacked.gaps} * var(--space-3))` : topEdge;
-  const bottom = isClear ? `max(${TOAST_CLEAR_EDGE}, ${toastBottom(stacked)})` : toastBottom(stacked);
+  const bottom = isClear ? clearBottom(stacked) : toastBottom(stacked);
   const regionRef = useRef<HTMLDivElement>(null);
   const cameUpUnderPointer = useRef(false);
   const toastId = toast?.id;
   useLayoutEffect(() => {
     const region = regionRef.current;
     if (!region) return undefined;
-    const measure = () => onHeight(kind, region.offsetHeight);
+    const body = region.querySelector<HTMLElement>('[data-ph-toast-body]');
+    const measure = () => {
+      const hidden = body ? Math.max(0, body.scrollHeight - body.clientHeight) : 0;
+      onHeight(kind, region.offsetHeight, region.offsetHeight + hidden);
+    };
     measure();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
     observer?.observe(region);
+    // Held to a height, the card keeps it when its text changes; what is in it does not.
+    for (const part of body?.children ?? []) observer?.observe(part);
     return () => observer?.disconnect();
   }, [kind, toastId, onHeight]);
   useLayoutEffect(() => {
@@ -163,6 +202,7 @@ function ToastRegion({ kind, toast, placement, stacked, onHeight, pointerAt, onH
           key={toast.id}
           toast={toast}
           onDismiss={onDismiss}
+          maxHeight={maxHeight}
           style={{
             // A card that is leaving takes no clicks: its action would run after the toast ended.
             pointerEvents: toast.isExiting ? 'none' : 'auto',
@@ -213,9 +253,12 @@ export function ToastContainer() {
   }, []);
 
   const [heights, setHeights] = useState(NO_HEIGHTS);
-  const onHeight = useCallback((kind: RegionKind, height: number) => {
+  const [naturals, setNaturals] = useState(NO_HEIGHTS);
+  const onHeight = useCallback((kind: RegionKind, height: number, natural: number) => {
     setHeights((was) => (was[kind] === height ? was : { ...was, [kind]: height }));
+    setNaturals((was) => (was[kind] === natural ? was : { ...was, [kind]: natural }));
   }, []);
+  const screenHeight = useScreenHeight();
 
   if (!mounted) return null;
 
@@ -238,14 +281,26 @@ export function ToastContainer() {
   const stackUnder = ({ toast, placement }: (typeof cards)[number]): CornerStack => {
     const external = placement === 'bottom' ? stacked : NO_STACK;
     if (!toast) return external;
-    return cards.reduce(
-      (below, other) =>
-        other.toast && other.placement === placement && rank(other.toast) > rank(toast)
-          ? { px: below.px + heights[other.kind], gaps: below.gaps + 1 }
-          : below,
-      external,
-    );
+    return cards
+      .flatMap((c) => (c.toast && c.placement === placement && rank(c.toast) > rank(toast) ? [{ kind: c.kind, toast: c.toast }] : []))
+      .sort((a, b) => rank(b.toast) - rank(a.toast))
+      .reduce<CornerStack>((below, under) => {
+        // What sits on a `clear` card starts where that card does.
+        const from = under.toast.placement === 'clear' && placement === 'bottom' ? (below.from ?? clearBottom(below)) : undefined;
+        return from && !below.from
+          ? { px: heights[under.kind], gaps: 1, from }
+          : { ...below, px: below.px + heights[under.kind], gaps: below.gaps + 1 };
+      }, external);
   };
+  const filled = cards.filter((c) => c.toast);
+  const cap = sharedCap(
+    filled.map((c) => naturals[c.kind]),
+    screenHeight -
+      SCREEN_EDGES_PX -
+      stacked.px -
+      GAP_PX * (stacked.gaps + filled.length - 1) -
+      (filled.some((c) => c.toast?.placement === 'clear') ? CLEAR_PX : 0),
+  );
   const shared = {
     onHeight,
     pointerAt,
@@ -258,7 +313,13 @@ export function ToastContainer() {
   return ReactDOM.createPortal(
     <Theme appearance={appearance} hasBackground={false}>
       {cards.map((card) => (
-        <ToastRegion key={card.kind} {...card} stacked={stackUnder(card)} {...shared} />
+        <ToastRegion
+          key={card.kind}
+          {...card}
+          stacked={stackUnder(card)}
+          maxHeight={cap !== undefined && naturals[card.kind] > cap ? cap : undefined}
+          {...shared}
+        />
       ))}
     </Theme>,
     document.body

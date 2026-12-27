@@ -329,7 +329,7 @@ function exitMs(): number {
 //
 // An error is never replaced by another notice. It shows at once, beside the
 // others, while there is a place for it; further errors wait and come up, oldest
-// first, as places come free.
+// first, as places come free. A notice with a button and no clock has one place, and the next such notice waits for it.
 /** The container draws this many error cards. */
 const MAX_ERRORS_SHOWN = 3;
 /** Errors with no clock take at most this many, so one with a clock is never kept out by them. */
@@ -340,11 +340,18 @@ const isKept = (t: Toast) => !!t.action && t.variant !== 'loading';
 const holdsOthers = (t: Toast) => isShowing(t) && isKept(t) && !!t.duration;
 /** Whether the next waiting toast would cut short what still has to be read. */
 const holdsQueue = (t: Toast) => holdsOthers(t) || (isShowing(t) && isError(t) && !!t.duration);
-function hasPlaceFor(error: Toast, toasts: Toast[]): boolean {
-  const shown = toasts.filter((t) => t.id !== error.id && isShowing(t) && isError(t));
+/** A notice with a button and no clock, not an error: it stays until used, and the container has one card for it. */
+export const isPinned = (t: Toast) => isKept(t) && !t.duration && !isError(t);
+function hasPlaceFor(toast: Toast, toasts: Toast[]): boolean {
+  const others = toasts.filter((t) => t.id !== toast.id && isShowing(t));
+  if (isPinned(toast)) return !others.some(isPinned);
+  if (!isError(toast)) return true;
+  const shown = others.filter(isError);
   if (shown.length >= MAX_ERRORS_SHOWN) return false;
-  return !!error.duration || shown.filter((t) => !t.duration).length < MAX_STANDING_ERRORS;
+  return !!toast.duration || shown.filter((t) => !t.duration).length < MAX_STANDING_ERRORS;
 }
+/** Waiting for its turn, not for the pinned card alone: that wait has no end in sight, and must not hold up what comes after. */
+const isQueued = (t: Toast, toasts: Toast[]) => !!t.isWaiting && !isError(t) && hasPlaceFor(t, toasts);
 
 // The same failure again renews the notice that is there or waiting, so attempts do not queue one each. One with a
 // button, rich content or a close handler is its own: folding it away would lose what only it carries.
@@ -387,8 +394,11 @@ export const useToastStore = create<ToastStore>()(
         if (still && hasPlaceFor(still, get().toasts)) get().presentToast({ ...still, createdAt: Date.now() });
       }
       if (get().toasts.some(holdsQueue)) return;
-      const next = get().toasts.find((t) => t.isWaiting && !isError(t));
-      if (next) get().presentToast({ ...next, createdAt: Date.now() });
+      const next = get().toasts.find((t) => isQueued(t, get().toasts));
+      if (!next) return;
+      get().presentToast({ ...next, createdAt: Date.now() });
+      // It has a card of its own and no clock: what waited behind it comes up beside it.
+      if (isPinned(next)) promote();
     };
 
     return {
@@ -426,9 +436,8 @@ export const useToastStore = create<ToastStore>()(
           get().renewToast(same.id, { description: toast.description });
           return same.id;
         }
-        const waits = isError(toast)
-          ? !hasPlaceFor(toast, toasts)
-          : toasts.some((t) => holdsOthers(t) || (t.isWaiting && !isError(t)));
+        const waits =
+          !hasPlaceFor(toast, toasts) || (!isError(toast) && toasts.some((t) => holdsOthers(t) || isQueued(t, toasts)));
         if (waits) {
           set((state) => {
             state.toasts.push({ ...toast, isWaiting: true });
@@ -599,8 +608,8 @@ export const useToastStore = create<ToastStore>()(
           promote();
           return;
         }
-        // A card that has turned into a failure with no place left for it waits its turn as one.
-        if (changed && isShowing(changed) && isError(changed) && !hasPlaceFor(changed, get().toasts)) {
+        // A card that has turned into one with no place left for it waits its turn as that.
+        if (changed && isShowing(changed) && !hasPlaceFor(changed, get().toasts)) {
           scheduleRemoval(id, null, () => {});
           release(id);
           set((state) => {

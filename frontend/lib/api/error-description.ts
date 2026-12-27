@@ -47,7 +47,7 @@ export function errorToastIdOf(error: unknown): string | undefined {
 // Kept here: the store is not imported.
 
 /** One failed send. `key` says which request it was; without one, no success ends its notice. */
-interface Failure {
+export interface Failure {
   key?: string;
   at: number;
   /** False once the session it was sent in has ended. */
@@ -60,8 +60,25 @@ export const nextMoment = (): number => (clock += 1);
 
 const failures = new WeakMap<object, Failure>();
 
+// When the last success of each request that has failed was sent (0: none yet), so that a failure told only later, with
+// the others of a batch, is known to be over. Bounded: a request dropped from it is told as still failing.
+const lastSuccessOfFailed = new Map<string, number>();
+const REQUESTS_KEPT = 200;
+
 export function markFailedRequest(error: unknown, key: string | undefined, current: () => boolean): void {
-  if (typeof error === 'object' && error !== null) failures.set(error, { key, at: nextMoment(), current });
+  if (typeof error !== 'object' || error === null) return;
+  failures.set(error, { key, at: nextMoment(), current });
+  if (!key) return;
+  const answeredAt = lastSuccessOfFailed.get(key) ?? 0;
+  lastSuccessOfFailed.delete(key);
+  lastSuccessOfFailed.set(key, answeredAt);
+  if (lastSuccessOfFailed.size > REQUESTS_KEPT) lastSuccessOfFailed.delete(lastSuccessOfFailed.keys().next().value!);
+}
+
+/** Whether the same request, sent again after this failure, has succeeded. */
+export function hasSucceededSince(error: unknown): boolean {
+  const failure = typeof error === 'object' && error !== null ? failures.get(error) : undefined;
+  return !!failure?.key && failure.current() && (lastSuccessOfFailed.get(failure.key) ?? 0) > failure.at;
 }
 
 function failureOf(error: unknown): Failure {
@@ -89,10 +106,14 @@ function keepOpen(notice: Notice): void {
 }
 
 export function noteFailureNotice(id: string, error: unknown, end: (id: string) => void): void {
+  noteFailure(id, failureOf(error), end);
+}
+
+/** As `noteFailureNotice`, for a failure `takeFailure` has taken off another notice. */
+export function noteFailure(id: string, failure: Failure, end: (id: string) => void): void {
   const notice = noticeFailures.get(id) ?? { failures: new Set<Failure>(), stays: false, end };
   noticeFailures.set(id, notice);
   if (!notice.stays) {
-    const failure = failureOf(error);
     for (const older of notice.failures) {
       // One from an ended session is kept: a success in this one does not answer it.
       const replaces = failure.key === older.key && older.at < failure.at && older.current();
@@ -101,11 +122,10 @@ export function noteFailureNotice(id: string, error: unknown, end: (id: string) 
     notice.failures.add(failure);
     if (notice.failures.size > FAILURES_KEPT_PER_NOTICE) keepOpen(notice);
   }
-  // The store says when a notice ends; this bounds what is kept should it not.
-  for (const oldest of noticeFailures.keys()) {
-    if (noticeFailures.size <= NOTICES_KEPT) break;
-    noticeFailures.delete(oldest);
-  }
+  // Past the bound the oldest notices are known by id alone, until the store says they ended: forgotten altogether, one
+  // renewed later would seem to be about its newest failure only.
+  const followed = [...noticeFailures.values()].filter((n) => !n.stays);
+  followed.slice(0, Math.max(0, followed.length - NOTICES_KEPT)).forEach(keepOpen);
 }
 
 /** The notice is gone, however it ended. */
@@ -118,37 +138,47 @@ export function forgetFailureNotices(): void {
 }
 
 // A notice can outlast a sign-out; nothing of the requests it was about does, and no later success answers it.
-onSessionEnd(() => noticeFailures.forEach(keepOpen));
+onSessionEnd(() => {
+  noticeFailures.forEach(keepOpen);
+  lastSuccessOfFailed.clear();
+});
 
 /** What is kept about the notices on show, for tests. */
 export const keptAboutNotices = (): string =>
   JSON.stringify([...noticeFailures].map(([id, notice]) => [id, [...notice.failures]]));
 
-/** Takes the matching failures off a notice, which ends when it is about nothing else. */
-function takeOff(id: string, matches: (failure: Failure) => boolean): void {
+/** Takes the matching failures off a notice, which ends when it is about nothing else, and returns them. */
+function takeOff(id: string, matches: (failure: Failure) => boolean): Failure[] {
   const notice = noticeFailures.get(id);
-  if (!notice) return;
-  let taken = false;
-  for (const failure of notice.failures) {
-    if (matches(failure)) taken = notice.failures.delete(failure) || taken;
+  if (!notice) return [];
+  const taken = [...notice.failures].filter(matches);
+  taken.forEach((failure) => notice.failures.delete(failure));
+  if (taken.length > 0 && notice.failures.size === 0) {
+    noticeFailures.delete(id);
+    notice.end(id);
   }
-  if (!taken || notice.failures.size > 0) return;
-  noticeFailures.delete(id);
-  notice.end(id);
+  return taken;
 }
 
 /** The request `key`, sent at `sentAt`, succeeded. */
 export function endFailureNotices(key: string | undefined, sentAt: number): void {
   if (!key) return;
+  const before = lastSuccessOfFailed.get(key);
+  if (before !== undefined && sentAt > before) lastSuccessOfFailed.set(key, sentAt);
   for (const id of noticeFailures.keys()) {
     takeOff(id, (failure) => failure.key === key && failure.at < sentAt && failure.current());
   }
 }
 
-/** Another notice now tells of this failed request: its own stays only for what else it is about. */
-export function leaveFailureNotice(id: string, error: unknown): void {
+/**
+ * Another notice will tell of this failed request: its own stays only for what else it is about. Returns what to give
+ * that other notice (`noteFailure`): the newest failure of the request, which may have come after `error`.
+ */
+export function takeFailure(error: unknown): Failure {
   const own = failureOf(error);
-  takeOff(id, (failure) => failure === own || (own.key !== undefined && failure.key === own.key));
+  const id = errorToastIdOf(error);
+  const taken = id ? takeOff(id, (failure) => failure === own || (own.key !== undefined && failure.key === own.key)) : [];
+  return taken.reduce((newest, failure) => (failure.at > newest.at ? failure : newest), own);
 }
 
 // The API client's error toasts raised in the current task, and when the last

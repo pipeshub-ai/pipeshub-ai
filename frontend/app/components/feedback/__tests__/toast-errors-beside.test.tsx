@@ -9,7 +9,9 @@ vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => mobile.is }));
 vi.mock('@/app/components/theme-provider', () => ({ useThemeAppearance: () => ({ appearance: 'light' }) }));
 vi.mock('../toast', () => ({
   TOAST_WIDTH: '360px',
-  Toast: ({ toast }: { toast: { title: string } }) => <span>{toast.title}</span>,
+  Toast: ({ toast, maxHeight }: { toast: { title: string }; maxHeight?: number }) => (
+    <span data-max={maxHeight}>{toast.title}</span>
+  ),
 }));
 
 import { ToastContainer } from '../toast-container';
@@ -25,6 +27,8 @@ beforeEach(() => {
   useToastStore.getState().clearAll();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   cleanup();
   useToastStore.getState().clearAll();
 });
@@ -60,6 +64,46 @@ describe('cards that show together', () => {
     // The same node in the same region: nothing for a screen reader to read again.
     expect(regionOf('Archived').firstChild).toBe(archivedNode);
     expect(regionOf('Refused').getAttribute('role')).toBe('alert');
+  });
+
+  it('puts a clear card above the clear card under it, not on it', () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(80);
+    render(<ToastContainer />);
+    act(() => {
+      toast.error('One', { placement: 'clear' });
+      toast.error('Two', { placement: 'clear' });
+      toast.error('Three', { placement: 'clear' });
+    });
+    const one = regionOf('One').style.bottom;
+    expect(one).toMatch(/^max\(/);
+    expect(regionOf('Two').style.bottom).toBe(`calc(${one} + 80px + 1 * var(--space-3))`);
+    expect(regionOf('Three').style.bottom).toBe(`calc(${one} + 160px + 2 * var(--space-3))`);
+  });
+
+  it.each([false, true])('shares a short screen: the long cards scroll, the short one is whole (phone: %s)', (phone) => {
+    mobile.is = phone;
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function height(this: HTMLElement) {
+      return { Long: 280, Longer: 300, Short: 60 }[this.textContent ?? ''] ?? 0;
+    });
+    const screen = (px: number) => {
+      vi.stubGlobal('innerHeight', px);
+      window.dispatchEvent(new Event('resize'));
+    };
+    screen(667);
+    render(<ToastContainer />);
+    const capOf = (title: string) => (regionOf(title).firstChild as HTMLElement).dataset.max;
+    act(() => {
+      toast.error('Short');
+      toast.error('Long');
+    });
+    expect(capOf('Long')).toBeUndefined();
+    act(() => {
+      toast.error('Longer');
+    });
+    // 667 less 96 of edges, two 12 px gaps and the short card, in two.
+    expect([capOf('Short'), capOf('Long'), capOf('Longer')]).toEqual([undefined, '243', '243']);
+    act(() => screen(1000));
+    expect([capOf('Short'), capOf('Long'), capOf('Longer')]).toEqual([undefined, undefined, undefined]);
   });
 
   it('moves the others down when the one under them closes', () => {

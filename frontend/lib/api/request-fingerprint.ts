@@ -1,8 +1,8 @@
-import type { AxiosRequestConfig } from 'axios';
+import { AxiosHeaders, type AxiosRequestConfig } from 'axios';
 
 /**
  * Tells two sends of the same request apart from two different ones, without keeping what was sent: only a short
- * fingerprint of method, address and body is made, mixed with a value drawn once per page load so that it cannot be
+ * fingerprint of method, address, body and byte range is made, mixed with a value drawn once per page load so that it cannot be
  * tried out against guesses elsewhere. A request that looks as if it sends a secret (by its address or a field's name)
  * gets none, so no success is taken to answer its failure and its notice stays for its full time.
  *
@@ -69,5 +69,7 @@ export function requestKeyOf(config: AxiosRequestConfig, address: string): strin
   const query = at < 0 ? '' : address.slice(at + 1);
   if ([...new URLSearchParams(query).keys()].some((name) => SECRET_NAME.test(name))) return undefined;
   if (hasBody && (SECRET_ROUTE.test(path) || carriesSecret(data))) return undefined;
-  return fingerprint(JSON.stringify([(config.method ?? 'get').toUpperCase(), address, data ?? null]));
+  // Part of a file is not the file: a range that arrives does not answer a failed download of the whole.
+  const range = AxiosHeaders.from(config.headers as AxiosHeaders | undefined).get('Range') ?? null;
+  return fingerprint(JSON.stringify([(config.method ?? 'get').toUpperCase(), address, data ?? null, range]));
 }

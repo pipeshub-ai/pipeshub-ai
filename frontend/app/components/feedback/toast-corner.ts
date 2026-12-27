@@ -12,13 +12,15 @@ export const TOAST_CLEAR_EDGE = 'calc(var(--space-9) * 2 + var(--space-4))';
 export interface CornerStack {
   px: number;
   gaps: number;
+  /** Where the cards counted here start, when that is not the screen's edge: above a card that sits further in. */
+  from?: string;
 }
 
 const EMPTY: CornerStack = { px: 0, gaps: 0 };
 
 /** The bottom edge of a toast with `below` under it in the corner. */
 export function toastBottom(below: CornerStack = EMPTY): string {
-  const edge = `max(${TOAST_EDGE}, env(safe-area-inset-bottom, 0px))`;
+  const edge = below.from ?? `max(${TOAST_EDGE}, env(safe-area-inset-bottom, 0px))`;
   return below.gaps > 0 ? `calc(${edge} + ${below.px}px + ${below.gaps} * var(--space-3))` : edge;
 }
 

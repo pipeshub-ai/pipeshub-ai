@@ -208,3 +208,45 @@ describe('the same error raised again', () => {
     expect(errors()).toHaveLength(2);
   });
 });
+
+describe('notices with a button and no clock', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useToastStore.getState().clearAll();
+  });
+  afterEach(() => {
+    useToastStore.getState().clearAll();
+    vi.useRealTimers();
+  });
+  const reload = { duration: null, action: { label: 'Reload', onClick: () => {} } };
+  const up = () => useToastStore.getState().toasts.filter((t) => !t.isExiting && !t.isWaiting).map((t) => t.title);
+
+  it('the next one waits for the first, and neither holds up an ordinary notice or an error', () => {
+    const first = toast.warning('Edited elsewhere', reload);
+    toast.warning('Edited again', reload);
+    expect(up()).toEqual(['Edited elsewhere']);
+    toast.error('Refused');
+    toast.success('Copied');
+    expect(up().sort()).toEqual(['Copied', 'Edited elsewhere', 'Refused']);
+    toast.dismiss(first);
+    vi.advanceTimersByTime(10_000);
+    expect(up()).toEqual(['Edited again']);
+  });
+
+  it('one that turns into it while another shows waits too', () => {
+    const first = toast.warning('Edited elsewhere', reload);
+    const saving = toast.loading('Saving');
+    toast.update(saving, { variant: 'warning', title: 'Edited again', ...reload });
+    expect(up()).toEqual(['Edited elsewhere']);
+    toast.dismiss(first);
+    expect(up()).toEqual(['Edited again']);
+  });
+
+  it('what waited behind an Undo comes up beside it', () => {
+    toast.success('Archived', { action: { label: 'Undo', onClick: () => {} } });
+    toast.warning('Edited elsewhere', reload);
+    toast.success('Copied');
+    vi.advanceTimersByTime(4_000);
+    expect(up().sort()).toEqual(['Copied', 'Edited elsewhere']);
+  });
+});

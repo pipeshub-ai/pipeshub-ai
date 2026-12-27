@@ -357,6 +357,12 @@ describe('Refresh all: the grouped notice takes over only what it groups', () =>
     );
     toastItemFailures(new ItemFailuresError('Refresh failed', failures), 'Refresh failed', (id) => id);
   };
+  const failed = (errors: unknown[]) =>
+    toastItemFailures(
+      new ItemFailuresError('Refresh failed', errors.map((error, i) => ({ id: ['a', 'b'][i], error }))),
+      'Refresh failed',
+      (id) => id,
+    );
   const titles = () => shown().map((t) => t.title);
 
   it('keeps an unrelated failure that has the same words as one of them', async () => {
@@ -367,6 +373,71 @@ describe('Refresh all: the grouped notice takes over only what it groups', () =>
 
     expect(titles().sort()).toEqual(["Couldn't save settings", 'Refresh failed']);
     await apiClient.post('/settings');
+    expect(titles()).toEqual(['Refresh failed']);
+  });
+
+  it('is about the newest failure of an item: a success sent before that one does not end it', async () => {
+    let answer = () => {};
+    const underWay = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const { adapter } = apiClient.defaults;
+    fakeApi({ 'POST /items/a': [broken, broken, { status: 200 }], 'POST /items/b': [denied, { status: 200 }] });
+    const faked = apiClient.defaults.adapter as (config: unknown) => Promise<unknown>;
+    const a = await post('/items/a');
+    // Sent now, answered (with a success) only after the next failure of the same request.
+    apiClient.defaults.adapter = async (config) => {
+      await underWay;
+      return { data: {}, status: 200, statusText: '', headers: {}, config };
+    };
+    const early = apiClient.post('/items/a');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    apiClient.defaults.adapter = faked as typeof adapter;
+    await post('/items/a');
+    failed([a, await post('/items/b')]);
+
+    answer();
+    await early;
+    await apiClient.post('/items/b');
+    expect(titles()).toEqual(['Refresh failed']);
+    await apiClient.post('/items/a');
+    expect(titles()).toEqual([]);
+  });
+
+  it('leaves out an item that has succeeded while the others were still under way', async () => {
+    fakeApi({ 'POST /items/a': [broken, { status: 200 }], 'POST /items/b': [denied, { status: 200 }] });
+    const a = await post('/items/a');
+    await apiClient.post('/items/a');
+    failed([a, await post('/items/b')]);
+    expect(shown().map((t) => t.description)).toEqual(['Not yours to refresh.']);
+    await apiClient.post('/items/b');
+    expect(titles()).toEqual([]);
+  });
+
+  it('says nothing when every item has succeeded since', async () => {
+    fakeApi({ 'POST /items/a': [broken, { status: 200 }] });
+    const a = await post('/items/a');
+    await apiClient.post('/items/a');
+    failed([a]);
+    expect(titles()).toEqual([]);
+  });
+
+  it('for one shared reason, stays until every item has succeeded, a quiet request included', async () => {
+    fakeApi({ 'POST /items/a': [denied, { status: 200 }], 'POST /items/b': [denied, { status: 200 }] });
+    const a = await post('/items/a');
+    const b = await apiClient.post('/items/b', undefined, { suppressErrorToast: true }).catch((error: unknown) => error);
+    failed([a, b]);
+    expect(titles()).toEqual(['Refresh failed']);
+    await apiClient.post('/items/a');
+    expect(titles()).toEqual(['Refresh failed']);
+    await apiClient.post('/items/b');
+    expect(titles()).toEqual([]);
+  });
+
+  it('for one shared reason of two kinds, is one notice', async () => {
+    const conflict = { status: 409, data: { error: { message: 'Not yours to refresh' } } };
+    fakeApi({ 'POST /items/a': denied, 'POST /items/b': conflict });
+    failed([await post('/items/a'), await post('/items/b')]);
     expect(titles()).toEqual(['Refresh failed']);
   });
 

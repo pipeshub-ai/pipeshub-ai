@@ -4,9 +4,10 @@ import {
   asSentence,
   describeFailure,
   errorToastIdOf,
+  hasSucceededSince,
   isUntoldFailure,
-  leaveFailureNotice,
-  noteFailureNotice,
+  noteFailure,
+  takeFailure,
 } from '@/lib/api/error-description';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { toast } from '@/lib/store/toast-store';
@@ -73,6 +74,8 @@ export async function refreshListsThenInstances(
  * for the same reason): `toastApiFailure`, so the API client's toast takes the
  * title and keeps the reason and reference. Different reasons: one line per
  * item, named by `nameOf`. Any other error goes to `toastApiFailure` as is.
+ * An item whose request has succeeded since (a poll, a card's own refresh) is
+ * left out. The notice ends once every request it tells of has succeeded.
  */
 export function toastItemFailures(
   error: unknown,
@@ -81,7 +84,7 @@ export function toastItemFailures(
   fallback?: string
 ): string | undefined {
   if (!(error instanceof ItemFailuresError)) return toastApiFailure(error, title, fallback);
-  const told = error.failures.filter((f) => !isUntoldFailure(f.error));
+  const told = error.failures.filter((f) => !isUntoldFailure(f.error) && !hasSucceededSince(f.error));
   if (told.length === 0) return undefined;
   // As in `describeFailure`: only a server's answer brings its own words; an
   // error our code raised shows the fallback.
@@ -89,7 +92,14 @@ export function toastItemFailures(
     const fromServer = isProcessedError(f.error) || isAxiosError(f.error);
     return asSentence(fromServer ? getUserFacingErrorMessage(f.error, fallback ?? title) : (fallback ?? title));
   });
-  if (new Set(reasons).size === 1) return toastApiFailure(told[0].error, title, fallback);
+  if (new Set(reasons).size === 1) {
+    const shared = toastApiFailure(told[0].error, title, fallback);
+    // The others may have a notice of their own (another kind of failure, the same words) or none (a quiet request).
+    for (const { error: other } of shared ? told.slice(1) : []) {
+      if (errorToastIdOf(other) !== shared) noteFailure(shared!, takeFailure(other), toast.dismiss);
+    }
+    return shared;
+  }
   // One line per reason, naming every item that failed for it, so many items that
   // share a few reasons do not repeat each reason once per item.
   const namesByReason = new Map<string, string[]>();
@@ -100,16 +110,12 @@ export function toastItemFailures(
   });
   // Each request already has the API client's notice, and an error is never replaced: this one says them all.
   // A notice that also tells of another request (the same words) stays.
-  for (const f of told) {
-    const own = errorToastIdOf(f.error);
-    if (own) leaveFailureNotice(own, f.error);
-  }
+  const failures = told.map((f) => takeFailure(f.error));
   const id = toast.error(title, {
     description: Array.from(namesByReason, ([reason, names]) => `${names.join(', ')}: ${reason}`).join('\n'),
     showCloseButton: true,
   });
-  // It ends once every request it groups has succeeded.
-  for (const f of told) noteFailureNotice(id, f.error, toast.dismiss);
+  for (const failure of failures) noteFailure(id, failure, toast.dismiss);
   return id;
 }
 

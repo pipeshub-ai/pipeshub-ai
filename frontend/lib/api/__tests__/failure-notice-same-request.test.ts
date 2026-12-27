@@ -119,6 +119,15 @@ describe('a success of another request', () => {
     expect(notices()).toEqual(['Upload failed.']);
   });
 
+  it.each([['Range'], ['range']])('leaves the notice of a whole download when a part of the file arrives (%s)', async (name) => {
+    const file = { url: '/record/r1', params: { textLayer: 'true' } };
+    await (await send(file))(500, 'Download failed');
+    await (await send({ ...file, headers: { [name]: 'bytes=0-99' } }))(206);
+    expect(notices()).toEqual(['Download failed.']);
+    await (await send(file))(200);
+    expect(notices()).toEqual([]);
+  });
+
   it('leaves the notice for an answer the caller accepts that is not a success', async () => {
     await (await send({ url: '/jobs' }))(500, 'Queue full');
     await (await send({ url: '/jobs', validateStatus: () => true }))(503);
@@ -268,6 +277,16 @@ describe('how many notices are followed', () => {
     }
     expect(notices()).toContain('Failure 0.');
     expect(notices()).not.toContain('Failure 50.');
+  });
+
+  it('a notice no longer followed stays after it is renewed: it is still about what was dropped', async () => {
+    const fail = async (url: string, words: string) => (await send({ url }))(500, words);
+    await fail('/a', 'Queue full');
+    await fail('/b', 'Queue full');
+    for (let n = 0; n < 50; n += 1) await fail(`/item/${n}`, `Failure ${n}`);
+    await fail('/a', 'Queue full');
+    await (await send({ url: '/a' }))(200);
+    expect(notices()).toContain('Queue full.');
   });
 });
 
