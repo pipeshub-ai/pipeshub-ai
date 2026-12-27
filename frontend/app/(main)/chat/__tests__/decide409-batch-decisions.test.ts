@@ -4,10 +4,10 @@
  * interaction someone already decided shows that decision instead of an error.
  */
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { useAuthStore } from '@/config';
 import { apiClient } from '@/lib/api';
 import { fakeApi } from '@/lib/api/__tests__/fake-api';
 import { jsonResponse, jwtExpiringIn } from '@/lib/api/__tests__/sse-response';
-import { useAuthStore } from '@/lib/store/auth-store';
 import { approvalStreamCallbacks, decideApproval, decideApprovals } from '../approvals';
 import { useChatStore } from '../store';
 import type { PendingApproval } from '../types';
