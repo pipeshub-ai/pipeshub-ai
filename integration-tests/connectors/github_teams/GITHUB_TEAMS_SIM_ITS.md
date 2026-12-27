@@ -19,8 +19,9 @@ pytest -m github_teams_sim connectors/github_teams
 ```
 
 The suite needs the docker CLI (`github_front` checks where the GitHub names resolve inside the PipesHub container; name the
-container with `GITHUB_SIM_APP_CONTAINER` when several stacks run). The live suite of this folder (marker `github_teams`) is
-unchanged; the two suites' fixtures do not meet.
+container with `GITHUB_SIM_APP_CONTAINER` when several stacks run). The live suite of this folder (marker `github_teams`) and
+the personal connector's (`connectors/github_personal`, marker `github`) run against a real organisation, by hand only: pick
+the marker in *Run workflow* on `integration-tests.yml`. The live and simulator suites' fixtures do not meet.
 
 ## How it fails closed
 
@@ -76,12 +77,19 @@ None. A difference the suite may tolerate goes into `KNOWN_GAPS` in `sim_world.p
 
 ## Files
 
-`sim_world.py` (world, comparison, fixtures), `sim_instances.py` (worlds), `github_teams_sim_{sync,changes,access,auth,failure,content,filters}_test.py`
-and `github_sim_personal_test.py` (docstrings list every case), `connectors/github_teams_sim.env`,
+`sim_world.py` (world, comparison, fixtures), `sim_instances.py` (worlds),
+`github_teams_sim_{sync,changes,access,auth,failure,content,filters,records}_test.py` and `github_sim_personal_test.py` (docstrings list every case), `connectors/github_teams_sim.env`,
 `docker-compose.integration.github-teams-sim.yml`, `github-teams-sim/nginx.conf`, `unit/test_github_teams_sim_compare.py`.
 
 ## More cases (`github_teams_sim_extra_test.py`)
 
 An upload in an issue becomes a file record under its issue and indexes (CNT-007); code files and folders get source timestamps after the run ends (CNT-008); the simulator's switches `secondary_limit_status`, `primary_limit_status`, `comment_edit_bumps_issue` and `compare_detects_renames` (SWT-001..004); more than 100 pull requests and comments (SYNC-011).
 
-Not covered: the shared scenario matrix (`connectors/scenario_matrix.py`) has no adapter on the simulator: it needs the live stack's vector, search and storage probes. Its add, edit, rename, delete, full sync, filter and indexing scenarios each have their own case here (CHG-001..003, CHG-005, SYNC-004, FILT-007, FILT-002); only its checks that vectors hold the text and that search finds the record are not run.
+`github_teams_sim_records_test.py` asks what the comparison does not: whether each stored record and group holds what
+GitHub's own JSON calls for, field by field (`GitHubExpected`, as in the live suite). `github_teams_sim_scenario_matrix_test.py`
+runs the shared scenario matrix (`connectors/scenario_matrix.py`) on the simulator, so search, vectors, stored copies and the
+trash are checked too.
+
+Not covered, and left to the live suites: the exact block layout of a streamed issue and pull request (the frozen snapshots;
+CNT-001 checks their text), an issue's type and priority and a bot account (not modelled here), and the matrix for the personal
+connector, which syncs code through the same classes.
