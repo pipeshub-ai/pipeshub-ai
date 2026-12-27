@@ -252,7 +252,7 @@ export function describeSessionEndingClock(store: string, world: () => ClockWorl
           const body = { method, credentials: { password: meanwhile?.password ?? PASSWORD, otp: '123456' } };
           // each request reads its own copy of the sign-in session
           await controller.authenticate({ ip: 'ip', headers: {}, body, sessionInfo: { ...sessionInfo } }, res, (e: unknown) => { refused = e; });
-          if (refused !== undefined) throw refused;
+          if (refused !== undefined) throw refused as Error;
           return { body: answer.body, stored };
         }, p.userId);
       const session = (p: Person, steps: Step[]): SessionData =>
@@ -296,8 +296,8 @@ export function describeSessionEndingClock(store: string, world: () => ClockWorl
       it('a sign-in whose first step carries no start: sign in again', async () => {
         const p = await admin();
         const first = await attempt(p, session(p, [STEP, CODE]));
-        const { sst: _start, ...without } = first.stored as SessionData;
-        expect(await refusal(attempt(p, without as SessionData, undefined, 'otp'))).to.equal(ENDED.api);
+        const without = { ...(first.stored as SessionData), sst: undefined };
+        expect(await refusal(attempt(p, without, undefined, 'otp'))).to.equal(ENDED.api);
       });
 
       for (const [what, type, change] of EVENTS) {
@@ -431,7 +431,7 @@ export function describeSessionEndingClock(store: string, world: () => ClockWorl
       it('an account removed between the credential check and the token gets none', async () => {
         const p = await admin();
         const removed = (): Promise<unknown> => inOrg(p.orgId, () => getUserRepository().markDeleted(p.orgId, p.userId), p.userId);
-        expect(await refusal(attempt(p, session(p, [STEP]), { afterCheck: async () => void (await removed()) }))).to.equal('User not found');
+        expect(await refusal(attempt(p, session(p, [STEP]), { afterCheck: async () => { await removed(); } }))).to.equal('User not found');
       });
 
       it('a token carries the stored role, whatever the caller read', async () => {
