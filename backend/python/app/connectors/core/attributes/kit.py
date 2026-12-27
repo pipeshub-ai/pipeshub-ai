@@ -86,7 +86,8 @@ class DefinitionsPass:
     """One pass over the source's definitions.
 
     ``left_out``: attributes past ``MAX_DEFINITIONS_PER_CONNECTOR``. ``refused``: fields whose id the key grammar
-    cannot hold. ``fetched``: the fields the list call asks for, by source field id, in the source's order."""
+    cannot hold, or with no kind in a source whose ids repeat across kinds. ``fetched``: the fields the list call asks
+    for, by ``source_field_ref``, in the source's order."""
 
     definitions: tuple[AttributeDefinition, ...]
     left_out: int = 0
@@ -173,6 +174,10 @@ class AttributeKit:
         for spec in specs:
             if len(out) >= max_definitions:
                 left_out += 1
+                continue
+            if self.source.field_ids_per_kind and not spec.kind:
+                # Its id names nothing without the kind: two such fields would share one key.
+                refused += 1
                 continue
             try:
                 key = keys.make_key(self.connector_id, *((spec.kind,) if spec.kind else ()), spec.field_id)

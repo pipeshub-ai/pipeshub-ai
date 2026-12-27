@@ -69,7 +69,8 @@ class AttributeSource(ABC):
     record_audiences: ClassVar[frozenset[str]]
     proposed_mappings: ClassVar[tuple[ProposedMapping, ...]] = ()
     #: Field ids are unique only within a kind (a Notion property id within its data source): the kit then names a
-    #: field by ``kit.field_ref(kind, field_id)``, in ``field_order`` and in what ``record_fields`` returns.
+    #: field by ``kit.field_ref(kind, field_id)``, in ``field_order`` and in what ``record_fields`` returns, and refuses
+    #: a field with no kind.
     field_ids_per_kind: ClassVar[bool] = False
 
     @abstractmethod

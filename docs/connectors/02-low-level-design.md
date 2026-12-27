@@ -219,7 +219,7 @@ it keys each field `<connector id>/<field id>` (`<connector id>/<kind>:<field id
 a source whose typed fields are of several sorts; keys are stored with every value, so neither may change later). A
 source whose field ids repeat across kinds (a Notion property id is unique only within its data source) sets
 `field_ids_per_kind`: the kit then names each field `kit.field_ref(kind, field id)` in `field_order` and in what
-`record_fields` returns. It bounds the catalog with a count, takes the first values chunk from the
+`record_fields` returns, and refuses a field that names no kind. It bounds the catalog with a count, takes the first values chunk from the
 list call already made, writes it as claims after the upsert, records coverage for every key, and decides visibility
 fail closed (`visibility.py`: open only when the source shows the field to every record audience). An adapter never
 writes a shared `*/` key, a mapping, a person or an edge; a proposed mapping to a shared name (`ProposedMapping`) is

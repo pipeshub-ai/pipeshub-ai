@@ -72,3 +72,11 @@ def test_a_field_id_repeated_across_kinds_is_two_fields_with_their_own_values() 
 def test_a_source_with_unique_ids_keeps_naming_fields_by_id() -> None:
     found = AttributeKit(_Kinds(), "conn-1", "TEST").definitions([{"id": "7", "kind": "labelgroup"}])
     assert set(found.fetched) == {"7"} and [d.key for d in found.definitions] == ["conn-1/labelgroup:7"]
+
+
+def test_a_source_whose_ids_repeat_across_kinds_refuses_a_field_with_no_kind() -> None:
+    """Without its kind, such a field's id names nothing on its own: two of them would share one key."""
+    found = AttributeKit(_PerKind(), "conn-1", "TEST").definitions(
+        [{"id": "title"}, {"id": "title"}, {"id": "title", "kind": "ds-b"}])
+    assert [d.key for d in found.definitions] == ["conn-1/ds-b:title"]
+    assert found.refused == 2 and set(found.fetched) == {"ds-b:title"}

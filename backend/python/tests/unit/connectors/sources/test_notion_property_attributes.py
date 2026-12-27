@@ -5,6 +5,7 @@ names no Notion."""
 from __future__ import annotations
 
 import ast
+import copy
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,8 +28,13 @@ from app.modules.attributes import keys
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.coverage import CoverageStore
 from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
+from app.modules.record_index.catalog import AttributeCatalog
+from app.modules.retrieval.record_query.attributes import UnknownAttribute, bind
+from app.modules.retrieval.record_query.model import RecordQuery
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.unit.connectors.attributes import notion_world as world
+from tests.unit.connectors.attributes.cases import NOTION
+from tests.unit.connectors.attributes.conformance import reader_view
 from tests.unit.connectors.attributes.test_adapter_conformance import (
     SHARED,
     _modules,
@@ -138,6 +144,41 @@ def test_a_page_that_is_not_a_row_has_no_values() -> None:
     assert _values(world.ROWS[4]) == {}
 
 
+def _without(ids: frozenset[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The world with the ``ids`` properties gone from every schema and row, as if nobody had made them."""
+    definitions, records = copy.deepcopy(NOTION.world)
+    definitions = [d for d in definitions if world.ref(d["data_source_id"], d["id"]) not in ids]
+    for record in records:
+        ds = (record.get("parent") or {}).get("data_source_id")
+        props = record.get("properties") or {}
+        for name in [n for n, p in props.items() if ds and world.ref(ds, p["id"]) in ids]:
+            del props[name]
+    return definitions, records
+
+
+def _unknown(world_: tuple[list[dict[str, Any]], list[dict[str, Any]]], key: str) -> str:
+    """What a record query naming ``key`` answers a reader with no grant to the full-access audience."""
+    catalog = AttributeCatalog(org_id="org")
+    catalog.add(_kit().definitions(world_[0]).definitions)
+    visible = {d.key: d for d in catalog.visible([CONNECTOR_ID])}
+    with pytest.raises(UnknownAttribute) as raised:
+        bind(RecordQuery.model_validate({"where": [{"field": key, "missing": False}]}), visible)
+    return str(raised.value)
+
+
+def test_a_reader_without_full_access_cannot_tell_whether_restricted_properties_exist() -> None:
+    hidden = NOTION.hidden[ROW_READER]
+    absent = _without(hidden)
+    labels = {str(d["name"]) for d in world.DEFINITIONS}
+    assert reader_view(NOTION, NOTION.world, labels) == reader_view(NOTION, absent, labels)
+    restricted = [d.key for d in _kit().definitions(world.DEFINITIONS).definitions if d.fails_closed]
+    assert restricted
+    for key in restricted:
+        assert _unknown(NOTION.world, key) == _unknown(absent, key)
+    # The control: an open property does change what the reader sees.
+    assert reader_view(NOTION, NOTION.world, labels) != reader_view(NOTION, _without(world.OPEN_IDS), labels)
+
+
 # ---------------------------------------------------------------- the connector
 
 def _search_answer(results: list[dict[str, Any]], *, more: str | None = None, incomplete: bool = False) -> SimpleNamespace:
@@ -180,6 +221,16 @@ async def test_the_definitions_pass_reads_every_page_and_saves_the_catalog(writi
     bodies = [c.kwargs["request_body"] for c in connector._get_fresh_datasource.return_value.search.await_args_list]
     assert bodies[0]["filter"] == {"property": "object", "value": "data_source"} and "start_cursor" not in bodies[0]
     assert bodies[1]["start_cursor"] == "c1"
+
+
+async def test_a_data_source_a_walk_returns_twice_is_registered_once(writing: None) -> None:
+    """Search "results can change as you paginate", so one data source can come back on two pages."""
+    connector, config = _connector([_search_answer(world.DATA_SOURCES, more="c1"),
+                                    _search_answer(world.DATA_SOURCES[:1])])
+    await connector._load_property_definitions()
+    assert connector._property_defs_read
+    stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
+    assert sorted(d.key for d in stored) == sorted(d.key for d in _kit().definitions(world.DEFINITIONS).definitions)
 
 
 @pytest.mark.parametrize("answers", [
@@ -241,6 +292,30 @@ async def test_rows_get_values_claims_and_coverage(writing: None) -> None:
     # Rows come from the search walk, which Notion says is no inventory: a clean walk never proves values complete.
     assert set(coverage) == {d.key for d in connector._property_defs.definitions}
     assert set(coverage.values()) == {"building"}
+
+
+async def test_rows_any_save_path_writes_carry_their_claims(writing: None) -> None:
+    """The reconcile pass saves rows the watermark walk never returns (a page shared later, unedited). Their claims
+    are written by the same save, or their values would stay unknown until the row is edited."""
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    processor = connector.data_entities_processor
+    processor.get_record_by_external_id = AsyncMock(return_value=None)
+    processor.on_new_records = AsyncMock()
+    record = _row_record(world.ROWS[0])
+    connector._set_row_values(record, world.ROWS[0])
+    await connector._save_content_records([(record, [])])
+    processor.on_new_records.assert_awaited_once()
+    write = processor.data_store_provider.write_claim_chunk
+    assert [r.record_id for r in write.await_args.args[3]] == [record.id]
+
+
+async def test_a_run_reset_forgets_the_last_runs_properties(writing: None) -> None:
+    """A run that never reads properties (a switch to per-user mode) must not write with the last run's."""
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    connector._forget_last_run()
+    assert not connector._property_defs_read and not connector._property_defs.definitions
 
 
 async def test_a_failed_claim_write_keeps_coverage_out_of_indexed(writing: None) -> None:
@@ -348,6 +423,7 @@ def test_a_notion_version_bump_past_full_page_properties_needs_filter_properties
     assert not newer or '"filter_properties"' in walk, (
         f"Notion-Version {sorted(newer)} returns only the title in search and query page results: pass "
         "filter_properties (raw property ids, title included) in the page walk before bumping it")
+
 
 def test_the_declaration_validates_and_names_no_property() -> None:
     text = NOTION_DECLARATION.validate()

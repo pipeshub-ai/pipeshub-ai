@@ -1946,7 +1946,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if not next_cursor or next_cursor == cursor or not results:
                 return None
             cursor = next_cursor
-        return [ds for ds in read_definitions(out) if ds.get("object") == "data_source"]
+        # Search "results can change as you paginate": one data source can come back on two pages.
+        by_id = {str(ds.get("id")): ds for ds in read_definitions(out) if ds.get("object") == "data_source"}
+        return list(by_id.values())
 
     async def _confirm_missing_data_sources(self, walked: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         """``walked`` with every data source the stored catalog holds but the walk did not return, read by id. Search
@@ -2034,7 +2036,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _write_row_values(self, records: list[Record]) -> None:
         """Values chunk 1 of rows just saved, as claims. A failed write is logged by the kit; the rows' values stay
         unknown until a later read writes them."""
-        if not (entities.writes_claims(self.connector_name) and self._property_defs_read):
+        if self._per_user or not (entities.writes_claims(self.connector_name) and self._property_defs_read):
             return
         rows = [r for r in records if r.record_type == RecordType.WEBPAGE and r.source_attributes is not None]
         if not rows:
@@ -2063,6 +2065,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._sync_incomplete = False
         self._failed_pages = set()
         self._failed_this_pass = set()
+        self._property_defs = DefinitionsPass(())
+        self._property_defs_read = False
 
     def _touch_tables_of(self, page: Record, stored: Record | None) -> None:
         """Have the tables this page is, or was, a row of indexed again: each renders its rows."""
@@ -3695,8 +3699,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 # Before the rows: a crash after them must still find their tables touched.
                 await self._persist_touched_data_sources()
                 await self._save_content_records(records_with_permissions)
-                if not for_user:
-                    await self._write_row_values([record for record, _ in records_with_permissions])
                 self.logger.debug(f"Saved batch of {len(records_with_permissions)} {object_type}(s) and files")
 
             # Pagination - only continue if we haven't hit the sync point threshold
@@ -3780,6 +3782,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if connection is not None:
             await self._index_again_for_first_reader(stored, user_grant(connection), saved_as_changed=saved_as_changed)
         await save_synced_records(self.data_entities_processor, routed)
+        # Every save path, not only the watermark walk: the reconcile pass saves rows the walk never returns.
+        await self._write_row_values([record for record, _ in rows])
 
     async def _records_for_search_object(
         self,
