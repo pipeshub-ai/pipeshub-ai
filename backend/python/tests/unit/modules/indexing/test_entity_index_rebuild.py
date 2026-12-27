@@ -39,6 +39,8 @@ from app.services.model_identity.call_context import ModelCallContext, peek_call
 from app.services.model_identity.principal import PrincipalKind
 from app.services.model_identity.workload import Workload
 from tests.support.entity_vector_db import recreate_lock_redis
+from tests.support.graph_read_errors import CONTENT, GRAPH_KEY, HOST, unmarked
+from tests.support.log_capture import failure_line, logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -132,6 +134,14 @@ class FakeGraph:
         self.updates.append((key, collection, dict(updates)))
         self.docs[collection][key].update(updates)
         return True
+
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict[str, Any], expected: dict[str, Any],
+    ) -> bool:
+        doc = self.docs[collection].get(key)
+        if doc is None or any(doc.get(name) != value for name, value in expected.items()):
+            return False
+        return await self.update_node(key, collection, updates)
 
     async def get_taxonomy_entity_membership(
         self, refs: list[dict[str, Any]], org_id: str, transaction: str | None = None,
@@ -1105,12 +1115,63 @@ class TestTheSweepQueuesGivenUpPassesAgain:
     async def test_a_failed_listing_does_not_hold_the_sweep(self, caplog) -> None:
         graph, store = FakeGraph(), FakeStore()
         graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
-        graph.get_org_apps = AsyncMock(side_effect=RuntimeError("db down"))
+        graph.get_org_apps = AsyncMock(side_effect=unmarked())
         rebuilder = _rebuilder(graph, store)
         with caplog.at_level(logging.WARNING, logger="entity-index-test"):
             assert await rebuilder.tick() == "sweep"
-        assert [r.getMessage() for r in caplog.records] == ["entity_index_rebuild.requeue_failed"]
+        failure_line(
+            caplog.records, "entity_index_rebuild.requeue_failed", "unavailable", logging.WARNING, HOST, CONTENT, GRAPH_KEY,
+            handler="_requeue_given_up_connectors",
+        )
         assert await rebuilder.tick() == "idle"
+
+    async def test_one_connectors_failed_update_does_not_hold_back_the_others(self, caplog) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        for key in ("app-1", "app-2"):
+            graph.docs[APPS][key] = _app(key, orgId="org-1", **_given_up(MARKER))
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        write = graph.update_node_fields_if_match
+
+        async def refuses_app_1(key: str, *args: Any) -> bool:  # noqa: ANN401
+            if key == "app-1":
+                raise unmarked()
+            return await write(key, *args)
+
+        graph.update_node_fields_if_match = refuses_app_1
+        with caplog.at_level(logging.INFO, logger="entity-index-test"):
+            assert await _rebuilder(graph, store).tick() == "sweep"
+        assert graph.docs[APPS]["app-1"][EntityIndexState.EXHAUSTED] is True
+        assert graph.docs[APPS]["app-2"][EntityIndexState.EXHAUSTED] is False
+        fields = failure_line(
+            caplog.records, "entity_index_rebuild.requeue_failed", "unavailable", logging.WARNING, HOST, CONTENT, GRAPH_KEY,
+            handler="_requeue_given_up_connectors",
+        )
+        assert fields["connector_id"] == "app-1"
+        logged_line(caplog.records, logging.INFO, "1 given-up connector pass(es) queued again")
+
+    @pytest.mark.parametrize("meanwhile", [
+        {EntityIndexState.TARGET: "newer-marker", EntityIndexState.AFTER_KEY: "r5"},
+        {EntityIndexState.EXHAUSTED: False},
+        None,
+    ], ids=["another pass started", "already done", "connector removed"])
+    async def test_a_connector_that_changed_since_it_was_listed_is_left_alone(self, caplog, meanwhile) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1", **_given_up(MARKER))
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        listed = dict(graph.docs[APPS]["app-1"])
+
+        async def list_then_change(*_: object, **__: object) -> list[dict[str, Any]]:
+            if meanwhile is None:
+                graph.docs[APPS].clear()
+            else:
+                graph.docs[APPS]["app-1"].update(meanwhile)
+            return [listed]
+
+        graph.get_org_apps = list_then_change
+        with caplog.at_level(logging.INFO, logger="entity-index-test"):
+            assert await _rebuilder(graph, store).tick() == "sweep"
+        assert [key for key, collection, _ in graph.updates if collection == APPS] == []
+        assert not any("queued again" in r.getMessage() for r in caplog.records)
 
 
 # ---------------------------------------------------------------------------

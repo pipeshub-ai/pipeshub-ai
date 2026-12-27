@@ -1141,15 +1141,27 @@ class EntityIndexRebuilder:
 
     async def _requeue_given_up_connectors(self, org_id: str) -> None:
         """Make the org's connectors whose pass was given up due again. Called once the sweep's end is stored, so a
-        failure here costs them one interval and never holds the org's sweep."""
+        failure here costs them one interval and never holds the org's sweep. Each is reset only while it is still the
+        given-up pass that was listed: a new leader may have started another one meanwhile."""
         requeued = 0
         try:
             for app in await self.graph.get_org_apps(org_id, active_only=False, raise_on_error=True):
                 key, update = _key_of(app), _requeued_if_given_up(app)
                 if not key or not update or _stored_org(app) not in ("", org_id):
                     continue
-                await self.graph.update_node(key, _APPS, update)
-                requeued += 1
+                listed = {
+                    EntityIndexState.EXHAUSTED: True,
+                    EntityIndexState.STATE: app.get(EntityIndexState.STATE),
+                    EntityIndexState.TARGET: app.get(EntityIndexState.TARGET),
+                }
+                try:
+                    if await self.graph.update_node_fields_if_match(key, _APPS, update, listed):
+                        requeued += 1
+                except Exception as e:
+                    log_failure(
+                        self.logger, "entity_index_rebuild.requeue_failed", e, level=logging.WARNING,
+                        include_error_text=False, org_id=org_id, connector_id=key,
+                    )
         except Exception as e:
             log_failure(
                 self.logger, "entity_index_rebuild.requeue_failed", e, level=logging.WARNING,
