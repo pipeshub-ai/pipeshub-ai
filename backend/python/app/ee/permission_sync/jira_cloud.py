@@ -523,33 +523,27 @@ class JiraCloudPermissionsMixin:
                                 external_id=group_id,
                                 type=PermissionType.READ
                             ))
-            elif self._app_roles_forbidden and self._authenticated_jira_email:
-                # API returned 403 — can't resolve role to groups; grant only the
-                # authenticated Jira account instead of over-granting to ORG
+            elif self._app_roles_unread or self._app_roles_forbidden:
+                # Unread or refused (403): the role's groups are unknown, not none. run_sync keeps this
+                # project's stored access, or saves what was read when nothing is stored.
+                self._projects_naming_unread_roles.add(project_key)
+                self.logger.log(
+                    # A refused list has already been logged as this run's one warning.
+                    logging.INFO if self._app_roles_forbidden else logging.WARNING,
+                    "Cannot resolve applicationRole '%s' for project %s: the application roles "
+                    "could not be read",
+                    role_key, project_key,
+                )
                 jira_email = self._authenticated_jira_email
-                user_key = f"user:{jira_email.lower()}"
-                if user_key not in seen_holders:
-                    seen_holders.add(user_key)
+                if self._app_roles_forbidden and jira_email and f"user:{jira_email.lower()}" not in seen_holders:
+                    # For a project with nothing stored: only the connected Jira account, never ORG.
+                    seen_holders.add(f"user:{jira_email.lower()}")
                     grant_permissions.append(Permission(
                         entity_type=EntityType.USER,
                         email=jira_email,
                         external_id=self._authenticated_jira_account_id,
                         type=PermissionType.READ,
                     ))
-                    self.logger.info(
-                        "applicationRole '%s' unresolvable (403) — granting the Jira account direct access on %s",
-                        role_key, project_key
-                    )
-            elif self._app_roles_unread or self._app_roles_forbidden:
-                # Unread, or refused (403) with no account email to grant instead. The role's
-                # groups are unknown, not none: run_sync keeps this project's stored access,
-                # or saves what was read when nothing is stored.
-                self._projects_naming_unread_roles.add(project_key)
-                self.logger.warning(
-                    "Cannot resolve applicationRole '%s' for project %s: the application roles "
-                    "could not be read",
-                    role_key, project_key,
-                )
             else:
                 self.logger.warning(
                     "Cannot resolve applicationRole '%s' for project %s — skipping",

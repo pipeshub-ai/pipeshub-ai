@@ -106,6 +106,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import note_unread_parts, unread_parts
 from app.connectors.core.sync.sync_progress import report_throttled
 from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.connectors.sources.atlassian.core.adf_markdown import adf_to_markdown
@@ -1258,6 +1259,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     "The next sync reads it again"
                 )
             self._app_roles_mapping = await self._fetch_application_roles_to_groups_mapping()
+            if self._app_roles_forbidden:
+                note_unread_parts()  # access that depends on the refused list may be out of date: not a plain success
             licensed_users = await self._keep_licensed_users(jira_users, self._app_roles_mapping)
             unlicensed_ids = self._unlicensed_ids(jira_users, licensed_users)
             jira_users = licensed_users
@@ -1393,7 +1396,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 raise incomplete
 
             self.logger.info(
-                f"✅ Jira sync completed. Total: {sync_stats['total_synced']} issues "
+                f"✅ Jira sync {'finished in part' if unread_parts() else 'completed'}. Total: {sync_stats['total_synced']} issues "
                 f"(New: {sync_stats['new_count']}, Updated: {sync_stats['updated_count']})"
             )
 
@@ -1848,7 +1851,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             if self._project_access_may_be_partial(group.short_name) and await self._has_stored_access(
                 "record_group", str(group.external_group_id)
             ):
-                self.logger.warning(
+                # A refused role list has already been logged as this run's one warning.
+                self.logger.log(
+                    logging.INFO if self._app_roles_forbidden else logging.WARNING,
                     "Keeping the stored access of project %s: its access list may be incomplete this sync",
                     group.short_name,
                 )
@@ -3018,18 +3023,21 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 if response.status == HttpStatusCode.FORBIDDEN.value:
                     self._app_roles_forbidden = True
                     self.logger.warning(
-                        "⚠️ Application roles API returned 403 — configuring user is not a Jira admin. "
-                        "Projects whose permission scheme uses applicationRole holders will "
-                        "grant the configuring user direct access instead."
+                        "⚠️ Jira refused the application role list (403): the connected account needs the "
+                        "Administer Jira global permission. Projects that grant access through an application "
+                        "role keep their stored access; one with nothing stored is saved with the grants that "
+                        "were read and, when its email is known, the connected account"
                     )
                     await self.notify(
                         type=NotificationType.CONNECTOR_WARNING,
                         severity=NotificationSeverity.WARNING,
                         title=self._notification_title("is missing the admin permission for application roles"),
                         message=(
-                            "The connector's Jira account doesn't have Jira admin access, "
-                            "so some users may not see all the Jira issues they can access "
-                            "in Jira. Ask a Jira admin to grant it."
+                            "Jira refused to share its list of application roles, so the sync can finish only in "
+                            "part. Projects that depend on that list keep the access they had, and changes to who "
+                            "can open them in Jira are not picked up. A project synced for the first time may be "
+                            "open to fewer people than in Jira. Ask a Jira admin to give the connector's Jira "
+                            "account the \"Administer Jira\" global permission; the next sync then updates access."
                         ),
                         payload={
                             "redirect_link": None
