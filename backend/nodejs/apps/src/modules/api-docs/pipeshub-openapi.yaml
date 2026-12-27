@@ -33325,7 +33325,10 @@ components:
           type: string
           minLength: 1
           maxLength: 4096
-          description: From the previous page's continue call.
+          description: >-
+            Opaque: from the previous page's continue call, unchanged. It continues only the listing that printed
+            it, for the same person and arguments (`limit` may change); any other answers 400. Omit it to start
+            from the first page.
       additionalProperties: false
     CoMentionedEntitiesRequest:
       type: object
@@ -33390,6 +33393,10 @@ components:
           type: string
           minLength: 1
           maxLength: 4096
+          description: >-
+            Opaque: from the previous page's continue call, unchanged. It continues only the listing that printed
+            it, for the same person and arguments (`limit` may change); any other answers 400. Omit it to start
+            from the first page.
       additionalProperties: false
     RecordsByValueRequest:
       type: object
@@ -33581,7 +33588,10 @@ components:
         cursor:
           type: string
           maxLength: 64
-          description: "`nextCursor` from the previous page."
+          description: >-
+            Opaque: `nextCursor` from the previous page, unchanged. It continues only the request that returned
+            it, for the same person, with the same `entityId`, `entityType` and `recordTypes`; any other answers
+            400. Omit it to start from the first page.
     EntityNeighborsResponse:
       type: object
       description: Result of `POST /search/entities/neighbors`.
@@ -33638,7 +33648,7 @@ components:
             type: string
         nextCursor:
           type: string
-          description: Pass as `cursor` for the next page of records.
+          description: Opaque. Pass as `cursor`, with the same other fields, for the next page of records.
         note:
           type: string
           description: Set when the entity has more records than one listing can scan.
@@ -107872,7 +107882,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/EntityNeighborsResponse'
         '400':
-          description: The request is invalid, for example an `entityType` outside `EntityType` (such as `person` or `organization`), or `named_entity` while named-entity extraction is off.
+          description: The request is invalid, for example an `entityType` outside `EntityType` (such as `person` or `organization`), `named_entity` while named-entity extraction is off, or a `cursor` from another request.
           content:
             application/json:
               schema:

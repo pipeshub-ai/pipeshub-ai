@@ -1224,7 +1224,7 @@ loader registers it with `ToolRegistry.register_hidden_tool` (callable by
 exact name, in no schema list, toolset or search), and an agent saved with
 one picked gets `find_records` too. Each routes to the equivalent query
 (`ops/merged_listings.py`) and says the tool was merged and what to call
-instead; an old integer cursor cannot continue there and says so. A
+instead; a cursor printed under an old name cannot continue there and says so. A
 `find_records_by_value` call with `entity_ids` has no equivalent query (a
 mentions condition takes no entity ids), so the old tool answers it. A
 harness run keeps them the same way: the toolset source adopts the hidden
