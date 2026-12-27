@@ -655,11 +655,15 @@ async def test_a_page_is_read_only_while_somebody_holds_it(world: _World) -> Non
 async def test_the_switch_does_not_wait_for_indexing_and_takes_the_page_off_its_copy(world: _World, waiting: str) -> None:  # noqa: F811
     w = world
     with org_context.for_org(w.org_id, job="dropped-copies-it"):
-        for f in w.copies():
-            await w.graph.update_node(f.copy_id, RECORDS, {"indexingStatus": "COMPLETED"})
-        busy = w.copies()[0].copy_id
-        await w.graph.update_node(busy, RECORDS, {"indexingStatus": waiting, "classifyOwed": True, "owedSince": 1, "contentRev": "old"})
-        before = (await w.graph.get_document(busy, RECORDS))["virtualRecordId"]
+        busy, before = f"page-{w.k2}", f"v-old-{w.k2}"
+        w.ids.append(busy)
+        await w.graph.batch_upsert_records([WebpageRecord(
+            id=busy, org_id=w.org_id, record_name="row", record_type=RecordType.WEBPAGE, external_record_id="x-row",
+            external_revision_id="t1", version=0, origin=OriginTypes.CONNECTOR, connector_name=Connectors.NOTION,
+            connector_id=w.k2, mime_type="application/blocks", weburl="https://source.example/row", indexing_status="COMPLETED")])
+        await w.graph.update_node(busy, RECORDS, {
+            "indexingStatus": waiting, "virtualRecordId": before, "hasIndexedCopy": True,
+            "classifyOwed": True, "owedSince": 1, "contentRev": "old"})
         connector = _notion(w)
         group = RecordGroup(
             org_id=w.org_id, name="ws", external_group_id="ws-1", connector_name=Connectors.NOTION, connector_id=w.k2,
@@ -670,7 +674,7 @@ async def test_the_switch_does_not_wait_for_indexing_and_takes_the_page_off_its_
         assert group.permission_model == PermissionModel.RECORD_LEVEL
         after = await w.graph.get_document(busy, RECORDS)
         # Neither the run nor its enrichment has anything left to finish on.
-        assert after["virtualRecordId"] != before and after["indexingStatus"] == "NOT_STARTED"
+        assert after["virtualRecordId"] != before and after["hasIndexedCopy"] is False and after["indexingStatus"] == "NOT_STARTED"
         assert all(after.get(name) is None for name in ("contentRev", "classifyOwed", "owedSince"))
 
 
