@@ -34,6 +34,7 @@
  * views' `viewOthersRow`, given the row as this view leaves it (by default nothing
  * more); any steps it gives back are cut again.
  */
+import { copiedWithChat } from '../../../libs/repositories/conversation/chat-files';
 import { opensWithThreadText } from '../../../libs/utils/thread-text';
 import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
 import { opensTurnText } from '../../../libs/utils/turn-openers';
@@ -87,10 +88,7 @@ import { getConversationRepository } from '../../../libs/repositories/conversati
 import { isValidId } from '../../../libs/repositories/ids';
 import { isTakenInput } from './finished-replies';
 import { namedByAsker } from '../../../libs/utils/applied-filters';
-import {
-  copiedWithChat,
-  writerOf,
-} from '../../../libs/repositories/conversation/chat-files';
+import { writerOf } from '../../../libs/repositories/conversation/chat-files';
 import {
   notedAuthorOf,
   PART_AUTHOR_FIELD,
