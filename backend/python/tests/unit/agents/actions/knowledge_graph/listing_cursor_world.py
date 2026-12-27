@@ -108,7 +108,7 @@ class Answer:
     cursor: str | None
 
 
-def _of_text(ok: bool, text: str) -> Answer:  # noqa: FBT001
+def _of_text(ok: bool, text: str) -> Answer:
     found = _CURSOR.search(text)
     return Answer(ok, text, re.findall(r"record_id=([\w-]+)", text), found.group(1) if found else None)
 

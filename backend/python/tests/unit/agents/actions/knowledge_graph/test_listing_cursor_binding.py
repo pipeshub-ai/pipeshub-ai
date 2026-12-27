@@ -266,7 +266,7 @@ async def _every_page(world: World, tool: Any, **asked: Any) -> list[str]:  # no
 
 @pytest.mark.parametrize("second_node", [False, True], ids=["one node", "two nodes"])
 @pytest.mark.parametrize("asked", ["Priya Shah", "  priya   SHAH ", PRIYA["email"], "PRIYA@x.io", "me", "Myself"])
-async def test_the_printed_next_call_lists_on_however_the_person_was_asked(asked: str, second_node: bool) -> None:  # noqa: FBT001
+async def test_the_printed_next_call_lists_on_however_the_person_was_asked(asked: str, second_node: bool) -> None:
     world = with_second_node(World(KEYS, set(KEYS))) if second_node else World(KEYS, set(KEYS))
     for more in ({}, {"roles": ["author"], "record_types": ["ticket"]}):
         assert await _every_page(world, execute_find_records_by_person, person=asked, limit=2, **more) == KEYS
