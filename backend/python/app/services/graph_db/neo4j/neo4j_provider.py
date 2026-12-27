@@ -23093,19 +23093,30 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             raise
 
     async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
-        """See :meth:`IGraphDBProvider.move_merged_person_relations`. One statement, so one transaction."""
+        """See :meth:`IGraphDBProvider.move_merged_person_relations`. One statement, so one transaction. A delete waits
+        for its relationship only in the commit, so two writers could both work from an edge one of them removes. The records
+        named, which every writer of a record's links locks, and then both persons are write-locked first, each in id order;
+        only edges read after that are moved. A record first named meanwhile is left to the next batch."""
         label = collection_to_label(CollectionNames.PEOPLE.value)
         entity_rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         rows = await self.client.execute_query(
             f"""
+            OPTIONAL MATCH (:{label} {{id: $from_id, orgId: $org_id}})-[:{entity_rel}]-(o)
+            WITH DISTINCT o ORDER BY o.id LIMIT $limit
+            SET o.orgId = o.orgId
+            WITH collect(o) AS others
+            MATCH (x:{label}) WHERE x.id IN [$from_id, $into_id] AND x.orgId = $org_id
+            WITH others, x ORDER BY x.id
+            SET x.orgId = x.orgId
+            WITH others, count(x) AS locked
             OPTIONAL MATCH (p:{label} {{id: $from_id}}) WHERE p.orgId = $org_id AND p.sourceKey = $marked
             OPTIONAL MATCH (into:{label} {{id: $into_id}})
                 WHERE into.orgId = $org_id AND NOT coalesce(into.sourceKey, '') STARTS WITH $merged
-            WITH p, into, p IS NOT NULL AND into IS NOT NULL AS ok
+            WITH others, p, into, p IS NOT NULL AND into IS NOT NULL AS ok
             CALL {{
-                WITH p, into, ok
-                WITH p, into WHERE ok
-                MATCH (p)-[r:{entity_rel}]-()
+                WITH others, p, into, ok
+                WITH others, p, into WHERE ok
+                MATCH (p)-[r:{entity_rel}]-(o) WHERE o IN others
                 WITH DISTINCT p, into, r LIMIT $limit
                 WITH r, CASE WHEN startNode(r) = p THEN into ELSE startNode(r) END AS a,
                         CASE WHEN endNode(r) = p THEN into ELSE endNode(r) END AS b
@@ -31786,7 +31797,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         to_label = collection_to_label(to_collection)
         rows = await self.client.execute_query(
             f"""
-            MATCH (:Record {{id: $record_id}})-[e:{rel}]->(:{to_label})
+            MATCH (rec:Record {{id: $record_id}})
+            SET rec.orgId = rec.orgId
+            WITH rec, count(*) AS locked
+            MATCH (rec)-[e:{rel}]->(:{to_label})
             WHERE coalesce(e.origin, $inferred) = $origin
             DELETE e
             RETURN count(e) AS deleted
@@ -31837,7 +31851,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         # One statement: a failure in the creates rolls the delete back, whatever NEO4J_EXPLICIT_TRANSACTIONS says.
         await self.client.execute_query(
             f"""
-            OPTIONAL MATCH (:Record {{id: $record_id}})-[old:{rel}]->(target)
+            // Locked before its links are read, so nobody copies one that goes here (move_merged_person_relations).
+            OPTIONAL MATCH (rec:Record {{id: $record_id}})
+            SET rec.orgId = rec.orgId
+            WITH rec, count(*) AS locked
+            OPTIONAL MATCH (rec)-[old:{rel}]->(target)
             WHERE any(l IN labels(target) WHERE l IN $labels) AND coalesce(old.origin, $inferred) = $origin
               AND NOT coalesce(old.edgeType, '') IN $keep
             DELETE old

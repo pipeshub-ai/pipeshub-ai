@@ -9,6 +9,7 @@ same account has a person node under each Cloud connector's own key; after it, o
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -18,6 +19,7 @@ from app.connectors.core.base.data_processor import people_merge_job as job
 from app.connectors.core.base.data_processor.people_merge_job import (
     merge_namespace_people,
 )
+from app.connectors.core.base.data_store import graph_data_store
 from app.connectors.core.interfaces.connector.identity import ATLASSIAN_CLOUD
 from app.models.entities import Person
 
@@ -393,9 +395,10 @@ async def check_crash_inside_a_transaction(store: Store, monkeypatch: pytest.Mon
 
 async def check_concurrent_writers(store: Store, monkeypatch: pytest.MonkeyPatch, together: Any, first: str, second: str) -> None:  # noqa: ANN401
     """``first`` and ``second`` run at once on the edges of one folded node: a drain (the merge jobs of Jira and of
-    Confluence each hold only their own connector's lease), a re-save of the record that names the survivor, or one
-    that names the folded node by an id read before the fold. ``together(graph, org, folded id, [actor, actor])`` runs
-    them and fails unless both were under way before either ended. Afterwards each record names the account once."""
+    Confluence each hold only their own connector's lease), a re-save of the record that names the survivor, one that
+    names the folded node by an id read before the fold, or one that names nobody any more. ``together(graph, org,
+    folded id, [actor, actor])`` runs them and fails unless both were under way before either ended. Afterwards each
+    record names the account once, and one saved without its people names nobody."""
     no_grace(monkeypatch)
     g, org = store.graph, store.org
     k = await seed_apps(g, org)
@@ -404,13 +407,13 @@ async def check_concurrent_writers(store: Store, monkeypatch: pytest.MonkeyPatch
     done = await g.mark_people_merged(org, k["pJ"], [k["pC"]], source_key=f"{NS}:acc-14", holder_id=None)
     assert done == {"marked": [k["pC"]], "rekeyed": True}
 
-    def save(person: str) -> Any:  # noqa: ANN401
+    def save(*people: str) -> Any:  # noqa: ANN401
         return lambda: g.replace_record_entity_relations(
             k["r1"], [C.USERS.value, C.PEOPLE.value], "INFERRED",
             [{"_from": f"{C.RECORDS.value}/{k['r1']}", "_to": f"{C.PEOPLE.value}/{k[person]}", "edgeType": "ASSIGNED_TO",
-              "origin": "INFERRED", "source": k["conf"], "createdAtTimestamp": 1, "updatedAtTimestamp": 1}])
+              "origin": "INFERRED", "source": k["conf"], "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for person in people])
     actors = {"drain": lambda: g.move_merged_person_relations(org, k["pC"], k["pJ"], limit=10),
-              "save": save("pJ"), "stale save": save("pC")}
+              "save": save("pJ"), "stale save": save("pC"), "removal": save()}
     pair = [actors[first], actors[second]]
     for actor, result in zip(pair, await together(g, org, k["pC"], pair), strict=True):
         if isinstance(result, BaseException):
@@ -420,9 +423,48 @@ async def check_concurrent_writers(store: Store, monkeypatch: pytest.MonkeyPatch
     stored = Counter(await store.edges(g, org))
     assert [e for e, n in stored.items() if n != 1] == []
     await merge(store)
-    assert sorted(await store.edges(g, org)) == [(k[f"r{i}"], "ASSIGNED_TO", k["pJ"]) for i in range(1, 4)]
+    named = range(2 if "removal" in (first, second) else 1, 4)
+    assert sorted(await store.edges(g, org)) == [(k[f"r{i}"], "ASSIGNED_TO", k["pJ"]) for i in named]
     assert set(await store.persons(g, org)) == {k["pJ"]}
     assert await store.dangling(g, org) == 0
+
+
+async def check_a_sync_and_a_drain_on_the_same_records(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sync's transaction saves r2, then r1, while a drain that moves r1 to r3 is under way, so each may hold what the
+    other waits for. Whichever the store ends is run again, the sync by the retry its save methods carry, and every
+    record names the account once."""
+    no_grace(monkeypatch)
+    monkeypatch.setattr(graph_data_store, "_RETRY_BASE_DELAY", 0.05)
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {"pJ": (f"{k['jira']}:acc-15", 1, None), "pC": (f"{k['conf']}:acc-15", 5, None)}, org)
+    await name(g, [(f"r{i}", "pC", "ASSIGNED_TO") for i in range(1, 4)], k)
+    await g.mark_people_merged(org, k["pJ"], [k["pC"]], source_key=f"{NS}:acc-15", holder_id=None)
+    drains: list[asyncio.Task[Any]] = []
+
+    class Sync:
+        data_store_provider = graph_data_store.GraphDataStore(logging.getLogger("people-merge"), g)
+
+        @graph_data_store.retry_on_deadlock()
+        async def save(self) -> None:
+            async with self.data_store_provider.transaction(explicit=True) as tx:
+                for record in ("r2", "r1"):
+                    await tx.replace_record_entity_relations(
+                        k[record], [C.USERS.value, C.PEOPLE.value], "INFERRED",
+                        [{"_from": f"{C.RECORDS.value}/{k[record]}", "_to": f"{C.PEOPLE.value}/{k['pJ']}",
+                          "edgeType": "ASSIGNED_TO", "origin": "INFERRED", "source": k["jira"],
+                          "createdAtTimestamp": 1, "updatedAtTimestamp": 1}])
+                    if not drains:
+                        drains.append(asyncio.create_task(g.move_merged_person_relations(org, k["pC"], k["pJ"], limit=10)))
+                        await asyncio.wait(drains, timeout=1)
+
+    await Sync().save()
+    (moved,) = await asyncio.gather(*drains, return_exceptions=True)
+    if isinstance(moved, BaseException):      # the job counts the group as failed, and its next run finds the rest
+        assert g_is_conflict(await _answer(g.is_transient_error(moved)), await _answer(g.is_write_conflict(moved))), repr(moved)
+    await merge(store)
+    assert sorted(await store.edges(g, org)) == [(k[f"r{i}"], "ASSIGNED_TO", k["pJ"]) for i in range(1, 4)]
+    assert set(await store.persons(g, org)) == {k["pJ"]}
 
 
 def g_is_conflict(*answers: object) -> bool:
@@ -448,7 +490,8 @@ async def held_together(hold: Any, blocked: Callable[[], Awaitable[int]], actors
     return await asyncio.gather(*tasks, return_exceptions=True)
 
 
-CONCURRENT = [("drain", "drain"), ("drain", "save"), ("save", "drain"), ("drain", "stale save"), ("stale save", "drain")]
+CONCURRENT = [("drain", "drain"), ("drain", "save"), ("save", "drain"), ("drain", "stale save"), ("stale save", "drain"),
+              ("drain", "removal"), ("removal", "drain")]
 
 
 # ---- a settled org costs index reads, not a scan -----------------------------------------------------------------------

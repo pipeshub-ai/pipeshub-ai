@@ -230,7 +230,9 @@ async def _neo4j_hold(graph: Neo4jProvider, folded: str) -> AsyncIterator[None]:
 
 
 async def _neo4j_blocked(graph: Neo4jProvider) -> int:
-    rows = await graph.client.execute_query("SHOW TRANSACTIONS YIELD status WHERE status STARTS WITH 'Blocked' RETURN count(*) AS n")
+    # A statement of its own may wait for a lock in its commit, which is shown as closing.
+    rows = await graph.client.execute_query(
+        "SHOW TRANSACTIONS YIELD status WHERE status STARTS WITH 'Blocked' OR status = 'Closing' RETURN count(*) AS n")
     return int(rows[0]["n"])
 
 
@@ -383,6 +385,10 @@ async def test_a_page_reads_no_further_than_its_limit(store: cases.Store) -> Non
     assert none == []
     read = [await _index_rows(g, query, params) for query, params in seen]
     assert len(read) == 3 and max(read) <= limit + 10, read
+
+
+async def test_a_sync_and_a_drain_on_the_same_records_lose_nobody(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_a_sync_and_a_drain_on_the_same_records(store, monkeypatch)
 
 
 async def test_an_upsert_of_the_key_racing_a_rekey_leaves_one_holder(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
