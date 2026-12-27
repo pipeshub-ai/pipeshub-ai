@@ -233,10 +233,11 @@ def _without_quoted_headers(text: str) -> str:
                     at += 1  # a long address goes on in an indented line
             else:
                 # An HTML mail can have a label and its value as two texts. Below an empty subject, though, the mail's text begins:
-                # so where nothing follows that second text, it is the mail's.
+                # a second text that ends as a sentence or a greeting does, or that nothing follows, is the mail's.
                 value = text_from(at)
                 if value < len(lines) and not _HEADER_LABEL.match(lines[value]) and (
-                    not label[1] or value == at or (apart and text_from(value + 1) < len(lines))
+                    not label[1] or value == at
+                    or (apart and text_from(value + 1) < len(lines) and lines[value].rstrip()[-1] not in ".!?,;:")
                 ):
                     at, apart = value + 1, True
             at = text_from(at)
