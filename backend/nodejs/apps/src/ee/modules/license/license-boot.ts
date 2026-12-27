@@ -63,6 +63,7 @@ import {
   SERVICE_ACCOUNTS_HOLD_SEATS,
   type SeatLimit,
 } from './license-seats';
+import { LicenseError } from './license-codec';
 import { SSO_FEATURE } from './license-policy';
 import {
   billingPortal,
@@ -77,6 +78,7 @@ import {
   refreshSubscriptionIfDue,
   refusedWith,
   refuseTrialOnceLicensed,
+  registrationToken,
   reportReturned,
   startCheckout,
   startEmailCheck,
@@ -90,6 +92,7 @@ import {
   CLOCK_KEY,
   featureLicensed,
   licenseClockLead,
+  installId,
   installLicense,
   licenseNow,
   updateLicenseKey,
@@ -415,6 +418,8 @@ export const licenceSignInGate = (
 export type LicenseStatusWithSeats = LicenseStatusView & {
   /** Null when nothing limits seats: no license in force, or `unlimited` seats. */
   seatLimit: SeatLimit | null;
+  /** What support needs to move a subscription here; null until this install first talks to the billing service. */
+  installId: string | null;
 };
 
 /** The licence view with its seats, dated by the server clock. Seats first: too many people for too long stop the paid features. */
@@ -423,7 +428,11 @@ const statusWithSeats = async (
 ): Promise<LicenseStatusWithSeats> => {
   const seatLimit = await installSeats(licenseStore);
   return byServerClock(
-    { ...(await licenseStatus(licenseStore)), seatLimit },
+    {
+      ...(await licenseStatus(licenseStore)),
+      seatLimit,
+      installId: await installId(licenseStore),
+    },
     await licenseClockLead(licenseStore),
   );
 };
@@ -585,9 +594,27 @@ export function createLicenseRouter(
     '/',
     ...admin,
     ValidationMiddleware.validate(installBodySchema),
-    respond((body) =>
-      install((body as { license?: unknown } | undefined)?.license, 'paste'),
-    ),
+    respond(async (body) => {
+      try {
+        return await install(
+          (body as { license?: unknown } | undefined)?.license,
+          'paste',
+        );
+      } catch (error) {
+        // A customer who reinstalled needs this install's ID to have the key moved here, so it gets one now.
+        if (error instanceof LicenseError && error.reason === 'WRONG_INSTALL') {
+          await registrationToken(licenseStore, updateStored).catch(
+            (failed: unknown) => {
+              logger.warn('Could not register this installation', {
+                error:
+                  failed instanceof Error ? failed.message : String(failed),
+              });
+            },
+          );
+        }
+        throw error;
+      }
+    }),
   );
   // The billing service, server to server, only when an admin starts a trial, a development key or a purchase.
   router.post(

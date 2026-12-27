@@ -63,6 +63,8 @@ export const SEATS_IN_USE = 'seats_in_use';
 export const NO_SUBSCRIPTION = 'no_subscription';
 export const SUBSCRIPTION_CANCELLED = 'subscription_cancelled';
 export const LICENSE_REVOKED = 'license_revoked';
+/** Billing has no subscription for the key: it was signed for an order paid another way. */
+const LICENSE_NOT_FOUND = 'license_not_found';
 
 /** The statuses the billing service refuses with that mean something to the admin; anything else is its failure. */
 const PASSED_ON = new Set([400, 402, 404, 409, 410, 422, 429]);
@@ -498,7 +500,7 @@ async function refuseBelowPeople(
   );
 }
 
-/** Whether the subscription is over for good: cancelled, or its key revoked. A late payment can still renew any other. */
+/** Whether no subscription can renew the key: cancelled, revoked, or never one. A late payment can still renew any other. */
 async function subscriptionEnded(
   store: LicenseStore,
   now: Date,
@@ -506,7 +508,11 @@ async function subscriptionEnded(
   try {
     return (await fetchSubscription(store, now))?.view.status === 'canceled';
   } catch (error) {
-    if (refusedWith(error, LICENSE_REVOKED)) return true;
+    if (
+      refusedWith(error, LICENSE_REVOKED) ||
+      refusedWith(error, LICENSE_NOT_FOUND)
+    )
+      return true;
     throw error;
   }
 }
@@ -908,6 +914,7 @@ export async function refreshSubscriptionIfDue(
     try {
       fetched = await fetchSubscription(store, now);
     } catch (error) {
+      if (refusedWith(error, LICENSE_NOT_FOUND)) return { outcome: 'none' };
       if (!refusedWith(error, LICENSE_REVOKED)) throw error;
       revoked.add(current.license.licenseId);
       return { outcome: 'revoked' };

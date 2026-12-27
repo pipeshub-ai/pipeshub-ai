@@ -431,6 +431,28 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(await installId(store)).to.equal(kept.installId);
     });
 
+    it("gives an install refused another install's key the ID support asks for, and still refuses when it can't", async () => {
+      const post = (license: SignedLicense) =>
+        serve((url) => send('POST', url, { license }));
+      const status = () => serve((url) => send('GET', url));
+      const refusal = 'HTTP_LICENSE_WRONG_INSTALL';
+      // The billing service can't be reached (it answers 500 here): the refusal is the same, with no ID to show yet.
+      expect((await post(signed())).json.code).to.equal(refusal);
+      expect((await status()).json.installId).to.equal(null);
+
+      replies['POST /v1/installs/register'] = registration(OTHER_INSTALL);
+      expect((await post(signed())).json.code).to.equal(refusal);
+      expect((await status()).json.installId).to.equal(OTHER_INSTALL);
+      // Any other refusal registers nothing.
+      const seen = calls.length;
+      await post(signed({ installId: OTHER_INSTALL, licensee: '' }));
+      expect(calls).to.have.length(seen);
+      // Support moved it: the key naming this install is accepted.
+      const moved = await post(signed({ installId: OTHER_INSTALL }));
+      expect(moved.status).to.equal(200);
+      expect(moved.json.status.installId).to.equal(OTHER_INSTALL);
+    });
+
     it('answers 502 unreachable when the billing service is down or fails, and keeps nothing', async () => {
       process.env[BILLING_URL_ENV] = 'http://127.0.0.1:9/';
       const down = await route('trial/start', { email: 'li@globex.com' });
@@ -756,6 +778,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       for (const over of [
         { ...read, body: { ...(read.body as object), status: 'canceled' } },
         refusal(410, 'LICENSE_REVOKED'),
+        refusal(404, 'LICENSE_NOT_FOUND'),
       ]) {
         replies['GET /v1/subscription'] = over;
         expect((await route('checkout', order)).status).to.equal(200);
@@ -1142,6 +1165,15 @@ describe('licence: trial, development key, purchase and renewal through the bill
       ).to.equal('revokedEarlier');
       expect(calls).to.have.length(1);
       expect(await installedLicenses(store)).to.have.length(1);
+    });
+
+    it('takes a key signed for an order paid another way as having no subscription, not as a failure', async () => {
+      await installed(signed());
+      replies['GET /v1/subscription'] = refusal(404, 'LICENSE_NOT_FOUND');
+      expect(
+        (await refreshSubscriptionIfDue(store, install([]), new Date()))
+          .outcome,
+      ).to.equal('none');
     });
 
     it('keeps the key held when the billing service fails, and tries again an hour later', async () => {
