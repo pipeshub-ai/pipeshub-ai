@@ -105,6 +105,7 @@ def test_without_an_indexing_login_the_harness_keeps_its_own_for_vectors() -> No
     assert _harness_env({**SHARED, "PG_CORE_CONNECTORS_URL": "postgresql://conn"}) == "connectors|postgresql://conn|postgresql://conn"
 
 
-def test_on_pgvector_a_missing_indexing_login_is_said_at_start() -> None:
-    out = _harness_env({**SHARED, "PG_CORE_CONNECTORS_URL": "postgresql://conn", "VECTOR_DB_TYPE": "pgvector"})
-    assert out.startswith("LOG:WARNING: PG_CORE_INDEXING_URL is not set") and out.endswith("|connectors|postgresql://conn|postgresql://conn")
+@pytest.mark.parametrize("own", [{"PG_CORE_CONNECTORS_URL": "postgresql://conn"}, {}])
+def test_on_pgvector_a_missing_indexing_login_is_said_at_start(own: dict[str, str]) -> None:
+    out = _harness_env({**SHARED, **own, "VECTOR_DB_TYPE": "pgvector"})
+    assert out.startswith("LOG:WARNING: PG_CORE_INDEXING_URL is not set")

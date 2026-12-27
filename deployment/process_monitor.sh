@@ -303,8 +303,8 @@ use_own_pg_login() {
 use_indexing_vector_login() {
     if [ -n "${PG_CORE_INDEXING_URL:-}" ]; then
         export PGVECTOR_DSN="$PG_CORE_INDEXING_URL"
-    elif [ -n "${PG_CORE_CONNECTORS_URL:-}" ] && [ "${VECTOR_DB_TYPE:-}" = "pgvector" ]; then
-        log "WARNING: PG_CORE_INDEXING_URL is not set: the harness worker cannot write the memory index on pgvector as the connectors login"
+    elif [ "${VECTOR_DB_TYPE:-}" = "pgvector" ]; then
+        log "WARNING: PG_CORE_INDEXING_URL is not set: the harness worker writes the memory index on pgvector only if PGVECTOR_DSN names the indexing login"
     fi
 }
 
