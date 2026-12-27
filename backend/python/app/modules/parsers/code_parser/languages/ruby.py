@@ -8,6 +8,9 @@ gives nothing; `prepend M` gives nothing, as its methods wrap the class's rather
 Calls: Ruby cannot tell a local variable from a self-call by syntax, so a bare `validate` is a call unless its
 method (else the file's top level) binds the name. `User.new` and `Admin::User.new` call the class; a bare `new`
 or `self.new` calls the enclosing class. A mixin line is heritage, never a call.
+
+Receivers: a local assigned `X.new` in a method, and an `@ivar` assigned `X.new` in the file, are typed by the
+written constant; the builder looks constants up lexically (`edge_builder._ruby_constant`).
 """
 from __future__ import annotations
 
@@ -20,7 +23,7 @@ if TYPE_CHECKING:
 
     from app.modules.parsers.code_parser.lang_config import LanguageConfig
 
-__all__ = ["callee", "heritage", "modifiers"]
+__all__ = ["callee", "heritage", "modifiers", "type_table"]
 
 _NAMES = frozenset({"constant", "scope_resolution"})
 _MIXINS = frozenset({"include", "extend"})
@@ -93,6 +96,23 @@ def _identifiers(node: Node) -> list[Node]:
     return out
 
 
+def _binder_names(n: Node, src: bytes) -> list[str] | None:
+    """The names *n* binds when it is a parameter list or parameter, a multiple-assignment target, `rescue => e`, or
+    a `for` / pattern-matching clause (its pattern only); None for any other node."""
+    t = n.type
+    if t.endswith(("parameters", "_parameter")) or t in _BINDERS:
+        return [_text(i, src) for i in _identifiers(n)]
+    if t != "for" and t not in _PATTERN_OWNERS:
+        return None
+    pattern = n.child_by_field_name("pattern")
+    if pattern is None:
+        return []
+    # `in {name:}` binds `name`; `in {age: Integer => g}` binds only `g` (an identifier).
+    return [*(_text(i, src) for i in _identifiers(pattern)),
+            *(_text(key, src).rstrip(":") for p in _walk(pattern) if p.type == "keyword_pattern"
+              and p.child_by_field_name("value") is None and (key := p.child_by_field_name("key")) is not None)]
+
+
 def _bound(scope: Node, src: bytes) -> frozenset[str]:
     """Every name *scope* binds anywhere in it. Over-approximates Ruby's scopes (a name bound in one block is a
     local everywhere in the method): that loses a call, never adds a false one."""
@@ -100,21 +120,13 @@ def _bound(scope: Node, src: bytes) -> frozenset[str]:
     stack = [scope]
     while stack:
         n = stack.pop()
-        t = n.type
-        if t.endswith(("parameters", "_parameter")) or t in _BINDERS:
-            names.update(_text(i, src) for i in _identifiers(n))
-        elif t in ("assignment", "operator_assignment"):
+        bound = _binder_names(n, src)
+        if bound is not None:
+            names.update(bound)
+        elif n.type in ("assignment", "operator_assignment"):
             left = n.child_by_field_name("left")
             if left is not None and left.type == "identifier":
                 names.add(_text(left, src))
-        elif t == "for" or t in _PATTERN_OWNERS:
-            pattern = n.child_by_field_name("pattern")
-            if pattern is not None:
-                names.update(_text(i, src) for i in _identifiers(pattern))
-                # `in {name:}` binds `name`; `in {age: Integer => g}` binds only `g` (above).
-                names.update(_text(key, src).rstrip(":") for p in _walk(pattern) if p.type == "keyword_pattern"
-                             and p.child_by_field_name("value") is None
-                             and (key := p.child_by_field_name("key")) is not None)
         stack.extend(n.named_children)
     return frozenset(names)
 
@@ -194,3 +206,43 @@ def callee(node: Node, src: bytes, _cfg: LanguageConfig) -> tuple[str | None, bo
         return name, False, None, None
     qualifier = _text(receiver, src)
     return name, True, qualifier.rsplit(".", 1)[-1], qualifier
+
+
+_METHOD_SCOPES = ("method", "singleton_method")
+
+
+def _constructed(value: Node | None, src: bytes) -> str | None:
+    """`Admin::User.new(..)` -> `Admin::User`: the written path, which the builder looks up as a constant."""
+    if value is None or value.type != "call":
+        return None
+    method, receiver = value.child_by_field_name("method"), value.child_by_field_name("receiver")
+    return _text(receiver, src) if method is not None and _text(method, src) == "new" and receiver is not None \
+        and receiver.type in _NAMES else None
+
+
+def type_table(root: Node, src: bytes, table: dict[str, str], _cfg: LanguageConfig) -> None:
+    """With a method as *root* (the engine reads a method's own table first): its locals assigned `Const.new`. With
+    the file: `@ivars` assigned `Const.new` (or `||= Const.new`) anywhere in it. A name assigned anything else in the
+    scope, or two classes, or bound as a parameter, block parameter, `for` or pattern variable, multiple-assignment
+    target or `rescue => e`, is dropped."""
+    local = root.type in _METHOD_SCOPES
+    seen: dict[str, set[str | None]] = {}
+    stack = list(root.named_children)
+    while stack:
+        node = stack.pop()
+        if not (local and node.type in (*_METHOD_SCOPES, "class", "module", "singleton_class")):
+            stack.extend(node.named_children)   # a nested def's locals are its own; ivars count file-wide
+        bound = _binder_names(node, src) if local else None
+        for name in bound or ():
+            seen.setdefault(name, set()).add(None)
+        if bound is not None or node.type not in ("assignment", "operator_assignment"):
+            continue
+        left = node.child_by_field_name("left")
+        if left is None or left.type not in (("identifier", "instance_variable") if local else ("instance_variable",)):
+            continue
+        typed = node.type == "assignment" or _text(node.child_by_field_name("operator"), src) == "||="
+        seen.setdefault(_text(left, src), set()).add(_constructed(node.child_by_field_name("right"), src) if typed
+                                                     else None)
+    for key, types in seen.items():
+        if len(types) == 1 and None not in types:
+            table.setdefault(key, next(iter(types)))

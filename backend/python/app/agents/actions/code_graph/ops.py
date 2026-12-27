@@ -132,14 +132,25 @@ NO_HERITAGE_LANGUAGES = frozenset(
 )
 
 
-# What heritage a name-matched language with a heritage handler has: one sentence each, shown in the coverage note.
+# What heritage (and receiver typing) a name-matched language with a heritage handler has, shown in the coverage note.
 _HERITAGE_NOTES = {
     "kotlin": "kotlin has INHERITS edges to a superclass (`: Base()`) and between interfaces, and IMPLEMENTS edges to "
-              "interfaces, matched by name (confidence INFERRED).",
+              "interfaces, matched by name (confidence INFERRED). A call on a parameter, property or local whose type "
+              "is written (`b: Box`, `val b = Box()`) reaches that type's method, and a call on a class or object of "
+              "the same package (read from the folder) reaches it without an import; the same-package lookup does "
+              "not read explicit imports, so a match in another module is INFERRED. Generics, smart casts and "
+              "extension functions are not typed.",
     "ruby": "ruby has INHERITS edges from a class's superclass and IMPLEMENTS edges from `include`/`extend`: a bare "
             "name is matched by name (confidence INFERRED), a qualified one only to a class or module in that "
-            "namespace in the repo; a bare call reaches the class's own, inherited or mixed-in methods only.",
+            "namespace in the repo; a bare call reaches the class's own, inherited or mixed-in methods only. A call on a "
+            "constant (`User.active`) reaches the class-level methods of the class or module it names (looked up "
+            "from the enclosing namespaces outward), and a call on a local or `@ivar` assigned `X.new` reaches X's "
+            "instance methods (confidence INFERRED).",
 }
+
+
+# Name-matched languages whose notes above say how a receiver's type is read.
+_TYPED_RECEIVERS = frozenset({"kotlin", "ruby"})
 
 
 def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
@@ -168,7 +179,9 @@ def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
             return f"{', '.join(names)} {'has' if len(names) == 1 else 'have'}"
 
         parts.append(
-            f"For {', '.join(name_only)}, CALLS edges are matched by name only (confidence INFERRED) and there "
+            f"For {', '.join(name_only)}, CALLS edges are "
+            + ("matched by name, or by a receiver's type where noted (confidence mostly INFERRED), and there "
+               if any(n in _TYPED_RECEIVERS for n in name_only) else "matched by name only (confidence INFERRED) and there ")
             + ("are no IMPORTS or heritage edges." if not with_heritage else
                "are no IMPORTS edges. " + " ".join(_HERITAGE_NOTES[n] for n in with_heritage)
                + (f" {has(without)} no heritage edges." if without else ""))

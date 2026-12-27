@@ -48,7 +48,8 @@ def _handler_modules(name: str) -> set:
              engine._TYPE_TABLE_HANDLERS.get(cfg.type_table_handler_name),
              languages.MACRO_TABLE_HANDLERS.get(cfg.macro_table_handler_name)}
     found |= {table.get(name) for table in (languages.CALLEE_HANDLERS, languages.MACRO_ARGUMENT_HANDLERS,
-                                            languages.RECEIVER_TYPE_HANDLERS, languages.MODIFIER_HANDLERS)}
+                                            languages.RECEIVER_TYPE_HANDLERS, languages.MODIFIER_HANDLERS,
+                                            languages.BODY_HANDLERS)}
     # The whole module, not the function: a handler's helpers and constants change its output too.
     modules = {engine} | {inspect.getmodule(fn) for fn in found if fn is not None}
     return modules | ({cython} if name == "python" else set())
@@ -80,6 +81,7 @@ def test_a_code_edit_in_a_first_statement_changes_the_code_dump() -> None:
 def fingerprint(name: str) -> str:
     cfg = LANGUAGES[name]
     parts = [repr(sorted((f.name, _canon(getattr(cfg, f.name))) for f in dataclasses.fields(cfg)))]
+    parts.append(repr(engine._FUNCTION_SCOPES.get(cfg.type_table_handler_name)))   # data in `languages`, not code
     parts += [_code_dump(inspect.getsource(m)) for m in sorted(_handler_modules(name), key=lambda m: m.__name__)]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
 

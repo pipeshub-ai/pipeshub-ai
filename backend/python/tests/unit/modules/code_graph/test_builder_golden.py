@@ -6,6 +6,9 @@ generated worlds of ``partition_worlds``. The overloads and Go-vote worlds are l
 wrote for them (``test_chromium_overloads``, ``test_go_module_vote``). A change to an edge any repo today gets is a
 silent change to any repo's graph; this test says so, for the in-process build and for the bounded one.
 The go worlds were re-recorded when Go imports became IMPORTS_FROM edges (CG11 slice 2: 3 -> 5 edges each).
+The java worlds 7700, 7701 and 7702 were re-recorded when a JVM file came to see its own package (CG11 slice 3:
+10 -> 12, 9 -> 10, 10 -> 12): a Kotlin `s.go()` on a same-package Java type, and `Helper.help -> Base.util` in the
+same package under another source root, INFERRED as it crosses modules.
 """
 import hashlib
 import json

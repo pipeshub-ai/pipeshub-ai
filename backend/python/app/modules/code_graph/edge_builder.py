@@ -417,6 +417,7 @@ _PY_BUILTIN_METHODS = frozenset(
 ) | {"read", "readline", "readlines", "write", "close", "seek", "flush", "group", "groups", "groupdict", "span"}
 _CLASS_ARG_CALLS = frozenset({"createInstance", "get"})
 _SEGMENT = re.compile(r"[A-Za-z_$][\w$]*")
+_RUBY_CONSTANT = re.compile(r"(::)?[A-Z]\w*(::[A-Z]\w*)*")
 # Receiver chains (`typed_receiver_chains`): what a held value's methods (`?T`: an Option, a Result, a Mutex; Rust's
 # parser marks them, languages/rust.py) give back: the value inside, or a value still held.
 _UNWRAP_METHODS = frozenset({
@@ -1294,6 +1295,19 @@ class _Builder:
                 if is_macro:
                     continue
 
+            if relation == RecordRelations.CALLS.value and rules_for(family).constant_receivers and name[:1].isupper():
+                # Ruby `User.new` (the parser names the class): the class the constant names, looked up as a call on it.
+                # None found (`Logger.new`) goes on to the name ladder.
+                qualifier = fact.get("qualifiedPrefix")
+                target = self._ruby_constructed(block_id, name, qualifier, call_file, family)
+                if target:
+                    # Evidence as the name ladder grades it: a written path or this file's class, else a name.
+                    resolution = RESOLUTION_QUALIFIER if qualifier else (
+                        RESOLUTION_SAME_FILE if self.index.file_by_block[target] == call_file else RESOLUTION_NAME)
+                    self._add_edge(self._source_key(block_id, fact), self._block_key(target), relation,
+                                   confidence=CONFIDENCE_INFERRED if resolution == RESOLUTION_NAME
+                                   else CONFIDENCE_EXTRACTED, line=fact.get("line"), resolution=resolution)
+                    continue
             if relation in _CALL_RELATIONS and rules_for(family).bare_call_reaches_method == "same_class":
                 # `getPet(id)` inside a Java method is `this.getPet(id)`: the class's
                 # own method or an inherited one, before any guess by name.
@@ -2020,6 +2034,12 @@ class _Builder:
             bound = self._resolve_bound_receiver(receiver, name, record_id, fact.get("qualifiedPrefix"))
             if bound is not None:
                 return bound
+        if not receiver_type and receiver and rules.constant_receivers \
+                and _RUBY_CONSTANT.fullmatch(fact.get("qualifiedPrefix") or ""):
+            # Terminal: a known constant without that class-level method (`User.where`, ActiveRecord's) is none.
+            target = self._on_ruby_constant(block_id, fact["qualifiedPrefix"], record_id, family,
+                                            lambda part: self._singleton_method(part, name))
+            return target, CONFIDENCE_INFERRED, RESOLUTION_TYPE if target else None
         chain = fact.get("qualifiedPrefix")
         if family not in ("js", "py"):
             # C++ evaluates a written chain or call (`engine()->f()`); a plain `x.f()` was typed above.
@@ -2064,6 +2084,11 @@ class _Builder:
                 target = self._methods_on(candidates[0], name) if len(candidates) == 1 else None
                 found.update(dict.fromkeys(target if isinstance(target, list) else [target] if target else []))
             return list(found) or None, CONFIDENCE_INFERRED, RESOLUTION_TYPE
+        if rules.constant_receivers and _RUBY_CONSTANT.fullmatch(receiver_type):
+            # Not `_type_candidates`: `User` beside an `Admin::User` is no ambiguity for Ruby's constant lookup.
+            target = self._on_ruby_constant(block_id, receiver_type, record_id, family,
+                                            lambda part: self._resolve_self_method(part, name))
+            return target, CONFIDENCE_INFERRED, RESOLUTION_TYPE
         type_candidates = self._type_candidates(receiver_type, type_record, family)
         if len(type_candidates) != 1:  # god-node guard
             if type_candidates:
@@ -2804,7 +2829,10 @@ class _Builder:
                 # `cfg->get_fn.get_bool(...)` calls what a function-pointer field holds, not the field.
                 target = target if target in self.index.callable_blocks else None
                 if target or not rules.qualified_callees:
-                    return target, CONFIDENCE_EXTRACTED, RESOLUTION_MODULE if target else None
+                    guess = rules.scoped_type_is_guess and rules.scoped_type_is_guess(
+                        call_file, self.index.file_by_block[seen[0]] or "")
+                    return (target, CONFIDENCE_INFERRED if guess else CONFIDENCE_EXTRACTED,
+                            RESOLUTION_MODULE if target else None)
         if not bound and rules.qualified_callees and not attribute:
             found = path_proximity_winner(
                 self._linkable(rules.qualified_callees(self.index, call_file, name, qualifier or receiver),
@@ -3095,6 +3123,82 @@ class _Builder:
                 elif via == "extend" and singleton and not mixed:
                     queue.append((base, True))
         return None
+
+    def _ruby_constant(self, block_id: str, written: str, family: str | None) -> list[str]:
+        """The blocks of the class or module the constant *written* names from *block_id*, by Ruby's lookup: under
+        each enclosing namespace, innermost first (`User` inside `module Admin` is `Admin::User` first), then the top
+        level; `::User` is the top level only. Never a nested class from outside its namespace (a NameError in Ruby).
+        All blocks of one path are one constant: a class reopened in another file."""
+        path = written.lstrip(":").replace("::", ".")
+        by_path: dict[str, list[str]] = {}
+        for cid in self.index.candidates(path.rpartition(".")[2]):
+            if (cid in self.index.type_blocks or self._kind(cid) == "module") and self._family_of(cid) == family:
+                by_path.setdefault(self._ruby_path(cid), []).append(cid)
+        outer = ""
+        if not written.startswith("::"):
+            row = self.index.rows[block_id]
+            own = block_id if row is not None and row.name and (
+                block_id in self.index.type_blocks or row.kind == "module") else self._enclosing_type(block_id)
+            outer = self._ruby_path(own) if own else ""
+        while True:
+            found = by_path.get(f"{outer}.{path}" if outer else path)
+            if found or not outer:
+                return found or []
+            outer = outer.rpartition(".")[0]
+
+    def _ruby_path(self, block_id: str) -> str:
+        """`Admin.User` for `module Admin; class User` and for a compact `class Admin::User` alike."""
+        return _REPEAT_SUFFIX.sub("", (self.index.rows[block_id].qualified_name or "").partition(":")[2])
+
+    def _on_ruby_constant(self, block_id: str, written: str, record_id: str, family: str | None,
+                          lookup: Callable[[str], str | list[str] | None]) -> str | None:
+        """What *lookup* finds on the constant *written* names (across a reopened class's blocks): the one result,
+        else the nearest of several by path."""
+        found = list(dict.fromkeys(hit for part in self._ruby_constant(block_id, written, family)
+                                   if isinstance(hit := lookup(part), str)))
+        if len(found) > 1:
+            found = path_proximity_winner(found, self.index.file_by_block, self.index.file_by_record[record_id] or "")
+        return found[0] if len(found) == 1 else None
+
+    def _ruby_constructed(self, block_id: str, name: str, qualifier: str | None, call_file: str,
+                          family: str | None) -> str | None:
+        """The class `User.new` / `Admin::User.new` constructs, by the constant lookup: the nearest of a reopened
+        class's blocks (any of them is the class), the first by path on a tie."""
+        parts = [cid for cid in self._ruby_constant(
+            block_id, f"{qualifier.replace('.', '::')}::{name}" if qualifier else name, family)
+            if cid in self.index.type_blocks]
+        near = path_proximity_winner(parts, self.index.file_by_block, call_file) if len(parts) > 1 else parts
+        return min(near, key=lambda cid: (self.index.file_by_block[cid] or "", cid)) if near else None
+
+    def _singleton_method(self, owner: str, method_name: str) -> str | None:
+        """*method_name* called on the class or module *owner* itself (`User.active`): a `def self.` / `class << self`
+        method of it or a superclass, any method of a module (`module_function`, `extend self`: calling a plain
+        instance method on a module fails, so working code means one of those), or an `extend`ed module's instance
+        method. An `include`d module gives instance methods only, so it is not walked."""
+        seen: set[tuple[str, bool]] = set()
+        queue = [(owner, False)]   # (container, reached through `extend`: only its instance methods count)
+        while queue:
+            current, mixed = queue.pop(0)
+            if (current, mixed) in seen:
+                continue
+            seen.add((current, mixed))
+            module = not mixed and current == owner and self._kind(current) == "module"
+            for found in self._ruby_methods_named(current, method_name):
+                if (STATIC in self.index.rows[found].modifiers) != mixed or module:
+                    return found
+            for base, via in self._ruby_bases(current):
+                if via in ("inherit", "extend") and not mixed:
+                    queue.append((base, via == "extend"))
+        return None
+
+    def _ruby_methods_named(self, owner: str, method_name: str) -> Iterator[str]:
+        """Every method *method_name* of *owner*: `method_index` keeps one per name, and a class may define both
+        `def active` and `def self.active`. The others are only looked for when the first one does not serve."""
+        first = self.index.method_index[(owner, method_name)] or self._method_by_owner_name(owner, method_name)
+        if first:
+            yield first
+        yield from (cid for cid in self.index.candidates(method_name)
+                    if cid != first and cid in self.index.callable_blocks and self._enclosing_type(cid) == owner)
 
     def _ruby_bases(self, type_block: str) -> list[tuple[str, str]]:
         """The type's resolved bases with how each is reached, read through `_base_types_of` (its memo and misses)."""

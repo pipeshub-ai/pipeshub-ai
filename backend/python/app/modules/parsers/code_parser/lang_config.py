@@ -392,6 +392,7 @@ _KOTLIN = LanguageConfig(
     body_fallback_child_types=("class_body", "enum_class_body", "function_body"),
     docstring_style=_BLOCK_DOC,
     heritage_handler_name="kotlin",
+    type_table_handler_name="kotlin",
 )
 
 _SCALA = LanguageConfig(
@@ -498,6 +499,7 @@ _RUBY = LanguageConfig(
     docstring_style=_LINE_DOC,
     doc_line_prefixes=("#",),
     heritage_handler_name="ruby",
+    type_table_handler_name="ruby",
     # A module's `include M` is heritage too; its `def`s are methods already (method_types).
     method_container_kinds=frozenset({"class", "module"}),
 )
