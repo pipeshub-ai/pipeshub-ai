@@ -35,6 +35,7 @@ from app.services.graph_db.postgres.kg.project import project
 from app.services.graph_db.postgres.kg.reader import load_sks
 from app.services.graph_db.postgres.kg.verify import GHOSTS, app_nodes
 from app.services.graph_db.postgres.kg.writers import CAP, KgWriter
+from app.utils import error_class
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -72,8 +73,10 @@ GONE_PRINCIPALS = """/* pipeshub:kg.catchup_gone */ SELECT k.coll, k.id FROM kg.
 APPLESS = """/* pipeshub:kg.catchup_appless */ SELECT r.sk AS at, ($3::text[])[r.coll] AS coll, r.id FROM kg.records r WHERE r.org_id = $1 AND r.app_sk IS NULL AND r.sk > $2 ORDER BY r.sk LIMIT $4"""
 APPLESS_NODES = """/* pipeshub:kg.catchup_appless_nodes */ SELECT max(n.id) AS last, array_agg(n.id) FILTER (WHERE coalesce(n.doc->>'connectorId', '') = '') AS ids
     FROM (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2 AND n.id > $3 ORDER BY n.id LIMIT $4) n"""
-# A request to take a connector off the readers (``net.MARKER``) is no change: it stays for the worker that acts on it.
-COVERED = """/* pipeshub:kg.catchup_covered */ SELECT id, pg_visible_in_snapshot(txid, $3::text::pg_snapshot) AND app_id = ANY($4::text[]) AND NOT (ends @> ARRAY['3:@demote']::text[]) AS covered
+# A request to take a connector off the readers (``net.MARKER``) is no change: it stays for the worker that acts on it. A row that cannot be read stays for the
+# operator (``drainer.quarantined``), as the drain leaves it.
+COVERED = r"""/* pipeshub:kg.catchup_covered */ SELECT id, pg_visible_in_snapshot(txid, $3::text::pg_snapshot) AND app_id = ANY($4::text[]) AND NOT (ends @> ARRAY['3:@demote']::text[])
+      AND NOT EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258) AS covered
     FROM kg.graph_changes WHERE org_id = $1 AND id > $2 ORDER BY id LIMIT $5"""
 
 
@@ -226,8 +229,9 @@ async def catch_up(db: KernelDB, org: str, scopes: set[str], *, stop: asyncio.Ev
             async with gate:
                 try:
                     return await copy_again(db, org, app_id, stop=stop)
-                except Exception:
-                    logger.exception("kg: connector %s could not be copied again; its changes stay in the log", app_id)
+                except Exception as e:      # its changes stay in the log; a projection that gave up (``RuntimeError``) is retried, as in the drain
+                    level = logging.WARNING if isinstance(e, RuntimeError) else None
+                    error_class.log_failure(logger, "graph.provider.step_failed", e, include_error_text=False, level=level, op="kg_catchup", step="copy", connector_id=app_id)
                     return False
         done = scopes - copies - {""}                 # no copy of it yet: the one to come reads the graph after these rows
         tried: set[str] = set()

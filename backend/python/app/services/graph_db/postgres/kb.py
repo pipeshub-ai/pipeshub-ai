@@ -442,7 +442,7 @@ class KbMixin(PgBase):
                    r.doc->>'externalRecordId' AS ext, (SELECT t.doc->>'isFile' FROM graph.edges te JOIN graph.nodes t ON t.org_id = te.org_id AND t.coll = te.to_coll AND t.id = te.to_id
                     WHERE te.org_id = $1 AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = r.node_id ORDER BY te.to_coll, te.to_id LIMIT 1) AS is_file
                    FROM graph.records_page_by_connector($2, $3, $4) r""", org, connector_id, after, _UPLOADS_PAGE), transaction):
-                rows += [r for r in page if among is None or r["ext"] in crowded]
+                rows += [r for r in page if r["origin"] == "UPLOAD" and (among is None or r["ext"] in crowded)]
                 after = max(r["id"] for r in page)
         ids = (uploaded_document_id({"origin": r["origin"], "externalRecordId": r["ext"]}, {"isFile": None if r["is_file"] is None else r["is_file"] == "true"}) for r in rows)
         return list(dict.fromkeys(i for i in ids if i))

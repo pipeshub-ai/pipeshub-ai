@@ -270,3 +270,11 @@ async def test_the_service_says_when_an_exact_total_can_be_asked_for_and_keeps_i
     assert (await ask(cursor=cursor))[:2] == (["r0004", "r0005"], (9, False, False))      # the cursor carries the exact one
     exact_totals(monkeypatch, on=False)
     assert (await ask(include=["exactTotal"]))[:2] == (rows, (3, True, False))
+
+
+def test_a_capped_count_adds_up_to_the_cap_with_no_type_below_zero() -> None:
+    def rows(*n: int) -> list[dict]:
+        return [{"kind": k, "folder": f, "n": x} for (k, f), x in zip(((1, False), (1, True), (2, False)), n, strict=True)]
+    assert kh_listing.capped_counts(rows(5_900, 6_000, 6_000), 10_000) == ({"record": 5_900, "folder": 0, "recordGroup": 4_100}, True)
+    assert kh_listing.capped_counts(rows(9_000, 1_001, 0), 10_000) == ({"record": 8_999, "folder": 1_001, "recordGroup": 0}, True)
+    assert kh_listing.capped_counts(rows(1, 2, 3), 10_000) == ({"record": 1, "folder": 2, "recordGroup": 3}, False)

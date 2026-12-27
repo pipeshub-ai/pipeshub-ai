@@ -612,13 +612,16 @@ def ends_in(seconds: float | None) -> Iterator[None]:
 
 def capped_counts(rows: list[Any], cap: int | None) -> tuple[dict[str, int], bool]:
     """The counts by type of a count statement's rows (``count_sql``, ``browse_count_sql``: read up to ``cap`` + 1), and whether they reached past the cap (None: every row was read). A count
-    past it keeps ``cap``: the row past it is dropped from its largest type, so the counts add up to what the total reports."""
+    past it keeps ``cap``: the rows past it are dropped from its largest types, none below 0, so the counts add up to what the total reports."""
     counts = {"record": 0, "folder": 0, "recordGroup": 0}
     for r in rows:
         counts["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += r["n"]
     over = 0 if cap is None else sum(counts.values()) - cap
-    if over > 0:
-        counts[max(counts, key=counts.__getitem__)] -= over
+    left = max(over, 0)
+    for k in sorted(counts, key=counts.__getitem__, reverse=True):
+        dropped = min(left, counts[k])
+        counts[k] -= dropped
+        left -= dropped
     return counts, over > 0
 
 

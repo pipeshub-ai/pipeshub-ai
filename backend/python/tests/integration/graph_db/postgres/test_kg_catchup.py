@@ -25,6 +25,7 @@ from .test_kg_drain import log_rows
 from .test_kg_fences import fat, jobs, marks, narrow
 from .test_kg_projection import add_edge, delete_edge, update_node
 from .test_kg_projection_races import OPS, world2
+from .test_kg_read import _admin
 from .test_kg_stamps import dry_diffs
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(180)]
@@ -95,6 +96,14 @@ async def test_a_request_to_take_a_connector_off_the_readers_outlasts_a_catch_up
         await pg_db.run(ask, write=True)
     assert await catchup.catch_up(pg_db, org, {"app1"}) == 1
     assert await waiting(pg_db, org) == [("app1", ("3:@demote",))]
+
+
+async def test_a_row_that_cannot_be_read_outlasts_a_catch_up(pg_db) -> None:
+    p, org = await copied(pg_db)
+    await update_node(p, org, "records", "f2", recordName="a")
+    await _admin("INSERT INTO kg.graph_changes (org_id, app_id, ends, txid) VALUES ($1, 'app1', ARRAY['9:f1'], '1'::xid8)", org)      # no service can log it (kg_0022)
+    assert await catchup.catch_up(pg_db, org, {"app1"}) == 1
+    assert await waiting(pg_db, org) == [("app1", ("9:f1",))]
 
 
 async def test_only_a_log_past_replaying_is_caught_up_with(pg_db, monkeypatch) -> None:
