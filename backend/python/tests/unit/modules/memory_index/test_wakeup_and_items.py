@@ -15,6 +15,8 @@ from app.modules.memory_index.wakeup import MalformedWakeUp, MemoryWakeUpHandler
 from app.services.messaging.config import REQUIRED_TOPICS, StreamMessage, Topic
 from tests.support.log_capture import failure_line
 
+WAKE = "memory_index.changed"  # MEMORY_INDEX_WAKE in Node's domain/memory-index.ts, the event type its outbox signs
+
 
 def test_the_wake_up_topic_is_a_required_topic() -> None:
     assert Topic.MEMORY_INDEX_EVENTS.value == "memory-index-events"
@@ -61,7 +63,7 @@ def test_an_item_without_spans_is_one_span_over_its_whole_line() -> None:
 
 def _wake(org: str | None, partition: object) -> StreamMessage:
     ctx = OrgContext(org, None, "service", "envelope", "-") if org is not None else None
-    return StreamMessage(eventType="memoryIndexWakeUp", payload={"partitionKey": partition}, org_ctx=ctx)
+    return StreamMessage(eventType=WAKE, payload={"partitionKey": partition}, org_ctx=ctx)
 
 
 @pytest.mark.parametrize("message", [_wake(None, "person:u1"), _wake("", "person:u1"), _wake("o1", "x"), _wake("o1", None)])
@@ -75,9 +77,9 @@ async def test_a_malformed_wake_up_is_never_retried(message: StreamMessage) -> N
 
 @pytest.mark.parametrize("message", [
     # no context: the message's own orgId field is never read
-    StreamMessage(eventType="memoryIndexWakeUp", payload={"orgId": "other", "partitionKey": "person:u1"}),
+    StreamMessage(eventType=WAKE, payload={"orgId": "other", "partitionKey": "person:u1"}),
     # with signing on, a context the consumer built from the unsigned payload (a stripped message, shadow mode)
-    StreamMessage(eventType="memoryIndexWakeUp", payload={"orgId": "other", "partitionKey": "person:u1"},
+    StreamMessage(eventType=WAKE, payload={"orgId": "other", "partitionKey": "person:u1"},
                   org_ctx=OrgContext("other", None, "service", "legacy-payload", "-")),
 ])
 async def test_with_signing_on_an_unsigned_org_is_never_projected(message: StreamMessage, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -100,7 +102,7 @@ async def test_the_generic_consumers_bound_context_is_the_one_used(
     monkeypatch.setenv("ENVELOPE_SIGN", sign)
     projector = AsyncMock()
     projector.catch_up.return_value = PassResult(complete=True)
-    message = StreamMessage(eventType="memoryIndexWakeUp", payload={"partitionKey": "person:u1"})
+    message = StreamMessage(eventType=WAKE, payload={"partitionKey": "person:u1"})
     with bind_optional(OrgContext("o1", None, "service", source, "-")):
         if delivered:
             assert await MemoryWakeUpHandler(projector, logging.getLogger("t"))(message) is True
@@ -117,7 +119,7 @@ TOPIC = Topic.MEMORY_INDEX_EVENTS.value
 
 def _node_wake_up(org: str) -> dict:
     """The wake-up as Node's outbox stores it (``memoryIndexWakeUp`` in ``domain/memory-index.ts``), before any signing."""
-    return {"eventType": "memoryIndexWakeUp", "payload": {"orgId": org, "partitionKey": "person:u1"}}
+    return {"eventType": WAKE, "payload": {"orgId": org, "partitionKey": "person:u1"}}
 
 
 async def _delivered(raw: dict) -> AsyncMock:
@@ -140,7 +142,7 @@ async def test_with_signing_off_a_default_installs_wake_up_is_projected(monkeypa
 async def test_with_signing_on_a_signed_wake_up_is_projected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ENVELOPE_SIGN", "true")
     signed = sign(KEY, TOPIC, {"orgId": "o1", "partitionKey": "person:u1"}, OrgContext("o1", None, "service", "test", "-"),
-                  event_type="memoryIndexWakeUp")
+                  event_type=WAKE)
     projector = await _delivered(signed)
     projector.catch_up.assert_awaited_once_with("o1", PartitionKey("person", "u1"))
 
@@ -149,7 +151,7 @@ async def test_with_signing_on_a_signed_wake_up_is_projected(monkeypatch: pytest
 async def test_a_tampered_signed_wake_up_is_refused(tamper: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ENVELOPE_SIGN", "true")
     signed = sign(KEY, TOPIC, {"orgId": "o1", "partitionKey": "person:u1"}, OrgContext("o1", None, "service", "test", "-"),
-                  event_type="memoryIndexWakeUp")
+                  event_type=WAKE)
     if tamper == "org":
         signed["ctx"]["orgId"] = "o2"
     else:
@@ -225,3 +227,50 @@ def test_each_span_of_a_part_has_a_point_id_of_its_own() -> None:
 
     p = PartitionKey("person", "u")
     assert len({base_point_id("o", p, "x", s) for s in ((0, 4), (0, 2), (2, 4), (1, 4))}) == 4
+
+
+# -- a wake-up is a hint: only a partition Node marked gets a pass and state ----------------------------------------------
+
+async def _forged(world: object, partition: str, monkeypatch: pytest.MonkeyPatch) -> bool:
+    """An unsigned wake-up (signing off) for ``partition`` of the world's org, through the handler, as a broker writer sends it."""
+    monkeypatch.setenv("ENVELOPE_SIGN", "false")
+    message = StreamMessage(eventType=WAKE, payload={"partitionKey": partition})
+    with bind_optional(OrgContext(world.org, None, "service", "legacy-payload", "-")):  # type: ignore[attr-defined]
+        return await MemoryWakeUpHandler(world.projector(), logging.getLogger("t"))(message)  # type: ignore[attr-defined]
+
+
+async def test_a_forged_wake_up_for_a_made_up_partition_leaves_no_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.support.in_memory_vector_db import InMemoryVectorDBService
+    from tests.support.memory_index_contract import World
+
+    world = World(InMemoryVectorDBService(), "in-memory")
+    ensure = AsyncMock(wraps=world.index.ensure)
+    monkeypatch.setattr(world.index, "ensure", ensure)
+    assert await _forged(world, "person:made-up", monkeypatch) is True
+    ensure.assert_not_awaited()
+    assert await world.watermarks.get(world.index.collection, world.org, PartitionKey("person", "made-up")) is None
+    assert await world.watermarks.orgs() == set()   # nothing the round's org discovery would list
+
+
+async def test_a_wake_up_for_a_marked_partition_with_no_live_item_still_moves_its_watermark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every item erased: Node's sequence moved, and the watermark must reach it or coverage reads the index as lagging."""
+    from tests.support.in_memory_vector_db import InMemoryVectorDBService
+    from tests.support.memory_index_contract import PERSON, World
+
+    world = World(InMemoryVectorDBService(), "in-memory")
+    world.authority.put(world.org, world.item(PERSON, 1))
+    world.authority.erase(world.org, PERSON, "item-1")
+    assert await _forged(world, str(PERSON), monkeypatch) is True
+    mark = await world.watermarks.get(world.index.collection, world.org, PERSON)
+    assert mark is not None and mark.seq == world.authority.head(world.org, PERSON) == 2
+
+
+async def test_a_wake_up_whose_feed_cannot_say_reconciles_the_partition(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.support.in_memory_vector_db import InMemoryVectorDBService
+    from tests.support.memory_index_contract import PERSON, World
+
+    world = World(InMemoryVectorDBService(), "in-memory")
+    world.authority.put(world.org, world.item(PERSON, 1))
+    monkeypatch.setattr(world.authority, "changes_since", AsyncMock(return_value=None))   # a reset: the partition is real
+    assert await _forged(world, str(PERSON), monkeypatch) is True
+    assert await world.held(PERSON) == {"item-1": "v1"}
