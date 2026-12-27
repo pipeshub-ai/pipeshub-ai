@@ -197,8 +197,16 @@ export interface PartSource {
 /** The metadata key a copied turn, or a question edited by another person, keeps its author under, for the registry alone. */
 export const PART_AUTHOR_FIELD = 'partAuthorId';
 
+/**
+ * The same on a row made ready for a response, which names its author to nobody: JSON leaves it out, and the reader's
+ * check, which comes after, still finds it.
+ */
+export const PART_AUTHOR = Symbol('partAuthor');
+
 /** Who a stored message's note names as having said it (`PART_AUTHOR_FIELD`); undefined: it names nobody. */
 export const notedAuthorOf = (message: object): string | undefined => {
+  const { [PART_AUTHOR]: carried } = message as { [PART_AUTHOR]?: unknown };
+  if (typeof carried === 'string' && carried !== '') return carried;
   const { metadata } = message as { metadata?: unknown };
   if (typeof metadata !== 'object' || metadata === null) return undefined;
   const value: unknown =

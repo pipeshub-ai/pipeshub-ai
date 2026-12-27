@@ -191,6 +191,9 @@ on:
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
       # graph_db/test_agent_save_overlap_real_backends.py saves one agent twice at the same moment on the stores
       - 'backend/python/app/modules/agents/service/agent_service.py'
+      # graph_db/test_permitted_entity_records_differential.py walks an entity's pages through its tool and its route
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/entity_records.py'
+      - 'backend/python/app/api/routes/knowledge_search.py'
       # graph_db/test_search_with_filters_parity_real_backends.py holds the search's scope to its goldens, and
       # graph_db/test_restricted_page_search_real_backends.py runs the search under people on the stores
       - 'backend/python/app/modules/retrieval/retrieval_service.py'

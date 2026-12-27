@@ -38,6 +38,11 @@ import {
   getCurrentOrgId,
 } from '../../../../src/libs/context/orgContext';
 import { configurePg } from '../../../../src/libs/db';
+import {
+  addWithSeats,
+  SeatsFullError,
+  setSeatGuard,
+} from '../../../../src/libs/edition/seat-guard';
 import { ensurePgRuntime } from '../../../../src/libs/db/runtime-boot';
 import {
   getIdentityPort,
@@ -219,6 +224,28 @@ describe('the licence on PostgreSQL', () => {
       await defaultStore.read(PERMISSION_SYNC_LICENCE_KEY),
     ).to.deep.include({ allowed: true });
     expect(await featureLicensed(defaultStore, SSO_FEATURE)).to.equal(true);
+  });
+
+  it('gives the last free seats to only as many people as they hold, however many are added at once', async () => {
+    const count = () =>
+      forOrg(orgId, 'licence-test', () =>
+        getUserRepository().countLive(orgId, false),
+      );
+    const people = await count();
+    await install(people + 2);
+    setSeatGuard(licenceSeatGuard);
+    try {
+      const added = await Promise.allSettled(
+        Array.from({ length: 8 }, () => addWithSeats(1, 'admin', addPerson)),
+      );
+      expect(added.filter((a) => a.status === 'fulfilled')).to.have.length(2);
+      for (const a of added)
+        if (a.status === 'rejected')
+          expect(a.reason).to.be.instanceOf(SeatsFullError);
+      expect(await count()).to.equal(people + 2);
+    } finally {
+      setSeatGuard();
+    }
   });
 
   it('keeps one value when several checks run at once', async () => {

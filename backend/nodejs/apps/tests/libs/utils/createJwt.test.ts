@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import jwt, { type JwtPayload } from 'jsonwebtoken'
+import { sessionNow } from '../../../src/libs/utils/session-clock'
 import {
   mailJwtGenerator,
   jwtGeneratorForForgotPasswordLink,
@@ -25,12 +26,16 @@ import {
 } from '../../../src/libs/utils/createJwt'
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum'
 import { deriveUserActionSecret } from '../../../src/libs/utils/jwtKeys'
+import { setSessionClockSource } from '../../../src/libs/utils/session-clock'
 
 type SignedLifetime = JwtPayload & { exp: number; iat: number }
 
 describe('createJwt', () => {
   const secret = 'test-secret-key-12345'
   const userActionSecret = deriveUserActionSecret(secret)
+
+  // Each case starts with its own clock.
+  beforeEach(() => setSessionClockSource(async () => Date.now()))
 
   afterEach(() => {
     sinon.restore()
@@ -235,9 +240,9 @@ describe('createJwt', () => {
 
   describe('refreshTokenJwtGenerator', () => {
     it('starts the session now at a sign-in', () => {
-      const before = Date.now()
+      const before = sessionNow()
       const fresh = jwt.verify(refreshTokenJwtGenerator('user-1', 'org-1', secret), userActionSecret) as any
-      expect(fresh.sst).to.be.within(before - 5, Date.now() + 5)
+      expect(fresh.sst).to.be.within(before, sessionNow())
     })
 
     it('should generate a token with userId, orgId, and TOKEN_REFRESH scope', () => {
@@ -351,9 +356,9 @@ describe('createJwt', () => {
 
   describe('authJwtGenerator', () => {
     it('starts the session now at a sign-in', () => {
-      const before = Date.now()
+      const before = sessionNow()
       const fresh = jwt.verify(authJwtGenerator(secret, 'a@b.c', 'u', 'o', 'N', 'p', 'member'), secret) as any
-      expect(fresh.sst).to.be.within(before - 5, Date.now() + 5)
+      expect(fresh.sst).to.be.within(before, sessionNow())
     })
 
     it('should generate a token with all provided claims', () => {

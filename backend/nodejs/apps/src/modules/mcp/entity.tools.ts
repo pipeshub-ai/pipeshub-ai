@@ -255,7 +255,7 @@ export function rewriteGuidance(
     )
     // The tool takes no cursor: a page number continues the listing where one does.
     .replace(
-      /(?<![\w."])navigate\(([^)]*?),?\s*cursor="[^"]*"\)( for more)?/g,
+      /(?<![\w."])navigate\(([^)]*?),?(?<!\s)\s*cursor="[^"]*"\)( for more)?/g,
       (_m, args: string, more: string | undefined) => {
         const limit = Number(listing.limit ?? 50);
         const page = nextPageOf(text, limit > 0 ? limit : 50);
@@ -274,7 +274,7 @@ export function rewriteGuidance(
     })
     // pipeshub_search has no entity scope: what it can still do is search the words.
     .replace(
-      /knowledgegraph__search\(([^)]*?),?\s*entity_ids=\[[^\]]*\]\)/g,
+      /knowledgegraph__search\(([^)]*?),?(?<!\s)\s*entity_ids=\[[^\]]*\]\)/g,
       'pipeshub_search($1)',
     )
     .replace(/\bknowledgegraph__search\(/g, 'pipeshub_search(')

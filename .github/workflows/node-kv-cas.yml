@@ -10,6 +10,8 @@ on:
     paths:
       - 'backend/nodejs/apps/src/libs/keyValueStore/**'
       - 'backend/nodejs/apps/src/libs/services/keyValueStore.service.ts'
+      - 'backend/nodejs/apps/src/modules/enterprise_search/services/citation-backfill.ts'
+      - 'backend/nodejs/apps/src/modules/enterprise_search/services/citation-verification-triggers.ts'
       - 'backend/nodejs/apps/src/libs/secrets/**'
       - 'backend/nodejs/apps/src/libs/encryptor/**'
       - 'backend/nodejs/apps/src/modules/configuration_manager/**'
