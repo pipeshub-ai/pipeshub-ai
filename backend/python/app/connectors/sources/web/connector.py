@@ -220,6 +220,8 @@ RETRYABLE_STATUS_CODES = {
 # Max Pages counts pages kept; fetches are capped at this many per page so that pages the crawl
 # fetches and drops (filtered, duplicates, failures) can't keep it busy for ever.
 FETCHES_PER_KEPT_PAGE = 3
+# The sync point's browserFailedAt while the browser is missing; the next sync replaces it with a time.
+BROWSER_STILL_MISSING = -1
 DISCOVERY_SITEMAP_AND_LINKS = "sitemap_and_links"
 DISCOVERY_LINKS = "links"
 DISCOVERY_SITEMAP = "sitemap"
@@ -693,7 +695,7 @@ class WebConnector(BaseConnector):
         self._crawl4ai_fetcher_lock = asyncio.Lock()
         # Per crawl: the browser was wanted and could not start, so script-built pages may lack their text.
         self._browser_failed = False
-        # When a sync last ended with the browser missing (epoch ms): pages stored up to then may lack text.
+        # Until when the browser was missing (epoch ms): pages stored up to then may lack text.
         self._browser_failed_at = 0
         self.max_run_seconds, self.stall_seconds = run_limits({}, os.environ)
         self._budget: CrawlBudget | None = None
@@ -1070,7 +1072,11 @@ class WebConnector(BaseConnector):
             self._relink_pending = set((sync_point or {}).get("relinkPending") or [])
             self._sync_point_key, self._sync_point_base = sync_point_key, dict(sync_point or {})
             self._sync_point_base.update(self._render_verdict_fields())
+            self._browser_failed = False
             self._browser_failed_at = int((sync_point or {}).get("browserFailedAt") or 0)
+            if self._browser_failed_at == BROWSER_STILL_MISSING:
+                # Whatever that sync stored, up to where it ended or crashed, is older than this one.
+                self._browser_failed_at = get_epoch_timestamp_in_ms()
             self._resume = CrawlCheckpoint.decode(
                 (sync_point or {}).get("resume"),
                 fingerprint=self._settings_fingerprint(),
@@ -1139,7 +1145,6 @@ class WebConnector(BaseConnector):
             self._budget = CrawlBudget(
                 now=self._monotonic, deadline_seconds=self.max_run_seconds, stall_seconds=self.stall_seconds,
             )
-            self._browser_failed = False
             if self._csr_detected:
                 # An earlier sync without a working browser fell back to plain HTTP: try the browser again.
                 self.use_headless_browser = True
@@ -1176,12 +1181,10 @@ class WebConnector(BaseConnector):
             # Only a crawl that loaded its start page and went everywhere it was going to can tell a
             # page is no longer reached.
             unreached_last_sync = list((sync_point or {}).get("unreachedOnce") or [])
-            went_everywhere = (
-                report.outcome is RunOutcome.COMPLETED and self._start_page_kept and not self._stopped_short()
-            )
             unreached = (
                 await self._prune_unreached(set(unreached_last_sync), report)
-                if went_everywhere else unreached_last_sync
+                if report.outcome is RunOutcome.COMPLETED and self._start_page_kept and not self._stopped_short()
+                else unreached_last_sync
             )
             self._fill_run_report(report)
             self.last_sync_summary = report.summary()
@@ -1193,10 +1196,7 @@ class WebConnector(BaseConnector):
                     "unreachedOnce": unreached,
                     "relinkPending": sorted(self._relink_pending),
                     **self._render_verdict_fields(),
-                    # A resumed crawl skips what the earlier part stored, so it can't settle an outage.
-                    **self._browser_outage_fields(
-                        settled=went_everywhere and not self._resumed and not self.retry_urls
-                    ),
+                    **self._browser_outage_fields(settled=await self._browser_outage_settled(report)),
                     "lastRun": report.to_json(),
                     # A partial crawl carries on from here next time; a finished one starts over.
                     "resume": (
@@ -1405,13 +1405,45 @@ class WebConnector(BaseConnector):
             "Identify as a web browser (Advanced settings)."
         )
 
-    def _browser_outage_fields(self, *, settled: bool = False) -> dict[str, object]:
-        """Until when stored pages may lack the text only a browser reads; 0 once a sync revisited them all."""
+    async def _note_browser_failed(self) -> None:
+        """The browser was wanted and is missing. Saved at once, before the pages it leaves without
+        their text are stored: a crash after that must not lose the reason to read them again."""
         if self._browser_failed:
-            return {"browserFailedAt": get_epoch_timestamp_in_ms()}
+            return
+        self._browser_failed = True
+        if self._budget is None or self._sync_point_key is None:
+            return  # not in a sync
+        self._sync_point_base.update(self._browser_outage_fields())
+        try:
+            await self.record_sync_point.update_sync_point(self._sync_point_key, dict(self._sync_point_base))
+        except Exception as e:
+            self.logger.warning("Could not save that the browser is missing: %s", e)
+
+    def _browser_outage_fields(self, *, settled: bool = False) -> dict[str, object]:
+        """What the sync point says about the outage; 0 once a sync read every page it affected again."""
+        if self._browser_failed:
+            return {"browserFailedAt": BROWSER_STILL_MISSING}
         if not self._browser_failed_at:
             return {}
         return {"browserFailedAt": 0 if settled else self._browser_failed_at}
+
+    async def _browser_outage_settled(self, report: RunReport) -> bool:
+        """Whether this sync asked the site again for every page stored while the browser was missing.
+
+        A resumed crawl can't say: it counts what its earlier part stored as visited.
+        """
+        if (
+            not self._browser_failed_at or self._browser_failed or self._resumed or self.retry_urls
+            or report.outcome is not RunOutcome.COMPLETED
+        ):
+            return False
+        async for record in self._stored_pages():
+            if (
+                is_live_record(record) and self._stored_without_browser(record.weburl or "", record)
+                and not self._was_reached(record)
+            ):
+                return False
+        return True
 
     def _stored_without_browser(self, url: str, stored: Record) -> bool:
         """Whether ``stored`` may be a copy saved while the browser was missing, and is worth fetching again.
@@ -2304,7 +2336,7 @@ class WebConnector(BaseConnector):
             if self.crawl4ai_fetcher is None:
                 self.crawl4ai_fetcher = await self._try_shared_fetcher()
                 if self.crawl4ai_fetcher is None:
-                    self._browser_failed = True
+                    await self._note_browser_failed()
         return self.crawl4ai_fetcher
 
     async def _try_shared_fetcher(self) -> Optional[Crawl4AIFetcher]:
@@ -2636,7 +2668,7 @@ class WebConnector(BaseConnector):
         except BrowserUnavailableError as e:
             # Our browser failing isn't the page's fault: keep the served copy and stop checking.
             self.logger.warning("Not checking %s in the browser, which is unavailable: %s", url, e)
-            self._browser_failed = True
+            await self._note_browser_failed()
             self._plain_sections[section] = SHELL_CHECKS_PER_SECTION
             return result
         if rendered is None or not rendered.success or rendered.status_code >= HttpStatusCode.BAD_REQUEST.value:
@@ -2806,7 +2838,7 @@ class WebConnector(BaseConnector):
             return await self._headless_fetch(url)
         except BrowserUnavailableError as e:
             self.logger.warning("⚠️ Headless fallback skipped for %s: %s", url, e)
-            self._browser_failed = True
+            await self._note_browser_failed()
             return None
         except Exception as e:
             # Raising here would skip the plain-HTTP answer's validation, which is
