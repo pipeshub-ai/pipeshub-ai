@@ -547,10 +547,14 @@ class OutlookFolderInventoryMixin:
         """The run's last line: a success only when nothing failed, otherwise how much did."""
         counts = [f"{kind} skipped {count}" for kind, count in self._skipped.items() if count]
         refused = len(getattr(self, "_refused_mailboxes", ()))  # only the personal connector has them
-        if refused:
-            counts.append(f"shared mailboxes refused {refused}")
         if self._changes_to_retry:
             counts.append(f"mail changes to retry {self._changes_to_retry}")
+        if refused and not counts and not self._full_sync_incomplete:
+            # A refusal does not make the run partial: it is stored as succeeded, and a retry would not help.
+            self.logger.info("%s sync completed, except for shared mailboxes Microsoft refused: %d", name, refused)
+            return
+        if refused:
+            counts.append(f"shared mailboxes refused {refused}")
         if counts or self._full_sync_incomplete:
             self.logger.info("%s sync finished in part: %s", name, ", ".join(counts) or "not everything could be read")
         else:
