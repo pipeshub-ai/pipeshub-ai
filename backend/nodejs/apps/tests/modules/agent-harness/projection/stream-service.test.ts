@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { InMemoryJournalTail } from '../../../../src/modules/agent-harness/adapters/in-memory-journal-tail';
@@ -14,6 +16,7 @@ import { FrameSink, RunStreamService } from '../../../../src/modules/agent-harne
 import { parseStreamId } from '../../../../src/modules/agent-harness/projection/stream-id';
 import {
   GoldenJournal,
+  JOURNALS_DIR,
   liveSteps,
   normalizeFrames,
   withoutActionMarks,
@@ -216,14 +219,24 @@ const settle = async (): Promise<void> => {
 
 /** The legacy golden's frames; a durable stream is held to them with its snapshots as the legacy relay sends them. */
 const legacyFrames = (scenario: string): AguiFrame[] => {
-  const fs = require('fs') as typeof import('fs');
-  const path = require('path') as typeof import('path');
   return parseSse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'contracts', 'golden', `${scenario}.sse`), 'utf8')).map((f) => f.frame);
 };
 
-/** A durable stream's frames as the legacy relay sends them: it may leave the steps out of the closing state (`checked-relay.ts`). */
-const asLegacySends = (frames: AguiFrame[], scenario: string): AguiFrame[] =>
-  normalizeFrames(withoutPartsLeftOut(withoutActionMarks(frames), legacyFrames(scenario)));
+/** The parts the scenario's run stored (`durable-frames.test.ts` and the Python fold are held to the same file). */
+const storedParts = (scenario: string): unknown[] => {
+  const file = path.join(JOURNALS_DIR, `${scenario}.parts.json`);
+  return (JSON.parse(fs.readFileSync(file, 'utf8')) as { parts: unknown[] }).parts;
+};
+
+/**
+ * A durable stream's frames as the legacy relay sends them: it may leave the steps out of the closing state
+ * (`checked-relay.ts`), so the durable one's are checked here, before they are taken off.
+ */
+const asLegacySends = (frames: AguiFrame[], scenario: string): AguiFrame[] => {
+  const closing = frames.find((f) => (f['snapshot'] as { final?: boolean } | undefined)?.final === true);
+  expect((closing?.['snapshot'] as { parts?: unknown[] } | undefined)?.parts, 'the closing state has the steps the run stored').to.deep.equal(storedParts(scenario));
+  return normalizeFrames(withoutPartsLeftOut(withoutActionMarks(frames), legacyFrames(scenario)));
+};
 
 const text = (frames: AguiFrame[], type = 'TEXT_MESSAGE_CONTENT'): string =>
   frames.filter((f) => f.type === type).map((f) => String(f['delta'])).join('');
@@ -237,8 +250,6 @@ describe('agent-harness projection: RunStreamService', () => {
     await handle.done;
     expect(sink.ended).to.equal(true);
     expect(asLegacySends(sink.frames(), 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
-    const closing = sink.frames().find((f) => (f['snapshot'] as { final?: boolean } | undefined)?.final === true);
-    expect((closing?.['snapshot'] as { parts?: Array<{ type?: string }> }).parts?.map((part) => part.type), 'a durable stream sends the steps with it').to.deep.equal(['text', 'tool_call', 'text']);
     expect(parseSse(sink.body).filter((f) => f.id?.startsWith('d:')).length, 'tokens streamed live').to.be.greaterThan(1);
     expect(world.logged('projection.subscribe')[0]?.[2]).to.include({ runId: world.run.runId, resume: 'fresh', livebus: 'redis' });
     expect(world.logged('projection.unsubscribe')[0]?.[2]).to.include({ reason: 'terminal' });
