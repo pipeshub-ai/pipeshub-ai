@@ -18,6 +18,7 @@ from app.config.configuration_service import (
     NO_CHANGE,
     ConfigConflict,
     ConfigurationService,
+    update_config_changed,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.token_service.refresh_store import (
@@ -764,10 +765,10 @@ class OAuthProvider:
             return {**current, **self._sign_in_fields, "credentials": credentials, "oauth": oauth} if current_sign_in else NO_CHANGE
 
         async def write() -> bool:
-            return await self.configuration_service.update_config(self.credentials_path, save)
+            return await update_config_changed(self.configuration_service, self.credentials_path, save)
 
         saved = await self._under_refresh_lock(write)
-        if saved and not current_sign_in:
+        if not current_sign_in:
             raise OAuthStateError("This sign-in was replaced")
         return saved
 
@@ -775,20 +776,16 @@ class OAuthProvider:
         """After a failed exchange: record the code as used, keeping the credentials that are stored now (never this
         sign-in's, and never an older copy over a refresh's). False, having written nothing, when the record is no longer
         this sign-in's. Raises when the store does not answer: whose the record is, is then unknown."""
-        current_sign_in = False
-
         def mark(current: object) -> object:
-            nonlocal current_sign_in
             # A record removed meanwhile stays removed. One whose state is no longer this sign-in's was finished by another
             # callback or started again: putting this state back would undo that.
             current_sign_in = isinstance(current, dict) and (current.get("oauth") or {}).get("state") == oauth_data.get("state")
             return {**current, "oauth": oauth_data} if current_sign_in else NO_CHANGE
 
         async def write() -> bool:
-            return await self.configuration_service.update_config(self.credentials_path, mark)
+            return await update_config_changed(self.configuration_service, self.credentials_path, mark)
 
-        await self._under_refresh_lock(write)
-        return current_sign_in
+        return await self._under_refresh_lock(write)
 
     def _stored_sign_in(self, record: dict) -> dict[str, Any]:
         return {name: record[name] for name in self._sign_in_fields if name in record}
