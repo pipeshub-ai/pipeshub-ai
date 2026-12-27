@@ -748,7 +748,7 @@ async def _caller_note(
     try:
         held = await run_record_query(state["graph_provider"], context, anyone, apps=apps,
                                       correlation_id=correlation_id, user_id=knowledge_user_id_of(state),
-                                      people_and_companies=people_and_companies)
+                                      people_and_companies=people_and_companies, pointers=False)
     except EntityAccessError:  # the note is advisory: it never turns a completed listing into a failed lookup
         logger.warning("record query %s caller note: did not run", correlation_id)
         return ""

@@ -853,8 +853,8 @@ work record (an epic, a project, a sprint) see Hierarchy below.
   ask for `inside`. The filter by app decides which records count, not which
   ones the way passes through: a record of a left-out app on the way is
   neither counted nor named, and what lies below it still counts. An
-  archived record on the way is left out of the total as well, and what it
-  holds still counts; the line of `inside` says how many records the walk
+  archived record on the way is left out of the total as well (unless the
+  answer shows `content_state`), and what it holds still counts; the line of `inside` says how many records the walk
   found, archived ones and those another condition drops included. The
   condition only narrows a query: it never widens what a user sees.
 - **Cost.** One bounded read per level on Neo4j, one breadth-first traversal
@@ -937,10 +937,13 @@ the answer shows `content_state` (`describe`, the grouping or the aggregate).
 A condition on it brings none in: N is what the question the line gives answers
 with, asked without the query's other conditions. To leave them out the engine
 reads at most one window of rows, and past it the line says "at least". Past
-the deadline no other named record is started, and a count not read yet is not
-said. Each read gets the time left when it starts. A read that fails costs its
-own pointer, never another one or the finished answer (a
-`record_query.pointer_not_read` line in the log for each); a read that fails before the count is finished fails the query.
+the deadline no other read is started, and a count not read yet is not
+said. Each read gets the time left when it starts. A failed read costs the
+pointers that need it (the one read of the records `linked_to` names is shared by
+all of theirs), never another one or the finished answer, and writes one
+`record_query.pointer_not_read` line in the log. A failed read of the main answer
+fails the query. A query run only as evidence (which attributes a readable record
+holds, whether the caller holds any role) reads no pointer (`pointers=False`).
 
 **Depth.** A walk deeper than one level always carries one fixed sentence,
 "counts sub-items reachable through records you can open", whether or not

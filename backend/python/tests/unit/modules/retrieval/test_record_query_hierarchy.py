@@ -765,11 +765,23 @@ async def test_pointers_stop_at_the_deadline_and_the_answer_stands(caplog: pytes
         shown = [note for note in result.notes if note in lines]
         assert result == whole.model_copy(update={"notes": [n for n in whole.notes if n not in lines or n in shown]})
         assert shown == lines[:len(shown)], slow_at
-        # What had started (one read, or the check of one walk) ends; no other walk starts.
-        assert "get_record_query_candidates" not in late[slow_at + 1:] and len(late) - slow_at - 1 <= 2, (slow_at, late)
+        assert late[slow_at + 1:] == [], (slow_at, late)  # the read that had started ends, and none starts after it
         said.append(len(shown))
     assert said == sorted(said) and (said[0], said[-1]) == (0, 3), said
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+async def test_a_query_run_as_evidence_reads_no_pointer(monkeypatch: pytest.MonkeyPatch) -> None:
+    g = WorkGraph()
+    g.add(Node("page", "page", record_type="CONFLUENCE_PAGE"))
+    g.add(Node("sub", "sub", record_type="CONFLUENCE_PAGE"), "page")
+    query = RecordQuery.model_validate({"where": [{"linked_to": {"ids": ["page"]}}], "limit": 50})
+    asked = await run_record_query(g, context("tracker"), query)
+    reads, finished = _each_read_counted(g, monkeypatch)
+    result = await run_record_query(g, context("tracker"), query, pointers=False)
+    pointer = policy.LINKED_ZERO_GUARD.format(record_id="page", n="1")
+    assert pointer in asked.notes and finished == [] and reads
+    assert result.notes == [n for n in asked.notes if n != pointer]
 
 
 async def test_no_pointer_is_read_once_the_time_is_used_up(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -204,6 +204,7 @@ async def run_record_query(
     walk_node_cap: int = MAX_WALK_NODES,
     group_key_cap: int = policy.MAX_GROUP_KEYS,
     holders_only: bool = False,
+    pointers: bool = True,
 ) -> RecordQueryResult:
     """``attributes`` binds the attribute keys the query names (``attributes.bind``); every row is read without its claim
     maps, with the resolved value of each bound key. ``anchor`` is the ``now`` relative date bounds are read at (the
@@ -215,6 +216,8 @@ async def run_record_query(
     declared when None). ``walk_node_cap`` and ``group_key_cap`` bound a hierarchy walk and a grouping's keys.
     ``holders_only`` (the holder probe) reads only records whose stored claims name an attribute key the conditions use
     (``pushdown``): the caller reads values and ``named`` alone, so ``unknown`` counts only among those records.
+    ``pointers`` False leaves out the advice of a zero (``_zero_guards``) and its reads: for a caller that takes the result
+    as evidence and says none of its notes.
 
     ``apps``, when given, narrows the connectors read to those of them in scope.
     ``user_id`` (the asking user's ``userId``) counts a mention too broad across
@@ -384,7 +387,7 @@ async def run_record_query(
         ))
     if parents is not None:
         await parents.name_groups(result, query, deadline=deadline)
-    if not result.total and not result.approximate:
+    if pointers and not result.total and not result.approximate:
         result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,
                                            window=window, walk_node_cap=walk_node_cap, deadline=deadline,
                                            declarations=declarations, query_id=qid, apps=apps_read)
@@ -522,15 +525,18 @@ async def resolve_extensions(
 
 def _resolve_context(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, *, query_id: str, deadline: float,
-    declarations: DeclarationReader | None, apps: Iterable[str] | None,
+    declarations: DeclarationReader | None, apps: Iterable[str] | None, optional: bool = False,
 ) -> ResolveContext:
     """What an added condition resolves with: rows only through the access check and only of the apps the request
     reads, and the declarations of the asker's own connectors only (never an id the caller named that the asker may
-    not use). Each read gets the time left until ``deadline`` when it starts, however many came before it."""
+    not use). Each read gets the time left until ``deadline`` when it starts, however many came before it.
+    ``optional``: the rows are for advice only, so none are read (and none given) once the access check used the time up."""
     in_scope = context.app_ids if apps is None else context.app_ids & set(apps)
 
     async def read_rows(ids: list[str]) -> list[Row]:
         proof = await admit(graph_provider, context, ids)
+        if optional and clock.monotonic() >= deadline:
+            return []
         try:
             rows = await graph_provider.get_record_query_rows(
                 context.org_id, admitted=proof, pushdown=Pushdown(),
@@ -812,7 +818,7 @@ async def _zero_guards(
         return rows if _shows_state(query) else [row for row in rows if not is_archived(row)]
 
     ctx = _resolve_context(graph_provider, context, query_id=query_id, deadline=deadline, declarations=declarations,
-                           apps=apps)
+                           apps=apps, optional=True)
     walking = _walking(query)
     note = walking.resolution.note if walking is not None else None
     link_ids = getattr(note, "link_ids", ())
@@ -872,7 +878,7 @@ async def _count_walk(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, spec: Walk, connector_ids: list[str], *,
     window: int, deadline: float,
 ) -> HierarchyWalk | None:
-    """One walk run on its own, pruned at every record the user cannot open."""
+    """One walk run on its own, pruned at every record the user cannot open. None when reading it used the time up."""
     pushed = Pushdown(walk=PushedWalk(
         ids=list(spec.root_ids), link_relations=list(spec.link_relations), depth=spec.depth,
         record_types=sorted(spec.record_types), link_direction=spec.link_direction,
@@ -886,6 +892,8 @@ async def _count_walk(
         )
     except Exception as exc:
         raise EntityAccessError("Record query failed") from exc
+    if clock.monotonic() >= deadline:
+        return None
     return await _pruned(graph_provider, context, spec, found, connector_ids, window=window, deadline=deadline)
 
 
