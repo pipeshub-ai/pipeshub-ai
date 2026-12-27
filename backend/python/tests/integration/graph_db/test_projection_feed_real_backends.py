@@ -480,11 +480,10 @@ async def test_the_deletion_log_reads_twelve_thousand_rows_of_one_timestamp_with
     await provider.purge_deletion_log(org)
 
 
+@pytest.mark.parametrize("graph", ["postgres"], indirect=True)      # only PostgreSQL binds a unit to an org
 @pytest.mark.parametrize("call", ["feed", "keys", "write", "read"])
 async def test_on_postgres_a_call_without_an_org_raises(graph, call: str) -> None:
     provider, org = graph
-    if _store(provider) != "postgres":
-        pytest.skip(f"not applicable on {_store(provider)}: only PostgreSQL binds a unit to an org")
     calls = {
         "feed": lambda: provider.get_records_changed_since(org, _connector(org), since_ms=0, after=None, limit=10),
         "keys": lambda: provider.get_connector_record_keys(org, _connector(org), after_key=None, limit=10),
