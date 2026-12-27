@@ -128,6 +128,8 @@ def _fill(ann, mode: str, name: str) -> object:
         return {"zero": 0.0, "negative": -1.5}.get(mode, 12.5)
     if origin is str:
         return {"empty": "", "unicode": _TEXT["unicode"], "long": _TEXT["long"]}.get(mode, f"{name}-value")
+    if origin is frozenset:
+        return frozenset(_fill(list[typing.get_args(pick)], mode, name))
     if origin is list:
         args = typing.get_args(pick)
         inner = args[0] if args else str

@@ -77,6 +77,7 @@ from app.connectors.core.base.data_processor.source_accounts import (
     AUTHENTICATOR,
     NOT_SOURCE_ACCOUNTS,
     SourceAccountGraph,
+    SourceAccountModeUnread,
     SourceAccounts,
     account_node_id,
     grant_fence,
@@ -164,6 +165,7 @@ from app.models.entities import (
     PullRequestRecord,
     Record,
     RecordGroup,
+    RecordGroupType,
     RecordType,
     RelatedExternalRecord,
     SQLTableRecord,
@@ -1090,14 +1092,26 @@ class DataSourceEntitiesProcessor:
             self._account_graphs[connector_id] = SourceAccountGraph(connector_id, self.org_id, self.logger) if enabled else None
         return self._account_graphs[connector_id]
 
+    async def _account_graph_for_removal(
+        self, connector_id: str
+    ) -> tuple[SourceAccountGraph | None, SourceAccountModeUnread | None]:
+        """``_account_graph`` for a write that ends access, and the error to raise once the rest is removed: an unreadable
+        setting reads as off there, so the accounts would keep what they hold while the caller notes the removal as made."""
+        graph = await self._account_graph(connector_id)
+        if graph is not None or not connector_id or connector_id in self._account_graphs:
+            return graph, None
+        return None, SourceAccountModeUnread(
+            f"The source-account mode of connector {connector_id} could not be read; its accounts are left as stored"
+        )
+
     @retry_on_deadlock()
     async def _hand_over_address(self, connector_id: str, address: str, live: set[str], *, revive: bool) -> None:
         """``SourceAccounts.on_hand_over``: where the connector keeps its accounts in the graph, a grant is read through the link
         to the account it names, so an account that lost its address loses that link. The caller holds the accounts' lock."""
-        graph = await self._account_graph(connector_id)
+        graph, unread = await self._account_graph_for_removal(connector_id)
+        if unread:
+            raise unread
         if graph is None:
-            if connector_id not in self._account_graphs:
-                raise RuntimeError(f"The source-account mode of connector {connector_id} could not be read; the address stays as it was")
             return
         async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
             await graph.hand_over(tx_store, address, live, revive=revive)
@@ -7180,21 +7194,25 @@ class DataSourceEntitiesProcessor:
             )
 
     @retry_on_deadlock()
-    async def inheritance_when_unreadable(self, collection: str, stored_id: str | None) -> bool:
+    async def inheritance_when_unreadable(
+        self, collection: str, stored_id: str | None, *, raise_on_error: bool = False, written_back: bool = True
+    ) -> bool:
         """Whether a stored node has an inherit edge. A new node, or one that has none, does not.
 
         ``inherit_permissions`` is not stored on the record. A value loaded back
         from the graph is the model default, so a failed read must look at the edge.
         The inheritance written back is then the stored one, which no write of it confirms
-        (``access_kept_unread``).
+        (``access_kept_unread``). ``written_back=False`` when the answer is only looked at, not saved on the node.
+        A failed read of the edge counts as "does not", or raises with ``raise_on_error``.
         """
         if not stored_id:
             return False
-        for connector_id in getattr(self, "_full_sync_runs", None) or ():
-            self._note_full_sync_seen(connector_id, INHERITANCE_KEPT, stored_id)
+        if written_back:
+            for connector_id in getattr(self, "_full_sync_runs", None) or ():
+                self._note_full_sync_seen(connector_id, INHERITANCE_KEPT, stored_id)
         async with self.data_store_provider.transaction() as tx_store:
             edges = await tx_store.get_edges_from_node(
-                f"{collection}/{stored_id}", CollectionNames.INHERIT_PERMISSIONS.value
+                f"{collection}/{stored_id}", CollectionNames.INHERIT_PERMISSIONS.value, raise_on_error=raise_on_error
             )
         return bool(edges)
 
@@ -7476,7 +7494,8 @@ class DataSourceEntitiesProcessor:
             # already there is left alone, so its sync state is not reset.
             await tx_store.batch_upsert_app_users([account], self.org_id)
         if source_user is None:
-            raise RuntimeError(f"Could not create source user {email} for connector {connector_id}")
+            # The caller logs this text, so it names no address.
+            raise RuntimeError(f"Could not create the source user for connector {connector_id}")
 
         already = any(
             link.get("connectorId") == connector_id and link.get("_to") == f"users/{source_user.id}"
@@ -7963,8 +7982,10 @@ class DataSourceEntitiesProcessor:
             )
 
     async def get_roles_on_record(self, record_id: str) -> tuple[dict[str, str], dict[str, str]]:
-        """The role of each permission edge into a record from a person (by lowercased email: a user, or a Person an
-        external collaborator is stored as; the higher role when both) and from a group (by its id at the source).
+        """The role of each permission edge into a record from a person (by lowercased email: a user, the source account
+        a grant is written on where the connector keeps its accounts in the graph, or a Person an external collaborator is
+        stored as; the highest role when several) and from a group (by its id at the source). A withdrawn account holds
+        nothing.
         Read with the user, group, node and edge lookups every store has; a failed read raises."""
         async with self.data_store_provider.transaction() as tx_store:
             users = await tx_store.get_users_with_permission_to_node(
@@ -7987,8 +8008,11 @@ class DataSourceEntitiesProcessor:
             people = await tx_store.get_nodes_by_field_in(
                 CollectionNames.PEOPLE.value, "_key", person_keys, ["_key", "email"], raise_on_error=True
             ) if person_keys else []
+        # The store's lookup answers users and live source accounts alike.
+        members = {u.id: u.email.lower() for u in users if u.email}
         names = {
-            CollectionNames.USERS.value: {u.id: u.email.lower() for u in users if u.email},
+            CollectionNames.USERS.value: members,
+            ACCOUNTS: members,
             CollectionNames.PEOPLE.value: {p["_key"]: p["email"].lower() for p in people if p.get("_key") and p.get("email")},
             CollectionNames.GROUPS.value: {g.id: g.source_user_group_id for g in groups if g.source_user_group_id},
         }
@@ -8005,22 +8029,53 @@ class DataSourceEntitiesProcessor:
         return persons, group_roles
 
     async def delete_principal_permission_from_record(self, record_id: str, email: str, connector_id: str) -> None:
-        """Delete the permission edges into a record of the user and of the Person (an external collaborator) with an
-        email. A failed read raises, so nothing is left unremoved."""
+        """Delete the permission edges into a record of the user, of the connector's source accounts and of the Person (an
+        external collaborator) with an email. A failed read raises, so nothing is left unremoved. When only the
+        source-account setting cannot be read, the user's and the Person's go first (``SourceAccountModeUnread``)."""
         if await self.skips_permission_writes(connector_id):
             return
         async with self.data_store_provider.transaction() as tx_store:
             user = await tx_store.get_user_by_email(email, raise_on_error=True, org_id=self.org_id)
             person = await tx_store.get_person_by_email(email, self.org_id, raise_on_error=True)
-            edges = [
-                {"from_id": principal.id, "from_collection": collection, "to_id": record_id,
-                 "to_collection": CollectionNames.RECORDS.value}
+            graph, unread = await self._account_graph_for_removal(connector_id)
+            holders = [
+                (principal.id, collection)
                 for principal, collection in ((user, CollectionNames.USERS.value), (person, CollectionNames.PEOPLE.value))
                 if principal is not None
+            ] + [(key, ACCOUNTS) for key in (await graph.holding(tx_store, email) if graph else [])]
+            edges = [
+                {"from_id": key, "from_collection": collection, "to_id": record_id,
+                 "to_collection": CollectionNames.RECORDS.value}
+                for key, collection in holders
             ]
             deleted = await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value) if edges else 0
         if deleted:
             await self._access_changed([connector_id])
+        if unread:
+            raise unread
+
+    @retry_on_deadlock()
+    async def drop_withdrawn_grants(self, record_id: str, connector_id: str, drops: Callable[[str], bool]) -> None:
+        """Delete the grants on a record held by the connector's withdrawn source accounts whose lowercased address
+        ``drops`` names. They open nothing, so ``get_roles_on_record`` leaves them out, but they would again once the
+        account is listed. A live account with the same address keeps its own. Nothing to do where the connector keeps no
+        accounts in the graph. A failed read raises."""
+        if await self.skips_permission_writes(connector_id):
+            return
+        graph, unread = await self._account_graph_for_removal(connector_id)
+        if unread:
+            raise unread
+        if graph is None:
+            return
+        async with self.data_store_provider.transaction() as tx_store:
+            held = [key for collection, key in await self._grant_holders(tx_store, record_id) if collection == ACCOUNTS]
+            edges = [
+                _grant_edge(ACCOUNTS, account.get("_key") or account.get("id"), record_id)
+                for account in (await graph.stored(tx_store, held) if held else [])
+                if account.get("state") == "withdrawn" and drops((account.get("email") or "").lower())
+            ]
+            if edges:
+                await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value)
 
     # Same reach as the user lookups (get_users_with_permission_to_node walks 8 inherit hops).
     GROUP_ACCESS_MAX_HOPS = 8
@@ -8167,6 +8222,32 @@ class DataSourceEntitiesProcessor:
         """Records of a connector whose file node stores exactly ``path``, trashed or not."""
         async with self.data_store_provider.transaction() as tx_store:
             return await tx_store.get_records_by_file_path(connector_id, path)
+
+    async def record_in_group(self, record_id: str, record_group_id: str) -> bool:
+        """Whether the record is filed in the record group (a BELONGS_TO edge). A failed read raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            edges = await tx_store.get_edges_from_node(
+                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.BELONGS_TO.value, raise_on_error=True
+            )
+        return any(record_group_id_from_edge(edge) == record_group_id for edge in edges or [])
+
+    async def get_users_on_record_group(self, record_group_id: str) -> set[str]:
+        """The lowercased email of each user the record group grants directly. A failed read raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            users = await tx_store.get_users_with_permission_to_node(
+                record_group_id, CollectionNames.RECORD_GROUPS.value, raise_on_error=True
+            )
+        return {u.email.lower() for u in users if u.email}
+
+    async def get_record_groups_of_type(self, connector_id: str, group_type: RecordGroupType) -> list[dict]:
+        """The connector's record groups of a type, as externalGroupId, groupName and description. A failed read
+        raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_nodes_by_filters(
+                CollectionNames.RECORD_GROUPS.value,
+                {"connectorId": connector_id, "groupType": group_type.value},
+                ["externalGroupId", "groupName", "description"], raise_on_error=True,
+            ) or []
 
     async def get_record_group_by_external_id(
         self, connector_id: str, external_id: str
@@ -9426,20 +9507,58 @@ class DataSourceEntitiesProcessor:
         if await self.skips_permission_writes(connector_id):
             return
         async with self.data_store_provider.transaction() as tx_store:
-            edges = await tx_store.get_edges_from_node(
-                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.INHERIT_PERMISSIONS.value,
-                raise_on_error=True,
-            )
-            for edge in edges:
-                parent_collection, _, parent_id = str(edge.get("_to") or "").partition("/")
-                if not parent_id:
-                    continue
-                if parent_collection == CollectionNames.RECORD_GROUPS.value:
-                    await tx_store.delete_inherit_permissions_relation_record_group(record_id, parent_id)
-                else:
-                    await tx_store.delete_inherit_permissions_relation_record(record_id, parent_id)
-        if edges:
+            inherited = await self._drop_inherit_edges(tx_store, record_id)
+        if inherited:
             await self._access_changed([connector_id])
+
+    @retry_on_deadlock()
+    async def forget_record_place(self, record: Record) -> bool:
+        """Take a stored record out of the folder ``record`` names, or off its group's root, and stop it inheriting,
+        until a sync places it again. It stays in its group and keeps its own grants. Nothing is written when the
+        record is gone, was placed elsewhere since ``record`` was read, or has no place left to leave. The last drops the
+        cached access lists too: an earlier run may have stopped between its write and that. Returns whether it was
+        written."""
+        if await self.skips_permission_writes(record.connector_id):
+            return False
+        # One real transaction on every store: stopped partway, the record would keep the folder without inheriting
+        # from it, and a later sync would take that folder as its place.
+        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+            stored = await tx_store.get_record_by_external_id(
+                record.connector_id, record.external_record_id, raise_on_error=True
+            )
+            if (
+                stored is None or stored.id != record.id
+                or stored.parent_external_record_id != record.parent_external_record_id
+                or stored.record_group_id != record.record_group_id
+            ):
+                return False
+            inherited = await self._drop_inherit_edges(tx_store, stored.id)
+            placed = bool(inherited or stored.parent_external_record_id)
+            if stored.parent_external_record_id:
+                await tx_store.delete_parent_child_edge_to_record(stored.id)
+                await tx_store.batch_update_nodes(
+                    [{"id": stored.id, "externalParentId": None}], CollectionNames.RECORDS.value
+                )
+                unplaced = stored.model_copy(update={"parent_external_record_id": None, "inherit_permissions": False})
+                await self._link_record_to_group(unplaced, stored.record_group_id, tx_store, stored)
+        await self._access_changed([record.connector_id])
+        return placed
+
+    async def _drop_inherit_edges(self, tx_store: TransactionStore, record_id: str) -> bool:
+        """Remove the record's edges to what it inherits from; whether it had any. A failed read raises."""
+        edges = await tx_store.get_edges_from_node(
+            f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.INHERIT_PERMISSIONS.value,
+            raise_on_error=True,
+        )
+        for edge in edges:
+            parent_collection, _, parent_id = str(edge.get("_to") or "").partition("/")
+            if not parent_id:
+                continue
+            if parent_collection == CollectionNames.RECORD_GROUPS.value:
+                await tx_store.delete_inherit_permissions_relation_record_group(record_id, parent_id)
+            else:
+                await tx_store.delete_inherit_permissions_relation_record(record_id, parent_id)
+        return bool(edges)
 
     async def drop_indexed_copies(self, records: list[Record], connector_id: str) -> None:
         """Take records out of search until they are indexed again, then queue that: their stored copy holds
@@ -9549,33 +9668,37 @@ class DataSourceEntitiesProcessor:
         """Delete the permission edges these users hold on these records themselves (not grants through groups or
         anything a record inherits), a batch of records at a time: each record's incoming edges are read, and the
         users' edges among them deleted in one write. Returns how many went. A failed read raises, so nothing is
-        left unremoved unreported."""
+        left unremoved unreported. When only the source-account setting cannot be read, the users' own go first
+        (``SourceAccountModeUnread``)."""
         if await self.skips_permission_writes(connector_id):
             return 0
         if not record_ids or not user_emails:
             return 0
-        users = CollectionNames.USERS.value
         removed = 0
         # Dropped even when a later batch raises: on Neo4j without explicit transactions an earlier batch's deletes
         # have already committed, and a retry finds nothing left to report.
         async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
-            user_ids: set[str] = set()
+            # With the connector's accounts in the graph, a grant may sit on the account that holds the address.
+            graph, unread = await self._account_graph_for_removal(connector_id)
+            holders: set[tuple[str, str]] = set()
             for email in sorted(user_emails):
                 user = await tx_store.get_user_by_email(email, raise_on_error=True, org_id=self.org_id)
                 if user is not None and user.id:
-                    user_ids.add(user.id)
-            if not user_ids:
-                return 0
-            for start in range(0, len(record_ids), batch):
+                    holders.add((CollectionNames.USERS.value, user.id))
+                if graph:
+                    holders.update((ACCOUNTS, key) for key in await graph.holding(tx_store, email))
+            for start in range(0, len(record_ids) if holders else 0, batch):
                 edges: list[dict] = []
                 for record_id in record_ids[start:start + batch]:
                     edges.extend(
                         _grant_edge(collection, key, record_id)
                         for collection, key in await self._grant_holders(tx_store, record_id)
-                        if collection == users and key in user_ids
+                        if (collection, key) in holders
                     )
                 if edges:
                     removed += await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value) or 0
+        if unread:
+            raise unread
         return removed
 
     async def remove_grants_from_records(self, record_ids: list[str], connector_id: str, *, batch: int = 500) -> int:

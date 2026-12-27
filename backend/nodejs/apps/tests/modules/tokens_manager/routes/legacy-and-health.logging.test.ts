@@ -412,7 +412,6 @@ describe('Legacy routes, health probe and stored config: one line per failure', 
           undefined,
           'unavailable',
         ],
-        ['a 200 degraded', { status: 200, data: { status: 'degraded', components: 'body-marker-7719' } }, 200, 'degraded', undefined],
         ['a 200 that is no health answer', { status: 200, data: 'body-marker-7719' }, 200, 'unexpected_answer', undefined],
       ] as const) {
         it(`${name} from the connector service says why, without its body`, async () => {
@@ -425,6 +424,25 @@ describe('Legacy routes, health probe and stored config: one line per failure', 
           expect(JSON.stringify(byMessage('health.check.changed'))).to.not.include('body-marker-7719')
         })
       }
+
+      it('a 200 degraded from the connector service counts as up and is DEBUG only', async () => {
+        answerServices({ connector: { status: 200, data: { status: 'degraded', components: 'body-marker-7719' } } })
+        const body = await probeServices()
+
+        expect([body.status, body.services.connector]).to.deep.equal(['healthy', 'healthy'])
+        expect(aboveDebug()).to.deep.equal([])
+        expect(JSON.stringify(byMessage('health.check.changed'))).to.not.include('body-marker-7719')
+      })
+
+      it('a 200 degraded from the query service says why, without its body', async () => {
+        answerServices({ query: { status: 200, data: { status: 'degraded', components: 'body-marker-7719' } } })
+        await probeServices()
+
+        expect(
+          aboveDebug().map((r) => [level(r), r.metadata.check, r.metadata.state, r.status, r.reason, r.error_class]),
+        ).to.deep.equal([['warn', 'query', 'unhealthy', 200, 'degraded', undefined]])
+        expect(JSON.stringify(byMessage('health.check.changed'))).to.not.include('body-marker-7719')
+      })
 
       it('a service that does not make the answer unhealthy writes no line', async () => {
         answerServices({ indexing: refused() })

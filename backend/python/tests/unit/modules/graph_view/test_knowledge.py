@@ -247,12 +247,12 @@ async def _probe(graph: KWorld, context: NS, entities: list[tuple[str, str]], **
 
 async def _entity_records(graph: KWorld, context: NS, *, entity_id: str, entity_type: str, limit: int = 20, **k: object) -> NS:
     rows = await graph.readable(context.user, entity_type, entity_id)
-    return NS(records=rows[:limit], next_cursor="more" if len(rows) > limit else None, capped=False)
+    return NS(records=rows[:limit], next_offset=1 if len(rows) > limit else None, capped=False)
 
 
 async def _person_records(graph: KWorld, context: NS, *, nodes: list[tuple[str, str]], limit: int = 20, **k: object) -> NS:
     rows = [r for _coll, ident in nodes for r in await graph.readable(context.user, "user", ident)]
-    return NS(records=rows[:limit], next_cursor=None, capped=False)
+    return NS(records=rows[:limit], next_offset=None, capped=False)
 
 
 async def _entity_search(store: object, graph: KWorld, context: NS, query: str, *, entity_types: list[str], **k: object) -> list:

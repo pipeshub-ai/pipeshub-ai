@@ -86,7 +86,8 @@
           "rec-refund"
         ],
         "complete": true,
-        "callsCounted": true
+        "callsCounted": true,
+        "memories": false
       },
       "sourcesGiven": {
         "recordIds": [],

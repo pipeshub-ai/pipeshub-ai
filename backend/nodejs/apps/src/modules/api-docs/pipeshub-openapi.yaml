@@ -39,7 +39,7 @@ info:
 
     ## Query parameter names
     On every `/api/v1` and `/mcp` endpoint, a query parameter whose name starts with `$` or contains `.` (including a nested name such as `filter[$ne]` or `a.b`) is refused with `400` and error code `VALIDATION_ERROR`. Only names are checked: values may contain dots, such as file names.
-  version: 1.0.0
+  version: 2.0.0
   contact:
     name: API Support
     email: support@pipeshub.com
@@ -1089,7 +1089,7 @@ components:
     LicenseStatus:
       type: object
       additionalProperties: false
-      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit]
+      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit, installId]
       properties:
         status:
           type: string
@@ -1110,6 +1110,10 @@ components:
             allowed: { type: boolean }
             until: { type: string, format: date-time, nullable: true }
             status: { type: string }
+        installId:
+          type: string
+          nullable: true
+          description: The ID of this installation, which a purchased key names. Null until it has registered with the billing service.
         ignored:
           type: integer
           description: Installed files that do not count here (signature, trusted key, installation or web address).
@@ -12258,7 +12262,9 @@ components:
           type: array
           description: >-
             Cross-referenced records (non-containment edges), e.g. the
-            Confluence page linked from a Jira ticket. Page 1 only.
+            Confluence page linked from a Jira ticket. For a mail, first the
+            mails before and after it in its email thread, oldest first (up to
+            5 each way). Page 1 only.
           items:
             $ref: '#/components/schemas/KnowledgeGraphNodeRowSchema'
         pagination:
@@ -33321,7 +33327,10 @@ components:
           type: string
           minLength: 1
           maxLength: 4096
-          description: From the previous page's continue call.
+          description: >-
+            Opaque: from the previous page's continue call, unchanged. It continues only the listing that printed
+            it, for the same person and arguments (`limit` may change); any other answers 400. Omit it to start
+            from the first page.
       additionalProperties: false
     CoMentionedEntitiesRequest:
       type: object
@@ -33386,6 +33395,10 @@ components:
           type: string
           minLength: 1
           maxLength: 4096
+          description: >-
+            Opaque: from the previous page's continue call, unchanged. It continues only the listing that printed
+            it, for the same person and arguments (`limit` may change); any other answers 400. Omit it to start
+            from the first page.
       additionalProperties: false
     RecordsByValueRequest:
       type: object
@@ -33577,7 +33590,10 @@ components:
         cursor:
           type: string
           maxLength: 64
-          description: "`nextCursor` from the previous page."
+          description: >-
+            Opaque: `nextCursor` from the previous page, unchanged. It continues only the request that returned
+            it, for the same person, with the same `entityId`, `entityType` and `recordTypes`; any other answers
+            400. Omit it to start from the first page.
     EntityNeighborsResponse:
       type: object
       description: Result of `POST /search/entities/neighbors`.
@@ -33634,7 +33650,9 @@ components:
             type: string
         nextCursor:
           type: string
-          description: Pass as `cursor` for the next page of records.
+          description: >-
+            Opaque. Pass as `cursor` for the next page of records, with the same `entityId`, `entityType` and
+            `recordTypes`; `recordLimit` and `relatedLimit` may change.
         note:
           type: string
           description: Set when the entity has more records than one listing can scan.
@@ -47673,7 +47691,8 @@ paths:
         A lower count is refused below the number of people already holding a seat. More seats: Stripe charges the pro-rata difference
         on the card on file now, and the new key is installed. Fewer: they start at the next renewal, with no credit
         (`renewalSeats`), and the seats already paid for keep working until then; sending the current count takes a
-        waiting decrease back.
+        waiting decrease back. To add seats, send the count paid for now as `paidSeats`, so nobody is charged on an
+        out-of-date number.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: changeLicenseSeats
@@ -47692,6 +47711,10 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 1000
+                paidSeats:
+                  type: integer
+                  description: The `seats` of `GET /license/subscription` the admin was shown. Needed to add seats.
+                  minimum: 1
       responses:
         '200':
           description: "More seats: paid for, and the new key is installed. Fewer: `subscription.renewalSeats` holds the count that starts at the next renewal; the seats and the key stay as they are until then."
@@ -47724,7 +47747,7 @@ paths:
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
         '409':
-          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute), `subscription_cancelled` (fewer seats on a subscription that ends with its period: there is no renewal for them to start at) or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
+          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute), `subscription_cancelled` (fewer seats on a subscription that ends with its period: there is no renewal for them to start at), `paid_seats_changed` (more seats, and `paidSeats` is missing or not the count paid for now: read the subscription again), or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
           content:
             application/json:
               schema:
@@ -74441,7 +74464,7 @@ paths:
         full content when the search snippet or citation excerpt isn't
         enough to answer the question.
 
-        **Reading part of a long record, or a whole Slack thread:**
+        **Reading part of a long record, or a whole Slack or email thread:**
 
         With no query parameters the record is returned up to 140,000
         characters (a longer one is cut and marked `truncated`), which for a
@@ -74455,7 +74478,9 @@ paths:
         see them. A Slack record in no single thread (several channel
         messages in one record, or a message without replies) returns itself,
         then the replies of each thread its messages started; the first page
-        opens with a bracketed note saying which.
+        opens with a bracketed note saying which. For an email, `mode=thread`
+        returns the emails of its thread that the caller may open, oldest
+        first.
 
         **Permission scoping:**
 
@@ -74541,10 +74566,11 @@ paths:
           required: false
           description: >-
             `record` (default) reads this record. `thread` reads every record
-            of the Slack thread this message belongs to, oldest first. A Slack
-            record in no single thread reads as itself, then the threads its
-            messages started (at most 10). A record that is not from Slack
-            answers `422`.
+            of the Slack or email thread this record belongs to, oldest first.
+            A Slack record in no single thread reads as itself, then the
+            threads its messages started (at most 10). A record that is
+            neither from Slack nor an email, and an email in a thread of more
+            than 500, answer `422`.
           schema:
             type: string
             enum: [record, thread]
@@ -74606,7 +74632,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: |
-            `mode=thread` was asked of a record that is not from Slack. Every
+            `mode=thread` was asked of a record that is neither from Slack nor
+            an email, or of an email in a thread of more than 500. Every
             Slack message record can be read in thread mode. Also returned for
             `extract=true` without a `query`, with `startBlock`, or with
             `mode=thread`: an extract reads one record for a question.
@@ -107863,7 +107890,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/EntityNeighborsResponse'
         '400':
-          description: The request is invalid, for example an `entityType` outside `EntityType` (such as `person` or `organization`), or `named_entity` while named-entity extraction is off.
+          description: The request is invalid, for example an `entityType` outside `EntityType` (such as `person` or `organization`), `named_entity` while named-entity extraction is off, or a `cursor` from another request.
           content:
             application/json:
               schema:
