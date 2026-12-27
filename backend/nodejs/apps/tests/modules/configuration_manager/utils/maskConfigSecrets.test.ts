@@ -33,6 +33,7 @@ import {
   smtpHostMovedWithSavedLogin,
   webSearchBaseUrlMovedWithSavedKey,
 } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets'
+import { threadCpuMs } from '../../../support/cpu-budget'
 
 const strip = (entry: unknown) => stripAiModelSecrets(entry as any) as any
 
@@ -390,11 +391,11 @@ describe('maskConfigSecrets', () => {
 
 describe('aiModelDestinationChanged', () => {
   it('answers at once for a long run of slashes, and still ignores trailing ones', () => {
-    const started = Date.now()
-    const endpoint = `https://a.test/${'/'.repeat(300_000)}x`
-    expect(aiModelDestinationChanged({ endpoint: `${endpoint}//` }, { endpoint })).to.equal(false)
-    // wall-clock-ok: a linear pattern takes about 2 ms here; one that tries every slash as a start takes 50 s
-    expect(Date.now() - started).to.be.lessThan(5_000)
+    const endpoint = `https://a.test/${'/'.repeat(100_000)}x`
+    const cpuMs = threadCpuMs(() => {
+      expect(aiModelDestinationChanged({ endpoint: `${endpoint}//` }, { endpoint })).to.equal(false)
+    })
+    expect(cpuMs).to.be.lessThan(2_000)
   })
 
   it('detects a changed endpoint or baseUrl', () => {

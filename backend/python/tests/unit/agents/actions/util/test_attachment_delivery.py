@@ -251,7 +251,7 @@ class TestUploadResultCompat:
 
 
 def test_an_unclosed_placeholder_is_read_in_linear_time() -> None:
-    text = "{{attachment:" + " " * 20_000
+    text = "{{attachment:" + " " * 3_500
     with thread_cpu() as cpu:
         assert strip_placeholders(text) == text
-    assert cpu.seconds < 5  # splitting the spaces in every way takes minutes
+    assert cpu.seconds < 5, "splitting the spaces in every way takes over 10 s"

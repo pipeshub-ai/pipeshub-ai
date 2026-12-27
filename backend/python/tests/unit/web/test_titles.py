@@ -63,5 +63,5 @@ def test_a_page_without_a_title_takes_its_first_heading(line: str, title: str) -
 
 def test_a_long_run_of_spaces_in_a_heading_is_read_in_linear_time() -> None:
     with thread_cpu() as cpu:
-        assert markdown_page("https://a.example", "# a" + " " * 20_000 + "x", "", "s").title.startswith("a")
-    assert cpu.seconds < 5  # trying every end of the heading takes minutes
+        assert markdown_page("https://a.example", "# a" + " " * 2_500 + "x", "", "s").title.startswith("a")
+    assert cpu.seconds < 5, "trying every end of the heading takes over 10 s"

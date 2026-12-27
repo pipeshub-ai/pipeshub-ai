@@ -17,6 +17,7 @@ import {
 } from '../../agent-harness/domain/commands';
 import type { IMessage } from '../types/conversation.interfaces';
 import { getMessages, REGENERATE_TAIL_MESSAGES } from './utils';
+import { wellFormed } from './well-formed';
 import { runCommandSchema } from '../../agent-harness/transport/schemas';
 import {
   identityString,
@@ -199,7 +200,8 @@ export function expandChatCommand(
       return;
     }
     const body = sent as Record<string, unknown>;
-    const query = typeof body['query'] === 'string' ? body['query'] : '';
+    const query =
+      typeof body['query'] === 'string' ? wellFormed(body['query']) : '';
     let invocation: { name: string; args: string } | null;
     const explicit = body['command'] !== undefined;
     // Commands came with the agent harness: where it is off for the org, a message is sent as typed (ADR-OPS-08).
@@ -216,7 +218,10 @@ export function expandChatCommand(
       if (!parsed.success) {
         throw new BadRequestError('command must be { name, args }');
       }
-      invocation = { name: parsed.data.name, args: argsText(parsed.data.args) };
+      invocation = {
+        name: parsed.data.name,
+        args: wellFormed(argsText(parsed.data.args)),
+      };
     } else {
       invocation = parseTypedCommand(query);
     }

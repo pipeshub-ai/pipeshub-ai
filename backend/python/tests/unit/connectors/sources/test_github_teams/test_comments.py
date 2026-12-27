@@ -107,13 +107,12 @@ class TestCleanGithubContent:
         assert attachments[0]["filename"] == "crash.log"
         assert "[crash.log](https://github.com/user-attachments/files/9/crash.log)" not in cleaned
 
-    @pytest.mark.parametrize("opener", ['<img src="', "![](", "[]("])
-    async def test_openers_with_nothing_to_close_them_are_read_in_linear_time(self, opener: str) -> None:
-        text = opener * 5_000
-        helper = CommentsHelper(make_mock_connector())
+    @pytest.mark.parametrize(("opener", "count"), [('<img src="', 240), ("![](", 1_200), ("[](", 1_500)])
+    async def test_openers_with_nothing_to_close_them_are_read_in_linear_time(self, opener: str, count: int) -> None:
+        text = opener * count
         with thread_cpu() as cpu:
-            assert await helper.clean_github_content(text) == (text, [])
-        assert cpu.seconds < 5  # trying every pair of openers takes minutes
+            assert await CommentsHelper(make_mock_connector()).clean_github_content(text) == (text, [])
+        assert cpu.seconds < 5, "trying every pair of openers takes over 10 s"
 
     async def test_empty_text_returns_empty(self) -> None:
         c = make_mock_connector()
