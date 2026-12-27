@@ -599,6 +599,16 @@ describe("the harness's checks of a person's own answers", () => {
         })
       })
 
+      it("what lies before the answers can't be read for the page: none of the others' is given, and the check says it could not tell", async () => {
+        rows = [ask(1, 'the plan?', { senderId: CAROL }), answer(2, 'Plan B.', { senderId: CAROL, requestedBy: CAROL, label: label([]), sourcesRead: READ_NONE, sourcesGiven: noMemory(NONE) }), ask(3, 'mine')]
+        expect((await check())?.shownRuns).to.deep.equal(['run-2'])
+        configureVisibility({ appConfig: () => appConfig, rowsUpTo: async () => { throw new Error('store down') } })
+        const checked = await check()
+        resetVisibility()
+        expect(checked?.shownRuns).to.deep.equal([])
+        expect(checked?.unchecked).to.equal(true)
+      })
+
       it('says so when the access service does not answer', async () => {
         accessStatus = 503
         rows = shared()

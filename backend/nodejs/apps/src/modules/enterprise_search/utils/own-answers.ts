@@ -226,7 +226,7 @@ export const senderHistoryCheck =
     // Past the deadline an ask still under way has not said that it got no answer.
     // What a service agent was asked about says so beside the sender's own.
     const unchecked =
-      known.memoriesUnread === true ||
+      known.storeUnread === true ||
       [known, ...(known.asAgents?.values() ?? [])].some(
         (k) =>
           (k.unsettled?.size ?? 0) > 0 || (k.publishedUnread?.size ?? 0) > 0,
