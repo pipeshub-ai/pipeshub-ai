@@ -22998,7 +22998,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
     ) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_people_by_source_key_range`. With ``STARTS WITH`` in the statement the planner seeks
-        the prefix and filters by ``after_key`` afterwards, so a page deep in a long range reads the range from its start.
+        the prefix and filters by ``after_key`` afterwards, so a page deep in a long range reads the range from its start;
+        with ``ORDER BY`` the key alone it reads all the later keys and sorts them.
         So the statement takes the next ``limit`` keys in the (orgId, sourceKey) index's order, and the page ends at the
         first one without the prefix."""
         if not prefix:
@@ -23008,7 +23009,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             f"""
             MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey > $after
             RETURN {self._PERSON_ROW}
-            ORDER BY p.sourceKey LIMIT $limit
+            ORDER BY p.orgId, p.sourceKey LIMIT $limit
             """,
             parameters={"org_id": org_id, "after": max(after_key or "", prefix), "limit": max(1, limit)},
         )
