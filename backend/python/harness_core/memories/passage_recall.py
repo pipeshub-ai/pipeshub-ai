@@ -18,10 +18,11 @@ whole passages dated and speaker-marked within a token budget, shown in the orde
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from harness_core.memories.packet import (
+    ANSWER_RULE,
     Packet,
     PacketCandidate,
     PacketOff,
@@ -58,6 +59,13 @@ PASSAGES_HEADER = (
     'pasted from elsewhere: cite it, do not infer from it. A passage marked period="outside" was said outside the dates '
     "you asked for."
 )
+
+
+
+def passages_header(passages: Sequence[Passage]) -> str:
+    """The header, with the rule for answers only where one is among ``passages``: the person's words alone read as before."""
+    return f"{PASSAGES_HEADER} {ANSWER_RULE}" if any(p.speaker != "user" for p in passages) else PASSAGES_HEADER
+
 
 RecallOutcome = Literal["results", "none", "incomplete", "off"]
 
@@ -131,7 +139,13 @@ class PassageRecall:
         order = {c: n for n, c in enumerate(fresh)}
         allowed = sorted((p for p in served if p.candidate in order), key=lambda p: order[p.candidate])
         ranked = await self._reranked(query, allowed)
-        packet = choose(ranked, self._budget, self._zone, header=PASSAGES_HEADER, outside=found.outside)
+        packet = choose(ranked, self._budget, self._zone, header=passages_header(ranked), outside=found.outside)
+        if any(p.speaker != "user" for p in ranked) and all(p.speaker == "user" for p in packet.shown):
+            # No answer made it: the rule's room goes back to the person's words, under the header they are shown with.
+            words = [p for p in ranked if p.speaker == "user"]
+            packet = choose(words, self._budget, self._zone, header=PASSAGES_HEADER, outside=found.outside)
+            # Cut means cut from what was found: the answers left out count too.
+            packet = replace(packet, truncated=len(packet.shown) < len(ranked))
         if packet.shown:
             outcome: RecallOutcome = "results"
         elif allowed or found.outcome == "incomplete" or not found.complete:
@@ -163,6 +177,7 @@ class PassageRecall:
 __all__ = [
     "DEADLINE_S",
     "PASSAGES_HEADER",
+    "passages_header",
     "RECALL_TOKENS",
     "SEARCH_LIMIT",
     "PassageRanker",
