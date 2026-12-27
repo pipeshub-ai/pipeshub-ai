@@ -150,11 +150,15 @@ _HEADER_LABEL = (
     r"^[^\w\n]{0,9}(?:from|sent|to|cc|bcc|date|subject|da|inviato|data|a|oggetto|von|gesendet|datum|an|betreff|de|envoyé|à|objet"
     r"|enviado|fecha|para|asunto|assunto)[ \t]*:"
 )
+_BLANK_LINES = r"\n(?:[ \t]*+\n)*+"
 # The header of a quoted mail: two such lines or more, each perhaps folded. One alone may be the document's own ("Date: 08/26/2026").
-# An HTML mail can have every label and its value as two texts: "**Sent:**", then "08/26/2026 10:00 AM".
+# An HTML mail can have a label and its value as two texts: "**Sent:**", then "08/26/2026 10:00 AM". A last value below a blank line counts
+# only when the whole header is written that way: below an empty subject the mail's text begins.
 _QUOTED_HEADER = re.compile(
-    rf"(?>{_HEADER_LABEL}[^\n]*+(?:\n[ \t]++[^\s:][^\n:]*+(?=\n))*+(?:\n\s*+|\Z)){{2,}}"
-    rf"|(?>{_HEADER_LABEL}[^\w\n]*+\n\s*+[^\n]*+(?:\n\s*+|\Z)){{2,}}",
+    rf"(?>{_HEADER_LABEL}(?:[^\w\n]*+{_BLANK_LINES}(?!{_HEADER_LABEL})[^\n]*+{_BLANK_LINES}(?={_HEADER_LABEL})"
+    rf"|[^\w\n]*+\n(?!{_HEADER_LABEL})[ \t]*+\S[^\n]*+(?:{_BLANK_LINES}|\Z)"
+    rf"|[^\n]*+(?:\n[ \t]++[^\s:][^\n:]*+(?=\n))*+(?:{_BLANK_LINES}|\Z))){{2,}}"
+    rf"|(?>{_HEADER_LABEL}[^\w\n]*+{_BLANK_LINES}[^\n]*+(?:{_BLANK_LINES}|\Z)){{2,}}",
     re.IGNORECASE | re.MULTILINE,
 )
 # The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:".
@@ -201,7 +205,8 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     own = _QUOTED_BY.sub("\n", text)
     # A header with nothing but the title above it is not quoted: the document opens with it.
     opening = _OPENING.match(own).end()
-    settled = _settled(_QUOTED_HEADER.sub(lambda header: "\n" if header.start() > opening else header[0], own))
+    own = _QUOTED_HEADER.sub(lambda header: "\n" if header.start() > opening else header[0], own)
+    settled = _settled(own)
     if settled is not None:
         return settled
     whole = _MAIL_HEADER.sub("\n", own)

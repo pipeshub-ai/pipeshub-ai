@@ -233,6 +233,9 @@ def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     "Von: John Smith\nGesendet: 08/26/2026 10:00",
     "De : John Smith\nEnvoyé : 08/26/2026 10:00",
     "From: John Smith\nTo: Anna Rossi\n  <anna@example.com>\nSent: 08/26/2026 10:00",
+    "  From: John Smith\n  Sent: 08/26/2026 10:00",
+    "From: John Smith\nSent:\n08/26/2026 10:00",
+    "**From:** John Smith\n\n**Sent:**\n\n08/26/2026 10:00 AM\n\n**To:** Anna Rossi",
     # What the HTML parser makes of a header whose lines stand loose in the body.
     "**From:**\n\nJohn Smith\n\n**Sent:**\n\n08/26/2026 10:00 AM\n\n**To:**\n\nAnna Rossi",
 ])
@@ -252,3 +255,8 @@ def test_the_day_a_quoted_mail_was_sent_does_not_settle_the_reply_above_it(quote
 ])
 def test_a_date_outside_a_quoted_header_still_settles_the_order(text: str) -> None:
     assert not writes_day_first([text])
+
+
+def test_the_subject_of_a_quoted_mail_does_not_tell_the_language_of_the_reply_above_it() -> None:
+    subject = "Oggetto: Conferma della riunione per il rinnovo del contratto di fornitura e delle condizioni di pagamento"
+    assert not writes_day_first([f"Hi Anna, I confirm the meeting on 07/03/2026.\n\nDa: Marco Rossi\nA: Anna\n{subject}\n\nA presto."])
