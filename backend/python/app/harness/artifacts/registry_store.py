@@ -32,6 +32,7 @@ from harness_core.artifacts.types import StoredArtifact
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
+    from app.modules.agents.context.told_files import ToldFiles
     from app.services.artifact_registry.models import (
         Actor,
         ArtifactMetadata,
@@ -88,10 +89,12 @@ def _refused(exc: Exception, message: str) -> ArtifactNotStorable | ArtifactTooL
 class RegistryArtifactStore:
     def __init__(
         self, registry: ArtifactRegistryService, actor: Actor, *, read_as_agent: bool = False,
-        read_back: Callable[[], Sequence[ArtifactVersionPin]] = tuple,
+        read_back: Callable[[], Sequence[ArtifactVersionPin]] = tuple, told: ToldFiles | None = None,
     ) -> None:
         """`read_as_agent`: the run's knowledge reads are a service agent's own, not `actor`'s. `read_back`: the
-        artifact versions the run's tools gave it so far."""
+        artifact versions the run's tools gave it so far. `told`: which files it may write to, when not every one
+        (`own_files_only`)."""
+        self._told = told
         self._registry = registry
         self._actor = actor
         self._read_as_agent = read_as_agent
@@ -100,7 +103,7 @@ class RegistryArtifactStore:
     async def find_by_name(self, binding: RunBinding, name: str) -> StoredArtifact | None:
         self._check(binding)
         found = await self._registry.resolve_by_logical_name(
-            self._actor, name, conversation_id=binding.scope, writing=True,
+            self._actor, name, conversation_id=binding.scope, writing=True, told=self._told,
         )
         return _stored(found) if found is not None else None
 
@@ -124,7 +127,7 @@ class RegistryArtifactStore:
                 actor=self._actor, name=name, artifact_type=infer_artifact_type(mime_type),
                 mime_type=mime_type, content=content, conversation_id=binding.scope,
                 source_tool=SOURCE_TOOL, connector_name=Connectors.CODING_SANDBOX,
-                artifact_id=artifact_id, lifecycle_status=_TO_STATUS[lifecycle],
+                artifact_id=artifact_id, lifecycle_status=_TO_STATUS[lifecycle], told=self._told,
             )
         except VersionConflictError as exc:
             # Only after the registry's own bounded retry: another writer keeps moving it.
@@ -226,7 +229,9 @@ class RegistryArtifactStore:
                 "dict[str, object]",
                 await self._registry.access.authorize_write(self._actor, artifact_id),  # pyright: ignore[reportUnknownMemberType]
             )
-            metadata = await self._registry.resolve(actor=self._actor, ref=artifact_id, writing=True)
+            metadata = await self._registry.resolve(
+                actor=self._actor, ref=artifact_id, writing=True, told=self._told,
+            )
         except (ArtifactNotFoundError, AccessDeniedError) as exc:
             raise ArtifactNotWritable(f"artifact {artifact_id} is not writable") from exc
         if (

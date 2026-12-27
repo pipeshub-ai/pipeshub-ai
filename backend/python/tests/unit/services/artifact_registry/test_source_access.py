@@ -2221,6 +2221,35 @@ async def test_a_turn_given_none_of_the_chat_s_turns_finds_no_file_of_another_ru
     assert await readable_input(world.registry, writer, InputArtifactRef(picked), CHAT, told) is not None
 
 
+async def test_a_turn_given_none_of_the_chat_s_turns_saves_onto_no_file_of_another_run(world: World) -> None:
+    """A name an earlier run gave a file makes a new one; saved again, the run's own file gets the version."""
+    from app.modules.agents.context.told_files import ToldFiles
+
+    writer = MAKER.model_copy(update={"run_id": "this-run"})
+    others = [
+        (await world.registry.register(
+            actor=MAKER.model_copy(update={"run_id": f"run-{n}"}), name="report.md", artifact_type=ArtifactType.DOCUMENT,
+            mime_type="text/markdown", content=b"earlier", conversation_id=CHAT,
+        )).artifact_id
+        for n in range(6)
+    ]
+
+    async def save(content: bytes, told: ToldFiles | None) -> tuple[str, int]:
+        metadata, _ = await world.registry.register_output(
+            actor=writer, name="report.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown",
+            content=content, conversation_id=CHAT, told=told,
+        )
+        return metadata.artifact_id, metadata.version
+
+    own_only = ToldFiles(this_run_only=True, run_ids=frozenset({"this-run"}))
+    own, first = await save(b"one", own_only)
+    assert own not in others and first == 1
+    assert await save(b"two", own_only) == (own, 2)
+    picked = ToldFiles(this_run_only=True, picked=frozenset({others[0]}), run_ids=frozenset({"no-such-run"}))
+    assert await save(b"three", picked) == (others[0], 2)
+    assert (await save(b"four", None))[0] in {*others, own}
+
+
 def _states(earlier_kept_out: bool, world: World) -> dict[str, Any]:
     """The state of the maker's turn `this-run` of the chat, as its context leaves it for the tools."""
     from app.modules.agents.context.told_files import TOLD_FILES_KEY, ToldFiles

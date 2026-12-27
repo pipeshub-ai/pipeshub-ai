@@ -367,6 +367,7 @@ class ArtifactManager:
                 description=description,
                 visibility=vis,
                 source_tool="artifacts.save_artifact",
+                told=own_files_only(self.chat_state),
             )
         except ValueError as e:
             return _result(False, {"success": False, "error": str(e)})

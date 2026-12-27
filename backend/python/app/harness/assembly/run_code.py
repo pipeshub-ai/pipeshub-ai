@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 from app.agent_loop_lib.tools.builtin.sandbox.input_staging import stage_workspace_files
 from app.harness.activity import command_finished_event, finish_from_result
+from app.modules.agents.context.told_files import own_files_only
 from harness_core.activity import CommandSpec, recording
 from harness_core.clock import SystemClock
 from harness_core.effects.failures import tool_error_code
@@ -397,7 +398,8 @@ class ReceiptedSandboxTools:
             metadata = None
             if registry is not None and self._context.conversation_id:
                 metadata = await registry.resolve_by_logical_name(
-                    actor, name, conversation_id=self._context.conversation_id
+                    actor, name, conversation_id=self._context.conversation_id,
+                    told=own_files_only(self._context.tool_state),
                 )
             if (
                 metadata is not None

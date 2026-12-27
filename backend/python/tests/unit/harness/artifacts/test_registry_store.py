@@ -98,6 +98,30 @@ async def test_a_run_of_another_org_is_refused() -> None:
         await world.store.find_by_name(RunBinding("org-2", "conv-1", "run-1"), "a.md")
 
 
+async def test_a_run_kept_to_its_own_files_neither_finds_nor_writes_another_run_s() -> None:
+    from app.modules.agents.context.told_files import ToldFiles
+
+    world = registry_world()
+    earlier = await world.registry.register(
+        actor=Actor(org_id=TENANT, user_id=USER, run_id="earlier"), name="a.md", artifact_type=ArtifactType.DOCUMENT,
+        mime_type="text/markdown", content=b"x", conversation_id="conv-1",
+    )
+    assert (await world.store.find_by_name(binding(), "a.md")) is not None
+    store = RegistryArtifactStore(
+        world.registry, Actor(org_id=TENANT, user_id=USER, run_id="run-1"),
+        told=ToldFiles(this_run_only=True, run_ids=frozenset({"run-1"})),
+    )
+    assert await store.find_by_name(binding(), "a.md") is None
+    with pytest.raises(ArtifactNotWritable):
+        await store.current(binding(), earlier.artifact_id)
+    made, outcome = await store.register_output(
+        binding(), artifact_id=artifact_id_for("pi_own"), name="a.md", mime_type="text/markdown", content=b"y",
+        lifecycle="final",
+    )
+    assert outcome == "created" and made.artifact_id != earlier.artifact_id
+    assert (await store.current(binding(), made.artifact_id)).artifact_id == made.artifact_id
+
+
 async def test_an_artifact_of_another_conversation_is_not_editable() -> None:
     world = registry_world()
     elsewhere = await world.registry.register(

@@ -315,6 +315,7 @@ class ArtifactRegistryService:
         source_tool: str | None = None, visibility: ArtifactVisibility = ArtifactVisibility.VISIBLE,
         connector_name: Connectors = Connectors.CODING_SANDBOX,
         artifact_id: str | None = None, lifecycle_status: LifecycleStatus | None = None,
+        told: ToldFiles | None = None,
     ) -> tuple[ArtifactMetadata, ArtifactVersion | None]:
         """The `run_code`/`image_generator`/etc. output path: resolve `name`
         against existing artifacts IN THIS CONVERSATION first — a re-run
@@ -326,9 +327,12 @@ class ArtifactRegistryService:
 
         `artifact_id` names a new artifact (the publisher derives it from its
         intent, so a retry finds what it made); `lifecycle_status` is written
-        on create and on a real (non-deduplicated) bump."""
+        on create and on a real (non-deduplicated) bump. `told` as in `resolve`:
+        a file the run is not told of is never the one bumped."""
         self._check_size(content)
-        existing = await self.resolve_by_logical_name(actor, name, conversation_id=conversation_id, writing=True)
+        existing = await self.resolve_by_logical_name(
+            actor, name, conversation_id=conversation_id, writing=True, told=told,
+        )
         if existing is None:
             created = await self._versions.create(
                 actor=actor, name=name, artifact_type=artifact_type, mime_type=mime_type,
@@ -338,12 +342,12 @@ class ArtifactRegistryService:
             )
             return await self._reconcile_create_race(
                 actor=actor, name=name, conversation_id=conversation_id,
-                created=created, content=content, mime_type=mime_type,
+                created=created, content=content, mime_type=mime_type, told=told,
             )
 
         metadata, version = await self._bump_with_retry(
             actor=actor, artifact_id=existing.artifact_id, content=content, mime_type=mime_type,
-            expected_version=existing.version,
+            expected_version=existing.version, told=told,
         )
         metadata = await self._reconcile_visibility(actor=actor, metadata=metadata, requested=visibility)
         if lifecycle_status is not None and version is not None and not version.deduplicated:
@@ -398,7 +402,7 @@ class ArtifactRegistryService:
 
     async def _bump_with_retry(
         self, *, actor: Actor, artifact_id: str, content: bytes, mime_type: str | None,
-        expected_version: int,
+        expected_version: int, told: ToldFiles | None = None,
     ) -> tuple[ArtifactMetadata, ArtifactVersion | None]:
         """Bump `artifact_id`, pinning `expected_version` so a concurrent
         writer that already moved the version out from under us raises
@@ -421,13 +425,13 @@ class ArtifactRegistryService:
                     "re-resolving and retrying once.",
                     artifact_id, expected_version,
                 )
-                refreshed = await self.resolve(actor=actor, ref=artifact_id, writing=True)
+                refreshed = await self.resolve(actor=actor, ref=artifact_id, writing=True, told=told)
                 expected_version = refreshed.version
         raise AssertionError("unreachable: loop above always returns or raises")
 
     async def _reconcile_create_race(
         self, *, actor: Actor, name: str, conversation_id: str, created: ArtifactMetadata,
-        content: bytes, mime_type: str,
+        content: bytes, mime_type: str, told: ToldFiles | None = None,
     ) -> tuple[ArtifactMetadata, ArtifactVersion | None]:
         """Guards the "create-create" race: two concurrent `register_output`
         calls for a NEW logical name can both see `existing is None` and
@@ -444,7 +448,9 @@ class ArtifactRegistryService:
         ArangoDB/Neo4j, so this is a best-effort post-hoc fix-up, not a
         prevention — the window between `create()` and this re-resolve is
         real, if narrow."""
-        winner = await self.resolve_by_logical_name(actor, name, conversation_id=conversation_id, writing=True)
+        winner = await self.resolve_by_logical_name(
+            actor, name, conversation_id=conversation_id, writing=True, told=told,
+        )
         if winner is None or winner.artifact_id == created.artifact_id:
             return created, None
 
@@ -457,7 +463,7 @@ class ArtifactRegistryService:
         try:
             metadata, version = await self._bump_with_retry(
                 actor=actor, artifact_id=winner.artifact_id, content=content, mime_type=mime_type,
-                expected_version=winner.version,
+                expected_version=winner.version, told=told,
             )
             # `created.visibility` is the caller's ORIGINAL requested
             # visibility (set when we — the loser — created it); reconcile
@@ -756,7 +762,8 @@ class ArtifactRegistryService:
         bounded mitigation, not a uniqueness guarantee: an unbounded number
         of racers could still exceed the window. `writing` and `told` as in `resolve`."""
         candidates = await self._graph_provider.get_documents_paginated(
-            CollectionNames.ARTIFACTS.value, skip=0, limit=5,
+            # A run kept to its own files looks past those other runs gave the same name.
+            CollectionNames.ARTIFACTS.value, skip=0, limit=100 if told is not None and told.this_run_only else 5,
             filters={"orgId": actor.org_id, "conversationId": conversation_id, "logicalName": name},
         )
         for artifact_doc in candidates:
