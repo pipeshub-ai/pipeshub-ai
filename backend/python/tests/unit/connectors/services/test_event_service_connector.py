@@ -2539,7 +2539,7 @@ class TestSyncConcurrencyLimit:
     ) -> None:
         from app.config.constants.arangodb import AppStatus
 
-        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "status": "IDLE", "isActive": True})
+        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "orgId": "o1", "status": "IDLE", "isActive": True})
         service.graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
 
         with at_capacity(), patch.object(
@@ -2626,7 +2626,7 @@ class TestSyncConcurrencyLimit:
     ) -> None:
         """The drain treats an unflagged QUEUED connector past a grace window as
         owed again. Without this stamp there is nothing to measure that against."""
-        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "status": "IDLE", "isActive": True})
+        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "orgId": "o1", "status": "IDLE", "isActive": True})
         service.graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
 
         with at_capacity(), patch.object(current(), "spawn", new_callable=AsyncMock), \
@@ -2641,7 +2641,7 @@ class TestSyncConcurrencyLimit:
 
     @pytest.mark.asyncio
     async def test_a_queued_full_sync_stays_a_full_sync(self, service) -> None:
-        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "status": "IDLE", "isActive": True})
+        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "orgId": "o1", "status": "IDLE", "isActive": True})
         service.graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
 
         with at_capacity(), patch.object(current(), "spawn", new_callable=AsyncMock), \

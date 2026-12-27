@@ -96,6 +96,29 @@ def test_the_request_the_worker_builds_is_a_page_resize_then_crop() -> None:
     assert np.array_equal(back, rz[round(tb[1]) : round(tb[3]), round(tb[0]) : round(tb[2])])
 
 
+@pytest.mark.parametrize("box", [
+    (-12.0, -8.0, 200.0, 120.0),
+    (PAGE_W - 100.0, PAGE_H - 60.0, PAGE_W + 40.0, PAGE_H + 30.0),
+])
+def test_a_box_past_the_render_is_cut_to_it_and_the_sent_box_is_the_crops(box) -> None:
+    img = np.random.default_rng(1).integers(0, 255, (int(PAGE_H * 2), int(PAGE_W * 2), 3), dtype=np.uint8)
+    png, _sf, tb, (h, w) = flow.build_request(img, box)
+    rz, _ = flow.resize_page(img)
+    assert min(tb) >= 0 and tb[2] <= rz.shape[1] and tb[3] <= rz.shape[0]
+    assert (h, w) == (round(tb[3]) - round(tb[1]), round(tb[2]) - round(tb[0]))
+    import cv2
+
+    back = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
+    assert np.array_equal(back, rz[round(tb[1]) : round(tb[3]), round(tb[0]) : round(tb[2])])
+
+
+@pytest.mark.parametrize("box", [(-60.0, -50.0, -10.0, -5.0), (PAGE_W + 20.0, 10.0, PAGE_W + 90.0, 90.0)])
+def test_a_box_wholly_off_the_render_is_no_request(box) -> None:
+    img = np.full((int(PAGE_H * 2), int(PAGE_W * 2), 3), 255, np.uint8)
+    with pytest.raises(ValueError, match="empty crop"):
+        flow.build_request(img, box)
+
+
 def bullet(x0: float, top: float, *, synthetic: bool = True) -> dict:
     """A bullet word; the layout pass marks the ones it makes up from vector shapes with an explicit flag."""
     w = {"text": "•", "x0": x0, "x1": x0 + 1.2, "top": top, "bottom": top + 1.2, "fontname": "_synthetic_bullet" if synthetic else "Arial"}

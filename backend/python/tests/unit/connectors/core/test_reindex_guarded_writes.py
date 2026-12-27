@@ -37,15 +37,18 @@ _READ_PREFIXES = ("get_", "find_", "list_", "count_", "has_", "is_", "check_")
 GRANT = "takes a grant or a membership away: nothing is deleted or moved under a wider parent, and no rule stops applying"
 INHERITED_EDGE = "removes inherited edges only: the record keeps its own grants and its parent, so its ancestors are still checked"
 SYNC_ONLY = "no re-index reaches it: only a sync, an event of the source or a maintenance run calls it"
+ADDRESS = "moves the address's link to the account the source showed with it last, by the time it was shown: what was read earlier does not win"
 NO_CALLER = "no connector calls it"
 NOT_ACCESS = "changes no record's readers"
 READS = "writes nothing; a helper it hands the transaction to only reads"
 ADMIN = "writes what an administrator set, not what a re-index read from the source"
+LICENCE = "puts the connector's stored model in line with the limit it has now, not with what a re-index read from the source"
 BLOCKS = "writes only the type and preview flag of a live record of its organization, which holds whatever ran since the read"
 
 ALLOWED: dict[str, str] = {
     "_write_access_limit": ADMIN,
     "_access_limit_refreshed": ADMIN,
+    "set_model_under_limit": LICENCE,
     "mark_records_as_blocks": BLOCKS,
     "_mark_queued_after_publish": NOT_ACCESS,
     "finish_full_sync_memberships": SYNC_ONLY,
@@ -74,6 +77,7 @@ ALLOWED: dict[str, str] = {
     "on_records_attached_to_parent": SYNC_ONLY,
     "on_new_app_users": SYNC_ONLY,
     "link_authenticator_to_source_user": SYNC_ONLY,
+    "_hand_over_address": ADDRESS,
     "batch_upsert_user_groups": SYNC_ONLY,
     "upsert_permission_edge": SYNC_ONLY,
     "on_user_group_member_added": SYNC_ONLY,
@@ -92,6 +96,7 @@ ALLOWED: dict[str, str] = {
     "drop_indexed_copies": NOT_ACCESS,
     "_switch_off_waiting": NOT_ACCESS,
     "queue_waiting_records": NOT_ACCESS,
+    "owe_full_sync": NOT_ACCESS,
     "on_pr_file_changes": NOT_ACCESS,
     "create_record_relation": NOT_ACCESS,
     "holds_source_account": READS,
@@ -161,7 +166,7 @@ def test_every_plain_write_of_the_processor_is_listed_with_its_reason() -> None:
 
 def test_the_saves_a_reindex_reaches_are_not_listed() -> None:
     guarded = {"batch_upsert_records", "add_permission_to_record", "on_records_detached_from_parent", "on_external_app_users",
-               "on_records_deleted_cascade", "delete_records_and_relations"}
+               "on_records_deleted_cascade", "delete_records_and_relations", "replace_record_grants"}
     assert not guarded & ALLOWED.keys()
     assert not guarded & _plain_writers()
 

@@ -2,7 +2,7 @@
 import pytest
 
 from app.exceptions.indexing_exceptions import IndexingError, SupersededRun
-from app.modules.indexing import keep_old_copy
+from app.modules.indexing import keep_old_copy, run_copy
 from tests.support.swap_world import FakeGraph, committer, ctx_for
 
 
@@ -576,6 +576,25 @@ async def test_twins_stay_on_their_copy_when_the_committed_copy_is_empty() -> No
     swap.finish.assert_awaited_once()
     assert swap.finish.await_args.kwargs == {"repoint_twins": False}
     assert g.records["B"]["virtualRecordId"] == "X"
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_record_moved_to_an_empty_copy_can_still_write_to_it() -> None:
+    from unittest.mock import AsyncMock
+
+    g = FakeGraph({"A": rec("X", "IN_PROGRESS", pendingVirtualRecordId="Y", connectorId="k1")})
+    swap, _ = committer(g)
+    swap.finish = AsyncMock()  # type: ignore[method-assign]
+    run_copy.begin("A", g.records["A"])
+    try:
+        assert await swap.commit_document(g.records["A"], keep_old_copy.SwapRun("A", "o", "X", "Y", True), {"indexingStatus": "EMPTY"})
+        assert run_copy.held("A").vrid == "Y"
+        # A redelivery that finds the commit landed holds the new copy too.
+        run_copy.moved("A", "X")
+        assert await swap.commit_document(g.records["A"], keep_old_copy.SwapRun("A", "o", "X", "Y", True), {"indexingStatus": "EMPTY"})
+        assert run_copy.held("A").vrid == "Y"
+    finally:
+        run_copy.end()
 
 
 @pytest.mark.asyncio
