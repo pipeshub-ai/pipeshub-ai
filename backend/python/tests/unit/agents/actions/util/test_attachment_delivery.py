@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -247,3 +248,10 @@ class TestUploadResultCompat:
         assert _ok("r").is_image
         assert not _ok("r", mime="application/pdf").is_image
         assert not AttachmentUploadResult(record_id="r", filename="f", success=True).is_image
+
+
+def test_an_unclosed_placeholder_is_read_in_linear_time() -> None:
+    text = "{{attachment:" + " " * 20_000
+    started = time.process_time()
+    assert strip_placeholders(text) == text
+    assert time.process_time() - started < 5  # CPU seconds; splitting the spaces in every way takes minutes

@@ -50,8 +50,11 @@ export interface SourcesRead {
    * learned in. They say nothing of whom the run read as, so `asAgent` is not said of them (`readAsAgent`).
    */
   told?: string[];
-  /** A memory reached the run or a sub-agent of it, also where the answer's label is incomplete and names none. */
-  memories?: true;
+  /**
+   * Whether a memory reached the run or a sub-agent of it, also where the answer's label is incomplete and names none.
+   * Absent on a list stored before lists said so: its label and its run's journal tell.
+   */
+  memories?: boolean;
   /** The knowledge limit of the token that asked: the run could reach nothing outside it (`madeWithin`). */
   within?: KnowledgeScope;
 }
@@ -391,6 +394,15 @@ export function madeWithin(value: unknown, limit: KnowledgeScope): boolean {
   );
 }
 
+/**
+ * `read`, with whether a memory reached its run. One that can't say what it read keeps no list, as ever: a list, even an empty one,
+ * says that a deleted record is not among what its tools returned. Its journal still tells of the memory.
+ */
+export const withMemories = (
+  read: SourcesRead | undefined,
+  reached = true,
+): SourcesRead | undefined => read && { ...read, memories: reached };
+
 /** A stored or sent `sourcesRead`, checked; undefined when absent or malformed (the caller decides what that means). */
 export function parseSourcesRead(value: unknown): SourcesRead | undefined {
   if (!isObject(value) || !Array.isArray(value.recordIds)) return undefined;
@@ -411,7 +423,7 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
     ...(value.callsCounted === true && { callsCounted: true as const }),
     ...(value.asAgent === true && { asAgent: true }),
     ...(told.length > 0 && { told }),
-    ...(value.memories === true && { memories: true as const }),
+    ...(typeof value.memories === 'boolean' && { memories: value.memories }),
   };
 }
 

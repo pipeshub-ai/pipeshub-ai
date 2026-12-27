@@ -7383,6 +7383,7 @@
           "paid_install": "此安装曾有付费订阅，因此被视为生产环境安装，无法获取开发密钥。如需继续使用，请购买 Business，或在单独的测试安装上获取开发密钥。",
           "email_not_verified": "请重新验证邮箱。验证有效期为一小时。",
           "seats_in_use": "已占用席位的人数超过该数量。请选择更大的数字，或先移除部分人员。",
+          "paid_seats_changed": "打开此页面后，您付费的用户数已发生变化。请检查数字，然后重试。",
           "payment_failed": "银行卡被拒，因此没有任何更改。请在“管理订阅”中更新银行卡。",
           "subscription_not_active": "订阅未处于有效状态。请先在“管理订阅”中处理。",
           "subscription_cancelled": "此订阅已取消，因此没有可让较少用户数生效的续订。",
@@ -9926,6 +9927,7 @@
       "unavailable": "PipesHub 未能及时启动它",
       "templateMissing": "其提示词已丢失",
       "catchUpSkip": "PipesHub 停机期间错过",
+      "cronUnreadable": "无法再读取其排期；请重新创建以设置新的时间表",
       "byActor": "已被其所有者暂停",
       "byAdmin": "已被管理员暂停",
       "other": "PipesHub 拒绝了此次运行"

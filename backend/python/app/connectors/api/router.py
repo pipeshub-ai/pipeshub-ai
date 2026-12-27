@@ -3503,6 +3503,9 @@ async def knowledge_graph_navigate(
         config_service=resolve_config_service(request.app.container, org_id),
     )
 
+    async def inside_connection(ids: list[str]) -> set[str]:
+        return set(ids) - await ids_outside_connection(request, graph_provider, org_id, user_id, ids)
+
     try:
         view = await navigator.navigate(
             node_id=node_id,
@@ -3517,8 +3520,9 @@ async def knowledge_graph_navigate(
             node_types=node_types,
             app_names={c.id: c.name for c in catalog.connectors},
             cursor=cursor,
+            thread_within=inside_connection,
         )
-    except SecretUnavailable:
+    except (SecretUnavailable, HTTPException):  # HTTPException: ``inside_connection`` could not be answered
         raise
     except ListingFailedError as e:
         logger.warning("Knowledge graph listing failed for node_id=%s: %s", node_id, e)

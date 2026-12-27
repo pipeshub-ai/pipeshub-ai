@@ -29,6 +29,7 @@ import {
   memoryContent,
   memoryView,
   MemoryView,
+  namesAllTo,
   newestFirst,
   proposedMemoryId,
   recallableFor,
@@ -208,10 +209,6 @@ const saidOf = (entry: MemoryEntry): Pick<RecalledMemory, 'unnamedReads'> =>
   typeof entry.unnamedReads === 'boolean'
     ? { unnamedReads: entry.unnamedReads }
     : {};
-
-/** A label that leaves out a read, or doesn't say, can be checked for nobody but the memory's owner. */
-const namesAllTo = (entry: MemoryEntry, userId: string): boolean =>
-  entry.unnamedReads === false || entry.ownerId === userId;
 
 const memoryNotFound = (): HarnessMemoryRefusedError =>
   new HarnessMemoryRefusedError('MEMORY_NOT_FOUND', 'Memory not found');

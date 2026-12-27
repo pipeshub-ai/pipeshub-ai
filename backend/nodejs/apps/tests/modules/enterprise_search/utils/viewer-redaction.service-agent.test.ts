@@ -685,6 +685,9 @@ describe("the per-record view of a service agent's answer, read by its asker", (
 })
 
 describe("the history sent to a person's model, each answer by its own asker", () => {
+  // An answer hidden from this person is asked for its label too: a later one may repeat it.
+  beforeEach(() => setConversationRepository({ listRedactedRecordIds: async () => [], listMessages: async () => [] } as never))
+  afterEach(() => setConversationRepository())
   const read = { recordIds: [AGENT_READ], complete: true, asAgent: true }
   const plain = question({ appliedFilters: undefined })
   const given = async (over: Record<string, unknown>, opens: string[] = [], owner = ASKER) =>
@@ -790,10 +793,10 @@ describe("the history sent to a person's model, each answer by its own asker", (
     })
   })
 
-  it('gives nothing of what an agent read where the chat names no agent: that can’t be told', async () => {
+  it('gives nothing of what an agent read where neither the answer nor its chat names the agent: no one can be asked, now or later', async () => {
     const [, out] = await historyForModel(appConfig, viewerOf(ASKER, ORG), [plain, answer({ provenance: undefined, sourcesRead: read })], knownFor(), { agentKey: undefined, ownerId: ASKER })
     expect(out?.content).to.equal('')
-    expect(hiddenOf(out)).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
+    expect(hiddenOf(out)).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
   })
 
   it("keeps another person's answer whose every record this person can open", async () => {

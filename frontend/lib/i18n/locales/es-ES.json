@@ -7503,6 +7503,7 @@
           "paid_install": "Esta instalación ha tenido una suscripción de pago, así que cuenta como instalación de producción y no puede obtener una clave de desarrollo. Compra Business para seguir usándolo, u obtén una clave de desarrollo en una instalación de pruebas aparte.",
           "email_not_verified": "Vuelve a confirmar tu correo. La confirmación dura una hora.",
           "seats_in_use": "Ya hay más personas con plaza. Elige un número mayor o quita personas primero.",
+          "paid_seats_changed": "El número de usuarios que pagas ha cambiado desde que abriste esta página. Revisa las cifras y vuelve a intentarlo.",
           "payment_failed": "La tarjeta fue rechazada, así que no cambió nada. Actualízala en Gestionar suscripción.",
           "subscription_not_active": "La suscripción no está activa. Resuélvelo primero en Gestionar suscripción.",
           "subscription_cancelled": "Esta suscripción está cancelada, así que no hay una renovación en la que aplicar un número menor.",
@@ -10099,6 +10100,7 @@
       "unavailable": "PipesHub no pudo iniciarla a tiempo",
       "templateMissing": "su prompt ya no existe",
       "catchUpSkip": "perdida mientras PipesHub estaba caído",
+      "cronUnreadable": "ya no se pudo leer su programación; vuelve a crearla para definir un nuevo horario",
       "byActor": "pausada por su propietario",
       "byAdmin": "pausada por un administrador",
       "other": "PipesHub rechazó esta ejecución"

@@ -218,7 +218,7 @@ describe('SessionService', () => {
 
         expect(credentials.find.args).to.deep.equal([['user1', 'org1']]);
         expect(credentials.releaseAttempt.args).to.deep.equal(released);
-        expect(mockRedisService.delete.calledOnceWith('session:abc-123')).to.equal(true);
+        expect(mockRedisService.delete.calledOnceWith(KEY)).to.equal(true);
       });
     }
 
