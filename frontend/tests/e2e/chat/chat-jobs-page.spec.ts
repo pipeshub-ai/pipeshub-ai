@@ -176,12 +176,16 @@ async function axeViolations(page: Page, include: string): Promise<unknown[]> {
   }, include);
 }
 
+/** The controls a finger has under 44px to hit: their box, or the larger tap area `.touch-hit` lays over it as `::after`. */
 async function smallTargets(root: Locator): Promise<string[]> {
   return root.evaluate((scope) =>
     Array.from(scope.querySelectorAll<HTMLElement>('button, a[href], [role="tab"]'))
       .filter((el) => {
         const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && (r.width + 0.5 < 44 || r.height + 0.5 < 44);
+        const after = getComputedStyle(el, '::after');
+        const overlay = after.content !== 'none' && after.position === 'absolute' && after.pointerEvents !== 'none';
+        const reach = (side: number, over: string) => Math.max(side, overlay ? parseFloat(over) || 0 : 0) + 0.5;
+        return r.width > 0 && r.height > 0 && (reach(r.width, after.width) < 44 || reach(r.height, after.height) < 44);
       })
       .map((el) => el.getAttribute('aria-label') || el.textContent?.trim() || el.tagName),
   );
