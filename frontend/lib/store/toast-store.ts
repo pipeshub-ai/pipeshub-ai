@@ -854,11 +854,12 @@ export const toast = {
 
 // A loading toast waits on work of the session that just ended, which never settles; other toasts
 // (e.g. "Password updated" before a planned sign-out) stay. An error still waiting for a place is dropped: it would
-// first be seen in the next session, with this one's names and reasons. One with a button or no clock stays.
+// first be seen in the next session, with this one's names and reasons, and a Retry on it would send this one's work.
+// One with no clock (an outage, a locked account) stays.
 onSessionEnd(() => {
   useToastStore
     .getState()
-    .toasts.filter((t) => t.isWaiting && isError(t) && !t.action && !!t.duration)
+    .toasts.filter((t) => t.isWaiting && isError(t) && !!t.duration)
     .forEach((t) => toast.dismiss(t.id));
   useToastStore
     .getState()

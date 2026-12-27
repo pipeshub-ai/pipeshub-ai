@@ -335,13 +335,14 @@ describe('a notice changed while others show', () => {
   it('an error still waiting when the session ends is not shown in the next one', () => {
     const [first] = ['One', 'Two', 'Three'].map((title) => toast.error(title, { duration: 60_000 }));
     toast.error('Waiting', { description: 'Names something of the old session' });
-    toast.error('Waiting with a button', { action });
+    toast.error('Waiting with a Retry', { action });
+    outage();
     clearSessionCache();
     expect(shown().sort()).toEqual(['One', 'Three', 'Two']);
     toast.dismiss(first);
-    expect(shown().sort()).toEqual(['Three', 'Two', 'Waiting with a button']);
+    expect(shown().sort()).toEqual(['Services unavailable', 'Three', 'Two']);
     vi.advanceTimersByTime(120_000);
-    expect(useToastStore.getState().toasts.map((t) => t.title)).not.toContain('Waiting');
+    expect(useToastStore.getState().toasts.map((t) => t.title)).toEqual(['Services unavailable']);
   });
 
   it('a new duration alone does not start the clock of one still waiting', () => {
