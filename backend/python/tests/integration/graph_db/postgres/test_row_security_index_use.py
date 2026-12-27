@@ -19,7 +19,7 @@ listed in ``row_security_index_use.json``: some are the fallback a vetted read h
 rest still read the org. The list holds, for each tag and table, how many of the tag's texts read that table past an index (a tag
 can name several texts). It only shrinks: a count above the list fails, and so does one below it (lower the list).
 
-Limits: statements built at run time (f-strings, ``${...}``, ``@{...}`` other than ``SHARED_CONDITIONS``) and ones the planner
+Limits: statements built at run time (f-strings, ``${...}``, ``@{...}`` other than ``SHARED_CONDITIONS`` and ``TYPED``) and ones the planner
 cannot type without values are not planned; a condition that joins two tables, an OR of conditions and a predicate the statement implies without stating it are not judged. Needs
 a migrated database and PG_ADMIN_URL (a superuser, to plan as each role).
 """
@@ -47,6 +47,8 @@ ROLES = ("pipeshub_connectors", "pipeshub_query", "pipeshub_indexing", "pipeshub
 TAG = re.compile(r"/\*\s*pipeshub:([A-Za-z0-9_.]+)\s*\*/")
 # The conditions the statements of the chat search share, as ``@{NAME}``: the constant of ``conversation/`` each stands for.
 SHARED_CONDITIONS = {"NAMED": "NAMED_OR_OWNERS", "NAMED_OR_OWNERS": "NAMED_OR_OWNERS", "NOT_OTHERS_TURN": "NOT_OTHERS_TURN"}
+# ``@{TYPED}`` is built at run time (``TYPED_WORDS``): a stand-in that reads the same column. No index holds either.
+TYPED_WORDS = "CASE WHEN m.content ~ '^Slack thread context:' THEN '' ELSE m.content END"
 CONVERSATION = APPS[1] / "libs" / "repositories" / "conversation"
 MIN_PLANNED = 1000          # far fewer means the harvest broke, not that the code got better
 ORG = "0" * 24
@@ -92,7 +94,8 @@ def shared_conditions() -> dict[str, str]:
 
     def text(name: str) -> str:
         return re.sub(r"\$\{([A-Z_]+)\}", lambda m: text(m[1]), constants[name])
-    return {marker: text(name) for marker, name in SHARED_CONDITIONS.items() if name in constants}
+    found = {marker: text(name) for marker, name in SHARED_CONDITIONS.items() if name in constants}
+    return {**found, "TYPED": TYPED_WORDS} if "@{TYPED}" in src else found
 
 
 def js_string(body: str) -> str:
