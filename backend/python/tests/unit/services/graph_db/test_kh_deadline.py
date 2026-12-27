@@ -16,6 +16,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.connectors.sources.localKB.api.knowledge_hub_router import _handle_get_nodes
+from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+    KnowledgeHubService,
+)
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingBusy
 from app.services.graph_db.interface import graph_db_provider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -394,3 +397,21 @@ async def test_a_retry_after_a_lost_connection_is_not_sent_past_the_deadline() -
     await asyncio.wait_for(driver.cancelled.wait(), 5)
     assert len(driver.sent) == 3, "the retry was sent after the request was answered"
     assert 0 < driver.sent[2] <= 0.2      # the attempt that was sent carried no more than the time left
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hangs", ["user", "demo"])
+async def test_a_read_before_the_listing_that_hangs_is_answered_at_the_deadline(hangs: str) -> None:
+    """The store stops answering before the listing's first statement: who asks, or which demo data they hide."""
+    client = FakeClient()
+    service = KnowledgeHubService(logging.getLogger("test_kh_deadline"), provider(client))
+    if hangs == "demo":
+        service._resolve_user = AsyncMock(return_value={"_key": "u-key"})
+        service._excluded_apps = lambda *_: client.execute_query("demo")
+
+    with deadline_after(0.05):
+        answer = await asyncio.wait_for(service.get_nodes(user_id="u1", org_id="org-1"), 5)
+
+    assert answer.errorCode == 503 and "took too long" in answer.error
+    await asyncio.sleep(0)
+    assert client.running == 0  # ended, not left to hold its connection
