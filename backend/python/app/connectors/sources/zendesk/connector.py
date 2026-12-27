@@ -31,6 +31,12 @@ from app.config.constants.arangodb import (
     RecordRelations,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.attributes.kit import (
+    AttributeKit,
+    DefinitionsPass,
+    DefinitionsUnreadable,
+    read_definitions,
+)
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -58,6 +64,7 @@ from app.connectors.core.base.sync_point.sync_point import (
 )
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -84,9 +91,11 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.zendesk import (
+    custom_fields,
     oauth_urls,  # noqa: F401 - registers the OAuth URL rule the router and token refresh apply
 )
 from app.connectors.sources.zendesk.common.apps import ZendeskApp
+from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION
 from app.connectors.utils.value_mapper import ValueMapper
 from app.ee.permission_sync.zendesk import (
     ALL_TICKETS_GROUP_ID,
@@ -96,6 +105,7 @@ from app.ee.permission_sync.zendesk import (
     USERS_SYNC_POINT_KEY,
     ZendeskPermissionsMixin,
 )
+from app.models import entities
 from app.models.blocks import (
     BlockGroup,
     BlockGroupChildren,
@@ -125,6 +135,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.models.work_state import StateCategory
+from app.modules.attributes.values_pass import ChunkRead
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
@@ -195,6 +206,9 @@ FOLDER_CUSTOMER_GROUPS_DROPPED_AT = 3
 # 3: no tags, agent-only status label, assignee or submitting agent; staff named as end users see
 # them. A requester given READ reads the ticket's one stored copy.
 TICKET_GRANT_MODEL = 3
+# 4: model 3 plus the ticket's custom field values. Only while values are written, so tickets are
+# re-read once when writing starts, and not before.
+TICKET_VALUES_MODEL = 4
 # Bumped when what indexing stores for an article changes while its body does not (2: a staff
 # comment author is named by their alias). Part of the revision, so the articles an earlier model
 # indexed are re-read once and, their revision moving, indexed again.
@@ -391,6 +405,10 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._roles_complete = False
         self._custom_status_labels: dict[str, str] = {}
         self._ticket_sync_complete = False
+        # This run's custom field definitions (`_load_ticket_fields`); none until they are read.
+        self._ticket_fields = DefinitionsPass(())
+        self._ticket_fields_read = False
+        self._ticket_values_unwritten = False
         self._stale_help_center_group_ids: list[str] = []
         self._current_help_center_group_ids: list[str] = []
         self._current_ticket_group_ids: list[str] = []
@@ -426,6 +444,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
     async def on_background_init_failed(self, error: Exception | None) -> None:
         await notify_init_failed(self, "Zendesk", error)
+
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return ZENDESK_DECLARATION
 
     async def _get_fresh_datasource(self) -> ZendeskDataSource:
         """Resolve the data source for every Zendesk API call.
@@ -652,7 +673,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 # projected values stale, so the values an older model projected are dropped here.
                 # A sync that rebuilds every edge may follow a reset sync point, which forgot the model.
                 self._clear_ticket_projections = model_outdated or self._rebuild_ticket_edges
+                await self._load_ticket_fields()
                 ticket_count = await self._sync_tickets()
+                await self._record_ticket_field_coverage(
+                    every_ticket_read=self._rebuild_ticket_edges or self._refresh_ticket_grants
+                )
                 if self._ticket_sync_complete:
                     await self.data_entities_processor.reap_external_app_users(
                         self.connector_id
@@ -720,7 +745,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
     async def _ticket_grants_outdated(self) -> bool:
         """Whether the stored tickets carry grants or fields from an earlier model (see TICKET_GRANT_MODEL)."""
         state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
-        return bool(state.get("lastEndTime")) and state.get("grantModel") != TICKET_GRANT_MODEL
+        return bool(state.get("lastEndTime")) and state.get("grantModel") != self._ticket_model()
+
+    @staticmethod
+    def _ticket_model() -> int:
+        return TICKET_VALUES_MODEL if entities.SOURCE_ATTRIBUTES_WRITE else TICKET_GRANT_MODEL
 
     def _to_app_user(self, user_data: dict[str, Any]) -> AppUser | None:
         user_id = user_data.get("id")
@@ -880,6 +909,91 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 ):
                     await self.data_entities_processor.on_user_group_deleted(external_id, self.connector_id)
         return record_groups
+
+    def _ticket_field_kit(self) -> AttributeKit:
+        return custom_fields.attribute_kit_for(self.connector_id, self.connector_name.value)
+
+    async def _load_ticket_fields(self) -> None:
+        """Read every ticket field and register the custom ones in the attribute catalog: one paged walk per run.
+
+        A walk that stops short, a malformed page or a failed save leaves the catalog as stored and the run without
+        values, never failed: saved, a cut list would deprecate every field past the cut.
+        """
+        self._ticket_fields = DefinitionsPass(())
+        self._ticket_fields_read = False
+        self._ticket_values_unwritten = False
+        try:
+            datasource = await self._get_fresh_datasource()
+            fields, complete = await self._fetch_paginated_list_checked(
+                datasource.list_ticket_fields, "ticket_fields"
+            )
+            if not complete:
+                log_event(self.logger, "zendesk.ticket_fields.incomplete", level=logging.WARNING,
+                          connector_id=self.connector_id, fields=len(fields))
+                return
+            found = await self._ticket_field_kit().register(
+                self.config_service, self.data_entities_processor.org_id, read_definitions([fields])
+            )
+        except ZendeskAuthError:
+            raise
+        except Exception as e:
+            # A malformed answer (DefinitionsUnreadable) or a store outage: tickets still sync, without values.
+            error_class.log_failure(
+                self.logger, "zendesk.ticket_fields.not_registered", e, level=logging.WARNING,
+                include_error_text=False, connector_id=self.connector_id,
+                malformed=isinstance(e, DefinitionsUnreadable),
+            )
+            return
+        self._ticket_fields = found
+        self._ticket_fields_read = True
+        log_event(self.logger, "zendesk.ticket_fields.registered", connector_id=self.connector_id,
+                  definitions=len(found.definitions), fetched=len(found.fetched), restricted=found.restricted,
+                  left_out=found.left_out, refused=found.refused)
+
+    def _set_ticket_values(self, record: TicketRecord, ticket_data: dict[str, Any],
+                           existing: Record | None, updated_at: int | None) -> None:
+        """The ticket's custom field values from the export page itself. A run that could not read the field list
+        keeps what the stored ticket holds, or, when values go through claims, stores only the version read, so its
+        values read as unknown, never as cleared."""
+        if not entities.SOURCE_ATTRIBUTES_WRITE:
+            return
+        record.source_version = updated_at
+        if self._ticket_fields_read:
+            record.source_attributes = self._ticket_field_kit().values(ticket_data, self._ticket_fields.fetched)
+        elif entities.writes_claims(self.connector_name):
+            record.source_attributes = {}
+        else:
+            stored = getattr(existing, "source_attributes", None)
+            record.source_attributes = stored if isinstance(stored, dict) else None
+
+    async def _write_ticket_values(self, records: list[Record]) -> list[str]:
+        """Values chunk 1 of tickets just upserted, as claims. Returns the tickets whose write failed: set aside and
+        read again by id, since the export cursor moves past them."""
+        if not (entities.writes_claims(self.connector_name) and self._ticket_fields_read):
+            return []
+        tickets = [r for r in records if isinstance(r, TicketRecord) and r.source_attributes is not None]
+        if not tickets:
+            return []
+        reads = [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or t.source_updated_at or 0))
+                 for t in tickets]
+        written = await self._ticket_field_kit().write_first_chunk(
+            self.data_entities_processor.data_store_provider, self._ticket_fields.fetched.values(), reads, self.logger,
+        )
+        if written:
+            return []
+        self._ticket_values_unwritten = True
+        return [t.external_record_id for t in tickets]
+
+    async def _record_ticket_field_coverage(self, *, every_ticket_read: bool) -> None:
+        """Chunk 1's keys are indexed once one run read every ticket with the field list in hand and wrote every
+        claim; an incremental run reads only the tickets that changed, so it keeps what is indexed and adds nothing."""
+        if not (entities.writes_claims(self.connector_name) and self._ticket_fields_read):
+            return
+        complete = every_ticket_read and self._ticket_sync_complete and not self._ticket_values_unwritten
+        await self._ticket_field_kit().record_coverage(
+            self.config_service, self.data_entities_processor.org_id, self._ticket_fields.definitions,
+            self._ticket_fields.fetched.values(), complete=complete, log=self.logger,
+        )
 
     async def _fetch_custom_status_labels(self) -> dict[str, str]:
         """Map custom status id -> the label end users see, e.g. "In Progress".
@@ -1063,7 +1177,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                             saved_state.get("grantModel")
                             if self._refresh_ticket_grants or rebuild_over_stored
                             or self._tickets_unsettled
-                            else TICKET_GRANT_MODEL
+                            else self._ticket_model()
                         ),
                         "updatedAt": get_epoch_timestamp_in_ms(),
                     },
@@ -1147,7 +1261,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 # A retried ticket that raised, or a quarantined one whose stored copy could not be
                 # deleted, may still hold what the older model stored.
                 "grantModel": (
-                    saved_state.get("grantModel") if self._tickets_unsettled else TICKET_GRANT_MODEL
+                    saved_state.get("grantModel") if self._tickets_unsettled else self._ticket_model()
                 ),
                 "updatedAt": get_epoch_timestamp_in_ms(),
             },
@@ -1236,6 +1350,10 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     elif not await self._remove_quarantined_copy(record):
                         failed_ids.append(record.external_record_id)
                 records_with_permissions = kept
+            unwritten = await self._write_ticket_values(
+                [record for record, _ in records_with_permissions if record.id in saved_ids]
+            )
+            failed_ids.extend(unwritten)
             if self._clear_ticket_projections or clear_projections:
                 # Only what was written: cleared, a record the processor left out (quarantined
                 # after a schema rejection, or skipped) would be projected again from the copy the
@@ -1696,6 +1814,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             preview_renderable=False,
         )
         self._apply_indexing_filter(record, IndexingFilterKey.TICKETS)
+        self._set_ticket_values(record, ticket_data, existing_record, updated_at)
         if unchanged:
             # The stored node is an untyped Record the Neo4j upsert rejects, so the
             # typed record is rebuilt; keeping the status avoids re-queueing it.

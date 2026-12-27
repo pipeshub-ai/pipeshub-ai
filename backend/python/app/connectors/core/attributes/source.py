@@ -38,6 +38,9 @@ class FieldSpec:
     #: What the field is in a source with several kinds of field: the key's first part, so it can never change. A field
     #: id is unique across the source's kinds.
     kind: str = ""
+    #: The source still lists the field but has retired it (a deactivated field): kept, so its key and the values
+    #: records hold still answer, and marked deprecated.
+    deprecated: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,6 +71,9 @@ class AttributeSource(ABC):
     #: the source shows it to all of them.
     record_audiences: ClassVar[frozenset[str]]
     proposed_mappings: ClassVar[tuple[ProposedMapping, ...]] = ()
+    #: A field the definitions answer no longer lists stays in the catalog as deprecated (``AttributeKit.register``)
+    #: instead of being dropped, so a filter on its key never turns into "no such attribute".
+    deprecates_removed: ClassVar[bool] = False
 
     @abstractmethod
     def field_spec(self, raw: Mapping[str, Any]) -> FieldSpec | None:

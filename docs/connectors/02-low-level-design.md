@@ -222,6 +222,12 @@ writes a shared `*/` key, a mapping, a person or an edge; a proposed mapping to 
 carried for review and read by nothing. `record_coverage` answers False when the coverage could not be saved: call it
 again with `complete=True` from a later run, and only while every value stored since is still of those fields. Jira's adapter (`atlassian/jira/custom_attributes.py`) is the reference.
 
+A field the source retires keeps its key. `FieldSpec.deprecated` marks one the source still lists as inactive (its
+values are still read), and an adapter that sets `deprecates_removed` keeps every field its definitions answer no longer
+lists as a deprecated definition placed after the live ones and never fetched, so a filter on its key reads `building`,
+never "no such attribute". `register` reads the stored scope for that, so pass it only a complete definitions answer:
+a cut list would deprecate every field past the cut. Zendesk's adapter (`zendesk/custom_fields.py`) uses both.
+
 Every adapter registers a case in `tests/unit/connectors/attributes/cases.py` and passes the conformance suite there
 (complete definitions, stable keys, values from the list call, fail-closed visibility with a hidden-twin per audience,
 source-scoped keys, inactive mappings, a valid declaration); a guard test fails for an adapter with no case.

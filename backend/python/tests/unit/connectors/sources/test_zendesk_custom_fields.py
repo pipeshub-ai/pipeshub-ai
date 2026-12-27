@@ -1,0 +1,460 @@
+"""Zendesk ticket custom fields as catalog attributes: the map, the paged definitions pass, values from the export page,
+the claim write, coverage, fail-closed visibility on the query side, and the declaration.
+
+The adapter's shared checks (complete definitions, renames, coverage, hidden twin on the catalog and index documents)
+run in ``tests/unit/connectors/attributes`` through its conformance case.
+"""
+
+# ruff: noqa: F811 - the connector fixtures are imported from the connector's suite and taken as arguments
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.config.constants.arangodb import Connectors
+from app.connectors.core.attributes.kit import AttributeKit, source_field_id
+from app.connectors.sources.atlassian.jira.custom_attributes import (
+    SOURCE as JIRA_SOURCE,
+)
+from app.connectors.sources.zendesk import custom_fields
+from app.connectors.sources.zendesk.custom_fields import END_USER, SOURCE, STAFF
+from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION
+from app.models import entities
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.claims import encode_map
+from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore
+from app.modules.attributes.definition import (
+    AttributeType,
+    Cardinality,
+    DefinitionStatus,
+    Visibility,
+)
+from app.modules.retrieval.record_query import attributes as attr
+from app.modules.retrieval.record_query import engine
+from app.services.graph_db import attr_rev
+from tests.support.in_memory_config import InMemoryConfigService
+from tests.unit.connectors.attributes import zendesk_world
+from tests.unit.connectors.sources.test_zendesk_connector import (  # noqa: F401 - fixtures
+    _make_response,
+    mock_config_service,
+    mock_data_entities_processor,
+    mock_data_store_provider,
+    mock_logger,
+    mock_tx_store,
+    zendesk_connector,
+)
+from tests.unit.modules.retrieval.test_record_query_attributes import (
+    CONTEXT,
+    NOW,
+    FakeProvider,
+    q,
+)
+from tests.unit.modules.retrieval.test_record_query_attributes import (
+    readable as readable,
+)
+
+CONN = "zd-conn-1"
+ORG = "org-zd-1"
+
+
+def _key(field_id: str) -> str:
+    return f"{CONN}/{field_id}"
+
+
+def _defs(fields: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    found = AttributeKit(SOURCE, CONN, "ZENDESK").definitions(fields or zendesk_world.TICKET_FIELDS)
+    return {source_field_id(d): d for d in found.definitions}
+
+
+# ---------------------------------------------------------------------------------------------------- the catalog map
+
+class TestCatalogMap:
+    def test_each_custom_type_maps_to_its_value_kind_and_the_rest_are_not_attributes(self) -> None:
+        defs = _defs()
+        assert set(defs) == zendesk_world.ATTRIBUTE_IDS
+        assert {fid: (d.type, d.cardinality) for fid, d in defs.items()} == {
+            "360001": (AttributeType.ENUM, Cardinality.ONE), "360002": (AttributeType.ENUM, Cardinality.ONE),
+            "360003": (AttributeType.ENUM, Cardinality.MANY), "360004": (AttributeType.NUMBER, Cardinality.ONE),
+            "360005": (AttributeType.NUMBER, Cardinality.ONE), "360006": (AttributeType.BOOL, Cardinality.ONE),
+            "360007": (AttributeType.DATE, Cardinality.ONE), "360008": (AttributeType.KEYWORD, Cardinality.ONE),
+            "360012": (AttributeType.ENUM, Cardinality.ONE), "360013": (AttributeType.KEYWORD, Cardinality.ONE),
+        }
+        # Long text, a card fragment, a lookup and the system fields never become filters.
+        assert not {"1", "2", "3", "360009", "360010", "360011"} & set(defs)
+
+    def test_the_key_is_the_field_id_and_titles_are_label_and_aliases(self) -> None:
+        defs = _defs()
+        region, staff_region = defs["360001"], defs["360002"]
+        assert (region.key, staff_region.key) == (_key("360001"), _key("360002"))
+        assert region.label == staff_region.label == "Region"
+        # The dynamic content placeholder is not a name of the field.
+        assert region.aliases == ("Your region",)
+        assert defs["360008"].aliases == ("Your order number",)
+
+    def test_a_dropdown_stores_the_option_tag_and_shows_its_name(self) -> None:
+        products = _defs()["360003"]
+        assert products.enum_values == (("web", "Web"), ("mobile", "Mobile"), ("web_legacy", "Web"))
+        assert products.enum_options_named("Web") == ["web", "web_legacy"]
+
+    def test_only_a_field_shown_in_the_portal_is_open_to_every_reader(self) -> None:
+        defs = _defs()
+        assert {fid for fid, d in defs.items() if d.visibility is Visibility.RESTRICTED} == zendesk_world.RESTRICTED_IDS
+        assert SOURCE.record_audiences == {STAFF, END_USER}
+
+    @pytest.mark.parametrize("flag", [False, None, "true", 1, "yes"])
+    def test_anything_but_an_explicit_true_portal_flag_is_restricted(self, flag: object) -> None:
+        raw = {"id": 9, "type": "integer", "title": "Seats", **({} if flag is None else {"visible_in_portal": flag})}
+        assert _defs([raw])["9"].visibility is Visibility.RESTRICTED
+
+    def test_a_deactivated_field_keeps_its_key_as_deprecated(self) -> None:
+        defs = _defs()
+        assert defs["360012"].status is DefinitionStatus.DEPRECATED
+        assert all(d.status is DefinitionStatus.ACTIVE for fid, d in defs.items() if fid != "360012")
+
+    def test_values_come_from_the_export_page_keyed_by_field_id(self) -> None:
+        kit = custom_fields.attribute_kit_for(CONN, "ZENDESK")
+        found = kit.definitions(zendesk_world.TICKET_FIELDS)
+        first, second, empty, older = (kit.values(t, found.fetched) for t in zendesk_world.TICKETS)
+        assert first == {
+            _key("360001"): "emea", _key("360002"): "eu_legal", _key("360003"): ["web", "mobile"], _key("360004"): 12,
+            _key("360005"): "1500.50", _key("360006"): True, _key("360007"): "2027-01-31", _key("360008"): "A-1",
+            _key("360012"): "gold",
+        }
+        # A removed option is kept as stored; unchecked is a value; empty values are left out.
+        assert second == {_key("360001"): "na", _key("360002"): "us_legal", _key("360004"): "7", _key("360005"): 10,
+                          _key("360006"): False}
+        assert empty == older == {}
+
+
+# -------------------------------------------------------------------------------- removed fields are deprecated
+
+class TestRemovedFields:
+    async def test_a_field_the_account_no_longer_lists_stays_deprecated_and_is_not_fetched(self) -> None:
+        config = InMemoryConfigService()
+        kit = custom_fields.attribute_kit_for(CONN, "ZENDESK")
+        await kit.register(config, ORG, zendesk_world.TICKET_FIELDS)
+        without_seats = [f for f in zendesk_world.TICKET_FIELDS if f["id"] != 360004]
+        found = await kit.register(config, ORG, without_seats)
+        stored = {d.key: d for d in await GenerationalCatalogStore(config).load_scope(ORG, CONN)}
+        assert stored[_key("360004")].status is DefinitionStatus.DEPRECATED
+        assert stored[_key("360004")].label == "Seats"
+        assert "360004" not in found.fetched
+        assert found.definitions[-1].key == _key("360004"), "a removed field moved a live key's place"
+        await kit.record_coverage(config, ORG, found.definitions, found.fetched.values(), complete=True,
+                                  log=MagicMock())
+        states = await CoverageStore(config).load(ORG, CONN)
+        assert states[_key("360004")] == BUILDING
+        assert states[_key("360001")] == INDEXED
+
+    async def test_a_removed_field_that_returns_is_live_again(self) -> None:
+        config = InMemoryConfigService()
+        kit = custom_fields.attribute_kit_for(CONN, "ZENDESK")
+        await kit.register(config, ORG, [f for f in zendesk_world.TICKET_FIELDS if f["id"] != 360004])
+        await kit.register(config, ORG, zendesk_world.TICKET_FIELDS)
+        await kit.register(config, ORG, zendesk_world.TICKET_FIELDS)
+        stored = {d.key: d for d in await GenerationalCatalogStore(config).load_scope(ORG, CONN)}
+        assert stored[_key("360004")].status is DefinitionStatus.ACTIVE
+
+    async def test_removed_fields_count_against_the_bound(self) -> None:
+        config = InMemoryConfigService()
+        kit = custom_fields.attribute_kit_for(CONN, "ZENDESK")
+        await kit.register(config, ORG, zendesk_world.TICKET_FIELDS)
+        live = [f for f in zendesk_world.TICKET_FIELDS if f["id"] not in (360004, 360007)]
+        found = await kit.register(config, ORG, live, max_definitions=len(zendesk_world.ATTRIBUTE_IDS) - 1)
+        assert len(found.definitions) == len(zendesk_world.ATTRIBUTE_IDS) - 1
+        assert found.left_out == 1
+
+    async def test_an_adapter_that_does_not_ask_drops_a_removed_field_as_before(self) -> None:
+        config = InMemoryConfigService()
+        kit = AttributeKit(JIRA_SOURCE, "jira-1", "JIRA")
+        field = {"id": "customfield_1", "name": "Severity", "custom": True, "schema": {"type": "string"}}
+        await kit.register(config, ORG, [field])
+        await kit.register(config, ORG, [])
+        assert await GenerationalCatalogStore(config).load_scope(ORG, "jira-1") == ()
+
+
+# ------------------------------------------------------------------------------------- the connector's passes
+
+def _fields_page(items: list[dict[str, Any]], after: str | None) -> Any:  # noqa: ANN401
+    return _make_response(data={"ticket_fields": items, "meta": {"has_more": after is not None, "after_cursor": after}},
+                          status_code=200)
+
+
+def _wire(connector: Any, pages: list[Any]) -> MagicMock:  # noqa: ANN401
+    datasource = MagicMock()
+    datasource.list_ticket_fields = AsyncMock(side_effect=pages)
+    connector._get_fresh_datasource = AsyncMock(return_value=datasource)
+    connector.config_service = InMemoryConfigService()
+    return datasource
+
+
+@pytest.fixture
+def values_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+
+
+@pytest.fixture
+def claims_on(monkeypatch: pytest.MonkeyPatch, values_on: None) -> None:
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+
+
+class TestDefinitionsPass:
+    async def test_every_page_of_the_field_list_is_read_before_anything_is_saved(self, zendesk_connector) -> None:
+        fields = zendesk_world.TICKET_FIELDS
+        datasource = _wire(zendesk_connector, [_fields_page(fields[:5], "c1"), _fields_page(fields[5:10], "c2"),
+                                               _fields_page(fields[10:], None)])
+        await zendesk_connector._load_ticket_fields()
+        assert datasource.list_ticket_fields.await_count == 3
+        assert zendesk_connector._ticket_fields_read
+        stored = await GenerationalCatalogStore(zendesk_connector.config_service).load_scope(ORG, CONN)
+        assert {source_field_id(d) for d in stored} == zendesk_world.ATTRIBUTE_IDS
+
+    async def test_a_walk_that_stops_short_saves_nothing_and_the_run_has_no_values(self, zendesk_connector) -> None:
+        _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+        await zendesk_connector._load_ticket_fields()
+        before = await GenerationalCatalogStore(zendesk_connector.config_service).load_scope(ORG, CONN)
+        config = zendesk_connector.config_service
+        _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS[:4], "c1"),
+                                  _make_response(success=False, error="forbidden", status_code=403)])
+        zendesk_connector.config_service = config
+        await zendesk_connector._load_ticket_fields()
+        assert not zendesk_connector._ticket_fields_read
+        assert zendesk_connector._ticket_fields.fetched == {}
+        # Saved, the cut list would have deprecated every field past the first page.
+        assert await GenerationalCatalogStore(config).load_scope(ORG, CONN) == before
+
+    async def test_a_malformed_page_registers_nothing(self, zendesk_connector) -> None:
+        _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+        zendesk_connector._extract_list = MagicMock(return_value=[*zendesk_world.TICKET_FIELDS, "x"])
+        await zendesk_connector._load_ticket_fields()
+        assert not zendesk_connector._ticket_fields_read
+        assert await GenerationalCatalogStore(zendesk_connector.config_service).load_scope(ORG, CONN) == ()
+
+
+async def _ticket_record(connector: Any, ticket: dict[str, Any]) -> Any:  # noqa: ANN401
+    record, _ = await connector._ticket_to_record({
+        "group_id": 7, "requester_id": 10, "status": "open", "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-02T00:00:00Z", **ticket,
+    })
+    return record
+
+
+class TestValues:
+    async def test_values_are_read_off_the_export_page_with_no_request_per_ticket(
+            self, zendesk_connector, values_on) -> None:
+        datasource = _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+        await zendesk_connector._load_ticket_fields()
+        record = await _ticket_record(zendesk_connector, zendesk_world.TICKETS[0])
+        assert record.source_attributes[_key("360001")] == "emea"
+        assert record.source_attributes[_key("360003")] == ["web", "mobile"]
+        assert record.source_version == record.source_updated_at
+        assert datasource.list_ticket_fields.await_count == 1
+        assert [c for c in datasource.mock_calls if not str(c).startswith("call.list_ticket_fields")] == []
+
+    async def test_nothing_is_set_while_values_are_not_written(self, zendesk_connector) -> None:
+        _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+        await zendesk_connector._load_ticket_fields()
+        record = await _ticket_record(zendesk_connector, zendesk_world.TICKETS[0])
+        assert record.source_attributes is None and record.source_version is None
+
+    async def test_without_the_field_list_a_ticket_keeps_its_stored_values(
+            self, zendesk_connector, values_on, mock_tx_store) -> None:
+        stored = MagicMock(id="rec-1", version=1, source_updated_at=0, source_attributes={_key("360001"): "apac"})
+        mock_tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+        record = await _ticket_record(zendesk_connector, zendesk_world.TICKETS[0])
+        assert record.source_attributes == {_key("360001"): "apac"}
+
+    async def test_through_claims_a_ticket_read_without_the_field_list_reads_as_unknown(
+            self, zendesk_connector, claims_on, mock_tx_store) -> None:
+        stored = MagicMock(id="rec-1", version=1, source_updated_at=0, source_attributes={_key("360001"): "apac"})
+        mock_tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+        record = await _ticket_record(zendesk_connector, zendesk_world.TICKETS[0])
+        # The upsert records only the version read; no chunk follows, so its values are stale, never cleared.
+        assert record.source_attributes == {}
+        assert record.to_arango_record().get("sourceAttributes") is None
+
+
+class TestClaims:
+    async def _batch(self, connector: Any, mock_data_entities_processor: Any, write: AsyncMock) -> list[str]:  # noqa: ANN401
+        mock_data_entities_processor.data_store_provider = MagicMock(write_claim_chunk=write)
+        _wire(connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+        await connector._load_ticket_fields()
+        connector._fetch_public_comments = AsyncMock(return_value=[])
+        connector._sync_ticket_attachments = AsyncMock()
+        tickets = [{"group_id": 7, "requester_id": 10, "status": "open", "updated_at": "2026-01-02T00:00:00Z", **t}
+                   for t in zendesk_world.TICKETS]
+        _, _, failed = await connector._process_ticket_batch(tickets)
+        return failed
+
+    async def test_one_chunk_write_per_batch_after_the_upsert(
+            self, zendesk_connector, mock_data_entities_processor, claims_on) -> None:
+        write = AsyncMock()
+        assert await self._batch(zendesk_connector, mock_data_entities_processor, write) == []
+        write.assert_awaited_once()
+        connector_id, chunk, keys, reads = write.await_args.args
+        assert (connector_id, chunk) == (CONN, 1)
+        assert set(keys) == {_key(f) for f in zendesk_world.ATTRIBUTE_IDS}
+        assert len(reads) == len(zendesk_world.TICKETS)
+        assert reads[0].values[_key("360002")] == "eu_legal"  # stored; the catalog keeps it from every reader
+
+    async def test_a_failed_chunk_write_sets_its_tickets_aside(
+            self, zendesk_connector, mock_data_entities_processor, claims_on) -> None:
+        failed = await self._batch(zendesk_connector, mock_data_entities_processor,
+                                   AsyncMock(side_effect=RuntimeError("down")))
+        assert sorted(failed) == ["501", "502", "503", "504"]
+        assert zendesk_connector._ticket_values_unwritten
+
+    async def test_no_chunk_is_written_while_claims_are_off(
+            self, zendesk_connector, mock_data_entities_processor, values_on) -> None:
+        write = AsyncMock()
+        await self._batch(zendesk_connector, mock_data_entities_processor, write)
+        write.assert_not_awaited()
+
+
+class TestCoverage:
+    async def _run(self, connector: Any, *, every: bool, complete: bool = True, unwritten: bool = False) -> dict:  # noqa: ANN401
+        _wire(connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+        await connector._load_ticket_fields()
+        connector._ticket_sync_complete = complete
+        connector._ticket_values_unwritten = unwritten
+        await connector._record_ticket_field_coverage(every_ticket_read=every)
+        return await CoverageStore(connector.config_service).load(ORG, CONN)
+
+    async def test_chunk_one_is_indexed_after_a_run_that_read_every_ticket(self, zendesk_connector, claims_on) -> None:
+        states = await self._run(zendesk_connector, every=True)
+        assert set(states) == {_key(f) for f in zendesk_world.ATTRIBUTE_IDS}
+        assert set(states.values()) == {INDEXED}
+
+    @pytest.mark.parametrize(("every", "complete", "unwritten"), [(False, True, False), (True, False, False),
+                                                                    (True, True, True)])
+    async def test_otherwise_every_key_is_building(self, zendesk_connector, claims_on, every, complete,
+                                                   unwritten) -> None:
+        states = await self._run(zendesk_connector, every=every, complete=complete, unwritten=unwritten)
+        assert set(states.values()) == {BUILDING}
+
+
+class TestTicketModel:
+    def test_tickets_are_reread_once_only_when_values_start_being_written(
+            self, zendesk_connector, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert zendesk_connector._ticket_model() == 3
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+        assert zendesk_connector._ticket_model() == 4
+
+
+# --------------------------------------------------------------- hidden twin on the query side, for end users
+
+def _view(world: tuple[list[dict[str, Any]], list[dict[str, Any]]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """What the query side holds for this world: the catalog an asker can see, and each ticket's stored row."""
+    definitions, tickets = world
+    kit = custom_fields.attribute_kit_for("zd", "ZENDESK")
+    found = kit.definitions(definitions)
+    rows = []
+    for i, ticket in enumerate(tickets):
+        values = kit.values(ticket, found.fetched)
+        rows.append({
+            "_key": f"r{i:03d}", "recordName": f"Ticket {i}", "recordType": "TICKET", "connectorName": "ZENDESK",
+            "connectorId": "zd", "recordGroupId": "g", "createdAt": NOW - i, "updatedAt": NOW - i,
+            "ticket": {"status": "OPEN", "priority": "HIGH"}, "people": [], "organizations": [], "links": [],
+            "contentRev": "cr1", "sourceAttributes": encode_map(values) if values else None,
+        })
+    return attr.visible(found.definitions, ["zd"]), rows
+
+
+async def _answers(world: tuple[list[dict[str, Any]], list[dict[str, Any]]], readable: set[str]) -> str:
+    visible, rows = _view(world)
+    readable.clear()
+    readable.update(r["_key"] for r in rows)
+    out: dict[str, Any] = {"keys": sorted(visible), "labels": sorted(d.label for d in visible.values())}
+    open_keys = sorted(visible)
+    queries = [
+        q(where=[{"field": "zd/360001", "in": ["EMEA"]}], group_by={"field": "zd/360003"}, describe=open_keys),
+        q(where=[{"field": "zd/360004", "from": 1}], aggregate={"op": "sum", "field": "zd/360004"}),
+        q(where=[{"field": "zd/360008", "missing": False}], limit=0),
+    ]
+    for i, query in enumerate(queries):
+        bound = attr.bind(query, visible)
+        result = await engine.run_record_query(FakeProvider([dict(r) for r in rows]), CONTEXT, query,
+                                               attributes=bound, people_and_companies=True)
+        out[f"q{i}"] = {"total": result.total, "approximate": result.approximate, "unknown": result.unknown,
+                        "value": result.value, "groups": [(g.key, g.count, g.value) for g in result.groups],
+                        "rows": result.rows, "summaries": {k: repr(v) for k, v in result.attribute_summaries.items()}}
+    errors = []
+    for fid in sorted(zendesk_world.RESTRICTED_IDS | {"404"}):
+        with pytest.raises(attr.UnknownAttribute) as raised:
+            attr.bind(q(where=[{"field": f"zd/{fid}", "in": ["x"]}]), visible)
+        errors.append(str(raised.value).replace(f"zd/{fid}", "<key>"))
+    out["errors"] = errors
+    return json.dumps(out, sort_keys=True, default=str)
+
+
+async def test_an_end_user_sees_nothing_of_a_field_zendesk_shows_to_staff_alone(readable: set[str]) -> None:
+    world = (zendesk_world.TICKET_FIELDS, zendesk_world.TICKETS)
+    twin = zendesk_world.twin(world, zendesk_world.RESTRICTED_IDS)
+    base = await _answers(world, readable)
+    assert base == await _answers(twin, readable)
+    for word in ("eu_legal", "us_legal", "1500.50", "ARR", "VIP", "360002", "360005", "360006", "twin"):
+        assert word not in base
+    # One error text whatever the key: a restricted key reads as a key that does not exist.
+    assert len(set(json.loads(base)["errors"])) == 1
+
+
+async def test_the_query_side_twin_does_see_a_change_to_an_open_field(readable: set[str]) -> None:
+    world = (zendesk_world.TICKET_FIELDS, zendesk_world.TICKETS)
+    control = zendesk_world.twin(world, frozenset({"360001", "360003", "360004", "360008"}))
+    assert await _answers(world, readable) != await _answers(control, readable)
+
+
+# ------------------------------------------------------------------------------------ declaration and guards
+
+def test_the_declaration_validates_and_names_no_custom_field() -> None:
+    text = ZENDESK_DECLARATION.validate()
+    assert ZENDESK_DECLARATION.version >= 1
+    assert SOURCE.declaration() is ZENDESK_DECLARATION
+    for field in zendesk_world.TICKET_FIELDS:
+        assert str(field["id"]) not in text or field["type"] in ("subject", "priority", "assignee")
+        if str(field["id"]).startswith("360"):
+            assert field["title"] not in text
+
+
+def test_the_connector_publishes_the_declaration(zendesk_connector) -> None:
+    assert zendesk_connector.connector_declaration() is ZENDESK_DECLARATION
+
+
+def test_zendesk_values_go_through_the_claim_writer() -> None:
+    assert Connectors.ZENDESK in entities.CLAIM_WRITING_CONNECTORS
+
+
+_APP = Path(__file__).resolve().parents[4] / "app"
+#: The engine: the kit, the attribute modules, the record index, the record query and the stores' shared query code.
+_ENGINE = ("connectors/core/attributes", "modules/attributes", "modules/record_index", "modules/retrieval/record_query",
+           "services/graph_db/common")
+
+
+def _zendesk_mentions(text: str) -> set[str]:
+    out = set()
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Attribute) and node.attr == "ZENDESK":
+            out.add("ZENDESK")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and "zendesk" in node.value.lower():
+            out.add(node.value)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [a.name for a in node.names] + ([node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+            out.update(n for n in names if "zendesk" in n.lower())
+    return out
+
+
+def test_the_engine_gained_no_zendesk_branch() -> None:
+    offenders = {str(p.relative_to(_APP)): sorted(found) for root in _ENGINE for p in sorted((_APP / root).rglob("*.py"))
+                 if (found := _zendesk_mentions(p.read_text(encoding="utf-8")))}
+    assert not offenders
+
+
+def test_the_zendesk_guard_catches_a_planted_branch() -> None:
+    planted = "import app.connectors.sources.zendesk\nif c == Connectors.ZENDESK or c == 'zendesk':\n    pass\n"
+    assert _zendesk_mentions(planted) == {"ZENDESK", "zendesk", "app.connectors.sources.zendesk"}

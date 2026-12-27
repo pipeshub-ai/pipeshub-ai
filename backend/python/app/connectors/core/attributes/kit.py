@@ -13,18 +13,23 @@ is here, so every connector keys, bounds, hides and writes its attributes the sa
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.connectors.core.attributes.visibility import field_visibility
 from app.modules.attributes import keys
-from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.catalog_store import (
+    CatalogRolledBack,
+    GenerationalCatalogStore,
+)
 from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore, plan
 from app.modules.attributes.definition import (
     ANY_SOURCE,
     ORG_SCOPE,
     AttributeDefinition,
+    DefinitionStatus,
     InvalidAttribute,
 )
 from app.modules.attributes.values_pass import CHUNK_SIZE
@@ -157,6 +162,7 @@ class AttributeKit:
                     connector_id=self.connector_id, aliases=spec.aliases,
                     visibility=field_visibility(spec, self.source.record_audiences),
                     cardinality=spec.cardinality, enum_values=spec.enum_values, row_only=spec.row_only,
+                    status=DefinitionStatus.DEPRECATED if spec.deprecated else DefinitionStatus.ACTIVE,
                 ))
             except (InvalidAttribute, keys.InvalidKey):
                 refused += 1
@@ -175,11 +181,34 @@ class AttributeKit:
                        **bounds: int) -> DefinitionsPass:
         """The definitions pass, saved as the connector's catalog scope. A save that fails raises."""
         found = self.definitions(fields, **bounds)
-        await GenerationalCatalogStore(config).save_scope(org_id, self.connector_id, found.definitions)
+        catalog = GenerationalCatalogStore(config)
+        removed = 0
+        if self.source.deprecates_removed:
+            try:
+                stored = await catalog.load_scope(org_id, self.connector_id)
+            except CatalogRolledBack:
+                # An older build rewrote the scope: what it holds is not this adapter's, and this save heals it.
+                stored = ()
+            found, removed = self._keep_removed(
+                found, stored, bounds.get("max_definitions", MAX_DEFINITIONS_PER_CONNECTOR))
+        await catalog.save_scope(org_id, self.connector_id, found.definitions)
         log_event(logger, "attributes.adapter.registered", level=logging.DEBUG, connector_id=self.connector_id,
                   definitions=len(found.definitions), left_out=found.left_out, refused=found.refused,
-                  restricted=found.restricted, fetched=len(found.fetched))
+                  restricted=found.restricted, fetched=len(found.fetched), deprecated_removed=removed)
         return found
+
+    @staticmethod
+    def _keep_removed(found: DefinitionsPass, stored: Iterable[AttributeDefinition],
+                      max_definitions: int) -> tuple[DefinitionsPass, int]:
+        """``found`` with every stored definition the source no longer lists appended as deprecated. Appended, never
+        fetched: the list call cannot return a value of a field the source removed, and placed last it moves no live
+        key's chunk. Bounded with the live ones; past the bound one is counted in ``left_out``."""
+        live = {d.key for d in found.definitions}
+        gone = sorted((d for d in stored if d.key not in live), key=lambda d: d.key)
+        room = max(0, max_definitions - len(found.definitions))
+        kept = [dataclasses.replace(d, status=DefinitionStatus.DEPRECATED) for d in gone[:room]]
+        return dataclasses.replace(found, definitions=(*found.definitions, *kept),
+                                   left_out=found.left_out + len(gone) - len(kept)), len(kept)
 
     async def write_first_chunk(self, data_store: Any, fetched: Iterable[AttributeDefinition],  # noqa: ANN401
                                 reads: Sequence[ChunkRead], log: logging.Logger) -> bool:
