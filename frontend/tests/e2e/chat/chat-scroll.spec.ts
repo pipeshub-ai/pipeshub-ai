@@ -498,7 +498,7 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
     expect(Math.abs((await measure(page, before.text)).offset - before.offset)).toBeLessThanOrEqual(2);
   });
 
-  test('loading older messages at the very top of the list moves the content down', async ({ page }) => {
+  test('loading older messages at the very top of the list keeps the reader where they were too', async ({ page }) => {
     const chat = 'scroll-older-top';
     const { requested, release } = await openWithOlderPage(page, chat);
     await wheel(page, -1000);
@@ -509,12 +509,10 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
 
     release();
     await expectOlderPageShown(page, chat);
-    // Today's behaviour: the list relies on native scroll anchoring, which does
-    // not act at scrollTop 0, so the older page pushes the reader's place out
-    // of view and the oldest loaded question shows instead.
-    expect((await measure(page)).top).toBe(0);
-    expect((await firstVisibleQuestion(page)).text).toBe(question(chat, 1));
-    expect((await measure(page, before.text)).offset).toBeGreaterThan((await measure(page)).height);
+    // Native scroll anchoring does not act at scrollTop 0, so the list moves itself: the older page is above, out of view.
+    expect(Math.abs((await measure(page, before.text)).offset - before.offset)).toBeLessThanOrEqual(2);
+    expect((await measure(page)).top).toBeGreaterThan(0);
+    expect((await measure(page, question(chat, 1))).offset).toBeLessThan(0);
   });
 
   test('switching to another conversation and back: the place is lost the first time, restored once both are loaded', async ({ page }) => {

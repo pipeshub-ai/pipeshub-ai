@@ -382,6 +382,15 @@ export function MessageList({
       ),
     [threadMessages, isStreaming, streamingQuestion, pendingCollections, regenerateMessageId, remoteRunInProgress]
   );
+  // The slot has an older page a commit before its rows reach the list. After the last page the button's row waits for
+  // them: gone first, a list near its top has nowhere to scroll, and the row being read would move up by its height.
+  const firstLoadedId = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.messages?.[0]?.id : undefined));
+  const offersOlder = isLoadingOlder || (hasOlderMessages && messagePairs.length > 0);
+  const offeredOverRef = useRef<readonly unknown[] | null>(null);
+  if (offersOlder) offeredOverRef.current = threadMessages;
+  const showsOlderRow =
+    offersOlder
+    || (offeredOverRef.current === threadMessages && firstLoadedId !== undefined && firstLoadedId !== threadMessages[0]?.id);
   // A built-in's result row sits after the pairs shown when it was typed (SLASH2 §3).
   const builtinRowKey = activeSlotId ?? NEW_CHAT_KEY;
   const builtinRows = useBuiltinRows(builtinRowKey);
@@ -1397,13 +1406,13 @@ export function MessageList({
   // The last older page takes the button away: focus that was on it goes to the list, not to the page.
   const olderButtonFocusedRef = useRef(false);
   useEffect(() => {
-    if (hasOlderMessages || !olderButtonFocusedRef.current) return;
+    if (showsOlderRow || !olderButtonFocusedRef.current) return;
     olderButtonFocusedRef.current = false;
     const container = scrollContainerRef.current;
     if (!container || document.activeElement !== document.body) return;
     container.tabIndex = -1;
     container.focus({ preventScroll: true });
-  }, [hasOlderMessages]);
+  }, [showsOlderRow]);
 
   // ── 1. Initialization & Activation: first scroll for a slot ───────
   // Fires when messages become available (isInitialized + pairs > 0)
@@ -1899,7 +1908,7 @@ export function MessageList({
             {/* Scrolling up loads older messages by itself. At the very top nothing scrolls, so after a page that
                 failed, or in a list too short to scroll, the button asks. It stays in place while a page loads, with
                 its focus. Older rows land below it, so the browser must not hold it in place of the row being read. */}
-            {(isLoadingOlder || (hasOlderMessages && messagePairs.length > 0)) && (
+            {showsOlderRow && (
               <Flex
                 align="center"
                 justify="center"

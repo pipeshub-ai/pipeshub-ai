@@ -859,6 +859,35 @@ describe('MessageList — scrolling', () => {
       expect(loadOlder).toHaveBeenCalledTimes(2);
     });
 
+    it('keeps the button in place after the last page until its rows are in the list, then hands on its focus', () => {
+      heightFromRows(600);
+      thread.messages = TWO_TURNS;
+      const slotId = openConversation('conv-1', { ...pagination(1), messages: TWO_TURNS as never });
+      const { rerender } = render(<MessageList />);
+      settle();
+      const button = () => screen.queryByRole('button', { name: 'Load older messages' });
+      act(() => button()!.focus());
+
+      // The slot has the page; the list's rows follow a commit later.
+      const all = [...page(2), ...TWO_TURNS];
+      act(() => useChatStore.getState().updateSlot(slotId, { ...pagination(2, false), messages: all as never }));
+      expect(button()).not.toBeNull();
+
+      thread.messages = all;
+      act(() => rerender(<MessageList />));
+      expect(button()).toBeNull();
+      expect(document.activeElement).toBe(scroller());
+    });
+
+    it('takes the button away at once when the last page adds no row', () => {
+      thread.messages = TWO_TURNS;
+      const slotId = openConversation('conv-1', { ...pagination(1), messages: TWO_TURNS as never });
+      render(<MessageList />);
+      settle();
+      act(() => useChatStore.getState().updateSlot(slotId, pagination(2, false)));
+      expect(screen.queryByRole('button', { name: 'Load older messages' })).toBeNull();
+    });
+
     it('tells a screen reader that a page failed, and nothing when one lands', () => {
       const failed = "Couldn't load older messages. Try again.";
       const loading = (currentPage: number) => ({
