@@ -46,8 +46,9 @@ MAX_VALUE_PASSES = 4
 
 
 def assign_chunks(keys: Iterable[str], assigned: Mapping[str, int]) -> dict[str, int]:
-    """The chunk of every key: ``assigned`` (a key's chunk from an earlier save) is kept; a new key goes to the last
-    chunk with room, then to a new chunk, up to ``MAX_VALUE_PASSES``. A key that fits nowhere is left out."""
+    """The chunk of every key: ``assigned`` (a key's chunk from an earlier save) is kept; a new key goes to the lowest
+    chunk with room, up to ``MAX_VALUE_PASSES``. A key that fits nowhere is left out. Lowest, because chunk 1 rides the
+    sync's own list request: a place there costs no request of its own."""
     out: dict[str, int] = {}
     sizes: dict[int, int] = {}
     ordered = list(dict.fromkeys(keys))
@@ -59,9 +60,8 @@ def assign_chunks(keys: Iterable[str], assigned: Mapping[str, int]) -> dict[str,
     for key in ordered:
         if key in out:
             continue
-        last = max(sizes, default=1)
-        chunk = last if sizes.get(last, 0) < CHUNK_SIZE else last + 1
-        if chunk > MAX_VALUE_PASSES:
+        chunk = next((c for c in range(1, MAX_VALUE_PASSES + 1) if sizes.get(c, 0) < CHUNK_SIZE), None)
+        if chunk is None:
             continue
         out[key] = chunk
         sizes[chunk] = sizes.get(chunk, 0) + 1

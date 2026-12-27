@@ -1,18 +1,25 @@
-"""Jira Cloud writes values chunk 1 as connector claims after each batch's upsert, and the coverage of its keys."""
+"""Jira Cloud writes values chunk 1 as connector claims after each batch's upsert, reads the later chunks in a values
+pass beside the sync, and records the coverage of its keys."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from array import array
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
 from app.config.constants.arangodb import Connectors, OriginTypes
+from app.connectors.sources.atlassian.core.read_outcome import JiraReadError
 from app.connectors.sources.atlassian.jira.custom_attributes import (
     MAX_FETCHED_ATTRIBUTES,
 )
+from app.connectors.sources.atlassian.jira_cloud import connector as jira_module
+from app.connectors.sources.atlassian.jira_cloud.connector import ValuesPageUnreadable
 from app.models import entities
 from app.models.entities import RecordType, TicketRecord
 from app.modules.attributes import coverage as cov
@@ -319,3 +326,129 @@ async def test_a_stored_issue_rewritten_by_a_close_keeps_the_version_its_claims_
     written = processor.on_new_records.await_args.args[0][0][0]
     assert written.source_updated_at == 0
     assert written.to_arango_base_record()["sourceVersion"] == 42
+
+
+# ---- values chunks past the first -------------------------------------------------------------------------------------
+
+
+def _wide_fields(extra: int = 3) -> list[dict[str, Any]]:
+    return [{"id": f"customfield_{20000 + i}", "name": f"Field {i}", "custom": True,
+             "schema": {"type": "number", "custom": _CT_FLOAT}} for i in range(MAX_FETCHED_ATTRIBUTES + extra)]
+
+
+async def _wide_connector() -> Any:  # noqa: ANN401
+    connector = _connector(_make_mock_response(200, _wide_fields()))
+    await connector._load_attribute_fields()
+    connector.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock()
+    return connector
+
+
+def _issue_ticket(issue_id: str) -> TicketRecord:
+    return _ticket(f"rec-{issue_id}", {}).model_copy(update={"external_record_id": issue_id})
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_the_issue_search_asks_for_chunk_one_and_the_later_chunk_keeps_its_fields() -> None:
+    connector = await _wide_connector()
+    chunks = {d.key: d.values_chunk for d in connector._attribute_definitions}
+    assert set(chunks.values()) == {1, 2}
+    assert {d.key for d in connector._attribute_fields.values()} == {k for k, c in chunks.items() if c == 1}
+    # Read again next sync, with a field added ahead of the others: every key keeps its stored chunk.
+    connector.data_source.get_fields = AsyncMock(return_value=_make_mock_response(200, [
+        {"id": "customfield_10001", "name": "New", "custom": True, "schema": {"type": "number", "custom": _CT_FLOAT}},
+        *_wide_fields()]))
+    await connector._load_attribute_fields()
+    again = {d.key: d.values_chunk for d in connector._attribute_definitions}
+    assert {k: again[k] for k in chunks} == chunks
+    assert again["conn-jira-cov/customfield_10001"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_a_values_pass_page_asks_jira_for_its_chunks_fields_of_the_issues_the_sync_wrote() -> None:
+    connector = await _wide_connector()
+    await connector._write_values_chunk_one([_issue_ticket("10001"), _issue_ticket("10002"), _issue_ticket("10003")])
+    assert list(connector._values_pass_ids) == [10001, 10002, 10003]
+    later = [d for d in connector._attribute_definitions if d.values_chunk == 2]
+    field_id = later[0].key.rsplit("/", 1)[1]
+    connector._search_issues_with_retry = AsyncMock(return_value=_make_mock_response(200, {"issues": [
+        {"id": "10001", "fields": {"updated": "2024-01-20T00:00:00.000+0000", field_id: 3}},
+        {"id": "10003", "fields": {"updated": "2024-01-20T00:00:00.000+0000"}},
+        {"id": "10002", "fields": {}},  # no version to stamp: not written
+    ]}))
+    stored = {"10001": SimpleNamespace(id="rec-10001"), "10002": SimpleNamespace(id="rec-10002"),
+              "10003": SimpleNamespace(id="rec-10003")}
+    graph = connector.data_entities_processor.data_store_provider.graph_provider
+    graph.get_records_by_connector_external_ids = AsyncMock(return_value=stored)
+    fetch = connector._values_page_fetcher(connector._values_pass_ids, later)
+    reads, cursor = await fetch(None)
+    assert cursor is None
+    kwargs = connector._search_issues_with_retry.await_args.kwargs
+    assert kwargs["jql"] == "id in (10001,10002,10003) ORDER BY id ASC"
+    assert set(kwargs["fields"]) == {d.key.rsplit("/", 1)[1] for d in later} | {"updated"}
+    assert [(r.record_id, dict(r.values), r.read_at) for r in reads] == [
+        ("rec-10001", {later[0].key: 3}, READ_AT), ("rec-10003", {}, READ_AT)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_a_partial_or_failed_values_page_raises_and_is_never_read_as_empty() -> None:
+    connector = await _wide_connector()
+    later = [d for d in connector._attribute_definitions if d.values_chunk == 2]
+    fetch = connector._values_page_fetcher(array("q", [10001]), later)
+    connector._search_issues_with_retry = AsyncMock(return_value=_make_mock_response(200, {
+        "issues": [], "warnings": ["truncated"]}))
+    with pytest.raises(ValuesPageUnreadable):
+        await fetch(None)
+    connector._search_issues_with_retry = AsyncMock(return_value=_make_mock_response(503, {}))
+    with pytest.raises(JiraReadError):
+        await fetch(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_no_ids_are_kept_and_no_pass_starts_while_every_field_fits_in_chunk_one() -> None:
+    connector = await _loaded()
+    await connector._write_values_chunk_one([_issue_ticket("10001")])
+    assert len(connector._values_pass_ids) == 0
+    connector._start_values_passes(complete=True)
+    assert connector._values_passes is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_the_values_passes_run_beside_the_sync_and_a_stop_cancels_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = await _wide_connector()
+    await connector._write_values_chunk_one([_issue_ticket("10001")])
+    started, seen = asyncio.Event(), {}
+
+    async def passes(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        seen.update(kwargs, connector_id=args[3])
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(jira_module, "run_values_passes", passes)
+    connector._start_values_passes(complete=True)
+    task = connector._values_passes
+    assert task is not None and len(connector._values_pass_ids) == 0, "the next sync collects its own ids"
+    await started.wait()
+    assert (seen["connector_id"], seen["complete"]) == ("conn-jira-cov", True)
+    await connector._stop_values_passes()
+    assert task.cancelled() and connector._values_passes is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_the_sync_waits_for_finished_passes_and_a_bug_in_them_does_not_fail_it(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    connector = await _wide_connector()
+    await connector._write_values_chunk_one([_issue_ticket("10001")])
+
+    async def broken(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(jira_module, "run_values_passes", broken)
+    connector._start_values_passes(complete=False)
+    await connector._join_values_passes()
+    assert connector._values_passes is None

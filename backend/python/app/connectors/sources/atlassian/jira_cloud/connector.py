@@ -1,12 +1,14 @@
 """Jira Cloud Connector Implementation"""
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import random
 import re
+from array import array
 from collections import Counter, defaultdict
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import datetime, timedelta, timezone, tzinfo
 from html import escape as html_escape
@@ -43,6 +45,12 @@ from app.connectors.core.attributes.kit import (
     NotAList,
     NotObjects,
     read_definitions,
+    source_field_id,
+)
+from app.connectors.core.attributes.values_passes import (
+    FetchPage,
+    later_chunks,
+    run_values_passes,
 )
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
@@ -156,6 +164,7 @@ from app.connectors.sources.atlassian.jira.work_periods import (
 )
 from app.connectors.utils.record_ids import new_record_id
 from app.connectors.utils.value_mapper import ValueMapper, map_relationship_type
+from app.core.org_context import spawn_in_request
 from app.ee.permission_sync.jira_cloud import (
     ATLASSIAN_ADDONS_PROJECT_ROLE,
     JiraCloudPermissionsMixin,
@@ -248,6 +257,8 @@ DEFAULT_MAX_RESULTS: int = 50
 # (and rate-limit pressure) vs the 50 default. Only for issue search — project search stays at
 # 50 (projects are few and light).
 ISSUE_PAGE_SIZE: int = 100
+# Issues a values pass page asks for by id: a full search page, so a chunk costs one call per hundred issues.
+VALUES_PASS_PAGE_SIZE: int = ISSUE_PAGE_SIZE
 BATCH_PROCESSING_SIZE: int = 100
 USER_PAGE_SIZE: int = 50
 GROUP_MEMBER_PAGE_SIZE: int = 50
@@ -382,6 +393,10 @@ def _is_unanswered_user_lookup(status: int, *, bulk_forbidden: bool) -> bool:
     if status in (HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value):
         return not bulk_forbidden
     return is_inconclusive_status(status)
+
+
+class ValuesPageUnreadable(Exception):
+    """A values pass page Jira answered without a full issue list: the chunk is unfinished, never read as empty."""
 
 
 class _ParentLevel(NamedTuple):
@@ -727,9 +742,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._attribute_fields: dict[str, AttributeDefinition] = {}
         # Every custom field registered this sync, including those past the fetched window (their coverage).
         self._attribute_definitions: tuple[AttributeDefinition, ...] = ()
+        # The keys whose values chunk the stored catalog gave them (``DefinitionsPass.carried``).
+        self._attribute_chunks_carried: frozenset[str] = frozenset()
         self._attribute_fields_read = False
         # A chunk-1 claim write failed this sync: its keys are not indexed yet (``_record_attribute_coverage``).
         self._claims_unwritten = False
+        # Jira ids of the issues whose chunk 1 this sync wrote, while later chunks exist: the records their values
+        # passes read (8 bytes an issue). The passes themselves run in ``_values_passes`` beside the sync's tail.
+        self._values_pass_ids: array = array("q")
+        self._values_passes: asyncio.Task | None = None
         self._scheme_members: dict[str, tuple[bool, dict[str, list[dict[str, Any]]]]] = {}
         # Project key -> its Browse holders that name people per issue; absent when unread.
         self._browse_issue_holders: dict[str, list[dict[str, Any]]] = {}
@@ -1323,7 +1344,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             last_sync_time = await self._get_issues_sync_checkpoint()
             sync_stats = await self._sync_all_project_issues(projects, jira_users, last_sync_time)
             failed_issue_projects = set(sync_stats.get("failed_project_keys") or [])
-            await self._record_attribute_coverage(projects, sync_stats)
+            complete = await self._record_attribute_coverage(projects, sync_stats)
+            self._start_values_passes(complete=complete)
             await self._update_issues_sync_checkpoint(sync_stats, len(projects))
             await self._handle_issue_deletions(
                 last_sync_time,
@@ -1346,6 +1368,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 | (sync_stats.get("leveled_reread_project_ids") or set()),
             )
             await self._people_to_reread_handed_on(sync_stats, swept=swept)
+            await self._join_values_passes()
 
             # 9. Outcome: notify when any project failed issue sync (include keys)
             failed_keys = sync_stats.get("failed_project_keys") or []
@@ -1416,6 +1439,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         else:
             note_token_accepted(self)
         finally:
+            await self._stop_values_passes()
             self._app_roles_mapping = None
             self._synced_project_keys = None
 
@@ -3953,6 +3977,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._parent_level_failures = set()
         self._sprints_seen.clear()
         self._claims_unwritten = False
+        self._values_pass_ids = array("q")
 
         self.progress.set_units("project", 0, len(projects))
         for project, _ in projects:
@@ -4832,6 +4857,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         attributes for this run, never failed."""
         self._attribute_fields = {}
         self._attribute_definitions = ()
+        self._attribute_chunks_carried = frozenset()
         self._attribute_fields_read = False
         try:
             response = await self._call_with_retry(lambda ds: ds.get_fields(), ctx="reading the field list")
@@ -4868,6 +4894,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         fetched = list(found.fetched.values())
         self._attribute_fields = dict(found.fetched)
         self._attribute_definitions = found.definitions
+        self._attribute_chunks_carried = found.carried
         self._attribute_fields_read = True
         self.logger.info("Jira custom fields: %d registered, %d asked for with every issue",
                          len(definitions), len(fetched))
@@ -4899,12 +4926,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             for r in tickets:
                 self._settle_after_dependents.pop(r.external_record_id, None)
                 self._issues_to_retry.add(r.external_record_id)
+        elif later_chunks(self._attribute_definitions):
+            self._values_pass_ids.extend(int(r.external_record_id) for r in tickets if r.external_record_id.isdigit())
 
-    async def _record_attribute_coverage(self, projects: list, sync_stats: dict[str, Any]) -> None:
+    async def _record_attribute_coverage(self, projects: list, sync_stats: dict[str, Any]) -> bool:
         """Chunk 1's keys are indexed once one sync read every project's issues in full with the values asked for and wrote
-        every one of their chunk-1 claims; until then they are building, as every key past chunk 1 is."""
+        every one of their chunk-1 claims; until then they are building, as every key past chunk 1 is until its values
+        pass finishes. Answers whether this sync was such a complete read, which the values passes also need."""
         if not self._writes_claims():
-            return
+            return False
         project_ids = {str(group.external_group_id) for group, _ in projects}
         full = {str(p) for p in sync_stats.get("full_sync_project_ids") or ()}
         # A pass with issue build failures or a partial search returns normally, and a new project's still counts
@@ -4914,7 +4944,75 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         await self._attribute_kit().record_coverage(
             self.config_service, self.data_entities_processor.org_id,
             self._attribute_definitions, self._attribute_fields.values(), complete=complete, log=self.logger,
+            carried=self._attribute_chunks_carried,
         )
+        return complete
+
+    def _start_values_passes(self, *, complete: bool) -> None:
+        """Read the later values chunks of the issues this sync wrote chunk 1 for, in a task beside the rest of the
+        sync: their first values are already written, so nothing waits for these. The task is the sync's: a stop or a
+        lost lease cancels the sync and ``_stop_values_passes`` cancels it with it."""
+        ids, self._values_pass_ids = self._values_pass_ids, array("q")
+        if not ids or not self._writes_claims() or not later_chunks(self._attribute_definitions):
+            return
+        self._values_passes = spawn_in_request(run_values_passes(
+            self.data_entities_processor.data_store_provider.graph_provider, self.config_service,
+            self.data_entities_processor.org_id, self.connector_id, self._attribute_definitions,
+            lambda chunk, defs: self._values_page_fetcher(ids, defs),
+            complete=complete, log=self.logger,
+        ), name="jira-values-passes")
+
+    async def _join_values_passes(self) -> None:
+        task, self._values_passes = self._values_passes, None
+        if task is not None:
+            # The passes log and swallow their own failures; anything else is a bug that must not fail the sync.
+            with contextlib.suppress(Exception):
+                await task
+
+    async def _stop_values_passes(self) -> None:
+        task, self._values_passes = self._values_passes, None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    def _values_page_fetcher(self, ids: array, definitions: Sequence["AttributeDefinition"]) -> FetchPage:
+        """One page of a values pass: up to ``VALUES_PASS_PAGE_SIZE`` of ``ids``, asked for only ``definitions``' fields
+        and ``updated``, the version the values were read at (as chunk 1's). The cursor is the next place in ``ids``. An
+        issue the search no longer returns, or one not stored, is not written."""
+        by_field = {source_field_id(d): d for d in definitions}
+        fields = [*by_field, "updated"]
+        graph = self.data_entities_processor.data_store_provider.graph_provider
+
+        async def fetch(cursor: str | None) -> tuple[list[ChunkRead], str | None]:
+            start = int(cursor or 0)
+            page = ids[start:start + VALUES_PASS_PAGE_SIZE]
+            nxt = start + len(page)
+            following = str(nxt) if nxt < len(ids) else None
+            if not page:
+                return [], None
+            response = await self._search_issues_with_retry(
+                project_key="values pass", jql=f"id in ({','.join(map(str, page))}) ORDER BY id ASC",
+                next_page_token=None, max_results=len(page), fields=fields,
+            )
+            if response.status != HttpStatusCode.OK.value:
+                raise JiraReadError(response.status, f"values pass page: HTTP {response.status}")
+            body = self._safe_json_parse(response, "values pass page")
+            issues = body.get("issues") if isinstance(body, dict) else None
+            if not isinstance(issues, list):
+                raise ValuesPageUnreadable("values pass page: no issue list")
+            if body.get("warnings"):
+                # A partial answer (see the issue pass): the chunk is read again next sync, never taken as empty.
+                raise ValuesPageUnreadable("values pass page: Jira warned the answer may be partial")
+            read = {str(i.get("id")): i.get("fields") or {} for i in issues if isinstance(i, dict) and i.get("id")}
+            stored = await graph.get_records_by_connector_external_ids(self.connector_id, list(read))
+            reads = []
+            for external_id, issue_fields in read.items():
+                record, read_at = stored.get(external_id), self._parse_jira_timestamp(issue_fields.get("updated"))
+                if record is not None and read_at:
+                    reads.append(ChunkRead(record.id, issue_attributes(issue_fields, by_field), read_at))
+            return reads, following
+
+        return fetch
 
     def _attribute_kit(self) -> AttributeKit:
         return jira_attributes.attribute_kit_for(

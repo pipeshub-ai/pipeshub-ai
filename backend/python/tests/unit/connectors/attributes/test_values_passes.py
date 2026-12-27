@@ -1,0 +1,334 @@
+"""Values chunks past the first: stored placement, the background passes that read them, and the coverage they earn.
+
+A key's chunk is stored on its definition and kept by every definitions pass, so the passes read the same keys for
+the same chunk on every sync. A chunk's keys read ``indexed`` only after its pass finished over every record, and only
+the keys that pass asked the source for; a stop, an outage or a spent budget promotes nothing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any
+
+import pytest
+
+from app.connectors.core.attributes import values_passes as vps
+from app.connectors.core.attributes.kit import AttributeKit
+from app.modules.attributes import coverage as cov
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.claims import SOURCE_ATTRIBUTES, VALUES_AS_OF
+from app.modules.attributes.values_pass import CHUNK_SIZE, MAX_VALUE_PASSES, ChunkRead
+from tests.support.catalog_seal_cases import v1_build
+from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.log_capture import assert_text_free, failure_line, logged_line
+from tests.unit.connectors.attributes.fakes import FakeTicketsSource
+from tests.unit.modules.attributes.test_values_pass_and_serialisation import (
+    _Graph,
+    _node,
+)
+
+ORG, CONNECTOR = "org-1", "conn-fake-1"
+LOG = logging.getLogger("values-passes-test")
+
+
+class _Config:
+    def __init__(self) -> None:
+        self.saved: dict[str, Any] = {}
+        self.down = False
+
+    async def get_config(self, key: str, *_: object, **__: object) -> Any:  # noqa: ANN401
+        if self.down:
+            raise ConnectionError("store down 10.0.0.9")
+        return self.saved.get(key)
+
+    async def compare_and_set_config(self, key: str, expected: object, value: object) -> bool:
+        if self.saved.get(key) != expected:
+            return False
+        self.saved[key] = value
+        return True
+
+
+def _field(n: int) -> dict[str, Any]:
+    return {"id": n, "title": f"Field {n}", "type": "integer", "visible_in_portal": True}
+
+
+def _site(count: int, start: int = 1_000) -> list[dict[str, Any]]:
+    return [_field(n) for n in range(start, start + count)]
+
+
+def _placed(found: Any) -> dict[str, int]:  # noqa: ANN401
+    return {d.key: d.values_chunk for d in found.definitions}
+
+
+def _kit() -> AttributeKit:
+    return AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE")
+
+
+# ---- stored placement -----------------------------------------------------------------------------------------------
+
+
+def test_a_field_added_ahead_of_the_window_moves_no_key_out_of_chunk_one() -> None:
+    kit = _kit()
+    first = kit.definitions(_site(CHUNK_SIZE + 10))
+    again = kit.definitions([_field(1), *_site(CHUNK_SIZE + 10)], stored_chunks=_placed(first))
+    before = {d.key: d.values_chunk for d in first.definitions}
+    assert {d.key: d.values_chunk for d in again.definitions if d.key in before} == before
+    assert set(again.fetched) == set(first.fetched), "the list call asks for the same fields"
+    assert next(d for d in again.definitions if d.key == f"{CONNECTOR}/1").values_chunk == 2
+
+
+def test_a_removed_fields_place_in_chunk_one_goes_to_the_next_new_key() -> None:
+    kit = _kit()
+    first = kit.definitions(_site(CHUNK_SIZE + 10))
+    # The first field goes and a new one comes: it takes the free place in chunk 1, which the sync's own request reads.
+    again = kit.definitions([*_site(CHUNK_SIZE + 9, start=1_001), _field(9_999)], stored_chunks=_placed(first))
+    chunks = {d.key: d.values_chunk for d in again.definitions}
+    assert chunks[f"{CONNECTOR}/9999"] == 1
+    assert chunks[f"{CONNECTOR}/{1_000 + CHUNK_SIZE}"] == 2, "a chunk-2 key never moves into chunk 1"
+    assert f"{CONNECTOR}/{1_000 + CHUNK_SIZE}" not in {d.key for d in again.fetched.values()}
+
+
+def test_the_list_call_asks_for_exactly_the_stored_chunk_one() -> None:
+    found = _kit().definitions(_site(CHUNK_SIZE * 2 + 3))
+    assert {d.key for d in found.fetched.values()} == {d.key for d in found.definitions if d.values_chunk == 1}
+    assert {d.values_chunk for d in found.definitions} == {1, 2, 3}
+
+
+def test_keys_past_the_last_chunk_have_no_chunk_and_are_not_fetched() -> None:
+    found = _kit().definitions(_site(CHUNK_SIZE * MAX_VALUE_PASSES + 2))
+    unplaced = [d for d in found.definitions if d.values_chunk == 0]
+    assert len(unplaced) == 2
+    assert cov.plan(found.definitions, set())[unplaced[0].key] == cov.NOT_FETCHED
+
+
+@pytest.mark.asyncio
+async def test_register_keeps_each_keys_stored_chunk_across_saves_and_a_v1_rollback() -> None:
+    config, kit = InMemoryConfigService(), _kit()
+    first = await kit.register(config, ORG, _site(CHUNK_SIZE + 10))  # type: ignore[arg-type]
+    assert first.carried == frozenset(), "nothing was stored before the first save"
+    # A v1-only build rewrites the scope: it stores no chunk, and the generation still holds the placement.
+    await v1_build(config).save_scope(ORG, CONNECTOR, [])
+    again = await kit.register(config, ORG, [_field(1), *_site(CHUNK_SIZE + 10)])  # type: ignore[arg-type]
+    assert {d.key: d.values_chunk for d in again.definitions if d.key in _placed(first)} == _placed(first)
+    assert again.carried == frozenset(_placed(first))
+    saved = await GenerationalCatalogStore(config).stored_chunks(ORG, CONNECTOR)  # type: ignore[arg-type]
+    assert saved == _placed(again)
+
+
+# ---- the passes -----------------------------------------------------------------------------------------------------
+
+
+def _world(records: int = 150) -> _Graph:
+    return _Graph({f"r{i}": _node({}, rev=1) | {"_key": f"r{i}"} for i in range(records)})
+
+
+def _fetcher(records: int = 150, page: int = 100, calls: list | None = None, fail_on: tuple[int, int] | None = None,
+             gate: asyncio.Event | None = None, started: asyncio.Event | None = None) -> vps.PageFetcher:
+    def for_chunk(chunk: int, defs: list) -> vps.FetchPage:
+        async def fetch(cursor: str | None) -> tuple[list[ChunkRead], str | None]:
+            start = int(cursor or 0)
+            if calls is not None:
+                calls.append((chunk, start, tuple(sorted(d.key for d in defs))))
+            if started is not None:
+                started.set()
+            if gate is not None:
+                await gate.wait()
+            if fail_on == (chunk, start):
+                raise ConnectionError("Jira said: issue PROJ-7 for alice@example.com is gone")
+            ids = range(start, min(start + page, records))
+            nxt = start + page
+            return ([ChunkRead(f"r{i}", {d.key: i for d in defs}, 9) for i in ids],
+                    str(nxt) if nxt < records else None)
+
+        return fetch
+
+    return for_chunk
+
+
+async def _baseline(config: _Config, kit: AttributeKit, fields: list[dict[str, Any]]) -> Any:  # noqa: ANN401
+    found = kit.definitions(fields)
+    await kit.record_coverage(config, ORG, found.definitions, found.fetched.values(), complete=True, log=LOG)
+    return found
+
+
+def _keys_of(found: Any, chunk: int) -> set[str]:  # noqa: ANN401
+    return {d.key for d in found.definitions if d.values_chunk == chunk}
+
+
+@pytest.mark.asyncio
+async def test_each_later_chunk_is_read_with_its_own_keys_and_written_to_every_record(
+        caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    config, kit, graph, calls = _Config(), _kit(), _world(), []
+    found = await _baseline(config, kit, _site(CHUNK_SIZE * 2 + 3))
+    out = await vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions, _fetcher(calls=calls),
+                                      complete=True, log=LOG)
+    assert out.finished == [2, 3] and out.unfinished is None
+    assert out.api_calls == 4, "two pages a chunk, one call a page"
+    assert {c[2] for c in calls if c[0] == 2} == {tuple(sorted(_keys_of(found, 2)))}
+    assert {c[2] for c in calls if c[0] == 3} == {tuple(sorted(_keys_of(found, 3)))}
+    node = graph.nodes["r149"]
+    assert json.loads(node[VALUES_AS_OF]) == {"2": 9, "3": 9}
+    assert set(json.loads(node[SOURCE_ATTRIBUTES])) == _keys_of(found, 2) | _keys_of(found, 3)
+    end = logged_line(caplog.records, logging.INFO, "values_pass.run.end")
+    assert (end.finished, end.api_calls, end.promoted) == (2, 4, CHUNK_SIZE + 3)
+
+
+@pytest.mark.asyncio
+async def test_a_finished_pass_of_a_complete_sync_indexes_exactly_the_keys_it_read() -> None:
+    config, kit = _Config(), _kit()
+    fields = _site(CHUNK_SIZE * MAX_VALUE_PASSES + 2)
+    found = await _baseline(config, kit, fields)
+    before = await cov.CoverageStore(config).load(ORG, CONNECTOR)
+    assert {before[k] for k in _keys_of(found, 2)} == {cov.BUILDING}, "no completion is promised before the pass"
+    await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True, log=LOG)
+    after = await cov.CoverageStore(config).load(ORG, CONNECTOR)
+    for chunk in range(1, MAX_VALUE_PASSES + 1):
+        assert {after[k] for k in _keys_of(found, chunk)} == {cov.INDEXED}, chunk
+    assert {after[k] for k in _keys_of(found, 0)} == {cov.NOT_FETCHED}
+
+
+@pytest.mark.asyncio
+async def test_a_pass_over_an_incomplete_sync_writes_values_but_promotes_nothing() -> None:
+    config, kit, graph = _Config(), _kit(), _world()
+    found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
+    out = await vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=False,
+                                      log=LOG)
+    assert out.finished == [2] and out.promoted == 0
+    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9}
+    state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
+    assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
+
+
+@pytest.mark.asyncio
+async def test_an_outage_mid_pass_is_logged_once_and_never_read_as_no_values(caplog: pytest.LogCaptureFixture) -> None:
+    config, kit = _Config(), _kit()
+    found = await _baseline(config, kit, _site(CHUNK_SIZE * 2 + 3))
+    out = await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions,
+                                      _fetcher(fail_on=(3, 100)), complete=True, log=LOG)
+    assert out.finished == [2] and out.unfinished == 3
+    state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
+    assert {state[k] for k in _keys_of(found, 2)} == {cov.INDEXED}, "the chunk that finished is promoted"
+    assert {state[k] for k in _keys_of(found, 3)} == {cov.BUILDING}, "the chunk the outage cut short is not"
+    fields = failure_line(caplog.records, "values_pass.failed", "unavailable", logging.WARNING,
+                          "alice@example.com", "PROJ-7", handler="run_values_passes")
+    assert (fields["connector_id"], fields["chunk"]) == (CONNECTOR, 3)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_mid_pass_cancels_it_and_promotes_nothing() -> None:
+    config, kit, graph = _Config(), _kit(), _world()
+    found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
+    gate, started = asyncio.Event(), asyncio.Event()
+    task = asyncio.create_task(vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions,
+                                                     _fetcher(gate=gate, started=started), complete=True, log=LOG))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
+    assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
+    assert VALUES_AS_OF not in graph.nodes["r0"]
+
+
+@pytest.mark.asyncio
+async def test_a_spent_call_budget_leaves_the_chunk_unfinished(caplog: pytest.LogCaptureFixture) -> None:
+    config, kit = _Config(), _kit()
+    found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
+    out = await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True,
+                                      log=LOG, max_calls=1)
+    assert (out.finished, out.unfinished, out.api_calls, out.promoted) == ([], 2, 1, 0)
+    logged_line(caplog.records, logging.WARNING, "values_pass.budget_spent")
+    state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
+    assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
+
+
+@pytest.mark.asyncio
+async def test_a_coverage_store_outage_after_the_pass_is_logged_and_promotes_nothing(
+        caplog: pytest.LogCaptureFixture) -> None:
+    config, kit = _Config(), _kit()
+    found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
+    config.down = True
+    out = await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True,
+                                      log=LOG)
+    assert out.finished == [2] and out.promoted == 0
+    failure_line(caplog.records, "values_pass.coverage_failed", "unavailable", logging.WARNING, "10.0.0.9",
+                 handler="_promote")
+    config.down = False
+    state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
+    assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
+
+
+@pytest.mark.asyncio
+async def test_a_connector_with_one_chunk_runs_no_pass() -> None:
+    config, kit, calls = _Config(), _kit(), []
+    found = await _baseline(config, kit, _site(10))
+    out = await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(calls=calls),
+                                      complete=True, log=LOG)
+    assert (out.finished, out.api_calls, calls) == ([], 0, [])
+
+
+@pytest.mark.asyncio
+async def test_a_later_chunks_indexed_keys_stay_indexed_through_the_next_syncs_chunk_one_pass() -> None:
+    # The next sync stamps chunk 1 only: chunk 2's stamps still say which records hold its current values.
+    config, kit = _Config(), _kit()
+    fields = _site(CHUNK_SIZE + 3)
+    found = await _baseline(config, kit, fields)
+    await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True, log=LOG)
+    again = kit.definitions(fields, stored_chunks=_placed(found))
+    for complete in (False, True):
+        await kit.record_coverage(config, ORG, again.definitions, again.fetched.values(), complete=complete, log=LOG,
+                                  carried=again.carried)
+        state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
+        assert {state[k] for k in _keys_of(found, 2)} == {cov.INDEXED}, complete
+
+
+@pytest.mark.asyncio
+async def test_a_key_new_to_a_finished_later_chunk_is_building_until_its_pass_reads_it() -> None:
+    config, kit = _Config(), _kit()
+    fields = _site(CHUNK_SIZE + 3)
+    found = await _baseline(config, kit, fields)
+    await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True, log=LOG)
+    again = kit.definitions([*fields, _field(9_999)], stored_chunks=_placed(found))
+    newcomer = f"{CONNECTOR}/9999"
+    assert next(d for d in again.definitions if d.key == newcomer).values_chunk == 2
+    await kit.record_coverage(config, ORG, again.definitions, again.fetched.values(), complete=True, log=LOG,
+                              carried=again.carried)
+    state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
+    assert state[newcomer] == cov.BUILDING
+    assert {state[k] for k in _keys_of(found, 2)} == {cov.INDEXED}
+    await vps.run_values_passes(_world(), config, ORG, CONNECTOR, again.definitions, _fetcher(), complete=True, log=LOG)
+    assert (await cov.CoverageStore(config).load(ORG, CONNECTOR))[newcomer] == cov.INDEXED
+
+
+@pytest.mark.asyncio
+async def test_a_key_placed_in_a_later_chunk_by_this_pass_does_not_keep_the_indexed_it_had_in_chunk_one() -> None:
+    # A scope stored before chunks were stored has none: a field added ahead in the same sync places the last field
+    # of the old window in chunk 2. Its records were read with chunk 1, never with chunk 2: it is building.
+    config, kit = _Config(), _kit()
+    fields = _site(CHUNK_SIZE)
+    await _baseline(config, kit, fields)
+    again = kit.definitions([_field(1), *fields], stored_chunks={})
+    last = f"{CONNECTOR}/{1_000 + CHUNK_SIZE - 1}"
+    assert next(d for d in again.definitions if d.key == last).values_chunk == 2 and last not in again.carried
+    await kit.record_coverage(config, ORG, again.definitions, again.fetched.values(), complete=True, log=LOG,
+                              carried=again.carried)
+    assert (await cov.CoverageStore(config).load(ORG, CONNECTOR))[last] == cov.BUILDING
+
+
+def test_the_lifecycle_lines_carry_ids_and_counts_only(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    async def run() -> None:
+        config, kit = _Config(), _kit()
+        found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
+        await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True,
+                                    log=LOG)
+
+    asyncio.run(run())
+    lines = [r for r in caplog.records if r.getMessage().startswith("values_pass.")]
+    assert {r.getMessage() for r in lines} >= {"values_pass.run.start", "values_pass.chunk.end", "values_pass.pass.end",
+                                              "values_pass.run.end"}
+    assert_text_free(lines, "Field 1500", f"{CONNECTOR}/1500")
