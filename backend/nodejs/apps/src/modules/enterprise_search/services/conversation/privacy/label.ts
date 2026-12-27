@@ -433,7 +433,7 @@ export function withoutLabelFields<T>(row: T): T {
   if (!LABEL_ROW_FIELDS.some((field) => field in fields)) return row;
   // Copied whole first: a field under a symbol (`PART_AUTHOR`) is kept.
   const out: Plain = { ...fields };
-  for (const field of LABEL_ROW_FIELDS) delete out[field];
+  for (const field of LABEL_ROW_FIELDS) Reflect.deleteProperty(out, field);
   return out as T;
 }
 
