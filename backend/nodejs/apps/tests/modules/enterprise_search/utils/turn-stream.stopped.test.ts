@@ -294,7 +294,7 @@ describe('a stopped run keeps what it streamed', () => {
         expect(run.answer()).to.deep.include({
           status: 'stopped',
           content: 'The launch moved',
-          sourcesRead: { recordIds: ['rec-agent'], complete: false, asAgent: true },
+          sourcesRead: { recordIds: ['rec-agent'], complete: false, asAgent: true, memories: false },
         })
         expect(run.res.body).to.include('3 blocks')
         expect(run.res.body).to.not.include('rec-agent')

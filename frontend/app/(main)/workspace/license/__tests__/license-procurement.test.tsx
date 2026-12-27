@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { SWRConfig } from 'swr';
 import { AxiosError, AxiosHeaders } from 'axios';
@@ -75,6 +75,7 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   hadPurchasedKey: false,
   upgradeGrace: null,
   seatLimit: null,
+  installId: null,
   ...over,
 });
 
@@ -464,6 +465,25 @@ describe('License page: buying', () => {
     }
   });
 
+  it('says who to write to for a key not billed by card, and offers Buy only in its grace', async () => {
+    for (const [status, named] of [
+      ['active', false],
+      ['active', true],
+      ['grace', true],
+    ] as const) {
+      // Billing is asked only about a key that names an install.
+      if (named) api.subscription.mockRejectedValue(refusal('license_not_found'));
+      else api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
+      api.getStatus.mockResolvedValue(view({ status, license: license({ type: 'pro' }) }));
+      renderPage();
+      expect(await screen.findByText(/isn't billed by card.*sales@pipeshub\.com/)).toBeTruthy();
+      expect(screen.queryByText(/try again later/)).toBeNull();
+      if (status === 'grace') expect(await screen.findByRole('button', { name: 'Buy' })).toBeTruthy();
+      else expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
+      cleanup();
+    }
+  });
+
   it("keeps Buy hidden for a new key whose subscription can't be read, after the old key's subscription ended", async () => {
     const graceOf = (licenseId: string) => view({ status: 'grace', license: license({ type: 'pro', licenseId }) });
     api.getStatus.mockResolvedValue(graceOf('lic-1'));
@@ -651,8 +671,17 @@ describe('License page: the subscription', () => {
     await screen.findByText(/Renews on/);
     expect((screen.getByRole('button', { name: 'Change seats' }) as HTMLButtonElement).disabled).toBe(true);
     type('Number of users', '30');
+    // More seats are charged at once: nothing happens until that is confirmed.
     click('Change seats');
+    const dialog = await screen.findByRole('alertdialog', { name: 'Change to 30 users?' });
+    expect(dialog.textContent).toMatch(/Users you pay for today: 25\..*charged to your saved payment method now/);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(api.changeSeats).not.toHaveBeenCalled();
+    click('Change seats');
+    click('Change and pay');
     await waitFor(() => expect(api.changeSeats).toHaveBeenCalledWith(30));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Seats changed.' }));
   });
 

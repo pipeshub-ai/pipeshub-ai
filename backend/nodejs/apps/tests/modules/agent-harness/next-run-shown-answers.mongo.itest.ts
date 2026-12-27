@@ -14,9 +14,12 @@ import { InMemoryRecordReadAccess } from '../../../src/modules/agent-harness/ada
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
 import { SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
 import type { HarnessRun, RunInputSnapshot } from '../../../src/modules/agent-harness/domain/execution';
+import { countedAnswers } from '../../../src/modules/enterprise_search/adapters/shown-answers';
 import { getConversationById } from '../../../src/modules/enterprise_search/controller/es_controller';
+import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import { resetVisibility } from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { senderHistoryCheck } from '../../../src/modules/enterprise_search/utils/own-answers';
+import { configureHeldSources } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { ProjectService } from '../../../src/modules/projects/services/project.service';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { asRequestUser } from '../../helpers/request-org-context';
@@ -67,6 +70,7 @@ describe("a person's next run is given only the answers their chat shows them", 
   beforeEach(async () => {
     await resetHarnessMongo();
     resetVisibility();
+    configureHeldSources(undefined, async () => false);
     clock = contractClock();
     backend = mongoCollaboratorBackend(clock);
     records = new InMemoryRecordReadAccess();
@@ -98,6 +102,7 @@ describe("a person's next run is given only the answers their chat shows them", 
   afterEach(() => {
     sinon.restore();
     registerUpstreams({});
+    configureHeldSources(undefined);
     resetVisibility();
   });
 
@@ -111,6 +116,7 @@ describe("a person's next run is given only the answers their chat shows them", 
       roles: backend.roles,
       collaboratorTurns: { enabled: async () => true },
       turnLabels: new SharedCitationService(records),
+      countedAnswers,
       senderHistory: () => (query) =>
         asRequestUser({ orgId, userId: query.actorId }, () => senderHistoryCheck(() => appConfig)(query)),
     }).submit({
@@ -216,4 +222,42 @@ describe("a person's next run is given only the answers their chat shows them", 
       expect(await givenToBob(sessionId)).to.deep.equal([first]);
     });
   }
+
+  describe('a run with other rows beside its answer is given only where the chat shows each of its answers', () => {
+    /** Stored right after what `runId` wrote, with its fields. */
+    const beside = async (runId: string, rows: object[]): Promise<void> => {
+      const last = (await ChatSessionMessage.findOne({ runId, messageType: 'bot_response' }).lean()) as unknown as { _id: unknown; seq: number };
+      const { _id, seq, ...fields } = last;
+      await ChatSessionMessage.collection.insertMany(
+        rows.map((row, i) => ({ ...fields, _id: new Types.ObjectId(), seq: seq + (i + 1) / 10, ...row })) as never,
+      );
+    };
+    const noAnswer = { label: null, sourcesRead: null, sourcesGiven: null };
+
+    for (const canOpen of [true, false])
+      it(`two answers, the second after a file they ${canOpen ? 'can' : "can't"} open: ${canOpen ? 'given' : 'not given'}`, async () => {
+        const { sessionId, first, second } = await chat({});
+        await beside(second, [
+          { ...noAnswer, messageType: 'user_query', content: 'and this file?', attachments: WITH_A_FILE.attachments },
+          { messageType: 'bot_response', content: 'after the file' },
+        ]);
+        if (canOpen) open = [SOURCE];
+        expect(await shownToBob(sessionId)).to.deep.equal(['first', 'second', ...(canOpen ? ['after the file'] : [])]);
+        expect(await givenToBob(sessionId)).to.have.members(canOpen ? [first, second] : [first]);
+      });
+
+    for (const canOpen of [true, false])
+      it(`a card, and an answer from before one said what it was given, after one they ${canOpen ? 'can' : "can't"} read: ${canOpen ? 'given' : 'not given'}`, async () => {
+        const { sessionId, first, second } = await chat(WITH_A_PICK);
+        const third = (await send(alice, sessionId)).run;
+        await answer(third, 'third');
+        await ChatSessionMessage.collection.updateMany({ runId: third.runId }, { $unset: { sourcesGiven: 1 } } as never);
+        await beside(third.runId, [
+          { ...noAnswer, messageType: 'tool_call', content: '', tools: [{ toolName: 'ask_user_question', toolResult: 'Which?' }] },
+        ]);
+        if (canOpen) open = [SOURCE];
+        expect(await shownToBob(sessionId)).to.deep.equal(canOpen ? ['first', 'second', 'third'] : ['first']);
+        expect(await givenToBob(sessionId)).to.have.members(canOpen ? [first, second, third.runId] : [first]);
+      });
+  });
 });

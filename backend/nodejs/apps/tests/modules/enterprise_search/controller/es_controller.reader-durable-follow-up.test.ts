@@ -8,6 +8,7 @@ import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/sc
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
+import { configureHeldSources } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 
@@ -186,10 +187,14 @@ const answersOf = (messages: any[]) => messages.filter((m) => m.messageType === 
 const HIDDEN = { redacted: true, reason: 'no_access' }
 
 describe('durable follow-ups that reuse an earlier search without citing it, in a build whose answers carry no label', () => {
-  beforeEach(() => resetVisibility())
+  beforeEach(() => {
+    resetVisibility()
+    configureHeldSources(undefined, async () => false)
+  })
   afterEach(() => {
     sinon.restore()
     resetVisibility()
+    configureHeldSources(undefined)
   })
 
   it('are hidden from a reader the earlier answer is hidden from, with no word of it or of any step in their read', async () => {
