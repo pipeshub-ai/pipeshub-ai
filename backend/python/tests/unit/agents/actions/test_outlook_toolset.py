@@ -607,6 +607,15 @@ class TestReplyTools:
         _assert_draft_dropped(ol)
 
     @pytest.mark.asyncio
+    async def test_a_hidden_recipient_counts_as_one(self) -> None:
+        ol = _replying(to=[ANA])
+        draft = ol.client.me_messages_message_create_reply.return_value.data
+        draft["bccRecipients"] = [{"emailAddress": {"address": CY}}]
+        err = _err_tuple(await ol.reply_to_message("MSG1", "Thanks", [ANA]))
+        assert CY in err["error"]
+        _assert_draft_dropped(ol)
+
+    @pytest.mark.asyncio
     async def test_a_reply_that_only_goes_back_to_its_sender_is_not_sent(self) -> None:
         """Asked to answer "as the shared mailbox", the assistant replied to the person's own sent mail: from them, to
         them, and reported as done."""
@@ -655,8 +664,9 @@ class TestReplyTools:
         ol = _build_outlook()
         ol.client = OutlookCalendarContactsDataSource.__new__(OutlookCalendarContactsDataSource)
         ol.client.client = graph = MagicMock()
-        message = graph.me.messages.by_message_id.return_value
-        create = getattr(message, action).post = AsyncMock(return_value=draft)
+        original, message = MagicMock(), MagicMock()
+        graph.me.messages.by_message_id.side_effect = {"MSG1": original, "DRAFT": message}.__getitem__
+        create = getattr(original, action).post = AsyncMock(return_value=draft)
         message.send.post, message.delete = AsyncMock(return_value=None), AsyncMock(return_value=None)
 
         parsed = _ok_tuple(await getattr(ol, tool)("MSG1", "Thanks", [ANA]))

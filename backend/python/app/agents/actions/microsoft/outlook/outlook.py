@@ -956,7 +956,8 @@ class Outlook:
 
         sender = _addresses([draft.get("from") or {}])[0]
         to, cc = _addresses(draft.get("toRecipients")), _addresses(draft.get("ccRecipients"))
-        others = [address for address in [*to, *cc] if address.lower() != sender.lower()]
+        everyone = [*to, *cc, *_addresses(draft.get("bccRecipients"))]
+        others = [address for address in everyone if address.lower() != sender.lower()]
         stated = {address.strip().lower() for address in to_recipients or []} - {sender.lower()}
         problem = None
         if not others:
