@@ -6,7 +6,8 @@ document after about a second, and the mark gave up after six refusals, so the d
 
   docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait arango-graph-it
-  cd backend/python && pytest tests/integration/graph_db/test_delete_during_sync_real_arango.py -m integration
+  cd backend/python && ARANGO_IT_URL=http://localhost:18529 \\
+    pytest tests/integration/graph_db/test_delete_during_sync_real_arango.py -m integration
 """
 from __future__ import annotations
 
