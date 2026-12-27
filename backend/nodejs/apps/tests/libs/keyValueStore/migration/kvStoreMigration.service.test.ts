@@ -345,7 +345,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
           sinon.stub(Date, 'now').callsFake(() => read() - 29_500)
           const result = await service.migrate()
           expect(result.success).to.equal(false)
-          expect(result.error).to.match(/^etcd did not list its keys: .*deadline/i)
+          expect(result.error).to.equal('etcd did not list its keys: no answer within 30 s')
           expect(calls).to.be.greaterThan(0)
         }).timeout(5000)
       })

@@ -93,10 +93,12 @@ async function etcdKeys(etcd: Etcd3): Promise<string[]> {
     .options({ deadline: Date.now() + ETCD_LIST_TIMEOUT_MS })
     .keys()
     .catch((error: unknown) => {
-      throw withCause(
-        new Error(`etcd did not list its keys: ${(error as Error).message}`),
-        error,
-      );
+      // the client's own words are those of its last attempt, which had no time left and blames the name resolution
+      const why =
+        error instanceof GRPCDeadlineExceededError
+          ? `no answer within ${String(ETCD_LIST_TIMEOUT_MS / 1000)} s`
+          : (error as Error).message;
+      throw withCause(new Error(`etcd did not list its keys: ${why}`), error);
     });
   return names.filter((name) => name !== MIGRATION_FLAG_KEY);
 }
