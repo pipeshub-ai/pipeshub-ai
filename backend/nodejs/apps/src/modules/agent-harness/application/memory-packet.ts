@@ -19,6 +19,7 @@ import {
   type PartSpeaker,
 } from '../domain/memory-parts';
 import { indexLive } from '../domain/memory-index';
+import { pinsHistory } from '../domain/admission';
 import { HarnessNotFoundError } from '../domain/errors';
 import type { TurnLabel } from '../domain/turn-labels';
 import type { ExecutionStore } from '../ports/execution-store';
@@ -166,6 +167,8 @@ export class MemoryPacketService {
     keys: readonly string[],
   ): Promise<PacketAnswer> {
     const { run } = subject;
+    // As at admission (`MemoryStep`): a memory could carry what the pinned turns leave out.
+    if (pinsHistory(run)) return { outcome: 'off' };
     const orgId = run.orgId;
     const partitionKey = partitionKeyOf(run.actorId);
     const seq = await read('feed', () =>
