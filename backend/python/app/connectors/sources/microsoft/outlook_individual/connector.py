@@ -84,6 +84,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import note_unread_parts
 from app.connectors.sources.microsoft.common.apps import OutlookIndividualApp
 from app.connectors.sources.microsoft.common.constants import (
     MicrosoftGraphScopes,
@@ -120,6 +121,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     MailThreadRef,
     OutlookFolderInventoryMixin,
     cap_attachment_indexing,
+    cap_mailbox_calls,
     close_graph_client,
     graph_stream_error,
     iter_graph_stream,
@@ -367,6 +369,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         self.indexing_filters: FilterCollection = FilterCollection()
         # What this run skipped after errors, for its one summary notification.
         self._skipped: dict[str, int] = {"folders": 0, "mails": 0}
+        # The picked shared mailboxes Microsoft refused to open this run, named in that notification.
+        self._refused_mailboxes: list[str] = []
 
     async def init(self) -> bool:
         """Initialize the Outlook Personal connector with credentials and Graph client."""
@@ -420,6 +424,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             )
             self.external_client = prefer_immutable_ids(ExternalMSGraphClient(delegated_client, mode=GraphMode.DELEGATED))
             pace_graph_calls(self.external_client, self.resilience)
+            cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
 
             # Create Outlook data source client
             self.external_outlook_client = OutlookCalendarContactsDataSource(self.external_client)
@@ -572,6 +577,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             self._retired_graph_client = self.external_client
             self.external_client = prefer_immutable_ids(ExternalMSGraphClient(delegated_client, mode=GraphMode.DELEGATED))
             pace_graph_calls(self.external_client, self.resilience)
+            cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
             self.external_outlook_client = OutlookCalendarContactsDataSource(self.external_client)
 
         return self.external_outlook_client
@@ -649,6 +655,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             # Set when a folder or mail is skipped after an error; see full_sync_coverage.
             self._full_sync_incomplete = False
             self._skipped = {"shared mailboxes": 0, "folders": 0, "mails": 0}
+            self._refused_mailboxes = []
+            self._changes_to_retry = 0
             self._token_renewal_failed = False
 
             # Get creator as AppUser
@@ -660,8 +668,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             for address in self._shared_mailbox_addresses():
                 await self._process_shared_mailbox(org_id, address)
 
-            self.logger.info("Outlook Personal sync completed successfully")
-            await notify_sync_outcome(self, None, self._skipped)
+            self._log_sync_end("Outlook Personal")
+            await notify_sync_outcome(self, None, self._skipped, self._refused_mailboxes)
 
         except Exception as e:
             await notify_sync_outcome(self, e, self._skipped)
@@ -725,11 +733,12 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         except Exception as e:
             if getattr(self, "_token_renewal_failed", False):
                 raise
-            self._skipped["shared mailboxes"] += 1
             if isinstance(e, _Refused):
+                self._refused_mailboxes.append(address)
                 self.logger.warning(f"A picked shared mailbox is not synced: no access to it, it does not exist, or the "
                                     f"connector was signed in without Mail.Read.Shared (sign in again on its Authorize tab): {e}")
             else:
+                self._skipped["shared mailboxes"] += 1
                 log_skipped_part(self.logger, e, f"A picked shared mailbox was not synced: {e}")
                 self._full_sync_incomplete = True
         finally:
@@ -984,6 +993,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             # A shared mailbox folder whose subfolders the user may not list: they are not read, and
             # the ones stored below it are kept as they are (a full sync does not unlink them).
             self.logger.warning(f"Subfolders of '{parent_folder_name}' are not listed for the user; skipped: {e}")
+            note_unread_parts()
             if self._full_sync_running():
                 # Only the stored subfolders are kept, not the whole run left incomplete. Not this folder:
                 # its own mail is read, so mail gone from it is still removed.
@@ -1541,7 +1551,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
             first_page = True
 
-            async def fetch_page(url: str | None) -> object:
+            async def fetch_page(url: str | None, headers: dict[str, str] | None = None) -> object:
                 nonlocal first_page
                 # After a 401 the page is read again with the renewed token.
                 response = await self._call_graph(lambda client: _mail_call(
@@ -1552,13 +1562,16 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     select=OutlookAPIFields.MESSAGE_SELECT_FIELDS,
                     expand=list(source_metadata().mail_expand()) or None,
                     filter=filter_string,
+                    headers=headers,
                 ))
                 if first_page and _shared_mailbox.get() is not None and not response.success and _no_access(response.error):
                     raise _Refused(f"Delta query failed: {response.error}")
                 first_page = False
                 return response
 
-            async for page_messages, new_delta_link, full_read in read_delta_pages(fetch_page, delta_link, folder_id, self.logger):
+            async for page_messages, new_delta_link, full_read in read_delta_pages(
+                fetch_page, delta_link, folder_id, self.logger, shared_mailbox=_shared_mailbox.get() is not None,
+            ):
                 messages = page_messages
                 # Apply client-side filtering for IS_BEFORE if needed
                 if received_before_dt is not None and messages:
@@ -1699,6 +1712,10 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     is_updated = True
                     self.logger.debug(f"Email {message_id} moved from folder {existing_folder_id} to {current_folder_id}")
 
+                if message.web_link and message.web_link != existing_record.weburl:  # one that could not be read before
+                    metadata_changed = True
+                    is_updated = True
+
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
 
             # Create email record with folder information
@@ -1834,9 +1851,6 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
         attachment_record_id = existing_record.id if existing_record else str(uuid.uuid4())
         revision = attachment.last_modified_date_time.isoformat() if attachment.last_modified_date_time else None
-
-        if not parent_weburl:
-            self.logger.warning(f"No parent weburl found for attachment id {attachment_id}, file name {file_name}, with parent message id {message_id}")
 
         attachment_record = FileRecord(
             id=attachment_record_id,
@@ -2314,6 +2328,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             if not message:
                 self.logger.warning(f"Email {message_id} not found at source, may have been deleted")
                 return None
+            message.web_link = record.weburl  # as the sync linked it (_use_regular_links)
 
             folder_id = record.external_record_group_id or ""
 
@@ -2351,6 +2366,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             if not message:
                 self.logger.warning(f"Parent message {parent_message_id} not found at source")
                 return None
+            message.web_link = record.weburl  # as the sync linked it (_use_regular_links)
 
             attachments = await self._get_message_attachments_external(parent_message_id)
 

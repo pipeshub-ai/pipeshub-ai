@@ -28,7 +28,12 @@ def cypher_live_record(var: str) -> str:
     # `<> true` alone is null for a node without the property, and WHERE drops null. A stored value that is not a
     # boolean is live, as in AQL and SQL. Spelled as equalities: with `coalesce(...) <> true` the planner stops seeking
     # the (externalParentId, connectorId) index for a parent's children (tests/integration/test_parent_lookup_index_e2e.py).
-    return f"({var}.isDeleted IS NULL OR {var}.isDeleted = false OR NOT {var}.isDeleted IN [true, false])"
+    return cypher_live_value(f"{var}.isDeleted")
+
+
+def cypher_live_value(deleted: str) -> str:
+    """``cypher_live_record`` over a value of ``isDeleted`` a statement already read (a projected name)."""
+    return f"({deleted} IS NULL OR {deleted} = false OR NOT {deleted} IN [true, false])"
 
 
 def sql_live_record(alias: str) -> str:
@@ -49,6 +54,23 @@ def indexed_copy_fields(indexing_status: object) -> dict[str, bool]:
     if status == ProgressStatus.EMPTY.value:
         return {HAS_INDEXED_COPY: False}
     return {}
+
+
+def reference_still_stands(
+    reference: Mapping[str, object], new_status: object, virtual_record_id: str | None, run_md5: str | None = None,
+) -> bool:
+    """Whether the copies waiting on ``reference`` may take ``new_status`` and ``virtual_record_id`` from it.
+
+    A caller read both before the store read the reference's checksum, which says who waits. A record sent for indexing
+    again in between has the checksum of its new content while ``virtual_record_id`` still holds the old one. A field
+    the reference does not hold says nothing against it. ``run_md5``, when given, is the checksum of the content the
+    status is about: a run of older content says nothing about the content the reference holds now."""
+    if run_md5 is not None and reference.get("md5Checksum") != run_md5:
+        return False
+    status = getattr(new_status, "value", new_status)
+    if status not in (ProgressStatus.COMPLETED.value, ProgressStatus.EMPTY.value):
+        return True
+    return reference.get("indexingStatus") in (None, status) and reference.get("virtualRecordId") in (None, virtual_record_id)
 
 
 def is_searchable_record(record: Mapping[str, object]) -> bool:

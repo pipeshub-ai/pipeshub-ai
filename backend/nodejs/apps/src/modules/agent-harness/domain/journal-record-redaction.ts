@@ -26,7 +26,10 @@
  *   words (their messages, inputs and answers) stay.
  */
 import { isChatCitation } from '../../../libs/repositories/conversation/citation-fields';
-import { namesGraphRecord } from '../../../libs/repositories/conversation/record-redaction';
+import {
+  namesGraphRecord,
+  withoutNotes,
+} from '../../../libs/repositories/conversation/record-redaction';
 import { canonicalJsonBytes } from '../contracts/canonical-json';
 import { inlineContentRef, parseContentRef } from './run-content';
 
@@ -292,7 +295,7 @@ function redactRecordedCitations(
 
 /**
  * The answer of a run that used a deleted record (the run names one, `inScope`, or the answer cites one), removed whole
- * as a stored answer is (`rowWithoutRecords`): its text, part texts, reasoning and citations go, and `sourceRemoved`
+ * as a stored answer is (`rowWithoutRecords`): its text, part texts, reasoning, citations and notes go, and `sourceRemoved`
  * marks it. Null when it did not use one, or is already removed.
  */
 function redactAnswer(
@@ -316,7 +319,10 @@ function redactAnswer(
     out.reasoning = [];
   if (citations.length > 0) out.citations = [];
   if (data.sourceRemoved !== true) out.sourceRemoved = true;
-  return Object.keys(out).length > 0 ? { ...data, ...out } : null;
+  const kept = withoutNotes(data);
+  return kept !== data || Object.keys(out).length > 0
+    ? { ...kept, ...out }
+    : null;
 }
 
 type InlineRef = { ref: string; hash: string; size: number };

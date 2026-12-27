@@ -31,6 +31,11 @@ class Status(Enum):
     # The embedding model's provider refused the query (a rejected key, an unknown model, input it does not take).
     # Trying the same search again does not fix it.
     EMBEDDING_REFUSED = "embedding_refused"
+    # The embedding model did not answer the query in time (indexing can be keeping it busy). Trying again later fixes it.
+    EMBEDDING_TIMED_OUT = "embedding_timed_out"
+    # The embedding model could not serve the query: its server answered a 5xx (a local model that is not installed is
+    # one) or could not be reached.
+    EMBEDDING_UNAVAILABLE = "embedding_unavailable"
     # The search ran past its deadline (SEARCH_DEADLINE_SECONDS) outside the
     # vector store, and was stopped so its caller hears why instead of timing out.
     SEARCH_TIMED_OUT = "search_timed_out"

@@ -161,7 +161,7 @@ const CONVERSATION_ARGS = {
 };
 /** The janitor's walks, which run with no organisation. */
 const CONVERSATION_CROSS_ORG = ['listPurgeable', 'listRevocationOwed', 'listUndatedDeleted', 'setDeletedAtIfUndated'];
-const PROJECT_ARGS = { create: 0, transferOwner: 0, listPurgeable: 0, purge: 0 };
+const PROJECT_ARGS = { create: 0, transferOwner: 0, listWithLinkedKb: 0, listPurgeable: 0, purge: 0 };
 const mongoLedger = new OrgLedger();
 
 const mongoStore: Store = {

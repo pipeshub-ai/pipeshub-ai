@@ -337,9 +337,9 @@ async def test_the_model_starts_before_the_permit_is_taken_and_within_the_caller
     permits: list[float] = []
 
     @contextlib.asynccontextmanager
-    async def acquire(wait_s: float):  # noqa: ANN202
+    async def acquire(wait_s: float, threads: int):  # noqa: ANN202
         permits.append(wait_s)
-        yield
+        yield threads
 
     meta = ts.TableRequestMeta.model_validate({"v": 1, "tables": [
         {"id": "p1:b0", "image": "c0", "scale_factor": 1.0, "page_w": 100.0, "page_h": 100.0, "table_bbox": [0, 0, 8, 6], "cap": 10,
@@ -517,7 +517,7 @@ async def test_a_child_that_ends_before_the_permit_is_started_again_without_it()
     entries = {"n": 0}
 
     @contextlib.asynccontextmanager
-    async def acquire(_wait_s: float):  # noqa: ANN202
+    async def acquire(_wait_s: float, threads: int):  # noqa: ANN202
         entries["n"] += 1
         if entries["n"] == 1:
             proc = s._proc
@@ -526,7 +526,7 @@ async def test_a_child_that_ends_before_the_permit_is_started_again_without_it()
             await asyncio.wait_for(proc.wait(), 10)
         held["v"] = True
         try:
-            yield
+            yield threads
         finally:
             held["v"] = False
 

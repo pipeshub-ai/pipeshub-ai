@@ -13,6 +13,7 @@ import {
   useConversationExtensions,
 } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
 import {
+  ANSWER_DELETED,
   ANSWER_LOST,
   ANSWER_UNCONFIRMED,
   newReadable,
@@ -25,8 +26,8 @@ import {
 
 /**
  * A run that failed after it answered an added message keeps that answer on its error row, which has no citations. Its
- * asker reads the kept answer while they can read what the run read, as they read a finished answer while they can
- * read what it cites; what the run failed with is always theirs.
+ * asker reads the row while they can read what the run read, as any answer of theirs that shows no source. A list of
+ * reads that is not complete withholds only the kept answers.
  */
 
 const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa';
@@ -56,6 +57,7 @@ const row = (over: Record<string, unknown> = {}): Row => ({
   requestedBy: DANA,
   citations: [],
   sourcesRead: { recordIds: ['r-1', 'r-2'], complete: true },
+  sourcesGiven: undefined,
   parts: [
     { type: 'text', content: 'Carol earns 185k.', keptAnswer: true },
     { type: 'user_input', content: 'And Bob?', messageSeq: 1 } as never,
@@ -66,6 +68,29 @@ const row = (over: Record<string, unknown> = {}): Row => ({
 const own = async (a: Row, known: Readable, opts: Record<string, unknown> = {}): Promise<Row> =>
   (await redactMessagesFor(undefined as never, viewerOf(DANA, ORG), [question, a], () => DANA, { known, ...opts }))[1] as Row;
 const texts = (r: Row): unknown[] => (r.parts ?? []).map((p) => (p as { content?: unknown }).content);
+
+describe("an answer to another person's question, by its reader's own run", () => {
+  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never));
+  afterEach(() => {
+    setConversationRepository();
+    sinon.restore();
+  });
+
+  it('is shown though a source only the question picked could not be checked, and only while all that it read is open', async () => {
+    const CARL = 'c00000000000000000000001';
+    const asked: Row = { ...question, authorUserId: CARL, appliedFilters: { apps: [], kb: [{ id: 'kb-1', name: 'Plans' }] } };
+    const answered: Row = { _id: 'a2', sessionId: CHAT, seq: 2, messageType: 'bot_response', content: 'Twenty days.', requestedBy: DANA, inReplyTo: 'q1', citations: [], sourcesRead: { recordIds: ['r-1'], complete: true }, sourcesGiven: { recordIds: [], complete: true } };
+    const read = async (known: Readable, over: Record<string, unknown> = {}): Promise<Row> =>
+      (await redactMessagesFor(undefined as never, viewerOf(DANA, ORG), [asked, { ...answered, ...over }], (m) => (m._id === 'q1' ? CARL : DANA), { known }))[1] as Row;
+    const unchecked = (known: Readable): Readable => ({ ...known, askNoOne: true });
+
+    expect((await read(unchecked(settled(['r-1'])))).content).to.equal('Twenty days.');
+    // One that does not say what its run was given can't tell all its answer rests on.
+    expect((await read(unchecked(settled(['r-1'])), { sourcesGiven: undefined })).answerHidden).to.deep.equal({ ...ANSWER_UNCONFIRMED });
+    expect((await read(unchecked(settled([], ['r-1'])))).answerHidden).to.deep.equal({ ...ANSWER_LOST });
+    expect((await read(unchecked(settled([])))).answerHidden).to.deep.equal({ ...ANSWER_UNCONFIRMED });
+  });
+});
 
 describe("the answers an asker's own failed run keeps", () => {
   beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never));
@@ -83,34 +108,57 @@ describe("the answers an asker's own failed run keeps", () => {
     expect(JSON.stringify(out)).to.not.include('185k');
   };
 
+  /** The row as a whole, as any answer of the asker's that shows no source (`readUnshown`). */
+  const hidden = (out: Row, marker: object, words: string): void => {
+    expect(out).to.deep.include({ answerHidden: { ...marker }, parts: [] });
+    expect(out.content).to.include(words);
+    expect(JSON.stringify(out)).to.not.include('185k');
+  };
+
   it('access kept: every part is shown', async () => {
     expect(texts(await own(row(), settled(['r-1', 'r-2'])))).to.deep.equal(['Carol earns 185k.', 'And Bob?', FAILED]);
   });
 
-  it('access lost to one record the run read: the answer is withheld, the message and the failure stay', async () => {
-    withheld(await own(row(), settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
+  it('a record published to its asker counts as one they can read', async () => {
+    const known = settled(['r-1'], ['r-2']);
+    known.published = new Set(['r-2']);
+    expect(texts(await own(row(), known))[0]).to.equal('Carol earns 185k.');
   });
 
-  it('a deleted record: withheld until its redaction empties the answer, which then says nothing', async () => {
-    withheld(await own(row(), settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
+  it('access lost to one record the run read: the row is hidden', async () => {
+    hidden(await own(row(), settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
+  });
+
+  it('a deleted record: the row stays hidden, and its redaction empties the stored answer', async () => {
+    hidden(await own(row(), settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
     const gone = { records: new Set(['r-2']), citations: new Set<string>(), names: new Set<string>() };
     const emptied = { ...row(), ...rowWithoutRecords(row(), gone, true) } as Row;
-    expect(texts(await own(emptied, settled(['r-1'], ['r-2'])))).to.deep.equal(['', 'And Bob?', FAILED]);
+    expect(texts(emptied)).to.deep.equal(['', 'And Bob?', FAILED]);
+    hidden(await own(emptied, settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
+  });
+
+  it('a deleted record says so only where nothing else closes the row, and their own run read it', async () => {
+    const known = (denied: string[]) => Object.assign(settled(['r-1'], denied), { deleted: new Set(['r-2']) });
+    hidden(await own(row(), known(['r-2'])), ANSWER_DELETED, 'A source it used was deleted.');
+    const alsoLost = row({ sourcesRead: { recordIds: ['r-1', 'r-2', 'r-3'], complete: true } });
+    hidden(await own(alsoLost, known(['r-2', 'r-3'])), ANSWER_LOST, LOST.content);
+    const told = row({ sourcesRead: { recordIds: ['r-1', 'r-2'], complete: true, told: ['r-2'] } });
+    hidden(await own(told, known(['r-2'])), ANSWER_LOST, LOST.content);
   });
 
   it("another organisation's record id answers exactly as an unknown one", async () => {
     const naming = (id: string) => row({ sourcesRead: { recordIds: ['r-1', id], complete: true } });
     const foreign = await own(naming('r-other-org'), settled(['r-1'], ['r-other-org']));
     const unknown = await own(naming('r-nowhere'), settled(['r-1'], ['r-nowhere']));
-    withheld(foreign, ANSWER_LOST, LOST.content);
-    expect(foreign.parts).to.deep.equal(unknown.parts);
+    hidden(foreign, ANSWER_LOST, LOST.content);
+    expect({ ...foreign, sourcesRead: undefined }).to.deep.equal({ ...unknown, sourcesRead: undefined });
   });
 
   it('a check that cannot answer withholds it as unconfirmed, but not from the run that just made it', async () => {
-    withheld(await own(row(), outage()), ANSWER_UNCONFIRMED, "couldn't check your access");
+    hidden(await own(row(), outage()), ANSWER_UNCONFIRMED, "couldn't check your access");
     const fresh = await own(row(), outage(), { fresh: (m: ViewerMessage) => m.runId === 'run-1' });
     expect(texts(fresh)[0]).to.equal('Carol earns 185k.');
-    withheld(await own(row(), settled([], ['r-1', 'r-2']), { fresh: () => true }), ANSWER_LOST, LOST.content);
+    hidden(await own(row(), settled([], ['r-1', 'r-2']), { fresh: () => true }), ANSWER_LOST, LOST.content);
   });
 
   it('a list that is not complete, or cannot be read, leaves it unconfirmed', async () => {
@@ -137,12 +185,32 @@ describe("the answers an asker's own failed run keeps", () => {
 
     it("the edition is asked for it, in the asker's organization, and it never leaves with the row", async () => {
       const lost = await own(bare(), settled(['r-1'], ['r-2']));
-      withheld(lost, ANSWER_LOST, LOST.content);
+      hidden(lost, ANSWER_LOST, LOST.content);
       expect(lost).to.not.have.property('sourcesRead');
       const kept = await own(bare(), settled(['r-1', 'r-2']));
       expect(texts(kept)[0]).to.equal('Carol earns 185k.');
       expect(kept).to.not.have.property('sourcesRead');
       sinon.assert.alwaysCalledWithExactly(readsOfRows, ORG, ['a2']);
+    });
+
+    it('a deleted record says so as on a row that comes with its list, and not for one an earlier turn told the run', async () => {
+      const known = () => Object.assign(settled(['r-1'], ['r-2']), { deleted: new Set(['r-2']) });
+      hidden(await own(bare(), known()), ANSWER_DELETED, 'A source it used was deleted.');
+      for (const over of [{ told: ['r-2'] }, { asAgent: true, told: ['r-2'] }]) {
+        readsOfRows.resolves(new Map([['a2', { recordIds: ['r-1', 'r-2'], complete: true, ...over }]]));
+        hidden(await own(bare(), known()), ANSWER_LOST, LOST.content);
+      }
+    });
+
+    it('a record its run read that was deleted since is told as deleted, as on a row that comes with its list', async () => {
+      const known = settled(['r-1'], ['r-2']);
+      known.deleted = new Set(['r-2']);
+      for (const a of [row(), bare()]) {
+        const out = await own(a, known);
+        expect(out.answerHidden).to.deep.equal({ ...ANSWER_DELETED });
+        expect(JSON.stringify(out)).to.not.include('185k');
+      }
+      sinon.assert.calledOnce(readsOfRows);
     });
 
     it('a token limited to some knowledge: an answer the run just gave is judged by it too', async () => {
@@ -188,9 +256,10 @@ describe("the answers an asker's own failed run keeps", () => {
     expect(texts(await own(live, settled(['r-1'])))[0]).to.equal('Carol earns 185k.');
   });
 
-  it('a row saved before answers were marked reads as it did', async () => {
+  it('a row saved before answers were marked is judged the same way', async () => {
     const before = row({ parts: [{ type: 'text', content: 'Let me look.' }, { type: 'text', content: FAILED, isFinal: true }] });
-    expect(await own(before, settled([], ['r-1', 'r-2']))).to.deep.equal(before);
+    expect(await own(before, settled(['r-1', 'r-2']))).to.deep.equal(before);
+    hidden(await own(before, settled([], ['r-1', 'r-2'])), ANSWER_LOST, LOST.content);
   });
 
   it('a finished run whose last answer came back empty: the answer before it is judged by what it cites', async () => {
@@ -216,7 +285,7 @@ describe("the answers an asker's own failed run keeps", () => {
 
   it('a copy of the row is judged as the row is', async () => {
     const copy = { ...stripMessageForCopy(row()), _id: 'a2', sessionId: CHAT, seq: 2 } as unknown as Row;
-    withheld(await own(copy, settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
+    hidden(await own(copy, settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
   });
 
   it('a conversation read withholds it too, and names no record', async () => {
@@ -224,7 +293,7 @@ describe("the answers an asker's own failed run keeps", () => {
     const read = async (known: Readable): Promise<Row> =>
       (await redactConversationFor(undefined as never, viewerOf(DANA, ORG), chat, { known })).messages[1] as Row;
     const out = await read(settled(['r-1'], ['r-2']));
-    withheld(out, ANSWER_LOST, LOST.content);
+    hidden(out, ANSWER_LOST, LOST.content);
     expect(out).to.not.have.property('sourcesRead');
     expect(texts(await read(settled(['r-1', 'r-2'])))[0]).to.equal('Carol earns 185k.');
   });

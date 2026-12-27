@@ -32,12 +32,22 @@ import {
   runHistoryRecords,
   recordApprovals,
   AGENT_HARNESS_ADMITTED_HISTORY_CHECK,
+  AGENT_HARNESS_OWN_ANSWER_CHECK,
+  AGENT_HARNESS_OWN_BROUGHT_CHECK,
+  AGENT_HARNESS_OWN_SOURCE_CHECK,
+  AGENT_HARNESS_SENDER_HISTORY_CHECK,
 } from '../../agent-harness/composition';
 import {
   slackSurface,
   webSurface,
 } from '../../agent-harness/transport/chat-turn-route';
 import { Container } from 'inversify';
+import {
+  ownAnswerCheck,
+  ownBroughtCheck,
+  ownSourceCheck,
+  senderHistoryCheck,
+} from '../utils/own-answers';
 import { createSessionRoles as createStoredSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
 import type { SessionRoleLookup } from '../../agent-harness/ports/session-roles';
 import { refuseNonOwnerTurns, storedAsker } from '../utils/turn-role-guard';
@@ -335,6 +345,28 @@ export function createConversationalRouter(container: Container): Router {
         artifacts: artifactEraser,
       }),
     );
+  }
+  // What a turn's model is given of its sender's earlier answers, and what a finished run's views show its actor.
+  const configOf = (): AppConfig => container.get<AppConfig>('AppConfig');
+  if (!container.isBound(AGENT_HARNESS_SENDER_HISTORY_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_SENDER_HISTORY_CHECK)
+      .toConstantValue(senderHistoryCheck(configOf));
+  }
+  if (!container.isBound(AGENT_HARNESS_OWN_ANSWER_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_OWN_ANSWER_CHECK)
+      .toConstantValue(ownAnswerCheck(configOf));
+  }
+  if (!container.isBound(AGENT_HARNESS_OWN_SOURCE_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_OWN_SOURCE_CHECK)
+      .toConstantValue(ownSourceCheck(configOf));
+  }
+  if (!container.isBound(AGENT_HARNESS_OWN_BROUGHT_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_OWN_BROUGHT_CHECK)
+      .toConstantValue(ownBroughtCheck);
   }
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);
@@ -941,7 +973,7 @@ export function createConversationalRouter(container: Container): Router {
     ValidationMiddleware.validate(compareBranchParamsSchema),
     // Reading is enough to reach the chat; the handler compares only on the caller's own.
     guards.authorize('read', 'chat'),
-    createCompareBranchHandler(compareArtifacts),
+    createCompareBranchHandler(compareArtifacts, turnDeps.runJournal),
   );
 
   /**
@@ -971,7 +1003,7 @@ export function createConversationalRouter(container: Container): Router {
     requireChatCompareEnabled,
     ValidationMiddleware.validate(compareChooseParamsSchema),
     guards.authorize('read', 'chat'),
-    chooseCompare(compareArtifacts),
+    chooseCompare(compareArtifacts, turnDeps.runJournal),
   );
 
   /**
@@ -984,7 +1016,7 @@ export function createConversationalRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONVERSATION_CHAT),
     ValidationMiddleware.validate(forkConversationParamsSchema),
     guards.authorize('fork', 'chat'),
-    forkConversation(appConfig),
+    forkConversation(appConfig, turnDeps.runJournal),
   );
 
   /**
@@ -1603,7 +1635,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
     ValidationMiddleware.validate(forkAgentConversationParamsSchema),
     guards.authorize('fork', 'agent'),
-    forkAgentConversation(appConfig),
+    forkAgentConversation(appConfig, turnDeps.runJournal),
   );
 
   /**

@@ -28,6 +28,8 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.utils.block_headings import is_heading_block
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -340,8 +342,8 @@ async def select_relevant_blocks(
 
 
 def _is_heading(block: dict[str, Any]) -> bool:
-    """A heading as records store it: its own type or sub-type, or a text block written as a markdown heading."""
-    if "heading" in (block.get("type"), block.get("sub_type")):
+    """A heading as records store it: its own type, sub-type or level, or a text block written as a markdown heading."""
+    if block.get("type") == "heading" or is_heading_block(block):
         return True
     data = block.get("data")
     return block.get("type") == "text" and isinstance(data, str) and data.lstrip().startswith("#")

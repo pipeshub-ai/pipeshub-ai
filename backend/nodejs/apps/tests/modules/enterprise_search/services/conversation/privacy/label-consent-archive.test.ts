@@ -30,8 +30,9 @@ describe('a new version of an answer keeps the share of the version it replaces'
     expect(archivedLabelHistory({ messageType: 'bot_response', labelVer: 'v1', provenance: label, runId: 'stamped', parts })![0]).to.include({ runId: 'stamped' });
   });
 
-  it('an answer never shared archives as before', () => {
+  it('an answer never shared archives its label and its steps alone; one without steps says so', () => {
     const [entry] = archivedLabelHistory({ messageType: 'bot_response', labelVer: 'v1', provenance: label })!;
-    expect(Object.keys(entry!).sort()).to.deep.equal(['provenance', 'ver']);
+    expect(Object.keys(entry!).sort()).to.deep.equal(['provenance', 'steps', 'ver']);
+    expect(entry!.steps).to.deep.equal([]);
   });
 });

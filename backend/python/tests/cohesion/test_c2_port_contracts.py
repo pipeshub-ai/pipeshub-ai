@@ -463,6 +463,10 @@ PORTS: dict[str, tuple[str, str]] = {
 }
 
 EXEMPT: dict[str, str] = {
+    "harness_core.context.results.ResultCut": (
+        "a callable type (``__call__`` only) for a pure function of its arguments, no store: the navigate tool's "
+        "``cut_listing`` is the one registered; test_navigate_fits_the_model_window.py runs it through cap_result and cap_text"
+    ),
     "harness_core.kernel.durable.ports.NoteAwarePreRunStep": (
         "an optional capability of a PreRunStep (memory v2 B1), not a store: MemoryPacketStep runs PreRunStepContract, and "
         "test_memory_packet.py drives the kernel passing the session's noted references to it"
@@ -474,6 +478,10 @@ EXEMPT: dict[str, str] = {
     "harness_core.memories.packet.PacketSearch": (
         "a run's view of the worker's memory index (memory v2 B1), not a store: IndexPacketSearch wraps MemorySearch, whose "
         "scenarios MemorySearchContract runs on the in-memory store and on Qdrant, OpenSearch, Redis and pgvector"
+    ),
+    "harness_core.memories.passage_recall.PassageRanker": (
+        "a run's view of the reranker search would use for the org (memory v2 B2), not a store: SearchRanker is its one "
+        "adapter, tested in test_memory_packet_node.py, over IReranker, whose clients have their own tests"
     ),
     "harness_core.sandbox.ports.ReportsGvisorRelease": (
         "an optional capability of a SandboxBroker (GVREL), not a store: the Docker, remote, failover and fake brokers "
@@ -741,6 +749,14 @@ EXEMPT: dict[str, str] = {
         "an optional ApprovalPolicy facet: the call's own specific Allow lifts a host's class default; ToolRulesPolicy"
         " implements it, the flow guard forwards it and the default-ask policy reads it (D-ALLOW-1,"
         " test_allow1_default_lift.py)"
+    ),
+    "harness_core.security.labels.NamesRecords": (
+        "an optional SourceLedger facet naming the records a run's person read when the context is unknown;"
+        " SessionSourceLedger and GrantingLedger implement it (test_named_records.py)"
+    ),
+    "harness_core.security.labels.MissesReads": (
+        "an optional SourceLedger facet saying a child run read what the ledger may not name, for the sources of a"
+        " file; SessionSourceLedger and GrantingLedger implement it (test_named_records.py)"
     ),
     "harness_core.security.labels.DescribesSources": (
         "an optional SourceLedger facet naming sources by title; SessionSourceLedger and GrantingLedger"

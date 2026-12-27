@@ -24,6 +24,7 @@ import app.utils.runtime_threads  # must precede all ML library imports
 from app.api.middlewares.body_limit import BodyLimitMiddleware
 from app.api.routes.extraction import (
     CLASSIFY_PATH,
+    ENTITIES_PATH,
     MAX_CLASSIFY_REQUEST_BYTES,
 )
 from app.api.routes.extraction import router as extraction_router
@@ -140,7 +141,7 @@ app = FastAPI(
 )
 configure_app(app, "extraction")
 # Refuse before the block container is parsed into memory (see the cap in the route module).
-app.add_middleware(BodyLimitMiddleware, limits={CLASSIFY_PATH: MAX_CLASSIFY_REQUEST_BYTES})
+app.add_middleware(BodyLimitMiddleware, limits=dict.fromkeys((CLASSIFY_PATH, ENTITIES_PATH), MAX_CLASSIFY_REQUEST_BYTES))
 
 app.include_router(extraction_router)
 

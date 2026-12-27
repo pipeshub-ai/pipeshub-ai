@@ -3,6 +3,7 @@ import { capabilityKnown } from '../domain/capabilities';
 import type { StoreSession } from '../../../libs/repositories/agent-harness/durable-transaction';
 import { ChainWorkspaceDownloadAudit } from '../adapters/chain-workspace-download-audit';
 import { inDurableTransaction } from '../../../libs/repositories/agent-harness/durable-transaction';
+import { harnessRunExists } from '../../../libs/repositories/agent-harness/execution';
 import { createSessionRunLookup } from '../../../libs/repositories/agent-harness/session-erasure';
 import {
   createWorkspaceKeyStore,
@@ -29,7 +30,12 @@ import {
   sessionPullRequests,
 } from '../application/session-pull-requests';
 import type { ExecutionStore } from '../ports/execution-store';
-import { boundOrNull, HarnessBinder, HarnessBindingContext } from './context';
+import {
+  boundOrNull,
+  HarnessBinder,
+  HarnessBindingContext,
+  ownRunViewsOf,
+} from './context';
 import {
   AGENT_HARNESS_EXECUTION_SERVICE,
   AGENT_HARNESS_EXECUTION_STORE,
@@ -92,6 +98,10 @@ export const bindSessionForks: HarnessBinder = (binding) => {
           store: forks.store,
           runs: createSessionRunLookup(),
           journal: journal.store,
+          actions: {
+            hasRun: harnessRunExists,
+            readRun: (...read) => journal.store.readRun(...read),
+          },
           recorder: context.container.get<
             SessionParticipantRecorder<StoreSession>
           >(AGENT_HARNESS_SESSION_PARTICIPANTS),
@@ -112,6 +122,10 @@ export const bindSessionForks: HarnessBinder = (binding) => {
               workspaceKeys(binding),
               forks.objects,
             ),
+            shown: (scope, revision) =>
+              context.container
+                .get<SessionWorkspaceService>(AGENT_HARNESS_SESSION_WORKSPACES)
+                .shownFiles(scope, revision),
           },
           transaction: inDurableTransaction,
           newSessionId: newObjectId,
@@ -146,6 +160,7 @@ export const bindSessionWorkspaces: HarnessBinder = (binding) => {
           files !== undefined
             ? (orgId, sessionId) => files.writer(orgId, sessionId)
             : undefined,
+          ownRunViewsOf(context.container),
         ),
     )
     .inSingletonScope();
