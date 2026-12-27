@@ -327,6 +327,29 @@ describe("another person's answer whose label names memories", () => {
       expect(await saidOf()).to.equal(true);
     });
 
+    it("the next answer waits for the runs no longer than its caller's deadline: a memory may have reached what isn't told by then", async () => {
+      for (let i = 0; i < 12; i += 1) old(naming());
+      let calls = 0;
+      configureHeldSources(undefined, () => {
+        calls += 1;
+        return new Promise<never>(() => undefined);
+      });
+      const started = Date.now();
+      const said = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { deadline: started + 300 });
+      expect(Date.now() - started, 'the wait').to.be.lessThan(3_000);
+      expect(said.memories).to.equal(true);
+      expect(calls, 'the first eight, and none past the deadline').to.equal(8);
+    });
+
+    it('the next answer waits for the runs a bounded time where its caller names none', async () => {
+      old(naming());
+      configureHeldSources(undefined, () => new Promise<never>(() => undefined));
+      const clock = sinon.useFakeTimers({ now: Date.now() });
+      const said = sourcesGivenBy(viewerOf(DANA, ORG), rows, rows);
+      await clock.tickAsync(5_000);
+      expect((await said).memories).to.equal(true);
+    });
+
     describe("a run that can't say what it read, and so keeps no list of it", () => {
       const failed = { messageType: 'error', parts: [{ type: 'text', content: SAID }], sourcesRead: undefined, sourcesGiven: none };
       const seenBy = async (userId: string): Promise<string> => {

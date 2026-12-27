@@ -254,6 +254,15 @@ export const beforeDeadline = async <T>(
   }
 };
 
+/** `ask`'s answer by `deadline`; once that has passed it is not asked at all. */
+const askBefore = async <T>(
+  deadline: number,
+  ask: () => Promise<T>,
+): Promise<T> => {
+  if (Date.now() >= deadline) throw new AccessCheckDeadline();
+  return beforeDeadline(deadline, ask());
+};
+
 export { connectionLimitOf } from '../../../libs/utils/connection-limit';
 
 /**
@@ -1355,10 +1364,8 @@ const labelVerdicts = async <M extends ViewerMessage>(
   const deadline =
     known?.deadline ?? Date.now() + (opts.timeoutMs ?? TURN_READ_TIMEOUT_MS);
   // Past the read's one deadline nothing more is asked, and what is left is unconfirmed.
-  const inTime = async <T>(ask: () => Promise<T>): Promise<T> => {
-    if (Date.now() >= deadline) throw new AccessCheckDeadline();
-    return beforeDeadline(deadline, ask());
-  };
+  const inTime = <T>(ask: () => Promise<T>): Promise<T> =>
+    askBefore(deadline, ask);
   const out = new Map<M, HiddenMarker>();
   // An answer with no place in a chat (a live one's) has no label to look up: its run alone tells.
   const chats = new Map<string | undefined, M[]>();
@@ -4022,11 +4029,13 @@ const PICKS_CHECK_MS = 5000;
 
 /**
  * Of `answers`, those a memory reached, or may have: what was kept with an older one doesn't say, so its run's journal
- * does. One that can't be told counts, since the answer given its text would otherwise say nothing of it for good.
+ * does. One that can't be told by `deadline` counts, since the answer given its text would otherwise say nothing of it
+ * for good.
  */
 const memoryGivers = async (
   orgId: string,
   answers: readonly ViewerMessage[],
+  deadline: number,
 ): Promise<Set<ViewerMessage>> => {
   const reached = await mapWithConcurrency(
     answers,
@@ -4044,9 +4053,14 @@ const memoryGivers = async (
         parseTurnLabel(row.label ?? undefined)?.complete === true
       )
         return false;
-      if (row.runId == null) return row.copied === true || row.label != null;
+      const { runId } = row;
+      if (runId == null) return row.copied === true || row.label != null;
       try {
-        return (await memoryReached?.(orgId, row.runId)) !== false;
+        return (
+          (await askBefore(deadline, async () =>
+            memoryReached?.(orgId, runId),
+          )) !== false
+        );
       } catch {
         return true;
       }
@@ -4106,6 +4120,8 @@ export const sourcesGivenBy = async (
     agentKey?: string;
     /** The chat's owner, whose a row that names nobody is; the viewer, by default. */
     ownerId?: string;
+    /** Epoch ms the runs of older answers are asked until; by default as long as the history's own check may take. */
+    deadline?: number;
   } = {},
 ): Promise<SourcesGiven> => {
   const told = new Set(
@@ -4141,7 +4157,11 @@ export const sourcesGivenBy = async (
   );
   const broughtByAny = broughtByAsker(rows);
   const isTold = new Set(answers);
-  const ofMemory = await memoryGivers(viewer.orgId, answers);
+  const ofMemory = await memoryGivers(
+    viewer.orgId,
+    answers,
+    opts.deadline ?? Date.now() + HISTORY_CHECK_TIMEOUT_MS,
+  );
   // The files of every question the model gets, also one whose answer it doesn't.
   const parts: SourcesGiven[] = [
     {
