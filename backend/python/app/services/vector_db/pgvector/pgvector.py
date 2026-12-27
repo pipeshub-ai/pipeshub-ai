@@ -18,7 +18,7 @@ import asyncpg
 
 from app.config.constants.service import config_node_constants
 from app.core import org_context
-from app.core.db import CapabilityError, DbError, WritesRefused
+from app.core.db import CapabilityError, DbConfigError, DbError, WritesRefused
 from app.core.db.shared import acquire_db, release_db
 from app.modules.retrieval import degraded_notice
 from app.services.permissions.scope_fields import (
@@ -928,6 +928,31 @@ class PgVectorService(IVectorDBService):
                 )
                 if done < writes.DELETE_BATCH:
                     return
+
+    async def delete_points_for_model_change(self, collection_name: str, filter: FilterExpression) -> None:  # noqa: A002
+        """``delete_points`` with the jobs login, for an embedding-model change made in the query service: its login may only read
+        the point tables, and the org's space is replaced only once it holds no point. The jobs role reads every org (its policy
+        is not bound to one), so the scope is the statement's: the filter's one org, bound as a job context for the unit of work,
+        and the one collection, as in ``delete_points``."""
+        if filter.is_empty() or not filter.has_positive_match():
+            raise ValueError("delete_points_for_model_change needs a filter that matches by value, its org pinned")
+        db, catalog = self._assert_connected()
+        org = _filter_org(filter)
+        coll = await catalog.require_collection(collection_name)
+        compiled = compile_filter(filter, first_param=3)
+        try:
+            with org_context.for_org(org, job="pgvector.model_change"):    # refuses an org other than the request's (OrgMismatch)
+                while True:
+                    done = await db.run(
+                        lambda tx: writes.delete_batch(tx, org, coll.collection_id, compiled, safe_mode=self._safe_mode),
+                        jobs=True, write=True, idempotent=True, custom_plan=True,
+                    )
+                    if done < writes.DELETE_BATCH:
+                        return
+        except DbConfigError as e:
+            if db.cfg.jobs_dsn:
+                raise
+            raise PgVectorError("an embedding-model change needs the jobs credential: set PGVECTOR_JOBS_DSN in this process") from e
 
     async def _write_payload(
         self, collection_name: str, payload: dict, org: str, *, ids: list[uuid.UUID] | None, expr: FilterExpression | None,

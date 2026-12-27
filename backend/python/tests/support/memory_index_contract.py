@@ -703,11 +703,12 @@ class MemoryIndexContract:
         real_delete = index.delete_partition
         generations: list[int] = []
 
-        async def delete_partition(org_id, partition):  # noqa: ANN202
+        async def delete_partition(org_id, partition, *, model_change=False):  # noqa: ANN202
+            assert model_change  # the reset deletes through the store's model-change delete
             if partition == OTHER:
                 raise RuntimeError("this partition's watermark cannot be deleted")
             generations.append(await index.generation(org_id))  # what a pass starting now reads
-            await real_delete(org_id, partition)
+            await real_delete(org_id, partition, model_change=model_change)
 
         index.delete_partition = delete_partition  # type: ignore[method-assign]
         with for_org(world.org, job="test"), pytest.raises(RuntimeError):

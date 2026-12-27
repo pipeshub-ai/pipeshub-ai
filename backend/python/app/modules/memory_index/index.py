@@ -267,12 +267,14 @@ class MemoryIndex:
         if epochs:
             await self._delete(_pin(org_id, partition, **{EMBED_EPOCH_FIELD: sorted(epochs)}))
 
-    async def delete_partition(self, org_id: str, partition: PartitionKey) -> None:
+    async def delete_partition(self, org_id: str, partition: PartitionKey, *, model_change: bool = False) -> None:
+        """``model_change``: the org's reset for a new embedding model, made by the query service, whose login only reads the
+        vector store; the points go through the store's model-change delete (``delete_points_for_model_change``)."""
         # The watermark first: one left over a partition whose points are gone would vouch for them; a failed delete raises
         # before any point goes, so a retry still finds the partition.
         await self._watermarks.deleting(self.collection, org_id, partition)  # keeps the org found by later rounds until the points are gone
         await self._watermarks.forget(self.collection, org_id, partition)
-        await self._delete(_pin(org_id, partition))
+        await self._delete(_pin(org_id, partition), model_change=model_change)
         await self._watermarks.deleted(self.collection, org_id, partition)
 
     async def set_scope(self, org_id: str, partition: PartitionKey, record_id: str, scope: str) -> None:
@@ -282,10 +284,14 @@ class MemoryIndex:
         flt = await self._db.filter_collection(must=_pin(org_id, partition, **{MEMORY_RECORD_ID_FIELD: record_id}))
         await self._db.set_payload(self.collection, {MEMORY_SCOPE_FIELD: scope}, flt, refresh=True)
 
-    async def _delete(self, must: dict[str, object], must_not: dict[str, object] | None = None) -> None:
+    async def _delete(self, must: dict[str, object], must_not: dict[str, object] | None = None, *, model_change: bool = False) -> None:
         if not await self._db.collection_exists(self.collection):
             return
-        await self._db.delete_points(self.collection, await self._db.filter_collection(must=must, must_not=must_not), refresh=True)
+        flt = await self._db.filter_collection(must=must, must_not=must_not)
+        if model_change:
+            await self._db.delete_points_for_model_change(self.collection, flt)
+        else:
+            await self._db.delete_points(self.collection, flt, refresh=True)
 
     # -- reads -----------------------------------------------------------------------------------------------
 
