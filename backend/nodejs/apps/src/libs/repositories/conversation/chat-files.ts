@@ -179,6 +179,36 @@ export function writerOf(row: RowAuthorship): string | null {
   return id === undefined || id === null ? null : idText(id);
 }
 
+/** An id as a string: an ObjectId, a string, or undefined. */
+export const idOf = (value: unknown): string | undefined => {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value === 'string') return value === '' ? undefined : value;
+  if (typeof value === 'object' && 'toString' in value) {
+    const text = (value as { toString(): string }).toString();
+    return text === '' || text === '[object Object]' ? undefined : text;
+  }
+  return undefined;
+};
+
+export const SHARED_ANSWER = 'shared_answer';
+
+/**
+ * Who a row is: the person who wrote a question or note, or who asked for an answer, card or error. A row that names
+ * neither is its sender's (a collaborator's turn as the harness stores it), else the chat owner's.
+ */
+export const rowAuthorOf = (
+  row: RowAuthorship & { messageType?: unknown },
+  ownerId: string | undefined,
+): string | undefined => {
+  const by =
+    row.messageType === 'user_query' ||
+    row.messageType === 'note' ||
+    row.messageType === SHARED_ANSWER
+      ? (idOf(row.authorUserId) ?? idOf(row.requestedBy))
+      : idOf(row.requestedBy);
+  return by ?? idOf(row.senderId) ?? ownerId;
+};
+
 /**
  * `row` of a chat that was handed over, naming who wrote it as the readers of a row ask for it (`requestedBy`, and
  * `authorUserId` of a question or note): a row that names no one is the one's whose chat it was when it was written.

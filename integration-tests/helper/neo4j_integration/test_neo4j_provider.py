@@ -374,6 +374,20 @@ class TestNeo4jProvider(Neo4jProvider):
         )
         return [(rec.get("path"), rec.get("record_name")) for rec in result]
 
+    async def fetch_record_external_ids(self, connector_id: str, *, include_trashed: bool = False) -> List[str]:
+        """The external id of every record of a connector, one entry per record: an id stored twice is there twice."""
+        if not self.client:
+            raise RuntimeError("Provider not connected")
+        result = await self.client.execute_query(
+            f"""
+            MATCH (r:Record {{connectorId: $cid}})
+            WHERE {_listed("r", include_trashed=include_trashed)} AND r.externalRecordId IS NOT NULL
+            RETURN r.externalRecordId AS external_id
+            """,
+            {"cid": connector_id}
+        )
+        return [rec["external_id"] for rec in result]
+
     async def fetch_record_names(self, connector_id: str, *, include_trashed: bool = False) -> List[str]:
         """Return all record_name values for a connector."""
         if not self.client:

@@ -674,6 +674,11 @@ _LOCK_CHECK_AQL = f"""
 # The note is the unit of work's (``grant_locks.retried_work``) and only its next attempt reads it: other work of the task is not held up.
 _LOCKS_LOST: ContextVar[tuple[object, frozenset[str]] | None] = ContextVar("arango_locks_lost", default=None)
 _LOCK_WAIT_SECONDS = 60.0
+# A request that writes a lock document itself (a delete marks its connector) gets it between two transactions of the connector's sync. They
+# leave it free for some 50 ms, so it is asked for every ``_LOCK_POLL_FIRST``, in a stream transaction: a single statement waits up to a second
+# in the server and is not woken by the holder's commit, so it sat through most of those gaps. Under the 60 s that a proxy or client commonly
+# allows, so the caller still gets the answer.
+_REQUEST_LOCK_WAIT_SECONDS = 45.0
 _LOCK_WAIT_LOGGED = 5.0      # a lock-first wait past this is said once, when it ends
 _ABORT_WAIT_SECONDS = 5.0      # a caller waits this long for an abort, which goes on after it
 _TRACKED_GRANT_TRANSACTIONS = 4096
@@ -3132,13 +3137,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         held.update(await self.http_client.execute_aql(_lock_docs_aql("@orgs", "[]") + "\n            FOR k IN lock_orgs RETURN k",
                                                        {"orgs": sorted(orgs)}, txn_id=transaction) or ())
 
-    async def _in_grant_transaction(self, writes: Sequence[str], run: Callable[[str], Awaitable[_T]]) -> _T:
+    async def _in_grant_transaction(self, writes: Sequence[str], run: Callable[[str], Awaitable[_T]], *,
+                                    wait_seconds: float | None = None, poll_max: float | None = None, removes: bool = True) -> _T:
         """``run`` in a transaction of its own that may write ``writes`` and the lock documents, committed; begun again after a
-        conflict (another writer holds a lock ``run`` takes first, or committed after this one began), for up to ``_LOCK_WAIT_SECONDS``."""
+        conflict (another writer holds a lock ``run`` takes first, or committed after this one began), for up to ``wait_seconds``
+        (``_LOCK_WAIT_SECONDS``). ``removes=False``: ``run`` deletes nothing (``_begin``)."""
+        wait_seconds = _LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds
+        poll_max = _LOCK_POLL_MAX if poll_max is None else poll_max
         began = time.monotonic()
         delay = _LOCK_POLL_FIRST
         while True:
-            txn = await self._begin([], [*writes, CollectionNames.APPS.value, CollectionNames.ORGS.value])
+            txn = await self._begin([], [*writes, CollectionNames.APPS.value, CollectionNames.ORGS.value], removes=removes)
             try:
                 with expecting(ARANGO_CONFLICT):
                     result = await run(txn)
@@ -3147,18 +3156,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 return result
             except BaseException as exc:      # a cancelled write too: its locks would block the org's writers until the server drops it
                 await self._give_back(txn)
-                if not isinstance(exc, Exception) or not _is_write_conflict(exc) or time.monotonic() + delay > began + _LOCK_WAIT_SECONDS:
+                if not isinstance(exc, Exception) or not _is_write_conflict(exc) or time.monotonic() + delay > began + wait_seconds:
                     self._said_lock_wait(began, 0, taken=False)
                     raise
                 await asyncio.sleep(delay * random.uniform(0.5, 1.5))
-                delay = min(delay * 2, _LOCK_POLL_MAX)
+                delay = min(delay * 2, poll_max)
 
-    async def _begin(self, read: list[str], write: list[str]) -> str:
+    async def _begin(self, read: list[str], write: list[str], *, removes: bool = True) -> str:
+        """``removes=False``: nothing is deleted in the transaction, so it neither needs the deletion log nor fails where that cannot be made."""
         try:
             # Every edge cleanup names the collections a build adds (``_get_all_edge_collections``), so the transaction must
             # declare them or the statement fails ("unregistered collection used in transaction"). Only ones that exist:
             # naming a missing collection fails the transaction at begin. None are added in a default build.
-            if any(c in LOGGED_COLLECTIONS for c in write):
+            if removes and any(c in LOGGED_COLLECTIONS for c in write):
                 # a delete in the transaction writes its deletion log row in the same transaction
                 await self._ensure_deletion_log()
                 write = [*write, *(c for c in (DELETION_LOG, attr_rev.RECORD_VALUES) if c not in write)]
@@ -9718,8 +9728,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         bind_vars.update({"@collection": collection, "keys": list(updates_by_key),
                           "updates": {k: dict(waiting_marked(collection, v)) for k, v in updates_by_key.items()}})
         newline = "\n                "
-        rows = await self._retry_write_conflicts(
-            lambda: self.http_client.execute_aql(
+
+        async def write(txn: str | None = None) -> list | None:
+            return await self.http_client.execute_aql(
                 f"""
                 FOR doc IN @@collection
                     FILTER doc._key IN @keys
@@ -9728,10 +9739,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     {_aql_bump_typed_record(collection)}
                     RETURN NEW._key
                 """,
-                bind_vars=bind_vars,
-            ),
-            None,
-        )
+                bind_vars=bind_vars, txn_id=txn,
+            )
+
+        if collection in (CollectionNames.APPS.value, CollectionNames.ORGS.value):      # the grant locks' documents
+            rows = await self._in_grant_transaction([], write, wait_seconds=_REQUEST_LOCK_WAIT_SECONDS, poll_max=_LOCK_POLL_FIRST,
+                                                    removes=False)
+        else:
+            rows = await self._retry_write_conflicts(write, None)
         return list(rows or [])
 
     async def compare_and_set_nodes(
@@ -13664,6 +13679,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             delete_rg_query = f"""
             REMOVE @kb_key IN {CollectionNames.RECORD_GROUPS.value}
             {_aql_log_removed(CollectionNames.RECORD_GROUPS.value)}
+            RETURN 1
             """
             await self.execute_query(delete_rg_query, bind_vars={"kb_key": kb_key}, transaction=txn_id)
 
@@ -13773,6 +13789,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             FILTER app._key == @hub_app_key
             REMOVE app IN {CollectionNames.APPS.value}
             {_aql_log_removed(CollectionNames.APPS.value)}
+            RETURN 1
         """
 
         async def remove_hub(txn: str) -> bool:

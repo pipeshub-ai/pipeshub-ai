@@ -1246,6 +1246,42 @@ describe('agent-harness projection: RunStreamService', () => {
       expect(sink.body).to.not.include('someone-else');
     });
 
+    // The turn is a copied one, in a chat that is `user-1`'s now; `noted`: whom its rows note as who said it.
+    for (const [asker, noted, known] of [
+      ['user-9', 'user-9', true],
+      ['user-9', 'user-9', false],
+      ['user-9', null, true],
+      ['user-9', null, false],
+      ['user-9', undefined, false],
+      ['user-1', 'user-1', true],
+    ] as const)
+      it(`a copied answer ${asker} asked for, noted as ${String(noted)}'s, that cites a record ${known ? 'known' : 'not known'} to be open`, async () => {
+        const world = new World('agent_quick_tool_call');
+        const record = known ? 'rec-open' : 'rec-closed';
+        world.records.grant('Bearer owner', 'rec-open');
+        readable(known ? [record] : []);
+        const by = { copied: true, ...(noted !== undefined && { metadata: { partAuthorId: noted } }) };
+        const copied = {
+          ...conversation(world),
+          messages: [
+            { messageType: 'user_query', content: 'q', authorUserId: asker, ...by },
+            {
+              messageType: 'bot_response',
+              content: 'COPIED answer',
+              requestedBy: asker,
+              parts: [{ type: 'text', content: 'COPIED answer', isFinal: true }],
+              citations: [{ citationId: 'c', citationData: recordCitation(record, 1) }],
+              sourcesRead: { recordIds: [], complete: true, callsCounted: true, memories: false },
+              sourcesGiven: { recordIds: [], complete: true },
+              ...by,
+            },
+          ],
+        };
+        const sink = await watch(world, copied, { audience: 'owner', viewerId: undefined, authorization: 'Bearer owner' });
+        expect(sink.body.includes('COPIED answer')).to.equal(known);
+        expect(sink.body.includes(`NAME-${record}`)).to.equal(known);
+      });
+
     it('a failed access check withholds it, whatever it cites', async () => {
       const world = new World('agent_quick_tool_call');
       readable(null);

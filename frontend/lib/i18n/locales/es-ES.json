@@ -1228,7 +1228,8 @@
         "personal": "Esta respuesta está oculta porque se creó con el acceso de la persona que preguntó, y tú no lo tienes.",
         "agent": "Esta respuesta está oculta porque usó un agente que no puedes usar.",
         "deleted": "Esta respuesta está oculta porque se eliminó una fuente que usó.",
-        "stopped": "La persona que preguntó detuvo esta respuesta."
+        "stopped": "La persona que preguntó detuvo esta respuesta.",
+        "sourcesNotKnown": "Solo la persona que preguntó puede ver esta respuesta, porque no se conocen sus fuentes."
       },
       "unconfirmed": "No pudimos comprobar tu acceso a las fuentes que usó esta respuesta, así que está oculta por ahora. Inténtalo de nuevo en un momento.",
       "askAgain": "Preguntar de nuevo"
@@ -4875,7 +4876,7 @@
           "removingTooltip": "Esta instancia se está eliminando."
         },
         "limited": "Limitado",
-        "limitedTooltip": "El acceso a este conector está limitado. Solo las personas que su límite admite pueden verlo o abrir su contenido. Como administrador, lo ves aquí para poder gestionarlo."
+        "limitedTooltip": "El acceso a este conector está limitado. Solo las personas que su límite admite pueden verlo, y solo pueden abrir lo que ya podían abrir. Como administrador, lo ves aquí para poder gestionarlo."
       },
       "localFsDesktop": {
         "offlineToast": "Abre la aplicación de escritorio de PipesHub en el equipo que gestiona esta carpeta para sincronizar.",
@@ -7379,7 +7380,7 @@
       "subtitle": "Instala la clave de licencia Business de esta instalación y consulta qué incluye.",
       "loadFailed": "No se pudo cargar el estado de la licencia.",
       "upgradeGrace": "Esta instalación copia los accesos de sus orígenes, lo que requiere una clave de licencia. La sincronización de permisos seguirá activa hasta el {{date}}. Para mantenerla activa, instala una clave que incluya la sincronización de permisos y que siga en vigor en esa fecha.",
-      "permissionSyncOff": "La sincronización de permisos está desactivada. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
+      "permissionSyncOff": "La sincronización de permisos está desactivada. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó, que solo puede abrir lo que ya podía abrir. Si un conector de este tipo se añadió sin clave, nadie puede abrir su contenido. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
       "statusTitle": "Estado",
       "status": {
         "active": "Activa",
@@ -7431,7 +7432,7 @@
         "fileRead": "No se pudo leer el archivo. Inténtalo de nuevo o pega la clave."
       },
       "startsOn": "Esta clave empieza el {{date}}.",
-      "keyLacksPermissionSync": "Esta clave no incluye la sincronización de permisos. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
+      "keyLacksPermissionSync": "Esta clave no incluye la sincronización de permisos. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó, que solo puede abrir lo que ya podía abrir. Si un conector de este tipo se añadió sin clave, nadie puede abrir su contenido. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
       "needMoreTime": "¿Necesita más tiempo? Escriba a <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Prueba gratuita de Business durante 14 días",
@@ -12315,9 +12316,9 @@
     "grace_many": "Los conectores de toda la empresa que copian los accesos de sus orígenes necesitan una clave de licencia. Sin ella, dentro de {{count}} días, el {{date}}, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "grace_other": "Los conectores de toda la empresa que copian los accesos de sus orígenes necesitan una clave de licencia. Sin ella, dentro de {{count}} días, el {{date}}, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "installKey": "Instalar una clave de licencia",
-    "limited_one": "{{count}} conector de toda la empresa está limitado a la persona que lo creó, porque ninguna clave de licencia permite la sincronización de permisos. No se ha eliminado nada.",
-    "limited_many": "{{count}} conectores de toda la empresa están limitados a las personas que los crearon, porque ninguna clave de licencia permite la sincronización de permisos. No se ha eliminado nada.",
-    "limited_other": "{{count}} conectores de toda la empresa están limitados a las personas que los crearon, porque ninguna clave de licencia permite la sincronización de permisos. No se ha eliminado nada.",
+    "limited_one": "{{count}} conector de toda la empresa está limitado, porque ninguna clave de licencia permite la sincronización de permisos. La persona que lo creó solo puede abrir lo que ya podía abrir. Si se añadió sin clave, nadie puede abrir su contenido. No se ha eliminado nada.",
+    "limited_many": "{{count}} conectores de toda la empresa están limitados, porque ninguna clave de licencia permite la sincronización de permisos. Las personas que los crearon solo pueden abrir lo que ya podían abrir. Si un conector de este tipo se añadió sin clave, nadie puede abrir su contenido. No se ha eliminado nada.",
+    "limited_other": "{{count}} conectores de toda la empresa están limitados, porque ninguna clave de licencia permite la sincronización de permisos. Las personas que los crearon solo pueden abrir lo que ya podían abrir. Si un conector de este tipo se añadió sin clave, nadie puede abrir su contenido. No se ha eliminado nada.",
     "restoring": {
       "admin_one": "Restaurando el acceso: {{count}} conector está ejecutando la sincronización completa que recupera su acceso.",
       "admin_many": "Restaurando el acceso: {{count}} conectores están ejecutando las sincronizaciones completas que recuperan su acceso.",
@@ -12335,7 +12336,7 @@
       "affectedTooltipKeyLater": "Tu clave de licencia empieza el {{start}}, después de que termine el periodo de gracia de la actualización el {{date}}. Entre ambas fechas, solo la persona que creó este conector podrá ver su contenido. No se elimina nada. Los creadores conservan solo lo que ya podían abrir.",
       "affectedTooltipKeyWithoutSync": "Tu clave de licencia empieza el {{start}}, pero no incluye copiar los accesos de los orígenes. A partir del {{date}}, cuando termina el periodo de gracia de la actualización, solo la persona que creó este conector podrá ver su contenido. No se elimina nada. Los creadores conservan solo lo que ya podían abrir.",
       "limited": "Limitado",
-      "limitedTooltip": "Ninguna clave de licencia permite la sincronización de permisos, así que solo la persona que creó este conector puede ver su contenido. Instala una clave para restaurar el acceso. No se ha eliminado nada. Los creadores conservan solo lo que ya podían abrir.",
+      "limitedTooltip": "Ninguna clave de licencia permite la sincronización de permisos, así que el acceso a este conector está limitado. La persona que lo creó solo puede abrir lo que ya podía abrir. Si se añadió sin clave, nadie puede abrir su contenido. No se ha eliminado nada. Instala una clave que incluya la sincronización de permisos.",
       "restoring": "Restaurando el acceso",
       "restoringTooltip": "Hay una clave de licencia instalada. El acceso volverá cuando termine la sincronización completa de este conector."
     },
