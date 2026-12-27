@@ -161,6 +161,7 @@ async def test_azure_files_real_data_source_failure_is_the_generic_500_without_i
 
 @pytest.mark.parametrize(("status", "answer", "words"), [
     (None, 500, GENERIC_500), (401, 409, "Reconnect it"), (429, 429, "Too many requests"), (503, 502, "Could not reach"),
+    (504, 504, "timed out"),  # what the data source reports for a request that timed out
 ])
 @pytest.mark.parametrize(("filter_key", "search", "group_path"), [
     ("group_ids", None, None), ("group_ids", "widg", None), ("project_ids", "widg", None), ("branch", None, "team/app"),
@@ -176,3 +177,16 @@ async def test_a_gitlab_error_envelope_is_an_error_status_without_its_text(
     code, detail, _ = await _options_for(connector, filter_key, search=search, group_path=group_path)
     assert code == answer, (code, detail)
     assert words in str(detail) and "gitlab.internal" not in str(detail)
+
+
+@pytest.mark.parametrize(("filter_key", "search"), [("group_ids", None), ("group_ids", "widg"), ("project_ids", "widg")])
+async def test_an_auditors_failed_second_look_is_not_an_empty_list(filter_key: str, search: str | None) -> None:
+    """An auditor whose first listing is empty gets a second, wider one; when that fails, nothing says the list is empty."""
+    failed = GitLabResponse(success=False, error="down", status_code=503)
+    connector = _gitlab(AsyncMock(side_effect=[GitLabResponse(success=True, data=[]), failed]))
+    connector.runtime.paged_list = AsyncMock(return_value=failed)
+    connector.scope.picker_kwargs_for_auditor_groups_fallback.return_value = {}
+    connector.scope.picker_kwargs_for_auditor_projects_fallback.return_value = {}
+    connector._is_admin, connector._is_auditor = False, True
+    code, detail, _ = await _options_for(connector, filter_key, search=search)
+    assert code == HttpStatusCode.BAD_GATEWAY.value, (code, detail)

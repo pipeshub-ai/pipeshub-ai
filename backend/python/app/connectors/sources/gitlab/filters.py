@@ -110,6 +110,7 @@ class FiltersHelper:
                 )
                 if error:
                     self.logger.warning("GitLab list_groups auditor fallback failed (search=%r, page=%s): %s", search, page, error.error)
+                    raise _failed_call(error)
         else:
             list_kwargs["page"] = max(1, int(page))
             list_kwargs["per_page"] = per_page + 1
@@ -127,6 +128,7 @@ class FiltersHelper:
                 )
                 if error:
                     self.logger.warning("GitLab list_groups auditor fallback failed (search=%r, page=%s): %s", search, page, error.error)
+                    raise _failed_call(error)
 
         opts = [
             FilterOption(
@@ -306,6 +308,7 @@ class FiltersHelper:
             )
             if error:
                 self.logger.warning("GitLab list_projects auditor fallback failed (search=%r, page=%s): %s", search, page, error.error)
+                raise _failed_call(error)
 
         opts = [
             FilterOption(id=str(p.path_with_namespace), label=str(getattr(p, "name_with_namespace", None) or p.path_with_namespace))
