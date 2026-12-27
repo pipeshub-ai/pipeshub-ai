@@ -19,7 +19,10 @@ import re
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
+from app.connectors.core.base.connector.failure_notices import (
+    ProductAccessLostError,
+    ReconnectRequiredError,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -132,7 +135,9 @@ def classify_sync_error(exc: BaseException) -> dict[str, Any]:
     try:
         chain = _before_own_store(list(_cause_chain(exc)))
         code = (
-            _by_name(chain)
+            # First: its message says "reconnect", but the sign-in works; the account needs product access.
+            (SyncErrorCode.PERMISSION if any(isinstance(e, ProductAccessLostError) for e in chain) else None)
+            or _by_name(chain)
             or _by_status(chain)
             or _by_message(chain)
             # Last: Confluence raises it for a missing site too, and its message carries the status.

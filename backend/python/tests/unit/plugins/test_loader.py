@@ -51,6 +51,22 @@ def test_load_plugins_imports_the_manifest_modules_and_registers_each(monkeypatc
     assert log == ["register:a:svc", "register:b:svc"]
 
 
+async def test_what_the_started_host_provides_is_in_use(monkeypatch) -> None:
+    """``python -m app.indexing_main``: its module is loaded a second time, and only the first host is started."""
+    provided = []
+
+    def register(ctx) -> None:
+        provided.append(object())
+        ctx.provide("gate", provided[-1])
+
+    _module(monkeypatch, "fake_plugin_a", types.SimpleNamespace(name="a", register=register))
+    served, spare = plugins.load_plugins("svc", ["fake_plugin_a"]), plugins.load_plugins("svc", ["fake_plugin_a"])
+    await served.start(config_service=None, logger=logging.getLogger("test"))
+    assert plugins.get_capability("gate") is provided[0]
+    served.close()
+    spare.close()
+
+
 def test_load_plugins_reads_the_manifest_module_by_default(monkeypatch) -> None:
     log = []
     _module(monkeypatch, "fake_plugin_a", _Recording("a", log))

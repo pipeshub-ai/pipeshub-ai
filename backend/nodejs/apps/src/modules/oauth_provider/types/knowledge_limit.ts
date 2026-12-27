@@ -123,3 +123,15 @@ export const isKnowledgeLimitWithin = (
     contains(inner.records, outer.records)
   );
 };
+
+/**
+ * Whether a verified caller's token is limited to certain knowledge: a personal access token's limit as stored now
+ * (null: none), or an OAuth app token's signed limit; the auth middleware sets one or the other. A limit that names
+ * nothing is still a limit.
+ */
+export const hasKnowledgeLimit = (
+  user: Record<string, unknown> | undefined,
+): boolean =>
+  [user?.['knowledgeLimit'], user?.['oauthAppKnowledgeLimit']].some(
+    (limit) => typeof limit === 'object' && limit !== null,
+  );

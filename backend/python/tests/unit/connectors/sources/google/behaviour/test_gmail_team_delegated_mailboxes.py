@@ -1,7 +1,16 @@
 """Gmail mail delegation: a mailbox shared with delegates (a helpdesk@ account) is synced and granted to them."""
 
 import pytest
-from test_gmail_team_sync_behaviour import ALICE, BOB, OUTSIDER, Harness, _body, ws  # noqa: F401
+from test_gmail_team_sync_behaviour import (
+    ALICE,
+    BOB,
+    CONNECTOR_ID,
+    OUTSIDER,
+    Harness,
+    _body,
+    _deleting_records_with_their_mailbox,
+    ws,  # noqa: F401
+)
 
 from app.config.constants.arangodb import AccessRule, PermissionModel
 from app.connectors.sources.google.common.gmail_sync_health import GmailSyncIncomplete
@@ -240,3 +249,22 @@ async def test_a_delegate_opens_the_mail_from_the_owners_mailbox(ws: Harness) ->
 
     assert b"Ticket 42" in body
     assert {r.identity for r in ws.http.requests if "/gmail/" in r.path} == {HELPDESK}
+
+
+async def test_mail_of_a_reused_delegated_address_moves_before_the_address_group_goes(ws: Harness) -> None:  # noqa: F811
+    """helpdesk@ has no PipesHub account, but its mailbox is read for its delegate, so its mail still has to move."""
+    _helpdesk(ws, **{ALICE: "accepted"})
+    plan = _link_a_drive_file(ws, HELPDESK, "h-2")
+    await ws.sync()
+    new_id = ws.directory.users[HELPDESK].user_id
+    ws.records.reuse_address(CONNECTOR_ID, HELPDESK, new_id)
+    _deleting_records_with_their_mailbox(ws)
+
+    await ws.sync()
+    assert ws.records.deleted_groups == [] and ws.records.record_group_permissions[MAILBOX] == []
+    await ws.sync()
+
+    assert ws.records.deleted_groups == [MAILBOX]
+    assert ws.records.records["h-1"].external_record_group_id == f"{HELPDESK}#{new_id}:INBOX"
+    assert {p.email for p in ws.records.record_group_permissions[f"{MAILBOX}#{new_id}"]} == {HELPDESK, ALICE}
+    assert _own_access(ws, plan) == (AccessRule.PARENT_AND_GRANT, [(HELPDESK, PermissionType.OWNER)])

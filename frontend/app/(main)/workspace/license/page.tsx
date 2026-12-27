@@ -148,9 +148,10 @@ export default function LicensePage() {
         result.alreadyInstalled ? t('workspace.license.toasts.alreadyInstalled') : t('workspace.license.toasts.installed'),
       );
     } catch (error) {
-      setInstallError(
-        installErrorMessage(t, licenseErrorReason(error), (error as { message?: string })?.message ?? ''),
-      );
+      const reason = licenseErrorReason(error);
+      setInstallError(installErrorMessage(t, reason, (error as { message?: string })?.message ?? ''));
+      // Its message asks for the installation ID, which the refusal may just have given this install.
+      if (reason === 'LICENSE_WRONG_INSTALL') void load();
     } finally {
       setInstalling(false);
     }
@@ -272,6 +273,11 @@ export default function LicensePage() {
                   {syncOff ? t('workspace.license.off') : t('workspace.license.on')}
                 </Detail>
               )}
+              {view.installId && (
+                <Detail label={t('workspace.license.fields.installId')}>
+                  <Text size="1" style={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>{view.installId}</Text>
+                </Detail>
+              )}
               {(view.status === 'expiring' || view.status === 'grace' || view.status === 'expired') && (
                 <Text size="2" style={{ color: 'var(--slate-11)' }}>
                   <Trans
@@ -321,7 +327,12 @@ export default function LicensePage() {
                 accept=".json,.lic,.txt,application/json,text/plain"
                 hidden
                 data-testid="license-file-input"
-                onChange={(e) => void readFile(e.target.files?.[0])}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  // Cleared, so choosing the same file again after a fix is a change too.
+                  e.target.value = '';
+                  void readFile(file);
+                }}
               />
               {installError && (
                 <Callout.Root color="red" role="alert">

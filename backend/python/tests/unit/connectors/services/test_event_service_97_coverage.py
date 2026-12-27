@@ -98,7 +98,7 @@ class TestHandleInitException:
     async def test_init_general_exception(self, service):
         """An exception during init reaches the consumer, which logs it once (F27)."""
         service.graph_provider.get_document = AsyncMock(
-            return_value={"_key": "c1", "scope": "personal", "createdBy": "u1"}
+            return_value={"_key": "c1", "orgId": "org1", "scope": "personal", "createdBy": "u1"}
         )
         with patch("app.connectors.services.event_service.ConnectorFactory") as mock_factory, \
              patch("app.connectors.services.event_service.GraphDataStore"):

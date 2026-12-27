@@ -726,7 +726,7 @@ another person's turn.**
 | Concern | Rule |
 |---|---|
 | Roles | owner, collaborator (may send turns), commenter, viewer. Today's `read` → viewer, `write` → collaborator (today `write` grants nothing beyond `read`) |
-| Whose permissions | Each root run acts as **its sender** ∩ the agent's grant. Earlier turns by other people enter the model's context only if their labels pass for this sender; otherwise as a stub ("an earlier answer you cannot see") |
+| Whose permissions | Each root run acts as **its sender** ∩ the agent's grant. Earlier turns by other people enter the model's context only if their labels pass for this sender; otherwise as a stub ("an earlier answer you cannot see"). The sender's own earlier answers are checked before each turn too (`SenderHistoryCheck`): one their chat now hides from them is left empty, and the run is then given only those checked turns (`pinned_history`). |
 | What viewers see | Citations re-checked per viewer (C-6, exists); **artifacts checked per viewer too** (today they are shown without a check — gap) |
 | Concurrency | One active run per session. Only the run's actor steers it; another collaborator's message is queued as `next_run` and becomes their own run (journal records `by` on `input.queued`) |
 | Approvals | Only the run's actor approves (an extension may name other approvers); owner and admins may deny or cancel, never approve for someone else |

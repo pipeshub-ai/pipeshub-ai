@@ -187,11 +187,14 @@ describe('restoreAppliedFilters', () => {
     // A question without stored filters says nothing either.
     expect(filtersToRestore([jira, allOff, undefined, named, named], true)).toBe(allOff);
     expect(filtersToRestore([allOff, jira, named], true)).toBe(jira);
+    // Also as the latest one: a web search leaves the chat's sources as they were.
+    expect(filtersToRestore([allOff, jira, undefined], true)).toBe(jira);
+    expect(filtersToRestore([jira, undefined], false)).toBeUndefined();
     // Nothing before it says: the project's own sources.
     expect(filtersToRestore([undefined, named], true)).toBe(named);
     // The latest question decides when it says so itself, and outside a project always.
     expect(filtersToRestore([allOff, { ...named, narrowed: false }], true)).toEqual({ ...named, narrowed: false });
-    expect(filtersToRestore([allOff, undefined], true)).toBeUndefined();
+    expect(filtersToRestore([undefined], true)).toBeUndefined();
     expect(filtersToRestore([allOff, named], false)).toBe(named);
     expect(filtersToRestore([], true)).toBeUndefined();
 

@@ -43,3 +43,16 @@ test('every module the main process loads is packaged', () => {
     assert.ok(covered, `electron/compile/${mod}.js is not in electron-builder.yml files`);
   }
 });
+
+// On Linux the packager's own start-up script and the deb's post-install step turn the sandbox on wherever the system
+// can run it (user namespaces, the AppArmor profile, or chrome-sandbox); nothing of ours may switch it off for all.
+test('the desktop app is not started with the Chromium sandbox switched off', () => {
+  const config = fs.readFileSync(BUILDER_CONFIG, 'utf8');
+  assert.doesNotMatch(config.replace(/^\s*#.*$/gm, ''), /no-sandbox|^afterPack:/m);
+  // Without this the AppImage's menu entry gets --no-sandbox by default.
+  assert.match(config, /^appImage:\n(?: .*\n)*? {2}executableArgs: \[\]$/m);
+  const scripts = path.join(ELECTRON_DIR, '..', 'scripts', 'electron');
+  for (const name of fs.readdirSync(scripts).filter((file) => /\.[cm]?js$/.test(file)))
+    assert.doesNotMatch(fs.readFileSync(path.join(scripts, name), 'utf8'), /--no-sandbox/, name);
+  assert.doesNotMatch(fs.readFileSync(path.join(ELECTRON_DIR, 'main.ts'), 'utf8'), /no-sandbox/);
+});

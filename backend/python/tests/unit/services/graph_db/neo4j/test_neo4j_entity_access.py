@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.arangodb import Connectors, PermissionModel
+from app.config.constants.arangodb import Connectors
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.services.graph_db.common.utils import (
     CONTAINER_INHERIT_MAX_DEPTH,
@@ -54,10 +54,8 @@ class TestGetEntityAccessContext:
         assert call.kwargs["parameters"] == {
             "user_id": "u1",
             "org_id": "org1",
-            "source_ids": [],
-            "exclude_app_ids": [],
+            p._KH_LISTS: {"source_ids": [], "exclude_app_ids": []},
             "kb_type": Connectors.KNOWLEDGE_BASE.value,
-            "app_level": PermissionModel.APP_LEVEL.value,
         }
         assert call.kwargs["txn_id"] == "txn-1"
 
@@ -65,14 +63,14 @@ class TestGetEntityAccessContext:
     async def test_excluded_apps_are_bound_and_filtered(self) -> None:
         p = _provider([])
         await p.get_entity_access_context("u1", "org1", exclude_app_ids=frozenset({"demo-1"}))
-        assert p.client.execute_query.call_args.kwargs["parameters"]["exclude_app_ids"] == ["demo-1"]
-        assert "NOT app.id IN $exclude_app_ids" in _queries(p)[0]
+        assert p.client.execute_query.call_args.kwargs["parameters"][p._KH_LISTS]["exclude_app_ids"] == ["demo-1"]
+        assert f"NOT app.id IN ${p._KH_LISTS}.exclude_app_ids" in _queries(p)[0]
 
     @pytest.mark.asyncio
     async def test_source_ids_are_bound(self) -> None:
         p = _provider([])
         await p.get_entity_access_context("u1", "org1", ["a1", "kb1"])
-        assert p.client.execute_query.call_args.kwargs["parameters"]["source_ids"] == ["a1", "kb1"]
+        assert p.client.execute_query.call_args.kwargs["parameters"][p._KH_LISTS]["source_ids"] == ["a1", "kb1"]
 
     @pytest.mark.asyncio
     async def test_query_applies_record_group_scoping(self) -> None:
@@ -94,6 +92,8 @@ class TestGetEntityAccessContext:
             "child.orgId = $org_id",
             # A hidden KB is reachable only when source_ids names it.
             "coalesce(app.isHidden, false) = false",
+            "NOT (coalesce(a.permissionModel, '') = 'APP_LEVEL' AND coalesce(a.accessLimit, '') <> 'CREATOR')",
+            ".accessLimit}",
         ):
             assert fragment in query, fragment
 

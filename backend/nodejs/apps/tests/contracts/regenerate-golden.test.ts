@@ -11,9 +11,11 @@ import {
   DURABLE_SCENARIOS,
   liveSteps,
   normalizeFrames,
+  withoutActionMarks,
   parseSse,
   project,
   readJournal,
+  withoutPartsLeftOut,
 } from './support/durable'
 import { registerUpstreams } from '../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../src/modules/tokens_manager/config/config'
@@ -89,7 +91,7 @@ describe('contract: the legacy regenerate routes’ frames, and the durable rege
       const legacy = parseSse(fs.readFileSync(path.join(GOLDEN_DIR, 'regenerate', `${scenario.name}.sse`), 'utf8')).map((f) => f.frame)
       const journal = readJournal(scenario.name)
       const [durableFirst, ...durable] = normalizeFrames(
-        project(journal, liveSteps(journal)).map((f) => f.frame),
+        withoutActionMarks(project(journal, liveSteps(journal)).map((f) => f.frame)),
       )
       const [legacyFirst, ...rest] = normalizeFrames(legacy)
       // The one intended difference: legacy regenerate opens with a bare greeting; a durable turn's first
@@ -100,7 +102,7 @@ describe('contract: the legacy regenerate routes’ frames, and the durable rege
       if (ENDS_IN_ERROR_ANSWER.includes(scenario.name)) {
         expect([rest.pop()?.type, durable.pop()?.type]).to.deep.equal(['RUN_ERROR', 'RUN_FINISHED'])
       }
-      expect(durable).to.deep.equal(rest)
+      expect(withoutPartsLeftOut(durable, rest)).to.deep.equal(rest)
     })
   }
 })
