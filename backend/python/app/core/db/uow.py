@@ -586,7 +586,7 @@ _PIECES = re.compile(
 )
 # The statements a unit runs. Anything else (RESET, DO, ALTER, CREATE FUNCTION, CALL, LOAD ..) can change a setting without naming it here.
 _ALLOWED = re.compile(r"(?:select|show|insert|update|delete|merge|with|values|explain|analyze|lock|set|create temp(?:orary)? table)\b|\(")
-_SET = re.compile(r"set (?:local |session )?([a-z_]\w*(?:\.\w+)*) ?(?:=|to\b)")
+_SET = re.compile(r"set local ([a-z_]\w*(?:\.\w+)*) ?(?:=|to\b)")
 _SET_CONFIG = re.compile(r"\bset_config\b(?:\s*\(\s*'([\w.]+)'\s*,)?", re.I)
 # The unit's own settings, and the one that changes how the server reads a string.
 _OWN_SETTING = re.compile(r"app\..*|role|session_authorization|standard_conforming_strings", re.I)
@@ -594,6 +594,8 @@ _OWN_SETTING = re.compile(r"app\..*|role|session_authorization|standard_conformi
 _HIDES_A_SETTING = re.compile(r"\bu&\"|\b(?:pg_settings|query_to_xml\w*|ts_stat|ts_rewrite)\b", re.I)
 _PLAIN_NAME = re.compile(r"[A-Za-z_]\w*(?:\.\w+)*", re.A)
 _SETTINGS = "a statement may not change the unit's org, role or settings"
+_LASTS = "a setting lasts only as long as the unit: SET LOCAL, or set_config(name, value, true)"
+_BRACKETS = re.compile(r"[(),]")
 
 
 def _piece(m: re.Match[str]) -> str:
@@ -613,6 +615,23 @@ def _own_setting(name: str | None) -> bool:
     return name is None or bool(_OWN_SETTING.fullmatch(name))
 
 
+def _outlasts_the_unit(st: str) -> bool:
+    """Whether a set_config of the statement (from ``_statements``) has anything but ``true`` as its last argument."""
+    for call in _SET_CONFIG.finditer(st):
+        depth = comma = 0
+        for m in _BRACKETS.finditer(st, st.find("(", call.start())):
+            depth += (m[0] == "(") - (m[0] == ")")
+            if depth == 1 and m[0] == ",":
+                comma = m.end()
+            if depth == 0:
+                if st[comma:m.start()].strip() != "true":
+                    return True
+                break
+        else:
+            return True
+    return False
+
+
 def _refusal(sql: str) -> str | None:
     statements = _statements(sql)
     if _REBIND.search(_COMMENTS.sub(" ", sql)):
@@ -625,10 +644,15 @@ def _refusal(sql: str) -> str | None:
     if _HIDES_A_SETTING.search(sql) or any(_own_setting(m[1]) for m in _SET_CONFIG.finditer(sql)):
         return _SETTINGS
     for st in statements:
-        if st.startswith("set ") and _own_setting(m[1] if (m := _SET.match(st)) else None):
-            return _SETTINGS
+        if st.startswith("set "):
+            if st.startswith("set local ") and _own_setting(m[1] if (m := _SET.match(st)) else None):
+                return _SETTINGS
+            if not st.startswith("set local "):
+                return _LASTS
         if not _ALLOWED.match(st):
             return "a unit does not run this kind of statement"
+        if "set_config" in st and _outlasts_the_unit(st):
+            return _LASTS
     return None
 
 

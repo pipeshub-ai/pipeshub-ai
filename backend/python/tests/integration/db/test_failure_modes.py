@@ -313,7 +313,7 @@ async def test_a_deadline_holds_a_unit_that_raised_its_own_limit(env, make, writ
     ("SELECT set_config('statement_timeout', '1s', true), set_config('statement_timeout', '9s', true)", ()),
     ("SELECT set_config('STATEMENT_TIMEOUT', '9s', true)", ()),
     ("SET LOCAL statement_timeout = 9000", ()),
-    ("SET statement_timeout TO '9s'", ()),
+    ("SET LOCAL statement_timeout TO '9s'", ()),
     ("SET LOCAL statement_timeout TO DEFAULT", ()),
     ("SELECT set_config('statement_timeout', '9s', true) WHERE false", ()),
     ("/* statement_timeout */ SELECT 1", ()),

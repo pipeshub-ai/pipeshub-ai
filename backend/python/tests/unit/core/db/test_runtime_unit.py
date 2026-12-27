@@ -864,6 +864,10 @@ def test_statements_that_change_the_units_identity_are_refused_at_runtime() -> N
     "SELECT set_config('app.org_id', 'x', true)", "SELECT set_config('APP.Org_Lineage', 'x', true)", "SELECT set_config('Role', 'x', true)",
     "SELECT set_config('session_authorization', 'x', true)", "SELECT set_config('app.anything', 'x', false)", "SET LOCAL app.org_id TO DEFAULT", "SET ROLE NONE",
     "SET SESSION AUTHORIZATION DEFAULT", "SET LOCAL role = 'x'", "SET LOCAL standard_conforming_strings = off", "SET TIME ZONE 'UTC'",
+    # it would outlast the unit
+    "SELECT set_config('jit', 'off', false)", "SELECT set_config('jit', $1, $2)", "SELECT set_config('jit', 'off', 'f')", "SELECT set_config('jit', 'off', not true)",
+    "SELECT set_config('jit', 'off', /* true) */ false)", "SELECT set_config('jit', ', true)', false)", "SELECT set_config('jit', least($1, true), false), set_config('jit', 'off', true)",
+    "SELECT set_config('jit', 'off', true), set_config('jit', coalesce($1, 'off'), 1 = 1)", "SET jit = off", "SET SESSION jit = off", "SET\njit TO DEFAULT",
     # statements that change a setting without naming it, or run a text
     "RESET ALL", "RESET/**/app.org_id", "reset -- x\n role", "RESET ROLE", "RESET SESSION AUTHORIZATION", "DISCARD ALL", "DISCARD PLANS",
     "DO $$BEGIN END$$", "DO/**/$x$BEGIN END$x$", "DO LANGUAGE plpgsql 'BEGIN END'", "do $$BEGIN EXECUTE 'SET LOCAL app' || '.org_id = 1'; END$$",
@@ -897,7 +901,8 @@ async def test_a_unit_refuses_to_change_a_setting_except_by_its_plain_name(sql: 
 
 @pytest.mark.parametrize("sql", [
     "/* pipeshub:a.b */ SELECT set_config('jit', 'off', true), set_config ( 'work_mem' , $1, true)", "SET LOCAL jit = off", "set local work_mem to '8MB'",
-    "SELECT set_config('pipeshub.deletion_scope', $1, true)", "SET LOCAL auto_explain.log_format = json",
+    "SELECT set_config('statement_timeout', least($1::bigint, coalesce(nullif((extract(epoch FROM current_setting('statement_timeout')::interval) * 1000)::bigint, 0), $1))::text, true)",
+    "SELECT set_config('jit', 'off', TRUE )", "SELECT set_config('pipeshub.deletion_scope', $1, true)", "SET LOCAL auto_explain.log_format = json",
     "SELECT 'RESET ALL; DO x' AS s, \"reset\" FROM t -- RESET ALL", "SELECT $q$; RESET ALL; $q$", "SELECT E'it\\'s; RESET ALL'", "SELECT E'it'\n'\\'s; RESET ALL'", "SELECT a.reset, a.do FROM a",
     "INSERT INTO t (id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET \"role\" = $2", "INSERT INTO t (id) VALUES ($1) ON CONFLICT DO NOTHING",
     "WITH x AS (DELETE FROM t RETURNING 1) SELECT count(*) FROM x", "(SELECT 1) UNION (SELECT 2)", "(SELECT 1)", "EXPLAIN (FORMAT JSON) SELECT 1", "ANALYZE graph.nodes",
