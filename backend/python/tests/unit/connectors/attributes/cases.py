@@ -15,6 +15,8 @@ from app.connectors.sources.linear.label_groups import (
     group_definitions,
 )
 from app.connectors.sources.linear.label_groups import SOURCE as LINEAR_SOURCE
+from app.connectors.sources.salesforce.custom_fields import SOURCE as SALESFORCE_SOURCE
+from tests.unit.connectors.attributes import salesforce_world
 from tests.unit.connectors.attributes.conformance import ConformanceCase, World
 from tests.unit.connectors.attributes.fakes import fake_case
 from tests.unit.connectors.sources.atlassian.jira.test_custom_attributes_golden import (
@@ -125,9 +127,17 @@ LINEAR = ConformanceCase(
     connector_id="linear-workspace-1", connector_name="LINEAR",
 )
 
+SALESFORCE = ConformanceCase(
+    name="salesforce", source=SALESFORCE_SOURCE, definitions=salesforce_world.DESCRIBE_FIELDS,
+    records=salesforce_world.ROWS, attribute_ids=salesforce_world.ATTRIBUTE_IDS, renamed=salesforce_world.renamed,
+    twin=salesforce_world.twin, hidden=salesforce_world.HIDDEN, connector_id="salesforce-org-1",
+    connector_name="SALESFORCE", every_field_restricted=True,
+)
+
 #: Every adapter in ``app/`` by its class name, plus the test fake that shows the suite passes on two audiences.
 CASES: dict[str, ConformanceCase] = {
     "JiraAttributeSource": JIRA,
     "LinearAttributeSource": LINEAR,
+    "SalesforceAttributeSource": SALESFORCE,
     "FakeTicketsSource": fake_case(),
 }

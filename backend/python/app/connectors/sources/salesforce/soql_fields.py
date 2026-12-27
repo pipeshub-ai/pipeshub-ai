@@ -134,3 +134,16 @@ def readable_select(
         # Nothing to leave out, or nothing left to select: the query stays as it was.
         return soql, [], []
     return f"{_SELECT}{', '.join(kept)}{soql[cut:]}", dropped, []
+
+
+def with_fields(soql: str, fields: list[str]) -> str:
+    """``soql`` with ``fields`` added to its outer SELECT, skipping any it already selects; a query this cannot
+    read is returned as written."""
+    cut = _top_level_from(soql)
+    if not fields or not soql.upper().startswith(_SELECT) or cut < 0:
+        return soql
+    have = {item.lower() for item in _split_top_level(soql[len(_SELECT):cut])}
+    extra = [f for f in dict.fromkeys(fields) if f.lower() not in have]
+    if not extra:
+        return soql
+    return f"{soql[:cut]}, {', '.join(extra)}{soql[cut:]}"
