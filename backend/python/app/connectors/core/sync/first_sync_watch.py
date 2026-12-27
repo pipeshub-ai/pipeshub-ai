@@ -80,6 +80,17 @@ async def check_first_syncs(
     return ready
 
 
+async def _creator_reaches(graph_provider: IGraphDBProvider, connector_id: str, app: dict[str, Any]) -> bool:
+    """Whether the creator can open the content of a connector limited to them. One first synced without a licence never
+    linked anyone, so its content is hidden from its creator too. Any other connector: True, as nothing is limited."""
+    if app.get("accessLimit") != AccessLimit.CREATOR.value:
+        return True
+    creator = await graph_provider.get_app_creator_user(connector_id)
+    if creator is None:
+        return False
+    return any(connector_id in (a.get("_key"), a.get("id")) for a in await graph_provider.get_user_apps(creator.id))
+
+
 async def _mark_ready(
     graph_provider: IGraphDBProvider,
     notification_service: "NotificationService | None",
@@ -100,6 +111,7 @@ async def _mark_ready(
     pending = await graph_provider.count_connector_records_by_status(connector_id, _NOT_YET_INDEXED)
     if sum(pending.values()):
         return False
+    reachable = await _creator_reaches(graph_provider, connector_id, app)  # before the claim: a failed read is tried again
     claimed = await graph_provider.update_node_fields_if_match(
         connector_id,
         CollectionNames.APPS.value,
@@ -117,6 +129,7 @@ async def _mark_ready(
     recipients = [uid for uid in dict.fromkeys(told) if uid]
     if notification_service is None or not recipients:
         return True
+    hidden = bool(searchable) and not reachable
     name = app.get("name") or app.get("type") or "Your connector"
     connector_type = app.get("type") or ""
     sent = await notification_service.publish_notification(
@@ -124,13 +137,16 @@ async def _mark_ready(
         origin=NotificationOrigin.CONNECTOR,
         type=NotificationType.CONNECTOR_SUCCESS,
         severity=NotificationSeverity.SUCCESS,
-        title=f"{name} is ready",
+        title=f"{name} finished its first sync" if hidden else f"{name} is ready",
         message=(
-            f"{searchable:,} items from {name} are now searchable."
+            f"{searchable:,} items from {name} are indexed, but nobody can see them yet: copying who may see them "
+            "from the source needs a license key. Add one, then run a full sync."
+            if hidden
+            else f"{searchable:,} items from {name} are now searchable."
             if searchable
             else f"{name} finished its first sync. It found nothing to make searchable."
         ),
-        payload={"kind": "connector_ready", "connectorId": connector_id, "searchable": searchable},
+        payload={"kind": "connector_ready", "connectorId": connector_id, "searchable": 0 if hidden else searchable},
         redirect_link=(
             DEFAULT_CONNECTOR_NOTIFICATION_LINK
             + f"{app.get('scope') or 'team'}/?connectorType={connector_type}"
