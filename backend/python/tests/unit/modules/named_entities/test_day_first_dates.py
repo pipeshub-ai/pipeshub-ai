@@ -216,7 +216,7 @@ def test_an_iso_interval_reads_the_same_in_either_order(day_first: bool) -> None
     assert value is not None and value.timex == "2024-01-01/2024-03-31"
 
 
-@pytest.mark.parametrize("run", ["1/1/1", "1/1/1\n", "1/1/1@", "1/1/1<", "1/1/1<@> ", "1/1/11 1:11<", "\n", " \n", "-\n", "-", "a", "@", "a@", "from ", "\n    "])
+@pytest.mark.parametrize("run", ["1/1/1", "1/1/1\n", "1/1/1@", "on a", "on a.", "ср, ", "\n", " \n", "-\n", "-", "a", "@", "a@", "from ", "\n    "])
 def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     """200,000 of them: well under a second in time that grows with the length, minutes in time that grows with its square."""
     with thread_cpu() as cpu:
@@ -248,6 +248,7 @@ def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     "प्रेषक: John Smith\nभेजा गया: 08/26/2026 10:00",
     "প্রেরক: John Smith\nপ্রেরিত: 08/26/2026 10:00",
     "ср, 08/26/2026 в 10:00, John Smith <john@example.com> написал:",
+    "في 08/26/2026 الساعة 10:00، كتب John Smith <john@example.com>:",
     "ср, 08/26/2026 в 10:00, John Smith\n<john@example.com> написал:",
     "ср, 08/26/2026 г. в 10:00, John Smith <[john@example.com](mailto:john@example.com)>:",
     "W dniu 08/26/2026 10:00, John Smith napisał(a):",
@@ -284,10 +285,12 @@ def test_the_day_a_quoted_mail_was_sent_does_not_settle_the_reply_above_it(quote
     "Il contratto decorre dal 07/03/2026.\n\n**From:**\n\nJohn Smith\n\n**Sent:**\n\n26/08/2026\n\n**Subject:**\n\nConsegna 08/26/2026.",
     "Il contratto decorre dal 07/03/2026.\n\n**From:**\n\nJohn Smith\n\n**Sent:**\n\n26/08/2026\n\n**Subject:**\n\nConsegna 08/26/2026.\n\nCan we meet?",
     "Il contratto decorre dal 07/03/2026.\n\n**From:** John Smith\n**Sent:** 26/08/2026\n**Subject:**\nConsegna 08/26/2026.\n\nCan we meet?",
+    "Il contratto decorre dal 07/03/2026.\n\nIl 08/26/2026 abbiamo firmato il contratto. Marco ha scritto:\n\nVa bene.",
     # A line that names an address to write to is no line above a quoted mail.
     "Il contratto decorre dal 07/03/2026.\n\nConsegna 08/26/2026, scrivere a ordini@example.com:\n\nVa bene.",
     "Il contratto decorre dal 07/03/2026.\n\nConsegna 08/26/2026, scrivere a <ordini@example.com>:\n\nVa bene.",
     "Il contratto decorre dal 07/03/2026.\n\nConsegna 08/26/2026 <ordini@example.com> a oggi:\n\nVa bene.",
+    "Il contratto decorre dal 07/03/2026.\n\nConsegna 08/26/2026 10:00 a <ordini@example.com> oggi:\n\nVa bene.",
     # Nor does a header take a labelled line of the text below it.
     "Il contratto decorre dal 07/03/2026.\n\nFrom: John Smith\nTo: Anna Rossi\n\nConsegna: 08/26/2026",
 ])

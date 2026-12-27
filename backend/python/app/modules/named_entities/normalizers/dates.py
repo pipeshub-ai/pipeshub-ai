@@ -154,13 +154,12 @@ _HEADER_LABEL = re.compile(
 )
 # Any other line of a mail's header ("Reply-To:", "Importance:"): it counts only between two of the lines above.
 _OTHER_LABEL = re.compile(r"[^\w\n]{0,9}()[^\W\d_][\w-]{0,30}(?: [\w-]{1,30}){0,2}\s*:(.*)", re.DOTALL)
-# The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:". In any
-# language it opens with a date and a time, then holds an address in angle brackets, and ends with a colon.
+# The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:". No whole
+# sentence stands in it. Gmail's Russian one opens with the weekday and may end right after the address.
 _QUOTED_BY = re.compile(
-    r"^[^\w\n]{0,9}(?:on|il|am|le|el|em|op|w dniu|dnia)\b[^\n]{0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu|schreef|geschreven|napisał|napisała|pisze)\b"
-    r"[^\n]{0,100}:[ \t]*$"
-    r"|^[^\n\d@]{0,40}\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}[^\n\d@]{1,15}\d{1,2}[:.]\d{2}[^\n@]{0,200}(?:\n[^\n@]{0,100})?"
-    r"<[^\n@]{0,100}@[^\n>]{0,200}>[^\n@]{0,60}:[ \t]*$",
+    r"^[^\w\n]{0,9}(?:on|il|am|le|el|em|op|w dniu|dnia|في)\b(?:(?![^\W\d_]{3}[.!?]\s)[^\n]){0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?"
+    r"\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu|schreef|geschreven|napisał|napisała|pisze|كتب)\b[^\n]{0,100}:[ \t]*$"
+    r"|^[^\w\n]{0,9}(?:пн|вт|ср|чт|пт|сб|вс), [^\n]{0,300}(?:\n[^\n]{0,100})?:[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 # A mail's subject or a heading. A mail file has its subject twice: as the title, and as the heading below it.
