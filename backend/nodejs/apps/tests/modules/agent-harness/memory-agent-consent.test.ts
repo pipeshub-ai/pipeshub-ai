@@ -21,15 +21,15 @@ describe('PersonalAgentConsent: whose memory reaches an agent', () => {
         return null;
       },
     });
-    const mine = { agentKey: 'a', owner: 'alice', publishedBy: 'alice', definitionVersion: 7 };
+    const mine = { agentKey: 'a', owner: 'alice', ownerPublished: true, definitionVersion: 7 };
     expect(await counting.mayReadPerson(ORG, 'alice', mine)).to.equal(true);
     expect(asked, 'no opt-in read').to.deep.equal([]);
-    expect(await consent.mayReadPerson(ORG, 'alice', { ...mine, owner: 'bob', publishedBy: 'bob' })).to.equal(false);
+    expect(await consent.mayReadPerson(ORG, 'alice', { ...mine, owner: 'bob' })).to.equal(false);
   });
 
   it('an heir, or an owner whose agent someone else published, gets nothing without a yes at that version', async () => {
     // A hand-over makes alice the owner and publishes nothing: the running version is still bob's.
-    const inherited = { agentKey: 'a', owner: 'alice', publishedBy: 'bob', definitionVersion: 7 };
+    const inherited = { agentKey: 'a', owner: 'alice', ownerPublished: false, definitionVersion: 7 };
     expect(await consent.mayReadPerson(ORG, 'alice', inherited)).to.equal(false);
     await store.writeAgentMemoryOptIn(ORG, 'alice', 'a', { definitionVersion: 6, grantedAt: 1_766_484_000_123 });
     expect(await consent.mayReadPerson(ORG, 'alice', inherited), 'a yes to an older version').to.equal(false);
@@ -37,14 +37,14 @@ describe('PersonalAgentConsent: whose memory reaches an agent', () => {
     expect(await consent.mayReadPerson(ORG, 'alice', inherited)).to.equal(true);
   });
 
-  it('a version with no publisher counts as someone else\'s until its owner publishes one; a publisher who is not the owner is not enough', async () => {
+  it('a version with no publisher counts as someone else\'s until its owner publishes one; an agent another person owns and published is not', async () => {
     // A migrated version 1 names no publisher; so does a run pinned before the authority sent one.
     expect(await consent.mayReadPerson(ORG, 'alice', { agentKey: 'a', owner: 'alice', definitionVersion: 1 })).to.equal(false);
     expect(
-      await consent.mayReadPerson(ORG, 'alice', { agentKey: 'a', owner: 'alice', publishedBy: 'alice', definitionVersion: 2 }),
+      await consent.mayReadPerson(ORG, 'alice', { agentKey: 'a', owner: 'alice', ownerPublished: true, definitionVersion: 2 }),
       'after the owner publishes',
     ).to.equal(true);
-    expect(await consent.mayReadPerson(ORG, 'alice', { agentKey: 'a', owner: 'bob', publishedBy: 'alice', definitionVersion: 7 })).to.equal(false);
+    expect(await consent.mayReadPerson(ORG, 'alice', { agentKey: 'a', owner: 'bob', ownerPublished: true, definitionVersion: 7 })).to.equal(false);
     expect(await consent.mayReadPerson(ORG, 'alice', { agentKey: 'a', definitionVersion: 7 }), 'owner unknown').to.equal(false);
   });
 
@@ -68,9 +68,9 @@ describe('PersonalAgentConsent: whose memory reaches an agent', () => {
     expect(thrown).to.equal(true);
   });
 
-  it("the definition carries the running version's publisher, and one from an older authority without it still parses", () => {
-    expect(agentRunDefinitionSchema.parse({ ...agentDefinition(), publishedBy: 'alice' }).publishedBy).to.equal('alice');
+  it("the definition says whether the owner published the running version, and one from an older authority without it still parses", () => {
+    expect(agentRunDefinitionSchema.parse({ ...agentDefinition(), ownerPublished: true }).ownerPublished).to.equal(true);
     const older = agentRunDefinitionSchema.parse(agentDefinition());
-    expect(older.publishedBy).to.equal(undefined);
+    expect(older.ownerPublished).to.equal(undefined);
   });
 });

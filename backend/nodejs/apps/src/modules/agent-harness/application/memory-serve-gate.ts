@@ -91,8 +91,8 @@ export type RecallPath = Exclude<ServePath, 'export'>;
 export interface RunAgent {
   /** Its owner by user id; absent when the authority could not say. */
   owner?: string;
-  /** Who published the running version, by user id; absent when the authority could not say. */
-  publishedBy?: string;
+  /** Whether the owner published the running version; absent when the authority could not say. */
+  ownerPublished?: boolean;
   definitionVersion: number;
 }
 

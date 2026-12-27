@@ -350,10 +350,10 @@ Invariants, each checked at the moment of serving:
   running, or turned that on for the agent as it is now; a version with no recorded publisher counts as published by
   someone else. Owning alone is not enough: a member's removal hands their agents to an heir and publishes nothing,
   so the heir's memory stays out of instructions they did not write. An owner whose running version names no
-  publisher (one migrated from before versions) gets their memory there once they publish a version of their own:
-  a save that changes the agent, since a save that changes nothing publishes no version (PR #9251). The built-in
-  assistant is always allowed. Consent is asked again when someone other than the consented
-  author edits the agent's instructions.
+  publisher (one migrated from before versions) gets their memory there only once they publish a changed version
+  of their own, since a save that changes nothing publishes no version (PR #9251). The built-in assistant is always
+  allowed. An opt-in is bound to the version it was given for: any new version asks the person again, one they
+  published themselves included.
 - A batched read of the conversation store (messages before sessions where they are separate reads, so a change
   between them is seen in its newer state) confirms that a holder's part version is current, in a
   conversation that exists and has memory on, and returns its scope and audience. Where they are separate reads,

@@ -436,9 +436,10 @@ class TestRunDefinitionOwner:
         assert ("owner" in body) is (owner is not None)
 
 
-class TestRunDefinitionPublisher:
-    """ADR-MEM-06 E7: the definition names who published the version the run pins, so the owner's memory reaches
-    the agent only when they put that version live. A hand-over moves the owner and publishes nothing."""
+class TestRunDefinitionOwnerPublished:
+    """ADR-MEM-06 E7: the definition says whether the owner published the version the run pins, so the owner's memory
+    reaches the agent only when they put that version live. A hand-over moves the owner and publishes nothing. It
+    says so as a fact: a caller who may only run the agent is never told who published it."""
 
     @staticmethod
     def _version(number: int, by: str | None) -> AgentVersion:
@@ -463,21 +464,36 @@ class TestRunDefinitionPublisher:
             response = await get_agent_run_definition(_request(), "agent-1", version)
         return json.loads(response.body)["definition"]
 
-    @pytest.mark.asyncio
-    async def test_the_pinned_versions_publisher_not_the_latest_nor_the_owner(self) -> None:
-        store = MagicMock()
-        store.get = AsyncMock(return_value=self._version(1, "alice"))
-        store.current = AsyncMock(return_value=self._version(2, "bob"))
-        body = await self._definition(store, version=1)
-        assert (body["owner"], body["publishedBy"], body["definitionVersion"]) == ("heir", "alice", 1)
+    @staticmethod
+    def _names_no_publisher(body: dict[str, Any], *publishers: str) -> None:
+        assert not {"publishedBy", "published_by"} & body.keys()
+        assert not any(p in json.dumps(body) for p in publishers)
 
     @pytest.mark.asyncio
-    async def test_a_migrated_version_names_no_publisher(self) -> None:
+    async def test_the_pinned_version_decides_not_the_latest(self) -> None:
+        store = MagicMock()
+        store.get = AsyncMock(return_value=self._version(1, "heir"))
+        store.current = AsyncMock(return_value=self._version(2, "bob"))
+        body = await self._definition(store, version=1)
+        assert (body["owner"], body["ownerPublished"], body["definitionVersion"]) == ("heir", True, 1)
+        self._names_no_publisher(body, "bob")
+
+    @pytest.mark.asyncio
+    async def test_an_inherited_version_is_not_the_owners_and_its_publisher_is_not_named(self) -> None:
+        store = MagicMock()
+        store.current = AsyncMock(return_value=self._version(3, "alice"))
+        body = await self._definition(store)
+        assert body["owner"] == "heir"
+        assert "ownerPublished" not in body
+        self._names_no_publisher(body, "alice")
+
+    @pytest.mark.asyncio
+    async def test_a_migrated_version_is_not_the_owners(self) -> None:
         store = MagicMock()
         store.current = AsyncMock(return_value=self._version(1, None))
         body = await self._definition(store)
         assert body["owner"] == "heir"
-        assert "publishedBy" not in body
+        assert "ownerPublished" not in body
 
 
 _LIVE_DIGEST = "sha256:" + "d" * 64

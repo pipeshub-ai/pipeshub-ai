@@ -220,8 +220,8 @@ export class MemoryPacketService {
           ...(subject.agentDefinition.owner !== undefined && {
             owner: subject.agentDefinition.owner,
           }),
-          ...(subject.agentDefinition.publishedBy !== undefined && {
-            publishedBy: subject.agentDefinition.publishedBy,
+          ...(subject.agentDefinition.ownerPublished !== undefined && {
+            ownerPublished: subject.agentDefinition.ownerPublished,
           }),
         },
       }),
