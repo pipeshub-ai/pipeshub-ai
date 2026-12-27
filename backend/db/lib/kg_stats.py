@@ -32,7 +32,8 @@ TABLES = ("kg.records", "kg.links", "kg.node_keys", "kg.scope_classes", "kg.proj
 # its edges per node (9,500 records: 0.05 -> 2 s a page).
 _LEAVES = ("SELECT n.tableoid FROM (SELECT n.tableoid FROM graph.nodes n WHERE n.org_id = q.org_id LIMIT 1) n "
            "UNION ALL SELECT e.tableoid FROM (SELECT e.tableoid FROM graph.edges e WHERE e.org_id = q.org_id LIMIT 1) e")
-_LEAVES_ASKED = f"SELECT l.tableoid::regclass::text, max(q.requested_at) FROM kg.analyze_requests q CROSS JOIN LATERAL ({_LEAVES}) l GROUP BY 1 ORDER BY 1"
+_LEAVES_ASKED = ("SELECT l.tableoid::regclass::text, max(q.requested_at) FROM kg.analyze_requests q CROSS JOIN LATERAL (__LEAVES__) l GROUP BY 1 ORDER BY 1"
+                 .replace("__LEAVES__", _LEAVES))
 _CLOSE_COVERED = ("DELETE FROM kg.analyze_requests q WHERE q.requested_at <= "
                   "(SELECT min(coalesce(greatest(s.last_analyze, s.last_autoanalyze), '-infinity')) FROM pg_stat_all_tables s "
                   f"WHERE s.relid = ANY(%s::regclass[]) OR s.relid IN ({_LEAVES}))")
