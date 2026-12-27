@@ -36,6 +36,11 @@ from app.modules.retrieval.record_query.evaluate import (
 )
 from app.modules.retrieval.record_query.model import RecordQuery, day_start_ms
 from app.modules.retrieval.record_query.pushdown import pushdown
+from app.modules.retrieval.record_types import (
+    WORK_ITEM_TYPES,
+    WORK_TYPES,
+    family_of,
+)
 
 MAR_1 = day_start_ms("2026-03-01")
 
@@ -371,8 +376,7 @@ def _any_row(rng: random.Random, i: int) -> dict[str, Any]:
         "organizations": [{"id": f"o{n}", "name": f"O{n}"} for n in rng.sample(range(4), rng.randint(0, 2))], "links": [],
     }
     node = _NODES.get(record_type)
-    # A task without its node is told wrongly for now: test_a_task_whose_ticket_is_not_written_yet_is_unknown.
-    if node is not None and (record_type is RecordType.TASK or rng.random() < 0.8):
+    if node is not None and rng.random() < 0.8:
         row[node] = nodes[node]
     return row
 
@@ -429,9 +433,16 @@ def test_a_task_stored_before_the_field_was_is_unknown_as_a_ticket_is(name: str)
 
 
 @pytest.mark.parametrize("name", [*LIST_FIELDS, "state_category"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="the registry of record types does not list TASK, so nothing says that a task has a ticket")
 def test_a_task_whose_ticket_is_not_written_yet_is_unknown(name: str) -> None:
-    assert _told(name, {**_item("task"), "recordType": "TASK", "ticket": None}) == [(f"unknown ({name} not stored)", 1)]
+    task = {**_item("task"), "recordType": "TASK", "ticket": None}
+    assert _told(name, task) == [(f"unknown ({name} not stored)", 1)]
+    result = engine._result(q(group_by={"field": name}), [task], approximate=False, app_names={})
+    assert (result.other_groups, result.other_groups_at_least) == (0, True)
+
+
+def test_a_task_is_no_member_of_the_work_family() -> None:
+    assert family_of("TASK") is None
+    assert "TASK" not in WORK_ITEM_TYPES | WORK_TYPES
 
 
 @pytest.mark.parametrize("record_type", ["MAIL", "MESSAGE", "MEETING", "PRODUCT", "OTHERS", None])

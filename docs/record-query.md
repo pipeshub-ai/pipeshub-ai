@@ -144,11 +144,10 @@ carrying none is a miss, one stored before the property existed is unknown.
 `group_by` counts a record under each of its values (the result says so)
 and lists `(no <field>)` and `unknown (<field> not stored)` apart. These
 fields are read from tickets only, so a match that is no ticket (a file, a
-page) is in `(no <field>)`; a ticket whose own fields are not written yet is
-unknown. Two limits. The labels of pull requests and mails are stored but not
-read, so these are listed under `(no labels)` whatever labels they have. A
-Salesforce task whose ticket is not written yet is listed as carrying none,
-because the table of record types (`record_types.py`) does not list the type.
+page) is in `(no <field>)`; a ticket, or a Salesforce task, whose own fields
+are not written yet is unknown. One limit: the labels of pull requests and
+mails are stored but not read, so these are listed under `(no labels)`
+whatever labels they have.
 
 **State categories.** A ticket stored before state categories were has no
 `stateCategory`; the evaluator reads it from the stored status with the

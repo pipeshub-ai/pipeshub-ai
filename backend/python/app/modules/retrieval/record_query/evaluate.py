@@ -59,6 +59,7 @@ from app.modules.retrieval.record_query.model import (
     day_start_ms,
     is_attribute_key,
 )
+from app.modules.retrieval.record_types import TICKET_BACKED_TYPES
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFIED_ENTITY_TYPES,
     classification_failed,
@@ -585,10 +586,12 @@ def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
     if is_attribute_key(name):
         return attr.is_unknown(row, name)
     spec = field_spec(name)
-    # A record that holds the field's node carries the field, also when its type is not listed for it (a task).
+    # A record that holds the field's node carries the field, also when its type is not listed for it (a task); a task
+    # that does not hold it yet will.
+    nodes = _TYPE_NODE.get(spec.store, ())
     if (spec.record_types is not None and row.get("recordType") not in spec.record_types
-            and not any(row.get(n) for n in _TYPE_NODE.get(spec.store, ()))):
-        return False
+            and not any(row.get(n) for n in nodes)):
+        return "ticket" in nodes and row.get("recordType") in TICKET_BACKED_TYPES
     return field_value(row, name) is None and _not_written(spec, row)
 
 
