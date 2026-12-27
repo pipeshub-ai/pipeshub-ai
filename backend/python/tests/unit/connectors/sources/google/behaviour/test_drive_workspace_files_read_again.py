@@ -524,6 +524,36 @@ async def test_a_run_that_stops_after_a_listing_leaves_the_folders_above_a_selec
     assert not any(point.get(ANCESTORS_UNREAD) for point in ws.sync_points.sync_points.values())
 
 
+async def test_the_folders_above_a_selected_one_are_still_owed_when_the_first_listing_could_not_save_that(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """Alice's own listing cannot save the mark, the listing of her shared drive can. Then the run stops."""
+    await _with_a_folder_above_a_selected_one(ws, drive="sd-1")
+    connector, refused = await ws.connector_(), []
+    save, sweep = ws.sync_points.update_sync_point, connector._sweep_placeholder_records
+
+    async def refuses_the_first(key: str, data: dict) -> None:
+        if data.get(ANCESTORS_UNREAD) == -1 and key.endswith(f"/users/{ws.world.users[ALICE].user_id}") and not refused:
+            refused.append(key)
+            raise RuntimeError("the store does not answer")
+        await save(key, data)
+
+    async def stopped(**_: object) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(ws.sync_points, "update_sync_point", refuses_the_first)
+    connector._sweep_placeholder_records = stopped
+    with contextlib.suppress(asyncio.CancelledError):
+        await ws.sync()
+    assert refused and _checkpoint(ws, ALICE, "sd-1").get(PLACES_LISTED)
+
+    connector._sweep_placeholder_records = sweep
+    ws.http.fail("GET", FILES, 500, "backendError", when=lambda r: r.identity == ALICE and not r.query.get("driveId"))
+    ws.world.files["parent"].meta["name"] = "Renamed"  # no feed reports it
+    await ws.sync()
+    assert ws.records.records["parent"].record_name == "Renamed"
+
+
 @pytest.mark.parametrize(("status", "reason"), [(500, "backendError"), (403, "somethingNew")])
 async def test_a_folder_above_a_selected_one_that_is_never_read_is_given_up_after_five_runs(
     ws: Workspace, status: int, reason: str,  # noqa: F811

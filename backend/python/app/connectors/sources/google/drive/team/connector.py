@@ -922,10 +922,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         email = user.email.lower()
         if not self._folder_seed_ids or email in self._reads_ancestors:
             return
-        self._reads_ancestors[email] = -1
         await self.drive_delta_sync_point.update_sync_point(
             generate_record_sync_point_key(RecordType.DRIVE.value, "users", user.source_user_id), {ANCESTORS_UNREAD: -1}
         )
+        self._reads_ancestors[email] = -1  # after the save: when it fails, their next listing saves it
 
     async def _note_unread_ancestors(self) -> None:
         """Whose next run reads the folders above the selected ones again (``ANCESTORS_UNREAD``): one was unread beside
