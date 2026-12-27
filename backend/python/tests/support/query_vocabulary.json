@@ -105,10 +105,7 @@
    "time_range_filter_clause"
   ],
   "_get_virtual_ids_for_connector": [
-   "matches",
-   "metadata_filter_clause",
-   "self._kh_gate_cypher(org=\"$orgId\")",
-   "time_range_filter_clause"
+   "self._kh_gate_cypher(org=\"$orgId\")"
   ],
   "_kh_after_edge_delete": [
    "', '.join(node_vars)",
@@ -117,8 +114,7 @@
   "_kh_gate_cypher": [
    "cypher_app_served(\"kh_limitedApp\")",
    "cypher_app_served(\"kh_linkedApp\")",
-   "cypher_app_served('gatedApp')",
-   "gate"
+   "cypher_app_served('gatedApp')"
   ],
   "_kh_held_stub": [
    "_cypher_kh_held(v, lambda r: f'AND NOT {self._kh_placeholder(r, state=state)}', 'true')",
@@ -404,7 +400,7 @@
   ],
   "delete_edges_by_relationship_types": [
    "rel_type",
-   "self._kh_after_edge_delete(rel_type, \"rel\", \"r\", \"to\", count_as=\"deleted_count\")"
+   "self._kh_after_edge_delete(tree_type, \"rel\", \"r\", \"to\", count_as=\"deleted_count\")"
   ],
   "delete_edges_by_source_keys": [
    "' AND '.join(conditions)",
@@ -704,6 +700,10 @@
    "match",
    "target"
   ],
+  "matches_of": [
+   "metadata_filter_clause",
+   "time_range_filter_clause"
+  ],
   "move_taxonomy_edges": [
    "label",
    "match",
@@ -757,9 +757,6 @@
   "read_app_page": [
    "matches"
   ],
-  "read_children": [
-   "sorted_out"
-  ],
   "read_nodes": [
    "sorted_out"
   ],
@@ -801,6 +798,10 @@
   ],
   "soft_delete_records": [
    "_cypher_by_id(\"rec\", \"Record\", \"rid\")"
+  ],
+  "sorted_out_of": [
+   "c",
+   "m"
   ],
   "split_link_edges": [
    "_cypher_kh_tree_refresh(Neo4jRelationshipType.NODE_RELATIONS.value, \"a\", \"b\")",

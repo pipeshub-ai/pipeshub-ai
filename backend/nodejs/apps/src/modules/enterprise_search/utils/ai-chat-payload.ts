@@ -1,8 +1,16 @@
+import {
+  sourcesGivenToRun,
+  type SourcesGiven,
+} from '../../agent-harness/domain/sources-given';
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import { ProjectDto } from '../../projects/types/project.interfaces';
 import { applyProjectScope, asksNoSources } from './project-context';
-import { filtersWithRecordIds, storedScopeOf } from './stored-scope';
+import {
+  broughtWithQuestion,
+  filtersWithRecordIds,
+  storedScopeOf,
+} from './stored-scope';
 
 export const parseChatMode = (
   requestChatMode?: string,
@@ -136,6 +144,8 @@ export interface AiChatTurnContext {
   previousConversations: unknown[];
   /** What `previousConversations` read (FG2): today's loop decides its flow guard from it; absent is unknown. */
   historyLabel?: TurnLabel;
+  /** What the answers in `previousConversations` used: a file the turn makes can repeat them. Absent is unknown. */
+  sourcesGiven?: SourcesGiven;
   /** Set on the turn that creates the conversation. */
   isNewConversation: boolean;
   project?: ProjectDto;
@@ -209,6 +219,9 @@ export const buildAiChatRequest = (
     ...(context.historyLabel !== undefined
       ? { historyLabel: context.historyLabel }
       : {}),
+    ...(context.sourcesGiven !== undefined
+      ? { sourcesGiven: sourcesGivenToRun(context.sourcesGiven) }
+      : {}),
     filters: filtersWithRecordIds(body),
     attachments: body.attachments || [],
     modelKey: nullable(body.modelKey),
@@ -230,6 +243,8 @@ export const buildAiChatRequest = (
   let path: string;
   if (target.kind === 'agent') {
     path = `/api/v1/agent/${encodeURIComponent(target.agentKey)}/chat`;
+    const brought = broughtWithQuestion(body);
+    if (brought.length > 0) payload.askerSources = brought;
     payload.chatMode = context.guestAgent
       ? parseChatMode(body.chatMode as string | undefined).chatMode
       : body.chatMode || 'quick';

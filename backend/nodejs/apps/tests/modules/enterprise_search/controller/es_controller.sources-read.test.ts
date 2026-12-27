@@ -121,8 +121,8 @@ describe('an answer that states what its own search returned, without citing it'
     const run = await twoTurns()
     const answers = run.messages().filter((m) => m.messageType === 'bot_response')
     expect(answers.map((m) => m.sourcesRead)).to.deep.equal([
-      { recordIds: [PRIVATE], complete: true },
-      { recordIds: [PRIVATE], complete: true },
+      { recordIds: [PRIVATE], complete: true, memories: false },
+      { recordIds: [PRIVATE], complete: true, memories: false },
     ])
     expect(answers.map((m) => m.citations)).to.deep.equal([[], []])
   })
@@ -195,6 +195,8 @@ describe('sourcesRead on the stored answer', () => {
     const build = (sourcesRead: unknown) =>
       buildAIResponseMessage({ data: { answer: 'a', citations: [], sourcesRead } as never, statusCode: 200 })
     expect(build({ recordIds: ['b', 'a'], complete: true }).sourcesRead).to.deep.equal({ recordIds: ['b', 'a'], complete: true })
+    const whole = { recordIds: ['a'], complete: true, allNamed: true }
+    expect(build({ ...whole, other: 1 }).sourcesRead).to.deep.equal(whole)
     expect(build({ recordIds: ['a', 7], complete: true }).sourcesRead).to.deep.equal({ recordIds: ['a'], complete: false })
     expect(build('nonsense').sourcesRead).to.deep.equal({ recordIds: [], complete: false })
     expect(build(undefined).sourcesRead).to.equal(undefined)

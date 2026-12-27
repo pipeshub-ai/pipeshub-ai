@@ -103,7 +103,7 @@ async def test_the_old_accounts_role_memberships_go_with_its_grants(drive: Drive
     held = await roles_of(old)
 
     await drive.processor.on_new_app_users(_listing(drive, "u-ben-new"))     # a new account takes ben's address; the old one is still stored
-    assert await linked_to(old) == set() and await linked_to(new) == set(), "two live accounts hold the address: neither is linked"
+    assert await linked_to(old) == set() and await linked_to(new) == {ben}, "the address passed on: it links the new account only"
     assert await roles_of(new) == set() and await roles_of(ben) == set() and await roles_of(old) == held
 
     gone = _listing(drive, "u-ben")[1].model_copy(update={"id": drive.users["ben"]})

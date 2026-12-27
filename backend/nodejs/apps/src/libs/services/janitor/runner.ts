@@ -7,7 +7,12 @@ import {
   taskSwitches,
   upperSnake,
 } from '../../janitor/data-retention';
+import {
+  ConfigStoreUnavailable,
+  SecretUnavailable,
+} from '../../errors/encryption.errors';
 import { emitPlatformEvent } from '../../platform-events';
+import { classifyError, levelFor } from '../../utils/error-class';
 import { JanitorLease, LeaseFactory, nullLease } from './lease';
 import { readRetention } from './settings';
 import { AttemptLedger, TaskState, loadState, saveState } from './state';
@@ -80,6 +85,29 @@ function isDue(state: TaskState, intervalMs: number, now: number): boolean {
   )
     return true;
   return state.lastRunAt === null || now - state.lastRunAt >= intervalMs;
+}
+
+/** The level and fields of a failure the janitor retries: an outage is a warning on each try, our own fault an error. */
+function describeFailure(error: unknown): {
+  level: ReturnType<typeof levelFor>;
+  fields: { error: string; error_class: string; reason?: string };
+} {
+  // A stored value we cannot decrypt is a 503 to a request, but no retry fixes it: our configuration, not an outage.
+  const errorClass =
+    error instanceof SecretUnavailable ? 'misconfigured' : classifyError(error);
+  const reason: unknown =
+    error instanceof ConfigStoreUnavailable ||
+    error instanceof SecretUnavailable
+      ? error.metadata?.reason
+      : undefined;
+  return {
+    level: levelFor(errorClass),
+    fields: {
+      error: error instanceof Error ? error.message : String(error),
+      error_class: errorClass,
+      ...(typeof reason === 'string' && { reason }),
+    },
+  };
 }
 
 /**
@@ -213,9 +241,10 @@ export class JanitorRunner {
       try {
         await this.tick(task);
       } catch (error) {
-        this.opts.logger.error('Janitor tick failed', {
+        const { level, fields } = describeFailure(error);
+        this.opts.logger[level]('Janitor tick failed', {
           task: task.name,
-          error: error instanceof Error ? error.message : String(error),
+          ...fields,
         });
         emitPlatformEvent('janitor.task.ran', {
           task: task.name,
@@ -280,17 +309,17 @@ export class JanitorRunner {
       settings = await (this.opts.readSettings ?? readRetention)(settingsStore);
     } catch (error) {
       // Before setup there are no settings and nothing to clean: logged at debug, so a fresh install logs no error.
-      const log =
-        error instanceof JanitorNotSetUpError
-          ? this.opts.logger.debug.bind(this.opts.logger)
-          : this.opts.logger.error.bind(this.opts.logger);
-      log(
-        'Janitor task skipped: the data retention settings could not be read',
-        {
+      const message =
+        'Janitor task skipped: the data retention settings could not be read';
+      if (error instanceof JanitorNotSetUpError) {
+        this.opts.logger.debug(message, {
           task: task.name,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      );
+          error: error.message,
+        });
+      } else {
+        const { level, fields } = describeFailure(error);
+        this.opts.logger[level](message, { task: task.name, ...fields });
+      }
       state.service = 'node';
       state.lastOutcome = Outcome.SETTINGS_UNREADABLE;
       state.nextAt = now + Math.min(intervalMs, SETTINGS_RETRY_MS);
@@ -437,11 +466,15 @@ export class JanitorRunner {
       BACKOFF_BASE_MS * 2 ** state.consecutiveFailures,
     );
     state.nextAt = this.clock() + backoff;
-    this.opts.logger.error('Janitor batch failed; it resumes from its cursor', {
-      task: task.name,
-      consecutiveFailures: state.consecutiveFailures,
-      error: error instanceof Error ? error.message : String(error),
-    });
+    const { level, fields } = describeFailure(error);
+    this.opts.logger[level](
+      'Janitor batch failed; it resumes from its cursor',
+      {
+        task: task.name,
+        consecutiveFailures: state.consecutiveFailures,
+        ...fields,
+      },
+    );
     await saveState(this.opts.stateStore, task.name, state);
     return Outcome.FAILED;
   }

@@ -342,6 +342,7 @@ LIVE_RUN = "live_run"
 JUDGED_RUN: contextvars.ContextVar[tuple[int, int] | None] = contextvars.ContextVar("resume_judged_run", default=None)
 
 _BEGIN_ATTEMPTS = 4
+_LOG = logging.getLogger(__name__)
 
 #: The start time each licence's fence wrote on its row, by connector: (token, start). ``release_licence`` gives the running status back only
 #: while the row still shows that start (a newer ordinary run keeps the token, as the upsert merges omitted fields, and owns the status).
@@ -374,6 +375,164 @@ async def owe_catch_up_on_live_run(graph_provider: Any, connector_id: str, doc: 
             SYNC_STOP_REQUESTED_FOR: doc.get(SYNC_STOP_REQUESTED_FOR),
         },
     ))
+
+
+class QueueResult(Enum):
+    """What ``queue_behind_run`` did with a request that could not start now."""
+
+    QUEUED = "queued"  # the row is QUEUED and flagged: the drain starts it when a slot frees
+    OWED = "owed"  # a live run is on the row: the catch-up is recorded there (or already was), nothing is queued
+    STOPPED = "stopped"  # a person asked to stop the run the row shows: nothing is recorded, nothing is queued
+    GONE = "gone"  # the connector was deleted
+    DELETING = "deleting"  # being deleted, disabled or signed out: no start would ever run it
+    NOT_OWED = "not_owed"  # a boot resume whose interrupted full sync is no longer owed
+    UNKNOWN = "unknown"  # the row could not be read, or never held still: the caller handles it as a failed write
+
+
+#: A running row whose heartbeat is on a clock this process does not know (the store's, still pending) is judged dead only once it is
+#: this much older than the stale window on this pod's own clock: the window plus twice the supported clock envelope.
+_UNKNOWN_CLOCK_EXTRA_SECONDS = 2 * CLOCK_ENVELOPE_SECONDS
+
+
+def sole_process_holds_no_run(connector_id: str) -> bool:
+    """One connectors process runs syncs (no other replica, worker or executor), and it holds no run of this connector: a running row is then a
+    ghost (a failed write of IDLE, a prep that did not give the status back), since no other process can be running it. The local lease
+    is the proof; a process that cannot rule out another one proves nothing."""
+    from app.connectors.core.sync.sync_coordinator import (
+        connector_processes,
+        get_coordinator,
+    )
+    from app.edition_services import max_connector_workers, sync_executor_enabled
+
+    if connector_processes(max_connector_workers()) != 1 or sync_executor_enabled():
+        return False
+    coordinator = get_coordinator()
+    return coordinator is not None and not coordinator.is_running_here(connector_id)
+
+
+def _running_row_is_dead(doc: dict[str, Any], connector_id: str) -> bool:
+    """The repair's rule (``sync_runner.run_looks_dead``), without its this-pod shortcut, plus two bounds the repair does not need: the proof
+    of a sole process, and a pod-clock reading of a heartbeat while this process does not know the store's clock (never "alive for ever")."""
+    from app.connectors.core.sync.sync_runner import run_looks_dead, stale_sync_after_ms
+    from app.edition_services import max_connector_workers, sync_executor_enabled
+    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+    if sole_process_holds_no_run(connector_id):
+        return True
+    if heartbeat_fields()[HB_CLOCK] == "pod":
+        # This process does not know the store's clock (it is pending, or the process runs without a store): a row's heartbeat, written
+        # on either clock, cannot be aged exactly. Nobody notes a pod-clock heartbeat while the store is pending, so without this bound
+        # such a row would be alive for ever.
+        stale_ms = stale_sync_after_ms(_LOG) + _UNKNOWN_CLOCK_EXTRA_SECONDS * 1000
+        return get_epoch_timestamp_in_ms() - int(doc.get("updatedAtTimestamp") or 0) > stale_ms
+    return run_looks_dead(doc, coordination_now_ms(), _LOG, workers=max_connector_workers(), sync_executor=sync_executor_enabled())
+
+
+def _queued_fields(doc: dict[str, Any], *, full_sync: bool, dead_run: bool) -> dict[str, Any]:
+    from app.config.constants.arangodb import AppStatus
+    from app.connectors.core.constants import ConnectorStateKeys
+    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+    now = get_epoch_timestamp_in_ms()
+    fields: dict[str, Any] = {ConnectorStateKeys.PENDING_RESYNC: True, "status": AppStatus.QUEUED.value, "updatedAtTimestamp": now}
+    if not (doc.get("status") == AppStatus.QUEUED.value and doc.get("queuedAtTimestamp")):
+        fields["queuedAtTimestamp"] = now  # arrival order for the drain: only on entry, a bounced connector keeps its place
+    if full_sync or doc.get("status") == AppStatus.FULL_SYNCING.value:
+        fields[ConnectorStateKeys.PENDING_FULL_SYNC] = True  # a dead full sync's prep removed the sync points: only a full sync cleans up
+    if dead_run:
+        fields["isLocked"] = False  # as ``sync_runner.repair_stale_sync`` leaves a dead run's row
+    return fields
+
+
+def _note_refused(logger: logging.Logger, doc: dict[str, Any], reason: str, trigger: str) -> None:
+    from app.utils.logging_fields import log_event
+
+    # A full sync that met a live run is the one refusal that loses part of what was asked: the catch-up is recorded, the full sync is not.
+    level = logging.WARNING if reason == "live_run_full_not_recorded" else logging.INFO
+    log_event(logger, "sync_start.refused", level=level, reason=reason, trigger=trigger)
+    platform_events.emit("connector.sync.start_refused", connector=str(doc.get("type") or "unknown"), reason=reason, trigger=trigger)
+
+
+async def queue_behind_run(
+    graph_provider: Any, connector_id: str, *, full_sync: bool = False, boot_resume: bool = False,  # noqa: ANN401
+    logger: logging.Logger | None = None, trigger: str = "event",
+) -> QueueResult:
+    """Record that a request to sync could not start now, without disturbing a run that is in progress.
+
+    The writers of QUEUED used to overwrite the row whatever it showed. A live run's heartbeat is a compare-and-set on its status and
+    start, so the overwrite made the heartbeat fail and stopped the run, and when a slot freed the drain started a second run beside it.
+    Here the row is read and the write is a compare-and-set on what was read, in up to ``_BEGIN_ATTEMPTS`` rounds:
+
+    - gone, deleting, disabled or signed out: nothing is written;
+    - a run a person asked to stop: nothing is written;
+    - running and not dead: the catch-up is recorded on the run (``owe_catch_up_on_live_run``; skipped when the flag is already set), and no
+      QUEUED is written;
+    - running and dead: QUEUED, as a compare-and-set on the status, the start, the heartbeat and the stop mark as read, so a heartbeat or a
+      stop that lands after the judgement refuses it. A dead full sync is queued as a full sync, as the repair leaves it;
+    - not running: QUEUED, as a compare-and-set on the status and the start as read.
+
+    A full sync asked for over a live run is not recorded (the catch-up is, as an incremental one): a new write of ``pendingFullSync`` on a
+    live row is a decision of its own. It is logged at WARNING and counted (``live_run_full_not_recorded``). ``trigger`` (``event``, ``boot``,
+    ``failed_start``) splits the count by the caller. A store error is answered UNKNOWN, never raised.
+    """
+    log = logger or _LOG
+    try:
+        return await _queue_rounds(graph_provider, connector_id, full_sync=full_sync, boot_resume=boot_resume, log=log, trigger=trigger)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        error_class.log_failure(log, "sync_start.queue_write_failed", e, level=logging.WARNING, include_error_text=False, connector_id=connector_id)
+        return QueueResult.UNKNOWN
+
+
+async def _queue_rounds(
+    graph_provider: Any, connector_id: str, *, full_sync: bool, boot_resume: bool, log: logging.Logger, trigger: str,  # noqa: ANN401
+) -> QueueResult:
+    from app.config.constants.arangodb import CollectionNames
+    from app.connectors.core.constants import ConnectorStateKeys
+    from app.connectors.core.sync.sync_runner import (
+        SYNC_STOP_REQUESTED_FOR,
+        resumes_interrupted_full_sync,
+        stop_was_requested,
+    )
+
+    for _ in range(_BEGIN_ATTEMPTS):
+        try:
+            doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            error_class.log_failure(log, "sync_start.queue_read_failed", e, level=logging.WARNING, include_error_text=False, connector_id=connector_id)
+            return QueueResult.UNKNOWN
+        if not isinstance(doc, dict):
+            return QueueResult.GONE
+        if (
+            doc.get(ConnectorStateKeys.IS_ACTIVE) is False or doc.get(ConnectorStateKeys.IS_AUTHENTICATED) is False
+            or doc.get("status") == "DELETING"
+        ):
+            return QueueResult.DELETING
+        if boot_resume and not resumes_interrupted_full_sync(doc):
+            return QueueResult.NOT_OWED
+        running = doc.get("status") in _STATUS_RUNNING
+        expected: dict[str, Any] = {"status": doc.get("status"), ConnectorStateKeys.LAST_SYNC_STARTED_AT: doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT)}
+        dead = False
+        if running:
+            if stop_was_requested(doc):
+                _note_refused(log, doc, "live_run_stopped", trigger)
+                return QueueResult.STOPPED
+            dead = _running_row_is_dead(doc, connector_id)
+            if not dead:
+                if doc.get(ConnectorStateKeys.PENDING_RESYNC) is True or await owe_catch_up_on_live_run(graph_provider, connector_id, doc):
+                    _note_refused(log, doc, "live_run_full_not_recorded" if full_sync else "live_run_recorded", trigger)
+                    return QueueResult.OWED
+                continue  # the row moved while it was read: ask again
+            expected["updatedAtTimestamp"] = doc.get("updatedAtTimestamp")
+            expected[SYNC_STOP_REQUESTED_FOR] = doc.get(SYNC_STOP_REQUESTED_FOR)
+        if await graph_provider.update_node_fields_if_match(
+            connector_id, CollectionNames.APPS.value, _queued_fields(doc, full_sync=full_sync, dead_run=dead), expected,
+        ):
+            return QueueResult.QUEUED
+    return QueueResult.UNKNOWN  # the row never held still
 
 
 async def begin_licence(

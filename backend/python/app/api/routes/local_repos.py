@@ -609,9 +609,14 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
         elif not instance.get("isActive"):  # an earlier register created it but could not turn it on
             await toggle_connector_instance(meta["connectorId"], _as_json_request(request, {"type": "sync"}), graph)
         if not created and meta.get("name") != name and body and body.name:
-            await update_connector_instance_name(meta["connectorId"], _as_json_request(request, {"instanceName": instance_name}), graph)
-            if not await asyncio.to_thread(repo.update_meta, only_connector_id=repo.only_connector_id, name=name):
+            # The repository first: one registered again under the key meanwhile refuses it, and then the connector is not renamed either.
+            if not await asyncio.to_thread(repo.update_meta, only_connector_id=meta["connectorId"], name=name):
                 raise HTTPException(status_code=404, detail="Repository not found")
+            try:
+                await update_connector_instance_name(meta["connectorId"], _as_json_request(request, {"instanceName": instance_name}), graph)
+            except BaseException:  # the old name again, so the next register sees a change and repeats the rename
+                await asyncio.to_thread(repo.update_meta, only_connector_id=meta["connectorId"], name=meta.get("name"))
+                raise
     return JSONResponse(status_code=201 if created else 200, content={**await _status(request, repo, with_limits=True), "created": created})
 
 
@@ -734,11 +739,12 @@ async def list_repos(request: Request) -> dict[str, Any]:
             if key:
                 keys.append(key)
     visible = await _connectors_in_limit(request)
-    keys = [k for k in keys if not await _outside_limit(store.Repo(org_id, user_id, k), visible)]
+    checked = [repo for repo in (store.Repo(org_id, user_id, k) for k in keys) if not await _outside_limit(repo, visible)]
     repos = []
-    for k in keys:
+    for repo in checked:  # the checked object itself: it is bound to the connector the limit names
+        k = repo.key
         try:
-            repos.append(await _status(request, store.Repo(org_id, user_id, k)))
+            repos.append(await _status(request, repo))
         except store.StoreError as exc:  # one repository that cannot be read does not hide the others
             if exc.reason == "state_unreadable":
                 repos.append({"repoKey": k, "state": "unreadable", "error": UNREADABLE["message"], "reasonCode": UNREADABLE["reasonCode"]})

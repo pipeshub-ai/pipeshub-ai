@@ -17,6 +17,7 @@ import pytest
 
 from app.core import envelope
 from app.core.org_context import OrgContext
+from app.services.messaging import message_log
 from app.services.messaging.config import (
     IndexingEvent,
     PipelineEvent,
@@ -29,6 +30,10 @@ from app.utils import logging_fields
 from app.utils.logger import log_record_fields
 from app.utils.structured_logging import DefaultLoggingProvider
 from tests.support.log_capture import assert_not_logged, logged_line
+from tests.unit.services.messaging.test_consumer_inbox import _handler
+from tests.unit.services.messaging.test_consumer_inbox import _kafka as _simple_kafka
+from tests.unit.services.messaging.test_consumer_inbox import _pg as _simple_postgres
+from tests.unit.services.messaging.test_consumer_inbox import _redis as _simple_redis
 from tests.unit.services.messaging.test_indexing_message_binding import (
     LOGGER,
     _kafka,
@@ -172,6 +177,63 @@ async def test_postgres_a_late_message_looked_at_twice_loses_its_url_both_times(
         assert "signedUrl" not in message.payload and message.late_seconds >= WAITED
     assert len(checked) == 1
     consumer._abandon.assert_not_awaited()
+
+
+TITLES = "record-title-events"
+
+
+async def _handled_by_simple_consumer(
+    broker: str, key: bytes, event_type: str, *, signed_ago: float, taken_ago: float, timestamp_type: int = LOG_APPEND_TIME,
+) -> list[StreamMessage]:
+    """What reaches the handler of the broker's simple consumer (the one that reads record titles)."""
+    payload = {"orgId": "org_a", "recordId": "rec-1", "eventType": "upsert", "timestamp": 1}
+    context = OrgContext("org_a", None, "service", "test", "req-1")
+    value = json.dumps(
+        envelope.sign(key, TITLES, payload, context, event_type=event_type, issued_at=int(time.time() - signed_ago))
+    )
+    handler = _handler()
+    if broker == "postgres":
+        queue = SimpleNamespace(admit=AsyncMock(return_value=True), ack=AsyncMock(return_value=True))
+        consumer = _simple_postgres(handler, None, queue)
+        consumer._abandon = AsyncMock()
+        await consumer._decide(Delivery(TITLES, 7, 1, value, None, accepted_at=time.time() - taken_ago), {})
+        return handler.calls
+    with message_log.delivery(logging.getLogger(LOGGER), topic=TITLES, message_id="1"):
+        if broker == "redis":
+            entry = f"{int((time.time() - taken_ago) * 1000)}-0"
+            await _simple_redis(handler, None)._process_message_with_classification(TITLES, entry, {"value": value})
+        else:
+            consumer = _simple_kafka(handler, None)
+            consumer.logger = logging.getLogger(LOGGER)
+            record = _record(value, taken_ago, timestamp_type)
+            record.topic = TITLES
+            await consumer._KafkaMessagingConsumer__process_message(record)
+    return handler.calls
+
+
+@BROKERS
+async def test_a_record_title_that_only_waited_reaches_its_handler(key: bytes, broker: str) -> None:
+    [message] = await _handled_by_simple_consumer(broker, key, "recordTitle", signed_ago=WAITED, taken_ago=WAITED - 1)
+
+    assert message.payload["recordId"] == "rec-1"
+
+
+@BROKERS
+async def test_a_simple_consumer_still_refuses_what_is_truly_stale(key: bytes, broker: str) -> None:
+    # A copy written to the broker just now, and an event type whose order matters.
+    assert await _handled_by_simple_consumer(broker, key, "recordTitle", signed_ago=WAITED, taken_ago=2) == []
+    assert await _handled_by_simple_consumer(broker, key, "orgDeleted", signed_ago=WAITED, taken_ago=WAITED - 1) == []
+
+
+async def test_the_simple_kafka_consumer_names_a_topic_that_keeps_the_producers_time(
+    key: bytes, caplog: pytest.LogCaptureFixture,
+) -> None:
+    for _ in range(2):
+        assert await _handled_by_simple_consumer(
+            "kafka", key, "recordTitle", signed_ago=WAITED, taken_ago=WAITED - 1, timestamp_type=CREATE_TIME,
+        ) == []
+
+    logged_line(caplog.records, logging.WARNING, "message.timestamp.type=LogAppendTime", TITLES)
 
 
 async def _finish(message: StreamMessage) -> AsyncGenerator[PipelineEvent, None]:

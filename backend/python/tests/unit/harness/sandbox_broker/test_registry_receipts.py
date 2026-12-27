@@ -8,7 +8,7 @@ import pytest
 
 from app.harness.sandbox.receipts import RegistryExecutionReceipts
 from app.models.entities import ArtifactVisibility
-from app.services.artifact_registry.models import Actor
+from app.services.artifact_registry.models import Actor, ArtifactProvenance
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from harness_core.effects.receipts import ExecutionReceipt
 from harness_core.testing.contracts.receipts import AT, KEY, ExecutionReceiptsContract
@@ -66,6 +66,31 @@ async def test_a_receipt_is_a_staging_document_of_the_run_conversation(registry:
     assert all(item.visibility == ArtifactVisibility.STAGING for item in listed if item.name.startswith("receipt-"))
     other = RegistryExecutionReceipts(registry, Actor(org_id=ORG, user_id=USER), "ses-2")
     assert await other.get(KEY) is None
+
+
+async def test_a_receipt_that_holds_a_result_opens_and_closes_with_what_the_run_had_read(
+    registry: ArtifactRegistryService, graph: FakeGraphProvider,
+) -> None:
+    """Closed, it reads as a call that started and whose result is not known: the program is not run again."""
+    graph.add_record("rec-1", org_id=ORG, readers=(USER,))
+    asked: list[None] = []
+
+    async def read_so_far() -> ArtifactProvenance:
+        asked.append(None)
+        return ArtifactProvenance(version=0, run_id="run-1", task_id="t", source_record_ids=["rec-1"])
+
+    receipts = RegistryExecutionReceipts(registry, Actor(org_id=ORG, user_id=USER), CONVERSATION, provenance=read_so_far)
+    await receipts.put(KEY, ExecutionReceipt("started", AT))
+    assert asked == []
+    done = ExecutionReceipt("executed", AT, {"stdout": "the figures"})
+    await receipts.put(KEY, done)
+    assert (len(asked), await receipts.get(KEY)) == (1, done)
+    graph.access.revoke("rec-1", user=USER)
+    closed = await receipts.get(KEY)
+    assert closed is not None
+    assert (closed.state, closed.content) == ("started", None)
+    graph.access.grant("rec-1", user=USER)
+    assert await receipts.get(KEY) == done
 
 
 class _Config:

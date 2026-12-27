@@ -145,6 +145,21 @@ class TestRedshiftClient:
             assert result is client
             assert client._connection is mock_conn
 
+    @pytest.mark.parametrize(("host", "blocked"), [
+        ("169.254.169.254", ""), ("metadata.google.internal", ""), ("/var/run/postgresql", ""),
+        ("127.0.0.1", "true"), ("10.0.0.1", "true"), ("localhost", "true"),
+    ])
+    def test_a_host_the_deployment_does_not_allow_is_never_dialled(
+        self, monkeypatch: pytest.MonkeyPatch, host: str, blocked: str
+    ) -> None:
+        from app.sources.client.redshift.redshift import RedshiftClient
+
+        monkeypatch.setenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", blocked)
+        with patch("app.sources.client.redshift.redshift.redshift_connector") as driver:
+            with pytest.raises(ConnectionError):
+                RedshiftClient(host=host, database="d", user="u", password="p").connect()
+            driver.connect.assert_not_called()
+
     def test_connect_already_connected(self):
         mock_connector = MagicMock()
         with patch("app.sources.client.redshift.redshift.redshift_connector", mock_connector):

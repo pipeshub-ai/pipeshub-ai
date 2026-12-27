@@ -199,7 +199,15 @@ node per account and, for someone outside the org, a `person` node that
 `record_people` writes. Nodes sharing an email (case-insensitive) are one
 person; a node without one is a person on its own
 (`app/modules/retrieval/person_identity.py`, provider
-`get_person_nodes`). The engine expands every person condition's ids to all
+`get_person_nodes`). A node without an email is keyed by its source's user
+id, per connector, except where the source's ids are global across its
+products (an identity namespace, `connectors/core/interfaces/connector/identity.py`;
+only Atlassian Cloud today): there Jira and Confluence key an account alike,
+so it is one node, and the people merge job (`people_merge_job.py`, after
+every sync of such a connector) folds the nodes written under the older
+per-connector keys into it: it takes a folded node off its key, moves its
+edges in bounded batches, and deletes it only after a grace period, once it
+has no edge left. A node with an email is never folded. Never by name. The engine expands every person condition's ids to all
 nodes of those people before pushdown, inside the user's org only (an id of
 another org stays as given and matches nothing); the id `me` is the user
 asking. `group_by` person groups by person, keyed by one of their ids and
@@ -473,7 +481,8 @@ timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
   counts. Search keeps its own searchable gate.
 - Every pushed-down condition is evaluated inside the query.
 - One query per call, run once per record query: at most `scan_cap` rows
-  are read (`capped` says the cap was hit) and returned as keys only,
+  are kept (the query reads one more, so `capped` says candidates were left
+  past the cap, never only that the scope fills it) and returned as keys only,
   `CandidateKey(id, sort_ts)`, in the entity candidate order (newest first by
   `sort_ts`, then id). The scan is never re-run per window, so its cost is
   linear in the cap. The engine reads a capped scan again, with the cap
@@ -515,7 +524,17 @@ bound as a query parameter) into `record_types`, one level past `depth`, at most
 `scan_cap` records. The walk itself comes back as `RecordCandidates.walk`,
 `WalkEdge(id, parent_id, connector_id)` for every (record, parent) pair
 between walked records, one for a pair joined by both relations, with
-`walk_capped` when the cap stopped it. Neo4j walks level by
+`walk_capped` when the cap stopped it. With several roots, the
+edges to a root that another may reach are among them; roots do not count
+against the cap. With several roots or links, what the walk reads is bounded
+too, at `WALK_EDGES_PER_NODE` for each record of the cap: Neo4j counts edges
+(from one root as well), ArangoDB each start's visit to a record, with the
+roots added to the cap. A walk that met this bound is called capped though
+every record may be there. The walk of `parent` over a tree that fits the cap
+does not meet it on ArangoDB, nor on Neo4j while no more parents are named
+than the cap allows records. ArangoDB reads at most `WALK_PARENTS_PER_RECORD`
+parents of each walked record, and a walk with a record that has more is
+called capped too. Neo4j walks level by
 level, never a variable-length path (a diamond costs one read per level);
 ArangoDB runs one breadth-first traversal with PRUNE. Neither decides
 access: the engine prunes the walk.
@@ -724,7 +743,9 @@ one declared twice, fails at load.
 - An added condition is written `{"<name>": value}` in the top-level
   `where` list, at most once, and parsed by the extension's model. Before
   the scan the engine asks the extension to resolve it, handing it a reader
-  that returns rows only of records the user can open. It resolves to the
+  that returns rows only of records the user can open, in the apps the
+  request reads. The engine reads each root of the walk that the
+  extension did not read, and drops the roots with no row. It resolves to the
   record query's own conditions (pushed down and evaluated as if written)
   and/or a `Walk(root_ids, record_types, depth, link_relations,
   link_direction, root_children, max_nodes)`, or to nothing, which reads
@@ -735,8 +756,13 @@ one declared twice, fails at load.
 - A walk is decided strictly: every walked record goes through the access
   check, and `prune_walk` keeps only records reached from a root through
   records the user can open, within the depth. A record reached only below
-  one the user cannot open never counts, and nothing about it is said. One
-  walking condition per query.
+  one the user cannot open never counts, and nothing about it is said. The
+  answer for several roots is the union of the answers for each root alone:
+  a root below another root counts, and a root reached only from itself, by
+  a cycle, does not. (With `root_children` off this holds one level down:
+  deeper, the walk does not enter the PARENT_CHILD children of a root that
+  another root reached.) When records form a cycle, the remark that more lies
+  deeper can be missing; the count is right. One walking condition per query.
 - The extension's `summary` line (what it counted, whether the depth or the
   cap stopped it) is rendered after the conditions; none for a condition
   that resolved to nothing.
@@ -775,12 +801,16 @@ work record (an epic, a project, a sprint) see Hierarchy below.
   A comment, message, ticket, pull request or any other record below a page
   is not inside it, and the walk does not pass through one.
 - **Permissions.** The root is read through the access check: one the user
-  cannot open reads as an id that names nothing, and no walk starts. The
+  cannot open reads as an id that names nothing, and no walk starts. So does
+  one of an app the request leaves out (out of the asker's reach, or filtered
+  out); a debug line, `record_query.record_app_not_read`, names it. The
   engine prunes the walk at every record the user cannot open, so a
   sub-folder they cannot open hides everything within it, even files they
   could open on their own; such a file still answers any query that does not
-  ask for `inside`. The condition only narrows a query: it never widens what
-  a user sees.
+  ask for `inside`. The filter by app decides which records count, not which
+  ones the way passes through: a record of a left-out app on the way is
+  neither counted nor named, and what lies below it still counts. The
+  condition only narrows a query: it never widens what a user sees.
 - **Cost.** One bounded read per level on Neo4j, one breadth-first traversal
   with PRUNE on ArangoDB, at most `scan_cap` records, then the access check
   in windows. A capped or timed-out walk says it is approximate.
@@ -839,7 +869,8 @@ the record index never stores the field: one index document serves every
 asker.
 
 - `{"field": "parent", "in": [ids]}` runs as `inside` at depth 1 over those
-  ids: one walk, so the two always answer the same. It goes in the top-level
+  ids: one walk, so the two always answer the same. Naming a story beside its
+  epic counts the story too, as the epic's child. It goes in the top-level
   `where` list, and only one condition per query walks the hierarchy.
 - `{"field": "parent", "missing": true}` is records with no parent the asker
   can open.
@@ -853,9 +884,11 @@ asker.
 **Zero guards.** `linked_to` a record with no links the asker can open but
 with sub-items adds "it has N sub-items you can open: use inside"; `inside`
 a record with no sub-items but with links adds the reverse pointer. N counts
-admitted records only (from the depth-1 walk, under its cap, else "at
-least N"), and no line is said when it is 0, so a hidden record never
-changes the answer.
+only admitted records of the apps the request reads (from the depth-1 walk,
+under its cap, else "at least N"), and no line is said when it is 0, so a
+hidden record never changes the answer. A read that fails for a pointer costs
+the pointer, never the finished answer (`record_query.pointer_not_read` in the
+log); a read that fails before the count is finished fails the query.
 
 **Depth.** A walk deeper than one level always carries one fixed sentence,
 "counts sub-items reachable through records you can open", whether or not
@@ -956,7 +989,7 @@ It is a bounded hybrid search beside the engine
   container, window, link, taxonomy entity), then the access check every
   row passes, then its row is read and evaluated in recall mode: a known
   contradicting fact (another assignee in the role, another status,
-  outside the window or container) drops it; what the graph cannot tell (no
+  another value of an attribute, outside the window or container) drops it; what the graph cannot tell (no
   person or organisation edge, no field, not classified, no extracted
   mention) makes it a possible match.
 - **Role carriers**: a missing person edge is unknown only for a record type
@@ -1016,7 +1049,10 @@ with possible matches to judge; `judge.JUDGE_ENABLED` switches it off.
   record id or virtual record id only, and a candidate is a row the access
   check already admitted, so nothing the user cannot open is sent. The
   whole prompt is held under `INPUT_TOKEN_BUDGET` (5,000 estimated tokens)
-  by cutting the longest passages first.
+  by cutting the longest passages first; where the known fields alone leave
+  a candidate nothing to quote from, the last candidates are not sent and
+  stay unclear. An enum option is given by its label, and by its id where
+  another option shares the label or no candidate holds the option.
 - **Model**: the `query`-role model at low effort, picked as
   `search_by_entities`' name check picks it (`get_llm_for_role`, which
   falls back to the default model when the role is unassigned); the chat's

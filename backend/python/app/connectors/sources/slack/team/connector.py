@@ -3625,20 +3625,20 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
     async def current_shared_groups(self, file_ids: list[str]) -> dict[str, list[str]]:
         """The conversations each file is shared into now, by ``files.info``: asked before the licence access limit
         lifts, for files older than the sync window that hold a share (``settle_shares_outside_window``). A deleted
-        file is shared nowhere. A file Slack does not answer for, or answers without its shares, is left out, so its
-        shares are dropped."""
+        file is shared nowhere. A file Slack no longer finds, or answers without its shares, is left out, so its
+        shares are dropped. Any other answer (throttled, a failed call, a refused token) says nothing about the file
+        and raises: its shares stay, and the next full sync asks again."""
         current: dict[str, list[str]] = {}
         for fid in file_ids:
-            try:
-                await self.rate_limiter.acquire(Tier.T4)
-                ds = await self._fresh_datasource()
-                resp = await ds.files_info(file=fid)
-            except Exception as exc:
-                self.logger.warning(f"files.info({fid}) failed; its shares into other channels are dropped: {exc}")
-                continue
+            await self.rate_limiter.acquire(Tier.T4)
+            ds = await self._fresh_datasource()
+            resp = await ds.files_info(file=fid)
             if not resp or not resp.success:
-                if getattr(resp, "error", None) == "file_deleted":
+                error = getattr(resp, "error", None)
+                if error == "file_deleted":
                     current[fid] = []
+                elif error != "file_not_found":
+                    raise RuntimeError(f"files.info did not say where a file is shared: {error}")
                 continue
             fd = (resp.data or {}).get("file") or {}
             if fd.get("is_deleted") or fd.get("is_tombstoned"):

@@ -179,7 +179,7 @@ async function followLegacyRedaction(
       row,
       (now) => now.sourcesRead === undefined,
       requested.size > 0
-        ? (now) => rowWithoutRecords(now, gone, true)
+        ? (now) => rowWithoutRecords(now, gone, false)
         : undefined,
     );
 }

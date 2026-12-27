@@ -813,7 +813,8 @@ class GitLabProjectsPermissionsMixin:
         a lookup that fails makes the run incomplete instead."""
         c = self.c
         try:
-            await c.data_entities_processor.note_kept_user_group(c.connector_id, account_id)
+            # It stands for one account, its only member: there is no member list to read.
+            await c.data_entities_processor.note_kept_user_group(c.connector_id, account_id, access_read=True)
         except Exception as e:
             self.logger.error("Could not keep the pseudo-group of user %s: %s", account_id, error_text(e))
             c.note_sync_problem(f"pseudo-group of user {account_id}: could not be kept: {e}")

@@ -7,9 +7,9 @@ reason code naming the rule or hop that decided it.
 
 Rules: R1 principals, R2 access rule (absent reads OPEN, unknown fails closed; PARENT_AND_GRANT hops as
 RESTRICTED and passes below a seed as OPEN does, with its own grant required),
-R3 grant edges, R4 gate (an app's accessLimit overrides its edges), R5 granted set, R6 hop, R7 walk up the hierarchy,
+R3 grant edges, R4 gate (an app's accessLimit: CREATOR keeps its edges for the creator alone, ORG overrides them), R5 granted set, R6 hop, R7 walk up the hierarchy,
 R8 declared record-group-level arm, R9 seed, R10 below a seed, R11 target
-guards, R12 open apps (APP_LEVEL / KB), R13 unattached uploads. Inheritance
+guards, R12 open apps (APP_LEVEL unless limited to the creator / KB), R13 unattached uploads. Inheritance
 along a walk is an intersection: every hop passes on its own.
 
 Standard library only, apart from the shared graph types, so another store can
@@ -97,9 +97,9 @@ def _links(s: Store, user: str) -> list[EdgeDict]:
 
 
 def _limit_admits(s: Store, user: str, app: str) -> bool:
-    """R4, a limited app (accessLimit set): CREATOR admits the user whose userId is the app's createdBy, ORG every member
+    """Whom a limited app (accessLimit set) names: CREATOR the user whose userId is the app's createdBy, ORG every member
     of the app's own org (a BELONGS_TO edge of entityType ORGANIZATION to the Organization whose id is the app's orgId).
-    Any other value admits nobody."""
+    Any other value names nobody. The connector lists show a limited app to whom it names; the gate below asks more."""
     limit, org = s.p(app).get("accessLimit"), s.p(app).get("orgId")
     if limit == "CREATOR":
         creator = s.p(app).get("createdBy")
@@ -120,8 +120,9 @@ def user_in_org(s: Store, user: str, org: str) -> bool:
 def gate(s: Store, user: str, org: str, ps: set[str]) -> set[str]:
     """R4: apps of the org reached by PERMISSION or USER_APP_RELATION from a principal,
     plus apps the user authenticated as a source account in. ORG_APP_RELATION never.
-    An app whose accessLimit is set (not null) ignores all of these and admits whom the
-    limit admits (``_limit_admits``); it is the org's when its orgId names the org, or when it
+    A limit takes away and, for CREATOR, never adds: an app limited to its creator is gated for
+    the creator alone, and only if one of these edges gates it for them. ORG, set by hand, ignores the edges and gates the
+    org's members (``_limit_admits``); any other value gates nobody. A limited app is the org's when its orgId names the org, or when it
     has none and that org alone links it (ORG_APP_RELATION). A user whose own node is of another org gets nothing (R0)."""
     if not user_in_org(s, user, org):
         return set()
@@ -140,7 +141,8 @@ def gate(s: Store, user: str, org: str, ps: set[str]) -> set[str]:
               if len({e["from"] for e in s.inc[("ORG_APP_RELATION", a)] if s.kind(e["from"]) == "Organization"}) == 1}
     limited = {n["id"] for n in s.nodes if n["kind"] == "App" and n["props"].get("accessLimit") is not None
                and (n["props"].get("orgId") == org or (not n["props"].get("orgId") and n["id"] in linked))}
-    return (apps - limited) | {a for a in limited if _limit_admits(s, user, a)}
+    return {a for a in apps if a not in limited or (s.p(a).get("accessLimit") == "CREATOR" and _limit_admits(s, user, a))} \
+        | {a for a in limited if s.p(a).get("accessLimit") == "ORG" and _limit_admits(s, user, a)}
 
 
 def _grant_edge(s: Store, grantee: str, e: EdgeDict) -> bool:
@@ -328,7 +330,8 @@ def verdict(s: Store, v: Viewer, t: str) -> Verdict:
     trace: list[str] = []
     if isinstance(app, str) and app in v.apps and s.kind(app) == "App":
         ap = s.p(app)
-        opens = ap.get("permissionModel") == "APP_LEVEL" or ap.get("type") == "KB"  # R12
+        # R12; a connector limited to its creator opens nothing by itself, whatever model is still stored with the limit
+        opens = (ap.get("permissionModel") == "APP_LEVEL" and ap.get("accessLimit") != "CREATOR") or ap.get("type") == "KB"
         if t == app:
             return Verdict(True, "R4:app")
         if opens and s.kind(t) == "Record" and any(e["to"] == app for e in s.out[("BELONGS_TO", t)]):

@@ -141,7 +141,10 @@ def resolve_stdio_launch(
                 f"MCP instance {config.id} references catalog server '{config.type_id}', "
                 "which is not a STDIO server in this release's catalog."
             )
-        return template.command, list(template.args)
+        # Only the package's own version is pinned: what it depends on may bring a new release with an install script.
+        # No catalog package needs one.
+        no_scripts = ["--ignore-scripts"] if template.command == "npx" else []
+        return template.command, [*no_scripts, *template.args]
 
     if not custom_stdio_allowed():
         raise StdioPolicyError(CUSTOM_STDIO_DISABLED_MESSAGE)

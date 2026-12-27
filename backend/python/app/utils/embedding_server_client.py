@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import time
@@ -38,6 +39,8 @@ from app.utils.request_context import stamp_request, stamp_request_async
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 if TYPE_CHECKING:
+    import ssl
+
     from app.services.messaging.backpressure import BackpressureCoordinator
 
 logger = create_logger("embedding_server_client")
@@ -88,6 +91,13 @@ def _embedding_server_timeout() -> float:
     except ValueError:
         logger.warning("Invalid EMBEDDING_SERVER_TIMEOUT=%r; using default", raw)
         return EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS
+
+
+@functools.cache
+def _listing_ssl_context() -> ssl.SSLContext:
+    # A model listing opens a client per call, and one is polled every few seconds for the life of the process. A client
+    # left to build its own context loads the CA bundle each time, which blocks the event loop.
+    return httpx.create_ssl_context()
 
 
 PRECISION_HEADER = "x-embedding-precision"
@@ -249,6 +259,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         client = openai.AsyncOpenAI(
             base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(),
             max_retries=0, timeout=self.timeout,
+            http_client=openai.DefaultAsyncHttpxClient(verify=_listing_ssl_context()),
         )
         try:
             page = await client.models.list()
@@ -307,6 +318,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         client = openai.OpenAI(
             base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(),
             max_retries=0, timeout=self.timeout,
+            http_client=openai.DefaultHttpxClient(verify=_listing_ssl_context()),
         )
         try:
             page = client.models.list()
@@ -476,7 +488,10 @@ class EmbeddingServerEmbeddings(Embeddings):
 async def list_embedding_server_models() -> list[object]:
     """The in-cluster embedding server's ``/v1/models`` entries (what it serves and at which weight precision). A listing,
     not a model call: no org content goes out, so it is not behind an org's region pin (MG-15)."""
-    client = openai.AsyncOpenAI(base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(), max_retries=0, timeout=5.0)
+    client = openai.AsyncOpenAI(
+        base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(), max_retries=0, timeout=5.0,
+        http_client=openai.DefaultAsyncHttpxClient(verify=_listing_ssl_context()),
+    )
     try:
         page = await client.models.list()
     finally:

@@ -109,3 +109,37 @@ async def check_project_access_ends(world: tuple) -> None:  # noqa: F811
 
 async def test_a_left_over_project_grant_is_gone_before_the_person_is_back(world: tuple) -> None:  # noqa: F811
     await check_project_access_ends(world)
+
+
+async def check_a_handed_over_collection_stays_until_the_restore(world: tuple, *, created_by: str) -> None:  # noqa: F811
+    """The owner of a project is removed and invited again, and the hand-over of its files never ran. The removal takes
+    the person's access twice, before the account goes and after; the collections of their projects are named as kept in
+    both, whoever created the collection. So they come back to what they had."""
+    graph, org_id, users, kb = world[:4]
+    key, user_id = users["reader"]
+    kv = MagicMock(update_config=AsyncMock(return_value=True))
+    assert await graph.update_node(kb, APPS, {"isHidden": True, "createdBy": users[created_by][0]})
+    now = get_epoch_timestamp_in_ms()
+    await graph.batch_delete_edges([{"from_id": key, "from_collection": USERS, "to_id": kb, "to_collection": APPS}], CollectionNames.PERMISSION.value)
+    await graph.batch_create_edges(
+        [{"from_id": key, "from_collection": USERS, "to_id": kb, "to_collection": APPS, "type": "USER", "role": "OWNER",
+          "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.PERMISSION.value)
+    await graph.ensure_app_membership(key, USERS, kb, is_external=False)
+    before = await seen(world)
+    assert before["reader"]["kb_role"] == "OWNER"
+
+    assert await end_project_file_access(graph, kv, org_id, user_id, keep=[kb], restore=False) == []
+    assert await graph.update_node(key, USERS, {"isActive": False})
+    assert await end_project_file_access(graph, kv, org_id, user_id, keep=[kb], restore=False) == []
+
+    later = get_epoch_timestamp_in_ms() + 60_000
+    assert await end_project_file_access(graph, kv, org_id, user_id, keep=[kb], restore=True, given_before=later) == []
+    assert await graph.update_node(key, USERS, {"isActive": True})
+    assert await seen(world) == before
+    for edges in (CollectionNames.PERMISSION.value, CollectionNames.USER_APP_RELATION.value):
+        assert await graph.get_edge(key, USERS, kb, APPS, edges, raise_on_error=True) is not None
+
+
+@pytest.mark.parametrize("created_by", ["reader", "both"], ids=["event-never-sent", "collection-created-by-an-editor"])
+async def test_an_owner_restored_before_the_hand_over_has_their_files(world: tuple, created_by: str) -> None:  # noqa: F811
+    await check_a_handed_over_collection_stays_until_the_restore(world, created_by=created_by)

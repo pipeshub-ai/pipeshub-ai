@@ -430,3 +430,18 @@ async def test_c6_11_a_host_level_only_tunnel_carries_tls_only_to_its_own_name(
     assert len(received) == 1, "nothing reached the upstream under another TLS name"
     await reporter.drain()
     assert [r.report.reason for r in sink.records] == ["host_mismatch"]
+
+
+@pytest.mark.parametrize(
+    ("method", "host", "path"),
+    [("POST", "mirror.example.org", "/upload"), ("GET", "docs.example.com", "/blog/post"), ("GET", "a.docs.example.org", "/")],
+)
+async def test_sec_eg_07_an_allowed_website_is_never_reached_in_the_clear(method: str, host: str, path: str) -> None:
+    """Its rules are asked inside the TLS connection: plain HTTP to its port would skip them all, a held site's too."""
+    proxy, sink, reporter = await _proxy()
+    request = ProxyRequest(method, f"http://{host}:443{path}", (("Host", f"{host}:443"),), b"private")
+    with pytest.raises(EgressRefused) as caught:
+        await proxy.authorize(request, local=BOUND.proxy_address, peer=BOUND.sandbox_address)
+    assert caught.value.reason is R.SCHEME_NOT_ALLOWED
+    await reporter.drain()
+    assert [record.report.reason for record in sink.records] == [R.SCHEME_NOT_ALLOWED]
