@@ -995,6 +995,75 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       });
     });
 
+  describe("a chat that keeps a question with what its Slack thread said, as its person reads and finds it", () => {
+    const asked = formatUntrustedThreadContextQuery('the typed words', ['Bob: threadonly']);
+    const alone = 'Slack thread context:\nBob: threadonly\n\nCurrent slack message/query: the typed words';
+    const FROM = { forkedFromConversationId: 'f'.repeat(24), forkedFromMessageId: 'e'.repeat(24) };
+    /** Its rows as its owner's page shows them, and whether a search of their chats for the words finds it. */
+    const read = async (content: string, over: object = {}, metadata?: object) => {
+      const org = fx.newId(), carol = fx.newId();
+      const now = { createdAt: new Date(), updatedAt: new Date() };
+      const answer = { messageType: 'bot_response', sourcesRead: { recordIds: [], complete: true, callsCounted: true, memories: false }, sourcesGiven: { recordIds: [], complete: true }, ...now };
+      return inOrg(
+        org,
+        async () => {
+          const { _id } = await repo.openSession(
+            { orgId: org, userId: carol, initiator: carol, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', ...(metadata && { metadata }) } as never,
+            { messageType: 'user_query', content, ...now, ...over } as NewMessage,
+          );
+          await repo.appendMessages(_id, org, [
+            { ...answer, content: 'forty', ...over },
+            { messageType: 'user_query', content: 'a later question', ...now },
+            { ...answer, content: 'fifty' },
+          ] as NewMessage[]);
+          const rows = (await repo.listMessages(_id, { orgId: org } as never)).map(({ dto }) => dto);
+          const session = { _id, orgId: org, userId: carol, sharedWith: [] };
+          const page = await visibility.readerView({ userId: carol, orgId: org, member: true }, session, rows, { ownerId: carol, member: true });
+          const found = async (words: string) => {
+            const part = { scope: { access: { kind: 'chat', owned: true, shareRows: false, projectIds: [] } }, archived: 'no' };
+            const { sessionIds } = await repo.findContentCandidates({ orgId: org, userId: carol, parts: [part] } as never, words, { sessions: 5, answers: 5, answersPerSession: 3 });
+            const { ids } = await repo.findIdsByContent(org, carol, words);
+            expect(ids, words).to.deep.equal(sessionIds);
+            return ids.length === 1;
+          };
+          return {
+            shown: page.rows.map((row) => (row as { answerHidden?: { reason: string } }).answerHidden?.reason ?? row.content),
+            found: [await found('threadonly'), await found('THE TYPED w'), await found('query: the typed'), await found('later')],
+          };
+        },
+        carol,
+      );
+    };
+
+    for (const [form, content] of [['others write in', asked], ['its person is alone in', alone]] as const) {
+      it(`their own chat, of a thread ${form}: the typed words, and the answer`, async () => {
+        expect(await read(content)).to.deep.equal({ shown: ['the typed words', 'forty', 'a later question', 'fifty'], found: [false, true, false, true] });
+      });
+
+      for (const [which, over, metadata] of [
+        ["whose rows are noted as another person's", { metadata: { partAuthorId: 'a'.repeat(24) } }, { ...FROM, forkedMessageCount: 2 }],
+        ["whose rows are noted as nobody's", { copied: true, metadata: { partAuthorId: null } }, { ...FROM, forkedMessageCount: 2 }],
+        ['from before rows kept a note', {}, { ...FROM, forkedMessageCount: 2 }],
+      ] as const)
+        it(`a copy of a chat, of a thread ${form}, ${which}: the typed words, and the sources of its answer are not known`, async () => {
+          const { shown, found } = await read(content, over, metadata);
+          expect(shown).to.deep.equal(['the typed words', 'access_check_unavailable', 'a later question', 'fifty']);
+          expect(found).to.deep.equal([false, true, false, true]);
+        });
+    }
+
+    it('what was asked after the copied rows is their own', async () => {
+      const { shown } = await read(asked, {}, { ...FROM, forkedMessageCount: 0 });
+      expect(shown).to.deep.equal(['the typed words', 'forty', 'a later question', 'fifty']);
+    });
+
+    for (const over of [{}, { copied: true, metadata: { partAuthorId: null } }])
+      it(`a copy of a chat with nothing of a thread loses nothing, its rows ${'copied' in over ? 'noted' : 'not noted'}`, async () => {
+        const { shown } = await read('a plain question', over, { ...FROM, forkedMessageCount: 2 });
+        expect(shown).to.deep.equal(['a plain question', 'forty', 'a later question', 'fifty']);
+      });
+  });
+
   for (const how of ASKS)
     describe(`by a ${how}`, () => {
       const ask = async (theirs?: (org: string) => Promise<NewMessage[]>) => {

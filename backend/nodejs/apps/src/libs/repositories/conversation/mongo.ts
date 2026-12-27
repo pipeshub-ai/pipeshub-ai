@@ -507,7 +507,7 @@ export function buildSessionFilter(
     filter.$and = [
       {
         $or: [
-          { title: { $regex: q.search, $options: 'i' } },
+          lists.titleMatch(q.search),
           ...(q.contentMatchIds && q.contentMatchIds.length > 0
             ? [{ _id: { $in: oids(q.contentMatchIds) } }]
             : []),
@@ -1209,15 +1209,13 @@ export class MongoConversationRepository implements ConversationRepository {
 
   async listSessions(q: SessionListQuery): Promise<SessionPage> {
     const filter = buildSessionFilter(q);
-    let selection = ChatSession.find(filter)
-      .sort(withTiebreak(q.sort))
-      .skip(q.skip)
-      .limit(q.limit)
-      .select('-__v');
-    if (q.omitSharedWith)
-      selection = selection.select('-sharedWith -isPinned') as typeof selection;
     const [rows, total] = await Promise.all([
-      selection.lean().exec(),
+      lists.rowsInOrder(
+        filter,
+        withTiebreak(q.sort),
+        q,
+        q.omitSharedWith ? '-__v -sharedWith -isPinned' : '-__v',
+      ),
       ChatSession.countDocuments(asQueryFilter<IChatSessionDocument>(filter)),
     ]);
     return { rows: rows.map(sessionOfDoc), total };
@@ -1233,14 +1231,12 @@ export class MongoConversationRepository implements ConversationRepository {
     limit: number;
   }): Promise<ChatSessionDto[]> {
     const filter = buildAgentSharedWithMeFilter(q);
-    const rows = await ChatSession.find(filter)
-      .sort(withTiebreak(q.sort))
-      .skip(q.skip)
-      .limit(q.limit)
-      .select('-__v')
-      .select('-sharedWith')
-      .lean()
-      .exec();
+    const rows = await lists.rowsInOrder(
+      filter,
+      withTiebreak(q.sort),
+      q,
+      '-__v -sharedWith',
+    );
     return rows.map(sessionOfDoc);
   }
 
@@ -1257,7 +1253,7 @@ export class MongoConversationRepository implements ConversationRepository {
     const userOid = oid(q.userId);
     const titleOrContentMatch = {
       $or: [
-        { title: { $regex: q.escapedSearch, $options: 'i' } },
+        lists.titleMatch(q.escapedSearch),
         ...(q.contentMatchIds.length > 0
           ? [{ _id: { $in: oids(q.contentMatchIds) } }]
           : []),
@@ -1372,7 +1368,7 @@ export class MongoConversationRepository implements ConversationRepository {
       ...notAnEarlierOwners(owner, handed),
       ...NOT_REMOVED,
       messageType: { $ne: 'tool_call' },
-      content: { $regex: escapedSearch, $options: 'i' },
+      ...lists.wordsMatch(escapedSearch),
     };
     const rows = await ChatSessionMessage.aggregate<{
       _id: mongoose.Types.ObjectId;

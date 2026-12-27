@@ -2,6 +2,7 @@
  * G2 (ADR-INBOX-01): the Inbox's pure rules: what kind a notice is, which filter lists it, the order, the pause's
  * end on the person's own clock, the badge's counts, cursors, and which ended runs get a finished-run notice.
  */
+import { rowForToken } from '../../../src/modules/notification/utils/notification-api.utils';
 import { expect } from 'chai';
 import {
   CHAT_MENTION_NOTIFICATION,
@@ -89,6 +90,22 @@ describe('G2 Inbox domain (ADR-INBOX-01)', () => {
     const other = noticeItem(row({ type: 'X', redirectLink: 'https://evil.example/' }), new Set());
     expect(other.pointer).to.deep.equal({ type: 'link', path: '/' });
     expect(other.link).to.equal('/');
+  });
+
+  it('a notice names its chat by the title the chat is shown with, however it was stored', () => {
+    const lines = 'Slack thread context: Bob: "threadonly" is 40.';
+    for (const title of [lines, `Fork of ${lines}`, 'Fork of Fork of The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and threadonly']) {
+      const share = row({ type: 'chatShared', title: 'Ann shared a chat with you', message: `You can now open "${title}".`, payload: { conversationId: 'c1', sharerName: 'Ann', chatTitle: title } });
+      const item = noticeItem(share, new Set());
+      expect(item).to.deep.include({ title: 'Ann shared a chat with you', description: 'You can now open "Untitled".', subject: { sharedBy: 'Ann', chat: 'Untitled' } });
+      const listed = rowForToken(undefined, share);
+      expect(listed).to.deep.include({ message: 'You can now open "Untitled".', payload: { conversationId: 'c1', sharerName: 'Ann', chatTitle: 'Untitled' } });
+      const finished = noticeItem(row({ title, message: 'Finished.', payload: { chatTitle: title } }), new Set());
+      expect([finished.title, finished.description, finished.subject.chat]).to.deep.equal(['Untitled', 'Finished.', 'Untitled']);
+      expect(JSON.stringify([item, listed, finished])).to.not.contain('threadonly');
+    }
+    const plain = row({ type: 'chatShared', title: 'Ann shared a chat with you', message: 'You can now open "About a Slack thread context: 1".', payload: { chatTitle: 'About a Slack thread context: 1', runId: 'r1' } });
+    expect(rowForToken(undefined, plain)).to.deep.equal(plain);
   });
 
   it('IBX-D3: only an in-app path is ever a link', () => {

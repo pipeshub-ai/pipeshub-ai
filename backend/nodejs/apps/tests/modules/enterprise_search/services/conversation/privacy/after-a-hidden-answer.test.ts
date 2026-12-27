@@ -150,6 +150,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
         };
       });
       setConversationRepository({
+        findById: async (_id: string) => ({ _id, orgId: ORG, userId: owner }),
         findHarnessSession: async () => ({
           session: { userId: owner, initiator: owner, isShared: true, sharedWith: [{ userId: CAROL }], ...project, ...agent },
           sessionType: 'chat',

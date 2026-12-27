@@ -87,8 +87,14 @@ import { getConversationRepository } from '../../../libs/repositories/conversati
 import { isValidId } from '../../../libs/repositories/ids';
 import { isTakenInput } from './finished-replies';
 import { namedByAsker } from '../../../libs/utils/applied-filters';
-import { writerOf } from '../../../libs/repositories/conversation/chat-files';
-import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
+import {
+  copiedWithChat,
+  writerOf,
+} from '../../../libs/repositories/conversation/chat-files';
+import {
+  notedAuthorOf,
+  PART_AUTHOR_FIELD,
+} from '../../agent-harness/domain/memory-parts';
 import { withoutRemovedNotes } from '../../../libs/repositories/conversation/record-redaction';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
@@ -2628,6 +2634,19 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     turnOf.push(turn);
   }
+  const copiedThreadTurns = new Set<number>();
+  if (threadTurns.size > 0)
+    await Promise.all(
+      messages.map(async (m, i) => {
+        const t = turnOf[i] ?? 0;
+        if (
+          m.messageType === 'user_query' &&
+          threadTurns.has(t) &&
+          !(await isKnownOwn(m, viewer, opts.sessionId))
+        )
+          copiedThreadTurns.add(t);
+      }),
+    );
   const readForAsker = (m: M): ReadonlySet<string> | undefined => {
     if (judgedWhole(m)) return undefined;
     const byLabel = readAsServiceAgent(m);
@@ -2690,7 +2709,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     // names still count.
     const agentRead = readForAsker(m);
     const own = usedBy(m, agentRead);
-    if (threadTurns.has(t) && ofAnother(m)) own.unknown = own.unnamed = true;
+    if (copiedThreadTurns.has(t) || (threadTurns.has(t) && ofAnother(m)))
+      own.unknown = own.unnamed = true;
     const named =
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
     // A picked source counts for another person's answer also when it is deleted, in an agent's chat too.
@@ -4042,6 +4062,39 @@ export const askerOf = (
     ].find((by) => by !== undefined && by !== viewerId) ?? viewerId
   );
 };
+
+/**
+ * Whether a question of `viewer`'s own list is known to be their words. One copied in from another chat may be anyone's
+ * unless its note names them; a copy from before rows kept a note says it only in its chat's own (`copiedWithChat`).
+ */
+async function isKnownOwn(
+  m: ViewerMessage,
+  viewer: Viewer,
+  chatId: string | undefined,
+): Promise<boolean> {
+  if (askerOf(m, viewer.userId, viewer.userId) !== viewer.userId) return false;
+  if (notedAuthorOf(m) === viewer.userId) return true;
+  if ((m as { copied?: unknown }).copied === true) return false;
+  const id = idOfValue((m as { sessionId?: unknown }).sessionId) ?? chatId;
+  // A row of no stored chat is this turn's own.
+  if (id === undefined) return true;
+  try {
+    const chat = await getConversationRepository().findById(id);
+    const noted: unknown = chat?.metadata;
+    return (
+      chat !== null &&
+      String(chat.orgId) === viewer.orgId &&
+      !copiedWithChat(
+        (noted instanceof Map
+          ? Object.fromEntries(noted)
+          : (noted ?? {})) as Record<string, unknown>,
+        seqOf(m) ?? 0,
+      )
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** `rows` for another person than the chat's owner, those that name nobody naming the owner, whose they are. */
 const namingOwner = <M extends ViewerMessage>(

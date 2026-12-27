@@ -1,4 +1,4 @@
-import { opensWithThreadText, typedQuestion } from './thread-text';
+import { THREAD_OPENING, typedQuestion } from './thread-text';
 
 // Keep equal to frontend/app/(main)/chat/utils/quoted-selection.ts
 export const QUOTED_SELECTION_HEADER = 'Quoted excerpt:\n"""\n';
@@ -54,15 +54,16 @@ export const conversationTitleFromQuery = (query: string): string => {
 export const FORK_TITLE_PREFIX = 'Fork of ';
 
 /**
- * A stored title as it is shown, to anyone: one taken from a question sent with what its Slack thread says is the
- * thread's, not the person's, so its chat reads as untitled. So does a copy named after such a chat.
+ * A stored title taken from a question sent with what its Slack thread says, or a copy's named after such a chat, as a
+ * pattern both document stores read too: what a list searches and sorts by is what it shows.
  */
+export const THREAD_TITLE = `^(${FORK_TITLE_PREFIX})*${THREAD_OPENING}`;
+const IS_THREAD_TITLE = new RegExp(THREAD_TITLE);
+
+/** A stored title as it is shown, to anyone: a thread's words are not the person's, so such a chat reads as untitled. */
 export const shownTitle = <T extends string | null | undefined>(
   title: T,
-): T | string => {
-  if (typeof title !== 'string') return title;
-  let own: string = title;
-  while (own.startsWith(FORK_TITLE_PREFIX))
-    own = own.slice(FORK_TITLE_PREFIX.length);
-  return opensWithThreadText(own) ? UNTITLED_CHAT : title;
-};
+): T | string =>
+  typeof title === 'string' && IS_THREAD_TITLE.test(title)
+    ? UNTITLED_CHAT
+    : title;

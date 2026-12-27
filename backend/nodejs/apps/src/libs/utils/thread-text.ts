@@ -28,14 +28,18 @@ const FORMS = [
 export const carriesThreadText = (query: unknown): boolean =>
   typeof query === 'string' && FORMS.some(([open]) => query.startsWith(open));
 
-/** The same of a line cut from one, its spaces folded: a title, or what a reply keeps. */
-export const opensWithThreadText = (line: string): boolean => {
-  // Only its start is read: this runs over every message of a chat, whatever its length.
-  const words = line.trimStart().slice(0, 200).replace(/\s+/gu, ' ');
-  return [THREAD_LINES_OPEN, `The block between ${THREAD_CONTEXT_OPEN}`].some(
-    (opening) => words.startsWith(opening),
-  );
-};
+/** How a text that opens with either reads as a pattern, its spaces folded or not: the same in both document stores. */
+export const THREAD_OPENING = `[ \\t\\r\\n]*(${[
+  THREAD_LINES_OPEN,
+  `The block between ${THREAD_CONTEXT_OPEN}`,
+]
+  .map((open) => open.replace(/[[\]]/g, '\\$&').replace(/ /g, '[ \\t\\r\\n]+'))
+  .join('|')})`;
+const OPENS_WITH_THREAD = new RegExp(`^${THREAD_OPENING}`);
+
+/** The same of a line cut from one, its spaces folded: what a reply keeps. A title's rule is `THREAD_TITLE`. */
+export const opensWithThreadText = (line: string): boolean =>
+  OPENS_WITH_THREAD.test(line);
 
 /**
  * The words a person typed, without what their thread says. They follow the last mark: a thread can hold the mark
@@ -46,4 +50,20 @@ export const typedQuestion = (query: string): string => {
   if (mark === undefined) return query;
   const at = query.lastIndexOf(mark);
   return at < 0 ? '' : query.slice(at + mark.length);
+};
+
+/** The marks the typed words follow, as a pattern both document stores read: a search of a question is of those alone. */
+export const THREAD_MARK = `(${FORMS.map(([, mark]) =>
+  mark.replace(/[[\]]/g, '\\$&'),
+).join('|')})`;
+
+/** A stored row as it is read: of a question kept with what its thread said, the typed words alone, for anyone. */
+export const asTyped = <T extends object>(row: T): T => {
+  const { messageType, content } = row as {
+    messageType?: unknown;
+    content?: unknown;
+  };
+  return messageType === 'user_query' && carriesThreadText(content)
+    ? { ...row, content: typedQuestion(content as string) }
+    : row;
 };

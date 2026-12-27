@@ -93,7 +93,10 @@ import type { AppConfig } from '../../../../tokens_manager/config/config';
 import { knowledgeLimitOf } from '../../../../../libs/context/request-context';
 import { listsAllGiven } from '../../../../agent-harness/domain/sources-given';
 import { splitQuotedSelection } from '../../../utils/quoted-selection';
-import { opensWithThreadText } from '../../../../../libs/utils/thread-text';
+import {
+  asTyped,
+  opensWithThreadText,
+} from '../../../../../libs/utils/thread-text';
 import {
   allItRead,
   filesBehindEarlier,
@@ -7161,7 +7164,7 @@ export async function readerView<M extends object>(
     deps: opts.deps,
   });
   return {
-    rows: shown.map((view) => withoutAskerIds(view, viewer.userId)),
+    rows: shown.map((view) => asTyped(withoutAskerIds(view, viewer.userId))),
     verdicts,
   };
 }
