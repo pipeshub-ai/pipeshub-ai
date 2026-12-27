@@ -589,7 +589,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._manager_sources: dict[str, GoogleDriveDataSource] = {}
         # (item id, None for a member of its drive, else the reader): the item's list read as a Manager, this run.
         self._manager_reads: dict[tuple[str, str | None], tuple | None] = {}
-        # Per run and item: its drive, its folder as last seen in this run, and whether someone was asked for it.
+        # Per run and item: its drive, its folder as last seen in this run, and whether what is stored needs someone to
+        # confirm it: the drive's people were asked for the folder, and Google did not refuse them all for good.
         self._manager_parents: dict[str, tuple[str, list[str] | None, bool]] = {}
         self._manager_read_locks: dict[tuple[str, str | None], asyncio.Lock] = {}
         # Per run: those Google refuses every read for good, so nobody asks them for a folder again.

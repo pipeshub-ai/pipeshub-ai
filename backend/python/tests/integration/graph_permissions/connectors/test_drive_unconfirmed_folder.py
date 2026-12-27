@@ -304,6 +304,30 @@ async def test_one_member_who_cannot_be_asked_does_not_hold_the_file(sim: Sim, t
     await _right_from_the_first_run(sim, then, ["c"])
 
 
+@pytest.mark.parametrize("members", ["answer", "are refused for good", "are refused for good, one manages it", "are not listed"])
+async def test_a_file_only_an_outsider_reads_stays_unless_a_member_answers_that_it_moved(sim: Sim, members: str) -> None:
+    """Drive reports the change to Carol alone, who is not told the folder. The file is still in it."""
+    unlisted = members == "are not listed"
+    await _drive(sim, () if unlisted else (ALICE, BOB))
+    if unlisted:
+        sim.world.add_group(TEAM, [BOB])
+        sim.world.drives[OWN]["members"][TEAM] = "reader"
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim, admin=None)
+    if members.endswith("manages it"):
+        sim.world.drives[OWN]["members"][ALICE] = "organizer"
+    if unlisted:
+        sim.world.unlistable_groups[TEAM] = 403
+    elif members != "answer":
+        sim.http.fail("GET", "/drive/v3/files/c", 403, "domainPolicy", when=lambda r: r.identity in (ALICE, BOB))
+    sim.world.rename("c", "new.txt")
+    sim.world.log[-1].affected.intersection_update({CAROL})
+    for _ in range(2):
+        await sim.sync()
+        assert await sim.wrong(["c"]) == []
+        assert (await sim.record("c")).parent_external_record_id == "F"
+
+
 async def test_a_file_that_moves_to_another_drive_during_a_sync_does_not_take_its_folder_along(sim: Sim) -> None:
     await _drive(sim, (ALICE, BOB))
     sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
