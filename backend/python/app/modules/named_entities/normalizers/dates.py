@@ -147,14 +147,14 @@ _MAIL_HEADER = re.compile(
     r"^[^\w\n]{0,9}(?:(?:from|sent|to|cc|bcc|date)[ \t]*:.*$|subject[ \t]*:)|[^\s@]{1,64}@\S+", re.IGNORECASE | re.MULTILINE
 )
 _HEADER_LABEL = re.compile(
-    r"[^\w\n]{0,9}(?:(subject|oggetto|betreff|objet|asunto|assunto)|from|sent|to|cc|bcc|date|da|inviato|data|a|von|gesendet|datum|an|de"
-    r"|envoyé|à|enviado|fecha|para)\s*:(.*)", re.IGNORECASE | re.DOTALL,
+    r"[^\w\n]{0,9}(?:(subject|oggetto|betreff|objet|asunto|assunto|onderwerp|temat)|from|sent|to|cc|bcc|date|da|inviato|data|a|von|gesendet"
+    r"|datum|an|de|envoyé|à|enviado(?: el)?|enviada em|fecha|para|van|verzonden|aan|od|wysłano|do)\s*:(.*)", re.IGNORECASE | re.DOTALL,
 )
 # Any other line of a mail's header ("Reply-To:", "Importance:"): it counts only between two of the lines above.
 _OTHER_LABEL = re.compile(r"[^\w\n]{0,9}()[^\W\d_][\w-]{0,30}(?: [\w-]{1,30}){0,2}\s*:(.*)", re.DOTALL)
 # The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:".
 _QUOTED_BY = re.compile(
-    r"^[^\w\n]{0,9}(?:on|il|am|le|el|em)\b[^\n]{0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu)\b"
+    r"^[^\w\n]{0,9}(?:on|il|am|le|el|em|op|w dniu|dnia)\b[^\n]{0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu|schreef|napisał|napisała|pisze)\b"
     r"[^\n]{0,100}:[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
