@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
-import { emulateTouchScreen } from '../helpers/touch.helper';
+import { emulateTouchScreen, touchBox } from '../helpers/touch.helper';
 import { MODEL_INFO, json } from './durable-conversation.mock';
 
 const SHOTS = process.env.UI_CASE_SHOTS ?? '';
@@ -289,7 +289,7 @@ test.describe('Classic jobs — the Jobs page, Needs you and the sidebar (CJ-4, 
       expect(await axeViolations(page, '[data-testid="jobs-page"]')).toEqual([]);
       if (l.phone) {
         const row = page.locator('[data-testid="job-row"][data-run-id="job-work"]');
-        expect((await row.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+        expect((await touchBox(row)).height).toBeGreaterThanOrEqual(44);
         expect(await smallTargets(page.getByTestId('jobs-page'))).toEqual([]);
       }
       await shoot(page, `04-jobs-${l.name}`);

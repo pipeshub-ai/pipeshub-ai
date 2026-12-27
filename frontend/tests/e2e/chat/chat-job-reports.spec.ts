@@ -16,9 +16,9 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import type { Locator, Page, Route } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
-import { emulateTouchScreen } from '../helpers/touch.helper';
+import { emulateTouchScreen, touchBox } from '../helpers/touch.helper';
 
 const SESSION_ID = 'conv-bgui6';
 const REQUEST = 'run-bgui6-request';
@@ -312,11 +312,6 @@ async function look(page: Page, l: (typeof LOOKS)[number]): Promise<void> {
   await page.addInitScript((d) => localStorage.setItem('pipeshub-theme-preference', d ? 'dark' : 'light'), l.dark);
 }
 
-/** A control's height. A 44px one at a fraction of a pixel can come back a float's rounding short (43.9999924). */
-async function heightOf(control: Locator): Promise<number> {
-  return Math.round(((await control.boundingBox())?.height ?? 0) * 100) / 100;
-}
-
 test.describe('Chat — finished jobs report back in finish order (BGUI-6)', () => {
   for (const l of LOOKS) {
     test(`reports land in finish order, honest about how each ended; a row opens the job (${l.name})`, async ({ page }) => {
@@ -354,7 +349,7 @@ test.describe('Chat — finished jobs report back in finish order (BGUI-6)', () 
           reports.nth(0).getByRole('button', { name: 'Download q3-invoices.csv' }),
           own.getByRole('button', { name: '2 working files' }),
         ]) {
-          expect(await heightOf(control)).toBeGreaterThanOrEqual(44);
+          expect((await touchBox(control)).height).toBeGreaterThanOrEqual(44);
         }
       }
       expect(await axeViolations(page, ['[data-testid="job-reports"]'])).toEqual([]);
