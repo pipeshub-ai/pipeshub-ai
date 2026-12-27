@@ -220,11 +220,9 @@ const rowMark = (page: Page, id: string) =>
     if (live) return { state: 'working', words: live.getAttribute('aria-label') ?? '' };
     return null;
   });
-/** The main sidebar keeps Recents folded until asked. */
-async function openRecents(page: Page): Promise<void> {
-  const row = page.locator('a[href*="conversationId=conv-ask"]').first();
-  if (!(await row.isVisible())) await page.getByText('Recents', { exact: true }).click();
-  await expect(row).toBeVisible({ timeout: 30_000 });
+/** The main sidebar lists the chats once they have loaded. */
+async function chatsListed(page: Page): Promise<void> {
+  await expect(page.locator('a[href*="conversationId=conv-ask"]').first()).toBeVisible({ timeout: 30_000 });
 }
 
 test.describe('Classic jobs — the Jobs page, Needs you and the sidebar (CJ-4, needs the e2e stack)', () => {
@@ -241,7 +239,7 @@ test.describe('Classic jobs — the Jobs page, Needs you and the sidebar (CJ-4, 
       }
       await expect(page.getByTestId('needs-you-badge')).toHaveAccessibleName('3 things need you', { timeout: 30_000 });
       await expect(page.getByRole('link', { name: /^Tasks/ })).toBeVisible();
-      await openRecents(page);
+      await chatsListed(page);
       await expect.poll(async () => (await rowMark(page, 'conv-ask'))?.state).toBe('needsYou');
       await expect.poll(async () => (await rowMark(page, 'conv-ask'))?.words ?? '').toContain('Needs you');
       await expect.poll(async () => (await rowMark(page, 'conv-work'))?.state).toBe('working');
@@ -316,7 +314,7 @@ test.describe('Classic jobs — the Jobs page, Needs you and the sidebar (CJ-4, 
     await page.setViewportSize({ width: 1440, height: 960 });
     await page.goto('/chat/?conversationId=conv-done');
     await expect.poll(() => w.seen, { timeout: 30_000 }).toBe(1);
-    await openRecents(page);
+    await chatsListed(page);
     await expect.poll(async () => await rowMark(page, 'conv-done'), { timeout: 30_000 }).toBeNull();
     await expect.poll(async () => (await rowMark(page, 'conv-ask'))?.state).toBe('needsYou');
     expect(w.seen).toBe(1);
