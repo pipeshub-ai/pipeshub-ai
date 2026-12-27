@@ -11,6 +11,7 @@ from collections.abc import (
     Collection,
     Iterator,
     Mapping,
+    Sequence,
 )
 from dataclasses import dataclass, field
 from enum import Enum
@@ -840,6 +841,24 @@ def _write_outcome(
     if restored or record.external_revision_id != existing_record.external_revision_id:
         return RecordOutcome.UPDATED
     return RecordOutcome.UNCHANGED
+
+
+def _moves_that_can_commit_alone(moves: Sequence[tuple[str, Record, list[Permission]]]) -> int:
+    """How many of the first ``moves`` can be committed, any number of them, before the rest is.
+
+    A connector sends a call that failed again as a whole. A move that was committed finds nothing at its old id then, and
+    its record at the new one. Not so when another committed move put its record at that old id (``b`` to ``c``, then ``a``
+    to ``b``): sent again, the first move would put that record over the one now at ``c``, which is deleted. So the moves
+    end before the first one that joins two of them; it and all after it are committed together, last."""
+    left: set[str] = set()
+    taken: set[str] = set()
+    for count, (old_id, record, _) in enumerate(moves):
+        new_id = record.external_record_id
+        if old_id in taken or new_id in left:
+            return count
+        left.add(old_id)
+        taken.add(new_id)
+    return len(moves)
 
 
 def _owned_elsewhere(doc: object, org_id: str | None, connector_id: str | None = None) -> bool:
@@ -5187,14 +5206,17 @@ class DataSourceEntitiesProcessor:
         found in the DB (e.g. dotfile that was never stored, or first sync after a
         force-push that cleared history).
         """
+        # With a check the moves are written together or not at all.
+        apart = _moves_that_can_commit_alone(moves) if check is None else 0
         size = len(moves)
         start = 0
         while start < len(moves):
-            batch = moves[start:start + size]
-            # With a check the moves are written together or not at all. Otherwise smaller slices end as one would: each
-            # move looks its records up after the moves before it, and connectors already cut their moves into batches.
+            # Smaller slices end as one would: each move looks its records up after the moves before it. Past ``apart`` the
+            # rest is one slice, so that no commit leaves moves behind that a connector could not send again.
+            end = start + size if size == len(moves) else min(start + size, apart) if start < apart else len(moves)
+            batch = moves[start:end]
             if await self._move_records(
-                batch, permissions_fetched=permissions_fetched, check=check, divisible=check is None and len(batch) > 1,
+                batch, permissions_fetched=permissions_fetched, check=check, divisible=start < apart and len(batch) > 1,
             ):
                 start += len(batch)
             else:

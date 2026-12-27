@@ -29,7 +29,7 @@ from tests.unit.connectors.core.test_graph_write_timeout_retry import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
 
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
         DataSourceEntitiesProcessor,
@@ -130,11 +130,12 @@ class TestOnNewRecords:
 
 
 class _Files:
-    """Stored files by external id. A transaction's moves are kept only when it commits; ``fails[n]`` ends the nth one."""
+    """Stored files by external id. A transaction's moves are kept only when it commits; ``fails[n]`` ends the nth one, and
+    every one conflicts once ``fails_after`` are committed."""
 
-    def __init__(self, *paths: str, fails: dict[int, Exception] | None = None) -> None:
+    def __init__(self, *paths: str, fails: dict[int, Exception] | None = None, fails_after: int | None = None) -> None:
         self.stored = {p: f"id-{p}" for p in paths}
-        self.fails = fails or {}
+        self.fails, self.fails_after, self.committed = fails or {}, fails_after, 0
         self.transactions: list[list[str]] = []
         self.tx_store = _make_tx_store()
         self.proc = _over_arango(_setup_proc_for_moved(self.tx_store, old_record=None))
@@ -159,19 +160,20 @@ class _Files:
                     del staged[path]
                 staged[r.external_record_id] = r.id
                 wrote.append(r.external_record_id)
-            if number in self.fails and len(wrote) == self.size(number):
+            if number in self.fails and (not self.sizes or len(wrote) == self.sizes[number - 1]):
                 raise self.fails[number]
+            if self.fails_after is not None and self.committed >= self.fails_after:
+                raise _conflict()
 
         self.tx_store.get_record_by_external_id = AsyncMock(side_effect=lookup)
         self.tx_store.batch_upsert_records = AsyncMock(side_effect=upsert)
         yield self.tx_store
         self.stored = staged
+        self.committed += 1
 
-    def size(self, number: int) -> int:
-        return self.sizes[number - 1]
-
-    async def move(self, *moves: tuple[str, str], sizes: list[int], **kwargs: object) -> None:
-        """``sizes``: how many moves each transaction is expected to hold; a failing one fails at its last write."""
+    async def move(self, *moves: tuple[str, str], sizes: Sequence[int] = (), **kwargs: object) -> None:
+        """``sizes``: how many moves each transaction is expected to hold; a failing one fails at its last write, or at
+        its first when they are not given."""
         self.sizes = sizes
         records = []
         for old, new in moves:
@@ -193,11 +195,37 @@ class TestOnRecordsMoved:
     async def test_a_committed_move_is_not_applied_again_when_a_later_one_loses(self) -> None:
         """``b`` moves on to ``c`` and ``a`` takes its place. Applied twice, the first move would find what was ``a`` at
         ``b`` and put it over the file that is now at ``c``."""
-        files = _Files("b", "a", "x", "y", fails={1: _conflict(), 3: _conflict()})
-        await files.move(("b", "c"), ("a", "b"), ("x", "x2"), ("y", "y2"), sizes=[4, 2, 2, 1, 1])
+        files = _Files("x", "y", "b", "a", fails={1: _conflict(), 3: _conflict()})
+        await files.move(("x", "x2"), ("y", "y2"), ("b", "c"), ("a", "b"), sizes=[4, 2, 1, 1, 1])
 
-        assert files.transactions == [["c", "b", "x2", "y2"], ["c", "b"], ["x2", "y2"], ["x2"], ["y2"]]
+        assert files.transactions == [["x2", "y2", "c", "b"], ["x2", "y2"], ["c"], ["c"], ["b"]]
         assert files.stored == {"c": "id-b", "b": "id-a", "x2": "id-x", "y2": "id-y"}
+
+    @pytest.mark.parametrize("moves", [
+        [("b", "c"), ("a", "b"), ("x", "x2"), ("y", "y2")],
+        [("x", "x2"), ("b", "c"), ("a", "b"), ("y", "y2")],
+        [("x", "x2"), ("y", "y2"), ("b", "c"), ("a", "b")],
+        [("a", "m"), ("m", "n"), ("x", "x2"), ("y", "y2")],
+        [("a", "t"), ("b", "a"), ("t", "b"), ("x", "x2")],
+    ], ids=["chain-first", "chain-between", "chain-last", "renamed-twice", "swapped"])
+    async def test_a_call_that_failed_half_way_can_be_sent_again(self, moves: list[tuple[str, str]]) -> None:
+        """The connector's journal does not go on after a failure, so its next run sends all the moves again, also the
+        committed ones. Every file must end where its last move put it, as the record it was."""
+        paths = sorted({old for old, _ in moves} - {"m", "t"} | {"kept"})
+        expected = _Files(*paths)
+        await expected.move(*moves)
+        for committed in range(len(moves)):
+            files = _Files(*paths, fails={1: _conflict()}, fails_after=committed)
+            try:
+                await files.move(*moves)
+            except Exception as failed:
+                assert "1200" in str(failed) and files.committed == committed
+            else:
+                break      # every slice was committed before that
+            files.fails, files.fails_after = {}, None
+            await files.move(*moves)
+            assert files.stored == expected.stored, f"the first call failed after {committed} commits"
+        assert committed > 1, "some moves were committed alone"
 
     async def test_moves_made_with_a_check_stay_in_one_transaction(self) -> None:
         files = _Files("a1", "a2", fails={1: _conflict()})
