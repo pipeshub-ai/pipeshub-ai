@@ -103,7 +103,8 @@ class NormalizationContext:
 
 # A date in numbers with its year last: "26/08/2026", "n.7-3-26". A year-first date is matched whole and has no groups, so
 # nothing inside "2024-01-01/2024-03-31" is taken for one. The dotted form is left out: it is day first anywhere.
-_YEAR_LAST = re.compile(r"(?<!\w)(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}|(\d{1,2})([/-])(\d{1,2})\2(\d{4}|\d{2}))\b")
+# "07/03-2026" is a date, "10/12-15" more likely a span of days.
+_YEAR_LAST = re.compile(r"(?<!\w)(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}|(\d{1,2})([/-])(\d{1,2})(?:\2|[/-](?=\d{4}))(\d{4}|\d{2}))\b")
 # What a text needs before its language decides. The detector is made for whole paragraphs: with "San Francisco" in it a
 # short English line is detected as Italian. So most of its words must each be likelier in that language than in English,
 # and it must use everyday words of such a language, more of them than of English.
@@ -140,12 +141,13 @@ _BEFORE_DATE = re.compile(
     r"(?<!\d)(?<!\d )\b(?:il|dal|entro|fino|le|du|avant|el|del|antes|am|ab|vom|bis|em|op|od|do|dnia)\s+(?=\d{1,2}[/-]\d{1,2}[/-]\d)"
 )
 # What a mail's header adds in front of its text: labels, in English whatever the mail is written in, names and addresses.
-# Of a subject that holds a date, only the label goes.
+# Of the subject, only the label goes.
 # Bounded, so that a long run of blank lines or of letters without a space takes no longer than other text.
 _MAIL_HEADER = re.compile(
-    r"^[^\w\n]{0,9}(?:(?:from|sent|to|cc|bcc|date|subject(?!.*\d[/-]\d))[ \t]*:.*$|subject[ \t]*:)|[^\s@]{1,64}@\S+",
-    re.IGNORECASE | re.MULTILINE,
+    r"^[^\w\n]{0,9}(?:(?:from|sent|to|cc|bcc|date)[ \t]*:.*$|subject[ \t]*:)|[^\s@]{1,64}@\S+", re.IGNORECASE | re.MULTILINE
 )
+# A mail's subject or a heading. A mail file has its subject twice: as the title, and as the heading below it.
+_TITLE = re.compile(r"^(.{1,300})\n\n(?=# \1$)|^#{1,6} .*$|^[^\w\n]{0,9}subject[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
 # The line a date is in, and its whole sentence: a PDF may break the line right before the date.
 _AROUND_A_DATE = (re.compile(r"\n|(?<=[.!?])\s+"), re.compile(r"\n\s*\n|(?<=[.!?])\s+"))
 _TOLD_BY_SCRIPT = frozenset({"ar", "bn", "hi", "ru", "ur"})  # day-first languages no name in Latin letters is taken for
@@ -181,11 +183,21 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     if day_first != month_first:
         return day_first
     # Some exports hold a line break as the two characters "\\n".
-    whole = _MAIL_HEADER.sub("\n", "\n\n".join(texts).replace("\\n", "\n"))
+    text = "\n\n".join(texts).replace("\\n", "\n")
+    whole = _MAIL_HEADER.sub("\n", text)
+    # A short mail may tell its language by the subject alone. English text with a date of its own needs no title.
+    below = _MAIL_HEADER.sub("\n", _TITLE.sub("", text))
+    if _YEAR_LAST.search(below) and _lead_over_english(_WORD.findall(below.casefold())) < 0:
+        whole = below
     # Below a cover note in English, the text around the dates still tells.
     return _in_a_day_first_language(whole) or any(
         _in_a_day_first_language("\n".join(part for part in end.split(whole) if _YEAR_LAST.search(part))) for end in _AROUND_A_DATE
     )
+
+
+def _lead_over_english(words: list[str]) -> int:
+    """How many more everyday words of a day-first language there are than of English."""
+    return sum(word in _DAY_FIRST_WORDS for word in words) - sum(word in _ENGLISH_WORDS for word in words)
 
 
 def _in_a_day_first_language(text: str) -> bool:
@@ -206,7 +218,7 @@ def _in_a_day_first_language(text: str) -> bool:
     if language in _TOLD_BY_SCRIPT:
         return True
     before_date = len(_BEFORE_DATE.findall(sample.casefold()))
-    more = sum(word in _DAY_FIRST_WORDS for word in words) + before_date - sum(word in _ENGLISH_WORDS for word in words)
+    more = _lead_over_english(words) + before_date
     if more <= 0:
         return False
     each = [word for word in dict.fromkeys(words) if len(word) > 2][:_WORDS_READ]
