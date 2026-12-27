@@ -249,6 +249,23 @@ async def test_an_uploaded_minified_script_is_still_sent_to_the_parsing_service(
     processor.process_code_document.assert_not_called()
 
 
+@pytest.mark.parametrize("name", ["deploy.sh", "Makefile"])
+@patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
+async def test_a_script_no_grammar_reads_is_not_sent_to_the_parsing_service(name: str) -> None:
+    """It would read the script as Markdown, and download the pictures its text mentions."""
+    processor = _legacy_processor()
+    ep, parsing_client = _service_processor(processor)
+    _as_code_file(ep, "text/plain")
+    event = _repository_event(name, "text/plain", b"# ![x](https://pictures.example/a.png)\n")
+    event["payload"]["connectorName"] = ""
+    ep.graph_provider.get_document.return_value["connectorName"] = ""
+
+    await _drain(ep, event)
+
+    parsing_client.parse.assert_not_awaited()
+    processor.process_code_document.assert_called_once()
+
+
 @pytest.mark.parametrize("name", ["main.py"])
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
 async def test_source_and_small_text_files_are_sent_unchanged(name: str) -> None:

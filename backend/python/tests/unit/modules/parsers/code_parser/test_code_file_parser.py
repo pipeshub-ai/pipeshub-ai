@@ -703,3 +703,14 @@ def test_reading_in_pieces_keeps_every_byte_of_a_file_longer_than_one() -> None:
     assert parsed.parse_error_line is None
     assert [s.name for s in parsed.symbols if s.kind == "function"] == [f"f{i}" for i in range(600)]
     assert b"".join(source[s.start_byte:s.end_byte] for s in parsed.symbols) == source
+
+
+@pytest.mark.parametrize("limit", ["MAX_GRAMMAR_SECONDS", "MAX_BLOCKS_PER_FILE"])
+async def test_the_parsing_service_gets_a_declined_files_own_lines(monkeypatch: pytest.MonkeyPatch, limit: str) -> None:
+    """It has no other reader to turn to: an empty answer would mark the file empty."""
+    monkeypatch.setattr(engine if limit == "MAX_GRAMMAR_SECONDS" else code_file_parser, limit, -1 if limit == "MAX_GRAMMAR_SECONDS" else 1)
+    source = "# ![x](https://pictures.example/a.png)\ndef a(): pass\n\ndef b(): pass\n"
+    result = await CodeFileParser().parse(source.encode(), "a.py")
+    assert result.metadata["skipped"] is True
+    assert "\n".join(b.data for b in result.block_container.blocks) == source.rstrip("\n")
+    assert not any(b.code_metadata for b in result.block_container.blocks)

@@ -3948,7 +3948,10 @@ class EventProcessor:
                         repository_file=record_type == RecordTypes.CODE_FILE.value,
                         repository_connector=is_repository_connector(connector or doc.get("connectorName")),
                     )
-                    if plan.route is CodeFileRoute.SKIP:
+                    if plan.route is CodeFileRoute.SKIP or (
+                        plan.route is CodeFileRoute.TEXT and not is_document_name(record_name)
+                    ):
+                        # The service would read source with no grammar as Markdown, and download pictures its text mentions.
                         async for event in self.processor.process_code_document(
                             recordName=record_name,
                             recordId=record_id,
