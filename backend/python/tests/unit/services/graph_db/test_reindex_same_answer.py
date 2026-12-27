@@ -109,7 +109,7 @@ class TestRecord:
     async def test_a_caller_with_access_is_told_a_code_file_needs_a_sync(self, store: str, app: dict) -> None:
         answer = await _reindex_record(store, CODE, opens=True, app=app)
         assert answer["code"] == 400
-        assert "Run a connector sync instead" in answer["reason"]
+        assert "Reindex the whole repository instead" in answer["reason"]
 
     async def test_a_caller_with_access_is_told_the_origin_is_unknown(self, store: str) -> None:
         answer = await _reindex_record(store, ODD_ORIGIN, opens=True)

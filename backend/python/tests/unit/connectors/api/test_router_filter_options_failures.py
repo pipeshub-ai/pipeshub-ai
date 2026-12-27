@@ -34,6 +34,7 @@ from app.connectors.sources.microsoft.outlook_individual.connector import (
 from app.connectors.sources.postgres.connector import PostgreSQLConnector
 from app.connectors.sources.slack.individual.connector import SlackIndividualConnector
 from app.connectors.sources.slack.team.connector import SlackConnector
+from app.sources.client.gitlab.gitlab import GitLabResponse
 from app.sources.external.azure.azure_files import AzureFilesDataSource
 from app.sources.external.gcs.gcs import GCSDataSource
 from tests.unit.connectors.api.test_router_vendor_errors import (
@@ -112,7 +113,9 @@ CONNECTORS: dict[str, tuple[Callable[[AsyncMock], Any], str]] = {
 }
 
 
-async def _options_for(connector: Any, filter_key: str) -> Outcome:  # noqa: ANN401
+async def _options_for(
+    connector: Any, filter_key: str, *, search: str | None = None, group_path: str | None = None,  # noqa: ANN401
+) -> Outcome:
     request = _options_request()
     request.app.state.connector_registry.get_connector_metadata = AsyncMock(return_value={
         "config": {"filters": {"sync": {"schema": {"fields": [{"name": filter_key, "optionSourceType": "dynamic"}]}}}},
@@ -120,8 +123,8 @@ async def _options_for(connector: Any, filter_key: str) -> Outcome:  # noqa: ANN
     with patch.object(routes, "check_beta_connector_access", AsyncMock()), \
          patch.object(routes, "_get_connector_from_container", return_value=connector):
         return await _outcome(routes.get_filter_field_options(
-            "c1", filter_key, request, page=1, limit=20, search=None, cursor=None,
-            context_group_path=None, exclude_context_group_path=None, graph_provider=AsyncMock(),
+            "c1", filter_key, request, page=1, limit=20, search=search, cursor=None,
+            context_group_path=[group_path] if group_path else None, exclude_context_group_path=None, graph_provider=AsyncMock(),
         ))
 
 
@@ -154,3 +157,36 @@ async def test_azure_files_real_data_source_failure_is_the_generic_500_without_i
     code, detail, _ = await _options_for(_bare(AzureFilesConnector, data_source=data_source), "shares")
     assert code == HttpStatusCode.INTERNAL_SERVER_ERROR.value, (code, detail)
     assert GENERIC_500 in detail and "windows.net" not in detail
+
+
+@pytest.mark.parametrize(("status", "answer", "words"), [
+    (None, 500, GENERIC_500), (401, 409, "Reconnect it"), (429, 429, "Too many requests"), (503, 502, "Could not reach"),
+    (504, 504, "timed out"),  # what the data source reports for a request that timed out
+])
+@pytest.mark.parametrize(("filter_key", "search", "group_path"), [
+    ("group_ids", None, None), ("group_ids", "widg", None), ("project_ids", "widg", None), ("branch", None, "team/app"),
+])
+async def test_a_gitlab_error_envelope_is_an_error_status_without_its_text(
+    filter_key: str, search: str | None, group_path: str | None, status: int | None, answer: int, words: str,
+) -> None:
+    """The GitLab data source returns its failure instead of raising it, with the server's address in the text."""
+    failed = GitLabResponse(
+        success=False, error="HTTPSConnectionPool(host='gitlab.internal.example', port=443): Read timed out.", status_code=status)
+    connector = _gitlab(AsyncMock(return_value=failed))
+    connector._is_admin, connector._is_auditor = True, False
+    code, detail, _ = await _options_for(connector, filter_key, search=search, group_path=group_path)
+    assert code == answer, (code, detail)
+    assert words in str(detail) and "gitlab.internal" not in str(detail)
+
+
+@pytest.mark.parametrize(("filter_key", "search"), [("group_ids", None), ("group_ids", "widg"), ("project_ids", "widg")])
+async def test_an_auditors_failed_second_look_is_not_an_empty_list(filter_key: str, search: str | None) -> None:
+    """An auditor whose first listing is empty gets a second, wider one; when that fails, nothing says the list is empty."""
+    failed = GitLabResponse(success=False, error="down", status_code=503)
+    connector = _gitlab(AsyncMock(side_effect=[GitLabResponse(success=True, data=[]), failed]))
+    connector.runtime.paged_list = AsyncMock(return_value=failed)
+    connector.scope.picker_kwargs_for_auditor_groups_fallback.return_value = {}
+    connector.scope.picker_kwargs_for_auditor_projects_fallback.return_value = {}
+    connector._is_admin, connector._is_auditor = False, True
+    code, detail, _ = await _options_for(connector, filter_key, search=search)
+    assert code == HttpStatusCode.BAD_GATEWAY.value, (code, detail)

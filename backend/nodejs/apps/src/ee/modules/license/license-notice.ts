@@ -57,6 +57,8 @@ export interface LicenseNotice {
   upgradeGrace: UpgradeGraceNotice | null;
   /** Set when the key in force stops allowing permission sync soon and no key takes over. */
   syncEnding: SyncEndingNotice | null;
+  /** Set when the last key has ended with its grace, no upgrade grace runs and none has replaced it: paid features are off. */
+  ended: { keyDate: string } | null;
   /** Whether connectors may copy access from their sources now; true until the first check. */
   permissionSync: boolean;
   /** A development key is in force. */
@@ -289,6 +291,10 @@ export async function licenseNotice(
   return {
     upgradeGrace: grace,
     syncEnding,
+    ended:
+      view.status === 'expired' && view.license && grace === null
+        ? { keyDate: view.license.endDate }
+        : null,
     permissionSync,
     notForProduction:
       IN_FORCE.has(view.status) && view.license?.notForProduction === true,

@@ -146,8 +146,44 @@ _BEFORE_DATE = re.compile(
 _MAIL_HEADER = re.compile(
     r"^[^\w\n]{0,9}(?:(?:from|sent|to|cc|bcc|date)[ \t]*:.*$|subject[ \t]*:)|[^\s@]{1,64}@\S+", re.IGNORECASE | re.MULTILINE
 )
+# In English and in each language read as day first here.
+_HEADER_LABEL = re.compile(
+    r"[^\w\n]{0,9}(?:(?P<subject>subject|oggetto|betreff|objet|asunto|assunto|onderwerp|temat|тема|الموضوع|موضوع|विषय|বিষয়)"
+    r"|(?P<sender>from|da|von|de|van|od|от|من|منجانب|प्रेषक|প্রেরক)|sent|to|cc|bcc|date|inviato|data|a|gesendet"
+    r"|datum|an|envoyé|à|enviado(?: el)?|enviada em|fecha|para|verzonden|aan|wysłano|do|отправлено|дата|кому|копия"
+    r"|تم الإرسال|تاريخ الإرسال|التاريخ|إلى|بھیجا گیا|بنام|भेजा गया|दिनांक|प्रति|প্রেরিত|তারিখ|প্রাপক)\s*:(?P<value>.*)", re.IGNORECASE | re.DOTALL,
+)
+# Any other line of a mail's header ("Reply-To:", "Importance:"): it counts only between two of the lines above.
+_OTHER_LABEL = re.compile(r"[^\w\n]{0,9}(?P<subject>)[^\W\d_][\w-]{0,30}(?: [\w-]{1,30}){0,2}\s*:(?P<value>.*)", re.DOTALL)
+# The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:". The date
+# stands at its start, after a weekday at most, and no whole sentence in it. In some languages Gmail begins with the weekday and may
+# end with the address.
+_WROTE = r"\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu|schreef|geschreven|napisał|napisała|pisze|كتب)\b"
+_NO_SMALL_LETTER = r"(?-i:[^\W\d_a-zß-ÿа-яё])"
+_QUOTED_BY = re.compile(
+    r"^[^\w\n]{0,9}(?:on|il|am|le|el|em|op|w dniu|dnia|في)\b(?:[^\w\n]{1,5}[^\W\d_]{1,20}){0,2}[^\w\n]{1,5}\d"
+    r"(?:(?![^\W\d_]{3}[.!?]\s)[^\n]){0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?"
+    + _WROTE + r"[^\n]{0,100}(?:\n[^\n]{0,100})??:[ \t]*$"
+    r"|^[^\w\n]{0,9}(?P<gmail>пн|вт|ср|чт|пт|сб|вс|सोम|मंगल|बुध|गुरु|शुक्र|शनि|रवि|সোম|মঙ্গল|বুধ|বৃহস্পতি|শুক্র|শনি|রবি|پیر|منگل|بدھ|جمعرات|جمعہ|ہفتہ|اتوار"
+    r"|pon|wt|śr|czw|pt|sob|niedz)\.?[,،] \d[^\n]{0,80}\d:\d\d[^\n]{0,200}(?:,|\s" + _NO_SMALL_LETTER
+    + r"[^\s<]{0,60})\s{1,3}<[^\n]{0,200}@[^\n]{0,200}:[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+# There the address stands right before "wrote", or nothing but a name between the day or time and it; in some languages the name
+# follows. "On 08/26/2026 the board wrote:" and "On 08/26/2026 I wrote to john@example.com:" are the document's own lines.
+_NAME = r"[\"'“]?(?!(?:I|We|The|Il|Der|El)\s)" + _NO_SMALL_LETTER
+_BY_AN_AUTHOR = re.compile(
+    r"@\S*\s+(?:het volgende\s+)?" + _WROTE + r"(?:\(a\))?\s?:"
+    + r"|(?:\d|\d\s?[AaPp]\.?[Mm]\.?),?\s+(?:heeft\s+)?" + _NAME + r"[\w.'’-]*[\"'”]?,?\s+(?:" + _NO_SMALL_LETTER
+    + r"[\w.'’-]*[\"'”]?,?\s+){0,4}(?:het volgende\s+)?" + _WROTE + r"(?:\(a\))?\s?:"
+    + r"|(?:\d|\d Uhr|\d\s?[AaPp]\.?[Mm]\.?),?\s+(?:schrieb|schreef)(?:\s[^\n<]{0,100}\s?<\s?\S*@\S*|\s+\S*@\S*|\s+" + _NAME + r"[\w.'’-]*[\"'”]?(?:\s+"
+    + _NO_SMALL_LETTER + r"[\w.'’-]*[\"'”]?){0,4})\s?:"
+    + r"|كتب\s[^\n]*@\S*:"
+)
 # A mail's subject or a heading. A mail file has its subject twice: as the title, and as the heading below it.
 _TITLE = re.compile(r"^(.{1,300})\n\n(?=# \1$)|^#{1,6} .*$|^[^\w\n]{0,9}subject[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
+# What a document opens with above its own header: nothing, or its title.
+_OPENING = re.compile(r"\s*(?:(.{1,300})\n\n(?=# \1$))?(?:#{1,6} .*\s*)*", re.MULTILINE)
 # The line a date is in, and its whole sentence: a PDF may break the line right before the date.
 _AROUND_A_DATE = (re.compile(r"\n|(?<=[.!?])\s+"), re.compile(r"\n\s*\n|(?<=[.!?])\s+"))
 _TOLD_BY_SCRIPT = frozenset({"ar", "bn", "hi", "ru", "ur"})  # day-first languages no name in Latin letters is taken for
@@ -175,24 +211,74 @@ def _calendar_day(year: int, month: int, day: int) -> date | None:
 def writes_day_first(texts: Sequence[str]) -> bool:
     """Whether a document writes the day before the month. A date that reads only one way settles it ("26/08/2026"),
     else the document's language does, when there is text enough to tell it."""
-    readings = [_readings(found) for text in texts for found in _YEAR_LAST.finditer(text)]
-    if not readings:
-        return False
-    day_first = any(by_day and not by_month for by_day, by_month in readings)
-    month_first = any(by_month and not by_day for by_day, by_month in readings)
-    if day_first != month_first:
-        return day_first
     # Some exports hold a line break as the two characters "\\n".
-    text = "\n\n".join(texts).replace("\\n", "\n")
-    whole = _MAIL_HEADER.sub("\n", text)
+    text = "\n\n".join(texts).replace("\\n", "\n").replace("\r\n", "\n")
+    if not _YEAR_LAST.search(text):
+        return False
+    # Leaves a mark: a header below it is not what the document opens with.
+    own = _QUOTED_BY.sub(lambda line: "\n…\n" if line["gmail"] or _BY_AN_AUTHOR.search(line[0]) else line[0], text)
+    own = _without_quoted_headers(own)
+    settled = _settled(own)
+    if settled is not None:
+        return settled
+    whole = _MAIL_HEADER.sub("\n", own)
     # A short mail may tell its language by the subject alone. English text with a date of its own needs no title.
-    below = _MAIL_HEADER.sub("\n", _TITLE.sub("", text))
+    below = _MAIL_HEADER.sub("\n", _TITLE.sub("", own))
     if _YEAR_LAST.search(below) and _lead_over_english(_WORD.findall(below.casefold())) < 0:
         whole = below
-    # Below a cover note in English, the text around the dates still tells.
-    return _in_a_day_first_language(whole) or any(
-        _in_a_day_first_language("\n".join(part for part in end.split(whole) if _YEAR_LAST.search(part))) for end in _AROUND_A_DATE
+    # Below a cover note in English, the text around the dates still tells. The day a quoted mail was sent tells last: a
+    # mail program wrote it, not the author of the text above. It is what is left to go by in English, which has no one order.
+    return (
+        _in_a_day_first_language(whole)
+        or any(_in_a_day_first_language("\n".join(part for part in end.split(whole) if _YEAR_LAST.search(part))) for end in _AROUND_A_DATE)
+        or bool(_settled(text))
     )
+
+
+def _without_quoted_headers(text: str) -> str:
+    """``text`` without the headers of the mails it quotes: two header lines or more, the sender's among them, blank lines aside. Others may be
+    the document's own ("Date: 08/26/2026", "To: warehouse"), and so is a header with nothing but the title above it."""
+    lines = text.split("\n")
+    opening = text.count("\n", 0, _OPENING.match(text).end())
+
+    def text_from(at: int) -> int:
+        while at < len(lines) and not lines[at].strip():
+            at += 1
+        return at
+
+    kept, start = [], 0
+    while start < len(lines):
+        fields, end, at, apart, sender = 0, start, start, False, False
+        while at < len(lines) and (label := _HEADER_LABEL.match(lines[at]) or (fields and _OTHER_LABEL.match(lines[at]))):
+            known, at = label.re is _HEADER_LABEL, at + 1
+            sender = sender or bool(known and label["sender"])
+            if re.search(r"\w", label["value"]):
+                while at < len(lines) and lines[at][:1].isspace() and lines[at].strip() and not _HEADER_LABEL.match(lines[at]):
+                    at += 1  # a long address goes on in an indented line
+            else:
+                # An HTML mail can have a label and its value as two texts. Below an empty subject, though, the mail's text begins:
+                # a text that ends as a sentence or a greeting does, or a second text that nothing follows, is the mail's.
+                value = text_from(at)
+                if value < len(lines) and not _HEADER_LABEL.match(lines[value]) and (
+                    not label["subject"]
+                    or (lines[value].rstrip()[-1] not in ".!?,;:" and (value == at or (apart and text_from(value + 1) < len(lines))))
+                ):
+                    at, apart = value + 1, True
+            at = text_from(at)
+            if known:
+                fields, end = fields + 1, at
+        end = max(end, start + 1)
+        kept += [""] if fields > 1 and sender and start > opening else lines[start:end]
+        start = end
+    return "\n".join(kept)
+
+
+def _settled(text: str) -> bool | None:
+    """The order the dates that read only one way are in; ``None`` without one, or with both."""
+    readings = [_readings(found) for found in _YEAR_LAST.finditer(text)]
+    day_first = any(by_day and not by_month for by_day, by_month in readings)
+    month_first = any(by_month and not by_day for by_day, by_month in readings)
+    return day_first if day_first != month_first else None
 
 
 def _lead_over_english(words: list[str]) -> int:

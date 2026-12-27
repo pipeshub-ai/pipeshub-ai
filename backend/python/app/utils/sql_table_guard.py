@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-__all__ = ["ParsedQuery", "SqlTableGuard", "TableName", "fold_name", "default_sql_table_guard", "get_sql_table_guard"]
+__all__ = ["NoteSources", "ParsedQuery", "SqlTableGuard", "TableName", "fold_name", "default_sql_table_guard", "get_sql_table_guard"]
 
 
 def fold_name(name: str, *, quoted: bool, source_type: str) -> str | None:
@@ -66,6 +66,15 @@ class ParsedQuery:
 
     tables: tuple[TableName, ...] = ()
     functions: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class NoteSources:
+    """The tables of one connector whose content may be used to write what is shown to everyone who may see one of
+    its tables: their record ids, and the ``virtualRecordId`` their indexed content carries. Empty: none."""
+
+    record_ids: frozenset[str] = frozenset()
+    virtual_record_ids: frozenset[str] = frozenset()
 
 
 class SqlTableGuard:
@@ -129,6 +138,19 @@ class SqlTableGuard:
         """The record ids among ``table_ids`` (tables of ``connector_id``) the person may be shown: in a list,
         a count or a column guide. Default: all of them."""
         return set(table_ids)
+
+    async def note_sources(
+        self,
+        *,
+        graph_provider: IGraphDBProvider | None,
+        org_id: str,
+        connector_id: str,
+        table_id: str,
+    ) -> NoteSources | None:
+        """The tables of ``connector_id`` whose content may be used to write the notes of ``table_id``. The notes are
+        shown to everyone who may see that table, so a guard that limits tables names only the tables all of those
+        people may see too, and none when it cannot tell. ``None``: every table of the connector. Default: ``None``."""
+        return None
 
 
 _DEFAULT = SqlTableGuard()

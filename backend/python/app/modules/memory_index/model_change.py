@@ -3,6 +3,8 @@
 The projection is of one model. An install-wide model change drops the memory collection (its epoch moves, every partition
 reads as rebuilding); a change that belongs to one org (a store with one embedding space per org, pgvector) must not touch
 other orgs' memory: that org's partitions are deleted by filter, their watermarks with them, and the shared collection stays.
+The change is made in the query service, whose login only reads the vector store: the points go through the store's model-change
+delete (on pgvector the jobs login, bound to that org; the org's space is replaced only once it holds no point).
 Either way the memory reconciler refills what was removed with the model then configured.
 """
 
@@ -28,7 +30,7 @@ async def reset_for_model_change(index: MemoryIndex, registry: CollectionRegistr
     await index.begin_reset(org_id)
     try:
         for partition in sorted(await index.partitions_held(org_id), key=str):
-            await index.delete_partition(org_id, partition)
+            await index.delete_partition(org_id, partition, model_change=True)
     finally:
         # Also when a delete raised (its error is the one raised): finishing moves the generation on, so a pass that read the
         # in-progress one still cannot commit, and the reconciler can refill the org. Only a failed finish leaves the org marked

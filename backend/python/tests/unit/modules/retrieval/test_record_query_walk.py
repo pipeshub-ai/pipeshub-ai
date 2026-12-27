@@ -167,21 +167,30 @@ class Asked(NamedTuple):
     reach: list[str]  # the apps the asker reaches
     apps: list[str] | None  # the filter
     cap: int
+    describe: list[str]  # naming content_state counts archived records too
     want: set[str]
+    archived: set[str]  # held as well, and left out
     dropped: set[str]  # named, and closed, of an app that is not read, or no record at all
 
 
 def asked(rng: random.Random) -> Asked:
-    """A question over records of two apps, some closed, some no work item, and its answer from the rule alone."""
+    """A question over records of two apps, some closed, some of a type the walk does not enter, and its answer from the
+    rule alone. Work items, or pages and files: a child, an attachment or both, some of them archived."""
     world, graph, app = generated(rng), WorkGraph(), {}
+    content = rng.random() < 0.5
+    held_type, other_type = ("CONFLUENCE_PAGE", "COMMENT") if content else ("TICKET", "FILE")
     for name, below in world.below.items():
         app[name] = "tracker" if rng.random() < 0.75 else "other"
-        graph.add(Node(name, name, record_type="TICKET" if name in world.roots or rng.random() < 0.9 else "FILE",
-                       connector_id=app[name]), readable=name in world.readable)
-        graph.children += [(name, child) for child in below]
+        graph.add(Node(name, name, record_type=held_type if name in world.roots or rng.random() < 0.9 else other_type,
+                       connector_id=app[name], content_state="archived" if content and rng.random() < 0.2 else None),
+                  readable=name in world.readable)
+        for child in below:
+            relations = rng.choice([(graph.children,), (graph.attachments,), (graph.children, graph.attachments)])
+            for relation in relations:
+                relation.append((name, child))
     closed = sorted(world.below.keys() - world.readable)
     for name in closed:
-        graph.nodes[name].record_type = "TICKET"
+        graph.nodes[name].record_type = held_type
     named = [*world.roots, *rng.sample(closed, min(len(closed), 1)), *(["nobody"] if rng.random() < 0.2 else [])]
     rng.shuffle(named)
     named = named or ["nobody"]
@@ -192,22 +201,25 @@ def asked(rng: random.Random) -> Asked:
     where = {"inside": {"id": named[0], "depth": depth, "more_ids": named[1:]}}
     if rng.random() < 0.5:
         depth, where = 1, {"field": "parent", "in": named}
-    work = frozenset(n for n in world.readable if graph.nodes[n].record_type == "TICKET")
-    held = together(World(world.below, work, [r for r in world.roots if app[r] in scope]), depth)
+    entered = frozenset(n for n in world.readable if graph.nodes[n].record_type == held_type)
+    held = together(World(world.below, entered, [r for r in world.roots if app[r] in scope]), depth)
     cap = rng.choice([10_000, 10_000, 1, 2, 4])
     graph.links = [(a, b, "LINKED_TO") for a in app for b in app if a != b and rng.random() < 0.1]
     dropped = {n for n in named if n not in world.readable or app[n] not in scope}
-    return Asked(graph, where, reach, apps, cap, {n for n in held if app[n] in scope}, dropped)
+    describe = ["content_state"] if rng.random() < 0.3 else []
+    counted = {n for n in held if app[n] in scope}
+    archived = set() if describe else {n for n in counted if graph.nodes[n].content_state == "archived"}
+    return Asked(graph, where, reach, apps, cap, describe, counted - archived, archived, dropped)
 
 
 @pytest.mark.usefixtures("_inside_registered")
 async def test_a_query_counts_what_each_named_record_holds_alone() -> None:
     async def answer(ask: Asked, where: dict[str, Any]) -> RecordQueryResult:
         return await run_record_query(
-            ask.graph, context(*ask.reach), RecordQuery.model_validate({"where": [where], "limit": 50}),
+            ask.graph, context(*ask.reach), RecordQuery.model_validate({"where": [where], "limit": 50, "describe": ask.describe}),
             apps=ask.apps, walk_node_cap=ask.cap)
 
-    whole = nested = cut = pointed = 0
+    whole = nested = cut = pointed = archived = 0
     for seed in range(600):
         ask = asked(random.Random(seed))
         result = await answer(ask, ask.where)
@@ -216,13 +228,41 @@ async def test_a_query_counts_what_each_named_record_holds_alone() -> None:
         assert got <= ask.want and result.total == len(got), why
         # Fewer than the rule says only when a cap cut the walk, and then the answer says so.
         assert got == ask.want or (ask.cap < 10_000 and (result.approximate or result.stopped_before_any)), why
+        assert result.archived_not_counted == len(ask.archived) or (ask.cap < 10_000 and (
+            result.approximate or result.stopped_before_any)), why
         for unsaid in ask.dropped | (ask.graph.nodes.keys() - ask.graph.readable):
             assert not any(re.search(rf"\b{unsaid}\b", note) for note in result.notes), why
         for note in result.notes:
             if said := re.search(r"^Record (\w+) has no sub-items you can open; it links to (\d+) ", note):
                 assert (await answer(ask, {"linked_to": {"ids": [said[1]]}})).total == int(said[2]), why
                 pointed += len(ask.dropped) > 0
+        archived += bool(got) and bool(ask.archived)
         whole += bool(got) and got == ask.want
         nested += bool(got & set(ask.graph.nodes) & {ask.where.get("inside", {}).get("id"), *ask.where.get("in", ())})
         cut += got != ask.want
-    assert min(whole, nested, cut, pointed) >= 10, (whole, nested, cut, pointed)
+    assert min(whole, nested, cut, pointed, archived) >= 10, (whole, nested, cut, pointed, archived)
+
+
+@pytest.mark.usefixtures("_inside_registered")
+async def test_the_question_a_pointer_gives_finds_as_many_records_as_it_says() -> None:
+    """Both pointers, over the same graphs: archived records are left out of the number as they are of the answer, also
+    when the question that found nothing had a condition on the state, which the pointer's question does not repeat."""
+    said = {(kind, narrowed): 0 for kind in ("links to", "has") for narrowed in (False, True)}
+    current = {"field": "content_state", "in": ["current"]}
+    for seed in range(600):
+        ask = asked(random.Random(seed))
+
+        async def answer(*where: dict[str, Any], ask: Asked = ask) -> RecordQueryResult:
+            return await run_record_query(ask.graph, context(*ask.reach), RecordQuery.model_validate(
+                {"where": where, "limit": 50, "describe": ask.describe}), apps=ask.apps)
+
+        for name in sorted(ask.graph.nodes):
+            questions = [{"linked_to": {"ids": [name]}}, {"inside": {"id": name}}]
+            for where, narrowed in itertools.product(questions, (False, True)):
+                for note in (await answer(where, *([current] if narrowed else []))).notes:
+                    if (hint := re.search(r"^Record (\w+) has no .*; it (links to|has) (\d+) ", note)) is None:
+                        continue
+                    asks = {"links to": {"linked_to": {"ids": [hint[1]]}}, "has": {"inside": {"id": hint[1], "depth": 1}}}
+                    assert (await answer(asks[hint[2]])).total == int(hint[3]), (f"seed {seed}", note, ask)
+                    said[hint[2], narrowed] += 1
+    assert min(said.values()) > 50, said

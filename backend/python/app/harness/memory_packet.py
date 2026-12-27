@@ -121,12 +121,15 @@ class NodePacketHost:
 
 
 class IndexPacketSearch:
-    """The person's own words in their partition of the worker's memory index (``person:<actor>``), dense and BM25 fused."""
+    """The person's partition of the worker's memory index (``person:<actor>``), dense and BM25 fused: their own words,
+    and their answers too where Node's gate serves those (``speakers``)."""
 
     def __init__(
         self, search: Callable[[], Awaitable[MemorySearch]], *, org_id: str, actor_id: str, logger: logging.Logger,
+        speakers: Sequence[str] = ("user",),
     ) -> None:
         self._search = search
+        self._speakers = tuple(speakers)
         self._org_id = org_id
         self._partition = PartitionKey("person", actor_id)
         self._logger = logger
@@ -134,9 +137,9 @@ class IndexPacketSearch:
     async def search(self, query: str, seq: int, limit: int, *, said: SaidPeriod | None = None) -> SearchFound:
         period = SaidRange(*said) if said is not None else None
         try:
-            # Only the person's own words: assistant answers are not served (deferred), so they must not take the places.
             answer = await (await self._search()).search(
-                self._org_id, self._partition, query, authority_seq=seq, limit=limit, said=period, speakers=("user",),
+                self._org_id, self._partition, query, authority_seq=seq, limit=limit, said=period,
+                speakers=self._speakers,
             )
         except Exception as e:
             # The store's or the embedder's text can echo the query: never logged.

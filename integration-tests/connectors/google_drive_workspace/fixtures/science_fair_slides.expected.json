@@ -196,10 +196,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     },
     {
       "children_records": null,
@@ -376,10 +377,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     },
     {
       "children_records": null,
@@ -556,10 +558,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     },
     {
       "children_records": null,
@@ -616,10 +619,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     },
     {
       "children_records": null,
@@ -676,10 +680,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     },
     {
       "children_records": null,
@@ -736,10 +741,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     },
     {
       "children_records": null,
@@ -1156,10 +1162,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     },
     {
       "children_records": null,
@@ -1516,10 +1523,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     },
     {
       "children_records": null,
@@ -1576,10 +1584,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     },
     {
       "children_records": null,
@@ -2750,10 +2759,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     },
     {
       "children_records": null,
@@ -3127,10 +3137,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     },
     {
       "children_records": null,
@@ -3187,10 +3198,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     },
     {
       "children_records": null,
@@ -3384,10 +3396,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     },
     {
       "children_records": null,
@@ -3444,10 +3457,11 @@
       "public_data_link_expiration_epoch_time_in_ms": null,
       "semantic_metadata": null,
       "source_type": null,
-      "sub_type": null,
+      "sub_type": "heading",
       "table_cell_metadata": null,
       "table_row_metadata": null,
-      "type": "text"
+      "type": "text",
+      "heading_level": 0
     }
   ]
 }

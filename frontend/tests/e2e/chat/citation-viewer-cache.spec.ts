@@ -254,7 +254,6 @@ test.describe('Citation viewer cache', () => {
     const email = process.env.TEST_USER_EMAIL;
     const password = process.env.TEST_USER_PASSWORD;
     expect(email && password, 'TEST_USER_EMAIL and TEST_USER_PASSWORD must be set').toBeTruthy();
-    const orgName = await orgNameOf(apiContext);
 
     // A session of its own, so signing out does not end the session the other tests share.
     const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
@@ -268,7 +267,7 @@ test.describe('Citation viewer cache', () => {
       await log.settled();
       expect(log.bodies(a.id)).toHaveLength(1);
 
-      await logoutViaUi(page, orgName);
+      await logoutViaUi(page);
       await loginViaUI(page, email!, password!);
       log.reset();
       await askCitedQuestion(page, [{ record: a, claim: 'Claim logout again', content: 'The cited passage sits here.' }]);
@@ -290,7 +289,6 @@ test.describe('Citation viewer cache', () => {
     const email = process.env.TEST_USER_EMAIL;
     const password = process.env.TEST_USER_PASSWORD;
     expect(email && password, 'TEST_USER_EMAIL and TEST_USER_PASSWORD must be set').toBeTruthy();
-    const orgName = await orgNameOf(apiContext);
     const memberEmail = uniqueMemberEmail('viewer-cache');
     await inviteMember(apiContext, memberEmail);
 
@@ -303,7 +301,7 @@ test.describe('Citation viewer cache', () => {
         await askCitedQuestion(page, [{ record: secret, claim: 'Claim private', content: `PRIVATE-${stamp}` }]);
         await jumpTo(page, 1);
         await expect(page.getByText(`PRIVATE-${stamp}`).first()).toBeVisible({ timeout: 60_000 });
-        await logoutViaUi(page, orgName);
+        await logoutViaUi(page);
 
         // The second user signs in in the same browser context and opens the record by its citation.
         await page.goto('/login/');
@@ -450,15 +448,6 @@ test.describe('Citation viewer cache', () => {
 });
 
 // ── helpers local to this spec ───────────────────────────────────────────
-
-async function orgNameOf(apiContext: APIRequestContext): Promise<string> {
-  const r = await apiContext.get('/api/v1/org');
-  expect(r.ok(), `reading the organisation answered ${r.status()}`).toBe(true);
-  const org = (await r.json()) as { shortName?: string; registeredName?: string };
-  const name = org.shortName || org.registeredName;
-  expect(name, 'the organisation should have a name to find the workspace menu by').toBeTruthy();
-  return name!;
-}
 
 async function inviteMember(apiContext: APIRequestContext, email: string): Promise<void> {
   const r = await apiContext.post('/api/v1/users/bulk/invite', { data: { emails: [email] } });

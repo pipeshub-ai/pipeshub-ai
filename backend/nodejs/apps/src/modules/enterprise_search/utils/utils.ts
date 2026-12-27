@@ -18,7 +18,7 @@ import {
 } from '../../agent-harness/domain/session-audience';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import {
-  messageActor,
+  askerOnPage,
   newReadable,
   redactConversationFor,
   redactMessagesFor,
@@ -785,7 +785,8 @@ export const redactRunConversationFor = async (
 ): Promise<Record<string, unknown>> => {
   const owner = String(conversation.initiator);
   const messages = (conversation.messages ?? []) as ViewerMessage[];
-  const ownerOf = (m: ViewerMessage): string => messageActor(m, owner);
+  // Whose a row is as a fetch takes it: a copied answer is whoever's asked for it, not the copy's owner's.
+  const ownerOf = (m: ViewerMessage): string => askerOnPage(m, owner);
   const { userId, orgId } = viewer;
   // As a fetch judges them: the reader check over the per-record view, so another person's answer after one hidden from
   // the watcher is hidden too, and their failed run says only that it failed.
@@ -888,11 +889,12 @@ const withoutPartAuthor = (
     !(PART_AUTHOR_FIELD in metadata)
   )
     return message;
-  const { [PART_AUTHOR_FIELD]: _author, ...kept } = metadata as Record<
+  const { [PART_AUTHOR_FIELD]: author, ...kept } = metadata as Record<
     string,
     unknown
   >;
-  const { metadata: _metadata, ...without } = message;
+  const { metadata: _metadata, ...rest } = message;
+  const without = { ...rest, [PART_AUTHOR]: author };
   return Object.keys(kept).length > 0
     ? { ...without, metadata: kept }
     : without;
@@ -3130,7 +3132,10 @@ export const addErrorToConversation = (
 export const RUN_HEARTBEAT_MS = 60 * 1000;
 
 import type { RunReservation } from '../../../libs/repositories/conversation';
-import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
+import {
+  PART_AUTHOR,
+  PART_AUTHOR_FIELD,
+} from '../../agent-harness/domain/memory-parts';
 
 export type { RunReservation };
 

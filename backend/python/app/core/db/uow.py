@@ -291,7 +291,9 @@ OrgLimitsHook = Callable[[str], Awaitable[OrgLimits | None]]
 
 
 _UNDO = "/* pipeshub:kernel.savepoint_undo */ "      # marks the rollback a discarded savepoint block owes (Tx.savepoint)
-_DEADLINE_SQL = "/* pipeshub:kernel.deadline */ SELECT set_config('statement_timeout', $1, true)"
+# Lowered to the time left, never raised above the limit in force: the unit's own, or a shorter one a block set (0 is no limit).
+_DEADLINE_SQL = """/* pipeshub:kernel.deadline */ SELECT set_config('statement_timeout', least($1::bigint,
+  coalesce(nullif((extract(epoch FROM current_setting('statement_timeout')::interval) * 1000)::bigint, 0), $1::bigint))::text, true)"""
 # Inside a store deadline a statement gets the time left as its limit once that is this much below the limit already set: a statement
 # that follows a slow one is held to the deadline, while one that follows a quick one costs no extra round trip.
 _DEADLINE_SLACK_MS = 25
@@ -328,7 +330,7 @@ class Tx:
         self.access_known: Any = None  # the node info the check running in this unit has read (access._known), while it runs
         self.settings: Mapping[str, str] | None = None  # the ``settings`` the unit started under, until the read they are for ends (kg.reader.seeks)
         self.owed: tuple[str, tuple[object, ...]] | None = None  # puts planner settings back: sent before the next statement, never when the unit ends first
-        self.statement_limit_ms: int | None = None  # the statement_timeout in force; None when unknown (a savepoint rollback may have restored another)
+        self.statement_limit_ms: int | None = None  # the statement_timeout in force, never less than the server's; None when unknown (a deadline then sets it)
         self._open = True
 
     @staticmethod
@@ -373,6 +375,8 @@ class Tx:
                 call.set_rows(result)
         except BaseException as e:  # a cancelled statement also aborts the transaction; it is no failed query and writes nothing
             self.failed = True
+            if _UNDO in sql:
+                self.statement_limit_ms = None      # the owed rollback may not have run: what it puts back is not known
             if isinstance(e, Exception):
                 mapped = self._db.map_error(e, self)
                 self._record(op, site, t0, mapped, getattr(e, "sqlstate", None))
@@ -390,6 +394,11 @@ class Tx:
         if threshold and (time.perf_counter() - t0) * 1000 >= threshold:
             self._record(op, site, t0)
         self._verify_in_transaction()
+        limit = text.may_set_limit      # a savepoint's prelude included
+        if limit is None:      # a parameter names the setting: which one does not matter, nor whether that text runs
+            limit = op == "executemany" or any(isinstance(a, str) and a.lower() == "statement_timeout" for a in args)
+        if limit:
+            self.statement_limit_ms = None      # whether it ran, and what it set, only the server knows
         if not internal:
             self.completed += 1
         return result
@@ -403,7 +412,7 @@ class Tx:
         left_ms = max(1, int(left * 1000))
         if self.statement_limit_ms is not None and left_ms + _DEADLINE_SLACK_MS >= self.statement_limit_ms:
             return
-        await self._run("execute", _DEADLINE_SQL, str(left_ms), internal=True)
+        await self._run("execute", _DEADLINE_SQL, left_ms, internal=True)
         self.statement_limit_ms = left_ms
 
     def _verify_in_transaction(self) -> None:
@@ -474,20 +483,20 @@ class Tx:
         """
         if not _IDENT.fullmatch(name):
             raise ValueError(f"invalid savepoint name {name!r}")
+        if prelude is not None:
+            self._check_usage(prelude)      # a refusal must come before the owed rollback is taken: it would never be sent
         back = ""
         if self.owed is not None and not self.owed[1]:      # no values to bind: it goes in the same message
             back, self.owed = f"{self.owed[0]}; ", None
         if prelude is None:
             await self._run("execute", f"/* pipeshub:kernel.savepoint */ {back}SAVEPOINT {name}", internal=True)
-        else:
-            self._check_usage(prelude)
-        mark = len(self.before_commit)
+        mark, limit_ms = len(self.before_commit), self.statement_limit_ms      # the limit a rollback of the block puts back
         try:
             if prelude is not None:      # inside the block: a prelude that fails is rolled back to the savepoint, as a statement of the body is
                 await self._run("execute", f"/* pipeshub:kernel.savepoint */ {back}SAVEPOINT {name}; {prelude}", internal=True)
             yield
         except Exception:
-            await self._roll_back_to(name, mark)
+            await self._roll_back_to(name, mark, limit_ms)
             raise
         else:
             if self.failed and not discard:  # the error was swallowed inside the block: nothing can be released or recovered
@@ -498,12 +507,12 @@ class Tx:
                 # settings the block changed are undone by this rollback; a nested block's own rollback goes first
                 nested = self._owed_rollback().removeprefix(_UNDO)
                 self.owed = (f"{_UNDO}{nested}ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name}", ())
-                self.statement_limit_ms = None  # the rollback undoes a limit set inside the block
+                self.statement_limit_ms = limit_ms  # the rollback undoes a limit set inside the block
                 del self.before_commit[mark:]
             else:
-                await self._roll_back_to(name, mark)      # a swallowed error included: the rollback recovers the unit
+                await self._roll_back_to(name, mark, limit_ms)      # a swallowed error included: the rollback recovers the unit
 
-    async def _roll_back_to(self, name: str, mark: int) -> None:
+    async def _roll_back_to(self, name: str, mark: int, limit_ms: int | None) -> None:
         """ROLLBACK TO and RELEASE the savepoint in one round trip; the unit no longer counts as failed."""
         if self.lost is not None:  # a lost connection is not recovered by a savepoint
             raise self.lost
@@ -517,7 +526,7 @@ class Tx:
             self._record("rollback_to", "kernel.savepoint", t0, mapped, getattr(e, "sqlstate", None))
             raise mapped from e
         self.owed = None  # the settings it would put back are the savepoint's, which are gone
-        self.statement_limit_ms = None  # and a limit set inside the block is undone
+        self.statement_limit_ms = limit_ms  # and a limit set inside the block is undone
         del self.before_commit[mark:]  # what the rolled-back block registered (an event of its write) is rolled back with it
         self.failed = False
 
@@ -564,6 +573,7 @@ class _Text(NamedTuple):
     on_graph: bool  # it names the graph schema: a graph call for the metrics
     writes: bool | None  # what _writes answers for a fetch of it
     site: str
+    may_set_limit: bool | None  # it may change statement_timeout; None: only when an argument is that name
 
 
 def _refusal(sql: str) -> str | None:
@@ -574,6 +584,19 @@ def _refusal(sql: str) -> str | None:
     if any(_SQL_PREPARE.match(" ".join(st.lower().split())) for st in _SQL_NOISE.sub(" ", sql).split(";")):
         return "SQL-level PREPARE, EXECUTE and DEALLOCATE are not allowed inside a unit"
     return None
+
+
+# A setting changed by a name that is neither a plain literal nor a parameter of its own, and what can change one without naming it in plain letters.
+_SETS_ANY = re.compile(r"\bset_config\b(?!\"?\s*\(\s*(?:'[^']*'|\$\d+)\s*,)|\breset\s+all\b|\bset\s+(?:(?:local|session)\s+)?u&\""
+                       r"|\bdo\s*(?:language\b|\$|e?')|\bupdate\s+(?:pg_catalog\s*\.\s*)?pg_settings\b", re.I)
+_SETS_PARAM = re.compile(r"\bset_config\"?\s*\(\s*\$", re.I)
+
+
+def _may_set_limit(sql: str) -> bool | None:
+    """Nothing is read from the text but that it may: a setter can stand in a comment or an untaken branch, or not run at all."""
+    if "statement_timeout" in sql.lower() or _SETS_ANY.search(sql):
+        return True
+    return None if _SETS_PARAM.search(sql) else False
 
 
 # The regex passes above cost about a tenth of a listing's event-loop time when run per statement, and the texts repeat: they are kept per
@@ -588,7 +611,8 @@ def _text_memo(sql: str) -> _Text:
 
 
 def _judge(sql: str) -> _Text:
-    return _Text(_refusal(sql), bool(_GRAPH_DML.search(_SQL_NOISE.sub(" ", sql))), _on_graph(sql), _writes("fetch", sql), _site(sql))
+    return _Text(_refusal(sql), bool(_GRAPH_DML.search(_SQL_NOISE.sub(" ", sql))), _on_graph(sql), _writes("fetch", sql), _site(sql),
+                 _may_set_limit(sql))
 
 
 def _text(sql: str) -> _Text:
@@ -950,7 +974,7 @@ class KernelDB:
             statement_ms = max(1, statement_ms - int(waited * 1000))
         tx = Tx(con, self, klass=klass, idempotent=idempotent, request_id=request_id)
         tx.org_id, tx.role = org_id, role
-        tx.statement_limit_ms = statement_ms
+        tx.statement_limit_ms = None if any(k.lower() == "statement_timeout" for k in settings or ()) else statement_ms
         tx.snapshot = isolation != "read_committed"
         tx.read_only = not write
         txn: asyncpg.transaction.Transaction | _SqlTxn = con.transaction(isolation=isolation, readonly=not write)
