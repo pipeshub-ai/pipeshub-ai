@@ -64,7 +64,7 @@ async def _deliver(pg_provider, org, store, *, consumer, row_fields, over_run=No
     now = int(time.time() * 1000)
     fields = {"status": "SYNCING", "lastSyncStartedAtTimestamp": now - 120_000, "updatedAtTimestamp": now - 20_000,
               rc.START_CLOCK: "store", rc.HB_CLOCK: "store", **row_fields(now)}
-    assert await pg_provider.create_node_if_absent(cid, "apps", {**_app_doc(cid), **fields})
+    assert await pg_provider.create_node_if_absent(cid, "apps", {**_app_doc(cid), "orgId": org, **fields})
     stored = await pg_provider.get_document(cid, "apps")
     admission_a, lease_a = await coord_a.begin(cid, org_id=org, message_ts_ms=now - 120_000)  # A's run holds A's lease
     token = uuid.uuid4().hex

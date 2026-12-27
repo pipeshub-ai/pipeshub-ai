@@ -183,6 +183,7 @@ from app.connectors.sources.microsoft.sharepoint_online.utils import (
     clean_html_output,
     get_sharepoint_auth_notification,
     sanitize_azure_error,
+    site_display_name,
 )
 from app.ee.permission_sync.sharepoint_online import SharePointPermissionsMixin
 from app.exceptions.graph_db_exceptions import GraphQueryError
@@ -1796,7 +1797,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         After every page it yields DRIVE_CHECKPOINT; the consumer stores what it has before the token is
         saved. A page that could not be read or stored leaves the stored token where it was, so the next
         run reads it again. A listing without a token that runs to the end without an error also says
-        what the library no longer has, and those records are removed (DriveReconciler).
+        what the library no longer has, and those records are removed (DriveReconciler). The page links of
+        such a listing are saved with ``fullListing``, so a run that resumes it still does that removal.
         """
         sync_point_key = generate_record_sync_point_key(
             SharePointRecordType.DOCUMENT_LIBRARY.value,
@@ -1822,6 +1824,15 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         users = await self.data_entities_processor.get_all_active_users()
         # Only a listing that starts without a token in this very run sees every item.
         listing_everything = delta_url is None
+        # Whether a run that resumes this listing must still look for records the library no longer has. Not when
+        # nothing was stored before it (a first sync): there is nothing stale, and the resumed run would ask Graph
+        # about every item listed before the stop.
+        if delta_url is None:
+            removal_due = bool(
+                await self.data_entities_processor.get_records_in_record_group(self.connector_id, drive_id, 1)
+            )
+        else:
+            removal_due = bool(sync_point.get('fullListing'))
         listed: set[str] = set()
         resynced = False
         # An item that could not be processed keeps the token where it was, so the next run reads it
@@ -1856,6 +1867,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 if getattr(e, 'response_status_code', None) == GRAPH_RESYNC_REQUIRED and not resynced:
                     self.logger.warning(f"⚠️ Graph refused the delta token of library {drive_id}; listing it in full")
                     resynced, listing_everything, listed, url = True, True, set(), root_url
+                    removal_due = True
                     restores.clear()
                     continue
                 # The run's summary names only the first few parts: the library gets its own line.
@@ -1985,10 +1997,14 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             next_link = result.get('next_link')
             if next_link:
                 if not item_failed and not relist and not restores:
-                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": next_link, "deltaLink": None})
+                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={
+                        "nextLink": next_link, "deltaLink": None, "fullListing": True if removal_due else None,
+                    })
                 url = next_link
                 continue
-            if listing_everything:
+            if listing_everything or removal_due:
+                # A resumed listing did not see the pages read before the stop: their records are asked about one by
+                # one, and only a 404 removes one.
                 await DriveReconciler(self.data_entities_processor, self.connector_id, self.logger).remove_unlisted(
                     drive_id, listed, lambda external_id: self._probe_unlisted_drive_item(drive_id, external_id)
                 )
@@ -1999,7 +2015,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     self._held_restores += [self._to_write(record_update) for record_update in restores.values()]
                     self._held_delta_links[sync_point_key] = result.get('delta_link')
                 else:
-                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": None, "deltaLink": result.get('delta_link')})
+                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={
+                        "nextLink": None, "deltaLink": result.get('delta_link'), "fullListing": None,
+                    })
             url = None
 
     def _parent_external_id(self, item: DriveItem, drive_id: str) -> str | None:
@@ -4468,14 +4486,18 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             site_record_groups_with_permissions = []
             for site in sites:
-                if not site.name and not site.display_name:
+                site_name = site_display_name(site)
+                if not site_name:
                     self.logger.warning(f"Site name is empty: '{site.id}'")
                     await self._keep_stored_site(site.id)
+                    self._health.skipped(
+                        f"site {site.id}", "Microsoft Graph returned neither its name nor its web address", source=True
+                    )
                     continue
                 source_created_at = int(site.created_date_time.timestamp() * 1000) if site.created_date_time else None
                 source_updated_at = int(site.last_modified_date_time.timestamp() * 1000) if site.last_modified_date_time else source_created_at
                 site_record_group = RecordGroup(
-                    name=site.display_name or site.name,
+                    name=site_name,
                     short_name=site.name,
                     description=getattr(site, 'description', None),
                     external_group_id=site.id,
@@ -4488,7 +4510,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 )
                 site_permissions = await self._get_site_permissions(site.id)
                 if site_permissions is None:
-                    self._health.skipped(f"permissions of site {site.display_name or site.name}", "unreadable", source=True)
+                    self._health.skipped(f"permissions of site {site_name}", "unreadable", source=True)
                 site_record_groups_with_permissions.append((site_record_group, site_permissions))
 
             if site_record_groups_with_permissions:
@@ -4563,7 +4585,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         for start in range(0, len(records), self.batch_size):
             await self.data_entities_processor.on_new_records(records[start:start + self.batch_size])
         for key, delta_link in self._held_delta_links.items():
-            await self.drive_delta_sync_point.update_sync_point(key, sync_point_data={"nextLink": None, "deltaLink": delta_link})
+            await self.drive_delta_sync_point.update_sync_point(
+                key, sync_point_data={"nextLink": None, "deltaLink": delta_link, "fullListing": None}
+            )
 
     full_sync_deletes_unseen = True
 
@@ -5185,7 +5209,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                         lambda: self.client.sites.by_site_id(encoded_site_id).get()
                     )
                 if site_response:
-                    site_name = getattr(site_response, 'display_name', '') or getattr(site_response, 'name', '')
+                    site_name = site_display_name(site_response)
                     site_web_url = getattr(site_response, 'web_url', None)
             except Exception as e:
                 self.logger.warning(f"Could not fetch site name for site {site_id}: {e}")

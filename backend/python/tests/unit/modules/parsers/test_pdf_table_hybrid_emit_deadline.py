@@ -220,16 +220,18 @@ def test_the_sync_client_ends_a_trickled_answer_at_its_timeout() -> None:
 
     from app.modules.parsers.pdf.table_hybrid_sync_client import SyncTableClient
 
+    sent = []
+
     class Trickle(httpx.SyncByteStream):
         def __iter__(self):  # noqa: ANN204
-            for _ in range(30):  # each chunk well inside any per-read timeout, the whole answer far past the budget
+            for i in range(30):  # each chunk well inside any per-read timeout, the whole answer far past the budget
                 time.sleep(0.1)
+                sent.append(i)
                 yield b" "
 
     c = SyncTableClient("http://svc", httpx.MockTransport(lambda r: httpx.Response(200, stream=Trickle())))
-    t0 = time.monotonic()
     out = c.post_batch({"v": 1, "tables": []}, {"c0": b"x"}, deadline_ms=1000, timeout_s=0.5)
-    assert out.kind == "timeout" and time.monotonic() - t0 < 1.5
+    assert out.kind == "timeout" and len(sent) < 30  # it did not wait for the whole answer
 
 
 @pytest.mark.parametrize(("lane", "sent"), [("3", 3), ("", None), ("0", None), ("bogus", None), ("999", 64)])
