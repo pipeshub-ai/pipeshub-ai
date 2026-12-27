@@ -22,6 +22,7 @@ from app.services.janitor.tasks.conversation_record_redaction import (
 )
 from app.services.janitor.tasks.crm_orphans import CrmOrphansTask
 from app.services.janitor.tasks.dangling_graph_edges import DanglingGraphEdgesTask
+from app.services.janitor.tasks.orphan_code_blocks import OrphanCodeBlocksTask
 from app.services.janitor.tasks.orphan_graph_nodes import OrphanGraphNodesTask
 from app.services.janitor.tasks.orphan_vector_points import OrphanVectorPoints
 from app.services.janitor.tasks.project_purge import ProjectPurgeTask
@@ -71,6 +72,7 @@ def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -
         UngrantedPerUserRecords(),
         OrphanVectorPoints(),
         DanglingGraphEdgesTask(),
+        OrphanCodeBlocksTask(),
     ]
 
 

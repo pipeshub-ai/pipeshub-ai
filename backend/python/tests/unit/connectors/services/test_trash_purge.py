@@ -35,6 +35,7 @@ from app.exceptions.graph_db_exceptions import GraphLockUnavailableError
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from app.services.graph_db.common.utils import trash_purge_row
 from tests.support.config_double import bridge_cas_class
+from tests.support.log_capture import assert_not_logged_mock
 from tests.support.platform_event_capture import event_calls, replace_event_listener
 
 DAY_MS = 24 * 60 * 60 * 1000
@@ -71,6 +72,8 @@ class _Graph:
         self.calls: list[str] = []
         self.org_keys = [ORG]
         self.external_org_keys: list[str] = []
+        self.block_deletes: list[tuple[list[str], dict]] = []
+        self.block_delete_error: Exception | None = None
 
     def trash(self, key: str, *, days_ago: float, connector: str = "kb-1", **extra: object) -> None:
         self.records[key] = {
@@ -190,6 +193,12 @@ class _Graph:
 
     async def get_document(self, key, collection, transaction=None, raise_on_error=False) -> dict | None:
         return copy.deepcopy(self.records.get(key))
+
+    async def delete_blocks_for_records(self, record_ids, transaction=None, **guard) -> int:
+        self.block_deletes.append((list(record_ids), guard))
+        if self.block_delete_error is not None:
+            raise self.block_delete_error
+        return 0
 
     async def get_all_orgs(self, *, active=True, is_external=False, transaction=None, raise_on_error=False) -> list[dict]:
         if self.orgs_unreadable:
@@ -803,6 +812,25 @@ class TestPageFailures:
         assert broker.deleted() == ["a"]
         stored = [e for e in broker.events if e["eventType"] == EventTypes.DELETE_STORED_DOCUMENTS.value]
         assert [e["payload"]["documentIds"] for e in stored] == [[DOC_A]]
+        # The purge's own block delete may not have run: the recovered id gets the guarded one (CG24 Q5 interim).
+        assert graph.block_deletes == [(["a"], {"only_if_record_gone": True, "raise_edge_errors": True})]
+
+    async def test_a_failed_block_delete_of_a_recovered_id_still_sends_its_cleanup(self, clean_env) -> None:
+        graph, kv, broker = _Graph(), _KV(), _Broker()
+        graph.trash("a", days_ago=20)
+        graph.lose_answer = True
+        graph.block_delete_error = RuntimeError("blocks query text")
+        purger = _purger(graph, kv, broker)
+        purger.logger = MagicMock()
+        assert await purger.tick() == Outcome.FINISHED
+        assert broker.deleted() == ["a"]
+        assert_not_logged_mock(purger.logger, "blocks query text")
+
+    async def test_a_page_answered_in_full_deletes_no_blocks_here(self, clean_env) -> None:
+        graph, kv, broker = _Graph(), _KV(), _Broker()
+        graph.trash("a", days_ago=20)
+        assert await _purger(graph, kv, broker).tick() == Outcome.FINISHED
+        assert broker.deleted() == ["a"] and graph.block_deletes == []
         assert kv.outbox() == {}
         assert kv.values[STATE_KEY]["lastCounts"]["purged"] == 1
 

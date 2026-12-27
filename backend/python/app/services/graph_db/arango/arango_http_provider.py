@@ -1782,6 +1782,11 @@ def _owed_due_aql(due_field: str) -> str:
             """
 
 
+# A block is an orphan while no record has its recordId, in any state (the orphanCodeBlocks janitor and the purge's block delete).
+_NO_RECORD_AQL = (
+    f" AND LENGTH(FOR r IN {CollectionNames.RECORDS.value} FILTER r._key == block.recordId LIMIT 1 RETURN 1) == 0"
+)
+
 # Blocks per batch when deleting a connector's or a record set's blocks.
 BLOCK_DELETE_BATCH_SIZE = 1000
 
@@ -21368,6 +21373,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         self,
         record_ids: list[str],
         transaction: str | None = None,
+        *,
+        only_if_record_gone: bool = False,
+        raise_edge_errors: bool = False,
     ) -> int:
         """Delete the blocks projected from the given records, and their edges.
 
@@ -21378,8 +21386,73 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         if not record_ids:
             return 0
         return await self._delete_blocks_where(
-            "block.recordId IN @record_ids", {"record_ids": record_ids}, transaction
+            "block.recordId IN @record_ids" + (_NO_RECORD_AQL if only_if_record_gone else ""),
+            {"record_ids": record_ids}, transaction, raise_edge_errors=raise_edge_errors,
         )
+
+    async def delete_orphan_blocks(
+        self,
+        org_id: str,
+        *,
+        after: Any,  # noqa: ANN401
+        limit: int,
+        older_than_ms: int,
+        dry_run: bool,
+    ) -> dict[str, Any]:
+        """See ``IGraphDBProvider.delete_orphan_blocks``."""
+        rid, qn = after if isinstance(after, list) and len(after) == 2 else ("", "")
+        fields = ["orgId", "recordId", "qualifiedName"]
+        index = await self._index_name_by_fields(CollectionNames.BLOCKS.value, fields)
+        if index is None:
+            raise GraphIndexNotReady("the blocks index on (orgId, recordId, qualifiedName) is not there: the scan is skipped for this pass")
+        try:
+            page = await self.http_client.execute_aql(
+                """
+                FOR b IN @@blocks OPTIONS { indexHint: @index, forceIndexHint: true }
+                    FILTER b.orgId == @org AND b.recordId >= @rid AND b.qualifiedName != null
+                    FILTER b.recordId > @rid OR b.qualifiedName > @qn
+                    SORT b.orgId, b.recordId, b.qualifiedName
+                    LIMIT @limit
+                    COLLECT rid = b.recordId AGGREGATE n = COUNT(1), last = MAX(b.qualifiedName)
+                    RETURN {rid, n, last}
+                """,
+                bind_vars={"@blocks": CollectionNames.BLOCKS.value, "index": index, "org": org_id, "rid": rid, "qn": qn,
+                           "limit": max(1, int(limit))},
+            ) or []
+        except Exception as e:
+            if self._index_hint_failed(e, (CollectionNames.BLOCKS.value, tuple(fields), False)):
+                raise GraphIndexNotReady("the blocks index on (orgId, recordId, qualifiedName) is gone: the scan is skipped for this pass") from e
+            raise
+        page.sort(key=lambda row: row["rid"])
+        examined = sum(int(row["n"]) for row in page)
+        if not page:
+            return {"examined": 0, "deleted": 0, "records": [], "next": None}
+        last = [page[-1]["rid"], page[-1]["last"]]
+        rids = [row["rid"] for row in page]
+        live = await self.http_client.execute_aql(
+            "FOR r IN @@records FILTER r._key IN @ids RETURN r._key",
+            bind_vars={"@records": CollectionNames.RECORDS.value, "ids": rids},
+        ) or []
+        orphans = sorted(set(rids) - set(live))
+        deleted = 0
+        if orphans:
+            # Only this page's window, and the record checked again where the block is selected for deletion.
+            condition = (
+                "block.orgId == @org AND block.recordId IN @record_ids"
+                " AND (block.recordId > @rid OR (block.recordId == @rid AND block.qualifiedName > @qn))"
+                " AND (block.recordId < @last_rid OR (block.recordId == @last_rid AND block.qualifiedName <= @last_qn))"
+                " AND (block.updatedAtTimestamp || 0) < @older" + _NO_RECORD_AQL
+            )
+            bind = {"org": org_id, "record_ids": orphans, "rid": rid, "qn": qn, "last_rid": last[0], "last_qn": last[1],
+                    "older": older_than_ms}
+            if dry_run:
+                rows = await self.http_client.execute_aql(
+                    f"RETURN LENGTH(FOR block IN {CollectionNames.BLOCKS.value} FILTER {condition} RETURN 1)", bind_vars=bind,
+                )
+                deleted = int(rows[0]) if rows else 0
+            else:
+                deleted = await self._delete_blocks_where(condition, bind, None, raise_edge_errors=True)
+        return {"examined": examined, "deleted": deleted, "records": orphans, "next": last if examined >= limit else None}
 
     async def delete_blocks_by_connector_id(
         self,
@@ -22491,6 +22564,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             return due, kept, taxonomy_refs
 
         due, kept, taxonomy_refs = await self._retry_write_conflicts(once, transaction)
+        # Blocks join their record by recordId, not by an edge, so the edge sweep above leaves them. After the commit, in
+        # batches: inside, they would hold the exclusive lock on nodeRelations for a page's worth of block edges.
+        await self._purge_blocks_of([row["record"]["_key"] for row in due], transaction)
         purged = [
             await self._trash_purge_row(
                 row["record"], (row.get("type_target") or {}).get("doc"), taxonomy_refs.get(row["record"]["_key"]),

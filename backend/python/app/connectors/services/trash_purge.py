@@ -545,6 +545,8 @@ class TrashPurger:
             ) is None:
                 owed[record_id] = saved[record_id]
         recovered = len(owed) - len(purged)
+        if recovered:
+            await self._remove_blocks_of_recovered([r for r in owed if r not in {row["id"] for row in purged}])
         run.purged += recovered
         run.pass_purged += recovered
         platform_events.emit("trash.records.purged", result="purged", count=recovered)
@@ -558,6 +560,18 @@ class TrashPurger:
             run.run_id, org_id, len(ids), len(purged), len(kept),
         )
         return True
+
+    async def _remove_blocks_of_recovered(self, record_ids: list[str]) -> None:
+        """The blocks of records whose purge committed but whose answer was lost: the purge's own block delete may not have
+        run. Guarded (a record re-created under the same id keeps its blocks); a failure is left to ``orphanCodeBlocks``."""
+        try:
+            await self.graph.delete_blocks_for_records(record_ids, only_if_record_gone=True, raise_edge_errors=True)
+        except Exception as exc:
+            # Text-free: a driver's message can carry a query or content.
+            self.logger.warning(
+                "Trash purge: could not remove the blocks of %d recovered record(s); orphanCodeBlocks removes them (%s)",
+                len(record_ids), type(exc).__name__,
+            )
 
     async def _purge_one_by_one(
         self, org_id: str, ids: list[str], run: PurgeRun, cutoff: int, settings: PurgeSettings

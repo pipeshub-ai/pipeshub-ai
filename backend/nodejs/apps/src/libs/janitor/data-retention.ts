@@ -78,6 +78,7 @@ export const PYTHON_JANITOR_TASKS: readonly string[] = [
   'ungrantedPerUserRecords',
   'orphanVectorPoints',
   'danglingGraphEdges',
+  'orphanCodeBlocks',
 ];
 
 /** The shared tasks the Node service runs (`ossJanitorTasks`), unavailable ones included. */
