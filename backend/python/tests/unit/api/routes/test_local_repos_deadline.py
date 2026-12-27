@@ -1,0 +1,84 @@
+"""A graph store that hangs gets the local-repos reads' graph 503 at CODE_GRAPH_DEADLINE_SECONDS; the writes are never cut.
+A failed connector-stats read is the same 503, never zero records."""
+import asyncio
+import logging
+
+import httpx
+import pytest
+
+from tests.support.log_capture import failure_line
+from tests.unit.api.routes.test_graph_view_deadline import (
+    DEADLINE_S,
+    LATE_S,
+    Hang,
+    send,
+)
+from tests.unit.api.routes.test_local_repos import (  # noqa: F401 -- the local-repos fixture
+    KEY,
+    world,
+)
+
+READS = ["/api/v1/local-repos", f"/api/v1/local-repos/{KEY}"]
+
+
+def _synced(w) -> None:
+    w.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    c = w.c.post(f"/api/v1/local-repos/{KEY}/commit").json()
+    w.registry.instances["c1"].update(lastSyncStartedAtTimestamp=c["lastCommitAt"] + 1,
+                                      lastSyncFinishedAtTimestamp=c["lastCommitAt"] + 2, lastSyncOutcome="succeeded")
+
+
+@pytest.mark.parametrize("path", READS, ids=["list", "status"])
+async def test_a_read_answers_the_graph_503_at_the_deadline_when_the_store_hangs(
+    world, monkeypatch, caplog, path: str,  # noqa: F811
+) -> None:
+    caplog.set_level(logging.WARNING)
+    _synced(world)
+    monkeypatch.setenv("CODE_GRAPH_DEADLINE_SECONDS", str(DEADLINE_S))
+    hang = Hang()
+    world.graph.get_connector_stats.side_effect = hang.__call__  # AsyncMock awaits only a coroutine function
+    res, took = await send(world.app, "GET", path)
+    assert res.status_code == 503 and res.headers.get("Retry-After") == "5", res.text
+    assert res.json()["detail"]["reasonCode"] == "graph_unavailable"
+    assert DEADLINE_S <= took < DEADLINE_S + LATE_S, took
+    assert hang.cancelled == 1
+    failure_line(caplog.records, "local_repo.graph_deadline_exceeded", "timeout", logging.WARNING)
+
+
+@pytest.mark.parametrize("path", READS, ids=["list", "status"])
+async def test_a_steps_own_timeout_is_not_the_deadline(world, monkeypatch, caplog, path: str) -> None:  # noqa: F811
+    """Only the guard's expiry is the graph 503; another TimeoutError stays what it was (an error, not "unavailable")."""
+    caplog.set_level(logging.WARNING)
+    _synced(world)
+    monkeypatch.setenv("CODE_GRAPH_DEADLINE_SECONDS", str(DEADLINE_S))
+    world.graph.get_connector_stats.side_effect = TimeoutError("own timeout")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=world.app), base_url="http://t") as client:
+        with pytest.raises(TimeoutError, match="own timeout"):
+            await client.get(path)
+    assert not [r for r in caplog.records if r.getMessage().endswith("_deadline_exceeded")]
+
+
+async def test_a_write_is_never_cut_by_the_read_deadline(world, monkeypatch) -> None:  # noqa: F811
+    """A register (PUT) that is slower than the read deadline still finishes: only the reads are bounded."""
+    monkeypatch.setenv("CODE_GRAPH_DEADLINE_SECONDS", str(DEADLINE_S))
+    stats = world.graph.get_connector_stats.side_effect
+
+    async def slow(*a: object) -> dict:
+        await asyncio.sleep(DEADLINE_S + 0.3)
+        return stats(*a)
+    _synced(world)
+    world.graph.get_connector_stats.side_effect = slow
+    res, took = await send(world.app, "PUT", f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    assert res.status_code == 200 and took > DEADLINE_S, (res.status_code, res.text)
+
+
+def test_a_failed_stats_read_is_the_graph_503_never_ready_with_no_records(world) -> None:  # noqa: F811
+    """The providers answer a failed stats read with ``success: False``; that is an outage, not an empty repository."""
+    _synced(world)
+    world.graph.get_connector_stats.side_effect = lambda org, cid: {"success": False, "data": None}
+    one = world.c.get(f"/api/v1/local-repos/{KEY}")
+    assert one.status_code == 503 and one.headers.get("Retry-After") == "5", one.text
+    assert one.json()["detail"]["reasonCode"] == "graph_unavailable"
+    listed = world.c.get("/api/v1/local-repos")
+    assert listed.status_code == 200
+    assert [(r["repoKey"], r["state"], r["reasonCode"]) for r in listed.json()["repos"]] == [(KEY, "unavailable", "graph_unavailable")]

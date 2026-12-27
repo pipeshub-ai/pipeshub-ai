@@ -10,15 +10,16 @@ refused access check do (``_kh_plan_behind_refusal``): they serve the requests t
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import time
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
 
-__all__ = ["limit_statements_from_here", "statement_limit", "store_deadline", "store_timeout"]
+__all__ = ["STORE_GRACE_S", "bounded", "limit_statements_from_here", "statement_limit", "store_deadline", "store_timeout"]
 
 _AT: ContextVar[float | None] = ContextVar("store_deadline", default=None)
 _EACH: ContextVar[float | None] = ContextVar("store_statement_limit", default=None)
@@ -64,3 +65,18 @@ def store_timeout(own: float | None) -> float | None:
         return own
     left = max(_FLOOR_S, at - time.monotonic())
     return left if own is None else min(own, left)
+
+
+# The store's own limit ends a second after the caller's guard: the guard answers first, so a store-side timeout (an
+# ordinary exception some reads turn into "none") never decides the answer.
+STORE_GRACE_S = 1.0
+
+
+@contextlib.asynccontextmanager
+async def bounded(seconds: float | None) -> AsyncIterator[asyncio.Timeout]:
+    """The block may run ``seconds`` (``None``: no limit); then it is cancelled and ``TimeoutError`` leaves it, with the
+    yielded guard's ``expired()`` true. Statements it started on the store end ``STORE_GRACE_S`` later."""
+    guard = asyncio.timeout(seconds)
+    with store_deadline(time.monotonic() + seconds + STORE_GRACE_S) if seconds else contextlib.nullcontext():
+        async with guard:
+            yield guard

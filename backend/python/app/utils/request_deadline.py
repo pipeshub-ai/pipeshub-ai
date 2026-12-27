@@ -26,7 +26,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 __all__ = [
-    "PersonWaiting", "code_graph_deadline_seconds", "deadline_after", "knowledge_hub_deadline_seconds", "person_waits",
+    "PersonWaiting", "code_graph_deadline_seconds", "deadline_after", "graph_view_deadline_seconds",
+    "knowledge_hub_deadline_seconds", "person_waits",
     "request_deadline", "search_deadline_seconds", "seconds_left", "source_answered",
 ]
 
@@ -66,6 +67,16 @@ _DEFAULT_CODE_GRAPH_DEADLINE_SECONDS = 45.0
 def code_graph_deadline_seconds() -> float | None:
     """How long one code-graph HTTP call may wait on the graph store, from ``CODE_GRAPH_DEADLINE_SECONDS``."""
     return _deadline_from_env("CODE_GRAPH_DEADLINE_SECONDS", _DEFAULT_CODE_GRAPH_DEADLINE_SECONDS)
+
+
+# Inside the 30 s the gateway's graph-explorer relay waits (`TIMEOUT_MS` in backend/nodejs/apps/src/modules/
+# enterprise_search/routes/graph-view.routes.ts), with room for a cancelled PostgreSQL unit's 5 s rollback wait.
+_DEFAULT_GRAPH_VIEW_DEADLINE_SECONDS = 20.0
+
+
+def graph_view_deadline_seconds() -> float | None:
+    """How long one graph-explorer read (``/graph/*``) may wait on the graph store, from ``GRAPH_VIEW_DEADLINE_SECONDS``."""
+    return _deadline_from_env("GRAPH_VIEW_DEADLINE_SECONDS", _DEFAULT_GRAPH_VIEW_DEADLINE_SECONDS)
 
 
 def search_deadline_seconds() -> float | None:

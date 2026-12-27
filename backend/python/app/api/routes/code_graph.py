@@ -7,12 +7,9 @@ owning record, exactly as in-product.
 """
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
 import logging
 import re
-import time
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
@@ -52,7 +49,7 @@ from app.modules.code_graph.build_state import BuildStateStore, reported_graph_s
 from app.modules.transformers.blob_storage import BlobStorage
 from app.utils.error_class import log_failure
 from app.utils.request_deadline import code_graph_deadline_seconds
-from app.utils.store_deadline import store_deadline
+from app.utils.store_deadline import bounded
 
 if TYPE_CHECKING:
     from app.containers.query import QueryAppContainer
@@ -366,20 +363,13 @@ def _response(payload: dict[str, Any], status_code: int = 200) -> JSONResponse:
     return JSONResponse(fit_to_budget(payload), status_code=status_code, headers=headers)
 
 
-# The store's own limit ends a second after the route's: the route's guard answers first, so a store-side timeout (an
-# ordinary exception some reads turn into "none") never decides the answer.
-STORE_GRACE_S = 1.0
-
-
 async def _within_deadline(request: Request, event: str, work: Awaitable[JSONResponse]) -> JSONResponse:
     """``work``'s answer, or 503 + Retry-After once it has run ``code_graph_deadline_seconds``: a hung store never
     raises, so without this the caller waits on the drivers' own minutes-long bounds."""
     seconds = code_graph_deadline_seconds()
-    guard = asyncio.timeout(seconds)
     try:
-        with store_deadline(time.monotonic() + seconds + STORE_GRACE_S) if seconds else contextlib.nullcontext():
-            async with guard:
-                return await work
+        async with bounded(seconds) as guard:
+            return await work
     except TimeoutError as exc:
         if not guard.expired():
             raise  # a step's own timeout, not the deadline

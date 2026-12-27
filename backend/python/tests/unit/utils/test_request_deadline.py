@@ -10,6 +10,7 @@ from app.core.db.uow import ABORT_TIMEOUT_S
 from app.utils.request_deadline import (
     code_graph_deadline_seconds,
     deadline_after,
+    graph_view_deadline_seconds,
     knowledge_hub_deadline_seconds,
     search_deadline_seconds,
     seconds_left,
@@ -119,3 +120,26 @@ def test_the_default_code_graph_deadline_ends_before_node_stops_waiting(monkeypa
     default = code_graph_deadline_seconds()
     assert default is not None
     assert default + ABORT_TIMEOUT_S < min(waits), (default, waits)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(None, 20.0), ("", 20.0), ("7.5", 7.5), ("0", None), ("-1", None), ("abc", 20.0), ("nan", 20.0)],
+)
+def test_the_graph_view_deadline_setting(monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float | None) -> None:
+    if raw is None:
+        monkeypatch.delenv("GRAPH_VIEW_DEADLINE_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("GRAPH_VIEW_DEADLINE_SECONDS", raw)
+    assert graph_view_deadline_seconds() == expected
+
+
+def test_the_default_graph_view_deadline_answers_before_the_gateway_relay_stops_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The graph explorer's relay (``TIMEOUT_MS``) stops waiting at 30 s; the 503 must reach it first, after a cancelled
+    PostgreSQL unit's rollback wait (``ABORT_TIMEOUT_S``)."""
+    rel = "enterprise_search/routes/graph-view.routes.ts"
+    declared = re.search(r"^const TIMEOUT_MS = ([\d_]+);", (NODE_SRC / rel).read_text(encoding="utf-8"), re.MULTILINE)
+    assert declared, f"TIMEOUT_MS is not declared as a plain number in {rel}"
+    monkeypatch.delenv("GRAPH_VIEW_DEADLINE_SECONDS", raising=False)
+    default = graph_view_deadline_seconds()
+    assert default is not None and default + ABORT_TIMEOUT_S < int(declared.group(1)) / 1000, default
