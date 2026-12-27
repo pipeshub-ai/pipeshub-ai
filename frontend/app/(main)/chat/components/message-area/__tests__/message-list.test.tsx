@@ -2445,6 +2445,32 @@ describe('MessageList — opening at a linked message', () => {
     expect(scroller().scrollTop).toBe(300);
   });
 
+  it.each([
+    ['on the last page', false],
+    ['with more pages above it', true],
+  ])('waits for the rows of a loaded page, which reach the list a commit later: the linked message is %s', async (_name, hasOlderMessages) => {
+    thread.messages = PAGE_1;
+    geometry.rowTop = { 'What is our refund policy?': 300, 'Who approves exceptions?': 900 };
+    linkTo('srv-a1');
+    const slotId = openConversation('conv-1', { messagePagination: olderAvailable, messages: PAGE_1 as never });
+    const all = [...OLDER, ...PAGE_1];
+    loadOlder.mockImplementation(async () => {
+      useChatStore.getState().updateSlot(slotId, {
+        messages: all as never,
+        messagePagination: { currentPage: 2, hasOlderMessages, isLoadingOlder: false },
+      });
+    });
+    const { rerender } = render(<MessageList />);
+    await flush();
+
+    thread.messages = all;
+    act(() => rerender(<MessageList />));
+    await flush();
+
+    expect(loadOlder).toHaveBeenCalledTimes(1);
+    expect(scroller().scrollTop).toBe(300);
+  });
+
   it('stops after ten pages when the linked message never turns up, and opens at the latest', async () => {
     thread.messages = PAGE_1;
     geometry.rowTop = { 'Who approves exceptions?': 600 };

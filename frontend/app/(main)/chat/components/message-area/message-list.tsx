@@ -1453,10 +1453,10 @@ export function MessageList({
     const focusPair = focusId ? messagePairs.find((p) => p.messageId === focusId) : undefined;
     if (
       focusId && !focusPair && activeSlotId &&
-      hasOlderMessages && focusPagesLoadedRef.current < FOCUS_MESSAGE_MAX_PAGES
+      (olderRowsToCome || (hasOlderMessages && focusPagesLoadedRef.current < FOCUS_MESSAGE_MAX_PAGES))
     ) {
-      // Wait out a load already in flight; the effect re-runs when it settles.
-      if (!isLoadingOlder) {
+      // Wait out a load already in flight, and rows on their way to the list; the effect re-runs when it settles.
+      if (!isLoadingOlder && !olderRowsToCome) {
         focusPagesLoadedRef.current += 1;
         void loadOlderMessagesForSlot(activeSlotId, { atOnce: true });
       }
@@ -1528,7 +1528,7 @@ export function MessageList({
         chatBecameActive: true,
       });
     }));
-  }, [isInitialized, messagePairs.length, activeSlotId, hasOlderMessages, isLoadingOlder, recalcSpacerHeight, executeScroll]);
+  }, [isInitialized, messagePairs.length, activeSlotId, hasOlderMessages, isLoadingOlder, olderRowsToCome, recalcSpacerHeight, executeScroll]);
 
   // ── 2. ResizeObserver on last message element ─────────────────────
   // Tracks the last message's DOM size changes (streaming content growing,
