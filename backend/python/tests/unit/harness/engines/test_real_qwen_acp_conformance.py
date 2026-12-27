@@ -40,6 +40,7 @@ class TestAcpQwenOnTheRealBinary(AcpChatLane):
     # commands find that at least once in about two runs of three.
     COMMANDS: ClassVar[int] = 40
     # The same loss in cf8, which runs one command: three in a row without any output are no longer that (about 1 in 47,000).
+    # The repeat itself was checked with stand-in turns, not on the real binary.
     output_tries = 3
 
     @pytest.mark.xfail(
