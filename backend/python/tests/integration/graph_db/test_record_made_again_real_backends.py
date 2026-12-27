@@ -17,7 +17,7 @@ from tests.integration.real_graph import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(180)]
 
@@ -42,13 +42,21 @@ async def neo4j(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     await provider.disconnect()
 
 
+def _drop(arango: Any) -> Callable[[list[str]], Awaitable[object]]:  # noqa: ANN401
+    async def drop(keys: list[str]) -> None:      # the records only: their edges stay behind
+        await arango.http_client.execute_aql("FOR d IN records FILTER d._key IN @keys REMOVE d IN records", {"keys": keys})
+    return drop
+
+
 @pytest.mark.parametrize("path", scenario.PATHS)
 @pytest.mark.parametrize("source", scenario.SOURCES)
 @pytest.mark.parametrize("kind", scenario.KINDS)
 async def test_only_the_listed_person_opens_it_arango(arango: Any, kind: str, source: str, path: str) -> None:  # noqa: ANN401
-    async def drop(keys: list[str]) -> None:      # the records only: their edges stay behind
-        await arango.http_client.execute_aql("FOR d IN records FILTER d._key IN @keys REMOVE d IN records", {"keys": keys})
-    await scenario.only_the_listed_person_opens_it(arango, drop, kind, source, path)
+    await scenario.only_the_listed_person_opens_it(arango, _drop(arango), kind, source, path)
+
+
+async def test_deleted_after_the_slice_was_read_arango(arango: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
+    await scenario.deleted_after_the_slice_was_read(arango, _drop(arango), monkeypatch)
 
 
 @pytest.mark.parametrize("path", scenario.PATHS)

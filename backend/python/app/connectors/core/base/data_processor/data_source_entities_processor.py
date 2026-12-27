@@ -568,7 +568,7 @@ class _BatchLookups:
     # Any other write, except the record upserts that name what they store, forgets every such miss.
     _KEEP_MISSES_ACROSS = frozenset({
         "batch_create_edges", "create_edges_if_absent", "create_inherit_permissions_relation_record",
-        "create_record_relation", "delete_edges_to", "link_record_to_group", "replace_edges_to",
+        "create_record_relation", "delete_access_edges_of_missing_records", "delete_edges_to", "link_record_to_group", "replace_edges_to",
         "replace_record_entity_relations", "upsert_person_by_email", "upsert_person_by_source_key",
     })
 
@@ -596,6 +596,8 @@ class _BatchLookups:
         # Records this batch read as not stored, by (connector, external id) and by key, until a write may store them.
         self._missing_external: set[tuple[str, str]] = set()
         self._missing_keys: set[str] = set()
+        # Those whose access edges were removed when they were read as missing: they are not cleared a second time.
+        self.cleared_keys: set[str] = set()
 
     @classmethod
     async def prefetched(cls, store: TransactionStore, records: list[Record]) -> "_BatchLookups":
@@ -629,6 +631,7 @@ class _BatchLookups:
                 if missing:
                     # First, before anything of the slice is written: what its records get now stays.
                     await self._store.delete_access_edges_of_missing_records(sorted(missing))
+                    self.cleared_keys |= missing
 
     def _stored_now(self, name: str, args: tuple, kwargs: dict) -> None:
         """A write is about to run: forget the misses it may turn into records."""
@@ -3309,9 +3312,9 @@ class DataSourceEntitiesProcessor:
     async def _handle_new_record(self, record: Record, tx_store: TransactionStore) -> None:
         self.logger.debug("Upserting new record: %s", record.record_name)
         prepare_record_links(record, None, reads_links=isinstance(record, _LINK_HOLDER_TYPES))
-        # A record made again under its key starts with the access its source gives it now. A slice's records are done in one
-        # statement when it is read (``_BatchLookups.prefetch_records``).
-        if record._known_new and not isinstance(tx_store, _BatchLookups):
+        # A record made again under its key starts with the access its source gives it now. A slice does this in one statement for
+        # the records it reads as missing (``_BatchLookups.prefetch_records``); one deleted after that read is done here.
+        if record._known_new and not (isinstance(tx_store, _BatchLookups) and record.id in tx_store.cleared_keys):
             await tx_store.delete_access_edges_of_missing_records([record.id])
         await tx_store.batch_upsert_records([record])
 

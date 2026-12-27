@@ -26,6 +26,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.push_claim import PushSet
 from tests.integration.graph_db import grant_writers_support as gw
 from tests.support.in_memory_config import InMemoryConfigService
 
@@ -38,7 +39,7 @@ R, U, P, G, RG, INHERITS = gw.R, gw.U, gw.P, "groups", "recordGroups", "inheritP
 JOB = "grant-writers"
 KINDS = ["person", "group", "inherited"]
 SOURCES = ["left", "race"]
-PATHS = ["new_records", "content_update"]
+PATHS = ["new_records", "content_update", "push"]
 HOLDS = ["after_the_delete", "after_the_writes", "rolled_back"]
 logger = logging.getLogger("made-again-it")
 
@@ -136,9 +137,35 @@ async def only_the_listed_person_opens_it(graph: Any, drop: Callable[[list[str]]
         if path == "new_records":
             await a.processor.on_new_records([(a.record(key), a.listed(a.now))])
             assert await a.opens(a.now, key) == {key}
+        elif path == "push":
+            await graph.update_node(a.w.conn, gw.A, {"type": "KB"})
+            await graph.delete_edges_to(a.w.conn, gw.A, P)      # a member of the collection opens what is pushed into it
+            pushed = a.record(key, origin=OriginTypes.UPLOAD, connector_name=Connectors.KNOWLEDGE_BASE, external_revision_id="r1",
+                              external_record_group_id=a.w.conn, record_group_type=None, push_origin=True)
+            await a.processor.on_pushed_record(pushed, expected=None, new=PushSet(pushed.external_record_id, 0), content_changed=True)
         else:
             await a.processor.on_record_content_update(a.record(key))
         assert await graph.get_document(key, R) is not None
+        assert await a.opens(a.before, key) == set()
+
+
+async def deleted_after_the_slice_was_read(graph: Any, drop: Callable[[list[str]], Awaitable[object]], monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
+    """The record is stored (under another external id) when its slice is read and gone at its turn: it is made again there, for its source's
+    list."""
+    async with world(graph) as a:
+        key, (coll, edge) = a.w.replaced, a.edge("person")
+        await graph.batch_create_edges([edge], coll)
+        handle, dropped = a.processor._process_record, []
+
+        async def gone_at_its_turn(record: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if record.id == key and not dropped:
+                dropped.append(key)
+                await drop([key])
+            return await handle(record, *args, **kwargs)
+        monkeypatch.setattr(a.processor, "_process_record", gone_at_its_turn)
+        await a.processor.on_new_records([(a.record(f"{a.w.conn}-parent"), a.listed(a.now)), (a.record(key, external_record_id="renamed"), a.listed(a.now))])
+        assert dropped == [key]
+        assert await a.opens(a.now, key) == {key}
         assert await a.opens(a.before, key) == set()
 
 

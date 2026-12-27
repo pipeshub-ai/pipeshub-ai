@@ -3324,7 +3324,7 @@ class IGraphDBProvider(ABC):
         """Remove the ``permission``, ``inheritPermissions`` and ``belongsTo`` edges at either end of those of
         ``record_ids`` that have no record stored; a record that is stored keeps every edge. That is checked in the
         statement that deletes, so a record another writer has just committed keeps its access. For a record about to be
-        created: an edge left by an earlier record of the same key would open the new one. Returns how many went; a
+        created: its access edges are the ones its source gives it now. Returns how many went; a
         store whose edges cannot outlive their nodes (Neo4j) has none.
 
         Raises:

@@ -11,20 +11,30 @@ from app.core.org_context import current_org_id, for_org
 from tests.integration.graph_db import record_made_again_support as scenario
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.core.db import Tx
 
 pytestmark = pytest.mark.integration
+
+
+def _drop(pg_db: Any) -> Callable[[list[str]], Awaitable[object]]:  # noqa: ANN401
+    async def drop(keys: list[str]) -> None:      # the records only: their edges stay behind
+        async def go(tx: Tx) -> None:
+            await tx.execute("DELETE FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])", current_org_id(), keys)
+        await pg_db.run(go, write=True)
+    return drop
 
 
 @pytest.mark.parametrize("path", scenario.PATHS)
 @pytest.mark.parametrize("source", scenario.SOURCES)
 @pytest.mark.parametrize("kind", scenario.KINDS)
 async def test_only_the_listed_person_opens_it(pg_provider: Any, pg_db: Any, kind: str, source: str, path: str) -> None:  # noqa: ANN401
-    async def drop(keys: list[str]) -> None:      # the records only: their edges stay behind
-        async def go(tx: Tx) -> None:
-            await tx.execute("DELETE FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])", current_org_id(), keys)
-        await pg_db.run(go, write=True)
-    await scenario.only_the_listed_person_opens_it(pg_provider, drop, kind, source, path)
+    await scenario.only_the_listed_person_opens_it(pg_provider, _drop(pg_db), kind, source, path)
+
+
+async def test_deleted_after_the_slice_was_read(pg_provider: Any, pg_db: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
+    await scenario.deleted_after_the_slice_was_read(pg_provider, _drop(pg_db), monkeypatch)
 
 
 async def test_rightful_access_stays(pg_provider: Any) -> None:  # noqa: ANN401
