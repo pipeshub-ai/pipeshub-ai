@@ -112,6 +112,7 @@ import {
   namesARead,
   readNothingOf,
   sourcesReadOfRun,
+  withMemories,
   withAllNamed,
   withCallsCounted,
 } from '../domain/sources-read';
@@ -1885,12 +1886,11 @@ export class ExecutionService {
       run.runId,
     );
     const label = labelWithRead(await this.turnLabel(run, events, work), own);
-    const read =
-      own !== undefined &&
-      ((label.memories?.length ?? 0) > 0 ||
-        (await this.hasMemory(run.orgId, events, run.runId)))
-        ? { ...own, memories: true as const }
-        : own;
+    const read = withMemories(
+      own,
+      (label.memories?.length ?? 0) > 0 ||
+        (await this.hasMemory(run.orgId, events, run.runId)),
+    );
     const stored = read !== undefined ? { sourcesRead: read } : {};
     // Not known in full: nobody could be shown the kept answers, and a record's delete would not find them.
     const storable = (part: Record<string, unknown>): boolean =>
@@ -1960,6 +1960,18 @@ export class ExecutionService {
       );
     }
     return sourcesReadOfRun(events, runId, children);
+  }
+
+  /**
+   * For an ended run whose answer was kept before its lists said so (`SourcesRead.memories`): whether a memory reached
+   * it. Yes for one whose journal is gone; rejects when that can't be read now. A run this service doesn't have is an
+   * ordinary chat's, which is given no memory: a run's own record goes only when its whole org is erased, chats too
+   * (a chat's erasure and the retention sweep keep it), and is carried with its chat to another store or a backup.
+   */
+  async memoryReached(orgId: string, runId: string): Promise<boolean> {
+    if ((await this.store.get(orgId, runId)) === null) return false;
+    const events = await this.runEvents(orgId, runId);
+    return events.length === 0 || (await this.hasMemory(orgId, events, runId));
   }
 
   /** Whether a memory reached `runId` or a sub-agent of it; yes where that can't be read. */

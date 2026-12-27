@@ -193,9 +193,19 @@ async def test_a_folded_node_is_emptied_in_batches_and_deleted_after_the_grace(m
     assert run.deleted == 1 and "b" not in graph.people
 
 
+async def test_the_job_is_off_and_a_sync_reads_and_writes_no_person() -> None:
+    graph = _Graph({"a": ("jira:acc-1", 1), "b": ("conf:acc-1", 2)}, APPS)
+    assert people_merge_job.PEOPLE_MERGE_ENABLED is False
+    assert await run_people_merge(SimpleNamespace(connector_name=Connectors.JIRA), graph, "org") is None
+    # The job swallows store errors, so the proof is that the store saw no call at all.
+    assert graph.calls == []
+    assert graph.marks == []
+
+
 async def test_the_job_runs_for_namespace_connectors_only_and_never_fails_the_sync(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(people_merge_job, "PEOPLE_MERGE_ENABLED", True)
 
 
     graph = _Graph({"a": ("jira:acc-1", 1), "b": ("conf:acc-1", 2)}, APPS)
@@ -212,7 +222,10 @@ async def test_the_job_runs_for_namespace_connectors_only_and_never_fails_the_sy
     assert "store down" not in caplog.text
 
 
-async def test_a_group_that_stays_blocked_is_counted_and_named_only_at_debug(caplog: pytest.LogCaptureFixture) -> None:
+async def test_a_group_that_stays_blocked_is_counted_and_named_only_at_debug(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(people_merge_job, "PEOPLE_MERGE_ENABLED", True)
     graph = _Graph({"a": ("jira:acc-1", 1), "b": ("conf:acc-1", 2), "c": ("jira:acc-2", 1), "d": ("conf:acc-2", 2)}, APPS)
     real = graph.mark_people_merged
 

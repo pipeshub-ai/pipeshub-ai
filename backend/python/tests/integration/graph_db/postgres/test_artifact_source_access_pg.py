@@ -10,13 +10,16 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.config.constants.arangodb import CollectionNames
 from tests.integration.graph_db import artifact_source_access_support as cases
 from tests.integration.graph_db.authenticator_link_support import failing
 
+from .test_grants import in_org
 from .test_identity import w  # noqa: F401  (the fixture)
 
 if TYPE_CHECKING:
     import contextlib
+    from collections.abc import Callable
 
     from .test_access import World
 
@@ -54,6 +57,20 @@ async def test_a_reader_is_given_what_is_known_to_have_no_source_and_not_what_is
 
 
 async def test_a_record_this_organization_does_not_hold_opens_nothing(world: cases.SourceWorld) -> None:
+    await cases.a_record_of_another_organization_opens_nothing(world)
+
+
+async def test_another_organization_s_record_under_the_same_ids_opens_nothing(
+    orgs: Callable[[], World], world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch,      # `orgs` first: it cleans up last, with no org bound
+) -> None:
+    """The other organization holds the same people and records by the same ids, and the source named here only there."""
+    org = orgs().org
+    with in_org(org), monkeypatch.context() as patch:      # its file store is gone again afterwards
+        there = cases.SourceWorld(world.graph, org, world.run, patch)
+        await there.graph.batch_upsert_nodes([{"id": org, "isActive": True, "accountType": "enterprise"}], CollectionNames.ORGS.value)
+        await there.seed(with_foreign=False)
+        await there.record("foreign")
+        assert await there.opens(await there.make(["foreign"]), there.maker)      # so nothing but the organization closes it here
     await cases.a_record_of_another_organization_opens_nothing(world)
 
 

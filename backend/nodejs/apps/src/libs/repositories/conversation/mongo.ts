@@ -2498,12 +2498,14 @@ export class MongoConversationRepository implements ConversationRepository {
     id: string,
     actor: SessionActor,
     settleMs: number = ACTIVE_RUN_SETTLE_MS,
+    lookup: Pick<SessionLookup, 'editionFilter'> = {},
   ): Promise<RunReservation | null> {
     const filter = {
+      // First, so that nothing in it takes the place of a condition below.
+      ...(lookup.editionFilter ?? scopeFilter(scope)),
       _id: id,
       orgId: orgOfCall(actor.orgId),
       isDeleted: false,
-      ...scopeFilter(scope),
       ...ownerOrWriter(scope, actor.userId),
     };
     const deadline = Date.now() + settleMs;
