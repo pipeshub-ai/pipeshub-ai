@@ -2373,6 +2373,34 @@ def test_the_planner_is_told_how_many_ids_the_graph_holds(rdb):
         assert len(got) == 6 and {n for _, n in got} == {-0.2}, got          # the org's leaf and the two levels above it, both columns
 
 
+def test_an_upgrade_analyzes_the_graph_after_its_commit_and_its_writers_do_not_wait_for_it(rdb):
+    """graph_0053 gives graph.nodes triggers, whose lock lasts to the commit; graph_0054's ANALYZE, minutes on a large graph on a slow disk, must not be inside it.
+    A session that keeps every ANALYZE from storing its result stands in for the long one."""
+    from .conftest import run_migrate, start_migrate
+    from .test_integration import MIGRATE, _holder, _upgrade_waits_on
+    cluster, name = rdb
+    url = cluster.url(name, MIGRATE)
+    with connect(cluster, name) as c:
+        head = c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0]
+        c.execute(NODE, (A, "records", "r1", "{}"))      # ANALYZE stores nothing of an empty table
+        c.execute(EDGE, (A, "USER"))
+    r = run_migrate(url, "downgrade", "graph_0052", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    with _holder(cluster, name, "LOCK TABLE pg_catalog.pg_statistic IN SHARE MODE") as h, connect(cluster, name) as c:
+        p = start_migrate(url)
+        try:
+            _upgrade_waits_on(cluster, name, h.info.backend_pid)
+            c.execute("SET lock_timeout = '500ms'")
+            c.execute(NODE, (A, "records", "r2", "{}"))
+            assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0] == head
+        finally:
+            h.rollback()
+            out = p.communicate(timeout=300)[0]
+    assert p.returncode == 0 and "graph.nodes (id): analyzed in" in out, out
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT count(*) FROM pg_stats WHERE schemaname = 'graph' AND tablename = 'nodes' AND attname = 'id' AND inherited AND n_distinct = -0.5").fetchone()[0] == 1
+
+
 GEN_EDGE = ("INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc) "
             "VALUES (%s, 'recordLinks', 'blocks', %s, 'blocks', 'q', %s, %s::jsonb)")
 GEN_CALL = "SELECT generation FROM graph.edges_max_generation(ARRAY['recordLinks'], 0, 'g1', ARRAY[]::text[], ARRAY[]::jsonb[])"
