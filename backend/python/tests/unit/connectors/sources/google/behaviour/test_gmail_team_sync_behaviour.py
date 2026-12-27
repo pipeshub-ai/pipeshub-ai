@@ -549,6 +549,115 @@ async def test_a_cut_listing_looks_up_a_few_accounts_a_run_and_the_rest_in_later
     assert (_mailbox_readers(ws, ALICE), _mailbox_readers(ws, BOB)) == ([ALICE], [])
 
 
+async def _run_full_sync(ws: Harness) -> None:
+    """One full sync as the runner makes it: after a complete run, what it neither wrote nor kept loses its grants."""
+    ws.sync_points.prepare_full_sync()
+    before = dict(ws.records.record_groups)
+    ws.records.kept_record_groups.clear()
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+    try:
+        await ws.sync()
+    finally:
+        if ws.connector.full_sync_coverage().complete:
+            for group_id, group in before.items():
+                if ws.records.record_groups.get(group_id) is group and group_id not in ws.records.kept_record_groups:
+                    ws.records.record_group_permissions[group_id] = []
+            ws.records.unlink_missed_by_full_sync()
+        ws.records.full_sync_seen = None
+
+
+def _linked(ws: Harness, *mails: str) -> set[str]:
+    return {m for m in mails if ws.records.permissions.get(m)}
+
+
+@pytest.mark.parametrize("remembered", [True, False])
+@pytest.mark.parametrize("listing", ["stops_early", "delegated_admin", "row_without_address", "nobody_listed"])
+async def test_a_full_sync_keeps_the_mailbox_of_who_its_listing_may_have_left_out(
+    ws: Harness, listing: str, monkeypatch: pytest.MonkeyPatch, *, remembered: bool,
+) -> None:
+    """Nobody but the listing leaves Bob out: Google still has the account. Also when the state an earlier version saved
+    names nobody."""
+    monkeypatch.setattr("app.connectors.sources.google.gmail.team.connector._KEPT_RECORDS_PAGE", 2, raising=False)
+    mails = [f"bobs-{n}" for n in range(5)]
+    for mail in mails:
+        ws.gmail.deliver(BOB, mail, sender=OUTSIDER)
+    await ws.sync()
+    for mail in mails:
+        ws.records.permissions[mail] = [SimpleNamespace(email=BOB)]
+    if not remembered:
+        ws.sync_points.value("mailboxes")["emails"] = []
+    if listing == "stops_early":
+        _leave_out(ws, BOB)
+    elif listing == "row_without_address":
+        ws.directory.directory_rows[BOB] = {"primaryEmail": ""}
+    else:
+        ws.directory.delegated_admin = True
+        ws.directory.outside_admin_units = {BOB} if listing == "delegated_admin" else {ADMIN, ALICE, BOB}
+
+    for _ in range(2):
+        await _run_full_sync(ws)
+
+    assert _mailbox_readers(ws, BOB) == [BOB]
+    assert _linked(ws, *mails) == set(mails)
+    assert {f"{BOB}:INBOX", f"{BOB}:SENT", f"{BOB}:OTHERS"} <= set(ws.records.kept_record_groups)
+
+
+async def test_a_full_sync_on_a_cut_listing_still_ends_the_access_google_confirms_as_gone(ws: Harness) -> None:
+    """Bob's account is deleted and Alice's is only left out. Bob loses his grant and his mail its links in the same run."""
+    for person, mail in ((ALICE, "alices"), (BOB, "bobs")):
+        ws.gmail.deliver(person, mail, sender=OUTSIDER)
+    await ws.sync()
+    ws.records.permissions.update({"alices": [SimpleNamespace(email=ALICE)], "bobs": [SimpleNamespace(email=BOB)]})
+    _leave_out(ws, ALICE, BOB)
+    del ws.directory.users[BOB]
+
+    await _run_full_sync(ws)
+
+    assert (_mailbox_readers(ws, ALICE), _mailbox_readers(ws, BOB)) == ([ALICE], [])
+    assert _linked(ws, "alices", "bobs") == {"alices"}
+    await _run_full_sync(ws)            # Bob is remembered no more, so nothing of his is kept either
+    assert not [g for g in ws.records.kept_record_groups if BOB in g]
+
+
+@pytest.mark.parametrize("lookup", ["found", "failed"])
+async def test_a_full_sync_whose_listing_is_empty_still_looks_up_the_accounts_it_knows(
+    ws: Harness, backoff_sleeps: list[float], lookup: str,
+) -> None:
+    """Bob's account is deleted. He loses his grant and his mail its links when the look-up says so; a look-up that fails
+    like the listing keeps everyone."""
+    for person, mail in ((ALICE, "alices"), (BOB, "bobs")):
+        ws.gmail.deliver(person, mail, sender=OUTSIDER)
+    await ws.sync()
+    ws.records.permissions.update({"alices": [SimpleNamespace(email=ALICE)], "bobs": [SimpleNamespace(email=BOB)]})
+    bob = ws.directory.users.pop(BOB).user_id
+    _leave_out(ws, ADMIN, ALICE, BOB)
+    if lookup == "failed":
+        for account in (ws.directory.users[ALICE].user_id, bob):
+            ws.http.fail("GET", f"/admin/directory/v1/users/{account}", 500, "backendError")
+
+    await _run_full_sync(ws)
+
+    assert ws.connector.synced_users == []
+    left = [] if lookup == "found" else [BOB]
+    assert (_mailbox_readers(ws, ALICE), _mailbox_readers(ws, BOB)) == ([ALICE], left)
+    assert _linked(ws, "alices", "bobs") == {"alices", *(["bobs"] if left else [])}
+
+
+async def test_a_full_sync_that_cannot_read_what_to_keep_unlinks_nothing(ws: Harness) -> None:
+    await ws.sync()
+    _leave_out(ws, BOB)
+
+    async def fails(*_args: object, **_kwargs: object) -> list[Any]:
+        raise RuntimeError("store down")
+    ws.records.get_records_in_record_group = fails
+
+    with pytest.raises(GmailSyncIncomplete):
+        await _run_full_sync(ws)
+
+    assert not ws.connector.full_sync_coverage().complete
+    assert _mailbox_readers(ws, BOB) == [BOB]
+
+
 async def test_an_address_whose_holder_cannot_be_read_does_not_stop_the_others(ws: Harness) -> None:
     await ws.sync()
     connector = await ws.connector_()

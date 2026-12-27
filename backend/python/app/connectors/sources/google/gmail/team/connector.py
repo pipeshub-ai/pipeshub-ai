@@ -144,6 +144,7 @@ _MAILBOXES_SYNC_POINT_KEY = "mailboxes"
 
 # How many of the people an incomplete directory listing leaves out are looked up in one run.
 _MAX_ACCOUNTS_LOOKED_UP = 50
+_KEPT_RECORDS_PAGE = 1000
 
 # Bytes fetched per MediaIoBaseDownload.next_chunk() call. The library default is
 # 100 MB, which buffers a whole slice in memory before any of it reaches the
@@ -1662,6 +1663,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         try:
             if not users:
                 self.logger.warning("No users provided for record group sync")
+                await self._revoke_departed_mailboxes(users)
                 return
 
             self.logger.info(f"Syncing record groups (INBOX and SENT) for {len(users)} users...")
@@ -1739,15 +1741,22 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         listed before are acted on. A listing that may leave people out proves nobody gone: then an account goes only
         once Google does not find it."""
         current = {user.email.lower(): user.source_user_id or "" for user in users if user.email}
-        if not current:
+        if not current and not self._listing_may_leave_people_out():
             return
         stored = await self.user_sync_point.read_sync_point(_MAILBOXES_SYNC_POINT_KEY) or {}
         account_of = {email: account for account, _, email in (a.partition(" ") for a in stored.get("accounts") or [])}
         known = {email: account_of.get(email, "") for email in stored.get("emails") or []}
         looked_up_to = stored.get("lookedUpTo") or ""
-        listing = self._user_listing
+        if not known and self._listing_may_leave_people_out():
+            # State not saved yet, or lost: whoever has a mailbox stored may be left out, in this run and the next ones.
+            try:
+                known = dict.fromkeys((await self._stored_mailbox_groups()).values(), "")
+            except Exception as e:
+                log_skipped_part(self.logger, e, f"Could not read whose mailboxes are stored: {e}")
+                self._sync_health.record("", e, "mailbox left out of the listing")
+                return
         gone = known.keys() - current.keys()
-        if listing is None or listing.is_cut or listing.lost_rows:
+        if self._listing_may_leave_people_out():
             gone, looked_up_to = await self._accounts_google_does_not_find({e: known[e] for e in gone if known[e]}, looked_up_to)
         kept = known.keys() - current.keys() - gone
         for email in sorted(gone):
@@ -1764,7 +1773,47 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             "keepOnFullSync": True, "emails": sorted(remembered), "lookedUpTo": looked_up_to,
             "accounts": [f"{account} {email}" for email, account in sorted(remembered.items()) if account],
         })
+        await self._keep_mailboxes_left_out(kept)
         await self._remove_earlier_mailboxes(users)
+
+    def _listing_may_leave_people_out(self) -> bool:
+        listing = self._user_listing
+        return listing is None or listing.is_cut or listing.lost_rows
+
+    async def _stored_mailbox_groups(self) -> dict[str, str]:
+        """Each stored mailbox and label group's id, with the lowercased address it belongs to. A failed read raises."""
+        groups = await self.data_entities_processor.get_nodes_by_filters(
+            CollectionNames.RECORD_GROUPS.value,
+            {"connectorId": self.connector_id, "groupType": RecordGroupType.MAILBOX.value},
+            ["externalGroupId"], raise_on_error=True,
+        )
+        ids = [group.get("externalGroupId") or "" for group in groups]
+        return {group_id: owner.lower() for group_id in ids if (owner := self._owner_email_from_group(group_id))}
+
+    async def _keep_mailboxes_left_out(self, left_out: set[str]) -> None:
+        """A full sync unlinks what it did not see. The mailboxes, with their mail, of the people a listing may have
+        left out were not read, not gone: they stay linked. Everything else is still
+        unlinked, so a listing that always leaves people out holds up nobody else's."""
+        processor = self.data_entities_processor
+        if not (self._listing_may_leave_people_out() and processor.full_sync_running(self.connector_id)):
+            return
+        try:
+            for group_id, owner in (await self._stored_mailbox_groups()).items():
+                if owner not in left_out:
+                    continue
+                await processor.note_kept_record_group(self.connector_id, group_id)
+                after: str | None = None
+                while True:
+                    page = await processor.get_records_in_record_group(
+                        self.connector_id, group_id, limit=_KEPT_RECORDS_PAGE, after_key=after
+                    )
+                    processor.note_kept_records(self.connector_id, [record.id for record in page])
+                    if len(page) < _KEPT_RECORDS_PAGE:
+                        break
+                    after = page[-1].id
+        except Exception as e:      # recorded, so this full sync unlinks nothing
+            log_skipped_part(self.logger, e, f"Could not keep the mailboxes the user listing may have left out: {e}")
+            self._sync_health.record("", e, "mailbox left out of the listing")
 
     async def _accounts_google_does_not_find(self, accounts: dict[str, str], after: str) -> tuple[set[str], str]:
         """Which of ``accounts`` (address -> account id) Google does not find. Looked up by id: the address may belong to
