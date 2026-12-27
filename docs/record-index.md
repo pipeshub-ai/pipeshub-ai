@@ -280,10 +280,14 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   definition (`values_chunk`): the connector kit's definitions pass keeps it for every key still there and gives a new
   key the lowest chunk with room, so no key moves between chunks. Chunk 1 rides the sync's list request; chunks 2 to
   `MAX_VALUE_PASSES` are read by `connectors/core/attributes/values_passes.py` in a task beside the rest of the sync,
-  over the records the sync wrote chunk 1 for, within `MAX_VALUE_PASS_CALLS`. A stop or a lost lease cancels it with
-  the sync; a failure is logged once and the next sync reads again. A chunk's keys move from `building` to `indexed`
-  only when its pass finished over a complete sync's records, and a later sync's chunk-1 pass leaves them `indexed`.
-  Jira Cloud is the first connector that runs them.
+  over the records the sync wrote chunk 1 for, within a budget of rate-limit points (`MAX_VALUE_PASS_POINTS`, charged
+  as the source bills: Jira takes one point a call and one an issue returned). The source stops the passes when its
+  quota runs low or it refuses a call (`PassStopped`), and a background call is never retried, so the passes never
+  spend the quota the sync needs. A stop or a lost lease cancels it with the sync; a failure is logged once and the
+  next sync reads again. A chunk's keys move from `building` to `indexed` only when its pass finished over a complete
+  sync's records, every id it asked for answered or documented gone, and a later sync's chunk-1 pass leaves them
+  `indexed`. Jira Cloud is the first connector that runs them; it reads each page with bulkfetch, whose answer
+  accounts for every id asked.
 - **A stale chunk is one token.** A key the source left empty has no claim, so it is not in the record's keys. When its
   values chunk is older than the record, that absence says nothing; the projection adds one token per such chunk
   (`values_pass.chunk_token`, `#c<n>`, at most `MAX_VALUE_PASSES`) to `attr_unknown` and `rv_unknown`, for chunks
@@ -421,7 +425,7 @@ that lands before the pointer is first marked leaves no page and no trace, so no
 | No save writes a v1 page; a v1-only write after v2 is read as a rollback and healed by the next save, on every KV store | `tests/support/catalog_seal_cases.py`, run by `tests/unit/modules/attributes/test_catalog_v1_seal.py`, `tests/integration/kv/test_catalog_seal_it.py`, `tests/integration/pg_runtime/test_catalog_seal_pg.py` |
 | An unreadable catalog scope stops only what depends on it: the projector fails only the connectors whose own, `*` or `@org` scope it is, a store failure (on attribute keys or the seal) still fails the run, a round reads each scope once, and `describe` names the source it could not read | `test_projector.py`, `test_describe_lookup.py`, `tests/support/catalog_seal_cases.py` (every KV store) |
 | Coverage overlay: marks survive a failed state save and a newer epoch's mark survives an older release | `tests/unit/modules/attributes/test_coverage.py`, `tests/unit/modules/record_index/test_projector.py` |
-| Stored chunk placement; later chunks read in the background, promoted only after a finished pass of a complete sync; a stop, an outage or a spent budget promotes nothing | `tests/unit/connectors/attributes/test_values_passes.py`, `tests/unit/connectors/sources/test_jira_cloud_claim_writes.py`, `tests/integration/graph_db/test_claim_writes_real_backends.py` |
+| Stored chunk placement; later chunks read in the background, promoted only after a finished pass of a complete sync; a stop, an outage, a quota stop, an unanswered id or a spent budget promotes nothing | `tests/unit/connectors/attributes/test_values_passes.py`, `tests/unit/connectors/sources/test_jira_cloud_claim_writes.py`, `tests/integration/graph_db/test_claim_writes_real_backends.py` |
 | An unclaimed key of a stale chunk reads unknown | `tests/unit/modules/record_index/test_projection.py` |
 | No projector write for an org being erased; the erase waits for the projector to quiesce | `test_projector.py`, `tests/unit/services/principal_lifecycle/test_org_purge.py` |
 | A delete that commits after a later one is applied; a replayed purge runs once; no store clock, no deletion | `tests/unit/modules/record_index/test_projector.py` |

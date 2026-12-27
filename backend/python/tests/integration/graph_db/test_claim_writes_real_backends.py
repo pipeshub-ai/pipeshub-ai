@@ -539,7 +539,10 @@ async def test_the_background_values_pass_writes_chunk_two_beside_chunk_one(grap
     """After a sync wrote chunk 1, the values pass reads chunk 2 of the same records, page by page, finds each record by
     its source id, and writes chunk 2 at the version it was read at: chunk 1 is kept, both chunks are current, and the
     chunk's keys read ``indexed`` once the pass of a complete sync finished."""
-    from app.connectors.core.attributes.values_passes import run_values_passes
+    from app.connectors.core.attributes.values_passes import (
+        PassBudget,
+        run_values_passes,
+    )
     from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
     from app.models import entities
     from app.modules.attributes import coverage as cov
@@ -575,10 +578,11 @@ async def test_the_background_values_pass_writes_chunk_two_beside_chunk_one(grap
     await cov.CoverageStore(config).update(org, connector_id, lambda _: {defs[0].key: cov.INDEXED, defs[1].key: cov.BUILDING})
     external = [t.external_record_id for t in tickets]
 
-    def fetcher(chunk: int, chunk_defs: list) -> object:
+    def fetcher(chunk: int, chunk_defs: list, budget: PassBudget) -> object:
         async def fetch(cursor: str | None) -> tuple[list, str | None]:
             start = int(cursor or 0)
             page = external[start:start + 2]
+            budget.charge(1 + len(page))
             found = await provider.get_records_by_connector_external_ids(connector_id, page)
             reads = [vp.ChunkRead(found[e].id, {chunk_defs[0].key: n + start}, 1_000) for n, e in enumerate(page)]
             return reads, str(start + 2) if start + 2 < len(external) else None

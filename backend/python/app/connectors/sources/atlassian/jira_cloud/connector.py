@@ -8,7 +8,7 @@ import random
 import re
 from array import array
 from collections import Counter, defaultdict
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import datetime, timedelta, timezone, tzinfo
 from html import escape as html_escape
@@ -49,6 +49,8 @@ from app.connectors.core.attributes.kit import (
 )
 from app.connectors.core.attributes.values_passes import (
     FetchPage,
+    PassBudget,
+    PassStopped,
     later_chunks,
     run_values_passes,
 )
@@ -253,12 +255,20 @@ TOKEN_URL = "https://auth.atlassian.com/oauth/token"
 
 # Pagination/constants
 DEFAULT_MAX_RESULTS: int = 50
-# Jira's /search/jql caps a page at 100 issues; using the max halves pagination round-trips
-# (and rate-limit pressure) vs the 50 default. Only for issue search — project search stays at
-# 50 (projects are few and light).
+# /search/jql returns at most 5000 issues a page and "may return fewer items per page where a large number of fields
+# are requested" (100 in practice once fields other than id or key are asked for); asking for 100 halves the
+# round-trips (and rate-limit pressure) of the 50 default. Only for issue search: project search stays at 50.
 ISSUE_PAGE_SIZE: int = 100
-# Issues a values pass page asks for by id: a full search page, so a chunk costs one call per hundred issues.
-VALUES_PASS_PAGE_SIZE: int = ISSUE_PAGE_SIZE
+# Issues a values pass page asks bulkfetch for: its documented cap when more than 100 fields are named, which a later
+# chunk (up to 500 fields) always does.
+VALUES_PASS_PAGE_SIZE: int = 100
+# A values pass page whose issueErrors name some of its ids asks again once, for those ids alone.
+VALUES_PASS_REASKS: int = 1
+# The background values passes stop once the hourly quota left falls below this share of it, leaving the rest to the
+# sync. Jira sets X-RateLimit-NearLimit below 20%, so this stops a little before that.
+VALUES_PASS_QUOTA_SAFETY_SHARE: float = 0.25
+# Rate-limit policies that are the hourly points quota (the burst policy, "jira-burst-based", is per second).
+QUOTA_POLICY_SUFFIX: str = "-app-quota"
 BATCH_PROCESSING_SIZE: int = 100
 USER_PAGE_SIZE: int = 50
 GROUP_MEMBER_PAGE_SIZE: int = 50
@@ -311,6 +321,8 @@ METADATA_FETCH_CONCURRENCY: int = 5
 # Gateway and availability errors are transient; Atlassian asks for a 503 to be handled like
 # a rate limit (it may carry Retry-After). A 500 is not retried: it is usually deterministic.
 RETRYABLE_SERVER_STATUSES: frozenset[int] = frozenset({502, 503, 504})
+# A rate limit, or an availability answer Atlassian asks to be handled as one.
+THROTTLED_STATUSES: frozenset[int] = frozenset({429, 503})
 # A page of issues that keeps timing out is asked for again in halves, down to this size.
 MIN_ISSUE_PAGE_SIZE: int = 10
 # An incremental sync re-reads this much before its cursor. Jira's issue search is
@@ -397,6 +409,52 @@ def _is_unanswered_user_lookup(status: int, *, bulk_forbidden: bool) -> bool:
 
 class ValuesPageUnreadable(Exception):
     """A values pass page Jira answered without a full issue list: the chunk is unfinished, never read as empty."""
+
+
+def _header(headers: Mapping[str, str], name: str) -> str | None:
+    wanted = name.lower()
+    return next((str(v) for k, v in headers.items() if str(k).lower() == wanted), None)
+
+
+def _rate_limit_items(value: str | None) -> dict[str, dict[str, str]]:
+    """``"global-app-quota";r=11000;t=600,"jira-burst-based";r=90;t=1`` → ``{policy: {param: value}}``."""
+    out: dict[str, dict[str, str]] = {}
+    for item in (value or "").split(","):
+        name, *params = (part.strip() for part in item.split(";"))
+        if name:
+            out[name.strip('"')] = dict(p.split("=", 1) for p in params if "=" in p)
+    return out
+
+
+def throttle_reason(headers: object) -> str:
+    """``quota`` when a refusal's ``RateLimit-Reason`` is an hourly quota (``jira-quota-global-based``,
+    ``jira-quota-tenant-based``), which "denies all requests until the next hourly reset"; ``throttled`` otherwise."""
+    reason = _header(headers, "RateLimit-Reason") if isinstance(headers, Mapping) else None
+    return "quota" if (reason or "").strip().startswith("jira-quota-") else "throttled"
+
+
+def quota_running_low(headers: object) -> bool:
+    """Whether a Jira answer says the hourly points quota is below ``VALUES_PASS_QUOTA_SAFETY_SHARE``: either
+    ``X-RateLimit-NearLimit: true`` ("less than 20% of capacity remains"; not used for the per-second limit), or a quota
+    policy's remaining ``r`` under the share of its ``q`` in ``RateLimit``/``RateLimit-Policy`` or their informational
+    ``Beta-`` forms. ``X-RateLimit-Remaining``/``-Limit`` are not read here: the docs define them as the per-second
+    request rate on a normal answer. https://developer.atlassian.com/cloud/jira/platform/rate-limiting/"""
+    if not isinstance(headers, Mapping):
+        return False
+    if (_header(headers, "X-RateLimit-NearLimit") or "").strip().lower() == "true":
+        return True
+    for prefix in ("", "Beta-"):
+        totals = _rate_limit_items(_header(headers, f"{prefix}RateLimit-Policy"))
+        for policy, params in _rate_limit_items(_header(headers, f"{prefix}RateLimit")).items():
+            if not policy.endswith(QUOTA_POLICY_SUFFIX) or "r" not in params:
+                continue
+            try:
+                remaining, total = float(params["r"]), float(totals.get(policy, {})["q"])
+            except (KeyError, ValueError):
+                continue
+            if total > 0 and remaining < VALUES_PASS_QUOTA_SAFETY_SHARE * total:
+                return True
+    return False
 
 
 class _ParentLevel(NamedTuple):
@@ -4958,7 +5016,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._values_passes = spawn_in_request(run_values_passes(
             self.data_entities_processor.data_store_provider.graph_provider, self.config_service,
             self.data_entities_processor.org_id, self.connector_id, self._attribute_definitions,
-            lambda chunk, defs: self._values_page_fetcher(ids, defs),
+            lambda chunk, defs, budget: self._values_page_fetcher(ids, defs, budget),
             complete=complete, log=self.logger,
         ), name="jira-values-passes")
 
@@ -4975,13 +5033,51 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    def _values_page_fetcher(self, ids: array, definitions: Sequence["AttributeDefinition"]) -> FetchPage:
+    def _values_page_fetcher(
+        self, ids: array, definitions: Sequence["AttributeDefinition"], budget: PassBudget,
+    ) -> FetchPage:
         """One page of a values pass: up to ``VALUES_PASS_PAGE_SIZE`` of ``ids``, asked for only ``definitions``' fields
-        and ``updated``, the version the values were read at (as chunk 1's). The cursor is the next place in ``ids``. An
-        issue the search no longer returns, or one not stored, is not written."""
+        and ``updated``, the version the values were read at (as chunk 1's). The cursor is the next place in ``ids``.
+
+        The page is read with bulkfetch, not search: its answer accounts for every id asked. An issue is in ``issues``;
+        one Jira could not return ("a retriable error or payload constraint") is in ``issueErrors``; one that "isn't
+        found or that the user doesn't have permission to view" is in neither, its documented sign of being gone. So
+        the page is done only when no id is left in ``issueErrors``, and a page that still has some after
+        ``VALUES_PASS_REASKS`` raises, leaving the chunk unfinished.
+        https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-bulkfetch-post
+        """
         by_field = {source_field_id(d): d for d in definitions}
         fields = [*by_field, "updated"]
         graph = self.data_entities_processor.data_store_provider.graph_provider
+
+        async def ask(asked: list[str]) -> tuple[dict[str, dict[str, Any]], set[str]]:
+            budget.before_call(1 + len(asked))
+            response = await self._call_with_retry(
+                lambda ds: ds.bulk_fetch_issues(issueIdsOrKeys=asked, fields=fields),
+                ctx="reading a values pass page", retry_throttled=False,
+            )
+            if response.status in THROTTLED_STATUSES:
+                budget.charge(1)
+                raise PassStopped(throttle_reason(getattr(response, "headers", None)))
+            if response.status != HttpStatusCode.OK.value:
+                budget.charge(1)
+                raise JiraReadError(response.status, f"values pass page: HTTP {response.status}")
+            body = self._safe_json_parse(response, "values pass page")
+            issues = body.get("issues") if isinstance(body, dict) else None
+            errors = body.get("issueErrors", []) if isinstance(body, dict) else None
+            if not isinstance(issues, list) or not isinstance(errors, list):
+                budget.charge(1)
+                raise ValuesPageUnreadable("values pass page: no issue list")
+            budget.charge(1 + len(issues))
+            if quota_running_low(getattr(response, "headers", None)):
+                budget.stop("quota_low")
+            wanted = set(asked)
+            read = {str(i["id"]): i.get("fields") or {} for i in issues
+                    if isinstance(i, dict) and str(i.get("id")) in wanted}
+            unanswered = {str(e.get("id")) for e in errors if isinstance(e, dict)} & wanted
+            if any(not isinstance(e, dict) or str(e.get("id")) not in wanted for e in errors):
+                raise ValuesPageUnreadable("values pass page: an issue error names no asked id")
+            return read, unanswered
 
         async def fetch(cursor: str | None) -> tuple[list[ChunkRead], str | None]:
             start = int(cursor or 0)
@@ -4990,20 +5086,14 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             following = str(nxt) if nxt < len(ids) else None
             if not page:
                 return [], None
-            response = await self._search_issues_with_retry(
-                project_key="values pass", jql=f"id in ({','.join(map(str, page))}) ORDER BY id ASC",
-                next_page_token=None, max_results=len(page), fields=fields,
-            )
-            if response.status != HttpStatusCode.OK.value:
-                raise JiraReadError(response.status, f"values pass page: HTTP {response.status}")
-            body = self._safe_json_parse(response, "values pass page")
-            issues = body.get("issues") if isinstance(body, dict) else None
-            if not isinstance(issues, list):
-                raise ValuesPageUnreadable("values pass page: no issue list")
-            if body.get("warnings"):
-                # A partial answer (see the issue pass): the chunk is read again next sync, never taken as empty.
-                raise ValuesPageUnreadable("values pass page: Jira warned the answer may be partial")
-            read = {str(i.get("id")): i.get("fields") or {} for i in issues if isinstance(i, dict) and i.get("id")}
+            read, unanswered = await ask([str(i) for i in page])
+            for _ in range(VALUES_PASS_REASKS):
+                if not unanswered:
+                    break
+                again, unanswered = await ask(sorted(unanswered, key=int))
+                read.update(again)
+            if unanswered:
+                raise ValuesPageUnreadable(f"values pass page: {len(unanswered)} issue(s) unanswered")
             stored = await graph.get_records_by_connector_external_ids(self.connector_id, list(read))
             reads = []
             for external_id, issue_fields in read.items():
@@ -6883,13 +6973,16 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         call: Callable[[JiraDataSource], Awaitable[Any]],
         ctx: str,
         max_attempts: int = 4,
+        *,
+        retry_throttled: bool = True,
     ) -> Any:
         """Invoke a read-only Jira datasource call, retrying transient transport errors AND HTTP
         429 (honoring Retry-After via :meth:`_rate_limit_delay`). ``call`` receives a fresh
         datasource and returns the response coroutine; it MUST be an idempotent read — a GET, or
         a read-only POST such as ``bulkfetch`` — so replay is safe. Returns the final response
         (which may still be non-OK — e.g. a 429 that survived all attempts, for the caller to
-        handle); raises only when every attempt hit a transport error.
+        handle); raises only when every attempt hit a transport error. With ``retry_throttled`` false a 429 or 503
+        is returned at once: a background read must not wait out, or add to, a quota the sync needs.
         """
         last_exc: Exception | None = None
         for attempt in range(max_attempts):
@@ -6919,7 +7012,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             retryable = (
                 response.status == HttpStatusCode.TOO_MANY_REQUESTS.value
                 or response.status in RETRYABLE_SERVER_STATUSES
-            )
+            ) and (retry_throttled or response.status not in THROTTLED_STATUSES)
             if retryable and attempt < max_attempts - 1:
                 delay = self._rate_limit_delay(response, attempt)
                 self.logger.warning(

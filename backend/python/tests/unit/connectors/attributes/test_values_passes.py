@@ -125,10 +125,15 @@ def _world(records: int = 150) -> _Graph:
 
 
 def _fetcher(records: int = 150, page: int = 100, calls: list | None = None, fail_on: tuple[int, int] | None = None,
-             gate: asyncio.Event | None = None, started: asyncio.Event | None = None) -> vps.PageFetcher:
-    def for_chunk(chunk: int, defs: list) -> vps.FetchPage:
+             gate: asyncio.Event | None = None, started: asyncio.Event | None = None,
+             stop_on: tuple[int, int, str, bool] | None = None) -> vps.PageFetcher:
+    """Pages of ``page`` records, billed as Jira bills them (1 a call, 1 a record). ``stop_on``: (chunk, start, reason,
+    after) has the source stop the passes at that page, refusing it (``after`` false) or after answering it."""
+
+    def for_chunk(chunk: int, defs: list, budget: vps.PassBudget) -> vps.FetchPage:
         async def fetch(cursor: str | None) -> tuple[list[ChunkRead], str | None]:
             start = int(cursor or 0)
+            budget.before_call(1 + page)
             if calls is not None:
                 calls.append((chunk, start, tuple(sorted(d.key for d in defs))))
             if started is not None:
@@ -137,7 +142,13 @@ def _fetcher(records: int = 150, page: int = 100, calls: list | None = None, fai
                 await gate.wait()
             if fail_on == (chunk, start):
                 raise ConnectionError("Jira said: issue PROJ-7 for alice@example.com is gone")
+            if stop_on is not None and stop_on[:2] == (chunk, start) and not stop_on[3]:
+                budget.charge(1)
+                raise vps.PassStopped(stop_on[2])
             ids = range(start, min(start + page, records))
+            budget.charge(1 + len(ids))
+            if stop_on is not None and stop_on[:2] == (chunk, start):
+                budget.stop(stop_on[2])
             nxt = start + page
             return ([ChunkRead(f"r{i}", {d.key: i for d in defs}, 9) for i in ids],
                     str(nxt) if nxt < records else None)
@@ -234,13 +245,51 @@ async def test_a_stop_mid_pass_cancels_it_and_promotes_nothing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_spent_call_budget_leaves_the_chunk_unfinished(caplog: pytest.LogCaptureFixture) -> None:
-    config, kit = _Config(), _kit()
+async def test_a_spent_points_budget_leaves_the_chunk_unfinished(caplog: pytest.LogCaptureFixture) -> None:
+    config, kit, calls = _Config(), _kit(), []
     found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
-    out = await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=True,
-                                      log=LOG, max_calls=1)
-    assert (out.finished, out.unfinished, out.api_calls, out.promoted) == ([], 2, 1, 0)
-    logged_line(caplog.records, logging.WARNING, "values_pass.budget_spent")
+    # The first page costs 101 points; the second could cost 101 more, past 150, so it is never asked for.
+    out = await vps.run_values_passes(_world(), config, ORG, CONNECTOR, found.definitions, _fetcher(calls=calls),
+                                      complete=True, log=LOG, max_points=150)
+    assert (out.finished, out.unfinished, out.api_calls, out.points, out.promoted) == ([], 2, 1, 101, 0)
+    assert len(calls) == 1
+    line = logged_line(caplog.records, logging.WARNING, "values_pass.budget_spent")
+    assert (line.api_calls, line.points) == (1, 101)
+    state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
+    assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
+
+
+def test_the_default_budget_is_a_small_share_of_jiras_hourly_points_pool() -> None:
+    # Jira Cloud's global app pool: 65,000 points an hour for every tenant of the app together
+    # (https://developer.atlassian.com/cloud/jira/platform/rate-limiting/).
+    assert vps.MAX_VALUE_PASS_POINTS <= 65_000 // 10
+
+
+@pytest.mark.asyncio
+async def test_a_refused_call_stops_the_passes_unfinished_and_promotes_nothing(
+        caplog: pytest.LogCaptureFixture) -> None:
+    config, kit, graph, calls = _Config(), _kit(), _world(), []
+    found = await _baseline(config, kit, _site(CHUNK_SIZE * 2 + 3))
+    out = await vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions,
+                                      _fetcher(calls=calls, stop_on=(2, 100, "quota", False)), complete=True, log=LOG)
+    assert (out.finished, out.unfinished, out.stopped, out.promoted) == ([], 2, "quota", 0)
+    assert [c[:2] for c in calls] == [(2, 0), (2, 100)], "never retried, and chunk 3 is not started"
+    line = logged_line(caplog.records, logging.WARNING, "values_pass.stopped")
+    assert (line.connector_id, line.chunk, line.reason) == (CONNECTOR, 2, "quota")
+    state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
+    assert {state[k] for k in _keys_of(found, 2) | _keys_of(found, 3)} == {cov.BUILDING}
+
+
+@pytest.mark.asyncio
+async def test_a_quota_running_low_writes_the_page_in_hand_then_stops_before_the_next_call() -> None:
+    config, kit, graph, calls = _Config(), _kit(), _world(), []
+    found = await _baseline(config, kit, _site(CHUNK_SIZE + 3))
+    out = await vps.run_values_passes(graph, config, ORG, CONNECTOR, found.definitions,
+                                      _fetcher(calls=calls, stop_on=(2, 0, "quota_low", True)), complete=True, log=LOG)
+    assert (out.finished, out.unfinished, out.stopped, out.api_calls) == ([], 2, "quota_low", 1)
+    assert len(calls) == 1
+    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9}, "the page already paid for is written"
+    assert VALUES_AS_OF not in graph.nodes["r100"]
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
 

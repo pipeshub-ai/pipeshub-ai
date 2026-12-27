@@ -4,7 +4,10 @@ Chunk 1 rides the sync's own list request. The later chunks are read here, over 
 for, after the sync's own writes, so a record's first values never wait for them:
 
 - each chunk is one ``values_pass.run_chunk_pass``; chunks run one after another, so a pass holds one page in memory;
-- source calls are counted against ``MAX_VALUE_PASS_CALLS``; a pass that would go past it stops unfinished;
+- source calls are charged to a ``PassBudget`` of ``MAX_VALUE_PASS_POINTS``, at what the source bills for them (Jira:
+  one point a call and one an issue returned); a call that could go past it is not made and the pass stops unfinished;
+- the source can stop the passes (``PassStopped``): its quota is running low, or it throttled a call. A stopped pass is
+  unfinished and is never retried here, so background reads never spend the quota the sync itself needs;
 - a stop or a lost lease cancels the sync's task, and with it the passes: ``CancelledError`` is never caught here;
 - a failed source call or write is logged once, with ids only, and ends this run's passes; the next sync reads again,
   and a record already written is skipped by ``merge_chunk``'s older-read rule;
@@ -37,27 +40,69 @@ if TYPE_CHECKING:
 
 #: One source call: the page's reads and the next cursor (``None`` after the last page).
 FetchPage = Callable[[str | None], Awaitable[tuple[Sequence[ChunkRead], str | None]]]
-#: The pages of one chunk, given the chunk and the definitions it reads.
-PageFetcher = Callable[[int, Sequence[AttributeDefinition]], FetchPage]
 
 logger = logging.getLogger(__name__)
 
-#: Source calls one sync's passes may make, every chunk together: a pass over a million records at 100 a page is
-#: 10,000 calls a chunk, and at most three chunks follow the first.
-MAX_VALUE_PASS_CALLS = 10_000 * (MAX_VALUE_PASSES - 1)
+#: Rate-limit points one sync's passes may spend, every chunk together. Jira Cloud's global app pool is 65,000 points
+#: an hour for every tenant of the app together, and a quota 429 denies every call, the sync's own included, until the
+#: hour resets (https://developer.atlassian.com/cloud/jira/platform/rate-limiting/). A page of 100 issues costs about
+#: 101 points, so this is about 64 pages, a tenth of the pool. A connector with more records than this reaches stays
+#: ``building`` for its later chunks rather than risk the sync.
+MAX_VALUE_PASS_POINTS = 6_500
 
 
 class PassBudgetSpent(RuntimeError):
-    """The passes reached ``MAX_VALUE_PASS_CALLS``: the chunk being read is unfinished."""
+    """The next call could go past the passes' budget: the chunk being read is unfinished."""
+
+
+class PassStopped(RuntimeError):
+    """The source asked the passes to stop (``reason``: ``quota_low``, ``quota``, ``throttled``): the chunk is unfinished, and no
+    call is retried, so the quota left is the sync's."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class PassBudget:
+    """The points the passes may still spend, charged as the source bills them, and whether the source asked to
+    stop. A fetcher calls ``before_call`` with the most a call can cost, then ``charge`` with what it cost."""
+
+    def __init__(self, points: int) -> None:
+        self.points = points
+        self.spent = 0
+        self.calls = 0
+        self._stop: str | None = None
+
+    def before_call(self, most: int) -> None:
+        if self._stop is not None:
+            raise PassStopped(self._stop)
+        if self.spent + most > self.points:
+            raise PassBudgetSpent
+
+    def charge(self, points: int) -> None:
+        self.calls += 1
+        self.spent += points
+
+    def stop(self, reason: str) -> None:
+        """Make no call after this one: the page in hand is still written."""
+        self._stop = reason
+
+
+#: The pages of one chunk, given the chunk, the definitions it reads and the budget its calls are charged to.
+PageFetcher = Callable[[int, Sequence[AttributeDefinition], PassBudget], FetchPage]
 
 
 @dataclass
 class PassesOutcome:
-    """What one run of the passes did. ``unfinished``: the chunk that failed or ran out of budget, if any."""
+    """What one run of the passes did. ``unfinished``: the chunk that failed, was stopped or ran out of budget, if any;
+    ``stopped``: why the source stopped it."""
 
     finished: list[int] = field(default_factory=list)
     unfinished: int | None = None
+    stopped: str | None = None
     api_calls: int = 0
+    points: int = 0
     promoted: int = 0
 
 
@@ -80,7 +125,7 @@ async def run_values_passes(
     *,
     complete: bool,
     log: logging.Logger,
-    max_calls: int = MAX_VALUE_PASS_CALLS,
+    max_points: int = MAX_VALUE_PASS_POINTS,
 ) -> PassesOutcome:
     """Read every later chunk of ``definitions`` through ``fetcher`` and write its values; then, when ``complete`` says
     the pages cover every record of the connector, mark the keys of each finished chunk ``indexed``."""
@@ -91,33 +136,35 @@ async def run_values_passes(
     started = time.monotonic()
     log_event(logger, "values_pass.run.start", connector_id=connector_id, chunks=len(chunks),
               keys=sum(len(v) for v in chunks.values()), complete=complete)
+    budget = PassBudget(max_points)
     for chunk, defs in chunks.items():
-        fetch = fetcher(chunk, defs)
-
-        async def counted(cursor: str | None, fetch: FetchPage = fetch) -> tuple[Sequence[ChunkRead], str | None]:
-            if outcome.api_calls >= max_calls:
-                raise PassBudgetSpent
-            outcome.api_calls += 1
-            return await fetch(cursor)
-
         try:
-            await run_chunk_pass(graph, chunk, [d.key for d in defs], counted, connector_id=connector_id)
+            await run_chunk_pass(graph, chunk, [d.key for d in defs], fetcher(chunk, defs, budget),
+                                 connector_id=connector_id)
         except PassBudgetSpent:
             log_event(logger, "values_pass.budget_spent", level=logging.WARNING, connector_id=connector_id,
-                      chunk=chunk, api_calls=outcome.api_calls)
+                      chunk=chunk, api_calls=budget.calls, points=budget.spent)
             outcome.unfinished = chunk
+            break
+        except PassStopped as e:
+            log_event(logger, "values_pass.stopped", level=logging.WARNING, connector_id=connector_id, chunk=chunk,
+                      reason=e.reason, api_calls=budget.calls, points=budget.spent)
+            outcome.unfinished, outcome.stopped = chunk, e.reason
             break
         except Exception as e:
             error_class.log_failure(log, "values_pass.failed", e, include_error_text=False, connector_id=connector_id,
-                                    chunk=chunk, api_calls=outcome.api_calls)
+                                    chunk=chunk, api_calls=budget.calls)
             outcome.unfinished = chunk
             break
+        finally:
+            outcome.api_calls, outcome.points = budget.calls, budget.spent
         outcome.finished.append(chunk)
     if complete and outcome.finished:
         read = {d.key for chunk in outcome.finished for d in chunks[chunk]}
         await _promote(config, org_id, connector_id, read, outcome, log)
     log_event(logger, "values_pass.run.end", connector_id=connector_id, finished=len(outcome.finished),
-              unfinished=outcome.unfinished, api_calls=outcome.api_calls, promoted=outcome.promoted,
+              unfinished=outcome.unfinished, api_calls=outcome.api_calls, points=outcome.points,
+              promoted=outcome.promoted,
               ms=int((time.monotonic() - started) * 1000))
     return outcome
 

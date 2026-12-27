@@ -9,17 +9,27 @@ import logging
 from array import array
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.config.constants.arangodb import Connectors, OriginTypes
+from app.connectors.core.attributes.values_passes import (
+    MAX_VALUE_PASS_POINTS,
+    PassBudget,
+    PassBudgetSpent,
+    PassStopped,
+)
 from app.connectors.sources.atlassian.core.read_outcome import JiraReadError
 from app.connectors.sources.atlassian.jira.custom_attributes import (
     MAX_FETCHED_ATTRIBUTES,
 )
 from app.connectors.sources.atlassian.jira_cloud import connector as jira_module
-from app.connectors.sources.atlassian.jira_cloud.connector import ValuesPageUnreadable
+from app.connectors.sources.atlassian.jira_cloud.connector import (
+    VALUES_PASS_PAGE_SIZE,
+    ValuesPageUnreadable,
+    quota_running_low,
+)
 from app.models import entities
 from app.models.entities import RecordType, TicketRecord
 from app.modules.attributes import coverage as cov
@@ -364,46 +374,197 @@ async def test_the_issue_search_asks_for_chunk_one_and_the_later_chunk_keeps_its
     assert again["conn-jira-cov/customfield_10001"] == 2
 
 
+def _bulk(status: int, issues: list | None = None, errors: list | None = None,
+          headers: dict[str, str] | None = None) -> Any:  # noqa: ANN401
+    body = {} if status != 200 else {"issues": issues or [], "issueErrors": errors or []}
+    response = _make_mock_response(status, body)
+    response.headers = headers or {}
+    return response
+
+
+def _issue(issue_id: str, **fields: Any) -> dict[str, Any]:  # noqa: ANN401
+    return {"id": issue_id, "fields": {"updated": "2024-01-20T00:00:00.000+0000", **fields}}
+
+
+async def _values_page(ids: list[int], *answers: Any, points: int = MAX_VALUE_PASS_POINTS) -> Any:  # noqa: ANN401
+    """A wide connector's values page fetcher over ``ids``, bulkfetch answering ``answers`` in turn, every id stored."""
+    connector = await _wide_connector()
+    later = [d for d in connector._attribute_definitions if d.values_chunk == 2]
+    connector.data_source.bulk_fetch_issues = AsyncMock(side_effect=list(answers))
+    graph = connector.data_entities_processor.data_store_provider.graph_provider
+
+    async def stored(_: str, external_ids: list[str]) -> dict[str, Any]:
+        return {e: SimpleNamespace(id=f"rec-{e}") for e in external_ids}
+
+    graph.get_records_by_connector_external_ids = AsyncMock(side_effect=stored)
+    budget = PassBudget(points)
+    return connector, later, budget, connector._values_page_fetcher(array("q", ids), later, budget)
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("claims_on")
 async def test_a_values_pass_page_asks_jira_for_its_chunks_fields_of_the_issues_the_sync_wrote() -> None:
     connector = await _wide_connector()
     await connector._write_values_chunk_one([_issue_ticket("10001"), _issue_ticket("10002"), _issue_ticket("10003")])
     assert list(connector._values_pass_ids) == [10001, 10002, 10003]
-    later = [d for d in connector._attribute_definitions if d.values_chunk == 2]
+    connector, later, budget, fetch = await _values_page(list(connector._values_pass_ids), None)
     field_id = later[0].key.rsplit("/", 1)[1]
-    connector._search_issues_with_retry = AsyncMock(return_value=_make_mock_response(200, {"issues": [
-        {"id": "10001", "fields": {"updated": "2024-01-20T00:00:00.000+0000", field_id: 3}},
-        {"id": "10003", "fields": {"updated": "2024-01-20T00:00:00.000+0000"}},
+    connector.data_source.bulk_fetch_issues.side_effect = [_bulk(200, [
+        _issue("10001", **{field_id: 3}), _issue("10003"),
         {"id": "10002", "fields": {}},  # no version to stamp: not written
-    ]}))
-    stored = {"10001": SimpleNamespace(id="rec-10001"), "10002": SimpleNamespace(id="rec-10002"),
-              "10003": SimpleNamespace(id="rec-10003")}
-    graph = connector.data_entities_processor.data_store_provider.graph_provider
-    graph.get_records_by_connector_external_ids = AsyncMock(return_value=stored)
-    fetch = connector._values_page_fetcher(connector._values_pass_ids, later)
+    ])]
     reads, cursor = await fetch(None)
     assert cursor is None
-    kwargs = connector._search_issues_with_retry.await_args.kwargs
-    assert kwargs["jql"] == "id in (10001,10002,10003) ORDER BY id ASC"
+    kwargs = connector.data_source.bulk_fetch_issues.await_args.kwargs
+    assert kwargs["issueIdsOrKeys"] == ["10001", "10002", "10003"]
     assert set(kwargs["fields"]) == {d.key.rsplit("/", 1)[1] for d in later} | {"updated"}
     assert [(r.record_id, dict(r.values), r.read_at) for r in reads] == [
         ("rec-10001", {later[0].key: 3}, READ_AT), ("rec-10003", {}, READ_AT)]
+    assert (budget.calls, budget.spent) == (1, 4), "one point a call and one an issue returned"
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("claims_on")
-async def test_a_partial_or_failed_values_page_raises_and_is_never_read_as_empty() -> None:
-    connector = await _wide_connector()
-    later = [d for d in connector._attribute_definitions if d.values_chunk == 2]
-    fetch = connector._values_page_fetcher(array("q", [10001]), later)
-    connector._search_issues_with_retry = AsyncMock(return_value=_make_mock_response(200, {
-        "issues": [], "warnings": ["truncated"]}))
+async def test_a_values_page_follows_its_cursor_through_every_id() -> None:
+    ids = list(range(10001, 10001 + VALUES_PASS_PAGE_SIZE + 2))
+    _, _, budget, fetch = await _values_page(ids, _bulk(200, [_issue(str(i)) for i in ids[:VALUES_PASS_PAGE_SIZE]]),
+                                              _bulk(200, [_issue(str(i)) for i in ids[VALUES_PASS_PAGE_SIZE:]]))
+    first, cursor = await fetch(None)
+    assert (len(first), cursor) == (VALUES_PASS_PAGE_SIZE, str(VALUES_PASS_PAGE_SIZE))
+    rest, cursor = await fetch(cursor)
+    assert (len(rest), cursor) == (2, None)
+    assert budget.spent == (1 + VALUES_PASS_PAGE_SIZE) + (1 + 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_ids_jira_could_not_return_are_asked_for_again_and_the_page_is_done_once_answered() -> None:
+    connector, _, budget, fetch = await _values_page(
+        [10001, 10002, 10003],
+        _bulk(200, [_issue("10001")], errors=[{"id": "10002", "errorMessage": "payload"},
+                                              {"id": "10003", "errorMessage": "retry"}]),
+        _bulk(200, [_issue("10002"), _issue("10003")]))
+    reads, cursor = await fetch(None)
+    assert ({r.record_id for r in reads}, cursor) == ({"rec-10001", "rec-10002", "rec-10003"}, None)
+    asked = [c.kwargs["issueIdsOrKeys"] for c in connector.data_source.bulk_fetch_issues.await_args_list]
+    assert asked == [["10001", "10002", "10003"], ["10002", "10003"]], "only the ids left unanswered"
+    assert budget.spent == (1 + 1) + (1 + 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_a_page_with_ids_still_unanswered_raises_and_is_never_read_as_complete() -> None:
+    _, _, _, fetch = await _values_page(
+        [10001, 10002], _bulk(200, [_issue("10001")], errors=[{"id": "10002", "errorMessage": "payload"}]),
+        _bulk(200, [], errors=[{"id": "10002", "errorMessage": "payload"}]))
     with pytest.raises(ValuesPageUnreadable):
         await fetch(None)
-    connector._search_issues_with_retry = AsyncMock(return_value=_make_mock_response(503, {}))
+    _, _, _, fetch = await _values_page([10001], _bulk(200, [], errors=[{"errorMessage": "no id"}]))
+    with pytest.raises(ValuesPageUnreadable):
+        await fetch(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_an_id_in_neither_issues_nor_errors_is_gone_by_jiras_documented_sign_and_not_written() -> None:
+    # bulkfetch: "Issues which aren't found or that the user doesn't have permission to view won't be returned in
+    # this list" (issueErrors), nor in issues.
+    connector, _, _, fetch = await _values_page([10001, 10002], _bulk(200, [_issue("10001")]))
+    reads, cursor = await fetch(None)
+    assert ([r.record_id for r in reads], cursor) == (["rec-10001"], None)
+    assert connector.data_source.bulk_fetch_issues.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_a_failed_or_unreadable_values_page_raises_and_is_never_read_as_empty() -> None:
+    _, _, _, fetch = await _values_page([10001], _bulk(400))
     with pytest.raises(JiraReadError):
         await fetch(None)
+    response = _make_mock_response(200, {"warnings": []})
+    response.headers = {}
+    _, _, _, fetch = await _values_page([10001], response)
+    with pytest.raises(ValuesPageUnreadable):
+        await fetch(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize(("status", "reason", "stopped"), [
+    (429, "jira-quota-global-based", "quota"), (429, "jira-quota-tenant-based", "quota"),
+    (429, "jira-burst-based", "throttled"), (503, None, "throttled")])
+async def test_a_throttled_values_page_stops_the_passes_and_is_never_retried(
+        monkeypatch: pytest.MonkeyPatch, status: int, reason: str | None, stopped: str) -> None:
+    sleep = AsyncMock()
+    monkeypatch.setattr(jira_module.asyncio, "sleep", sleep)
+    headers = {"Retry-After": "1847", **({"RateLimit-Reason": reason} if reason else {})}
+    connector, _, budget, fetch = await _values_page([10001], _bulk(status, headers=headers),
+                                                     _bulk(200, [_issue("10001")]))
+    with pytest.raises(PassStopped) as raised:
+        await fetch(None)
+    assert raised.value.reason == stopped
+    assert connector.data_source.bulk_fetch_issues.await_count == 1
+    sleep.assert_not_awaited()
+    assert budget.calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_the_syncs_own_calls_still_wait_out_a_429() -> None:
+    connector = await _wide_connector()
+    call = AsyncMock(side_effect=[_bulk(429, headers={"Retry-After": "0"}), _bulk(200, [])])
+    response = await connector._call_with_retry(call, ctx="test")
+    assert (response.status, call.await_count) == (200, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_a_quota_running_low_writes_the_page_in_hand_and_makes_no_further_call() -> None:
+    ids = list(range(10001, 10001 + VALUES_PASS_PAGE_SIZE + 1))
+    low = {"RateLimit-Policy": '"global-app-quota";q=65000;w=3600', "RateLimit": '"global-app-quota";r=11000;t=600'}
+    connector, _, _, fetch = await _values_page(
+        ids, _bulk(200, [_issue(str(i)) for i in ids[:VALUES_PASS_PAGE_SIZE]], headers=low))
+    reads, cursor = await fetch(None)
+    assert len(reads) == VALUES_PASS_PAGE_SIZE and cursor is not None
+    with pytest.raises(PassStopped) as raised:
+        await fetch(cursor)
+    assert raised.value.reason == "quota_low"
+    assert connector.data_source.bulk_fetch_issues.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_a_page_that_could_overrun_the_points_budget_is_never_asked_for() -> None:
+    connector, _, _, fetch = await _values_page([10001, 10002], _bulk(200, []), points=2)
+    with pytest.raises(PassBudgetSpent):
+        await fetch(None)
+    assert connector.data_source.bulk_fetch_issues.await_count == 0
+
+
+@pytest.mark.parametrize(("headers", "low"), [
+    ({}, False),
+    ({"X-RateLimit-NearLimit": "true"}, True),
+    ({"x-ratelimit-nearlimit": "false"}, False),
+    ({"RateLimit-Policy": '"global-app-quota";q=65000;w=3600', "RateLimit": '"global-app-quota";t=3200'}, False),
+    ({"RateLimit-Policy": '"global-app-quota";q=65000;w=3600', "RateLimit": '"global-app-quota";r=20000;t=600'},
+     False),
+    ({"RateLimit-Policy": '"global-app-quota";q=65000;w=3600', "RateLimit": '"global-app-quota";r=11000;t=600'},
+     True),
+    ({"Beta-RateLimit-Policy": '"tenant-app-quota";q=500000;w=3600', "Beta-RateLimit": '"tenant-app-quota";r=100;t=9'},
+     True),
+    # The per-second burst policy is not the hourly quota.
+    ({"Beta-RateLimit-Policy": '"global-app-quota";q=65000;w=3600,"jira-burst-based";q=100;w=1',
+      "Beta-RateLimit": '"global-app-quota";t=200,"jira-burst-based";r=1;t=1'}, False),
+    # The docs define these as the per-second request rate on a normal answer.
+    ({"X-RateLimit-Limit": "100", "X-RateLimit-Remaining": "1"}, False),
+    ({"RateLimit": '"global-app-quota";r=oops'}, False),
+])
+def test_quota_running_low_reads_jiras_rate_limit_headers(headers: dict[str, str], low: bool) -> None:
+    assert quota_running_low(headers) is low
+
+
+def test_quota_running_low_reads_no_headers_as_plenty() -> None:
+    assert quota_running_low(MagicMock()) is False and quota_running_low(None) is False
 
 
 @pytest.mark.asyncio
