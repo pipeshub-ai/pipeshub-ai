@@ -201,7 +201,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const over = { sourcesRead: NONE, sourcesGiven: { ...FROM_1, readCut: true } }
     expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(UNNAMED)
     expect(await verdict(DANA, settled('rec-1'), over)).to.equal(undefined)
-    const told = async (known: Readable) => (await view(CAROL, known, ask(1), answer(2, over)))[1].content
+    const told = async (known: Readable) => (await view(CAROL, known, ask(1), answer(2, over)))[1]!.content
     expect(await told(settled('rec-1'))).to.equal("Only the person who asked can see this answer, because its sources aren't known.")
     expect(await told(settled())).to.contain("it used a source you don't have access to")
   })
@@ -211,9 +211,9 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const card = { ...answer(2, { content: 'search_mail' }), messageType: 'tool_call' }
     const seen = async (who: string) => (await view(who, settled('rec-1'), ask(1), card, answer(3, { ...over, requestedBy: CAROL }))) as unknown as Array<{ content: string; answerHidden?: unknown }>
     const danas = await seen(DANA)
-    expect(danas[2].answerHidden).to.deep.equal(UNNAMED)
-    expect(danas[1].answerHidden).to.deep.equal(UNNAMED)
-    expect(danas[1].content).to.equal("This step is hidden because the sources of an answer in the same turn aren't known.")
+    expect(danas[2]!.answerHidden).to.deep.equal(UNNAMED)
+    expect(danas[1]!.answerHidden).to.deep.equal(UNNAMED)
+    expect(danas[1]!.content).to.equal("This step is hidden because the sources of an answer in the same turn aren't known.")
   })
 
   it('more than could be kept: its asker reads it while the earlier answers of the chat show; nobody else does', async () => {
