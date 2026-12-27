@@ -23120,7 +23120,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         rows = await self.client.execute_query(
             f"""
             OPTIONAL MATCH (:{label} {{id: $from_id, orgId: $org_id}})-[:{entity_rel}]-(o)
-            WITH DISTINCT o ORDER BY o.id LIMIT $limit
+            // The limit comes before the order, or each batch would read every neighbour that is left.
+            WITH DISTINCT o LIMIT $limit
+            WITH o ORDER BY o.id
             SET o.orgId = o.orgId
             WITH collect(o) AS others
             MATCH (x:{label}) WHERE x.id IN [$from_id, $into_id] AND x.orgId = $org_id
@@ -23134,7 +23136,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             CALL {{
                 WITH others, p, into, ok
                 WITH others, p, into WHERE ok
-                MATCH (p)-[r:{entity_rel}]-(o) WHERE o IN others
+                UNWIND others AS o
+                MATCH (p)-[r:{entity_rel}]-(o)
                 WITH DISTINCT p, into, r LIMIT $limit
                 WITH r, CASE WHEN startNode(r) = p THEN into ELSE startNode(r) END AS a,
                         CASE WHEN endNode(r) = p THEN into ELSE endNode(r) END AS b

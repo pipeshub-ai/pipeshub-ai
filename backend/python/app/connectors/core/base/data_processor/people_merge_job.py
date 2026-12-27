@@ -98,14 +98,19 @@ def _survivor(rows: list[dict[str, Any]], key: str) -> dict[str, Any]:
 
 async def _merge_group(
     graph: IGraphDBProvider, org_id: str, namespace: str, source_id: str, connector_ids: list[str], run: MergeRun,
-    met_under: str,
+    met_under: str, met: dict[str, Any],
 ) -> bool:
     """Whether the group was this connector's to handle: a group with legacy nodes under several connectors is
-    handled when met under the first of them, so a run tries (and logs) it once."""
+    handled when met under the first of them, so a run tries (and logs) it once. ``met`` is the person the page gave."""
     key = f"{namespace}:{source_id}"
     legacy = {legacy_source_key(cid, source_id): cid for cid in connector_ids}
     rows = await graph.get_people_by_source_keys(org_id, [key, *legacy])
-    if min((legacy[str(r.get("sourceKey"))] for r in rows if str(r.get("sourceKey")) in legacy), default=met_under) != met_under:
+    # PostgreSQL answers one person per key. A second holder of a key is folded when the page meets it, whichever connector it
+    # is under; with nobody left under its key, it was folded or re-keyed since the page was read.
+    unseen = all(r["id"] != met["id"] for r in rows) and any(r.get("sourceKey") == met.get("sourceKey") for r in rows)
+    if unseen:
+        rows = [*rows, met]
+    elif min((legacy[str(r.get("sourceKey"))] for r in rows if str(r.get("sourceKey")) in legacy), default=met_under) != met_under:
         return False
     if not rows:
         return True
@@ -170,7 +175,7 @@ async def _phase_one(
             if not source_id:
                 continue
             try:
-                await _merge_group(graph, org_id, namespace, source_id, connector_ids, run, cid)
+                await _merge_group(graph, org_id, namespace, source_id, connector_ids, run, cid, row)
             except Exception as exc:
                 run.failed += 1
                 error_class.log_failure(logger, "people_merge.group_failed", exc, include_error_text=False,

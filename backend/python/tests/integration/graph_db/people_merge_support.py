@@ -429,7 +429,17 @@ async def check_concurrent_writers(store: Store, monkeypatch: pytest.MonkeyPatch
     assert await store.dangling(g, org) == 0
 
 
-async def check_a_sync_and_a_drain_on_the_same_records(store: Store, monkeypatch: pytest.MonkeyPatch) -> tuple[int, Any]:
+async def meets_the_open_transaction(task: asyncio.Task[Any], blocked: Callable[[], Awaitable[int]], under_way: Callable[[], bool] = lambda: True) -> None:
+    """Return while the caller's transaction is still open and ``task`` has met it: it waits for a lock (``blocked``, once the
+    call under test is ``under_way``), or it has ended, refused or past the records held. Fails when neither happens."""
+    async with asyncio.timeout(20):
+        while not task.done() and not (under_way() and await blocked()):
+            await asyncio.sleep(0.05)
+
+
+async def check_a_sync_and_a_drain_on_the_same_records(
+    store: Store, monkeypatch: pytest.MonkeyPatch, blocked: Callable[[], Awaitable[int]],
+) -> tuple[int, Any]:
     """A sync's transaction saves r2, writes the person's name, then saves r1, while a drain that moves r1 to r3 is under
     way, so each may hold what the other waits for. Whichever the store ends is run again, the sync by the retry its save methods carry, and every
     record names the account once. Returns how often the sync ran and what the drain answered."""
@@ -460,7 +470,7 @@ async def check_a_sync_and_a_drain_on_the_same_records(store: Store, monkeypatch
                         await tx.batch_update_nodes([{"id": k["pJ"], "fullName": "Ann"}], C.PEOPLE.value)
                     if not drains:
                         drains.append(asyncio.create_task(g.move_merged_person_relations(org, k["pC"], k["pJ"], limit=10)))
-                        await asyncio.wait(drains, timeout=1)
+                        await meets_the_open_transaction(drains[0], blocked)
 
     await Sync().save()
     (moved,) = await asyncio.gather(*drains, return_exceptions=True)
@@ -472,7 +482,9 @@ async def check_a_sync_and_a_drain_on_the_same_records(store: Store, monkeypatch
     return len(runs), moved
 
 
-async def check_a_save_that_names_a_folded_person_is_moved_later(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+async def check_a_save_that_names_a_folded_person_is_moved_later(
+    store: Store, monkeypatch: pytest.MonkeyPatch, blocked: Callable[[], Awaitable[int]],
+) -> None:
     """A save writes a link to a folded person by an id it read before the fold, and commits after a merge run started. The
     grace keeps that person meanwhile, the next run moves the link, and only then is the person deleted."""
     g, org = store.graph, store.org
@@ -485,8 +497,10 @@ async def check_a_save_that_names_a_folded_person_is_moved_later(store: Store, m
             k["r1"], [C.USERS.value, C.PEOPLE.value], "INFERRED",
             [{"_from": f"{C.RECORDS.value}/{k['r1']}", "_to": f"{C.PEOPLE.value}/{k['pC']}", "edgeType": "ASSIGNED_TO",
               "origin": "INFERRED", "source": k["conf"], "createdAtTimestamp": 1, "updatedAtTimestamp": 1}])
-        running = asyncio.create_task(merge(store))
-        await asyncio.wait([running], timeout=1)
+        counting = Counting(g)
+        running = asyncio.create_task(merge_namespace_people(counting, org, NS))
+        await meets_the_open_transaction(running, blocked, lambda: "move_merged_person_relations" in counting.calls)
+    assert "move_merged_person_relations" in counting.calls
     assert (await running).deleted == 0
     assert set(await store.persons(g, org)) == {k["pJ"], k["pC"]}
     no_grace(monkeypatch)
@@ -597,6 +611,23 @@ async def check_a_blocked_group_is_not_rewritten(store: Store, monkeypatch: pyte
     first = await store.persons(store.graph, store.org)
     await merge(store)
     assert await store.persons(store.graph, store.org) == first
+
+
+async def check_second_holders_of_a_legacy_key_fold(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two people under one legacy key, the one with the lower id kept for its email as the namespace's own is: the other
+    folds, under the first connector and under a later one, also when a page ends between the two."""
+    no_grace(monkeypatch)
+    monkeypatch.setattr(job, "MERGE_PAGE", 1)
+    g, org = store.graph, store.org
+    k = await seed_apps(g, org)
+    await add_people(g, k, {
+        "pN": (f"{NS}:acc-22", 1, "n@example.com"), "pC": (f"{k['jira']}:acc-22", 2, "c@example.com"),
+        "pJ": (f"{k['jira']}:acc-22", 3, None), "pD": (f"{k['conf']}:acc-22", 4, "d@example.com"), "pL": (f"{k['conf']}:acc-22", 5, None)}, org)
+    await name(g, [("r1", "pJ", "ASSIGNED_TO"), ("r2", "pL", "ASSIGNED_TO"), ("r3", "pC", "ASSIGNED_TO")], k)
+    run = await merge(store)
+    assert (run.folded, run.deleted, run.blocked, run.failed, run.complete) == (2, 2, 0, 0, True)
+    assert set(await store.persons(g, org)) == {k["pN"], k["pC"], k["pD"]}
+    assert sorted(await store.edges(g, org)) == [(k["r1"], "ASSIGNED_TO", k["pN"]), (k["r2"], "ASSIGNED_TO", k["pN"]), (k["r3"], "ASSIGNED_TO", k["pC"])]
 
 
 async def check_repoint_is_paged(store: Store) -> None:

@@ -169,11 +169,13 @@ async def _hold(graph: Any, org: str, folded: str) -> AsyncIterator[None]:  # no
         await task
 
 
+async def _blocked(graph: Any) -> int:  # noqa: ANN401
+    return int(await graph._q(lambda tx: tx.fetchval(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0"), None))
+
+
 async def _together(graph: Any, org: str, folded: str, actors: list[Any]) -> list[Any]:  # noqa: ANN401
-    async def blocked() -> int:
-        return int(await graph._q(lambda tx: tx.fetchval(
-            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0"), None))
-    return await cases.held_together(_hold(graph, org, folded), blocked, actors)
+    return await cases.held_together(_hold(graph, org, folded), lambda: _blocked(graph), actors)
 
 
 @pytest.mark.parametrize(("first", "second"), cases.CONCURRENT)
@@ -185,13 +187,13 @@ async def test_two_writers_on_a_folded_node_leave_one_edge_per_record(
 
 async def test_a_sync_and_a_drain_on_the_same_records_lose_nobody(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
     """The drain never waits for a record while it holds one, so neither side is ended here."""
-    runs, moved = await cases.check_a_sync_and_a_drain_on_the_same_records(store, monkeypatch)
+    runs, moved = await cases.check_a_sync_and_a_drain_on_the_same_records(store, monkeypatch, lambda: _blocked(store.graph))
     assert runs == 1
     assert isinstance(moved, int), repr(moved)
 
 
 async def test_a_save_that_names_a_folded_person_is_moved_later(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
-    await cases.check_a_save_that_names_a_folded_person_is_moved_later(store, monkeypatch)
+    await cases.check_a_save_that_names_a_folded_person_is_moved_later(store, monkeypatch, lambda: _blocked(store.graph))
 
 
 async def test_a_run_passes_over_records_a_writer_holds(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -269,6 +271,10 @@ async def test_two_holders_of_one_key_are_never_folded_wrongly(store: cases.Stor
             (k[r], "ASSIGNED_TO", p) for r, p in (("r1", k["pJ"]), ("r2", k["pN"]), ("r3", k["pC"]), ("r4", one), ("r5", one)))
     # Settled: the second run asked for the blocked group alone, once.
     assert counting.calls.count("mark_people_merged") == 1
+
+
+async def test_the_second_holder_of_a_legacy_key_folds_when_the_first_is_kept(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_second_holders_of_a_legacy_key_fold(store, monkeypatch)
 
 
 async def test_the_merge_methods_fold_only_people_of_the_org_that_hold_no_access(store: cases.Store) -> None:

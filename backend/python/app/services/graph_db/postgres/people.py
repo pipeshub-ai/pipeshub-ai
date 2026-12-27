@@ -123,7 +123,8 @@ class PeopleMixin(IdentityMixin):
     async def get_people_by_source_key_range(self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500) -> list[dict[str, Any]]:
         """See ``IGraphDBProvider.get_people_by_source_key_range``. Not a range seek here: the ``nodes_person_source_key`` index follows the
         database's collation, under which a key prefix is not one range, so this reads the org's persons through the index's org column and
-        filters by prefix (a background job's page; a seek needs a "C"-collated index, a migration of its own)."""
+        filters by prefix (a background job's page; a seek needs a "C"-collated index, a migration of its own). Nothing in the store keeps a key to
+        one person, so a page ends with every holder of its last key: the next one starts after that key."""
         self._require_org(org_id)
         if not prefix:
             raise ValueError("a source key range needs a prefix")
@@ -131,13 +132,14 @@ class PeopleMixin(IdentityMixin):
                 n.doc->'createdAtTimestamp' AS "createdAtTimestamp", n.doc->'updatedAtTimestamp' AS "updatedAtTimestamp"
             FROM graph.nodes n
             WHERE n.org_id = $1 AND n.coll = 'person' AND starts_with(n.doc->>'sourceKey', $2) AND (n.doc->>'sourceKey') COLLATE "C" > $3
-            ORDER BY (n.doc->>'sourceKey') COLLATE "C" LIMIT $4""", [current_org_id(), prefix, max(after_key or "", prefix), max(1, limit)], None)
+            ORDER BY (n.doc->>'sourceKey') COLLATE "C" FETCH FIRST ($4::bigint) ROWS WITH TIES""", [current_org_id(), prefix, max(after_key or "", prefix), max(1, limit)], None)
         return [self._person_row(r) for r in rows]
 
     async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
         """See ``IGraphDBProvider.get_people_by_source_keys``: each key through the vetted read of graph_0006, which seeks
         ``nodes_person_source_key``; a condition on the key in a statement of its own reads every person of the org under row security. A key names
-        one person (``upsert_person_by_source_key`` creates under the key's lock)."""
+        one person (``upsert_person_by_source_key`` creates under the key's lock); of two written past that lock the lowest id is answered, and the
+        merge job adds the one its page met."""
         self._require_org(org_id)
         keys = sorted({k for k in source_keys if k})
         if not keys:

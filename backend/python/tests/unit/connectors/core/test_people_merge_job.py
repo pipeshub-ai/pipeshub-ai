@@ -107,6 +107,32 @@ async def test_a_node_with_an_email_survives_and_is_never_folded() -> None:
     assert graph.people["n"]["sourceKey"] == "jira2:acc-1"       # another email: left as it is
 
 
+class _OnePerKey(_Graph):
+    """A lookup by key answers its lowest id, as on PostgreSQL."""
+
+    async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict]:
+        first: dict[str, dict] = {}
+        for row in await super().get_people_by_source_keys(org_id, source_keys):
+            first.setdefault(row["sourceKey"], row)
+        return list(first.values())
+
+
+async def test_the_second_holder_of_a_key_folds_when_the_first_is_kept() -> None:
+    graph = _OnePerKey({"z": ("atlassian-cloud:acc-1", 1, "z@example.com"), "a": ("conf:acc-1", 2, "a@example.com"),
+                        "b": ("conf:acc-1", 3), "c": ("jira:acc-1", 4, "c@example.com"), "d": ("jira:acc-1", 5)}, APPS)
+    run = await merge_namespace_people(graph, "org", "atlassian-cloud")
+    assert graph.marks == [("z", ["b"], "atlassian-cloud:acc-1"), ("z", ["d"], "atlassian-cloud:acc-1")]
+    assert (run.folded, run.blocked, run.failed) == (2, 0, 0)
+
+
+async def test_a_holder_folded_since_its_page_was_read_is_not_tried_again() -> None:
+    """The first of the two folds both; the page still names the second under its old key."""
+    graph = _Graph({"z": ("atlassian-cloud:acc-1", 1), "a": ("conf:acc-1", 2), "b": ("conf:acc-1", 3)}, APPS)
+    run = await merge_namespace_people(graph, "org", "atlassian-cloud")
+    assert graph.marks == [("z", ["a", "b"], "atlassian-cloud:acc-1")]
+    assert (run.folded, run.blocked) == (2, 0)
+
+
 async def test_an_account_id_with_a_colon_is_one_account() -> None:
     graph = _Graph({"a": ("jira:557058:abc", 1), "b": ("conf:557058:abc", 2), "c": ("conf:557058:abd", 2)}, APPS)
     await merge_namespace_people(graph, "org", "atlassian-cloud")
