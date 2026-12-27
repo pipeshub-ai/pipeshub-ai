@@ -3952,6 +3952,8 @@ class EventProcessor:
                         plan.route is CodeFileRoute.TEXT and not is_document_name(record_name)
                     ):
                         # The service would read source with no grammar as Markdown, and download pictures its text mentions.
+                        if is_clearable_parse_note(doc.get(INDEXING_NOTE_FIELD)):
+                            self.stale_fallback_notes[record_id] = doc  # an in-process run, as below
                         async for event in self.processor.process_code_document(
                             recordName=record_name,
                             recordId=record_id,
