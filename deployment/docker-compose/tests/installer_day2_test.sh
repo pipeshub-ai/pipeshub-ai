@@ -1146,7 +1146,7 @@ refute "and by a container that is never started" "$(cat "$DOCKER_LOG")" "docker
 reader=pxh-day2-test-store-record-reader
 check "without filling an empty volume" "$(grep '^docker create' "$DOCKER_LOG")" "pxh-day2-test_pipeshub_data:/data:ro,nocopy"
 check_exact "one left by a stopped run is removed, then this one" \
-  "$(grep -E "^docker (rm -v|create --name) $reader" "$DOCKER_LOG" | head -3 | awk '{print $2}' | tr '\n' ' ')" "rm create rm "
+  "$(grep -E "^docker (rm -v|create --name) $reader" "$DOCKER_LOG" | awk 'NR <= 3 {printf "%s ", $2}')" "rm create rm "
 etcd_install killed "$KEPT" redis; KILL_READ=1 NO_APP=1 on_etcd --upgrade --yes
 check_exact "a read stopped by a signal removes its container" \
   "$(sed -n "/^docker cp $reader/,\$p" "$DOCKER_LOG" | grep -c "^docker rm -v $reader" | sed 's/^[1-9].*/removed/')" removed
@@ -1226,6 +1226,8 @@ for n in _le_n SECONDS OPTIND RANDOM HEALTH_WAIT_SECS QDRANT_STEP_READY_SECS SAN
   env_case "number-$n" "$n='$bad'" 'AFTER=1'; on_etcd --upgrade --yes
   check_exact "$n set to a command runs nothing and stops nothing" "$rc $(ran)" "0 "
 done
+env_case posix 'POSIXLY_CORRECT=1' 'AFTER=1'; on_etcd --upgrade --yes
+check_exact "POSIXLY_CORRECT does not change the bash that runs the installer" "$rc" 0
 env_case number-said "HEALTH_WAIT_SECS=900s"; on_etcd --upgrade --yes
 check "a setting that is not a number is said, with its line" "$rc $out" "HEALTH_WAIT_SECS is not a whole number"
 hostile_loader() { local n; for n in $used; do printf "%s='BASH_VERSINFO[\$(touch %s.%s)0]'\n" "$n" "$m" "$n"; done; printf "BASH_ENV='\$(touch %s.bashenv)'\n" "$m"; }

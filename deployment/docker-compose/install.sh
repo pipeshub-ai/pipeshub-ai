@@ -95,7 +95,7 @@ _ENV_LOADER_NAMES=" _ea_filter _ea_project _ed_c _ed_out _ed_s _ee_colon _ee_def
 _ENV_CONTROL _ENV_FILE_VALUES _ENV_KEPT _ENV_LOADER_NAMES _ENV_NUMBERS _ENV_OWN_KEYS _ENV_PLAIN_BAD _ENV_REF \
 _ENV_REF_BRACED _ENV_REF_DEFAULT _ENV_SEEN _ENV_SHELL_NAMES _ENV_SWITCHES _ENV_TILDE _ENV_UNQUOTED _env_value \
 _ENV_WIDE_BLANKS _le_at _le_blank _le_body _le_export _le_file _le_head _le_key _le_line _le_mode _le_more _le_n \
-_le_quote _le_rest _le_tail _le_why _name BASH_ENV BASH_REMATCH ENV IFS LC_ALL "
+_le_quote _le_rest _le_tail _le_why _name BASH_ENV BASH_REMATCH ENV IFS LC_ALL POSIXLY_CORRECT "
 # Settings used as numbers, and bash's integers, which run what an assigned expression holds: a[$(command)] is one. A
 # line that is not a whole number is not assigned either.
 _ENV_NUMBERS=" ENGINES_DOCTOR_WAIT_SECS HEALTH_WAIT_SECS QDRANT_STEP_READY_SECS SANDBOX_BROKER_WAIT_SECS HISTCMD \
