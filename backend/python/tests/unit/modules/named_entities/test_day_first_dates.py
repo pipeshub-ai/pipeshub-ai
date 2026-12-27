@@ -264,6 +264,7 @@ def test_the_day_a_quoted_mail_was_sent_does_not_settle_the_reply_above_it(quote
     "Il contratto decorre dal 07/03/2026.\n\nFrom: John Smith\nSent: 26/08/2026 10:00\nSubject:\n\nConsegna 08/26/2026.",
     "Il contratto decorre dal 07/03/2026.\n\n**From:**\n\nJohn Smith\n\n**Sent:**\n\n26/08/2026\n\n**Subject:**\n\nConsegna 08/26/2026.",
     "Il contratto decorre dal 07/03/2026.\n\n**From:**\n\nJohn Smith\n\n**Sent:**\n\n26/08/2026\n\n**Subject:**\n\nConsegna 08/26/2026.\n\nCan we meet?",
+    "Il contratto decorre dal 07/03/2026.\n\n**From:** John Smith\n**Sent:** 26/08/2026\n**Subject:**\nConsegna 08/26/2026.\n\nCan we meet?",
     # Nor does a header take a labelled line of the text below it.
     "Il contratto decorre dal 07/03/2026.\n\nFrom: John Smith\nTo: Anna Rossi\n\nConsegna: 08/26/2026",
 ])
