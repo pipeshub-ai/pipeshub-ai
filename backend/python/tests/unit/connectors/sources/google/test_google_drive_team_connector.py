@@ -64,6 +64,9 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
+from app.connectors.core.base.data_processor.source_accounts import (
+    SourceAccountModeUnread,
+)
 from app.connectors.core.base.data_processor import (
     data_source_entities_processor as processor_module,
 )
@@ -5640,6 +5643,27 @@ class TestReindexExternalMembership:
         dep.add_permission_to_record.assert_awaited_once()
         dep.on_updated_record_permissions.assert_not_awaited()
         assert members == ["partner@other.org"]
+
+    @pytest.mark.asyncio
+    async def test_the_drives_limits_still_apply_when_the_source_account_setting_cannot_be_read(self) -> None:
+        # Everyone the drive keeps out loses their own grant and the group its own; then it fails, for the accounts.
+        conn = self._connector()
+        conn._listed_shared_drive_ids = {"d1"}
+        dep = conn.data_entities_processor
+        dep.get_roles_on_record = AsyncMock(return_value=({"a@x.com": "READER", "b@x.com": "READER"}, {"team@x.com": "READER"}))
+        dep.delete_principal_permission_from_record = AsyncMock(side_effect=SourceAccountModeUnread("kv down"))
+        dep.delete_group_permission_from_record = AsyncMock()
+        dep.drop_withdrawn_grants = AsyncMock()
+
+        with patch.object(conn, "_drive_restrictions_of", new_callable=AsyncMock,
+                          return_value={"driveMembersOnly": True}), \
+                patch.object(conn, "_restriction_filter", new_callable=AsyncMock,
+                             return_value=(AsyncMock(return_value=[]), lambda _email: False)), \
+                pytest.raises(SourceAccountModeUnread):
+            await conn._drop_grants_the_drive_keeps_out(MagicMock(id="r1"), "d1")
+
+        assert [c.args[1] for c in dep.delete_principal_permission_from_record.await_args_list] == ["a@x.com", "b@x.com"]
+        dep.delete_group_permission_from_record.assert_awaited_once()
 
     async def _reindex_changed_content(self, conn) -> list[str]:
         members: list[str] = []

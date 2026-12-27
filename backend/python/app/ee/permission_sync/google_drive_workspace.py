@@ -28,6 +28,9 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     PERMISSION_HIERARCHY,
 )
+from app.connectors.core.base.data_processor.source_accounts import (
+    SourceAccountModeUnread,
+)
 from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 from app.connectors.sources.google.common.access_problems import (
     AccessProblem,
@@ -1142,21 +1145,23 @@ class GoogleDriveWorkspacePermissionsMixin:
         """An item whose sharing the reader cannot see keeps its stored grants, but its drive's limits still apply to
         them, as `_restriction_filter` applies them to a list read in full: a person the drive keeps out loses their
         grant, and a group or audience it keeps out loses its grant, a group being replaced by grants for those of its
-        people who pass, each with the group's stored role."""
+        people who pass, each with the group's stored role. When the source-account setting cannot be read, all of that
+        is still done, and then it raises: what the accounts hold waits for the next try."""
         if not drive_id or drive_id not in self._listed_shared_drive_ids:
             return
         if not any((await self._drive_restrictions_of(drive_id)).values()):
             return
         restrict, may_stay = await self._restriction_filter(drive_id, is_drive=False)
-        await self.data_entities_processor.drop_withdrawn_grants(
-            record.id, self.connector_id, lambda email: not may_stay(email)
-        )
+        unread: SourceAccountModeUnread | None = None
         user_roles, group_roles = await self.data_entities_processor.get_roles_on_record(record.id)
         for email in list(user_roles):
             if not may_stay(email):
-                await self.data_entities_processor.delete_principal_permission_from_record(
-                    record.id, email, self.connector_id
-                )
+                try:
+                    await self.data_entities_processor.delete_principal_permission_from_record(
+                        record.id, email, self.connector_id
+                    )
+                except SourceAccountModeUnread as e:
+                    unread = e
                 del user_roles[email]
         held = [
             Permission(external_id=group_id, email=group_id, type=PermissionType(role), entity_type=EntityType.GROUP)
@@ -1178,6 +1183,11 @@ class GoogleDriveWorkspacePermissionsMixin:
                 await self.data_entities_processor.delete_group_permission_from_record(
                     record.id, group.external_id, self.connector_id
                 )
+        if unread is not None:
+            raise unread
+        await self.data_entities_processor.drop_withdrawn_grants(
+            record.id, self.connector_id, lambda email: not may_stay(email)
+        )
 
     async def _drop_reporters_grant(
         self,
