@@ -197,6 +197,7 @@ import {
   withActiveHeir,
   withProjectsLeft,
   userDeletedEvent,
+  removedAt,
 } from '../services/user-lifecycle.service';
 import { checkOwnedSoon } from '../../projects/services/project-access-mark';
 import {
@@ -3232,16 +3233,35 @@ export class UserController {
     }
     const comingBack = deletedUsers.filter(({ _id }) => !stayRemoved.has(_id));
     const recordRestores = async (): Promise<void> => {
-      if (comingBack.length === 0) return;
-      // Another invite may have brought one back while this one waited: read the list again, theirs is a live account now.
-      const ids = new Set(comingBack.map(({ _id }) => _id));
-      const now = await users.listByEmails(
-        orgId,
-        comingBack.map((user) => user.email),
+      const changing = [...comingBack, ...pendingToPromote];
+      if (changing.length === 0) return;
+      const now = new Map(
+        (
+          await users.listByEmails(
+            orgId,
+            changing.map((user) => user.email),
+          )
+        ).map((user) => [user._id, user]),
       );
-      if (now.some((user) => !user.isDeleted && ids.has(user._id))) {
-        throw new UniqueConstraintError('An invited account is live by now');
+      // While this invite waited, another request may have restored one of them, removed them anew or made them an admin.
+      // Read the list again then: what was ended above belongs to one removal, and an undo demotes only who was no admin.
+      // A pending member removed since is no reason to: they stay removed.
+      const sameRemoval = ({ _id, deletedAt }: UserDto): boolean => {
+        const user = now.get(_id);
+        return (
+          user?.isDeleted === true &&
+          removedAt(user.deletedAt)?.getTime() ===
+            removedAt(deletedAt)?.getTime()
+        );
+      };
+      const promoted = ({ _id }: UserDto): boolean => {
+        const user = now.get(_id);
+        return !user?.isDeleted && normalizeUserRole(user?.role) === 'admin';
+      };
+      if (!comingBack.every(sameRemoval) || pendingToPromote.some(promoted)) {
+        throw new UniqueConstraintError('An invited account changed meanwhile');
       }
+      if (comingBack.length === 0) return;
       // Recorded before the accounts come back, and nothing is restored without it:
       // it ends every token issued before the restore, including any minted while
       // the deletion was still running.

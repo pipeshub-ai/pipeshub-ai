@@ -759,6 +759,21 @@ describe('License page: the subscription', () => {
     await act(async () => answerLate(reads(40)));
     await screen.findByText('40 users, billed Yearly');
     expect(link()).toBe('https://invoice.stripe.test/i/45');
+
+    // Nor does a check that starts and ends during a seat change let it be confirmed a second time.
+    let answerChange = (_: unknown) => {};
+    api.changeSeats.mockReset();
+    api.changeSeats.mockReturnValueOnce(new Promise((resolve) => (answerChange = resolve)));
+    type('Number of users', '50');
+    click('Change seats');
+    click('Change and pay');
+    const charging = (await screen.findByRole('button', { name: /Charging…/ })) as HTMLButtonElement;
+    api.subscription.mockResolvedValueOnce(reads(40));
+    await act(async () => void window.dispatchEvent(new Event('focus')));
+    expect(charging.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Change and pay' })).toBeNull();
+    await act(async () => answerChange({ paymentUrl: 'https://invoice.stripe.test/i/50' }));
+    expect(link()).toBe('https://invoice.stripe.test/i/50');
   });
 
   it('offers the page to finish an unpaid charge on, and shows the new count when the admin comes back', async () => {

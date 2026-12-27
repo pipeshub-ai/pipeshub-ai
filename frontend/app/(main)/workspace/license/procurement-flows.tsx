@@ -638,9 +638,10 @@ export function SubscriptionPanel({
   };
 
   const checkPayment = async () => {
-    setBusy('payment');
+    // The check that starts with the tab's focus leaves a seat change that is running its own state.
+    setBusy((now) => now ?? 'payment');
     await readSubscription();
-    setBusy(null);
+    setBusy((now) => (now === 'payment' ? null : now));
   };
   // Stripe's page does not lead back here, so look again when the admin returns to this tab.
   useEffect(() => {

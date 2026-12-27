@@ -345,6 +345,7 @@ describe('licence seat limit', () => {
       hasLoggedIn: boolean;
       role: string;
       kind: string;
+      deletedAt?: Date;
     };
     let rows: Row[];
     let created: string[];
@@ -571,6 +572,32 @@ describe('licence seat limit', () => {
       // A second record would end the sessions of a person who is back already.
       expect(recordMany.calledOnce).to.equal(true);
     });
+
+    for (const [change, during, expected] of [
+      ['removed anew', (u: Row) => void (u.deletedAt = new Date(2)), { ended: 2, restored: 1 }],
+      ['erased', (u: Row) => void rows.splice(rows.indexOf(u), 1), { ended: 1, restored: 0 }],
+    ] as const) {
+      it(`a person ${change} while their invite waits: it starts over from the account as it is now`, async () => {
+        await seatsFull(null, 9);
+        const gone = rows.find((u) => u.email === 'gone@example.com')!;
+        gone.deletedAt = new Date(1);
+        const limited = getSeatGuard();
+        let waited = false;
+        setSeatGuard({
+          ...limited,
+          oneAtATime: (add) => {
+            if (!waited) during(gone);
+            waited = true;
+            return limited.oneAtATime(add);
+          },
+        });
+        const result = await invite(['gone@example.com']);
+        expect(result.restored).to.equal(expected.restored);
+        // What an earlier removal left is ended for the removal that is undone, not only for the one read first.
+        expect((ProjectFileAccessService.endForRestore as sinon.SinonStub).callCount).to.equal(expected.ended);
+        expect(created).to.deep.equal(expected.restored ? [] : ['gone@example.com']);
+      });
+    }
 
     it('only an admin brings a removed person back: a member\'s invite leaves them out and says why', async () => {
       await seatsFull(null, 9);
