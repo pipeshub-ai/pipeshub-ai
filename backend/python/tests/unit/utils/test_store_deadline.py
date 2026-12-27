@@ -207,6 +207,23 @@ async def test_an_undone_block_leaves_the_units_own_limit_under_a_deadline_furth
     assert _limits(con) == [2_000, 2_000]
 
 
+@pytest.mark.parametrize("read_only", [True, False])
+async def test_a_limit_a_deadline_set_in_a_released_block_stays_in_force(read_only: bool) -> None:
+    """Nothing undoes it on the server, so the unit must not go back to the limit it had when the block began."""
+    from app.core.db import DbConfig
+    from app.core.db.uow import Tx
+
+    con = _Con()
+    tx = Tx(con, KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db")), klass="read", idempotent=True, request_id="r")  # type: ignore[arg-type]
+    tx.statement_limit_ms, tx.read_only = 5_000, read_only
+    with patch("app.utils.store_deadline.time.monotonic", lambda: 100.0), store_deadline(101.0):
+        async with tx.savepoint("s"):
+            await tx.fetch("SELECT 1")
+        assert tx.statement_limit_ms == 1_000
+        await tx.fetch("SELECT 2")
+    assert _limits(con) == [1_000]
+
+
 async def test_a_postgres_statement_outside_a_deadline_sends_nothing_more() -> None:
     from app.core.db import DbConfig
     from app.core.db.uow import Tx

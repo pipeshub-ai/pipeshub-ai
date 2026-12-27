@@ -241,6 +241,18 @@ async def test_a_deadline_nearer_than_the_units_limit_still_holds_after_an_undon
                         await tx.execute("SELECT pg_sleep(5)")
 
 
+@pytest.mark.parametrize("write", [False, True])
+async def test_a_limit_a_deadline_set_in_a_released_block_stays_in_force(env, make, write) -> None:
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(write=write, timeout_ms=20_000) as tx:
+            with store_deadline(time.monotonic() + 2):
+                async with tx.savepoint("s1"):
+                    inside = await _limit_ms(tx)
+                assert inside == tx.statement_limit_ms <= 2_000
+            assert await _limit_ms(tx) == tx.statement_limit_ms == inside      # outside the deadline nothing sets it again
+
+
 async def test_a_deadline_never_raises_a_shorter_limit_a_block_set(env, make) -> None:
     db = await make("indexing")
     with as_org(ORGS[0]):
