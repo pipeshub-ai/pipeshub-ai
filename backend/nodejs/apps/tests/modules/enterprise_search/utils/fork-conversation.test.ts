@@ -152,8 +152,8 @@ describe('copySessionUpToMessage', () => {
     const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
 
     const copy = store.messagesOf(result.conversation._id).find((m) => m.messageType === 'bot_response')
-    // An ordinary chat's answer from before its list said so: the copy says that no memory reached it.
-    expect(copy).to.deep.include({ copied: true, sourcesRead: { ...sourcesRead, memories: false }, sourcesGiven })
+    // An ordinary chat's answer from before its list said so: the copy says that no memory reached it, nor came with what it was given.
+    expect(copy).to.deep.include({ copied: true, sourcesRead: { ...sourcesRead, memories: false }, sourcesGiven: { ...sourcesGiven, memories: false } })
   })
 
   it('a citation already redacted: rows that cite or read its record, or cannot say what they read, lose their tool results', async () => {
@@ -189,6 +189,38 @@ describe('copySessionUpToMessage', () => {
     // That a memory reached it goes with the copy.
     expect(copies.find((m) => m.content === 'remembered')?.sourcesRead).to.include({ memories: true })
   })
+
+  for (const [where, between] of [['the same batch', 0], ['a later batch', 200]] as const)
+    describe(`an answer given nothing a memory reached, after one a memory reached, in ${where}`, () => {
+      const none = { recordIds: [], complete: true }
+      const chat = () => {
+        const store = new InMemoryChatStore()
+        store.install()
+        const orgId = oid()
+        const owner = oid()
+        const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Long', sessionType: 'chat' })
+        store.addMessage(source, { messageType: 'user_query', content: 'q' })
+        store.addMessage(source, { messageType: 'bot_response', content: 'remembered', sourcesRead: { ...none, memories: true }, sourcesGiven: none } as never)
+        for (let i = 0; i < between; i += 1) store.addMessage(source, { messageType: 'user_query', content: `between ${i}` })
+        const last = store.addMessage(source, { messageType: 'bot_response', content: 'apart', runId: 'run-old', sourcesRead: none, sourcesGiven: { ...none, memories: false } } as never)
+        sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
+        return { store, copy: () => copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' }) }
+      }
+      afterEach(() => configureHeldSources(undefined))
+
+      it('its copy says that no memory reached it', async () => {
+        configureHeldSources(undefined, async () => false)
+        const { store, copy } = chat()
+        const copies = store.messagesOf((await copy()).conversation._id)
+        expect(copies.find((m) => m.content === 'apart')?.sourcesRead).to.include({ memories: false })
+        expect(copies.find((m) => m.content === 'remembered')?.sourcesRead).to.include({ memories: true })
+      })
+
+      it("nothing is copied while its run can't be asked", async () => {
+        configureHeldSources(undefined, async () => { throw new Error('journal down') })
+        expect(await chat().copy().catch((e: unknown) => e)).to.be.instanceOf(ServiceUnavailableError)
+      })
+    })
 
   it("copies nothing while an older answer's run can't be asked whether a memory reached it, and all of it on the next try", async () => {
     const store = new InMemoryChatStore()

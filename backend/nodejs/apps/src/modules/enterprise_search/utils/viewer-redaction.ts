@@ -331,6 +331,13 @@ export interface Readable {
   asAgents?: Map<string, Readable>;
   /** What the check of its label (`labelVerdicts`) said of an answer already asked about in this read, by its id. */
   byLabel?: Map<string, HiddenMarker | null>;
+  /**
+   * The store gave no answer to something this read asked: a run's journal, the chats an answer's memories were learned
+   * in, or the rows before those read. What that left hidden may be shown later.
+   */
+  storeUnread?: true;
+  /** The answers of others that may rest on a memory nothing names (`MemoryDoubt`), by id; '' for one asked and in no doubt. */
+  memoryDoubts?: Map<string, MemoryDoubt | ''>;
   /** Put to the query service in this read and not answered yet: a check running beside it waits for that answer. */
   pending?: Map<string, Promise<Readable>>;
 }
@@ -1345,8 +1352,74 @@ export const configureHeldSources = (
   memoryReached = ofRun;
 };
 
+/** Adds `value` to the list `lists` keeps under `key`. */
+const addTo = <K, V>(lists: Map<K, V[]>, key: K, value: V): void => {
+  const list = lists.get(key);
+  if (list) list.push(value);
+  else lists.set(key, [value]);
+};
+
 /** Journals of older answers' runs read at once. */
 const RUN_JOURNAL_READS = 8;
+
+/**
+ * Why an answer may rest on a memory that nothing names, its own run's or one that came with the text of an earlier
+ * answer: one did, or can't be told (`unnamed`); or a run's journal gave no answer now (`unasked`).
+ */
+export type MemoryDoubt = 'unnamed' | 'unasked';
+
+/** The doubt an answer brings itself; `label` is its stored one, `ask` its run's journal. */
+const ownMemoryDoubt = async (
+  m: object,
+  label: unknown,
+  ask: (runId: string) => Promise<boolean | undefined>,
+): Promise<MemoryDoubt | undefined> => {
+  const row = m as { copied?: boolean; runId?: string | null };
+  const parsed = parseTurnLabel(label ?? undefined);
+  const isWhole = parsed?.complete === true;
+  const given = parseSourcesGiven(
+    (m as { sourcesGiven?: unknown }).sourcesGiven,
+  );
+  if (given?.memories === true && given.memoriesNamed !== true)
+    return 'unnamed';
+  if (isWhole && (parsed.memories?.length ?? 0) > 0) return undefined;
+  if (listsSayMemory(m)) return 'unnamed';
+  if (saysNoMemory(m) || (isWhole && keptBothLists(m))) return undefined;
+  // Only a harness answer has a label or a copy's mark: one that names no run has nothing else to tell by.
+  if (row.runId == null)
+    return (row.copied === true || (label ?? null) !== null) && !isBareError(m)
+      ? 'unnamed'
+      : undefined;
+  try {
+    return (await ask(row.runId)) === false ? undefined : 'unnamed';
+  } catch {
+    return 'unasked';
+  }
+};
+
+/**
+ * The doubt each of `rows` is in, a chat's in order: its `own`, or that of an answer before it, whose text it may
+ * repeat, whether or not the row is among what is shown or given. It ends at an answer whose lists say that no such
+ * memory came with what it was given.
+ */
+const memoryDoubts = (
+  rows: readonly object[],
+  own: ReadonlyArray<MemoryDoubt | undefined>,
+  before?: MemoryDoubt,
+): Array<MemoryDoubt | undefined> => {
+  let carried = before;
+  return rows.map((m, i) => {
+    const doubts = [
+      own[i],
+      isBareError(m) || saysNoneUnnamed(m) ? undefined : carried,
+    ];
+    const doubt = doubts.includes('unnamed')
+      ? 'unnamed'
+      : (doubts[0] ?? doubts[1]);
+    if (carried !== 'unnamed') carried = doubt ?? carried;
+    return doubt;
+  });
+};
 
 /**
  * Of `rows`, another person's answers a memory may have reached, those the reader may not have: the memories an
@@ -1362,6 +1435,8 @@ const labelVerdicts = async <M extends ViewerMessage>(
   const { known } = opts;
   const settled = known?.byLabel ?? new Map<string, HiddenMarker | null>();
   if (known) known.byLabel = settled;
+  const doubtOf = known?.memoryDoubts ?? new Map<string, MemoryDoubt | ''>();
+  if (known) known.memoryDoubts = doubtOf;
   const deadline =
     known?.deadline ?? Date.now() + (opts.timeoutMs ?? TURN_READ_TIMEOUT_MS);
   // Past the read's one deadline nothing more is asked, and what is left is unconfirmed.
@@ -1375,6 +1450,9 @@ const labelVerdicts = async <M extends ViewerMessage>(
     if (id !== undefined) settled.set(id, verdict);
     if (verdict !== null) out.set(m, verdict);
   };
+  const own = new Map<M, MemoryDoubt | undefined>();
+  const placeOf = (m: M): string | undefined =>
+    idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
   for (const m of rows) {
     const row = m as {
       copied?: unknown;
@@ -1390,16 +1468,17 @@ const labelVerdicts = async <M extends ViewerMessage>(
     const before = settled.get(idOfValue(m._id) ?? '');
     if (before !== undefined) {
       if (before !== null) out.set(m, before);
+      const doubt = doubtOf.get(idOfValue(m._id) ?? '') ?? '';
+      if (doubt !== '') own.set(m, doubt);
       continue;
     }
-    const chat =
-      idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
-    const place = seqOf(m) === undefined ? undefined : chat;
-    if (reached && place === undefined) settle(m, ANSWER_LOST);
-    else chats.set(place, [...(chats.get(place) ?? []), m]);
+    const place = seqOf(m) === undefined ? undefined : placeOf(m);
+    if (reached && place === undefined) own.set(m, 'unnamed');
+    else addTo(chats, place, m);
   }
   for (const [sessionId, answers] of chats) {
-    const warnFailed = (error: unknown): void => {
+    const noteFailed = (error: unknown): void => {
+      if (known) known.storeUnread = true;
       logger.warn('conversation.answer_label_check_failed', {
         org_id: viewer.orgId,
         session_id: sessionId,
@@ -1428,57 +1507,33 @@ const labelVerdicts = async <M extends ViewerMessage>(
         [...stored.map((row) => row.dto), ...answers].flatMap((row) =>
           labelOf(row) === undefined
             ? []
-            : [[seqOf(row), parseTurnLabel(labelOf(row))] as const],
+            : [[seqOf(row), labelOf(row)] as const],
         ),
       );
-      const named = new Map<M, string[]>();
-      const older: M[] = [];
-      for (const m of answers) {
-        const label = labels.get(seqOf(m) ?? 0);
-        const memories = label?.memories ?? [];
-        if (label?.complete === true && memories.length > 0)
-          named.set(m, memories);
-        else if (listsSayMemory(m)) settle(m, ANSWER_LOST);
-        else if (
-          (label?.complete === true && keptBothLists(m)) ||
-          // A copy names no run to ask: only a bare error is shown without a whole label from after labels named memories.
-          ((m as { runId?: unknown }).runId == null &&
-            !reachedByMemory(m) &&
-            isBareError(m))
-        )
-          settle(m, null);
-        else older.push(m);
-      }
       // Kept before a label or a list named memories, so the run's own journal tells.
-      const ofRun = memoryReached;
-      if (older.length > 0 && ofRun === undefined) throw new Error('not_asked');
       const failures: unknown[] = [];
-      const reachedRuns = await mapWithConcurrency(
-        older,
-        RUN_JOURNAL_READS,
-        async (m) => {
-          const { runId } = m as { runId?: string | null };
-          // Only a harness answer has a label, and one that names no run has nothing else to tell by.
-          if (runId == null || ofRun === undefined) return true;
+      const doubts = await mapWithConcurrency(answers, RUN_JOURNAL_READS, (m) =>
+        ownMemoryDoubt(m, labels.get(seqOf(m) ?? 0), async (runId) => {
           try {
+            const ofRun = memoryReached;
+            if (ofRun === undefined) throw new Error('not_asked');
             return await inTime(() => ofRun(viewer.orgId, runId));
           } catch (error) {
-            // It says nothing of the answers before it.
             failures.push(error);
-            return undefined;
+            throw error;
           }
-        },
+        }),
       );
-      if (failures.length > 0) warnFailed(failures[0]);
-      // A later answer may have been given the text of one nothing was told of, and its lists are too old to say so.
-      const untold = Math.min(
-        ...older.flatMap((m, i) =>
-          reachedRuns[i] === undefined ? [seqOf(m) ?? 0] : [],
-        ),
-      );
-      older.forEach((m, i) => {
-        if (reachedRuns[i] === true) settle(m, ANSWER_LOST);
-        else settle(m, (seqOf(m) ?? 0) >= untold ? ANSWER_UNCONFIRMED : null);
+      if (failures.length > 0) noteFailed(failures[0]);
+      const named = new Map<M, string[]>();
+      answers.forEach((m, i) => {
+        own.set(m, doubts[i]);
+        const label = parseTurnLabel(labels.get(seqOf(m) ?? 0));
+        const memories = label?.memories ?? [];
+        if (doubts[i] !== undefined) return;
+        if (label?.complete === true && memories.length > 0)
+          named.set(m, memories);
+        else settle(m, null);
       });
       if (named.size === 0 || sessionId === undefined) continue;
       const sourcesOf = heldSources;
@@ -1527,11 +1582,33 @@ const labelVerdicts = async <M extends ViewerMessage>(
           );
       }
     } catch (error) {
-      warnFailed(error);
-      for (const m of answers)
+      noteFailed(error);
+      for (const m of answers) {
+        if (!own.has(m)) own.set(m, 'unasked');
         if (!settled.has(idOfValue(m._id) ?? '') && !out.has(m))
           settle(m, ANSWER_UNCONFIRMED);
+      }
     }
+  }
+  const inChats = new Map<string | M | undefined, M[]>();
+  for (const m of rows) {
+    // One of no chat it can name stands alone; one with no place yet, as in a run's frames, comes last in its chat.
+    const chat = placeOf(m) ?? (seqOf(m) === undefined ? m : undefined);
+    addTo(inChats, chat, m);
+  }
+  const orderOf = (m: M): number => seqOf(m) ?? Number.MAX_SAFE_INTEGER;
+  for (const chat of inChats.values()) {
+    chat.sort((a, b) => orderOf(a) - orderOf(b));
+    memoryDoubts(
+      chat,
+      chat.map((m) => own.get(m)),
+    ).forEach((doubt, i) => {
+      const m = chat[i] as M;
+      doubtOf.set(idOfValue(m._id) ?? '', doubt ?? '');
+      if (doubt === 'unnamed') settle(m, ANSWER_LOST);
+      else if (doubt === 'unasked' && !out.has(m))
+        settle(m, ANSWER_UNCONFIRMED);
+    });
   }
   return out;
 };
@@ -2725,9 +2802,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     appConfig,
     viewer,
     messages.filter(
-      (m, i) =>
+      (m) =>
         isAnswer(m) &&
-        answerVerdict[i] === null &&
+        // One hidden already is asked about too: a later one may repeat what a memory brought it.
         fresh?.(m) !== true &&
         (isOthers(m) || (opts.agentReadsCount === true && ofAnother(m))),
     ),
@@ -3299,7 +3376,7 @@ export const redactWithTurns = async <M extends object>(
   const bySession = new Map<string, ViewerMessage[]>();
   for (const m of msgs) {
     const sid = sessionOf(m) as string;
-    bySession.set(sid, [...(bySession.get(sid) ?? []), m]);
+    addTo(bySession, sid, m);
   }
   // The run the rows were taken from proves their turns where it holds them; the rows themselves by default.
   const context = ((opts.run ?? msgs) as ViewerMessage[]).filter(
@@ -3311,7 +3388,8 @@ export const redactWithTurns = async <M extends object>(
       if (sessionOf(m) === sessionId) given.set(seqOf(m) as number, m);
     }
     for (const m of list) given.set(seqOf(m) as number, m);
-    const extra = new Map<number, ViewerMessage>();
+    // With what is read back beside them.
+    const held = new Map(given);
     const read = (beforeSeq: number): Promise<ViewerMessage[]> =>
       readBack(sessionId, beforeSeq, TURN_READ_ROWS);
     const answers = list
@@ -3320,11 +3398,7 @@ export const redactWithTurns = async <M extends object>(
     for (const answer of answers) {
       let turnRows: ViewerMessage[] | undefined;
       try {
-        turnRows = await turnBefore(
-          seqOf(answer) as number,
-          new Map([...extra, ...given]),
-          read,
-        );
+        turnRows = await turnBefore(seqOf(answer) as number, held, read);
       } catch (error) {
         logger.warn(
           'Could not read an answer’s turn; the answer stays hidden',
@@ -3340,12 +3414,10 @@ export const redactWithTurns = async <M extends object>(
       }
       for (const row of turnRows) {
         const at = seqOf(row);
-        if (at !== undefined && !given.has(at)) extra.set(at, row);
+        if (at !== undefined && !given.has(at)) held.set(at, row);
       }
     }
-    const ordered = [...given, ...extra]
-      .sort(([a], [b]) => a - b)
-      .map(([, m]) => m);
+    const ordered = [...held].sort(([a], [b]) => a - b).map(([, m]) => m);
     const shown = await redact(ordered);
     const mine = new Set(list);
     ordered.forEach((m, i) => {
@@ -4041,87 +4113,97 @@ export const historyForModel = async <M extends ViewerMessage>(
 const PICKS_CHECK_MS = 5000;
 
 /**
- * Of `answers`, those a memory reached, or may have: what was kept with an older one doesn't say, so its run's journal
- * does. One that can't be told by `deadline` counts, since the answer given its text would otherwise say nothing of it
- * for good.
+ * Of a chat's `stored` answers, the doubt each of `given` brings what is made from it (`memoryDoubts`). Those not given
+ * count only for one after them that may repeat them.
  */
-const memoryGivers = async (
+const givenDoubts = async (
   orgId: string,
-  answers: readonly ViewerMessage[],
+  stored: readonly ViewerMessage[],
+  given: ReadonlySet<ViewerMessage>,
   deadline: number,
-): Promise<Set<ViewerMessage>> => {
-  const reached = await mapWithConcurrency(
-    answers,
-    RUN_JOURNAL_READS,
-    async (m) => {
-      const row = m as ViewerMessage & {
-        copied?: boolean;
-        label?: unknown;
-        runId?: string | null;
-      };
-      if (reachedByMemory(m)) return true;
-      if (saysNoMemory(m)) return false;
-      if (
-        keptBothLists(m) &&
-        parseTurnLabel(row.label ?? undefined)?.complete === true
-      )
-        return false;
-      const { runId } = row;
-      if (runId == null) return row.copied === true || row.label != null;
-      try {
-        return (
-          (await askBefore(deadline, async () =>
-            memoryReached?.(orgId, runId),
-          )) !== false
-        );
-      } catch {
-        return true;
-      }
-    },
+): Promise<Map<ViewerMessage, MemoryDoubt | undefined>> => {
+  const last = stored
+    .map((m) => given.has(m) && !isBareError(m) && !saysNoneUnnamed(m))
+    .lastIndexOf(true);
+  const answers = stored.filter(
+    (m, i) => given.has(m) || (i < last && isAnswer(m)),
   );
-  return new Set(answers.filter((_m, i) => reached[i]));
+  const own = await mapWithConcurrency(answers, RUN_JOURNAL_READS, (m) =>
+    ownMemoryDoubt(m, (m as { label?: unknown }).label, (runId) =>
+      askBefore(deadline, async () => memoryReached?.(orgId, runId)),
+    ),
+  );
+  const doubts = memoryDoubts(answers, own);
+  return new Map(answers.map((m, i) => [m, doubts[i]]));
 };
+
+/** What the rows of a chat that were copied so far say of memories, for those copied after them (`withMemoryWord`). */
+export interface CopiedMemories {
+  earlier?: MemoryDoubt;
+}
 
 /**
  * `rows` as a copy takes them, before it leaves their runs behind: an ordinary chat's answer from before lists said so
  * says that no memory reached it, which nothing on its copy could tell later. As in its own chat, that is one with no
- * label whose run, if it names one, is no harness run a memory reached. Any other goes as it is: its copy is judged by
- * what it says itself. Rejects when a run can't be asked: the copy could never be told, so none is made then.
+ * label whose run, if it names one, is no harness run a memory reached, and that comes after no answer one reached,
+ * whose text it may repeat. Any other goes as it is: its copy is judged by what it says itself. Rejects when a run can't
+ * be asked: the copy could never be told, so none is made then. `so` is kept between the batches of one copy.
  */
-export const withMemoryWord = <R extends object>(
+export const withMemoryWord = async <R extends object>(
   orgId: string,
   rows: readonly R[],
-): Promise<R[]> =>
-  mapWithConcurrency(rows, RUN_JOURNAL_READS, async (row) => {
-    const { copied, label, runId, sourcesRead } = row as {
-      copied?: unknown;
-      label?: unknown;
-      runId?: string | null;
-      sourcesRead?: unknown;
-    };
-    const read = parseSourcesRead(sourcesRead);
-    if (
-      read === undefined ||
-      read.memories !== undefined ||
-      copied === true ||
-      label != null
-    )
-      return row;
-    const reached =
-      runId == null
-        ? false
-        : await memoryReached?.(orgId, runId).catch((error: unknown) => {
+  so: CopiedMemories = {},
+): Promise<R[]> => {
+  // After one that a memory nothing names reached, only an answer whose list says it was given none can still say so.
+  const isSettled = (row: R): boolean =>
+    so.earlier === 'unnamed' && !saysNoneUnnamed(row);
+  const labelOf = (row: R): unknown => (row as { label?: unknown }).label;
+  const own = await mapWithConcurrency(rows, RUN_JOURNAL_READS, async (row) =>
+    isAnswer(row as ViewerMessage) && !isSettled(row)
+      ? ownMemoryDoubt(row, labelOf(row), async (runId) =>
+          memoryReached?.(orgId, runId).catch((error: unknown) => {
             logger.warn('conversation.copy_check_failed', {
               org_id: orgId,
               run_id: runId,
               error_type: error instanceof Error ? error.name : typeof error,
             });
-            throw new CopyUncheckedError();
-          });
-    return reached === false
-      ? { ...row, sourcesRead: { ...(sourcesRead as object), memories: false } }
-      : row;
+            throw error;
+          }),
+        )
+      : undefined,
+  );
+  const doubts = memoryDoubts(rows, own, so.earlier);
+  so.earlier = doubts.includes('unnamed')
+    ? 'unnamed'
+    : (so.earlier ?? doubts.find((doubt) => doubt !== undefined));
+  return rows.map((row, i) => {
+    const { copied, sourcesRead, sourcesGiven } = row as {
+      copied?: unknown;
+      sourcesRead?: unknown;
+      sourcesGiven?: object | null;
+    };
+    const read = parseSourcesRead(sourcesRead);
+    if (
+      !isAnswer(row) ||
+      read === undefined ||
+      read.memories !== undefined ||
+      copied === true ||
+      labelOf(row) != null ||
+      doubts[i] === 'unnamed'
+    )
+      return row;
+    if (doubts[i] === 'unasked') throw new CopyUncheckedError();
+    const given = parseSourcesGiven(sourcesGiven);
+    return {
+      ...row,
+      sourcesRead: { ...(sourcesRead as object), memories: false },
+      ...(given !== undefined &&
+        given.memories === undefined && {
+          sourcesGiven: { ...sourcesGiven, memories: false },
+        }),
+    };
   });
+};
 
 /**
  * What the answers among `given` used, for the answer their history is given to (`SourcesGiven`): what the check above
@@ -4177,9 +4259,10 @@ export const sourcesGivenBy = async (
   );
   const broughtByAny = broughtByAsker(rows);
   const isTold = new Set(answers);
-  const ofMemory = await memoryGivers(
+  const doubts = await givenDoubts(
     viewer.orgId,
-    answers,
+    rows,
+    isTold,
     opts.deadline ?? Date.now() + HISTORY_CHECK_TIMEOUT_MS,
   );
   // The files of every question the model gets, also one whose answer it doesn't.
@@ -4229,6 +4312,7 @@ export const sourcesGivenBy = async (
         | 'asAgents'
         | 'unopened'
         | 'memories'
+        | 'memoriesNamed'
       >
     > &
       Pick<
@@ -4239,6 +4323,7 @@ export const sourcesGivenBy = async (
         | 'tooMany'
         | 'asAgents'
         | 'memories'
+        | 'memoriesNamed'
       > = {
       recordIds: [],
       urls: [],
@@ -4310,7 +4395,13 @@ export const sourcesGivenBy = async (
       (!(namesAllItRead(m) || namesOwnReads(m)) || hasUnnamedResults(m))
     )
       part.readCut = true;
-    if (!gaveNothing(m) && ofMemory.has(m)) part.memories = true;
+    if (!gaveNothing(m)) {
+      if (doubts.get(m) !== undefined) part.memories = true;
+      else if (labelNamesMemories(m)) {
+        part.memories = true;
+        part.memoriesNamed = true;
+      }
+    }
     const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
     if (read !== undefined) {
       const ids = read.recordIds.filter(
@@ -4345,7 +4436,9 @@ export const sourcesGivenBy = async (
         ...(kept?.asAgents && { asAgents: kept.asAgents }),
       });
   }
-  return joinSourcesGiven(parts);
+  const all = joinSourcesGiven(parts);
+  // Every stored answer was looked at: this list can say that none came.
+  return { ...all, memories: all.memories ?? false };
 };
 
 /** The sources `given` says were closed as `row`'s question was asked, without those its run read once they opened. */
@@ -4565,6 +4658,24 @@ const saysNoMemory = (row: object): boolean => {
     !reachedByMemory(row) &&
     (parseSourcesRead(sourcesRead)?.memories === false ||
       (isBareError(row) && keptBothLists(row)))
+  );
+};
+
+/** Whether an answer's own label names the memories behind it. */
+const labelNamesMemories = (row: object): boolean =>
+  (parseTurnLabel((row as { label?: unknown }).label ?? undefined)?.memories
+    ?.length ?? 0) > 0;
+
+/**
+ * Whether an answer says that no memory nothing names came with what it was given. A list kept before one told so, and
+ * one cut or not to be read, leave that open. Its own run's memories are another matter (`ownMemoryDoubt`).
+ */
+export const saysNoneUnnamed = (row: object): boolean => {
+  const { sourcesGiven } = row as { sourcesGiven?: unknown };
+  const given = parseSourcesGiven(sourcesGiven);
+  return (
+    (given?.memories === false || given?.memoriesNamed === true) &&
+    listsAllGiven(sourcesGiven)
   );
 };
 

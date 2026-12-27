@@ -75,6 +75,8 @@ const answer = (seq: number, content: string, over: Record<string, unknown> = {}
 
 const NONE = { recordIds: [], complete: true }
 const FROM_1 = { recordIds: ['rec-1'], complete: true }
+/** `given` as this build stores it, once every answer before it said that no memory reached it. */
+const noMemory = (given: object) => ({ ...given, memories: false })
 /** What a run writes that it read, with its word that no memory reached it. */
 const READ_NONE = { ...NONE, memories: false }
 const READ_1 = { ...FROM_1, memories: false }
@@ -503,6 +505,110 @@ describe("the harness's checks of a person's own answers", () => {
         expect((await check({ leaving: rows[5]!._id }))?.shownRuns).to.deep.equal(['run-4'])
       })
 
+      describe('a run that wrote more than one row', () => {
+        const hers = { senderId: CAROL, requestedBy: CAROL, runId: 'run-b' }
+        const card = (seq: number) => row(seq, 'tool_call', 'Which plan?', { ...hers, tools: [{ toolName: 'ask_user_question', toolCallId: 'ask-1' }] })
+        const open = (seq: number, over: Record<string, unknown> = {}) =>
+          answer(seq, 'Plan B.', { ...hers, label: label([]), sourcesRead: READ_NONE, sourcesGiven: noMemory(NONE), ...over })
+        const closed = (seq: number, over: Record<string, unknown> = {}) =>
+          answer(seq, FACT, { ...hers, label: label(['rec-1']), sourcesRead: READ_1, sourcesGiven: noMemory(NONE), citations: [cite('rec-1')], ...over })
+        /** An answer whose question picked a source closed to the reader: only the page holds back what follows it. */
+        const filtered = () => [
+          ask(1, 'budget?', { senderId: CAROL, appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: true }] } }),
+          answer(2, 'It is 4.2M.', { senderId: CAROL, requestedBy: CAROL, label: label([]), sourcesRead: READ_NONE, sourcesGiven: NONE }),
+        ]
+
+        beforeEach(() => configureHeldSources(undefined, async () => false))
+
+        it('with a card on the page beside an answer the page holds back: not given', async () => {
+          rows = [...filtered(), ask(3, 'and the plan?', { senderId: CAROL }), card(4), open(5, { sourcesRead: NONE, sourcesGiven: undefined }), ask(6, 'mine')]
+          expect((await check())?.shownRuns).to.deep.equal([])
+        })
+
+        for (const [order, made] of [
+          ['the open one first', () => [open(2), closed(3)]],
+          ['the closed one first', () => [closed(2), open(3)]],
+        ] as const)
+          it(`with two answers, one closed to the reader, ${order}: not given; given once both are open`, async () => {
+            rows = [ask(1, 'the plan?', { senderId: CAROL }), ...made(), ask(4, 'mine')]
+            expect((await check())?.shownRuns).to.deep.equal([])
+            readable = ['rec-1']
+            expect(new Set((await check())?.shownRuns)).to.deep.equal(new Set(['run-b']))
+          })
+
+        for (const [what, made] of [
+          ['alone', () => [open(2, { messageType: 'error' })]],
+          ['before an answer the page shows', () => [open(2, { messageType: 'error' }), open(3)]],
+        ] as const)
+          it(`with a failed answer ${what}: not given, as the page says only that it failed`, async () => {
+            rows = [ask(1, 'the plan?', { senderId: CAROL }), ...made(), ask(4, 'mine')]
+            expect((await check())?.shownRuns).to.deep.equal([])
+          })
+
+        it('with a card and an answer the page shows: given', async () => {
+          rows = [ask(1, 'the plan?', { senderId: CAROL }), card(2), open(3), ask(4, 'mine')]
+          expect((await check())?.shownRuns).to.deep.equal(['run-b'])
+        })
+
+        it('with a card alone, still waiting: not given', async () => {
+          rows = [ask(1, 'the plan?', { senderId: CAROL }), card(2)]
+          expect((await check())?.shownRuns).to.deep.equal([])
+        })
+
+        it("an answer the page holds back is no part of what the reader's own next answer was given", async () => {
+          readable = ['rec-1']
+          rows = [...filtered(), ask(3, 'and?', { senderId: CAROL }), closed(4, { sourcesRead: FROM_1, sourcesGiven: undefined }), ask(5, 'mine')]
+          const checked = await check()
+          expect(checked?.shownRuns).to.deep.equal([])
+          expect(checked?.given.recordIds).to.deep.equal([])
+        })
+      })
+
+      describe("an answer whose earlier one's run is asked whether a memory reached it", () => {
+        const hers = { senderId: CAROL, requestedBy: CAROL }
+        beforeEach(() => {
+          rows = [
+            ask(1, 'and before?', { senderId: CAROL }),
+            answer(2, 'Before.', { ...hers, runId: 'run-a', sourcesRead: NONE, sourcesGiven: NONE }),
+            ask(3, 'the plan?', { senderId: CAROL }),
+            answer(4, 'Plan B.', { ...hers, runId: 'run-b', sourcesRead: READ_NONE, sourcesGiven: NONE }),
+            ask(5, 'mine'),
+          ]
+        })
+        afterEach(() => configureHeldSources(undefined))
+
+        it('no memory did: both are given', async () => {
+          configureHeldSources(undefined, async () => false)
+          const checked = await check()
+          expect(new Set(checked?.shownRuns)).to.deep.equal(new Set(['run-a', 'run-b']))
+          expect(checked).to.not.have.property('unchecked')
+        })
+
+        it('one did: neither is given, for certain', async () => {
+          configureHeldSources(undefined, async () => true)
+          const checked = await check()
+          expect(checked?.shownRuns).to.deep.equal([])
+          expect(checked).to.not.have.property('unchecked')
+        })
+
+        it('it gives no answer at once: neither is given, and the check says it could not tell', async () => {
+          configureHeldSources(undefined, async () => { throw new Error('journal down') })
+          const checked = await check()
+          expect(checked?.shownRuns).to.deep.equal([])
+          expect(checked?.unchecked).to.equal(true)
+        })
+      })
+
+      it("what lies before the answers can't be read for the page: none of the others' is given, and the check says it could not tell", async () => {
+        rows = [ask(1, 'the plan?', { senderId: CAROL }), answer(2, 'Plan B.', { senderId: CAROL, requestedBy: CAROL, label: label([]), sourcesRead: READ_NONE, sourcesGiven: noMemory(NONE) }), ask(3, 'mine')]
+        expect((await check())?.shownRuns).to.deep.equal(['run-2'])
+        configureVisibility({ appConfig: () => appConfig, rowsUpTo: async () => { throw new Error('store down') } })
+        const checked = await check()
+        resetVisibility()
+        expect(checked?.shownRuns).to.deep.equal([])
+        expect(checked?.unchecked).to.equal(true)
+      })
+
       it('says so when the access service does not answer', async () => {
         accessStatus = 503
         rows = shared()
@@ -654,7 +760,7 @@ describe("the harness's checks of a person's own answers", () => {
         ask(3, 'again'),
         answer(4, `Again: ${FACT}`, { sourcesRead: READ_NONE, sourcesGiven: used }),
       ]
-      expect((await check({ agentKey: 'agent-1' }))?.given).to.deep.equal(used)
+      expect((await check({ agentKey: 'agent-1' }))?.given).to.deep.equal(noMemory(used))
       agentOpens = []
       expect(contents(await history({ agentKey: 'agent-1' }))).to.deep.equal(['budget?', '', 'again', ''])
       agentOpens = ['rec-agent']
@@ -699,8 +805,8 @@ describe("the harness's checks of a person's own answers", () => {
         rows = []
         expect(await given({ sessionId: undefined, picks })).to.deep.equal({ ...NONE, unopened: ['kb-1'] })
         rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', { sourcesRead: READ_NONE, sourcesGiven: NONE })]
-        expect(await given({ picks })).to.deep.equal({ ...NONE, unopened: ['kb-1'] })
-        expect(await given({})).to.deep.equal(NONE)
+        expect(await given({ picks })).to.deep.equal(noMemory({ ...NONE, unopened: ['kb-1'] }))
+        expect(await given({})).to.deep.equal(noMemory(NONE))
       })
 
       it('one searched that the question does not show counts, in a new chat and in the next turn', async () => {
@@ -709,7 +815,7 @@ describe("the harness's checks of a person's own answers", () => {
         rows = []
         expect(await given({ sessionId: undefined, picks: hidden })).to.deep.equal({ ...NONE, picked: ['kb-2'], unopened: ['kb-1'] })
         rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', { sourcesRead: READ_NONE, sourcesGiven: NONE })]
-        expect(await given({ picks: hidden })).to.deep.equal({ ...NONE, picked: ['kb-2'], unopened: ['kb-1'] })
+        expect(await given({ picks: hidden })).to.deep.equal(noMemory({ ...NONE, picked: ['kb-2'], unopened: ['kb-1'] }))
       })
 
       it('so does a record named beside the filters', async () => {
@@ -779,7 +885,7 @@ describe("the harness's checks of a person's own answers", () => {
         ask(1, 'budget?'),
         answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE, label: label(['rec-1']) }),
       ]
-      expect(await check()).to.deep.equal({ given: { recordIds: ['rec-1'], complete: true }, shownRuns: [], through: rows.at(-1)!.seq })
+      expect(await check()).to.deep.equal({ given: noMemory(FROM_1), shownRuns: [], through: rows.at(-1)!.seq })
       rows = [ask(1, 'again'), answer(2, `Again: ${FACT}`, { sourcesRead: NONE, sourcesGiven: FROM_1, label: label([]) })]
       expect((await check())?.given.recordIds).to.deep.equal(['rec-1'])
     })
@@ -788,7 +894,7 @@ describe("the harness's checks of a person's own answers", () => {
       readable = ['rec-1', 'kb-1']
       const picked = { appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: false }] } }
       rows = [ask(1, 'budget?', picked), answer(2, FACT, { sourcesRead: FROM_1, sourcesGiven: NONE, label: label(['rec-1']) })]
-      expect(await check()).to.deep.equal({ given: { ...FROM_1, picked: ['kb-1'] }, shownRuns: [], through: rows.at(-1)!.seq })
+      expect(await check()).to.deep.equal({ given: noMemory({ ...FROM_1, picked: ['kb-1'] }), shownRuns: [], through: rows.at(-1)!.seq })
       readable = ['kb-1']
       expect(contents(await history())).to.deep.equal(['budget?', ''])
     })
@@ -812,7 +918,7 @@ describe("the harness's checks of a person's own answers", () => {
       ])
       expect(JSON.stringify(checked)).to.not.include('4.2M')
       // Its own answer will have been given only what passed.
-      expect(checked?.given).to.deep.equal(NONE)
+      expect(checked?.given).to.deep.equal(noMemory(NONE))
     })
 
     it('one given more sources than can be kept goes with an earlier answer that is hidden, and only then', async () => {
@@ -842,11 +948,11 @@ describe("the harness's checks of a person's own answers", () => {
       const older = (seq: number, recordId: string, toolName = search.toolName) =>
         [ask(seq, 'budget?'), answer(seq + 1, FACT, { runId: undefined, citations: [cite(recordId)], parts: [{ ...search, toolName }, { type: 'text', content: FACT }] })]
       rows = older(1, 'rec-1')
-      expect((await check())?.given).to.deep.equal({ recordIds: ['rec-1'], readCut: true, olderText: true, complete: true })
+      expect((await check())?.given).to.deep.equal(noMemory({ recordIds: ['rec-1'], readCut: true, olderText: true, complete: true }))
       expect((await check({ leaving: rows[1]!._id }))?.given).to.not.have.property('olderText')
       // With the first one lost, the next may repeat it: neither is given.
       rows = [...older(1, 'rec-2'), ...older(3, 'rec-1')]
-      expect((await check())?.given).to.deep.equal(NONE)
+      expect((await check())?.given).to.deep.equal(noMemory(NONE))
       rows = [...older(1, 'rec-1', 'jira__search_issues'), ...older(3, 'rec-1')]
       expect((await check())?.given).to.include({ readCut: true }).and.not.have.property('olderText')
     })
@@ -903,7 +1009,7 @@ describe("the harness's checks of a person's own answers", () => {
         answer(4, FACT, { citations: [cite('rec-1')], sourcesRead: READ_1, sourcesGiven: NONE }),
       ]
       expect(await check({ leaving: rows[3]!._id })).to.deep.equal({
-        given: { recordIds: ['rec-2'], read: ['rec-1'], mayLack: ['rec-1'], complete: true },
+        given: noMemory({ recordIds: ['rec-2'], read: ['rec-1'], mayLack: ['rec-1'], complete: true }),
         shownRuns: [],
         through: rows.at(-1)!.seq,
       })
