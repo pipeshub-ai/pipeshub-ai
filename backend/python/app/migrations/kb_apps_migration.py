@@ -5,13 +5,17 @@ from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org, system
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import error_text
+from app.utils.error_class import error_text, failure_reason, log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
 class KBAppsMigrationError(Exception):
     """Base exception for KB apps migration errors."""
     pass
+
+
+class HubAppNotDeletedError(KBAppsMigrationError):
+    """Every legacy KB of the org has moved; only its old hub app is still there."""
 
 
 class KBAppsMigrationService:
@@ -177,7 +181,7 @@ class KBAppsMigrationService:
         remaining = await self.graph_provider.count_legacy_kb_record_groups(org_id)
         if remaining == 0:
             if not await self.graph_provider.delete_kb_hub_app(org_id):
-                raise KBAppsMigrationError("the legacy KB hub app could not be deleted; it is tried again on the next startup")
+                raise HubAppNotDeletedError("the legacy KB hub app could not be deleted; it is tried again on the next startup")
             hub_apps_deleted += 1
             self.logger.info(f"Deleted legacy KB hub app for org {org_id}")
         elif remaining > 0:
@@ -251,9 +255,14 @@ class KBAppsMigrationService:
         kb_migration_already_done = await self._is_migration_already_done()
 
         if kb_migration_already_done:
-            with system("kb_apps_migration"):
-                orgs_for_agent_pass = await self.graph_provider.get_all_orgs(active=True)
-            agents_migrated_only = await self._migrate_agent_hub_knowledge_all_orgs(orgs_for_agent_pass or [])
+            agents_migrated_only = 0
+            try:
+                with system("kb_apps_migration"):
+                    orgs_for_agent_pass = await self.graph_provider.get_all_orgs(active=True, raise_on_error=True)
+            except Exception as e:  # an unreadable list is not "no orgs", which would mark the step done
+                log_failure(self.logger, "migration.kb_apps.orgs_unread", e, include_error_text=False)
+            else:
+                agents_migrated_only = await self._migrate_agent_hub_knowledge_all_orgs(orgs_for_agent_pass or [])
             self.logger.info("KB apps migration already completed - skipping")
             return {
                 "success": True,
@@ -270,7 +279,7 @@ class KBAppsMigrationService:
             self.logger.info("=" * 70)
 
             with system("kb_apps_migration"):
-                orgs = await self.graph_provider.get_all_orgs(active=True)
+                orgs = await self.graph_provider.get_all_orgs(active=True, raise_on_error=True)
 
             if not orgs:
                 self.logger.info("No organizations found - marking migration as complete")
@@ -285,6 +294,7 @@ class KBAppsMigrationService:
             kbs_skipped_degenerate = 0
             hub_apps_deleted = 0
             failed_orgs = []
+            kbs_moved = True  # False once an org may still hold a legacy KB
 
             for org in orgs:
                 org_id = org.get("_key") or org.get("id")
@@ -307,6 +317,7 @@ class KBAppsMigrationService:
                 except Exception as e:
                     self.logger.error(f"Error processing org {org_id}: {error_text(e)}")
                     failed_orgs.append({"org_id": org_id, "error": str(e)})
+                    kbs_moved = kbs_moved and isinstance(e, HubAppNotDeletedError)
                     continue
 
             agents_migrated = await self._migrate_agent_hub_knowledge_all_orgs(
@@ -335,6 +346,7 @@ class KBAppsMigrationService:
 
             result: Dict[str, Any] = {
                 "success": len(failed_orgs) == 0,
+                "kbs_moved": kbs_moved,
                 "orgs_processed": orgs_processed,
                 "kbs_migrated": kbs_migrated,
                 "kbs_skipped_degenerate": kbs_skipped_degenerate,
@@ -355,13 +367,12 @@ class KBAppsMigrationService:
             return result
 
         except Exception as e:
-            error_msg = f"KB apps migration failed: {str(e)}"
-            self.logger.error(error_msg)
+            log_failure(self.logger, "migration.kb_apps.failed", e, include_error_text=False)
             return {
                 "success": False,
                 "orgs_processed": 0,
                 "kbs_migrated": 0,
-                "error": str(e),
+                "error": failure_reason(e),
             }
 
 

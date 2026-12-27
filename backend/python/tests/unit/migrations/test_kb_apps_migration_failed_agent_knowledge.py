@@ -68,3 +68,31 @@ async def test_a_deleted_hub_app_marks_the_migration_done() -> None:
 
     assert (result["success"], result["hub_apps_deleted"]) == (True, 1)
     assert svc.config_service.update_config.await_count + svc.config_service.set_config.await_count == 2
+
+
+@pytest.mark.parametrize(("remaining", "deleted", "moved"), [(0, False, True), (-1, True, False), (0, True, True)],
+                         ids=["hub-not-deleted", "count-failed", "done"])
+async def test_only_a_hub_app_left_behind_still_says_the_knowledge_bases_moved(remaining: int, deleted: bool, moved: bool) -> None:
+    """The start-up steps that need the moved knowledge bases run on this answer."""
+    assert (await _org_service(remaining=remaining, deleted=deleted).migrate_all_orgs())["kbs_moved"] is moved
+
+
+@pytest.mark.parametrize("already_done", [False, True])
+async def test_an_unreadable_org_list_marks_nothing_done(already_done: bool, caplog: pytest.LogCaptureFixture) -> None:
+    svc = _org_service(remaining=0, deleted=True)
+
+    async def get_all_orgs(*, active: bool, raise_on_error: bool = False) -> list[dict]:
+        assert active
+        if raise_on_error:
+            raise ConnectionError("secret-host refused")
+        return []
+
+    svc.graph_provider.get_all_orgs = get_all_orgs
+    svc.config_service.get_config = AsyncMock(side_effect=lambda key, **_: {"done": True} if already_done and key == svc.MIGRATION_FLAG_KEY else None)
+
+    result = await svc.migrate_all_orgs()
+
+    assert result["success"] is already_done
+    svc.config_service.update_config.assert_not_awaited()
+    svc.config_service.set_config.assert_not_awaited()
+    assert "secret-host" not in caplog.text + str(result)

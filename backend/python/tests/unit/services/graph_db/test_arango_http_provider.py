@@ -18202,7 +18202,7 @@ class TestMigrateLegacyKbToApp:
 # ---------------------------------------------------------------------------
 
     @pytest.mark.asyncio
-    async def test_the_move_holds_the_records_old_lock_documents_from_its_start(self, connected_provider):
+    async def test_the_move_holds_the_records_old_lock_documents_from_its_start(self, connected_provider) -> None:
         """The records move to the new app, so the grants' lock document changes: the move holds the old ones (their app's and the org's)."""
         connected_provider._begin_holding = AsyncMock(return_value="txn_123")
         connected_provider.batch_upsert_nodes = AsyncMock()

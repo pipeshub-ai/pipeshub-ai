@@ -674,6 +674,7 @@ _LOCK_CHECK_AQL = f"""
 _LOCKS_LOST: ContextVar[tuple[object, frozenset[str]] | None] = ContextVar("arango_locks_lost", default=None)
 _LOCK_WAIT_SECONDS = 60.0
 _LOCK_WAIT_LOGGED = 5.0      # a lock-first wait past this is said once, when it ends
+_ABORT_WAIT_SECONDS = 5.0      # a caller waits this long for an abort, which goes on after it
 _TRACKED_GRANT_TRANSACTIONS = 4096
 _LOCK_POLL_FIRST = 0.02
 _LOCK_POLL_MAX = 0.5
@@ -3067,10 +3068,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 with expecting(ARANGO_CONFLICT):      # the answer while another transaction holds a lock: waited out here
                     held = await self.http_client.execute_aql(f"{_lock_docs_aql('@orgs', '@apps')}\n            RETURN APPEND(lock_orgs, lock_apps)",
                                                               {"orgs": orgs, "apps": apps}, txn_id=txn)
-            except Exception as exc:
-                with contextlib.suppress(Exception):      # it wrote nothing; an abort that fails leaves it to the server's idle timeout
-                    await self.http_client.abort_transaction(txn)
-                if not _is_write_conflict(exc) or time.monotonic() + delay > deadline:
+            except BaseException as exc:      # a cancelled wait too: the statement may have taken the locks
+                await self._give_back(txn)
+                if not isinstance(exc, Exception) or not _is_write_conflict(exc) or time.monotonic() + delay > deadline:
                     self._said_lock_wait(began, len(lost), taken=False)
                     raise
                 await asyncio.sleep(delay * random.uniform(0.5, 1.5))
@@ -3080,6 +3080,22 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             self._held(txn).update(held[0] if held else ())
             self._said_lock_wait(began, len(lost), taken=True)
             return txn
+
+    async def _give_back(self, txn: str) -> None:
+        """Aborts ``txn`` so that its locks are free, whatever ended it. The abort is not cancelled with the caller, and the caller waits
+        at most ``_ABORT_WAIT_SECONDS`` for it: a stalled one must not hold up a cancellation. One that fails leaves the transaction to
+        the server's idle timeout."""
+        async def abort() -> None:
+            try:
+                await self.rollback_transaction(txn)
+            except Exception as e:
+                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                        op="_give_back", step="abort_transaction")
+        aborting = asyncio.create_task(abort())
+        running = self.__dict__.setdefault("_aborts_running", set())      # the loop keeps only a weak reference
+        running.add(aborting)
+        aborting.add_done_callback(running.discard)
+        await asyncio.wait({aborting}, timeout=_ABORT_WAIT_SECONDS)
 
     def _said_lock_wait(self, began: float, locks: int, *, taken: bool) -> None:
         waited = time.monotonic() - began
@@ -3129,8 +3145,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 self._said_lock_wait(began, 0, taken=True)
                 return result
             except BaseException as exc:      # a cancelled write too: its locks would block the org's writers until the server drops it
-                with contextlib.suppress(Exception):
-                    await asyncio.shield(self.rollback_transaction(txn))
+                await self._give_back(txn)
                 if not isinstance(exc, Exception) or not _is_write_conflict(exc) or time.monotonic() + delay > began + _LOCK_WAIT_SECONDS:
                     self._said_lock_wait(began, 0, taken=False)
                     raise
@@ -13699,6 +13714,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     error_class.log_failure(self.logger, "graph.provider.step_failed", rb_err, include_error_text=False,
                                             op="migrate_legacy_kb_to_app", step="rollback", kb_id=kb_key)
             return {"success": False, "reason": str(e)}
+        except asyncio.CancelledError:      # its locks would block the org's grant writers until the server drops them
+            if txn_id is not None:
+                await self._give_back(txn_id)
+            raise
 
     async def count_legacy_kb_record_groups(self, org_id: str) -> int:
         """Count remaining legacy KB recordGroups for this org. Returns -1 on

@@ -277,3 +277,62 @@ async def test_a_cancelled_write_gives_its_locks_back_and_is_not_tried_again(pro
     provider.rollback_transaction.assert_awaited_once_with("t1")
     provider.commit_transaction.assert_not_awaited()
     provider._begin.assert_awaited_once()
+
+
+async def _cancelled(work: asyncio.Task[object], holding: asyncio.Event) -> None:
+    await holding.wait()
+    work.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await work
+
+
+async def test_a_stalled_abort_does_not_hold_up_the_cancellation_and_goes_on(
+    provider: ArangoHTTPProvider, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(module, "_ABORT_WAIT_SECONDS", 0.01, raising=False)
+    holding, answer, aborted = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def abort(_txn: str) -> None:
+        await answer.wait()
+        aborted.set()
+
+    async def write(_txn: str) -> None:
+        holding.set()
+        await asyncio.Event().wait()
+
+    provider.http_client.abort_transaction = abort
+    running = asyncio.create_task(provider._in_grant_transaction([], write))
+    await holding.wait()
+    running.cancel()
+    done, _ = await asyncio.wait({running}, timeout=2)      # not wait_for: its own cancellation would end a held-up write too
+    assert done == {running} and running.cancelled()
+    assert not aborted.is_set()
+    answer.set()
+    await asyncio.wait_for(aborted.wait(), 5)
+
+
+async def test_a_cancelled_wait_for_the_locks_gives_the_transaction_back(provider: ArangoHTTPProvider) -> None:
+    holding = asyncio.Event()
+
+    async def take(*_a: object, **_k: object) -> list:
+        holding.set()
+        return await asyncio.Event().wait()
+
+    provider.http_client.execute_aql = take
+    await _cancelled(asyncio.create_task(provider._begin_holding([], WRITE, frozenset({"organizations/o"}))), holding)
+    provider.http_client.abort_transaction.assert_awaited_once_with("t1")
+
+
+async def test_a_cancelled_move_of_a_knowledge_base_gives_its_locks_back(provider: ArangoHTTPProvider) -> None:
+    holding = asyncio.Event()
+
+    async def upsert(*_a: object, **_k: object) -> None:
+        holding.set()
+        await asyncio.Event().wait()
+
+    provider.execute_query = AsyncMock(return_value=[[]])
+    provider._begin_holding = AsyncMock(return_value="t1")
+    provider.batch_upsert_nodes = upsert
+    move = provider.migrate_legacy_kb_to_app(kb_record_group={"_key": "kb1"}, org_id="o", resolved_creator_key=None)
+    await _cancelled(asyncio.create_task(move), holding)
+    provider.http_client.abort_transaction.assert_awaited_once_with("t1")
