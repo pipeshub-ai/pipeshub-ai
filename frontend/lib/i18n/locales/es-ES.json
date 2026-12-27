@@ -5535,6 +5535,7 @@
             "not_found": "Ya no es miembro.",
             "opted_out": "No quiere recordatorios.",
             "recently_sent": "Ya se le envió algo en el último día.",
+            "outside_limit": "El límite de acceso del conector no incluye a esta persona.",
             "not_sent": "No se pudo enviar. Inténtalo más tarde."
           },
           "inviteWho": "Invitar a {{name}}",

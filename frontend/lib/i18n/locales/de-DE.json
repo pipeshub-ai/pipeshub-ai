@@ -5475,6 +5475,7 @@
             "not_found": "Kein Mitglied mehr.",
             "opted_out": "Möchte keine Erinnerungen.",
             "recently_sent": "Am letzten Tag wurde bereits etwas gesendet.",
+            "outside_limit": "Die Zugriffsbeschränkung des Connectors schließt diese Person nicht ein.",
             "not_sent": "Konnte nicht gesendet werden. Versuchen Sie es später erneut."
           },
           "inviteWho": "{{name}} einladen",

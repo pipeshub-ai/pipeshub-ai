@@ -5546,6 +5546,7 @@
             "not_found": "已不是成員。",
             "opted_out": "不希望收到提醒。",
             "recently_sent": "過去一天內已傳送過。",
+            "outside_limit": "連接器的存取限制不包含此人。",
             "not_sent": "無法傳送。請稍後重試。"
           },
           "inviteWho": "邀請 {{name}}",

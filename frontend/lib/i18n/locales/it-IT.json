@@ -5664,6 +5664,7 @@
             "not_found": "Non è più un membro.",
             "opted_out": "Ha chiesto di non ricevere promemoria.",
             "recently_sent": "Già inviato qualcosa nell'ultimo giorno.",
+            "outside_limit": "Il limite di accesso del connettore non include questa persona.",
             "not_sent": "Impossibile inviare. Riprova più tardi."
           },
           "inviteWho": "Invita {{name}}",

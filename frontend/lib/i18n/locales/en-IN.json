@@ -5461,6 +5461,7 @@
             "not_found": "No longer a member.",
             "opted_out": "Asked not to be reminded.",
             "recently_sent": "Already sent something in the last day.",
+            "outside_limit": "The connector's access limit doesn't include them.",
             "not_sent": "Could not be sent. Try again later."
           },
           "inviteWho": "Invite {{name}}",

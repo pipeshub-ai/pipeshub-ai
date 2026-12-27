@@ -74060,7 +74060,8 @@ paths:
                           type: string
                         reason:
                           type: string
-                          enum: [connected, not_found, opted_out, recently_sent, not_sent]
+                          enum: [connected, not_found, opted_out, recently_sent, outside_limit, not_sent]
+                          description: '`outside_limit`: the connector''s access limit keeps this person out of it.'
         '400':
           description: Invalid body
           content:

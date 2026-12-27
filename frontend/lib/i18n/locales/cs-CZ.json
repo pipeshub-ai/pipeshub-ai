@@ -5733,6 +5733,7 @@
             "not_found": "Už není členem.",
             "opted_out": "Nechce připomínky.",
             "recently_sent": "Během posledního dne už něco dostal(a).",
+            "outside_limit": "Omezení přístupu ke konektoru tuto osobu nezahrnuje.",
             "not_sent": "Nepodařilo se odeslat. Zkuste to později."
           },
           "inviteWho": "Pozvat {{name}}",
