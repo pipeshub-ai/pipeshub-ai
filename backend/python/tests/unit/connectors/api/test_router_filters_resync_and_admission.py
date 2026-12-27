@@ -383,7 +383,7 @@ _GITHUB_BAD_ROWS = {
     "empty-operator-over-values": ("sync", {"repo_ids": {"operator": "", "type": "multiselect", "value": ["acme/app"]}}),
     "indexing-no-type": ("indexing", {"code_files": {"operator": "is", "value": True}}),
 }
-_STRICT_TYPES = ["Github", "GitHub Teams", "Box", "SharePoint Online"]
+_STRICT_TYPES = ["Github", "GitHub Teams", "Box", "SharePoint Online", "Notion"]
 
 
 def _cfg(section: str, values: dict) -> dict:
@@ -532,6 +532,7 @@ def _declared_filter_fields() -> dict[str, dict[str, list[dict]]]:
     for module in (
         "app.connectors.sources.github.connector", "app.connectors.sources.github_teams.connector",
         "app.connectors.sources.box.connector", "app.connectors.sources.microsoft.sharepoint_online.connector",
+        "app.connectors.sources.notion.connector",
     ):
         mod = importlib.import_module(module)
         for value in vars(mod).values():
@@ -557,11 +558,12 @@ def _dashboard_rows(field: dict) -> list[dict]:
 
 @pytest.mark.parametrize("name", sorted(_declared_filter_fields()))
 def test_every_row_the_dashboard_sends_for_a_declared_filter_is_one_the_strict_read_takes(name: str) -> None:
-    """Box and SharePoint Online were added to the save check with GitHub: nothing their dashboard sends may be refused."""
+    """Nothing the dashboard sends for one of these connectors may be refused."""
+    assert set(_declared_filter_fields()) == set(_STRICT_TYPES), "a connector's module is missing from _declared_filter_fields"
     from app.connectors.api.router import _settle_filter_rows
 
     declared = _declared_filter_fields()[name]
-    assert declared["sync"], f"{name} declares no sync filters: the registered metadata was not found"
+    assert any(declared.values()), f"{name} declares no filters: the registered metadata was not found"
     for section, fields in declared.items():
         for field in fields:
             for row in _dashboard_rows(field):
@@ -742,7 +744,7 @@ def _the_route_s_merge(stored_config: dict, save: str) -> dict:
     return {"filters": {**copy.deepcopy(stored_config), **copy.deepcopy(body.get("filters") or {})}}
 
 
-@pytest.mark.parametrize("connector_type", ["GitHub Teams", "Box", "Github", "SharePoint Online"])
+@pytest.mark.parametrize("connector_type", ["GitHub Teams", "Box", "Github", "SharePoint Online", "Notion"])
 @pytest.mark.parametrize("save", _SAVES)
 @pytest.mark.parametrize("row_name", list(_STORED_INDEXING_ROWS))
 def test_a_stored_refused_indexing_row_is_not_refused_on_a_save_that_leaves_it_alone_or_sends_it_back(connector_type: str, save: str, row_name: str) -> None:
@@ -755,7 +757,7 @@ def test_a_stored_refused_indexing_row_is_not_refused_on_a_save_that_leaves_it_a
     _settle_filter_rows(merged, {"filters": copy.deepcopy(stored_config)}, connector_type)      # no 400
 
 
-@pytest.mark.parametrize("connector_type", ["GitHub Teams", "Box", "Github", "SharePoint Online"])
+@pytest.mark.parametrize("connector_type", ["GitHub Teams", "Box", "Github", "SharePoint Online", "Notion"])
 def test_a_changed_indexing_row_is_still_refused(connector_type: str) -> None:
     from fastapi import HTTPException
 

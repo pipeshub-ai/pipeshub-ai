@@ -1853,7 +1853,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         error_class.log_failure(logger, "bucket_group_link_migration.failed", e, step="start", include_error_text=False)
 
-    # Before syncs resume: GitHub, GitHub Teams, Box and SharePoint Online read their saved filters strictly, and read them leniently in the last release (v1.3.0),
+    # Before syncs resume: GitHub, GitHub Teams, Box, SharePoint Online and Notion read their saved filters strictly, and read them leniently in the last release (v1.3.0),
     # so a row that read ignored would stop their runs. Such a row moves to `legacyIgnoredFilters` (a date the old read kept stays active as that read had it)
     # and a null row is dropped; on GitHub and GitHub Teams a pin or Include row is left and logged by connector id and key, and its run stops until the row is changed.
     try:

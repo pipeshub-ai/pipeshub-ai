@@ -1,4 +1,4 @@
-"""The start-up clean-up of saved filter rows that a strict read refuses (GitHub, GitHub Teams, Box, SharePoint Online; all four read leniently in v1.3.0).
+"""The start-up clean-up of saved filter rows that a strict read refuses (GitHub, GitHub Teams, Box, SharePoint Online, Notion; all of them read leniently in v1.3.0).
 
 The 31 stored shapes are cycle 81's 29 plus two rolling-window dates: 11 of them stop a strict run. For GitHub and GitHub Teams, whose run read leniently before,
 nine of the refused rows had no effect, so the migration moves each verbatim to ``legacyIgnoredFilters`` (a null row is dropped); the other two are a rolling
@@ -332,7 +332,7 @@ async def test_a_second_run_changes_nothing_and_the_flag_skips_it() -> None:
     store = {_path("c1"): _config("sync", {**SHAPES["exclude null row"][1], **SHAPES["branch null row"][1]})}
     service = _MemoryConfigService(store)
     first = await run_strict_filter_rows_migration(service, _graph({"Github": ["c1"]}), LOGGER)
-    assert first["migrated"] == 1 and store[MIGRATION_FLAG_KEY] == {"done": True, "migrated": 1}
+    assert first["migrated"] == 1 and store[MIGRATION_FLAG_KEY] == {"done": True, "types": sorted(STRICT_FILTER_CONNECTORS), "migrated": 1}
     after_first = copy.deepcopy(store)
 
     skipped = await run_strict_filter_rows_migration(service, _graph({"Github": ["c1"]}), LOGGER)
@@ -343,6 +343,22 @@ async def test_a_second_run_changes_nothing_and_the_flag_skips_it() -> None:
     again = await run_strict_filter_rows_migration(service, _graph({"Github": ["c1"]}), LOGGER)
     assert again["migrated"] == 0 and service.writes == [MIGRATION_FLAG_KEY]
     assert {k: v for k, v in store.items() if k != MIGRATION_FLAG_KEY} == {k: v for k, v in after_first.items() if k != MIGRATION_FLAG_KEY}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", [{"done": True, "migrated": 4}, {"done": True, "types": ["Box", "GitHub Teams", "Github", "SharePoint Online"], "migrated": 4}],
+                         ids=["written before the flag named the types", "names the others"])
+async def test_a_connector_that_reads_strictly_since_the_last_pass_gets_its_own(flag: dict) -> None:
+    """Notion joined after deployments had run the pass: its rows are settled there too, and nothing of the others is read or written again."""
+    rows = SHAPES["exclude no type"][1]
+    store = {_path("n1"): _config("sync", rows), _path("b1"): _config("sync", rows), MIGRATION_FLAG_KEY: flag}
+    service, graph = _MemoryConfigService(store), _graph({"Notion": ["n1"], "Box": ["b1"]})
+
+    first = await run_strict_filter_rows_migration(service, graph, LOGGER)
+    assert first["migrated"] == 1 and service.writes == [_path("n1"), MIGRATION_FLAG_KEY]
+    assert store[_path("n1")]["filters"]["sync"]["values"] == {} and store[_path("b1")] == _config("sync", rows)
+
+    assert (await run_strict_filter_rows_migration(service, graph, LOGGER))["skipped"] is True
 
 
 @pytest.mark.asyncio
@@ -382,10 +398,10 @@ async def test_a_row_that_crashed_the_old_read_is_left_and_logged_and_never_bloc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("connector_type", ["Box", "SharePoint Online"])
+@pytest.mark.parametrize("connector_type", ["Box", "SharePoint Online", "Notion"])
 @pytest.mark.parametrize("key", ["include_paths", "pinned_revisions"])
 async def test_the_pin_and_include_exemption_is_the_github_connectors_only(connector_type: str, key: str) -> None:
-    """Box and SharePoint Online have no pins or Include paths: a row of theirs that carries such a key is moved like any other refused row."""
+    """Box, SharePoint Online and Notion have no pins or Include paths: a row of theirs that carries such a key is moved like any other refused row."""
     row = {key: {"operator": "in", "value": ["x"]}}      # no type
     store = {_path("c1"): _config("sync", row)}
 

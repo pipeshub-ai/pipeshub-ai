@@ -1,13 +1,14 @@
-"""One-time clean-up of the saved filter rows that a strict read refuses, for GitHub, GitHub Teams, Box and SharePoint Online.
+"""One-time clean-up of the saved filter rows that a strict read refuses, for GitHub, GitHub Teams, Box, SharePoint Online and Notion.
 
 These connectors read every saved filter strictly: a row that cannot be read stops the run, where the last release's (v1.3.0) lenient read ignored it, or kept it
-as a filter in the form that read gave it. For all four, an ignored row is moved, verbatim, out of the active filters into ``legacyIgnoredFilters`` of the same
+as a filter in the form that read gave it. For all of them, an ignored row is moved, verbatim, out of the active filters into ``legacyIgnoredFilters`` of the same
 stored config, so the run reads exactly what it read before and nothing the admin entered is lost; a date that read kept stays active as it kept it
 (``strict_filter_rows`` says why a repair would not do). A null row holds nothing and is dropped. On the GitHub connectors (the only ones with them) a pin or an Include row is never touched: its run stops until the
 row is changed, and the error names it. A row whose lenient read raised (a date bound ``int()`` cannot take) crashed the v1.3.0 sync, so it is left too: moving it would make the connector run without it. Only connector ids and keys are logged, never a value. One row that cannot be judged is left; it never stops the others.
 
 Each connector's config is read and written under the lock the token refresher takes, so a rotated token is not written back. Idempotent (the result depends only
-on the saved config), so replicas running it at once save the same result.
+on the saved config), so replicas running it at once save the same result. Once per connector type: the flag names the types it was done for, so a connector
+that starts to read strictly later gets its pass on a deployment that already ran the others'.
 """
 
 from typing import Any
@@ -31,6 +32,8 @@ from app.utils.cluster_refresh_lock import cluster_refresh_lock
 
 MIGRATION_FLAG_KEY = "/migrations/strict_filter_rows_v1"
 CONNECTOR_TYPES = tuple(sorted(STRICT_FILTER_CONNECTORS))
+#: What a flag that names no types was done for: it was written before Notion read strictly.
+_TYPES_BEFORE_THE_FLAG_NAMED_THEM = ("Box", "GitHub Teams", "Github", "SharePoint Online")
 
 
 async def _migrate_connector(config_service: ConfigurationService, connector_id: str, connector_type: str, logger: Any) -> bool:
@@ -94,9 +97,12 @@ async def run_strict_filter_rows_migration(
     graph_provider: IGraphDBProvider,
     logger: Any,
 ) -> dict[str, Any]:
+    done: set[str] = set()
     try:
         flag = await config_service.get_config(MIGRATION_FLAG_KEY, use_cache=False)
         if isinstance(flag, dict) and flag.get("done") is True:
+            done.update(flag.get("types") or _TYPES_BEFORE_THE_FLAG_NAMED_THEM)
+        if done.issuperset(CONNECTOR_TYPES):
             return {"success": True, "skipped": True, "migrated": 0}
     except Exception as e:
         logger.debug(f"Unable to read the strict filter rows migration flag (assuming not done): {e}")
@@ -105,7 +111,7 @@ async def run_strict_filter_rows_migration(
 
     async def migrate_org(bound_org_id: str) -> None:
         nonlocal migrated, failures
-        for connector_type in CONNECTOR_TYPES:
+        for connector_type in (t for t in CONNECTOR_TYPES if t not in done):
             try:
                 apps = await graph_provider.get_nodes_by_filters(
                     CollectionNames.APPS.value, {"type": connector_type}, raise_on_error=True
@@ -138,6 +144,8 @@ async def run_strict_filter_rows_migration(
         logger.error(f"Strict filter rows migration: could not list the organizations: {type(e).__name__}")
 
     # Left unset after a failure so the next start retries.
-    if not failures and not await config_service.set_config(MIGRATION_FLAG_KEY, {"done": True, "migrated": migrated}):
+    if not failures and not await config_service.set_config(
+        MIGRATION_FLAG_KEY, {"done": True, "types": sorted(done.union(CONNECTOR_TYPES)), "migrated": migrated}
+    ):
         logger.warning("Strict filter rows migration finished but its completion flag was not saved")
     return {"success": not failures, "skipped": False, "migrated": migrated, "failures": failures}

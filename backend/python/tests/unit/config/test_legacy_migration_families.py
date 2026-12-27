@@ -162,7 +162,7 @@ KNOWN = {
         "skill_resources_blob_v1",
         # The GitLab system-notes requeue: new with the registry in place, so never written encrypted.
         "gitlab_system_notes_requeue", "gitlab_system_notes_requeue_outbox/", "gitlab_system_notes_requeue_progress",
-        # The saved filter rows' done flag (``done`` and a count): new with the registry in place too.
+        # The saved filter rows' done flag (``done``, the connector types and a count): new with the registry in place too.
         "strict_filter_rows_v1",
     )},
 }

@@ -1,10 +1,11 @@
 """The saved filter rows a connector that reads its filters strictly cannot read, and what the start-up migration does about them.
 
-``GitHub``, ``GitHub Teams``, ``Box`` and ``SharePoint Online`` read every saved filter with ``load_connector_filters(..., strict=True)``: a row that
+``GitHub``, ``GitHub Teams``, ``Box``, ``SharePoint Online`` and ``Notion`` (where each member connects their own account) read every saved filter with
+``load_connector_filters(..., strict=True)``: a row that
 cannot be read stops the run, where the lenient read (``FilterCollection.from_dict`` without ``strict``, ``filters.py:1063-1099``) ignored it or read it as
 no filter. A row stored in a shape the dashboard never sends (by an API client) is such a row.
 
-The baseline is the last release (v1.3.0), where all four read leniently (``filters.py``'s lenient branches are unchanged since: ``git diff v1.3.0 -- filters.py``
+The baseline is the last release (v1.3.0), where all of them read leniently (``filters.py``'s lenient branches are unchanged since: ``git diff v1.3.0 -- filters.py``
 adds only the strict branches and the ``except`` that re-raises). For each of them every refused row had no effect: it was skipped (no ``type``, a ``select`` row
 with ``is`` or a scalar, an empty operator over values, a null row), or kept as a filter that bounded nothing (a bare epoch or ISO date: no start and no end).
 Taking such a row out of the active filters therefore gives exactly the old behaviour, where leaving it would stop the run.
@@ -18,7 +19,7 @@ that read kept (null, or the ``{start, end}`` it parsed) and the same operator, 
 is kept verbatim in ``legacyIgnoredFilters``. Only a row the lenient read skipped is moved out.
 
 A pin or an Include row (``CODE_ENTRY_ROWS``, which only the two GitHub connectors have) is never touched: an Include row that reads as absent reads as removed
-entries and widens the repository. Box and SharePoint Online have no such rows, so a row of theirs that happens to carry one of those keys is handled like any other.
+entries and widens the repository. Box, SharePoint Online and Notion have no such rows, so a row of theirs that happens to carry one of those keys is handled like any other.
 """
 
 from __future__ import annotations
@@ -33,8 +34,8 @@ from app.connectors.core.registry.filters import (
 )
 
 #: The registered names of the connectors whose run reads every saved filter strictly (a test scans the sources, so a connector cannot be left out).
-STRICT_FILTER_CONNECTORS = frozenset({"Github", "GitHub Teams", "Box", "SharePoint Online"})
-#: The connectors whose run read leniently in the last release (all four): a refused row was ignored or kept as the old read made it.
+STRICT_FILTER_CONNECTORS = frozenset({"Github", "GitHub Teams", "Box", "SharePoint Online", "Notion"})
+#: The connectors whose run read leniently in the last release (all of them): a refused row was ignored or kept as the old read made it.
 LENIENT_BEFORE = STRICT_FILTER_CONNECTORS
 #: The lenient and strict reads log what they skip, and the pydantic text of a skip can quote the stored value: these reads get a logger that says nothing.
 _SILENT = logging.getLogger("strict_filter_rows.silent")
