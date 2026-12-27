@@ -171,7 +171,7 @@ def parse_instant(value: object) -> datetime | None:
 
 _MONTHS: Final = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 _DAYS: Final = ("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")
-# minute, hour, day of month, month, day of week: their bounds and names as Node's cron parser (cron-parser 4) reads.
+# minute, hour, day of month, month, day of week: their bounds and names as Node's cron parser (cron-parser 5) reads.
 _CRON_FIELDS_SPEC: Final = (
     ("minute", 0, 59, {}),
     ("hour", 0, 23, {}),
@@ -247,6 +247,9 @@ def _field(text: str, index: int) -> tuple[set[int], _DaySpec | None]:
     last_weekdays: set[int] = set()
     nth: tuple[int, int] | None = None
     items = text.split(",")
+    if index in (2, 4) and len(items) > 1 and any(it.strip() == "?" for it in items):
+        # cron-parser 5 refuses `?` beside another value in a day field (it expands to every value, a duplicate).
+        raise _CronInvalid("`when.cron` cannot combine `?` with other values in a day field.")
     for item in items:
         if index == 2 and item.upper() == "L":
             last = True

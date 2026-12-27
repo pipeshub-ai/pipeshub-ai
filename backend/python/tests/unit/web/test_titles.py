@@ -54,7 +54,7 @@ def test_a_title_escaped_in_the_page_is_plain_too() -> None:
 
 
 @pytest.mark.parametrize(("line", "title"), [
-    ("## Plan for C# ##  ", "Plan for C"),
+    ("## Plan for C# ##  ", "Plan for C#"),
     ("# a # b #", "a # b"),
     ("# ###", "#"),
 ])

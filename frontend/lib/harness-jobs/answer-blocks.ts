@@ -77,7 +77,7 @@ export function inlineSegments(text: string): AnswerSegment[] {
   return out;
 }
 
-const HEADING = /^(#{1,6})\s+(?!\s)(.*)$/;
+const HEADING = /^(#{1,6})\s+(?!\s)([\s\S]*)$/;
 const BULLET = /^([ \t]*)[-*+]\s+(.*)$/;
 const NUMBERED = /^([ \t]*)(\d{1,3})[.)]\s+(.*)$/;
 const FENCE = /^\s{0,3}(```|~~~)\s*([\w+-]*)/;

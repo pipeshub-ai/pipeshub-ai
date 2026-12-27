@@ -1968,7 +1968,7 @@ class EventProcessor:
             first = _first_non_space_byte(spool.path)
             if is_repository_connector(connector_name):
                 # A repository file is hashed as its bytes (see ``_hash_for_dedup``), streamed from the file.
-                return None if spool.size == 0 else spool.hash_file(hashlib.md5)
+                return None if spool.size == 0 else spool.hash_file(lambda: hashlib.md5(usedforsecurity=False))
             # A JSON object after any amount of leading space, or a file of nothing but space, is what the normaliser
             # rewrites (or empties): hashing the raw file would give the spool path a different value from the bytes.
             starts_object = first in (b"{", b"")
@@ -1977,7 +1977,7 @@ class EventProcessor:
             maybe_other_encoding = head.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")) or b"\x00" in head[:4]
             if "html" in (mime_type or "").lower() or record_type_html or starts_object or maybe_other_encoding:
                 return self._hash_for_dedup(spool.read_bytes(), record_type, mime_type)
-            return spool.hash_file(hashlib.md5)
+            return spool.hash_file(lambda: hashlib.md5(usedforsecurity=False))
 
         return await asyncio.to_thread(work)
 

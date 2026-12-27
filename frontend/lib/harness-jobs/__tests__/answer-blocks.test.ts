@@ -76,4 +76,9 @@ describe('answer markdown into the design\'s answer blocks', () => {
     const used = process.cpuUsage(started);
     expect((used.user + used.system) / 1e6).toBeLessThan(3); // CPU seconds; it took over 5
   });
+
+  it('a heading ending in a Unicode line separator (U+2028/U+2029, not split on by \\n) is still read', () => {
+    expect(answerBlocks('# Title\u2028')).toEqual([{ kind: 'heading', text: 'Title' }]);
+    expect(answerBlocks('## Deploy guide\u2029')).toEqual([{ kind: 'heading', text: 'Deploy guide' }]);
+  });
 });

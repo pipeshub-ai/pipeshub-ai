@@ -412,6 +412,12 @@ export function assertCron(cron: string, timeZone: string, now: number): void {
   if (cron.trim().split(/\s+/).length !== 5) {
     throw invalid('cron', 'A cron expression has five fields');
   }
+  // cron-parser 5 reads a Jenkins-style `H` in the minute/hour fields; standard cron has no names there, so keep the
+  // pre-5 behaviour and refuse it, matching the Python validator (app/schedules/arguments.py).
+  const [minuteField, hourField] = cron.trim().split(/\s+/);
+  if (/[^0-9*/,-]/.test(minuteField ?? '') || /[^0-9*/,-]/.test(hourField ?? '')) {
+    throw invalid('cron', 'The minute and hour fields take only digits and * , - /');
+  }
   let slots: number[];
   try {
     const iterator = cronIterator(cron, timeZone, now);
