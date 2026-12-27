@@ -861,6 +861,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/agent-access.http.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/agent-not-visible-404.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/next-run-readmission.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/next-run-shown-answers.mongo.itest.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/inline-claim-hint.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/harness-rollout.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/worker-compat.test.ts",
@@ -3093,6 +3094,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/application/session-run-stopper.ts"
       ],
       "tests": [
+        "backend/nodejs/apps/tests/modules/agent-harness/conversation-attachments.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/session-erasure*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/agent-erasure*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/erasure-backfill*.ts",

@@ -794,22 +794,26 @@ async function heldToken(store: LicenseStore): Promise<string> {
 
 /**
  * Changes the seats; a lower count is refused below the people already holding one. More seats are charged now; fewer
- * start at the next renewal (`renewalSeats`), so a cancelled subscription, which has none, refuses them. Answers with
- * the newest key to install.
+ * start at the next renewal (`renewalSeats`), so a cancelled subscription, which has none, refuses them. More seats
+ * need `paidSeats`, the count the admin was shown, which the billing service checks as it charges: once a waiting decrease
+ * has started, what looked like fewer seats is more. Answers with the newest key to install.
  */
 export async function changeSeats(
   store: LicenseStore,
   body: unknown,
   peopleHoldingSeats: () => Promise<number>,
 ): Promise<SubscriptionAnswer> {
-  const { seats: count } = parse(z.object({ seats }), body);
+  const { seats: count, paidSeats } = parse(
+    z.object({ seats, paidSeats: z.number().int().optional() }),
+    body,
+  );
   const key = await requireSubscriptionKey(store);
   const registration = await heldToken(store);
   // The subscription's own seats: the key held can be from before a change that has since started.
   const { view } = subscriptionOf(
     await call('GET', '/v1/subscription', { bearer: bearerOf(key) }),
   );
-  // Keeping or adding seats is always let through: over their seats, that is how an admin takes a decrease back.
+  // Keeping or adding seats is never checked against the people here: over their seats, that is how an admin takes a decrease back.
   if (count < view.seats) {
     await refuseBelowPeople(count, peopleHoldingSeats);
     if (view.cancelAtPeriodEnd)
@@ -821,7 +825,7 @@ export async function changeSeats(
   return subscriptionOf(
     await call('POST', '/v1/subscription/seats', {
       bearer: bearerOf(key),
-      body: { registrationToken: registration, seats: count },
+      body: { registrationToken: registration, seats: count, paidSeats },
     }),
   );
 }

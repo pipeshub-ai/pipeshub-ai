@@ -608,16 +608,17 @@ export function createLicenseRouter(
           'paste',
         );
       } catch (error) {
-        // A customer who reinstalled needs this install's ID to have the key moved here, so it gets one now.
+        // A customer who reinstalled needs this install's ID to have the key moved here, so it gets one now. Never a
+        // second one: with its registration lost, a new ID would stop every key bound to the ID it has.
         if (error instanceof LicenseError && error.reason === 'WRONG_INSTALL') {
-          await registrationToken(licenseStore, updateStored).catch(
-            (failed: unknown) => {
+          await installId(licenseStore)
+            .then((id) => id ?? registrationToken(licenseStore, updateStored))
+            .catch((failed: unknown) => {
               logger.warn('Could not register this installation', {
                 error:
                   failed instanceof Error ? failed.message : String(failed),
               });
-            },
-          );
+            });
         }
         throw error;
       }

@@ -7615,6 +7615,7 @@
           "paid_install": "Tato instalace měla placené předplatné, proto se počítá jako produkční a vývojový klíč pro ni získat nelze. Pokud chcete Business dál používat, kupte si ho, nebo si vývojový klíč vyžádejte na samostatné testovací instalaci.",
           "email_not_verified": "Ověřte svůj e-mail znovu. Ověření platí hodinu.",
           "seats_in_use": "Místo už má více lidí. Zvolte vyšší číslo, nebo nejprve odeberte lidi.",
+          "paid_seats_changed": "Počet uživatelů, za které platíte, se od otevření této stránky změnil. Zkontrolujte čísla a zkuste to znovu.",
           "payment_failed": "Karta byla zamítnuta, takže se nic nezměnilo. Aktualizujte ji ve Správě předplatného.",
           "subscription_not_active": "Předplatné není aktivní. Nejprve to vyřešte ve Správě předplatného.",
           "subscription_cancelled": "Toto předplatné je zrušené, takže nenastane obnovení, od kterého by nižší počet platil.",

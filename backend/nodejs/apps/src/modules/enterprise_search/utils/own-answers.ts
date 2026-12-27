@@ -223,7 +223,11 @@ export const senderHistoryCheck =
         viewer,
         stored,
         rows.flatMap((row) => shown.get(row) ?? []),
-        { ownerId, ...(agentChat && { agentChat, agentKey }) },
+        {
+          ownerId,
+          deadline: known.deadline,
+          ...(agentChat && { agentChat, agentKey }),
+        },
       );
     if (!cut.textOnly) {
       const given = await givenBy(rows);

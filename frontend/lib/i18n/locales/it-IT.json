@@ -7528,6 +7528,7 @@
           "paid_install": "Questa installazione ha avuto un abbonamento a pagamento, quindi conta come installazione di produzione e non può ottenere una chiave di sviluppo. Acquista Business per continuare a usarla oppure ottieni una chiave di sviluppo su un'installazione di test separata.",
           "email_not_verified": "Conferma di nuovo la tua email. La verifica dura un'ora.",
           "seats_in_use": "Ci sono già più persone con una postazione. Scegli un numero maggiore o rimuovi prima alcune persone.",
+          "paid_seats_changed": "Il numero di utenti per cui paghi è cambiato da quando hai aperto questa pagina. Controlla i numeri e riprova.",
           "payment_failed": "La carta è stata rifiutata, quindi non è cambiato nulla. Aggiornala in Gestisci abbonamento.",
           "subscription_not_active": "L'abbonamento non è attivo. Prima regolarizzalo in Gestisci abbonamento.",
           "subscription_cancelled": "Questo abbonamento è stato annullato, quindi non c'è un rinnovo da cui far valere un numero più basso.",

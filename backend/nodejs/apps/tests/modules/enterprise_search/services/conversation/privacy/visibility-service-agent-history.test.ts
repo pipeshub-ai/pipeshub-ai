@@ -5,6 +5,7 @@ import { Types } from 'mongoose'
 import { FakeAIBackend, InMemoryChatStore, RecordedCall } from '../../../controller/chat-test-harness'
 import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { configureVisibility, includableRows, resetVisibility } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { getConversationRepository } from '../../../../../../src/libs/repositories/conversation'
 import { historyForModel, viewerOf } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { historyForSender } from '../../../../../../src/modules/enterprise_search/utils/follow-up-turn'
 import { accessCheckBreakers } from '../../../../../../src/modules/enterprise_search/utils/access-check-breaker'
@@ -206,6 +207,8 @@ describe("a service agent's answer the history filter emptied", () => {
     const after = { sourcesRead: { recordIds: [NAMED], complete: true }, sourcesGiven: { recordIds: [], complete: true } }
     const w = chat()
     recordCheck(w.ai, [], [NAMED])
+    // The record is closed to the asker, so the history asks whether it was deleted: it was not.
+    sinon.stub(getConversationRepository(), 'listRedactedRecordIds').resolves([])
 
     expect(await cardAsSent(w, { after })).to.include({ content: CARD, _ref: String(w.card._id) })
     const card = await cardAsSent(w, { after, ownerUnknown: true })
