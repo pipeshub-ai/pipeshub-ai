@@ -35,6 +35,12 @@ export const USER_ERASURE_STEPS = [
   'engine_choices',
 ] as const;
 
+/** The steps that only touch the moved conversations: all a `chatsOnly` job runs. */
+const CHAT_STEPS: readonly UserErasureStep[] = [
+  'journal_transfers',
+  'owner_workspaces',
+];
+
 export type OrgErasureStep = (typeof ORG_ERASURE_STEPS)[number];
 export type UserErasureStep = (typeof USER_ERASURE_STEPS)[number];
 export type PrincipalErasureStep = OrgErasureStep | UserErasureStep;
@@ -63,6 +69,11 @@ export interface PrincipalErasureJob {
   transfers: OwnerTransfer[];
   journaled: number;
   /**
+   * User: only conversations changed owner, long after the removal, so the job stops after `CHAT_STEPS` and what else
+   * the person had stays as the removal left it. A removal that erases, asked for before or after, clears it.
+   */
+  chatsOnly?: boolean;
+  /**
    * Which request the job is at: every `requestOrg` that creates it and every `requestUser` gives it a new random id,
    * so a pass that read the job before a later request (which may add no transfers, or recreate a job that was
    * removed) neither writes its progress nor removes it. Null on a job stored before it was kept.
@@ -81,10 +92,14 @@ export const userErasureJobId = (orgId: string, userId: string): string =>
   `${orgId}:u:${userId}`;
 
 export function nextPrincipalStep(
-  job: Pick<PrincipalErasureJob, 'kind' | 'step'>,
+  job: Pick<PrincipalErasureJob, 'kind' | 'step' | 'chatsOnly'>,
 ): PrincipalErasureStep | null {
   const steps: readonly PrincipalErasureStep[] =
-    job.kind === 'org' ? ORG_ERASURE_STEPS : USER_ERASURE_STEPS;
+    job.kind === 'org'
+      ? ORG_ERASURE_STEPS
+      : job.chatsOnly === true
+        ? CHAT_STEPS
+        : USER_ERASURE_STEPS;
   return steps[steps.indexOf(job.step) + 1] ?? null;
 }
 

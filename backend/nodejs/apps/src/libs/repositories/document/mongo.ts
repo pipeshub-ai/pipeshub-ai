@@ -199,12 +199,13 @@ export class MongoDocumentRepository implements DocumentRepository {
     windowMs: number,
   ): Promise<{ writeSeq: number } | null> {
     const now = await this.serverClockMs();
-    // Only expired tokens go; a live token of another writer stays.
+    // Only expired tokens go; a live token of another writer stays. The primary's own acknowledgement is enough: a clean-up lost
+    // in a failover is repeated by the next begin, and the token write below still waits for the connection's write concern.
     await tokenCall(
       DocumentModel.updateOne(
         { _id: id, orgId },
         { $pull: { writers: { until: { $lt: now } } } },
-        { timestamps: false },
+        { timestamps: false, writeConcern: { w: 1 } },
       ),
     );
     const begun = await tokenCall(

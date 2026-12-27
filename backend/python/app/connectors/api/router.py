@@ -247,7 +247,7 @@ from app.connectors.sources.atlassian.core.auth_fields import (
     apply_confluence_jira_scope,
 )
 from app.core import org_context
-from app.core.org_context import bound_org_id, current_org_id, system
+from app.core.org_context import bound_org_id, current_org_id, org_of, system
 from app.core.org_jobs import for_each_org, of_org
 from app.core.signed_url import SIGNED_URL_PURPOSE, SignedUrlHandler
 from app.edition_config import (
@@ -315,7 +315,11 @@ from app.services.graph_db.common.app_visibility import (
     RECORDS_WHEN_OFF_VALUES,
     records_when_off,
 )
-from app.services.graph_db.common.utils import org_id_from_app_edge, shown_api_record
+from app.services.graph_db.common.utils import (
+    NOBODYS_ORG,
+    run_org_from_app_edge,
+    shown_api_record,
+)
 from app.services.graph_db.conditions import EQ, IS_TRUE, NOT_TRUE, Cond
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -405,6 +409,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.untrusted_content import untrusted_content_headers
 from app.utils.user_lookup import (
     await_or_503,
+    check_agent_permission_or_503,
     check_record_access_or_503,
     get_document_or_503,
     get_org_or_503,
@@ -3187,7 +3192,6 @@ RECORD_FIELDS_ANSWERED_AS_NULL = (
 
 # Node's record update (kb:write) reads the record here first.
 @router.get("/api/v1/records/{record_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ, OAuthScopes.KB_WRITE))])
-@inject
 async def get_record_by_id(
     record_id: str,
     request: Request,
@@ -3257,7 +3261,6 @@ async def get_record_by_id(
     "/api/v1/records/{record_id}/content",
     dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))],
 )
-@inject
 async def get_record_content(
     record_id: str,
     request: Request,
@@ -3710,7 +3713,6 @@ async def knowledge_graph_lookup(
         Depends(keep_path_inside_connection),
     ],
 )
-@inject
 async def delete_record(
     record_id: str,
     request: Request,
@@ -4082,7 +4084,6 @@ async def _refuse_reindex_of_chat_content(
         Depends(keep_path_inside_connection),
     ],
 )
-@inject
 async def reindex_single_record(
     record_id: str,
     request: Request,
@@ -4269,7 +4270,6 @@ async def get_connector_progress_endpoint(
         Depends(keep_path_inside_connection),
     ],
 )
-@inject
 async def reindex_record_group(
     record_group_id: str,
     request: Request,
@@ -4493,7 +4493,6 @@ async def _accept_vector_store_job(
         Depends(refuse_any_connection_limit),
     ],
 )
-@inject
 async def cleanup_vector_store(
     request: Request,
     kafka_service: KafkaService = Depends(get_kafka_service),
@@ -4520,7 +4519,6 @@ async def cleanup_vector_store(
         Depends(refuse_any_connection_limit),
     ],
 )
-@inject
 async def reindex_vector_store(
     request: Request,
     kafka_service: KafkaService = Depends(get_kafka_service),
@@ -4539,7 +4537,6 @@ async def reindex_vector_store(
 
 
 @router.post("/api/v1/connectors/{connector_id}/reindex", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC, OAuthScopes.KB_WRITE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
-@inject
 async def reindex_connector(
     connector_id: str,
     request: Request,
@@ -4674,21 +4671,47 @@ async def reindex_connector(
 
 
 _MAX_AGENT_NAMES_DISPLAY = 3
+# Agents looked at to find those names; one read each.
+_MAX_AGENTS_LOOKED_AT = 50
 
 
-def _format_connector_in_use_detail(connector_name: str, agent_names: list[str]) -> str:
-    """Build the 409 detail message for a connector that is in use by agents."""
-    if len(agent_names) == 1:
+async def _agent_names_open_to(
+    graph_provider: IGraphDBProvider, agents: list[dict[str, Any]], user_id: str, org_id: str,
+) -> list[str]:
+    """The names of the first few of ``agents`` the person can open."""
+    user = await graph_provider.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
+    user_key = str((user or {}).get("_key") or (user or {}).get("id") or "")
+    names: list[str] = []
+    for agent in agents[:_MAX_AGENTS_LOOKED_AT] if user_key else []:
+        if await check_agent_permission_or_503(graph_provider, agent["id"], user_key, org_id):
+            names.append(agent["name"])
+            if len(names) == _MAX_AGENT_NAMES_DISPLAY:
+                break
+    return names
+
+
+def _format_connector_in_use_detail(connector_name: str, agent_names: list[str], unnamed: int = 0) -> str:
+    """Build the 409 detail message for a connector that is in use by agents, ``unnamed`` of them only counted."""
+    total = len(agent_names) + unnamed
+    if not agent_names:
+        if total == 1:
+            who = "an agent you can't open. Its owner has to remove it from the agent first."
+        elif total <= _MAX_AGENTS_LOOKED_AT:
+            who = f"{total} agents you can't open. Their owners have to remove it from the agents first."
+        else:  # not all of them were looked at
+            who = f"{total} agents. It has to be removed from all of them first."
+        return f"Cannot delete connector '{connector_name}': currently in use by {who}"
+    if total == 1:
         return (
             f"Cannot delete connector '{connector_name}': currently in use by "
             f"agent '{agent_names[0]}'. Remove it from the agent first."
         )
     names_display = ", ".join(f"'{n}'" for n in agent_names[:_MAX_AGENT_NAMES_DISPLAY])
-    if len(agent_names) > _MAX_AGENT_NAMES_DISPLAY:
-        names_display += f" and {len(agent_names) - _MAX_AGENT_NAMES_DISPLAY} more"
+    if total > (named := min(len(agent_names), _MAX_AGENT_NAMES_DISPLAY)):
+        names_display += f" and {total - named} more"
     return (
         f"Cannot delete connector '{connector_name}': currently in use by "
-        f"{len(agent_names)} agents ({names_display}). Remove it from all agents first."
+        f"{total} agents ({names_display}). Remove it from all agents first."
     )
 
 
@@ -5006,16 +5029,10 @@ async def _fetch_connector_sync_block(
 _MAX_LISTED_CONNECTOR_IDS = 200
 
 
-def _app_org(doc: dict[str, Any] | None, fallback_org_id: str | None) -> str | None:
-    """A connector's org: the one its store records (PostgreSQL also gives a legacy app's partition), else the first org."""
-    return (doc or {}).get("orgId") or fallback_org_id
-
-
 async def _connector_schedule_state(
     connector_id: str,
     graph_provider: IGraphDBProvider,
     config_for_org: Callable[[str | None], Any],
-    fallback_org_id: str | None,
     logger: logging.Logger,
 ) -> dict[str, Any]:
     """What decides one connector's schedule, for a caller that must not read a gap as "sync is off".
@@ -5023,8 +5040,9 @@ async def _connector_schedule_state(
     ``config_for_org`` gives the settings store as the connector's own org sees it: the caller is a
     cross-org service whose token names no real org.
 
-    ``missing``: no such connector. ``deleting``: it is being deleted. ``unreadable``: its settings
-    could not be read, so the caller keeps the schedule it has and asks again later.
+    ``missing``: no such connector. ``deleting``: it is being deleted. ``unreadable``: its settings could not be read, or no
+    organization is certain to own it, so the caller keeps the schedule it has and asks again later. A sync of a connector that
+    is nobody's is refused when it starts (``EventService``).
     """
     try:
         # Raising: a read that failed must not look like a connector that is gone.
@@ -5034,15 +5052,16 @@ async def _connector_schedule_state(
         return {"connectorId": connector_id, "unreadable": True}
     if not doc:
         return {"connectorId": connector_id, "missing": True}
-    org_id = _app_org(doc, None)
+    org_id = org_of(doc)      # PostgreSQL also gives a legacy app's partition
     if not org_id:
-        # A legacy app has its org only on its org-app edge; the first org is the last resort.
+        # A legacy app has its org only on its org-app edge.
         try:
-            org_id = await org_id_from_app_edge(graph_provider, connector_id, raise_on_error=True)
+            org_id = await run_org_from_app_edge(graph_provider, connector_id)
         except Exception as e:
             log_failure(logger, "connector.route.failed", e, include_error_text=False, op="schedule_state_org", connector_id=connector_id)
             return {"connectorId": connector_id, "unreadable": True}
-    org_id = org_id or fallback_org_id
+    if not org_id or org_id == NOBODYS_ORG:
+        return {"connectorId": connector_id, "unreadable": True}
     item: dict[str, Any] = {
         "connectorId": connector_id,
         "type": doc.get("type"),
@@ -5110,24 +5129,17 @@ async def _active_connectors_of_every_org(
         # Live orgs only: a deleted org keeps no schedule, whatever its apps still say.
         failed = await for_each_org(graph_provider, _SCHEDULE_SWEEP_JOB, one_org, logger, active=True, raise_on_error=True)
         # An app with no orgId gets the org a lookup by id gives it: the one the store records (PostgreSQL: the partition it is in),
-        # else the first org (Neo4j and ArangoDB answer it for every org). If that org was not read, it waits for the next listing.
+        # else the one its org-app edge names; with none, or several, it is nobody's.
         for connector_id, (doc, read_by) in no_org.items():
             try:
                 stored = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
-                # As the lookup by id: a legacy app's org is on its org-app edge before the first org.
-                edge_org = None if _app_org(stored, None) else await org_id_from_app_edge(
-                    graph_provider, connector_id, raise_on_error=True,
-                )
+                org_id = org_of(stored or {}) or await run_org_from_app_edge(graph_provider, connector_id)
             except Exception as exc:
                 logger.warning("connector schedule listing: lookup of %s failed error=%s", connector_id, type(exc).__name__)
                 failed += [read_by] if read_by not in failed else []
                 continue
-            if edge_org:
-                # Only a live org read in this pass gets a schedule; a failed one waits for the next listing.
-                org_id = edge_org if edge_org in visited and edge_org not in failed else None
-            else:
-                org_id = _app_org(stored, visited[0] if visited and visited[0] not in failed else None)
-            if org_id:
+            # Only a live org read in this pass gets a schedule; a failed one waits for the next listing.
+            if org_id in visited and org_id not in failed:
                 found.setdefault((connector_id, org_id), candidate(doc, connector_id, org_id))
     return [found[k] for k in sorted(found)], failed
 
@@ -5195,12 +5207,8 @@ async def get_all_scheduled_connector_instances_internal(
             ids = list(dict.fromkeys(i.strip() for i in connector_ids.split(",") if i.strip()))[:_MAX_LISTED_CONNECTOR_IDS]
             # The caller's token names no org: a lookup by id is a cross-org read (PostgreSQL serves it through its vetted system path).
             with system(_SCHEDULE_SWEEP_JOB):
-                # The live orgs, as the listing goes through them: an app with no orgId gets the same org in both.
-                organisation = await graph_provider.get_all_orgs(active=True, raise_on_error=True)
-                # Only for app docs written before orgId was stored on them.
-                fallback_org_id = (organisation[0].get("_key") or organisation[0].get("id")) if organisation else None
                 items = [
-                    await _connector_schedule_state(cid, graph_provider, config_for_org, fallback_org_id, logger)
+                    await _connector_schedule_state(cid, graph_provider, config_for_org, logger)
                     for cid in ids
                 ]
             return {"success": True, "items": items, "hasMore": False}
@@ -10904,7 +10912,7 @@ async def toggle_connector_instance(
                     raise error from e
 
         await tell_owner_of_toggle(
-            container, instance, actor_id=user_id, org_id=bound_org_id(),
+            container, instance, connector_id=connector_id, actor_id=user_id, org_id=bound_org_id(),
             toggle_type=toggle_type, enabled=target_status,
         )
 
@@ -10989,29 +10997,53 @@ async def delete_connector_instance(
                 detail="Connector deletion is already in progress"
             )
 
-        # 4a. Block deletion if any active agent has this connector as a knowledge source.
+        # 4a. Block deletion if any active agent has this connector as a knowledge source and its keeper can use it.
         # Must run BEFORE the Kafka events below — once those publish, the deletion is
         # effectively committed. Fail-closed: if the check itself errors, block deletion.
+        changed_just_now = "Cannot delete connector: the agents that use it, or who can open it, changed just now. Please try again."
+        uses: object = None
         try:
-            agent_names = await graph_provider.check_connector_in_use(connector_id)
-            if not isinstance(agent_names, list):
+            agents = await graph_provider.check_connector_in_use(connector_id)
+            if not isinstance(agents, list):
                 logger.error(
-                    f"check_connector_in_use returned unexpected type: {type(agent_names)} "
+                    f"check_connector_in_use returned unexpected type: {type(agents)} "
                     f"for connector {connector_id}"
                 )
                 raise HTTPException(
                     status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                     detail="Cannot delete connector: Invalid response from agent usage check. Please try again or contact support."
                 )
-            if agent_names:
+            if agents:
+                # Here, not at the top: it loads the agent stack, which only this case needs.
+                from app.modules.agents.knowledge_scope import (
+                    ConnectorChangedError,
+                    agents_that_can_use,
+                    connector_uses,
+                    hides_who_can_use,
+                )
+
+                uses = await connector_uses(graph_provider, connector_id, agents)
+                try:
+                    agents = await agents_that_can_use(graph_provider, connector_id, agents, org_id)
+                except ConnectorChangedError:
+                    raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail=changed_just_now) from None
+            if agents:
+                agent_names = await _agent_names_open_to(graph_provider, agents, user_id, org_id)
                 connector_name = instance.get("name") or instance.get("type") or connector_id
+                detail = _format_connector_in_use_detail(connector_name, agent_names, len(agents) - len(agent_names))
+                app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+                if app and hides_who_can_use(app):
+                    detail += (
+                        " The connector is turned off or signed out, so agents that can't use it count too. "
+                        "To leave those out, turn it on or sign in again, then try again."
+                    )
                 logger.warning(
                     f"⚠️ Blocking deletion of connector {connector_id}: "
-                    f"found {len(agent_names)} agent(s) using it"
+                    f"found {len(agents)} agent(s) using it"
                 )
                 raise HTTPException(
                     status_code=HttpStatusCode.CONFLICT.value,
-                    detail=_format_connector_in_use_detail(connector_name, agent_names)
+                    detail=detail,
                 )
         except HTTPException:
             raise
@@ -11025,6 +11057,20 @@ async def delete_connector_instance(
                 detail="Cannot delete connector: Unable to verify if it's in use by agents. Please try again or contact support."
             ) from e
 
+        async def refuse_if_uses_changed() -> None:
+            """An agent was given the connector, or a person access to it, since the check in 4a."""
+            naming = await graph_provider.check_connector_in_use(connector_id)
+            uses_now: object = None
+            if naming:
+                from app.modules.agents.knowledge_scope import connector_uses
+
+                uses_now = await connector_uses(graph_provider, connector_id, naming)
+            if uses_now != uses:
+                raise HTTPException(
+                    status_code=HttpStatusCode.CONFLICT.value,
+                    detail=changed_just_now,
+                )
+
         logger.info(f"🗑️ Initiating async deletion of connector {connector_id} by user {user_id}")
 
         # 5-7. Mark it DELETING, stop its sync and publish the deletion event (consumed by the sync consumer). The
@@ -11032,6 +11078,7 @@ async def delete_connector_instance(
         audience = await removal_audience(graph_provider, instance, connector_id, actor_id=user_id)
         if not await request_connector_delete(
             graph_provider, container.messaging_producer, org_id, connector_id, instance, actor=user_id, logger=logger,
+            recheck=refuse_if_uses_changed,
         ):
             raise HTTPException(
                 status_code=HttpStatusCode.CONFLICT.value,

@@ -50,8 +50,11 @@ export interface SourcesRead {
    * learned in. They say nothing of whom the run read as, so `asAgent` is not said of them (`readAsAgent`).
    */
   told?: string[];
-  /** A memory reached the run or a sub-agent of it, also where the answer's label is incomplete and names none. */
-  memories?: true;
+  /**
+   * Whether a memory reached the run or a sub-agent of it, also where the answer's label is incomplete and names none.
+   * Absent on a list stored before lists said so: its label and its run's journal tell.
+   */
+  memories?: boolean;
   /** The knowledge limit of the token that asked: the run could reach nothing outside it (`madeWithin`). */
   within?: KnowledgeScope;
 }
@@ -70,6 +73,8 @@ const CITATIONS_EVENT = 'x.pipeshub.citations.recorded';
 const ANSWER_FINALIZED = 'x.pipeshub.answer.finalized';
 /** Among `skillLabels`: the worker's list of all that reached the answer it is written with. It told the run nothing. */
 const ANSWER_SOURCES = 'harness/answer_sources';
+/** Among `skillLabels`: a memory the run looked up (`memory:<id>`). */
+const LOOKED_UP_MEMORY = 'memory:';
 
 type Json = Record<string, unknown>;
 
@@ -91,6 +96,12 @@ const saysUnnamed = (entry: unknown): boolean =>
   entry.skill.startsWith('harness/') &&
   isObject(entry.label) &&
   entry.label.unnamedReads === true;
+
+const isMemory = (entry: unknown): boolean =>
+  isObject(entry) &&
+  (typeof entry.memoryId === 'string' ||
+    (typeof entry.skill === 'string' &&
+      entry.skill.startsWith(LOOKED_UP_MEMORY)));
 
 /** Collects record ids; `add` says false once the item named nothing a record check can decide. */
 class Collector {
@@ -139,7 +150,10 @@ class Collector {
     else this.complete = false;
   }
 
-  /** Text an earlier turn wrote, with that turn's label; `entries` are one journaled list of them. */
+  /**
+   * Text an earlier turn wrote, with that turn's label; `entries` are one journaled list of them. A memory that does
+   * not say its label leaves no read out may rest on one nobody can name.
+   */
   earlier(entries: unknown): void {
     if (!Array.isArray(entries)) {
       this.complete = false;
@@ -148,6 +162,8 @@ class Collector {
     for (const entry of entries as unknown[]) {
       const label = isObject(entry) ? parseTurnLabel(entry.label) : null;
       if (label?.complete !== true || saysUnnamed(entry)) this.complete = false;
+      if (isMemory(entry) && label?.unnamedReads !== false)
+        this.complete = false;
       for (const source of label?.sources ?? []) {
         if (source.kind === 'live') this.complete = false;
         else this.told.add(source.recordId);
@@ -263,6 +279,33 @@ export const labelWithRead = (
     : { ...label, complete: false, sources: [] };
 
 /**
+ * Whether these events, of any run, name something that reached a model: a record, a live item, something no id names,
+ * a source of an earlier text or memory, or a file or record a message brought. Public web pages are none.
+ */
+export function namesARead(
+  events: ReadonlyArray<Pick<JournalEvent, 'type' | 'data'>>,
+): boolean {
+  const asOne = events.map(({ type, data }) => ({ type, data, runId: '' }));
+  if (sourcesReadOfRun(asOne, '') !== undefined) return true;
+  return events.some(({ type, data }) => {
+    if (type === 'input.queued')
+      return [data?.['attachments'], data?.['recordIds']].some(
+        (list) => Array.isArray(list) && list.length > 0,
+      );
+    if (type !== CITATIONS_EVENT) return false;
+    const entries: unknown = data?.['skillLabels'];
+    return (
+      Array.isArray(entries) &&
+      entries.some(
+        (entry) =>
+          listsAnswer(entry) &&
+          parseTurnLabel(entry.label)?.sources.length !== 0,
+      )
+    );
+  });
+}
+
+/**
  * What `runId`'s own tool calls read, from its journal; `children` are its child runs' (`sourcesReadOfRun` each, or
  * null for a child that can't say what it read). Undefined when the run read no record.
  */
@@ -351,6 +394,15 @@ export function madeWithin(value: unknown, limit: KnowledgeScope): boolean {
   );
 }
 
+/**
+ * `read`, with whether a memory reached its run. One that can't say what it read keeps no list, as ever: a list, even an empty one,
+ * says that a deleted record is not among what its tools returned. Its journal still tells of the memory.
+ */
+export const withMemories = (
+  read: SourcesRead | undefined,
+  reached = true,
+): SourcesRead | undefined => read && { ...read, memories: reached };
+
 /** A stored or sent `sourcesRead`, checked; undefined when absent or malformed (the caller decides what that means). */
 export function parseSourcesRead(value: unknown): SourcesRead | undefined {
   if (!isObject(value) || !Array.isArray(value.recordIds)) return undefined;
@@ -371,7 +423,7 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
     ...(value.callsCounted === true && { callsCounted: true as const }),
     ...(value.asAgent === true && { asAgent: true }),
     ...(told.length > 0 && { told }),
-    ...(value.memories === true && { memories: true as const }),
+    ...(typeof value.memories === 'boolean' && { memories: value.memories }),
   };
 }
 

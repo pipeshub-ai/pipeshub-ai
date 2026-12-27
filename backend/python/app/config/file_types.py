@@ -5,8 +5,8 @@ parsing-service format key, the parse tiers and kinds, the mime-to-extension hin
 check, the Docling file name, the sync filter, the Node upload table) reads a list derived here
 instead of keeping its own copy.
 
-The module imports nothing from the app, so any service can import it; ``arangodb`` re-exports
-from it. ``python -m app.config.file_types --emit node`` writes the Node upload table.
+The module imports nothing from the app but ``app.edition``, which imports nothing, so any service can
+import it; ``arangodb`` re-exports from it. ``python -m app.config.file_types --emit node`` writes the Node upload table.
 """
 from __future__ import annotations
 
@@ -20,8 +20,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
+from app.edition import extra_file_types
+
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
 REGISTRY_VERSION: Final = 9
 # An extension an existing type gained after it was first indexable, with the version that did: the re-queue runs
@@ -146,6 +148,8 @@ class FileType:
     # A signed wrapper around another file (CAdES .p7m). It is no type of its own to the gate or the dispatch: both
     # judge the file it holds, which the rest of its name names (`inside_envelope`).
     envelope: bool = False
+    # Writes the file as the Markdown it is read as: set only on a build's own types (``EXTRA_TYPES``).
+    to_markdown: Callable[[bytes], str] | None = None
 
     @property
     def indexable(self) -> bool:
@@ -800,6 +804,27 @@ def _index_mimes() -> dict[str, FileType]:
 _BY_EXTENSION: Final = _index_extensions()
 _BY_MIME: Final = _index_mimes()
 
+# The types only this build reads (``edition.extra_file_types``), outside the table: they are asked for where nothing in it
+# reads the file, so no file that had a reader changes it, and never for a repository's code file.
+def _build_types(readers: dict[str, Callable[[bytes], str]]) -> dict[str, FileType]:
+    if read := sorted(ext for ext in readers if (known := _BY_EXTENSION.get(ext)) is not None and known.ext_indexable):
+        raise ValueError(f"the table already reads: {', '.join(read)}")
+    return {
+        ext: FileType(
+            key=ext, format="md", extensions=(ext,), ext_indexable=True, tier="light", kind="text", route=Route.MD,
+            blocks_like="md", to_markdown=to_markdown,
+        )
+        for ext, to_markdown in readers.items()
+    }
+
+
+EXTRA_TYPES: Final = _build_types(extra_file_types())
+
+
+def extra_type(extension: object) -> FileType | None:
+    """The build's own type for *extension*, or None."""
+    return EXTRA_TYPES.get(normalize_extension(extension)) if isinstance(extension, str) else None
+
 
 def by_extension(extension: str | None) -> FileType | None:
     return _BY_EXTENSION.get(normalize_extension(extension))
@@ -1280,7 +1305,18 @@ def legacy_route(
         # The name decides only where the mime says nothing about the bytes: the gate accepts a
         # file by its name, and a specific mime, readable or not, is never overruled by it.
         found = _widened_route(mime_type, code_ext)
+    if found is None and not (reads_as_code_file or is_code_file_record) and (extra := extra_type(code_ext)) is not None:
+        return Dispatch(Route.MD, extra)
     return found
+
+
+def extra_type_of_text(dispatch: Dispatch | None, code_ext: str | None) -> FileType | None:
+    """The build's own type a file read as text is tried as first, or None.
+
+    A connector that goes by the extension stores such a file as text/plain. Its bytes then decide: a file its reader
+    refuses stays text.
+    """
+    return extra_type(code_ext) if dispatch is not None and dispatch.route is Route.TXT else None
 
 
 def read_tier(dispatch: Dispatch | None) -> Tier | None:
@@ -1533,6 +1569,10 @@ def gate_decision(
         )
         if dispatch is not None and dispatch.file_type is not None:
             decisive = dispatch.file_type
+            supported = supported or decisive.to_markdown is not None
+            extra = extra_type_of_text(dispatch, code_ext)
+            if extra is not None and extra.key in disabled:
+                decisive = extra
         elif dispatch is not None and dispatch.route is Route.CODE:
             # Read as source because one of its labels is a source type (`reads_as_source`): that
             # type is the reader, not the owner of the other label.
@@ -1583,7 +1623,7 @@ def disabled_keys(config: object) -> frozenset[str]:
     values = config.get("disabled") if isinstance(config, dict) else None
     if not isinstance(values, (list, tuple)):
         return frozenset()
-    keys = {ft.key for ft in FILE_TYPES}
+    keys = {ft.key for ft in FILE_TYPES} | EXTRA_TYPES.keys()
     return frozenset(v.lower() for v in values if isinstance(v, str) and v.lower() in keys)
 
 
@@ -1653,10 +1693,13 @@ _OFFERED: Final = (FilterRole.OFFER, FilterRole.OFFER_LEGACY)
 def filter_option_ids(*, repository: bool = False) -> tuple[str, ...]:
     """The extension filter's options: every offered type, then the exclude-only ones.
 
-    ``repository`` adds the repository sources read as text.
+    ``repository`` adds the repository sources read as text, and leaves out the build's own types, which a repository's
+    files are never read as.
     """
     offered = (*_OFFERED, FilterRole.OFFER_REPOSITORY) if repository else _OFFERED
-    return (*_extensions(ft for ft in FILE_TYPES if ft.filter in offered), *EXCLUDE_ONLY_EXTENSIONS)
+    own = () if repository else EXTRA_TYPES
+    read = (*_extensions(ft for ft in FILE_TYPES if ft.filter in offered), *own)
+    return (*read, *(ext for ext in EXCLUDE_ONLY_EXTENSIONS if ext not in own))
 
 
 def offered_extensions() -> frozenset[str]:

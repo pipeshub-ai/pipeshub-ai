@@ -84,6 +84,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import note_unread_parts
 from app.connectors.sources.microsoft.common.apps import OutlookIndividualApp
 from app.connectors.sources.microsoft.common.constants import (
     MicrosoftGraphScopes,
@@ -120,6 +121,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     MailThreadRef,
     OutlookFolderInventoryMixin,
     cap_attachment_indexing,
+    cap_mailbox_calls,
     close_graph_client,
     graph_stream_error,
     iter_graph_stream,
@@ -422,6 +424,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             )
             self.external_client = prefer_immutable_ids(ExternalMSGraphClient(delegated_client, mode=GraphMode.DELEGATED))
             pace_graph_calls(self.external_client, self.resilience)
+            cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
 
             # Create Outlook data source client
             self.external_outlook_client = OutlookCalendarContactsDataSource(self.external_client)
@@ -574,6 +577,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             self._retired_graph_client = self.external_client
             self.external_client = prefer_immutable_ids(ExternalMSGraphClient(delegated_client, mode=GraphMode.DELEGATED))
             pace_graph_calls(self.external_client, self.resilience)
+            cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
             self.external_outlook_client = OutlookCalendarContactsDataSource(self.external_client)
 
         return self.external_outlook_client
@@ -984,6 +988,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             # A shared mailbox folder whose subfolders the user may not list: they are not read, and
             # the ones stored below it are kept as they are (a full sync does not unlink them).
             self.logger.warning(f"Subfolders of '{parent_folder_name}' are not listed for the user; skipped: {e}")
+            note_unread_parts()
             if self._full_sync_running():
                 # Only the stored subfolders are kept, not the whole run left incomplete. Not this folder:
                 # its own mail is read, so mail gone from it is still removed.

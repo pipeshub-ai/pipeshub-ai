@@ -3,6 +3,7 @@ import {
   getConversationRepository,
   type NewCitation,
   type NewMessage,
+  type ChatSessionDto,
 } from '../../conversation';
 import { withTheirOwners } from '../../conversation/hand-overs/rows';
 import type { Tx } from '../../uow';
@@ -36,6 +37,11 @@ import {
   ForkResult,
   ForkSourceMessage,
 } from '../../../../modules/agent-harness/domain/session-forks';
+import {
+  withFailedTries,
+  type StoredAnswer,
+} from '../../../../modules/agent-harness/domain/started-actions';
+import { CopyUncheckedError } from '../../../../modules/agent-harness/domain/errors';
 import { EMPTY_LEDGER } from '../../../../modules/agent-harness/domain/session-import';
 import { SessionExecutionScope } from '../../../../modules/agent-harness/ports/chat-session-repository';
 import {
@@ -45,6 +51,7 @@ import {
   ForkSource,
   SessionForkStore,
 } from '../../../../modules/agent-harness/ports/session-forks';
+import { withMemoryWord } from '../../../../modules/enterprise_search/utils/viewer-redaction';
 
 type Json = Record<string, unknown>;
 
@@ -142,7 +149,11 @@ export const copiedAt = (fields: {
     ? { createdAt: new Date(fields.createdAt) }
     : {};
 
-export function sourceMessage(message: Json): ForkSourceMessage {
+/** `failures`: the chat's stored ones, which tell of tries to generate an answer again. */
+export function sourceMessage(
+  message: Json,
+  failures: ChatSessionDto['conversationErrors'],
+): ForkSourceMessage {
   const fields: Json = {};
   for (const field of COPIED_FIELDS) {
     if (message[field] !== undefined && message[field] !== null) {
@@ -179,18 +190,46 @@ export function sourceMessage(message: Json): ForkSourceMessage {
   const sender = senderOf(message);
   const earlier = earlierOf(message);
   const id = message['_id'] as StoredId;
+  const writer = message['respondingAgentKey'];
   return {
     ...(id != null ? { id: String(id) } : {}),
     messageType: String(message['messageType']),
     senderId: sender == null ? null : String(sender),
+    ...(typeof writer === 'string' &&
+      writer !== '' && { respondingAgentKey: writer }),
     content: typeof message['content'] === 'string' ? message['content'] : '',
     citations,
     fields: fields,
     ...(earlier !== undefined && { earlier }),
     label: parseTurnLabel(message['label']),
+    ...(message['messageType'] === 'bot_response' && {
+      stored: withFailedTries(
+        message as unknown as StoredAnswer & { _id: unknown },
+        failures,
+      ),
+    }),
     ...(message['copied'] === true ? { copied: true } : {}),
   };
 }
+
+/**
+ * The messages of a chat as a copy reads them, from either store; `unchecked` when what it has to say of one could not
+ * be read. `failures` as `sourceMessage` takes them.
+ */
+export const sourceMessages = async (
+  orgId: string,
+  rows: readonly object[],
+  failures: ChatSessionDto['conversationErrors'],
+): Promise<Pick<ForkSource, 'messages' | 'unchecked'>> => {
+  const messagesOf = (told: readonly object[]): ForkSourceMessage[] =>
+    told.map((row) => sourceMessage(row as Json, failures));
+  try {
+    return { messages: messagesOf(await withMemoryWord(orgId, rows)) };
+  } catch (error) {
+    if (!(error instanceof CopyUncheckedError)) throw error;
+    return { messages: messagesOf(rows), unchecked: true };
+  }
+};
 
 const citationIdAt = (
   created: ReadonlyArray<{ _id: unknown }>,
@@ -265,7 +304,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
         : EXCLUDE_AGENT),
     })
       .select(
-        'userId isShared sharedWith title modelInfo agentKey metadata +harnessVersion',
+        'userId isShared sharedWith title modelInfo agentKey metadata conversationErrors +harnessVersion',
       )
       .read('primary')
       .lean<
@@ -274,6 +313,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
           modelInfo?: Json;
           agentKey?: string;
           harnessVersion?: string;
+          conversationErrors?: ChatSessionDto['conversationErrors'];
         }
       >();
     if (session === null) return null;
@@ -299,9 +339,12 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
       title: session.title ?? '',
       modelInfo: isObject(session.modelInfo) ? session.modelInfo : null,
       durable: session.harnessVersion === 'durable-v1',
-      messages: (await withTheirOwners(messages, scope.orgId)).map(
-        sourceMessage,
-      ),
+      ...(await sourceMessages(
+        scope.orgId,
+        await withTheirOwners(messages, scope.orgId),
+        // Read raw, it holds everyone's failures.
+        session.conversationErrors,
+      )),
     };
   }
 

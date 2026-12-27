@@ -72,7 +72,7 @@ from app.services.vector_db.strategy import (
 )
 from app.utils.embedding_model_name import normalize_embedding_model_name
 from app.utils.error_class import error_text, log_failure
-from app.utils.logging_fields import log_event
+from app.utils.logging_fields import log_event, log_once
 
 # How long a periodic listing waits before it tries to rebuild a kept manifest entry again.
 _KEPT_RETRY_SECONDS = 600.0
@@ -431,7 +431,9 @@ class CollectionRegistry:
                 raise
             # Enumeration must not become a hard dependency on vector DB
             # reachability; callers degrade to "nothing managed".
-            self._logger.warning("Could not probe for untracked collections: %s", error_text(e))
+            # Driver text is content, and this runs on every listing of an empty manifest: one line a minute at most.
+            if log_once("vector.manifest.adoption_probe_failed", 60.0):
+                log_failure(self._logger, "vector.manifest.adoption_probe_failed", e, include_error_text=False)
         return await self._manifest_store.list(fresh=True, strict=strict)
 
     async def _restore_kept_entries(self, *, strict: bool) -> bool:

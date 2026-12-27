@@ -21,7 +21,7 @@ from tests.integration.real_graph import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -31,10 +31,11 @@ logger = logging.getLogger("agent-save-overlap-it")
 # "neo4j-auto": each statement commits alone unless a caller asks for a real transaction, as a save does.
 @pytest.fixture(params=["neo4j", "neo4j-auto", "arango"])
 async def agent(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[cases.Agent]:
-    if request.param == "neo4j-auto":
+    if request.param in ("neo4j-auto", "neo4j-off"):
         monkeypatch.setenv("NEO4J_EXPLICIT_TRANSACTIONS", "false")
     else:
         monkeypatch.delenv("NEO4J_EXPLICIT_TRANSACTIONS", raising=False)
+    monkeypatch.setenv("NEO4J_CREATE_TRANSACTIONS", "false" if request.param == "neo4j-off" else "true")
     store = request.param.split("-")[0]
     async with contextlib.AsyncExitStack() as cleanup:
         try:
@@ -80,3 +81,15 @@ async def test_a_refused_save_changes_nothing(agent: cases.Agent) -> None:
 
 async def test_the_later_save_waits_and_reads_what_the_earlier_one_left(agent: cases.Agent) -> None:
     await cases.check_the_later_save_waits_and_reads_what_the_earlier_one_left(agent)
+
+
+# "neo4j-off": with NEO4J_CREATE_TRANSACTIONS=false too, no save holds the agent. Saves one after the other are as with a hold.
+@pytest.mark.parametrize("agent", ["neo4j-off"], indirect=True)
+@pytest.mark.parametrize("check", [
+    cases.check_a_save_does_not_undo_a_limit_set_meanwhile,
+    cases.check_the_account_of_an_unchanged_agent_is_changed,
+    cases.check_a_conversion_shares_the_agent_only_when_it_is_saved,
+    cases.check_a_refused_save_changes_nothing,
+])
+async def test_saves_one_after_the_other_need_no_transaction(agent: cases.Agent, check: Callable[[cases.Agent], Awaitable[None]]) -> None:
+    await check(agent)

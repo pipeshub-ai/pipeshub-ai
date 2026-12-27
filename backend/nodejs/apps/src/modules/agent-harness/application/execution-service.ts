@@ -109,11 +109,14 @@ import { leftInputs } from '../domain/steering';
 import {
   labelWithRead,
   SourcesRead,
+  namesARead,
   readNothingOf,
   sourcesReadOfRun,
+  withMemories,
   withAllNamed,
   withCallsCounted,
 } from '../domain/sources-read';
+import { broughtSources } from '../domain/sources-given';
 import {
   assertControlCurrent,
   requestedInteractions,
@@ -1883,12 +1886,11 @@ export class ExecutionService {
       run.runId,
     );
     const label = labelWithRead(await this.turnLabel(run, events, work), own);
-    const read =
-      own !== undefined &&
-      ((label.memories?.length ?? 0) > 0 ||
-        (await this.hasMemory(run.orgId, events, run.runId)))
-        ? { ...own, memories: true as const }
-        : own;
+    const read = withMemories(
+      own,
+      (label.memories?.length ?? 0) > 0 ||
+        (await this.hasMemory(run.orgId, events, run.runId)),
+    );
     const stored = read !== undefined ? { sourcesRead: read } : {};
     // Not known in full: nobody could be shown the kept answers, and a record's delete would not find them.
     const storable = (part: Record<string, unknown>): boolean =>
@@ -1958,6 +1960,18 @@ export class ExecutionService {
       );
     }
     return sourcesReadOfRun(events, runId, children);
+  }
+
+  /**
+   * For an ended run whose answer was kept before its lists said so (`SourcesRead.memories`): whether a memory reached
+   * it. Yes for one whose journal is gone; rejects when that can't be read now. A run this service doesn't have is an
+   * ordinary chat's, which is given no memory: a run's own record goes only when its whole org is erased, chats too
+   * (a chat's erasure and the retention sweep keep it), and is carried with its chat to another store or a backup.
+   */
+  async memoryReached(orgId: string, runId: string): Promise<boolean> {
+    if ((await this.store.get(orgId, runId)) === null) return false;
+    const events = await this.runEvents(orgId, runId);
+    return events.length === 0 || (await this.hasMemory(orgId, events, runId));
   }
 
   /** Whether a memory reached `runId` or a sub-agent of it; yes where that can't be read. */
@@ -2549,12 +2563,20 @@ export class ExecutionService {
   /**
    * Whether what `runId` was told may rest on reads its label does not name (`mayLackReads`, `AttemptMarks`): the session up to the
    * run's end, whose turns it can have seen, and the children of its runs. Undefined: the journal does not say.
+   * `namesNothing`: the label names no source at all, so anything the journal, the question or the earlier answers
+   * name is a read it leaves out.
    */
   async unnamedReads(
     orgId: string,
     sessionId: string,
     runId: string,
+    namesNothing = false,
   ): Promise<boolean | undefined> {
+    if (namesNothing) {
+      const run = await this.get(orgId, runId);
+      if (run === null) return undefined;
+      if (broughtSources(run)) return true;
+    }
     const last = (await this.runEvents(orgId, runId)).pop();
     if (last?.streamId !== sessionId) return undefined;
     const seen: JournalEvent[] = [];
@@ -2566,18 +2588,21 @@ export class ExecutionService {
       );
       const read = page.filter((event) => event.seq <= last.seq);
       if (read.length === 0) return undefined;
-      if (mayLackReads(read)) return true;
+      if (mayLackReads(read) || (namesNothing && namesARead(read))) return true;
       marks.note(read);
       seen.push(...read.filter((event) => event.type === 'child.spawned'));
       after = read[read.length - 1]?.seq ?? last.seq;
     }
-    return marks.lacking || this.childrenLackReads(orgId, seen, 0);
+    return (
+      marks.lacking || this.childrenLackReads(orgId, seen, 0, namesNothing)
+    );
   }
 
   private async childrenLackReads(
     orgId: string,
     events: readonly JournalEvent[],
     depth: number,
+    namesNothing: boolean,
   ): Promise<boolean> {
     for (const parent of new Set(events.flatMap(({ runId }) => runId ?? []))) {
       for (const child of spawnedChildren(events, parent)) {
@@ -2585,8 +2610,9 @@ export class ExecutionService {
         const own = await this.runEvents(orgId, child);
         if (
           mayLackReads(own) ||
+          (namesNothing && namesARead(own)) ||
           new AttemptMarks().note(own).lacking ||
-          (await this.childrenLackReads(orgId, own, depth + 1))
+          (await this.childrenLackReads(orgId, own, depth + 1, namesNothing))
         )
           return true;
       }

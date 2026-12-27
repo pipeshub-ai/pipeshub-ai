@@ -34,19 +34,26 @@
  * views' `viewOthersRow`, given the row as this view leaves it (by default nothing
  * more); any steps it gives back are cut again.
  */
+import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
 import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
+import type { ConnectionLimit } from '../../../libs/utils/connection-limit';
 import { withheldCitation } from '../../agent-harness/projection/citation-access';
 import { sharedNotFound } from '../../agent-harness/projection/audiences';
-import { LIVE_RECORD_ID_PREFIX } from '../../agent-harness/projection/citation-source';
+import {
+  LIVE_RECORD_ID_PREFIX,
+  type CheckedSource,
+} from '../../agent-harness/projection/citation-source';
 import {
   madeWithin,
   parseSourcesRead,
   readAsAgent,
 } from '../../agent-harness/domain/sources-read';
+import { CopyUncheckedError } from '../../agent-harness/domain/errors';
 import { parseTurnLabel } from '../../agent-harness/domain/turn-labels';
 import {
   joinSourcesGiven,
+  listsAllGiven,
   parseSourcesGiven,
   sourcesGivenToOthers,
   withPicksClosed,
@@ -74,8 +81,11 @@ import {
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { isValidId } from '../../../libs/repositories/ids';
+import { isTakenInput } from './finished-replies';
 import { namedByAsker } from '../../../libs/utils/applied-filters';
 import { writerOf } from '../../../libs/repositories/conversation/chat-files';
+import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
+import { withoutRemovedNotes } from '../../../libs/repositories/conversation/record-redaction';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
   cardStubsOf,
@@ -89,7 +99,6 @@ import {
   unlabelledAnswers,
   withoutAbsent,
   withoutWaitingLine,
-  type ReaderRow,
   type ReaderSession,
 } from '../services/conversation/privacy/visibility';
 
@@ -101,6 +110,8 @@ export const ANSWER_LOST = {
   redacted: true,
   reason: 'no_longer_accessible',
 } as const;
+/** Marker on the viewer's own answer hidden only because records it used were deleted. */
+export const ANSWER_DELETED = { redacted: true, reason: 'deleted' } as const;
 /** Marker on an answer hidden because the access check could not answer. */
 export const ANSWER_UNCONFIRMED = {
   redacted: true,
@@ -116,6 +127,8 @@ export const ANSWER_UNNAMED = {
 } as const;
 const ANSWER_LOST_TEXT =
   "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
+const ANSWER_DELETED_TEXT =
+  "You can't see this answer. A source it used was deleted.";
 const SEARCH_OUTSIDE_LIMIT_TEXT =
   "This search is hidden because this token can't reach everything it found.";
 const ANSWER_UNCONFIRMED_TEXT =
@@ -242,22 +255,28 @@ export const beforeDeadline = async <T>(
   }
 };
 
-/** What a connected app (an OAuth app or a personal access token) may see. */
-export interface ConnectionLimit {
-  apps: string[];
-  recordGroups: string[];
-  records: string[];
-}
+/** `ask`'s answer by `deadline`; once that has passed it is not asked at all. */
+const askBefore = async <T>(
+  deadline: number,
+  ask: () => Promise<T>,
+): Promise<T> => {
+  if (Date.now() >= deadline) throw new AccessCheckDeadline();
+  return beforeDeadline(deadline, ask());
+};
+
+export { connectionLimitOf } from '../../../libs/utils/connection-limit';
 
 /**
  * `connectionLimit`: the limit of the connected app the viewer reads through, `null` for none (a session, or an
  * app given no limit). Left unset, the limit is unknown and no provenance is asked for: a folder trail could name
  * folders outside it.
  */
-type Viewer = {
+export type Viewer = {
   userId: string;
   orgId: string;
   connectionLimit?: ConnectionLimit | null;
+  /** Ask for what this agent reads its knowledge as now, not for the viewer (`readableAsAgents`). */
+  asAgent?: string;
 };
 
 export const viewerOf = (
@@ -269,28 +288,6 @@ export const viewerOf = (
   orgId: String(orgId),
   ...(connectionLimit !== undefined && { connectionLimit }),
 });
-
-const idList = (v: unknown): string[] =>
-  Array.isArray(v)
-    ? v.filter((i): i is string => typeof i === 'string' && i !== '')
-    : [];
-
-/**
- * The connected-app limit of an authenticated request's user: a personal access token's or an OAuth app's, `null`
- * when there is none. A limit of the wrong shape limits to nothing, never to everything.
- */
-export const connectionLimitOf = (user: unknown): ConnectionLimit | null => {
-  const u = user as
-    { knowledgeLimit?: unknown; oauthAppKnowledgeLimit?: unknown } | undefined;
-  const limit = u?.knowledgeLimit ?? u?.oauthAppKnowledgeLimit;
-  if (limit === undefined || limit === null) return null;
-  const l = (typeof limit === 'object' ? limit : {}) as Record<string, unknown>;
-  return {
-    apps: idList(l.apps),
-    recordGroups: idList(l.recordGroups),
-    records: idList(l.records),
-  };
-};
 
 /**
  * What the query service said about records and addresses. Kept across the
@@ -330,6 +327,10 @@ export interface Readable {
   provenance: Map<string, Provenance>;
   /** Records whose provenance was already put to the query service. */
   provenanceAsked: Set<string>;
+  /** What each service agent, by key, can open now of what its runs read (`readableAsAgents`). */
+  asAgents?: Map<string, Readable>;
+  /** What the check of its label (`labelVerdicts`) said of an answer already asked about in this read, by its id. */
+  byLabel?: Map<string, HiddenMarker | null>;
   /** Put to the query service in this read and not answered yet: a check running beside it waits for that answer. */
   pending?: Map<string, Promise<Readable>>;
 }
@@ -396,6 +397,7 @@ const askAccess = async (
     knowledgeLimit?: KnowledgeLimitClaim;
     include?: ['provenance'];
     connectionLimit?: ConnectionLimit;
+    agentKey?: string;
     includePlaceholders?: true;
   },
   deadline: number,
@@ -418,6 +420,7 @@ const askAccess = async (
     publishedUnread?: string[];
     validUntil?: number;
     provenance?: unknown;
+    agentKey?: unknown;
   }>({
     uri: `${appConfig.aiBackend}/api/v1/chat/records/access`,
     method: HttpMethod.POST,
@@ -443,6 +446,12 @@ const askAccess = async (
   if (response.statusCode !== 200) {
     throw new Error(`record access returned ${String(response.statusCode)}`);
   }
+  // A service that knows no agents answers for the viewer: no answer for the agent.
+  if (
+    chunk.agentKey !== undefined &&
+    response.data?.agentKey !== chunk.agentKey
+  )
+    throw new Error('record access did not answer for the agent');
   const accessible: unknown = response.data?.accessible ?? [];
   const accessibleUrls: unknown = response.data?.accessibleUrls ?? [];
   // Node and the query service ship in one image, so this is not version skew in practice; a
@@ -450,7 +459,7 @@ const askAccess = async (
   // record and the answer is hidden (fails closed, never shown).
   const unmatchedUrls: unknown = response.data?.unmatchedUrls ?? [];
   const names: unknown = response.data?.names ?? {};
-  // An older service says nothing about deleted records: none is said apart, so none is excused.
+  // An older service says nothing about deleted records: none is said apart.
   const deleted: unknown = response.data?.deleted ?? [];
   const published: unknown = response.data?.published ?? [];
   const publishedUnread: unknown = response.data?.publishedUnread ?? [];
@@ -662,13 +671,18 @@ const askReadable = async (
     );
     // A read made with a token limited to some sources (the viewer's own request) is held to them: the query
     // service counts what lies outside as unreadable, as it does for every other read by that token.
-    const knowledgeLimit = knowledgeLimitOf(viewer.userId);
+    // An agent's own access has no such limit.
+    const knowledgeLimit =
+      viewer.asAgent === undefined
+        ? knowledgeLimitOf(viewer.userId)
+        : undefined;
     const chunks: Array<{
       recordIds: string[];
       webUrls: string[];
       knowledgeLimit?: KnowledgeLimitClaim;
       include?: ['provenance'];
       connectionLimit?: ConnectionLimit;
+      agentKey?: string;
       includePlaceholders?: true;
     }> = [];
     const count = Math.max(
@@ -686,6 +700,7 @@ const askReadable = async (
           (n + 1) * ACCESS_CHECK_URL_BATCH,
         ),
         ...(knowledgeLimit !== undefined && { knowledgeLimit }),
+        ...(viewer.asAgent !== undefined && { agentKey: viewer.asAgent }),
         ...(placeholders && { includePlaceholders: true }),
         ...(opts.provenance === true && {
           include: ['provenance'] as ['provenance'],
@@ -831,6 +846,9 @@ interface PartEntry {
   keptAnswer?: boolean;
   answerHidden?: HiddenMarker;
   notFound?: unknown;
+  /** An added message (`user_input`): the files it named, and whether the run took it. */
+  attachments?: Array<{ recordId?: string } | null> | null;
+  consumed?: boolean;
   runId?: string;
   parentRunId?: string;
   parts?: unknown[];
@@ -926,6 +944,10 @@ const filterLists = (f: object | undefined): Array<[string, RefEntry[]]> =>
       ? [[k, (f as Record<string, RefEntry[]>)[k]] as [string, RefEntry[]]]
       : [],
   );
+const idsPicked = (filters: unknown): string[] =>
+  filterLists(filters as object | undefined).flatMap(([, list]) =>
+    list.flatMap(refIds),
+  );
 /** The ids of the sources a message was asked with, whatever kind each is. */
 export const sourceIdsOf = (filters: object | undefined): string[] =>
   filterLists(filters).flatMap(([, l]) => l.flatMap(refIds));
@@ -966,7 +988,20 @@ export const referenceIdsOf = (
 ): string[] => references.flatMap((e: RefEntry | null) => refRecordId(e) || []);
 /** A source a view already replaced because the reader can't open it: it names something unreadable, with no id left. */
 const isMarker = (e: RefEntry | null): boolean => e?.redacted === true;
-
+/**
+ * What a row's filters name that its asker did not (`namedByAsker`): an agent's or a project's own knowledge. A pick
+ * already replaced by its marker says no id, so it is one nobody can open.
+ */
+export const picksNotNamed = (row: { appliedFilters?: unknown }): string[] => {
+  const named = new Set(idsPicked(namedByAsker(row.appliedFilters)));
+  const markers = filterLists(row.appliedFilters as object | undefined)
+    .flatMap(([, list]) => list.filter(isMarker))
+    .map(() => '');
+  return [
+    ...markers,
+    ...idsPicked(row.appliedFilters).filter((id) => !named.has(id)),
+  ];
+};
 /**
  * A citation the harness's per-viewer check (P1b C-6) already replaced with its placeholder: it names no document,
  * so there is nothing to look up and nothing left to withhold.
@@ -1020,7 +1055,7 @@ export interface RedactOptions<M> {
   /**
    * Judge the viewer's own answer a service agent's run wrote as any other: with what the run read as the agent, and
    * the agent's own knowledge in its turn's question filters. The history sent to the model does, where such an answer
-   * goes by its label (`unemptiedServiceAnswers`). A deleted source among the question's filters counts there too.
+   * goes by its label (`unemptiedServiceAnswers`).
    */
   agentReadsCount?: boolean;
   /**
@@ -1030,6 +1065,13 @@ export interface RedactOptions<M> {
    * nothing they can't open now. What the answer names itself, a source named with @, and a file still count.
    */
   agentChat?: boolean;
+  /**
+   * Who asked for a row, where `ownerOf` takes it for the viewer's all the same: another person's answer is judged by
+   * all its run read, as theirs is.
+   */
+  askedBy?: (message: M) => string;
+  /** The agent whose chat the rows are: what a service agent's run read as itself is asked about for it (`agentReadsCheck`). */
+  agentKey?: string;
   /** The rows are every row of their chat up to the last of them: none before them is read back (`builtOnHidden`). */
   whole?: boolean;
   /** The chat of rows that don't name theirs. */
@@ -1182,7 +1224,24 @@ export const withShownProvenance = async <M extends object>(
 
 // A classified failure is stored as the turn's answer with type `error`, and still carries what it said.
 type HiddenMarker =
-  typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED | typeof ANSWER_UNNAMED;
+  | typeof ANSWER_LOST
+  | typeof ANSWER_DELETED
+  | typeof ANSWER_UNNAMED
+  | typeof ANSWER_UNCONFIRMED;
+
+const HIDDEN_TEXT: Record<HiddenMarker['reason'], string> = {
+  no_longer_accessible: ANSWER_LOST_TEXT,
+  deleted: ANSWER_DELETED_TEXT,
+  sources_not_known: ANSWER_LOST_TEXT,
+  access_check_unavailable: ANSWER_UNCONFIRMED_TEXT,
+};
+/** The markers a turn's answers may leave on its cards, the one that counts first. */
+const MARKER_ORDER: readonly HiddenMarker[] = [
+  ANSWER_LOST,
+  ANSWER_DELETED,
+  ANSWER_UNNAMED,
+  ANSWER_UNCONFIRMED,
+];
 
 const isAnswer = (m: ViewerMessage): boolean =>
   m.messageType === 'bot_response' || m.messageType === 'error';
@@ -1229,9 +1288,6 @@ const isKeptAnswer = (part: PartEntry | null): boolean =>
   typeof part.content === 'string' &&
   part.content !== '';
 
-const hiddenText = (marker: HiddenMarker): string =>
-  marker === ANSWER_UNCONFIRMED ? ANSWER_UNCONFIRMED_TEXT : ANSWER_LOST_TEXT;
-
 /** A kept answer withheld as a hidden answer is; any other part as it is. */
 const withheldPart = (
   part: PartEntry | null,
@@ -1240,7 +1296,7 @@ const withheldPart = (
   part !== null && isKeptAnswer(part)
     ? {
         ...part,
-        content: hiddenText(marker),
+        content: HIDDEN_TEXT[marker.reason],
         answerHidden: { ...marker },
       }
     : part;
@@ -1251,7 +1307,7 @@ const hiddenAnswer = (
   marker: HiddenMarker,
 ): Record<string, unknown> => ({
   ...m,
-  content: hiddenText(marker),
+  content: HIDDEN_TEXT[marker.reason],
   citations: [],
   attachments: [],
   referenceData: [],
@@ -1269,6 +1325,730 @@ const hiddenAnswer = (
 });
 
 /**
+ * For a reader, the sources each kept memory was learned from, or null for one they may not have; rejects on an outage.
+ * Past `deadline` (epoch ms) it asks nothing more.
+ */
+export type HeldSources = (
+  reader: { orgId: string; userId: string; sessionId: string },
+  memoryIds: readonly string[],
+  deadline: number,
+) => Promise<Map<string, CheckedSource[] | null>>;
+/** Whether a memory reached an ended run, by its journal; rejects on an outage. */
+export type MemoryReached = (orgId: string, runId: string) => Promise<boolean>;
+let heldSources: HeldSources | undefined;
+let memoryReached: MemoryReached | undefined;
+export const configureHeldSources = (
+  ask: HeldSources | undefined,
+  ofRun?: MemoryReached,
+): void => {
+  heldSources = ask;
+  memoryReached = ofRun;
+};
+
+/** Journals of older answers' runs read at once. */
+const RUN_JOURNAL_READS = 8;
+
+/**
+ * Of `rows`, another person's answers a memory may have reached, those the reader may not have: the memories an
+ * answer's stored label names must each be the reader's own, or learned in a chat they may open from sources they may
+ * open. Where the label can't name them, nothing can tell. The answer says so in the words it does for any source.
+ */
+const labelVerdicts = async <M extends ViewerMessage>(
+  appConfig: AppConfig,
+  viewer: Viewer,
+  rows: readonly M[],
+  opts: RedactOptions<M>,
+): Promise<Map<M, HiddenMarker>> => {
+  const { known } = opts;
+  const settled = known?.byLabel ?? new Map<string, HiddenMarker | null>();
+  if (known) known.byLabel = settled;
+  const deadline =
+    known?.deadline ?? Date.now() + (opts.timeoutMs ?? TURN_READ_TIMEOUT_MS);
+  // Past the read's one deadline nothing more is asked, and what is left is unconfirmed.
+  const inTime = <T>(ask: () => Promise<T>): Promise<T> =>
+    askBefore(deadline, ask);
+  const out = new Map<M, HiddenMarker>();
+  // An answer with no place in a chat (a live one's) has no label to look up: its run alone tells.
+  const chats = new Map<string | undefined, M[]>();
+  const settle = (m: M, verdict: HiddenMarker | null): void => {
+    const id = idOfValue(m._id);
+    if (id !== undefined) settled.set(id, verdict);
+    if (verdict !== null) out.set(m, verdict);
+  };
+  for (const m of rows) {
+    const row = m as {
+      copied?: unknown;
+      runId?: unknown;
+    };
+    const reached = reachedByMemory(m);
+    // One whose list says none did needs no other word; only a harness run is given a memory. A copy names no run to ask.
+    if (
+      saysNoMemory(m) ||
+      (!reached && row.runId == null && row.copied !== true)
+    )
+      continue;
+    const before = settled.get(idOfValue(m._id) ?? '');
+    if (before !== undefined) {
+      if (before !== null) out.set(m, before);
+      continue;
+    }
+    const chat =
+      idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
+    const place = seqOf(m) === undefined ? undefined : chat;
+    if (reached && place === undefined) settle(m, ANSWER_LOST);
+    else chats.set(place, [...(chats.get(place) ?? []), m]);
+  }
+  for (const [sessionId, answers] of chats) {
+    const warnFailed = (error: unknown): void => {
+      logger.warn('conversation.answer_label_check_failed', {
+        org_id: viewer.orgId,
+        session_id: sessionId,
+        error_type: error instanceof Error ? error.name : typeof error,
+      });
+    };
+    try {
+      const labelOf = (row: object): unknown =>
+        (row as { label?: unknown }).label ?? undefined;
+      const seqs = answers
+        .filter((m) => labelOf(m) === undefined)
+        .map((m) => seqOf(m) ?? 0);
+      const stored =
+        sessionId === undefined || seqs.length === 0
+          ? []
+          : await inTime(() =>
+              getConversationRepository().listMessages(sessionId, {
+                orgId: viewer.orgId,
+                withLabels: true,
+                afterSeq: Math.min(...seqs) - 1,
+                maxSeq: Math.max(...seqs),
+                messageTypes: ['bot_response', 'error'],
+              }),
+            );
+      const labels = new Map(
+        [...stored.map((row) => row.dto), ...answers].flatMap((row) =>
+          labelOf(row) === undefined
+            ? []
+            : [[seqOf(row), parseTurnLabel(labelOf(row))] as const],
+        ),
+      );
+      const named = new Map<M, string[]>();
+      const older: M[] = [];
+      for (const m of answers) {
+        const label = labels.get(seqOf(m) ?? 0);
+        const memories = label?.memories ?? [];
+        if (label?.complete === true && memories.length > 0)
+          named.set(m, memories);
+        else if (listsSayMemory(m)) settle(m, ANSWER_LOST);
+        else if (
+          (label?.complete === true && keptBothLists(m)) ||
+          // A copy names no run to ask: only a bare error is shown without a whole label from after labels named memories.
+          ((m as { runId?: unknown }).runId == null &&
+            !reachedByMemory(m) &&
+            isBareError(m))
+        )
+          settle(m, null);
+        else older.push(m);
+      }
+      // Kept before a label or a list named memories, so the run's own journal tells.
+      const ofRun = memoryReached;
+      if (older.length > 0 && ofRun === undefined) throw new Error('not_asked');
+      const failures: unknown[] = [];
+      const reachedRuns = await mapWithConcurrency(
+        older,
+        RUN_JOURNAL_READS,
+        async (m) => {
+          const { runId } = m as { runId?: string | null };
+          // Only a harness answer has a label, and one that names no run has nothing else to tell by.
+          if (runId == null || ofRun === undefined) return true;
+          try {
+            return await inTime(() => ofRun(viewer.orgId, runId));
+          } catch (error) {
+            // It says nothing of the answers before it.
+            failures.push(error);
+            return undefined;
+          }
+        },
+      );
+      if (failures.length > 0) warnFailed(failures[0]);
+      // A later answer may have been given the text of one nothing was told of, and its lists are too old to say so.
+      const untold = Math.min(
+        ...older.flatMap((m, i) =>
+          reachedRuns[i] === undefined ? [seqOf(m) ?? 0] : [],
+        ),
+      );
+      older.forEach((m, i) => {
+        if (reachedRuns[i] === true) settle(m, ANSWER_LOST);
+        else settle(m, (seqOf(m) ?? 0) >= untold ? ANSWER_UNCONFIRMED : null);
+      });
+      if (named.size === 0 || sessionId === undefined) continue;
+      const sourcesOf = heldSources;
+      if (sourcesOf === undefined || known?.askNoOne === true)
+        throw new Error('not_asked');
+      const held = await inTime(() =>
+        sourcesOf(
+          { orgId: viewer.orgId, userId: viewer.userId, sessionId },
+          [...new Set([...named.values()].flat())],
+          deadline,
+        ),
+      );
+      const learnedFrom = (m: M): Array<CheckedSource | null> =>
+        (named.get(m) ?? []).flatMap((id) => held.get(id) ?? [null]);
+      // No record check decides a live item for this view: unconfirmed, as an answer that cites one is.
+      const recordOf = (source: CheckedSource | null): string | undefined =>
+        source === null || source.kind === 'live' ? undefined : source.recordId;
+      const ids = [...named.keys()].flatMap((m) =>
+        learnedFrom(m).flatMap((source) => recordOf(source) ?? []),
+      );
+      // What the memories left of the read's time. With none left nobody is asked: only what this read already knows counts.
+      const left = deadline - Date.now();
+      const readable =
+        ids.length > 0 && left > 0
+          ? await readableRecordIds(appConfig, viewer, ids, [], known, left)
+          : known;
+      for (const m of named.keys()) {
+        const sources = learnedFrom(m);
+        const records = sources.map(recordOf);
+        if (
+          sources.includes(null) ||
+          records.some(
+            (id) =>
+              id !== undefined &&
+              readable?.asked.has(`i:${id}`) === true &&
+              !readable.ids.has(id),
+          )
+        )
+          settle(m, ANSWER_LOST);
+        else
+          settle(
+            m,
+            records.every((id) => readable?.ids.has(id ?? '') === true)
+              ? null
+              : ANSWER_UNCONFIRMED,
+          );
+      }
+    } catch (error) {
+      warnFailed(error);
+      for (const m of answers)
+        if (!settled.has(idOfValue(m._id) ?? '') && !out.has(m))
+          settle(m, ANSWER_UNCONFIRMED);
+    }
+  }
+  return out;
+};
+
+/** One set of records an answer rests on that a service agent's run read as the agent's own identity. */
+interface AgentReads {
+  /** The agents, any of which may have read them; none when the row and its chat name none. */
+  agents: readonly string[];
+  ids: readonly string[];
+  /** Those the answer shows, or all of them where it shows no source. */
+  named: ReadonlySet<string>;
+  /** The run did not say whom it read as (a label or the chat does): one the reader can open is not lost either. */
+  unsaid: boolean;
+}
+
+/** The chat a list of rows is of, as far as `ownAgentReads` needs it. */
+interface AgentChatOf {
+  agentChat?: boolean;
+  agentKey?: string;
+}
+
+/** The records and chat files an answer's label names as shown to its run, which every reader it decides for must open. */
+const askedByLabel = (m: ViewerMessage): ReadonlySet<string> => {
+  const direct = (
+    m as {
+      provenance?: { direct?: { records?: unknown; chat?: unknown } } | null;
+    }
+  ).provenance?.direct;
+  const listed = (list: unknown): unknown[] =>
+    Array.isArray(list) ? (list as unknown[]) : [];
+  return new Set(
+    [
+      ...listed(direct?.records),
+      ...listed(direct?.chat).map(
+        (file) => (file as { recordId?: unknown } | null)?.recordId,
+      ),
+    ].filter((id): id is string => typeof id === 'string'),
+  );
+};
+
+/** The records a run says it read, live items left out: no record check decides those. */
+const recordsSaidRead = (m: object): string[] =>
+  (
+    parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.recordIds ??
+    []
+  ).filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX));
+
+/** Those of them an earlier turn had read, which a memory or a skill the run was given was learned in (`SourcesRead.told`). */
+const recordsTold = (m: object): ReadonlySet<string> =>
+  new Set(
+    parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.told ?? [],
+  );
+
+/** The service agents an answer's label names. */
+const labelledAgents = (m: object): string[] => {
+  const agents = (
+    m as { provenance?: { direct?: { agents?: unknown } } | null }
+  ).provenance?.direct?.agents;
+  return (Array.isArray(agents) ? (agents as unknown[]) : []).flatMap(
+    (agent) => {
+      const { key, kind } = (agent ?? {}) as { key?: unknown; kind?: unknown };
+      return kind === 'service' && typeof key === 'string' && key !== ''
+        ? [key]
+        : [];
+    },
+  );
+};
+
+/** The service agents an answer's run may have read as: those its label names, else the one that answered, else its chat's. */
+export const readingAgentsOf = (
+  m: object,
+  chatAgentKey: string | undefined,
+): string[] => {
+  const labelled = labelledAgents(m);
+  if (labelled.length > 0) return labelled;
+  const { respondingAgentKey } = m as { respondingAgentKey?: unknown };
+  const key =
+    typeof respondingAgentKey === 'string' && respondingAgentKey !== ''
+      ? respondingAgentKey
+      : chatAgentKey;
+  return key === undefined ? [] : [key];
+};
+
+/**
+ * A copy of another person's answer whose label names what a service agent read as itself. One made before copies said so
+ * (`sourcesOfCopy`) keeps that word alone: what it read was the agent's.
+ */
+export const isCopyOfAgents = (m: object): boolean =>
+  (m as { copied?: unknown }).copied === true &&
+  (readAsServiceAgent(m)?.size ?? 0) > 0;
+
+/**
+ * What an answer's own run read as a service agent, less what an earlier turn told it (`recordsTold`), which the agent may
+ * never have been able to open, and less what the chat's askers brought themselves (theirs, not the agent's). A copy of another person's answer says it apart (`sourcesOfCopy`). A row of
+ * an agent's chat from before runs said whom they read as, or of a run that was stopped before it said what it read,
+ * counts where it shows no source; where it shows one, the per-record view already judges it as its asker's.
+ */
+const ownAgentReads = (
+  m: ViewerMessage,
+  brought: ReadonlySet<string>,
+  chat: AgentChatOf,
+): AgentReads[] => {
+  if (!isAnswer(m)) return [];
+  const said =
+    readAsAgent((m as { sourcesRead?: unknown }).sourcesRead) !== undefined;
+  const labelled = labelledAgents(m);
+  const isUntold = tellsNoReads(m);
+  const isOlder =
+    (chat.agentChat === true || isUntold) &&
+    chat.agentKey !== undefined &&
+    showsNoSource(m) &&
+    !saysWhoRead(m);
+  if (!said && labelled.length === 0 && !isOlder) return [];
+  const told = recordsTold(m);
+  const ids = (isUntold ? recordsNamedInSteps(m) : recordsSaidRead(m)).filter(
+    (id) => !brought.has(id) && !told.has(id),
+  );
+  if (ids.length === 0) return [];
+  return [
+    {
+      agents: readingAgentsOf(m, chat.agentKey),
+      ids,
+      // A citation read as a bare id says nothing of its record: any of them may be the one shown.
+      named:
+        showsNoSource(m) ||
+        (m.citations ?? []).some((c) => typeof citedDoc(c) === 'string')
+          ? new Set(ids)
+          : recordsShown(m),
+      unsaid: !said && !isCopyOfAgents(m),
+    },
+  ];
+};
+
+/** Whether only its chat can say which agent may have read an answer's sources: neither the answer nor its label does. */
+export const needsChatAgent = (m: ViewerMessage): boolean =>
+  readingAgentsOf(m, undefined).length === 0 &&
+  (ownAgentReads(m, new Set(), { agentChat: true, agentKey: '?' }).length > 0 ||
+    parseSourcesGiven((m as { sourcesGiven?: unknown }).sourcesGiven)
+      ?.tooMany === true);
+
+/** `ownAgentReads`, and what the earlier answers its run was given read so (`SourcesGiven.asAgents`). */
+const agentReadsOf = (
+  m: ViewerMessage,
+  brought: ReadonlySet<string>,
+  chat: AgentChatOf,
+): AgentReads[] => [
+  ...ownAgentReads(m, brought, chat),
+  ...(isAnswer(m)
+    ? (parseSourcesGiven((m as { sourcesGiven?: unknown }).sourcesGiven)
+        ?.asAgents ?? [])
+    : []
+  ).map((part) => ({
+    agents: [part.agentKey],
+    ids: [...part.recordIds, ...(part.read ?? [])].filter(
+      (id) => !brought.has(id),
+    ),
+    named: new Set(part.recordIds),
+    unsaid: false,
+  })),
+];
+
+const idsByAgent = (
+  reads: readonly AgentReads[],
+): Map<string, ReadonlySet<string>> => {
+  const out = new Map<string, Set<string>>();
+  for (const { agents, ids } of reads)
+    for (const key of agents) {
+      const all = out.get(key) ?? new Set<string>();
+      for (const id of ids) all.add(id);
+      out.set(key, all);
+    }
+  return out;
+};
+
+/** What each agent can open now of `wanted`, asked for what it reads as, kept in `known` beside the viewer's own. */
+const readableAsAgents = async (
+  appConfig: AppConfig,
+  viewer: Viewer,
+  wanted: ReadonlyMap<string, ReadonlySet<string>>,
+  known: Readable,
+  timeoutMs: number | undefined,
+): Promise<ReadonlyMap<string, Readable>> => {
+  const asAgents = known.asAgents ?? new Map<string, Readable>();
+  known.asAgents = asAgents;
+  await Promise.all(
+    [...wanted].map(async ([key, ids]) => {
+      const mine = asAgents.get(key) ?? newReadable();
+      asAgents.set(key, mine);
+      if (known.deadline !== undefined) mine.deadline = known.deadline;
+      if (known.askNoOne === true) mine.askNoOne = true;
+      await readableRecordIds(
+        appConfig,
+        { userId: viewer.userId, orgId: viewer.orgId, asAgent: key },
+        [...ids],
+        [],
+        mine,
+        timeoutMs,
+      );
+    }),
+  );
+  return asAgents;
+};
+
+/** What a chat was brought (`broughtByAsker`), each with the first place it was brought at. */
+interface Brought {
+  /** By anyone who wrote in it. */
+  byAny: Map<string, number>;
+  /** By the viewer. */
+  byViewer: Map<string, number>;
+}
+
+const broughtPlaces = (
+  rows: readonly ViewerMessage[],
+  userId: string,
+  askedBy?: (message: ViewerMessage) => string,
+  out: Brought = { byAny: new Map(), byViewer: new Map() },
+): Brought => {
+  for (const row of rows) {
+    const place = seqOf(row) ?? Number.NEGATIVE_INFINITY;
+    for (const [ids, places] of [
+      [broughtByAsker([row]), out.byAny],
+      [broughtByAsker([row], userId, askedBy), out.byViewer],
+    ] as const)
+      for (const id of ids)
+        places.set(id, Math.min(places.get(id) ?? place, place));
+  }
+  return out;
+};
+
+/** Everything the askers of a chat brought to it before place `before`, with its place; undefined when it can't be read. */
+const broughtBefore = async (
+  sessionId: string,
+  before: number,
+  userId: string,
+  rowsBefore: RowsBefore,
+  deadline: number,
+  askedBy?: (message: ViewerMessage) => string,
+): Promise<Brought | undefined> => {
+  const out: Brought = { byAny: new Map(), byViewer: new Map() };
+  let at = before;
+  try {
+    for (let step = 0; step < CHAT_READ_STEPS; step += 1) {
+      const batch = await beforeDeadline(
+        deadline,
+        rowsBefore(sessionId, at, CHAT_READ_ROWS),
+      );
+      broughtPlaces(batch, userId, askedBy, out);
+      if (batch.length < CHAT_READ_ROWS) return out;
+      at = Math.min(at, ...batch.map((row) => seqOf(row) ?? at));
+    }
+  } catch (error) {
+    logger.warn('Could not read what a chat was asked with', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return undefined;
+};
+
+/** What `viewer` brought to a chat of theirs (`broughtByAsker`), its newest question included. Throws when it can't be read. */
+export const broughtBy = async (
+  viewer: Viewer,
+  sessionId: string,
+  timeoutMs: number,
+): Promise<ReadonlySet<string>> => {
+  const brought = await broughtBefore(
+    sessionId,
+    Number.MAX_SAFE_INTEGER,
+    viewer.userId,
+    storedRowsBefore(viewer.orgId),
+    Date.now() + timeoutMs,
+  );
+  if (brought === undefined)
+    throw new Error('Could not read what the asker brought');
+  return new Set(brought.byViewer.keys());
+};
+
+/**
+ * The answers that rest on something a service agent read as itself and can't open now, each with its marker: lost, or
+ * unconfirmed while that can't be told. Such an answer closes for everyone, its asker too, and shows again once the
+ * agent can open what it read. The agent is asked about as it is now: its bound account, else its creator. A deleted
+ * record counts for the asker as it does for any answer of one's own: only where the answer shows it, or shows no
+ * source. For another reader it always counts, but for an answer its removal cleared whole. `ownerOf` gives whose a row
+ * that names nobody is.
+ * What a chat's asker brought is not the agent's: in their own answer it is asked about for them instead, by the same
+ * rule, so nothing such an answer read goes unasked. For another reader, and in an answer to someone else in the chat
+ * than who brought it, it stays open while the agent or the reader can open it; what its label asks them about already
+ * (`askedByLabel`) is left to the label.
+ */
+export const agentReadsCheck = async (
+  appConfig: AppConfig,
+  viewer: Viewer,
+  rows: readonly ViewerMessage[],
+  ownerOf: (message: ViewerMessage) => string | undefined,
+  opts: Pick<
+    RedactOptions<ViewerMessage>,
+    | 'timeoutMs'
+    | 'whole'
+    | 'sessionId'
+    | 'rowsBefore'
+    | 'askedBy'
+    | 'agentReadsCount'
+  > &
+    AgentChatOf & {
+      known: Readable;
+      /** The chat a row of another chat than the one read is in, for rows of many chats; undefined for the chat read. */
+      chatOfRow?: (message: ViewerMessage) => AgentChatOf | undefined;
+    },
+): Promise<ReadonlyMap<ViewerMessage, HiddenMarker>> => {
+  const agentChatOf = (m: ViewerMessage): AgentChatOf =>
+    opts.chatOfRow?.(m) ?? opts;
+  const out = new Map<ViewerMessage, HiddenMarker>();
+  const places = broughtPlaces(rows, viewer.userId, opts.askedBy);
+  const placeOf = (m: ViewerMessage): number =>
+    seqOf(m) ?? Number.MAX_SAFE_INTEGER;
+  // What a later question brings says nothing of an answer already given.
+  const isBrought = (m: ViewerMessage, id: string): boolean =>
+    (places.byAny.get(id) ?? Number.POSITIVE_INFINITY) <= placeOf(m);
+  const reads = new Map(
+    rows.flatMap((m) => {
+      const of = agentReadsOf(m, new Set(), agentChatOf(m));
+      return of.length === 0 ? [] : [[m, of] as const];
+    }),
+  );
+  // Of a model's history `ownerOf` says less than `askedBy` does: a row that names nobody is the chat owner's.
+  const isOwn = (m: ViewerMessage): boolean =>
+    !isAnothers(m, viewer.userId, ownerOf(m)) &&
+    (opts.askedBy?.(m) ?? viewer.userId) === viewer.userId;
+  // Given more than could be kept, what an agent read is not named (`SourcesGiven.tooMany`): its asker is judged by the
+  // chat's earlier answers, and anyone else can't be told.
+  const unknown = new Set(
+    rows.filter(
+      (m) =>
+        isAnswer(m) &&
+        !isOwn(m) &&
+        readingAgentsOf(m, agentChatOf(m).agentKey).length > 0 &&
+        parseSourcesGiven((m as { sourcesGiven?: unknown }).sourcesGiven)
+          ?.tooMany === true,
+    ),
+  );
+  if (reads.size === 0 && unknown.size === 0) return out;
+  /** Whether an id of the viewer's own answer is what they brought themself: theirs alone to open. */
+  const isViewersOwn = (m: ViewerMessage, id: string): boolean =>
+    isOwn(m) &&
+    (places.byViewer.get(id) ?? Number.POSITIVE_INFINITY) <= placeOf(m);
+  /**
+   * Whether the label asks this reader about an id already; the viewer's own answer is not judged by its label, and
+   * none is as a model's history is made (`agentReadsCount`): there an id it names is checked like any other.
+   */
+  const isLabelled = (m: ViewerMessage, id: string): boolean =>
+    opts.agentReadsCount !== true && !isOwn(m) && askedByLabel(m).has(id);
+  const { known } = opts;
+  const deadline =
+    known.deadline ?? Date.now() + (opts.timeoutMs ?? TURN_READ_TIMEOUT_MS);
+  const askViewer = (ids: string[]): Promise<Readable> =>
+    readableRecordIds(appConfig, viewer, ids, [], known, opts.timeoutMs);
+  const all = [...reads].flatMap(([m, of]) => of.map((r) => ({ m, r })));
+  const [byAgent] = await Promise.all([
+    readableAsAgents(
+      appConfig,
+      viewer,
+      idsByAgent(
+        all.map(({ m, r }) => ({
+          ...r,
+          ids: r.ids.filter((id) => !isViewersOwn(m, id)),
+        })),
+      ),
+      known,
+      opts.timeoutMs,
+    ),
+    askViewer(
+      all.flatMap(({ m, r }) =>
+        r.ids.filter((id) => r.unsaid || isBrought(m, id)),
+      ),
+    ),
+  ]);
+  for (const { validUntil } of byAgent.values())
+    if (validUntil !== undefined)
+      known.validUntil = Math.min(known.validUntil ?? validUntil, validUntil);
+  /** Whether an id no one it was asked for can open counts: for the asker, a deleted one only where the answer shows it. */
+  const counts = (
+    m: ViewerMessage,
+    r: AgentReads,
+    id: string,
+    isDeleted: boolean,
+  ): boolean => {
+    const isCleared =
+      (m as { sourceRemoved?: unknown }).sourceRemoved === true &&
+      (m.content ?? '') === '';
+    return !isDeleted || (!isCleared && (!isOwn(m) || r.named.has(id)));
+  };
+  /** Whether the viewer can open an id, or has it published to them for an answer of theirs; undefined while unknown. */
+  const isOpenToViewer = (
+    m: ViewerMessage,
+    id: string,
+  ): boolean | undefined => {
+    if (known.ids.has(id)) return true;
+    const isMine = isOwn(m) && isAskedBy(m, viewer.userId);
+    if (isMine && known.published?.has(id) === true) return true;
+    if (isMine && known.publishedUnread?.has(id) === true) return undefined;
+    return known.asked.has(`i:${id}`) ? false : undefined;
+  };
+  /** Judges by the viewer what an asker brought: their own answer, or another's that the agent can't open it for. */
+  const judgeForViewer = (
+    m: ViewerMessage,
+    r: AgentReads,
+    id: string,
+  ): void => {
+    const isOpen = isOpenToViewer(m, id);
+    if (isOpen === true) return;
+    if (isOpen === undefined) unknown.add(m);
+    else if (counts(m, r, id, known.deleted?.has(id) === true))
+      out.set(m, ANSWER_LOST);
+  };
+  /** The places these rows hold in each chat, whose own first is 1. */
+  const held = new Map<string, Set<number>>();
+  const chatOf = (m: ViewerMessage): string | undefined =>
+    idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
+  for (const m of rows) {
+    const [chat, at] = [chatOf(m), seqOf(m)];
+    if (chat !== undefined && at !== undefined)
+      held.set(chat, (held.get(chat) ?? new Set()).add(at));
+  }
+  /** Whether these rows hold every place of its chat before `m`: a job list holds only some turns of one. */
+  const holdsAllBefore = (m: ViewerMessage, chat: string): boolean => {
+    const at = seqOf(m);
+    const places = held.get(chat);
+    if (at === undefined || places === undefined) return false;
+    for (let place = 1; place < at; place += 1)
+      if (!places.has(place)) return false;
+    return true;
+  };
+  /**
+   * What may be an asker's by an earlier question, off these rows, by chat: what the agent can't open, and what it can
+   * (`isOpen`) in the viewer's own answer, which is theirs to open where they brought it.
+   */
+  const missing = new Map<
+    string,
+    Array<{ m: ViewerMessage; r: AgentReads; id: string; isOpen?: true }>
+  >();
+  const lookBack = (
+    chat: string,
+    one: { m: ViewerMessage; r: AgentReads; id: string; isOpen?: true },
+  ): void => {
+    const ofChat = missing.get(chat);
+    if (ofChat === undefined) missing.set(chat, [one]);
+    else ofChat.push(one);
+  };
+  for (const { m, r } of all) {
+    const answers = r.agents.map((key) => byAgent.get(key));
+    const sessionId = chatOf(m);
+    for (const id of r.ids) {
+      if (isViewersOwn(m, id)) {
+        judgeForViewer(m, r, id);
+        continue;
+      }
+      const isTheirs = isBrought(m, id);
+      // Whom it was asked for beside the agent.
+      const isViewers = r.unsaid || isTheirs;
+      if (
+        (isViewers && isOpenToViewer(m, id) === true) ||
+        (isTheirs && isLabelled(m, id))
+      )
+        continue;
+      if (answers.some((a) => a?.ids.has(id) === true)) {
+        if (
+          isOwn(m) &&
+          opts.whole !== true &&
+          sessionId !== undefined &&
+          !holdsAllBefore(m, sessionId)
+        )
+          lookBack(sessionId, { m, r, id, isOpen: true });
+        continue;
+      }
+      // Read as an agent nothing names: no one can be asked, now or later, so it is closed.
+      const isSettled =
+        answers.every((a) => a?.asked.has(`i:${id}`) === true) &&
+        (!isViewers || isOpenToViewer(m, id) === false);
+      const isDeleted = answers.some((a) => a?.deleted?.has(id) === true);
+      if (!isSettled) unknown.add(m);
+      else if (!counts(m, r, id, isDeleted)) continue;
+      else if (isTheirs || opts.whole === true || sessionId === undefined)
+        out.set(m, ANSWER_LOST);
+      else lookBack(sessionId, { m, r, id });
+    }
+  }
+  await Promise.all(
+    [...missing].map(async ([sessionId, closed]) => {
+      // Read once, from the newest of them back: a file an earlier question brought is its asker's, not the agent's.
+      const theirs = await broughtBefore(
+        sessionId,
+        closed.reduce((at, { m }) => Math.max(at, placeOf(m)), 0),
+        viewer.userId,
+        opts.rowsBefore ?? storedRowsBefore(viewer.orgId),
+        deadline,
+        opts.askedBy,
+      );
+      if (theirs === undefined) {
+        for (const { m } of closed) unknown.add(m);
+        return;
+      }
+      const isTheirs = ({ m, id, isOpen }: (typeof closed)[number]): boolean =>
+        ((isOpen === true ? theirs.byViewer : theirs.byAny).get(id) ??
+          Number.POSITIVE_INFINITY) < placeOf(m);
+      await askViewer(closed.filter(isTheirs).map(({ id }) => id));
+      for (const one of closed) {
+        const { m, r, id } = one;
+        if (!isTheirs(one)) {
+          if (one.isOpen !== true) out.set(m, ANSWER_LOST);
+        } else if (!isLabelled(m, id)) judgeForViewer(m, r, id);
+      }
+    }),
+  );
+  for (const m of unknown) if (!out.has(m)) out.set(m, ANSWER_UNCONFIRMED);
+  return out;
+};
+
+/**
  * Hides, for `viewer`, every answer that used a record they cannot read, and
  * redacts what they cannot read in the messages of conversations they do not
  * own. `ownerOf` gives a message's conversation owner. One batched access check
@@ -1282,7 +2062,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   ownerOf: (message: M) => string | undefined,
   opts: RedactOptions<M> = {},
 ): Promise<M[]> => {
-  const { known, timeoutMs, fresh } = opts;
+  const { timeoutMs, fresh } = opts;
+  const known = opts.known ?? newReadable();
   const isOthers = (m: M): boolean => ownerOf(m) !== viewer.userId;
   // The user's own files and filters (the question's, and a card reply's) are used by the turn's
   // answer too; a stopped answer stores none.
@@ -1323,7 +2104,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         limit,
       ));
   // Judged by all its run read, cited or not.
-  const judgedWhole = (m: M): boolean => isOthers(m) || beyondLimit(m);
+  const judgedWhole = (m: M): boolean =>
+    isOthers(m) ||
+    (opts.askedBy?.(m) ?? viewer.userId) !== viewer.userId ||
+    beyondLimit(m);
   // The harness decided this message's citations for this viewer: the ones it showed are readable.
   const decided = (m: M): boolean =>
     isOthers(m) && opts.citationsDecided?.(m) === true;
@@ -1455,8 +2239,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       : { ids: [], unknown: false };
 
   // A model's history is judged as if every row were its sender's own: a row that names someone else is still theirs.
-  const ofAnother = (m: M): boolean =>
-    isOthers(m) || (actorNamedBy(m) ?? viewer.userId) !== viewer.userId;
+  // Not by `askedBy`: that judges a row itself, this also says whose hidden answer a later one may repeat, and there a
+  // row that is nobody's counts as the viewer's.
+  const ofAnother = (m: M): boolean => isAnothers(m, viewer.userId, ownerOf(m));
   // What earlier answers its run was given used: it may repeat any of it, whoever asked.
   const givenOf = (m: M): SourcesGiven | undefined =>
     isAnswer(m)
@@ -1471,7 +2256,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   };
 
   // What the viewer's own answer that shows no source is judged by (`readUnshown`).
-  const fromAsker = broughtByAsker(messages);
+  const fromAsker = broughtByAsker(
+    messages,
+    viewer.userId,
+    opts.askedBy as ((message: ViewerMessage) => string) | undefined,
+  );
   const unshownOf = (m: M): string[] =>
     isOthers(m)
       ? []
@@ -1527,6 +2316,15 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
 
   // One batched check for every record the viewer is shown a reference to. It never asks for provenance: the
   // verdicts take the time they take without it, and `withShownProvenance` adds it after them.
+  // Beside it, for what a service agent read as itself, whether the agent still can.
+  const saidReads = messages.map(withReads);
+  const agentReads = agentReadsCheck(
+    appConfig,
+    viewer,
+    saidReads,
+    ownerOf as (message: ViewerMessage) => string | undefined,
+    { ...(opts as RedactOptions<ViewerMessage>), known },
+  );
   const readable = await readableRecordIds(
     appConfig,
     viewer,
@@ -1558,6 +2356,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     known,
     timeoutMs,
   );
+  const lostToAgents = await agentReads;
+  const agentLost = new Map(
+    messages.map((m, i) => [m, lostToAgents.get(saidReads[i] as M)]),
+  );
   const ok = (id?: string): boolean => id !== undefined && readable.ids.has(id);
   const shownProvenance =
     opts.provenance === true && viewer.connectionLimit !== undefined
@@ -1570,9 +2372,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // An address no record is stored at is a plain web reference, shown as it is.
   const okUrl = (u?: string): boolean =>
     u !== undefined && (readable.urls.has(u) || readable.unmatched.has(u));
-  // A source an earlier question picked that no longer exists is no access its asker lost, where the check tells.
+  // A source a question picked that no longer exists, where the check tells.
+  const { deleted } = readable as Readable & { deleted?: ReadonlySet<string> };
   const pickedAndDeleted = (id: string): boolean =>
-    opts.agentReadsCount !== true && readable.deleted?.has(id) === true;
+    opts.agentReadsCount !== true && deleted?.has(id) === true;
   // What a message used: record ids, and addresses where a reference has no record id. An address
   // no record is stored at (a public web page) is no record the viewer could have lost. A stored
   // citation that cannot be read at all (its row is gone) is unknown, never "record-free".
@@ -1654,11 +2457,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       const isWhole = ofAnother(m) || judgedWhole(m);
       ids.push(
         ...givenIds(m).filter((id) => !(clearedWhole(m) && gone.has(id))),
-        ...[
-          ...(given.picked ?? []),
-          ...(isWhole ? (given.unopened ?? []) : []),
-          // For another reader a picked source counts also when it is deleted.
-        ].filter((id) => isWhole || !pickedAndDeleted(id)),
+        ...(given.picked ?? []),
+        ...(isWhole ? (given.unopened ?? []) : []),
       );
       urls.push(
         ...(given.urls ?? []).filter((url) => !readable.unmatched.has(url)),
@@ -1667,7 +2467,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       const byChat = given.tooMany === true && !isWhole;
       if (
         (!given.complete && !byChat) ||
-        (isWhole && given.readCut === true && given.allNamed !== true)
+        (isWhole &&
+          given.readCut === true &&
+          given.allNamed !== true &&
+          (given.olderText !== true || hasUnnamedResults(m)))
       )
         isUnnamed = true;
     }
@@ -1694,21 +2497,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const turnDeps: TurnDeps[] = [noDeps()];
   // The same, with only the sources the asker named with @ among the questions' filters (`namedByAsker`).
   const namedDeps: TurnDeps[] = [noDeps()];
-  // The same as `turnDeps`, without the sources picked as a filter that were deleted since.
-  const ownDeps: TurnDeps[] = [noDeps()];
-  // A source its asker picked that no longer exists is no access they lost: it does not hide their own answer, which is
-  // still judged by every record it cites. For another reader, and for what a model is told, it counts as before.
-  const withoutDeleted = (filters: unknown): object =>
-    Object.fromEntries(
-      filterLists(filters as object | undefined).map(([k, l]) => [
-        k,
-        l.filter(
-          (e) =>
-            opts.agentReadsCount === true ||
-            refIds(e).every((id) => readable.deleted?.has(id) !== true),
-        ),
-      ]),
-    );
+  // What the viewer brought to the chat themself, with @ or as a file, counts whoever a later run read it as. What
+  // someone else brought, the agent or the viewer may open (`agentReadsCheck`).
+  const brought = new Set<string>();
   // The same as `turnDeps`, without what another person's question that opened the turn picked and referred to; its files count.
   const againDeps: TurnDeps[] = [noDeps()];
   let turn = 0;
@@ -1728,14 +2519,13 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       turn += 1;
       turnDeps[turn] = noDeps();
       namedDeps[turn] = noDeps();
-      ownDeps[turn] = noDeps();
       againDeps[turn] = noDeps();
     }
     if (m.messageType === 'user_query') {
       const all = usedBy(m);
       const named = usedBy({
         ...m,
-        appliedFilters: withoutDeleted(namedByAsker(m.appliedFilters)),
+        appliedFilters: namedByAsker(m.appliedFilters) as object | undefined,
       });
       addTo(turnDeps, all);
       addTo(
@@ -1744,27 +2534,24 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
           ? usedBy({ ...m, appliedFilters: undefined, referenceData: [] })
           : all,
       );
-      addTo(
-        ownDeps,
-        usedBy({ ...m, appliedFilters: withoutDeleted(m.appliedFilters) }),
-      );
       addTo(namedDeps, { ...named, denied: named.denied || all.denied });
+      if (
+        (opts.askedBy?.(m) ?? actorNamedBy(m) ?? viewer.userId) ===
+        viewer.userId
+      )
+        for (const id of [...named.ids, ...named.filters]) brought.add(id);
     }
     turnOf.push(turn);
   }
-  // What the asker brought to the chat themselves, with @ or as a file, counts whoever a later run read it as.
-  const brought = new Set(
-    namedDeps.flatMap((deps) => [...deps.ids, ...deps.filters]),
-  );
   const readForAsker = (m: M): ReadonlySet<string> | undefined => {
     if (judgedWhole(m)) return undefined;
     const byLabel = readAsServiceAgent(m);
     // The label's own check decides such an answer for a model's history (`agentReadsCount`).
-    if (byLabel !== undefined)
-      return opts.agentReadsCount === true ? undefined : byLabel;
-    const read = readAsAgent(
-      (withReads(m) as { sourcesRead?: unknown }).sourcesRead,
-    );
+    if (byLabel !== undefined && opts.agentReadsCount === true)
+      return undefined;
+    const read =
+      byLabel ??
+      readAsAgent((withReads(m) as { sourcesRead?: unknown }).sourcesRead);
     return read && new Set([...read].filter((id) => !brought.has(id)));
   };
   // An answer that says nothing of where it came from. A bare error is the product's own words.
@@ -1773,11 +2560,37 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     (parseSourcesRead((withReads(m) as { sourcesRead?: unknown }).sourcesRead)
       ?.recordIds.length ?? 0) === 0 &&
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
+  // What the viewer brought themselves. A row that names nobody does not say so in another person's chat, nor when copied.
+  const broughtByViewer = broughtByAsker(
+    messages.filter((m) => !isOthers(m) && isAskedBy(m, viewer.userId)),
+  );
+  // The sources the asker's own run opened for them: what the answer cites, what the run read as them, and what they
+  // brought. One that only a service agent, or an earlier answer, had read may never have been open to them, so its
+  // deletion is not told.
+  const openedForAsker = (m: M): ReadonlySet<string | undefined> => {
+    // A row that comes without what its run read is looked up, as it is to judge the answer.
+    const read = withReads(m);
+    const told = recordsTold(read);
+    // An agent's chat may not say whom a run read as: there only what `unshownOf` counts.
+    const ownReads =
+      opts.agentChat === true
+        ? unshownOf(m)
+        : (parseSourcesRead((read as { sourcesRead?: unknown }).sourcesRead)
+            ?.recordIds ?? []);
+    return new Set([
+      ...(m.citations ?? []).map(recordIdOf),
+      ...broughtByViewer,
+      ...(readsAsAgent(read) ? [] : ownReads.filter((id) => !told.has(id))),
+    ]);
+  };
   // A record published to the viewer counts for their own answers alone.
   const publishedFor = (
     m: M,
   ): Record<'isPublished' | 'mayBePublished', (id: string) => boolean> => {
-    const mine = !isOthers(m) && isAskedBy(m, viewer.userId);
+    const mine =
+      !isOthers(m) &&
+      (opts.askedBy?.(m) ?? viewer.userId) === viewer.userId &&
+      isAskedBy(m, viewer.userId);
     return {
       isPublished: (id) => mine && readable.published?.has(id) === true,
       mayBePublished: (id) =>
@@ -1794,12 +2607,13 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const own = usedBy(m, agentRead);
     const named =
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
-    // A picked source counts for another person's answer also when it is deleted.
-    const askerDeps = ofAnother(m) || judgedWhole(m) ? turnDeps : ownDeps;
+    // A picked source counts for another person's answer also when it is deleted, in an agent's chat too.
     if (named && ofAnother(m))
       own.ids.push(...(turnDeps[t]?.filters ?? []).filter(pickedAndDeleted));
-    const strict = judgedBy(m, own, (named ? namedDeps : askerDeps)[t]);
-    const read = strict === ANSWER_LOST ? readAgain(m) : undefined;
+    const strict = judgedBy(m, own, (named ? namedDeps : turnDeps)[t]);
+    // Also when a source it was not given could not be checked: all that its run did read is checked on its own.
+    const read =
+      strict !== null && strict !== ANSWER_DELETED ? readAgain(m) : undefined;
     const again = againDeps[t];
     return read === undefined || again === undefined
       ? strict
@@ -1811,9 +2625,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     deps: TurnDeps | undefined,
   ): HiddenMarker | null => {
     // A source its question picked that was closed to the asker as they asked gave their answer nothing, unless the
-    // run read it after all.
+    // run read it after all. A service agent's run searches as the agent and may have read it.
     const unopened = new Set(
-      ofAnother(m) || judgedWhole(m)
+      ofAnother(m) || judgedWhole(m) || mayReadAsAgent(m, opts.agentKey)
         ? []
         : stillUnopened(givenOf(m), withReads(m)),
     );
@@ -1827,25 +2641,64 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     for (const id of unshownOf(m))
       if (!(clearedWhole(m) && gone.has(id))) ids.push(id);
     const { isPublished, mayBePublished } = publishedFor(m);
-    // A settled denial hides the answer whatever else could not be checked.
+    // What the run read as a service agent, or was given so: the agent itself has to be able to open it still.
+    const byAgent = agentLost.get(m);
+    // A settled denial hides the answer whatever else could not be checked. A deleted record is one: whether its asker
+    // could still open it before is not known.
     if (
+      byAgent === ANSWER_LOST ||
       (beyondLimit(m) && namesNoSource(m) && fresh?.(m) !== true) ||
       own.denied ||
-      deps?.denied === true ||
-      ids.some(
-        (id) =>
-          readable.asked.has(`i:${id}`) &&
-          !ok(id) &&
-          !isPublished(id) &&
-          !mayBePublished(id),
-      ) ||
-      urls.some((u) => readable.asked.has(`u:${u}`) && !okUrl(u))
+      deps?.denied === true
     )
       return ANSWER_LOST;
+    const closed = ids.filter(
+      (id) =>
+        readable.asked.has(`i:${id}`) &&
+        !ok(id) &&
+        !isPublished(id) &&
+        !mayBePublished(id),
+    );
+    const closedUrls = urls.filter(
+      (u) => readable.asked.has(`u:${u}`) && !okUrl(u),
+    );
     const unverified =
+      byAgent !== undefined ||
       own.unknown ||
       ids.some((id) => !readable.asked.has(`i:${id}`) || mayBePublished(id)) ||
       urls.some((u) => !readable.asked.has(`u:${u}`));
+    if (closed.length > 0 || closedUrls.length > 0) {
+      // The asker is told of a deletion only when it alone hides their answer, nothing is left unchecked, and the answer
+      // itself used all that is closed: a source only the question names, or an earlier answer, is told like one they
+      // can't open, whether it is missing or not accessible.
+      const opened = openedForAsker(m);
+      const used = new Set([
+        ...(m.citations ?? []).map(recordIdOf),
+        ...(parseSourcesRead(
+          (withReads(m) as { sourcesRead?: unknown }).sourcesRead,
+        )?.recordIds ?? []),
+      ]);
+      const isDeleted = (id?: string): boolean =>
+        id !== undefined &&
+        used.has(id) &&
+        opened.has(id) &&
+        readable.deleted?.has(id) === true;
+      // The address of a deleted record it cites is that record's.
+      const deletedAt = new Set(
+        (m.citations ?? [])
+          .filter((c) => isDeleted(recordIdOf(c)))
+          .map((c) => metaOf(c)?.webUrl),
+      );
+      return !unverified &&
+        !isOthers(m) &&
+        isAskedBy(m, viewer.userId) &&
+        !judgedWhole(m) &&
+        closed.length > 0 &&
+        closed.every(isDeleted) &&
+        closedUrls.every((u) => deletedAt.has(u))
+        ? ANSWER_DELETED
+        : ANSWER_LOST;
+    }
     if (!unverified || fresh?.(m) === true) return null;
     return own.unnamed && isOthers(m) ? ANSWER_UNNAMED : ANSWER_UNCONFIRMED;
   };
@@ -1858,6 +2711,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     if (!isAnswer(m)) return null;
     const t = turnOf[i] ?? 0;
     const v = verdictOf(m, t);
+    // A deletion is told only when nothing is left unchecked, and rows of this turn were not read.
+    if (v === ANSWER_DELETED && unreadTurn(t)) return ANSWER_LOST;
     if (v !== null) return v;
     const unconfirmed =
       unreadTurn(t) ||
@@ -1866,6 +2721,22 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         fresh?.(m) !== true);
     return unconfirmed ? ANSWER_UNCONFIRMED : null;
   });
+  const byLabel = await labelVerdicts(
+    appConfig,
+    viewer,
+    messages.filter(
+      (m, i) =>
+        isAnswer(m) &&
+        answerVerdict[i] === null &&
+        fresh?.(m) !== true &&
+        (isOthers(m) || (opts.agentReadsCount === true && ofAnother(m))),
+    ),
+    opts,
+  );
+  if (byLabel.size > 0)
+    messages.forEach((m, i) => {
+      answerVerdict[i] ??= byLabel.get(m) ?? null;
+    });
   // The viewer's own answer from before `sourcesGiven` was stored, which names no source or can't say what its run read,
   // and one given more than could be kept: it may repeat what an answer of theirs before it said, so it is unconfirmed once one of those is hidden from them.
   const mayRepeat = (m: M): boolean =>
@@ -1880,14 +2751,24 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     ((m.content ?? '') !== '' || (m.parts ?? []).length > 0) &&
     // A bare error is the product's own words.
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
+  // Another person's answer that was given the text of older ones: it is shown while each answer before it is.
+  const repeatsOlder = (m: M): boolean =>
+    (ofAnother(m) || judgedWhole(m)) &&
+    fresh?.(m) !== true &&
+    givenOf(m)?.olderText === true;
   let ownHidden = false;
+  let anyHidden = false;
   const unread: number[] = [];
   messages.forEach((m, i) => {
-    if (answerVerdict[i] === null && mayRepeat(m)) {
-      if (ownHidden) answerVerdict[i] = ANSWER_UNCONFIRMED;
+    const older = repeatsOlder(m);
+    if (answerVerdict[i] === null && (older || mayRepeat(m))) {
+      if (older ? anyHidden : ownHidden) answerVerdict[i] = ANSWER_UNCONFIRMED;
       else unread.push(i);
     }
-    if (answerVerdict[i] !== null && !ofAnother(m)) ownHidden = true;
+    if (answerVerdict[i] !== null) {
+      anyHidden ||= !gaveNothing(m);
+      if (!ofAnother(m)) ownHidden = true;
+    }
   });
   // A list that holds every row before the answer settles it; the rest are read from the store.
   const placeOf = (m: M): string | undefined =>
@@ -1912,7 +2793,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       const before = places.get(seq);
       if (before === undefined) return true;
       isBuilt ||=
-        answerVerdict[before] !== null && !ofAnother(messages[before] as M);
+        answerVerdict[before] !== null &&
+        (repeatsOlder(m)
+          ? !gaveNothing(messages[before] as M)
+          : !ofAnother(messages[before] as M));
     }
     if (isBuilt) answerVerdict[i] = ANSWER_UNCONFIRMED;
     return false;
@@ -1924,6 +2808,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       toRead.map((i) => messages[i] as M),
       ownerOf as (message: ViewerMessage) => string | undefined,
       opts as RedactOptions<ViewerMessage>,
+      new Set(toRead.map((i) => messages[i] as M).filter(repeatsOlder)),
     );
     toRead.forEach((i) => {
       if (built.has(messages[i] as M)) answerVerdict[i] = ANSWER_UNCONFIRMED;
@@ -1932,7 +2817,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const turnVerdict = new Map<number, HiddenMarker>();
   answerVerdict.forEach((v, i) => {
     const t = turnOf[i] ?? 0;
-    if (v !== null && turnVerdict.get(t) !== ANSWER_LOST) turnVerdict.set(t, v);
+    if (v === null) return;
+    const seen = turnVerdict.get(t);
+    if (!seen || MARKER_ORDER.indexOf(v) < MARKER_ORDER.indexOf(seen))
+      turnVerdict.set(t, v);
   });
   if (opts.leadUnknown === true && !turnVerdict.has(0))
     turnVerdict.set(0, ANSWER_UNCONFIRMED);
@@ -1961,7 +2849,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // Another person's row, hidden or shown, names none of their runs.
   const hiddenFor = (m: M, v: HiddenMarker): M =>
     (isOthers(m) ? withoutRunIds(hiddenAnswer(m, v)) : hiddenAnswer(m, v)) as M;
-  return messages.map((m, i) => {
+  const shown = messages.map((m, i) => {
     if (isAnswer(m)) {
       const v = answerVerdict[i] ?? null;
       if (v !== null) return hiddenFor(m, v);
@@ -2015,6 +2903,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       withoutOthersSteps({ ...viewed }, m.messageType, m),
     ) as M;
   });
+  return shown.map((m) => withoutRemovedNotes(m));
 };
 
 /**
@@ -2085,6 +2974,13 @@ export type RowsBefore = (
 const actorNamedBy = (m: ViewerMessage): string | undefined =>
   idOfValue(m.senderId) ?? rowAuthorOf(m, undefined);
 
+/** Whether a row is someone else's than `userId`: `owner`, whose the reader takes it for, or the person it names. */
+const isAnothers = (
+  m: ViewerMessage,
+  userId: string,
+  owner: string | undefined,
+): boolean => owner !== userId || (actorNamedBy(m) ?? userId) !== userId;
+
 /**
  * Whether an answer is one `userId` asked for, as a list of their own rows holds it. Its run read with their rights, so
  * a record published to them counts for it. Another person's may have been read with more, and a copy that names nobody
@@ -2103,9 +2999,9 @@ const CHAT_READ_STEPS = 10;
 
 /**
  * Of `answers`, the viewer's own from before `sourcesGiven` was stored that name no source, those that came after an
- * answer of theirs their chat now hides from them. The rows before each are read from the store: a page or a frame
- * holds only some of them. One whose chat can't be read back to its start is among them; one the store has no place
- * for stands as its list shows it.
+ * answer of theirs their chat now hides from them; and those of `byAny` that came after any answer it hides from them.
+ * The rows before each are read from the store: a page or a frame holds only some of them. One whose chat can't be read
+ * back to its start is among them; one the store has no place for stands as its list shows it, one of `byAny` does not.
  */
 async function builtOnHidden(
   appConfig: AppConfig,
@@ -2113,10 +3009,13 @@ async function builtOnHidden(
   answers: ViewerMessage[],
   ownerOf: (message: ViewerMessage) => string | undefined,
   opts: RedactOptions<ViewerMessage>,
+  byAny: ReadonlySet<ViewerMessage>,
 ): Promise<ReadonlySet<ViewerMessage>> {
   const deadline =
     opts.known?.deadline ??
     Date.now() + (opts.timeoutMs ?? TURN_READ_TIMEOUT_MS);
+  const known = opts.known ?? newReadable();
+  const callersDeadline = known.deadline;
   const rowsBefore = opts.rowsBefore ?? storedRowsBefore(viewer.orgId);
   const placesOf = opts.placesOf ?? storedPlacesOf(viewer.orgId);
   const placed = new Map<string, Array<{ m: ViewerMessage; seq: number }>>();
@@ -2136,20 +3035,28 @@ async function builtOnHidden(
       if (sessionId !== undefined && seq !== undefined)
         place(m, sessionId, seq);
       else if (id !== undefined && isValidId(id)) byId.set(id, m);
-      else unsettled.delete(m);
+      else if (!byAny.has(m)) unsettled.delete(m);
     }
     if (byId.size > 0) {
       const places = await beforeDeadline(deadline, placesOf([...byId.keys()]));
       for (const [id, m] of byId) {
         const at = places.get(id);
         if (at !== undefined) place(m, at.sessionId, at.seq);
-        else unsettled.delete(m);
+        else if (!byAny.has(m)) unsettled.delete(m);
       }
     }
     for (const [sessionId, list] of placed) {
-      // Read back from the newest: an answer hidden before the oldest of the list settles them all, and ends the read.
-      const oldest = Math.min(...list.map(({ seq }) => seq));
+      // Read back from the newest: the read ends once each of the list has a hidden answer before it.
       const hiddenAt: number[] = [];
+      const ownHiddenAt: number[] = [];
+      const isBuilt = ({
+        m,
+        seq,
+      }: {
+        m: ViewerMessage;
+        seq: number;
+      }): boolean =>
+        (byAny.has(m) ? hiddenAt : ownHiddenAt).some((at) => at < seq);
       let before = Math.max(...list.map(({ seq }) => seq));
       let carried: ViewerMessage[] = [];
       let whole = false;
@@ -2169,33 +3076,39 @@ async function builtOnHidden(
         }
         carried = rows.slice(0, start);
         const judged = rows.slice(start);
+        // Its access checks end with this read; the caller's own keep the time they had.
+        known.deadline = deadline;
         const seen = await redactMessagesFor(
           appConfig,
           viewer,
           judged,
           ownerOf,
           {
-            ...(opts.known !== undefined && { known: opts.known }),
+            known,
             ...(opts.timeoutMs !== undefined && { timeoutMs: opts.timeoutMs }),
             ...(opts.agentReadsCount === true && { agentReadsCount: true }),
             ...(opts.agentChat === true && { agentChat: true }),
+            ...(opts.agentKey !== undefined && { agentKey: opts.agentKey }),
             whole: true,
           },
-        );
+        ).finally(() => {
+          known.deadline = callersDeadline;
+        });
         judged.forEach((row, i) => {
           if (
             isAnswer(row) &&
-            ownerOf(row) === viewer.userId &&
             (seen[i] as { answerHidden?: unknown }).answerHidden !== undefined
-          )
-            hiddenAt.push(seqOf(row) ?? 0);
+          ) {
+            if (!gaveNothing(row)) hiddenAt.push(seqOf(row) ?? 0);
+            if (ownerOf(row) === viewer.userId)
+              ownHiddenAt.push(seqOf(row) ?? 0);
+          }
         });
-        if (hiddenAt.some((at) => at < oldest)) break;
+        if (list.every(isBuilt)) break;
       }
-      for (const { m, seq } of list) {
-        const isBuilt = hiddenAt.some((at) => at < seq);
-        if (isBuilt) out.add(m);
-        if (isBuilt || whole) unsettled.delete(m);
+      for (const entry of list) {
+        if (isBuilt(entry)) out.add(entry.m);
+        if (isBuilt(entry) || whole) unsettled.delete(entry.m);
       }
     }
   } catch (error) {
@@ -2235,6 +3148,8 @@ export interface TurnViewOptions {
   provenance?: boolean;
   /** The rows are an agent's or a project's chat (`RedactOptions.agentChat`). */
   agentChat?: boolean;
+  /** The agent whose chat the rows are (`RedactOptions.agentKey`). */
+  agentKey?: string;
 }
 
 const turnReadDeadline = (opts: TurnViewOptions): number =>
@@ -2360,6 +3275,7 @@ export const redactWithTurns = async <M extends object>(
       ...(leadUnknown && { leadUnknown }),
       ...(opts.provenance === true && { provenance: true }),
       ...(opts.agentChat === true && { agentChat: true }),
+      ...(opts.agentKey !== undefined && { agentKey: opts.agentKey }),
       ...(opts.sessionId !== undefined && { sessionId: opts.sessionId }),
       ...(opts.rowsBefore && { rowsBefore: opts.rowsBefore }),
       ...(opts.placesOf && { placesOf: opts.placesOf }),
@@ -2791,10 +3707,19 @@ const readGiven = (row: HistoryRow): string[] =>
 const mayRepeatLost = (
   row: HistoryRow,
   closed: ReadonlySet<string>,
+  closedToAgents: ReadonlyMap<string, ReadonlySet<string>>,
 ): boolean => {
   const given = parseSourcesGiven(row.sourcesGiven);
   if (given?.tooMany === true) return true;
   if ((given?.read ?? []).some((id) => closed.has(id))) return true;
+  if (
+    (given?.asAgents ?? []).some((part) =>
+      [...part.recordIds, ...(part.read ?? [])].some(
+        (id) => closedToAgents.get(part.agentKey)?.has(id) === true,
+      ),
+    )
+  )
+    return true;
   return (row.citations ?? []).length === 0 && given?.complete !== true;
 };
 
@@ -2830,8 +3755,8 @@ export interface HistoryCut {
  * them: each whose run read a source they can't open now, whether it cites it or not, and each of their own that may
  * repeat an answer left out before it. Once one of their own is lost, the rest go as their text only. An answer that
  * can't say all it read loses nothing by that alone; only its own results stay back (`resultsUnlisted`). What a service
- * agent read as itself is the agent's, not the person's to have lost. A record that was deleted and removed everywhere
- * leaves nothing out.
+ * agent read as itself is the agent's, not the person's to have lost: it is lost once the agent can't open it. A record
+ * that was deleted and removed everywhere leaves nothing out.
  */
 export const leftOutOfHistory = async <M extends ViewerMessage>(
   appConfig: AppConfig,
@@ -2841,38 +3766,101 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
     /** The person's own, or one of another person their chat holds as part of it. */
     isOwn: (row: M, at: number) => boolean;
     isHidden: (row: M, at: number) => boolean;
+    /** Who asked for a row (`askerOf`), where the rows alone don't tell whose chat they are in. */
+    askedBy?: (row: M) => string;
     known: Readable;
     timeoutMs: number;
+    /** The agent whose chat it is (`RedactOptions.agentKey`). */
+    agentKey?: string;
   },
 ): Promise<HistoryCut> => {
-  const brought = broughtByAsker(rows);
+  const brought = broughtByAsker(
+    rows,
+    viewer.userId,
+    opts.askedBy as ((row: ViewerMessage) => string) | undefined,
+  );
+  const broughtByAny = broughtByAsker(rows);
   const asAgent = new Set(
     rows.flatMap((row) => [...(readAsAgentBy(row, brought) ?? [])]),
   );
   const ofPerson = (ids: string[]): string[] =>
     ids.filter((id) => !asAgent.has(id));
   const own = rows.map((row, i) => isAnswer(row) && opts.isOwn(row, i));
-  const read = rows.map((row) =>
-    isAnswer(row) ? ofPerson(recordsRead(row)) : [],
-  );
+  const read = rows.map((row) => {
+    if (!isAnswer(row)) return [];
+    // What only the steps of an answer in the agent's chat name, the agent or the person may open: `isHidden` says.
+    const inSteps = new Set(
+      tellsNoReads(row)
+        ? ownAgentReads(row, new Set(), opts).flatMap((r) => r.ids)
+        : [],
+    );
+    return ofPerson(recordsRead(row)).filter((id) => !inSteps.has(id));
+  });
   // What the runs before one read, which its engine's state may hold though no row of theirs is in the chat any more.
-  const readBefore = rows.flatMap((row, i) =>
-    own[i] ? ofPerson(readGiven(row)) : [],
-  );
-  const { closed, removed } = await unreadable(
-    [...new Set([...read.flat(), ...readBefore])],
-    viewer.orgId,
-    async (ids) =>
-      (
-        await readableRecordIds(
-          appConfig,
-          viewer,
-          ids,
-          [],
-          opts.known,
-          opts.timeoutMs,
+  const readBefore = rows.map((row, i) => {
+    if (!own[i]) return [];
+    const byAgents = new Set(
+      (parseSourcesGiven((row as HistoryRow).sourcesGiven)?.asAgents ?? [])
+        .flatMap((part) => [...part.recordIds, ...(part.read ?? [])])
+        .filter((id) => !brought.has(id)),
+    );
+    return ofPerson(readGiven(row)).filter((id) => !byAgents.has(id));
+  });
+  // The same of what service agents read as themselves, by what each can open now. What a run did not say so for is
+  // left to the chat's own check (`isHidden`).
+  const byAgent = rows.map((row, i) =>
+    own[i]
+      ? agentReadsOf(row, brought, { agentKey: opts.agentKey }).filter(
+          (r) => !r.unsaid,
         )
-      ).ids,
+      : [],
+  );
+  const [{ closed, removed }, toAgents] = await Promise.all([
+    unreadable(
+      [...new Set([...read, ...readBefore].flat())],
+      viewer.orgId,
+      async (ids) =>
+        (
+          await readableRecordIds(
+            appConfig,
+            viewer,
+            ids,
+            [],
+            opts.known,
+            opts.timeoutMs,
+          )
+        ).ids,
+    ),
+    Promise.all(
+      [...idsByAgent(byAgent.flat())].map(
+        async ([key, all]) =>
+          [
+            key,
+            await unreadable([...all], viewer.orgId, async (ids) => {
+              const answers = await readableAsAgents(
+                appConfig,
+                viewer,
+                new Map([[key, new Set(ids)]]),
+                opts.known,
+                opts.timeoutMs,
+              );
+              return answers.get(key)?.ids ?? new Set();
+            }),
+          ] as const,
+      ),
+    ),
+  ]);
+  const closedToAgents = new Map(toAgents.map(([key, of]) => [key, of.closed]));
+  /** What each row's run read as an agent, or was given so, that none of the agents it may have been can open. */
+  const agentLost = byAgent.map((reads) =>
+    reads.flatMap((r) =>
+      r.ids.filter(
+        (id) =>
+          r.agents.every((key) => closedToAgents.get(key)?.has(id) !== false) &&
+          // What someone else in the chat brought, the person may open as well as the agent.
+          !(broughtByAny.has(id) && opts.known.ids.has(id)),
+      ),
+    ),
   );
   const unpublished = new Set(
     [...closed].filter((id) => opts.known.published?.has(id) !== true),
@@ -2881,7 +3869,11 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
   const shutFor = (i: number): ReadonlySet<string> => {
     const row = rows[i] as M;
     const shut =
-      own[i] === true && isAskedBy(row, viewer.userId) ? unpublished : closed;
+      own[i] === true &&
+      (opts.askedBy?.(row) ?? viewer.userId) === viewer.userId &&
+      isAskedBy(row, viewer.userId)
+        ? unpublished
+        : closed;
     // A record removed everywhere is no loss to the answer it emptied; one that keeps its text may state it still.
     const isEmptied =
       (row as { sourceRemoved?: unknown }).sourceRemoved === true &&
@@ -2890,23 +3882,29 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
       ? new Set([...shut].filter((id) => !removed.has(id)))
       : shut;
   };
-  const lost = new Set(
-    rows.flatMap((row, i) =>
+  const lost = new Set([
+    ...rows.flatMap((_row, i) =>
       own[i] === true
-        ? [...(read[i] ?? []), ...ofPerson(readGiven(row))].filter((id) =>
+        ? [...(read[i] ?? []), ...(readBefore[i] ?? [])].filter((id) =>
             shutFor(i).has(id),
           )
         : [],
     ),
-  );
+    ...agentLost.flat(),
+  ]);
   const answers = new Set<number>();
   let before = false;
   rows.forEach((row, i) => {
     if (!isAnswer(row)) return;
     const shut = shutFor(i);
     const isLost =
-      opts.isHidden(row, i) || (read[i] ?? []).some((id) => shut.has(id));
-    if (isLost || (own[i] === true && before && mayRepeatLost(row, shut))) {
+      opts.isHidden(row, i) ||
+      (read[i] ?? []).some((id) => shut.has(id)) ||
+      (agentLost[i] ?? []).length > 0;
+    if (
+      isLost ||
+      (own[i] === true && before && mayRepeatLost(row, shut, closedToAgents))
+    ) {
       if (!opts.isHidden(row, i)) answers.add(i);
       if (own[i]) before = true;
     }
@@ -2928,20 +3926,80 @@ export const withoutToolResults = <M extends ViewerMessage>(m: M): M => ({
 /** The turn-start check is on the way to the first token: it gives up sooner and fails closed. */
 const HISTORY_CHECK_TIMEOUT_MS = 5000;
 
+/** Whose turn the page takes a row of `ownerId`'s chat for: who wrote or asked for it, else its sender, else the owner's. */
+const askerOnPage = (m: ViewerMessage, ownerId: string): string =>
+  rowAuthorOf(m, messageActor(m, ownerId)) ?? ownerId;
+
+/**
+ * Who asked for a row, as the history sent to `viewerId`'s model takes it: whom the page takes it for, but never the
+ * viewer where its sender, or the note a row keeps of who said it (`PART_AUTHOR_FIELD`), is someone else. A note of
+ * null says that is not known, so the row is nobody's (''); so is a copied row with neither a name nor a note.
+ */
+export const askerOf = (
+  m: ViewerMessage,
+  viewerId: string,
+  ownerId: string,
+): string => {
+  const { senderId, metadata, copied } = m as {
+    senderId?: unknown;
+    metadata?: unknown;
+    copied?: unknown;
+  };
+  const noted = (
+    metadata instanceof Map
+      ? metadata.get(PART_AUTHOR_FIELD)
+      : (metadata as Record<string, unknown> | null | undefined)?.[
+          PART_AUTHOR_FIELD
+        ]
+  ) as string | null | undefined;
+  const named = idOfValue(senderId) ?? rowAuthorOf(m, undefined);
+  return (
+    [
+      idOfValue(senderId),
+      noted ?? (noted === null || (copied === true && !named) ? '' : undefined),
+      askerOnPage(m, ownerId),
+    ].find((by) => by !== undefined && by !== viewerId) ?? viewerId
+  );
+};
+
+/** `rows` for another person than the chat's owner, those that name nobody naming the owner, whose they are. */
+const namingOwner = <M extends ViewerMessage>(
+  rows: M[],
+  userId: string,
+  ownerId: string,
+): M[] =>
+  ownerId === userId
+    ? rows
+    : rows.map((m) =>
+        actorNamedBy(m) === undefined ? { ...m, requestedBy: ownerId } : m,
+      );
+
 /**
  * The stored history of a chat as the model may be told it: an answer that used
  * a record `viewer` can no longer read (or cannot be confirmed readable) goes
  * with no text, so a follow-up cannot make the model repeat it. So does one whose
  * run read a lost one, or that may repeat one left out; the rest then go as their
  * text (`leftOutOfHistory`). Results nothing says the whole source of never go.
+ * An answer another person asked for is judged by all its run read. `ownerId` has
+ * the chat: a row that names nobody is theirs.
  */
 export const historyForModel = async <M extends ViewerMessage>(
   appConfig: AppConfig,
   viewer: Viewer,
-  messages: M[],
+  stored: M[],
   known: Readable = newReadable(),
+  /** Every caller says both: left out, they would read as no agent's chat, or as the reader's own. */
+  chatOf: {
+    /** The agent whose chat it is (`RedactOptions.agentKey`), or that there is none. */
+    agentKey: string | undefined;
+    /** The chat's owner, whose a row that names nobody is. */
+    ownerId: string;
+  },
 ): Promise<M[]> => {
   const until = Date.now() + HISTORY_CHECK_TIMEOUT_MS;
+  const { ownerId, ...chat } = chatOf;
+  const messages = namingOwner(stored, viewer.userId, ownerId);
+  const askedBy = (m: M): string => askerOf(m, viewer.userId, ownerId);
   const seen = await redactMessagesFor(
     appConfig,
     viewer,
@@ -2951,17 +4009,22 @@ export const historyForModel = async <M extends ViewerMessage>(
       known,
       timeoutMs: HISTORY_CHECK_TIMEOUT_MS,
       agentReadsCount: true,
+      askedBy,
       whole: true,
+      ...chat,
     },
   );
   const isHidden = (m: M | undefined): boolean =>
     m === undefined ||
     (m as { answerHidden?: unknown }).answerHidden !== undefined;
   const cut = await leftOutOfHistory(appConfig, viewer, messages, {
+    // A row that is nobody's, or noted as another's, may still be what their next answers repeat: lost, it counts.
     isOwn: (m) => (actorNamedBy(m) ?? viewer.userId) === viewer.userId,
+    askedBy,
     isHidden: (_m, i) => isHidden(seen[i]),
     known,
     timeoutMs: Math.max(1, until - Date.now()),
+    ...chat,
   });
   return seen.map((m, i) => {
     if (isHidden(m)) return { ...m, content: '' };
@@ -2978,10 +4041,94 @@ export const historyForModel = async <M extends ViewerMessage>(
 const PICKS_CHECK_MS = 5000;
 
 /**
+ * Of `answers`, those a memory reached, or may have: what was kept with an older one doesn't say, so its run's journal
+ * does. One that can't be told by `deadline` counts, since the answer given its text would otherwise say nothing of it
+ * for good.
+ */
+const memoryGivers = async (
+  orgId: string,
+  answers: readonly ViewerMessage[],
+  deadline: number,
+): Promise<Set<ViewerMessage>> => {
+  const reached = await mapWithConcurrency(
+    answers,
+    RUN_JOURNAL_READS,
+    async (m) => {
+      const row = m as ViewerMessage & {
+        copied?: boolean;
+        label?: unknown;
+        runId?: string | null;
+      };
+      if (reachedByMemory(m)) return true;
+      if (saysNoMemory(m)) return false;
+      if (
+        keptBothLists(m) &&
+        parseTurnLabel(row.label ?? undefined)?.complete === true
+      )
+        return false;
+      const { runId } = row;
+      if (runId == null) return row.copied === true || row.label != null;
+      try {
+        return (
+          (await askBefore(deadline, async () =>
+            memoryReached?.(orgId, runId),
+          )) !== false
+        );
+      } catch {
+        return true;
+      }
+    },
+  );
+  return new Set(answers.filter((_m, i) => reached[i]));
+};
+
+/**
+ * `rows` as a copy takes them, before it leaves their runs behind: an ordinary chat's answer from before lists said so
+ * says that no memory reached it, which nothing on its copy could tell later. As in its own chat, that is one with no
+ * label whose run, if it names one, is no harness run a memory reached. Any other goes as it is: its copy is judged by
+ * what it says itself. Rejects when a run can't be asked: the copy could never be told, so none is made then.
+ */
+export const withMemoryWord = <R extends object>(
+  orgId: string,
+  rows: readonly R[],
+): Promise<R[]> =>
+  mapWithConcurrency(rows, RUN_JOURNAL_READS, async (row) => {
+    const { copied, label, runId, sourcesRead } = row as {
+      copied?: unknown;
+      label?: unknown;
+      runId?: string | null;
+      sourcesRead?: unknown;
+    };
+    const read = parseSourcesRead(sourcesRead);
+    if (
+      read === undefined ||
+      read.memories !== undefined ||
+      copied === true ||
+      label != null
+    )
+      return row;
+    const reached =
+      runId == null
+        ? false
+        : await memoryReached?.(orgId, runId).catch((error: unknown) => {
+            logger.warn('conversation.copy_check_failed', {
+              org_id: orgId,
+              run_id: runId,
+              error_type: error instanceof Error ? error.name : typeof error,
+            });
+            throw new CopyUncheckedError();
+          });
+    return reached === false
+      ? { ...row, sourcesRead: { ...(sourcesRead as object), memories: false } }
+      : row;
+  });
+
+/**
  * What the answers among `given` used, for the answer their history is given to (`SourcesGiven`): what the check above
  * judges each by. `given` is what the model gets of `stored`, the same rows as they are stored; one a check withheld, or
  * one a deleted record emptied, gave nothing. What an earlier run read without citing it, or as a service agent, is told
- * apart (`read`), as its asker's answer is judged without it.
+ * apart (`read`), as its asker's answer is judged without it; the agent's also by agent (`asAgents`), which has to be
+ * able to open it still.
  */
 export const sourcesGivenBy = async (
   viewer: Pick<Viewer, 'userId' | 'orgId'>,
@@ -2989,8 +4136,12 @@ export const sourcesGivenBy = async (
   given: readonly object[],
   opts: {
     agentChat?: boolean;
+    /** The agent whose chat it is (`RedactOptions.agentKey`). */
+    agentKey?: string;
     /** The chat's owner, whose a row that names nobody is; the viewer, by default. */
     ownerId?: string;
+    /** Epoch ms the runs of older answers are asked until; by default as long as the history's own check may take. */
+    deadline?: number;
   } = {},
 ): Promise<SourcesGiven> => {
   const told = new Set(
@@ -3021,8 +4172,16 @@ export const sourcesGivenBy = async (
     );
     for (const doc of docs) if (doc._id) metas.set(doc._id, doc.metadata);
   }
-  const brought = broughtByAsker(rows);
+  const brought = broughtByAsker(rows, viewer.userId, (m) =>
+    askerOf(m, viewer.userId, opts.ownerId ?? viewer.userId),
+  );
+  const broughtByAny = broughtByAsker(rows);
   const isTold = new Set(answers);
+  const ofMemory = await memoryGivers(
+    viewer.orgId,
+    answers,
+    opts.deadline ?? Date.now() + HISTORY_CHECK_TIMEOUT_MS,
+  );
   // The files of every question the model gets, also one whose answer it doesn't.
   const parts: SourcesGiven[] = [
     {
@@ -3036,26 +4195,51 @@ export const sourcesGivenBy = async (
     },
   ];
   let questions: ViewerMessage[] = [];
+  // Whether every answer and every file so far is among what is given: an older answer does not say what it was given.
+  let givenAll = true;
   for (const m of rows) {
     if (startsTurn(m)) questions = [];
     if (m.messageType === 'user_query') questions.push(m);
+    if (
+      isAnswer(m)
+        ? !isTold.has(m) && !gaveNothing(m)
+        : attachedIds(m).length > 0 && !told.has(idOfValue(m._id) ?? '')
+    )
+      givenAll = false;
     if (!isTold.has(m)) continue;
     const mine =
-      (actorNamedBy(m) ?? opts.ownerId ?? viewer.userId) === viewer.userId;
+      askerOf(m, viewer.userId, opts.ownerId ?? viewer.userId) ===
+      viewer.userId;
     const agentRead = mine ? readAsAgentBy(m, brought) : undefined;
     const before = (m as { sourcesGiven?: unknown }).sourcesGiven;
-    const inherited = mine
-      ? parseSourcesGiven(before)
-      : sourcesGivenToOthers(before);
+    const kept = parseSourcesGiven(before);
+    const inherited = mine ? kept : sourcesGivenToOthers(before, true);
     // What this answer's own question picked while it was closed to them; one it was given from an earlier turn counts there.
-    const unopened = new Set(stillUnopened(inherited, m));
+    // A service agent's run may have read it all the same.
+    const unopened = new Set(
+      mayReadAsAgent(m, opts.agentKey) ? [] : stillUnopened(inherited, m),
+    );
     const part: Required<
       Omit<
         SourcesGiven,
-        'readCut' | 'allNamed' | 'tooMany' | 'unopened' | 'memories'
+        | 'readCut'
+        | 'allNamed'
+        | 'olderText'
+        | 'tooMany'
+        | 'asAgents'
+        | 'unopened'
+        | 'memories'
       >
     > &
-      Pick<SourcesGiven, 'readCut' | 'allNamed' | 'tooMany' | 'memories'> = {
+      Pick<
+        SourcesGiven,
+        | 'readCut'
+        | 'allNamed'
+        | 'olderText'
+        | 'tooMany'
+        | 'asAgents'
+        | 'memories'
+      > = {
       recordIds: [],
       urls: [],
       picked: [],
@@ -3100,9 +4284,33 @@ export const sourcesGivenBy = async (
       );
     }
     if (mine)
-      part.recordIds.push(...readUnshown(m, brought, opts.agentChat === true));
-    if (!namesAllItRead(m) || hasUnnamedResults(m)) part.readCut = true;
-    if (reachedByMemory(m)) part.memories = true;
+      part.recordIds.push(
+        ...readUnshown(m, brought, opts.agentChat === true),
+        // Not the agent's, so its asker has to be able to open it still, cited or not (`agentReadsCheck`).
+        ...(agentRead === undefined
+          ? []
+          : recordsSaidRead(m).filter((id) => brought.has(id))),
+      );
+    // Whoever asked for it, what is made from it stays only while the agent can open what it read. What an asker brought
+    // is among it: `agentReadsCheck` tells whom to ask; where the label names it, the label of what it was made from does.
+    const covered = mine ? brought : broughtByAny;
+    const byLabel = new Set(
+      [...askedByLabel(m)].filter((id) => covered.has(id)),
+    );
+    const asAgents = ownAgentReads(m, byLabel, opts).flatMap((r) =>
+      r.agents.map((agentKey) => ({
+        agentKey,
+        recordIds: r.ids.filter((id) => r.named.has(id)),
+        read: r.ids.filter((id) => !r.named.has(id)),
+      })),
+    );
+    if (asAgents.length > 0) part.asAgents = asAgents;
+    if (
+      !gaveNothing(m) &&
+      (!(namesAllItRead(m) || namesOwnReads(m)) || hasUnnamedResults(m))
+    )
+      part.readCut = true;
+    if (!gaveNothing(m) && ofMemory.has(m)) part.memories = true;
     const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
     if (read !== undefined) {
       const ids = read.recordIds.filter(
@@ -3123,7 +4331,19 @@ export const sourcesGivenBy = async (
     // It counts what the answer was given among what it names, so it says nothing on a row that lost that list.
     if (part.readCut === true && part.complete && saysAllNamed(m))
       part.allNamed = true;
-    parts.push(part, ...(inherited === undefined ? [] : [inherited]));
+    if (
+      part.readCut === true &&
+      part.complete &&
+      givenAll &&
+      isOlderText(m, questions, metas)
+    )
+      part.olderText = true;
+    parts.push(part);
+    if (inherited !== undefined)
+      parts.push({
+        ...inherited,
+        ...(kept?.asAgents && { asAgents: kept.asAgents }),
+      });
   }
   return joinSourcesGiven(parts);
 };
@@ -3303,20 +4523,58 @@ const WORDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Whether an answer keeps no list of what its run read, so that nothing on it says whether a memory reached it. A bare
+ * error is the product's own words.
+ */
+const readIsUnknown = (row: object): boolean => {
+  const m = row as ViewerMessage & { sourcesRead?: unknown };
+  return (
+    (m.sourcesRead ?? null) === null &&
+    (m.messageType !== 'error' || (m.parts ?? []).length > 0)
+  );
+};
+
+/** Whether an answer's lists say a memory reached its run, or an answer it was given. */
+const listsSayMemory = (row: object): boolean => {
+  const m = row as { sourcesRead?: unknown; sourcesGiven?: unknown };
+  return (
+    parseSourcesRead(m.sourcesRead)?.memories === true ||
+    parseSourcesGiven(m.sourcesGiven)?.memories === true
+  );
+};
+
+/** Whether both lists of an answer were kept: its label is then from after labels named memories. */
+const keptBothLists = (row: object): boolean =>
+  ((row as { sourcesGiven?: unknown }).sourcesGiven ?? null) !== null &&
+  !readIsUnknown(row);
+
+/** An error with none of its run's steps: the product's own words, which hold nothing the run was given. */
+const isBareError = (row: object): boolean => {
+  const m = row as { messageType?: unknown; sourcesRead?: unknown };
+  return (
+    m.messageType === 'error' &&
+    (m.sourcesRead ?? null) === null &&
+    !readIsUnknown(row)
+  );
+};
+
+/** Whether an answer says itself that no memory reached it. A list stored before lists said so leaves that open. */
+const saysNoMemory = (row: object): boolean => {
+  const { sourcesRead } = row as { sourcesRead?: unknown };
+  return (
+    !reachedByMemory(row) &&
+    (parseSourcesRead(sourcesRead)?.memories === false ||
+      (isBareError(row) && keptBothLists(row)))
+  );
+};
+
+/**
  * Whether a memory reached an answer's run, or that of an earlier answer it was given. No list of sources names a
  * memory, so such an answer is not judged by its lists alone.
  */
 export const reachedByMemory = (row: object): boolean => {
-  const m = row as {
-    label?: unknown;
-    sourcesRead?: unknown;
-    sourcesGiven?: unknown;
-  };
-  if (
-    parseSourcesRead(m.sourcesRead)?.memories === true ||
-    parseSourcesGiven(m.sourcesGiven)?.memories === true
-  )
-    return true;
+  const m = row as { label?: unknown; sourcesGiven?: unknown };
+  if (listsSayMemory(row)) return true;
   // An answer from before its lists said so tells by its label, where it was read with it; an incomplete one names none.
   if ((m.label ?? null) === null) return false;
   const label = parseTurnLabel(m.label);
@@ -3334,13 +4592,9 @@ export const reachedByMemory = (row: object): boolean => {
  */
 export const hasUnnamedResults = (row: object): boolean => {
   const m = row as { earlierResults?: unknown; sourcesGiven?: unknown };
-  if (m.earlierResults !== true) return false;
-  const given = parseSourcesGiven(m.sourcesGiven);
   return (
-    given?.complete !== true ||
-    (given.readCut === true && given.allNamed !== true) ||
-    given.tooMany === true ||
-    reachedByMemory(m)
+    m.earlierResults === true &&
+    (!listsAllGiven(m.sourcesGiven) || reachedByMemory(m))
   );
 };
 
@@ -3506,6 +4760,31 @@ const usedUnnamed = (m: ViewerMessage): boolean => {
     return !counted;
   return stepsUseUnnamed(m.parts ?? [], counted);
 };
+/**
+ * Whether an answer stored with an unknown label names all its own run read all the same. The label of a run that was
+ * given its chat's earlier turns is stored unknown for what those held (`hostRowFields`); `sourcesRead` was held against
+ * the run's own label first (`withCallsCounted`), and `sourcesGiven` speaks for the earlier turns. Without that list
+ * nothing does.
+ */
+const namesOwnReads = (m: ViewerMessage): boolean => {
+  const row = m as {
+    sourcesRead?: unknown;
+    sourcesGiven?: unknown;
+    label?: unknown;
+    status?: unknown;
+  };
+  const read = parseSourcesRead(row.sourcesRead);
+  return (
+    parseTurnLabel(row.label)?.complete === false &&
+    read?.complete === true &&
+    read.callsCounted === true &&
+    !read.recordIds.some((id) => id.startsWith(LIVE_RECORD_ID_PREFIX)) &&
+    parseSourcesGiven(row.sourcesGiven) !== undefined &&
+    m.messageType !== 'error' &&
+    row.status !== 'stopped' &&
+    !usedUnnamed(m)
+  );
+};
 
 /** Whether a stored step asked for records by people: several of one name are then listed, with no record beside them. */
 const asksForPeople = (part: object): boolean => {
@@ -3527,6 +4806,7 @@ export const citesRecord = (row: object): boolean =>
  * later answer took from them. Its label says so where it has one; without one, its steps do, each of them known. A step
  * of any other kind (a connector action, code, a sub-agent, an engine's work), one left out, a live item, and a list
  * that is incomplete or missing beside a source are all unnamed. So is a copy with no label: what it had is not known.
+ * A failed or stopped answer is judged the same way where its list was stored with its calls counted.
  */
 export const namesAllItRead = (row: object): boolean => {
   const m = row as ViewerMessage & {
@@ -3555,7 +4835,12 @@ export const namesAllItRead = (row: object): boolean => {
       !usedUnnamed(m)
     );
   }
-  if (m.copied === true || m.messageType === 'error' || m.status === 'stopped')
+  if (m.copied === true) return false;
+  // One that was cut short may not keep all its steps: its lists must speak for the calls themselves.
+  if (
+    (m.messageType === 'error' || m.status === 'stopped') &&
+    read?.callsCounted !== true
+  )
     return false;
   const saysGiven = saysRead && (m.sourcesGiven ?? null) !== null;
   return (m.parts ?? []).every((part) => {
@@ -3574,51 +4859,169 @@ export const namesAllItRead = (row: object): boolean => {
   });
 };
 
-/** What the askers of `rows` brought to the chat themselves, with @ or as a file: it counts whoever a later run read it as. */
+/**
+ * What the askers of `rows` brought to the chat themselves, with @ or as a file, a file sent while a run worked included
+ * (kept only among its answer's parts): it counts whoever a later run read it as. With `userId`, only what that person
+ * brought; a row that names nobody counts as theirs, unless `askedBy` says whose it is.
+ */
 export const broughtByAsker = (
   rows: readonly ViewerMessage[],
+  userId?: string,
+  askedBy: (message: ViewerMessage) => string | undefined = actorNamedBy,
 ): ReadonlySet<string> =>
   new Set(
-    rows
-      .filter((m) => m.messageType === 'user_query')
-      .flatMap((m) => [
-        ...attachedIds(m),
-        ...filterLists(namedByAsker(m.appliedFilters) as object).flatMap(
-          ([, list]) => list.flatMap(refIds),
+    rows.flatMap((m) => {
+      if (userId !== undefined && (askedBy(m) ?? userId) !== userId) return [];
+      return [
+        ...(m.parts ?? []).flatMap((part) =>
+          isTakenInput(part) ? fileIds(part?.attachments) : [],
         ),
-      ]),
+        ...(m.messageType === 'user_query'
+          ? [
+              ...fileIds(m.attachments),
+              ...filterLists(namedByAsker(m.appliedFilters) as object).flatMap(
+                ([, list]) => list.flatMap(refIds),
+              ),
+            ]
+          : []),
+      ];
+    }),
   );
+
+/**
+ * Whether a later run was given nothing of an answer: a failure, or one stopped before it wrote anything, with no result
+ * of a step and no source. One that names its run may have more of it kept with that run, and one with a label is judged
+ * by that.
+ */
+const gaveNothing = (m: ViewerMessage): boolean => {
+  return (
+    (m.messageType === 'error' ||
+      (m.messageType === 'bot_response' &&
+        (m as { status?: unknown }).status === 'stopped' &&
+        (m.content ?? '').trim() === '')) &&
+    (m.runId ?? null) === null &&
+    ((m as { label?: unknown }).label ?? null) === null &&
+    (m.citations ?? []).length === 0 &&
+    (m.referenceData ?? []).length === 0 &&
+    (m.parts ?? []).every(
+      (part) =>
+        part === null || part.type === 'text' || part.type === 'reasoning',
+    )
+  );
+};
+
+/**
+ * Whether a stopped answer from before runs kept what they read says as much as a finished one: its steps are here (one
+ * saved without its text kept only some of them), and it cites a source or none of them read a record.
+ */
+const stoppedAsWhole = (m: ViewerMessage): boolean =>
+  (m.parts ?? []).some((part) => part?.type === 'text') &&
+  ((m.citations ?? []).some((c) => c !== null) || !resultsUnlisted(m));
+
+/**
+ * Whether an answer is from before runs kept what they read, and shows by what it names: it has no list, no label and no run,
+ * its steps are here and none used what nothing names, and every citation and reference of its turn names what the
+ * access check can be asked about. A later answer was then given its text and nothing else of it (`resultsUnlisted`).
+ */
+const isOlderText = (
+  m: ViewerMessage,
+  questions: readonly ViewerMessage[],
+  metas: ReadonlyMap<string, CitedMeta | undefined>,
+): boolean => {
+  const row = m as ViewerMessage & Record<string, unknown>;
+  return (
+    // A row that names its run has more of it kept elsewhere: not its text alone.
+    [row.sourcesRead, row.sourcesGiven, row.label, row.runId].every(
+      (kept) => (kept ?? null) === null,
+    ) &&
+    m.messageType !== 'error' &&
+    (row.status !== 'stopped' || stoppedAsWhole(m)) &&
+    row.copied !== true &&
+    row.activityWithheld !== true &&
+    row.earlierResults !== true &&
+    (m.parts ?? []).some((part) => part !== null) &&
+    !stepsUseUnnamed(m.parts ?? [], false) &&
+    (m.citations ?? []).every((c) => {
+      const doc = citedDoc(c);
+      const meta = typeof doc === 'string' ? metas.get(doc) : doc?.metadata;
+      const id = meta?.recordId ?? '';
+      return (
+        !id.startsWith(LIVE_RECORD_ID_PREFIX) &&
+        (id !== '' || (meta?.webUrl ?? '') !== '')
+      );
+    }) &&
+    [m, ...questions].every((q) =>
+      (q.referenceData ?? []).every((e) => e === null || namesPlace(e)),
+    )
+  );
+};
 
 /** Whether a reference names something the access check can be asked about: a record or an address. */
 const namesPlace = (e: RefEntry | null): boolean =>
   (e?.recordId ?? (e && refMeta(e)) ?? '') !== '' || (e?.webUrl ?? '') !== '';
 
-/** Those of them an earlier turn had read, which a memory or a skill the run was given was learned in (`SourcesRead.told`). */
-const recordsTold = (m: object): ReadonlySet<string> =>
-  new Set(
-    parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.told ?? [],
-  );
-
 /** Whether the run behind `m` read as a service agent, by its label or by what it says it read. */
-const readsAsAgent = (m: ViewerMessage): boolean =>
+export const readsAsAgent = (m: ViewerMessage): boolean =>
   readAsAgentBy(m, new Set()) !== undefined;
 
-/**
- * Whether `m` says whom its run read as, the person or the agent itself: an answer of an agent's chat from before that
- * was kept does not.
- */
+/** Whether an answer says nothing of where its words came from; a bare error is the product's own words. */
+const showsNoSource = (m: ViewerMessage): boolean =>
+  isAnswer(m) &&
+  !(m.citations ?? []).some((c) => c !== null) &&
+  !(m.referenceData ?? []).some(namesPlace) &&
+  !(m.messageType === 'error' && (m.parts ?? []).length === 0);
+
+/** Whether an answer that shows no source keeps nothing of what its run read: a stopped one, whose steps alone tell. */
+const tellsNoReads = (m: ViewerMessage): boolean =>
+  showsNoSource(m) &&
+  ((m as { sourcesRead?: unknown }).sourcesRead ?? null) === null;
+
+/** The records the steps of an answer name, live items left out. */
+const recordsNamedInSteps = (m: ViewerMessage): string[] => [
+  ...new Set(
+    recordsInSteps(m.parts).filter(
+      (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
+    ),
+  ),
+];
+
+/** Whether the run behind `m` read as a service agent, or may have: an answer of an agent's chat that doesn't say. */
+const mayReadAsAgent = (
+  m: ViewerMessage,
+  agentKey: string | undefined,
+): boolean =>
+  readsAsAgent(m) ||
+  (agentKey !== undefined && tellsNoReads(m) && !saysWhoRead(m));
+
+/** Whether an answer is from a run that said whom it read as, or that a label says it of. */
 const saysWhoRead = (m: ViewerMessage): boolean => {
-  const row = m as ViewerMessage & {
+  const row = m as {
+    sourcesRead?: unknown;
     sourcesGiven?: unknown;
     provenance?: { complete?: unknown; direct?: { agents?: unknown } } | null;
   };
   const agents = row.provenance?.direct?.agents;
   return (
-    (row.sourcesGiven ?? null) !== null ||
+    ((row.sourcesGiven ?? null) !== null &&
+      (row.sourcesRead ?? null) !== null) ||
     row.provenance?.complete === true ||
     (Array.isArray(agents) && agents.length > 0)
   );
 };
+
+/** The records an answer shows: those it cites and those its reference data names. */
+const recordsShown = (m: ViewerMessage): ReadonlySet<string> =>
+  new Set([
+    ...(m.citations ?? []).flatMap((c) => {
+      const doc = citedDoc(c);
+      const id = typeof doc === 'string' ? '' : (doc?.metadata?.recordId ?? '');
+      return id === '' ? [] : [id];
+    }),
+    ...(m.referenceData ?? []).flatMap((e) => {
+      const id = e === null ? '' : (e.recordId ?? refMeta(e) ?? '');
+      return id === '' ? [] : [id];
+    }),
+  ]);
 
 /**
  * What a person's own answer that shows no source is judged by: the records its run read. Such an answer says nothing of
@@ -3639,27 +5042,28 @@ const readUnshown = (
   brought: ReadonlySet<string>,
   agentChat: boolean,
 ): string[] => {
-  if (
-    !isAnswer(m) ||
-    (m.citations ?? []).some((c) => c !== null) ||
-    (m.referenceData ?? []).some(namesPlace) ||
-    (m.messageType === 'error' && (m.parts ?? []).length === 0)
-  )
-    return [];
-  const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
-  const ids = (read?.recordIds ?? []).filter(
-    (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
-  );
+  if (!showsNoSource(m)) return [];
+  const ids = recordsSaidRead(m);
   const told = recordsTold(m);
   if (readsAsAgent(m))
     return ids.filter((id) => brought.has(id) || told.has(id));
   return agentChat && !saysWhoRead(m) ? [] : ids;
 };
 
-const attachedIds = (m: ViewerMessage): string[] =>
-  (m.attachments ?? []).flatMap((a) =>
-    (a?.recordId ?? '') === '' ? [] : [a?.recordId as string],
+const fileIds = (
+  files: ReadonlyArray<{ recordId?: string } | null> | null | undefined,
+): string[] =>
+  (files ?? []).flatMap((file) =>
+    (file?.recordId ?? '') === '' ? [] : [file?.recordId as string],
   );
+
+const attachedIds = (m: ViewerMessage): string[] => [
+  ...fileIds(m.attachments),
+  // A message added to the run is one of its questions; one it never took reached no model.
+  ...(m.parts ?? []).flatMap((part) =>
+    isTakenInput(part) ? fileIds(part?.attachments) : [],
+  ),
+];
 
 /**
  * What the run behind `m` read as a service agent: by its label, else by what it says it read, less what the asker
@@ -3669,9 +5073,9 @@ export const readAsAgentBy = (
   m: ViewerMessage,
   brought: ReadonlySet<string>,
 ): ReadonlySet<string> | undefined => {
-  const byLabel = readAsServiceAgent(m);
-  if (byLabel !== undefined) return byLabel;
-  const read = readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
+  const read =
+    readAsServiceAgent(m) ??
+    readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
   return read && new Set([...read].filter((id) => !brought.has(id)));
 };
 
@@ -3733,14 +5137,13 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
         list: R[],
         known: Readable,
         _appConfig: AppConfig | undefined,
-        view: { agentChat: boolean },
+        view: { agentChat: boolean; agentKey?: string },
       ) =>
         redactWithTurns(
           appConfig,
           viewer,
           list,
-          // Whose turn a row is: who wrote or asked for it, else its sender, else the owner's.
-          (m) => rowAuthorOf(m as ReaderRow, messageActor(m, ownerId)),
+          (m) => askerOnPage(m, ownerId),
           {
             known,
             run: conversation.messages as object[],

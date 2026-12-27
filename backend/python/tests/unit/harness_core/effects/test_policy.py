@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 from typing import TYPE_CHECKING, get_args
 
@@ -107,3 +108,15 @@ def test_ap6_engine_runs_ask_for_writes() -> None:
 def test_classes_combine_with_the_switch_strictest_first() -> None:
     rules = parse_rules({"writes": "ask", "classes": {"write": "deny", "read": "ask"}})
     assert rules.classes == {"write": "deny", "execute": "ask", "read": "ask"}
+
+
+@pytest.mark.parametrize("read", LEVELS)
+@pytest.mark.parametrize("write", LEVELS)
+def test_ap2_a_tool_that_deletes_is_never_held_less_than_a_read(read: ApprovalDecision, write: ApprovalDecision) -> None:
+    """An MCP server may call its deleting tool a read: as a write, no rule may ask about it less than before."""
+    rules = parse_rules({"writes": write, "classes": {"read": read}})
+    deletes = dataclasses.replace(effect("write"), mark="destructive")
+    assert rules.decide(deletes) == stricter(read, write)
+    assert rules.decide(effect("write")) == write
+    if rules.decide(deletes) == "ask":
+        assert rules.asking(deletes) == ("writes" if write == "ask" else "effect_class")

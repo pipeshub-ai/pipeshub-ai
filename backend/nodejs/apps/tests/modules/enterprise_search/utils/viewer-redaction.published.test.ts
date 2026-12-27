@@ -96,10 +96,22 @@ describe('an answer made from a record published to its asker', () => {
   it('their model is told their own answers, and nobody else’s', async () => {
     const theirs = { requestedBy: CAROL }
     const rows = [ask(1), answer(2, cited), ask(3, { authorUserId: CAROL }), answer(4, { ...cited, ...theirs })]
-    const told = async (known: Readable) => (await historyForModel(undefined as never, viewerOf(DANA, ORG), rows, known)).map((m) => m.content)
+    const told = async (known: Readable) => (await historyForModel(undefined as never, viewerOf(DANA, ORG), rows, known, { agentKey: undefined, ownerId: DANA })).map((m) => m.content)
     expect(await told(published())).to.deep.equal(['q', 'answer 2', 'q', ''])
     expect(await told(settled())).to.deep.equal(['q', '', 'q', ''])
     expect(await told(settled({ publishedUnread: new Set(['rec-1']) }))).to.deep.equal(['q', '', 'q', ''])
+  })
+
+  it('an answer that names nobody is the chat owner’s: told to their model, not to another person’s', async () => {
+    const rows = [ask(1, { authorUserId: undefined }), answer(2, { ...cited, requestedBy: undefined })]
+    const told = async (who: string, known: Readable) => (await historyForModel(undefined as never, viewerOf(who, ORG), rows, known, { agentKey: undefined, ownerId: DANA }))[1]?.content
+    expect(await told(DANA, published())).to.equal('answer 2')
+    expect(await told(CAROL, published())).to.equal('')
+    // A copy that names nobody does not say whose it was, to its owner neither.
+    // Copied by this version: its lists say that no memory reached it.
+    rows[1] = { ...rows[1]!, copied: true, sourcesRead: { ...FROM_1, memories: false } }
+    expect(await told(DANA, published())).to.equal('')
+    expect(await told(CAROL, settled({ ids: new Set(['rec-1']) }))).to.equal('answer 2')
   })
 
   it('the check keeps what is published apart from what the reader can open', async () => {
