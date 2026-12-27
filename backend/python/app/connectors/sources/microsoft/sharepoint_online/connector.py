@@ -1554,7 +1554,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             personal = read and self.filters.get('exclude_onedrive_sites') and self._is_personal_site(site)
             if gone or personal:
                 self.logger.debug(f"🗑️ Site {site_id} is {'gone at the source' if gone else 'a OneDrive site'}; removing it")
-                # Its delta tokens go too: a 404 can pass, and what was deleted then comes back only in a full listing.
+                # Its delta tokens go first: a 404 can pass and a OneDrive still exists, so one that comes back must be
+                # listed in full, and a run that stops in between leaves no token behind for the records it removed.
                 await self._forget_site(site_id)
                 if not await self._delete_stored_group(site_id):
                     keep.add(site_id)  # remembered, so the next run asks Graph and deletes again
