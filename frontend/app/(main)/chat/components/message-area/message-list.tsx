@@ -572,12 +572,11 @@ export function MessageList({
     const top = row.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
     return Math.max(0, top - questionRestOffset(container));
   }, [questionRestOffset]);
-  /** Notes which question rests at the top now. Not while the width changes: its rows have moved by themselves. */
-  const noteResting = useCallback((container: HTMLElement) => {
-    if (container.clientWidth !== listWidthRef.current) return;
+  /** Notes which question rests at the top with the list scrolled to `scrollTop`, if one does. */
+  const noteResting = useCallback((container: HTMLElement, scrollTop: number) => {
     restingKeyRef.current = null;
     messageRefs.current.forEach((row, key) => {
-      if (Math.abs(restTopOf(container, row) - container.scrollTop) <= 1) restingKeyRef.current = key;
+      if (Math.abs(restTopOf(container, row) - scrollTop) <= 1) restingKeyRef.current = key;
     });
   }, [restTopOf]);
 
@@ -842,6 +841,8 @@ export function MessageList({
     } else {
       // bottom-of-container
       targetScrollTop = container.scrollHeight - container.clientHeight;
+      // Noted here: the scroll events of a guarded move note nothing. The end can be where the last question rests.
+      noteResting(container, targetScrollTop);
     }
 
     // Guard programmatic scrolls so handleScroll does not treat them as the user
@@ -881,7 +882,7 @@ export function MessageList({
     } else {
       container.scrollTo({ top: targetScrollTop, behavior });
     }
-  }, [restTopOf]);
+  }, [restTopOf, noteResting]);
 
   /**
    * Instant tail-follow while SSE is active: runs after DOM/layout knows the new
@@ -1140,7 +1141,8 @@ export function MessageList({
     const distFromBottom = scrollHeight - scrollTop - clientHeight;
 
     updateJumpToNewestVisibility();
-    if (!isAutoScrollingRef.current) noteResting(container);
+    // Not while the width changes: the rows have moved by themselves.
+    if (!isAutoScrollingRef.current && container.clientWidth === listWidthRef.current) noteResting(container, scrollTop);
 
     if (isStreamingRef.current) {
       const flushWithBottom = isStreamingFlushWithBottom(container);
@@ -1711,10 +1713,11 @@ export function MessageList({
         isAutoScrollingRef.current = false;
         autoScrollTimeoutRef.current = null;
       }, 500);
+      noteResting(container, top);
       container.scrollTo({ top, behavior: 'smooth' });
     });
     return () => cancelAnimationFrame(raf);
-  }, [builtinReveal, builtinRowKey]);
+  }, [builtinReveal, builtinRowKey, noteResting]);
 
   // Lands on the end of the latest message and, if an answer is streaming, re-arms tail-follow.
   const handleJumpToNewest = useCallback(() => {

@@ -966,6 +966,43 @@ describe('MessageList — scrolling', () => {
       expect(scroller().scrollTop).toBe(930);
     });
 
+    it('leaves a reader who went from a question to the latest message there', () => {
+      open();
+      settle();
+      scrollTo(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Latest messages' }));
+      expect(scroller().scrollTop).toBe(1500);
+      settle();
+      resizeTo(660, 930);
+      expect(scroller().scrollTop).toBe(1500);
+    });
+
+    it('leaves a reader whom a command took to its result there', () => {
+      open();
+      settle();
+      act(() => {
+        const id = useBuiltinResults.getState().add(useChatStore.getState().activeSlotId!, { typed: '/status', afterPairs: 2, result: { kind: 'loading' } });
+        geometry.builtinRow[id] = { top: 1400, height: 40 };
+      });
+      settle();
+      const shown = scroller().scrollTop;
+      expect(shown).toBeGreaterThan(600);
+      resizeTo(660, 930);
+      expect(scroller().scrollTop).toBe(shown);
+    });
+
+    it('keeps the last question at the top when that is also where the latest message ends', () => {
+      geometry.contentHeight = 1100;
+      open();
+      settle();
+      scrollTo(100);
+      fireEvent.click(screen.getByRole('button', { name: 'Latest messages' }));
+      expect(scroller().scrollTop).toBe(600);
+      settle();
+      resizeTo(660, 930);
+      expect(scroller().scrollTop).toBe(930);
+    });
+
     it('leaves a reader who has scrolled away where they are', () => {
       open();
       settle();
