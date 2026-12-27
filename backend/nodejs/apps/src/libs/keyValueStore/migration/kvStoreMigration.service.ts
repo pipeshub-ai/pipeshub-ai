@@ -196,7 +196,8 @@ export function unfinishedCopyMessage(
             `${recorded ? 'To' : 'If etcd is gone for good, to'} run on what Redis holds, set the Redis key ${flag} to true, and start:`,
             ...setFlagCommands(flag, db),
           ]),
-    'What was not copied is then missing and must be entered again.',
+    'Stop every other instance first: one that is still copying may write a setting after that. What was not copied is',
+    'then missing and must be entered again.',
   ].join('\n');
 }
 

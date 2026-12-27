@@ -225,6 +225,7 @@ export function emptyInstallRefusal(
             `  of the settings exists): set ${CHANGE_ENV}=${printedCode(env)} where the app runs (Helm: extraEnv),`,
             '  and start the app. Nothing is copied from etcd on that start.',
           ]),
+      '  Stop every other instance first: one that is copying from etcd may still finish the setting it is writing.',
       '  Connectors, AI models and mail settings must be entered again, and everyone signs in again. Remove the setting',
       '  after that start.',
     ].join('\n'),

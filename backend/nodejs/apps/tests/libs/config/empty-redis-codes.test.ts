@@ -192,7 +192,13 @@ describe('libs/config/empty-redis-guard: the printed code, by record, code set a
     const theirs = EncryptionService.getInstance(
       'aes-256-gcm',
       'ab'.repeat(32),
-    ).encrypt(JSON.stringify({ jwtSecret: 'theirs' }));
+    ).encrypt(
+      JSON.stringify({
+        jwtSecret: 'theirs',
+        scopedJwtSecret: 'theirs-scoped',
+        cookieSecret: 'theirs-cookie',
+      }),
+    );
     let reads = 0;
     (KeyValueStoreService.getInstance as sinon.SinonStub).returns({
       get: async () => (++reads > 3 ? theirs : null),

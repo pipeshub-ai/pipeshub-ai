@@ -2265,6 +2265,7 @@ describe('Application', () => {
       for (const completed of [true, false]) {
         sandbox.restore();
         sandbox.stub(getOrgRepository(), 'countLive').resolves(1);
+        sandbox.stub(KeyValueStoreService, 'getInstance').returns(settings);
         const cmConfig = createMockCmConfig();
         cmConfig.storeType = StoreType.Redis;
         sandbox.stub(cmConfigModule, 'loadConfigurationManagerConfig').returns(cmConfig);
@@ -2386,6 +2387,7 @@ describe('Application', () => {
           await partCopy();
           expect(await start())
             .to.contain('was started and not finished')
+            .and.contain('Stop every other instance first')
             .and.contain('etcd.enabled=true')
             .and.contain(`set the Redis key ${flag} to true`);
           up = true;

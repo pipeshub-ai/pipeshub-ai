@@ -46,11 +46,14 @@ export interface SmtpConfig {
 export const SIGNING_SECRET_BYTES = 32;
 export const SIGNING_SECRETS_ROTATE_ID_FIELD = 'signingSecretsRotateId';
 const SIGNING_SECRETS_CAS_MAX_RETRIES = 5;
-const SIGNING_SECRET_FIELDS = [
-  'jwtSecret',
-  'scopedJwtSecret',
-  'cookieSecret',
-] as const;
+/** The signing secrets, each with the variable that can seed it at the first boot. */
+const SIGNING_SECRETS = {
+  jwtSecret: 'JWT_SECRET',
+  scopedJwtSecret: 'SCOPED_JWT_SECRET',
+  cookieSecret: 'COOKIE_SECRET',
+} as const;
+type SigningSecret = keyof typeof SIGNING_SECRETS;
+const SIGNING_SECRET_FIELDS = Object.keys(SIGNING_SECRETS) as SigningSecret[];
 
 export const randomKeyGenerator = (): string =>
   randomBytes(SIGNING_SECRET_BYTES).toString('hex');
@@ -722,10 +725,11 @@ export class ConfigService {
     return true;
   }
 
-  private async getOrCreateSecret(
-    field: (typeof SIGNING_SECRET_FIELDS)[number],
-    envName: string,
-  ): Promise<string> {
+  /**
+   * The three signing secrets, from one read of the entry. A process that needs more than one takes them from here:
+   * read one by one, they can come from two entries when the stored one is lost and made again in between.
+   */
+  public async getSigningSecrets(): Promise<Record<SigningSecret, string>> {
     // Making the entry from nothing is guarded here, for every process that loads this configuration
     const { storeType } = this.configManagerConfig as ReturnType<
       typeof loadConfigurationManagerConfig
@@ -737,8 +741,7 @@ export class ConfigService {
         process.env,
         this.keyValueStoreService,
       );
-    let value = '';
-    let complete = false as boolean; // set in the callback, which the narrowing does not see
+    const secrets = { jwtSecret: '', scopedJwtSecret: '', cookieSecret: '' };
     try {
       await updateConfig<Record<string, string>>(
         this.keyValueStoreService,
@@ -749,12 +752,15 @@ export class ConfigService {
           if (!present && !mayMake) throw settingsRefusal(process.env);
           const parsedKeys: Record<string, string> = { ...(current ?? {}) };
           let dirty = this.applySigningSecretsRotation(parsedKeys);
-          if (!parsedKeys[field]) {
-            parsedKeys[field] = this.secretFromEnvOrGenerated(envName);
+          // all in one write: an entry lost between two of them would mix secrets of two entries
+          for (const name of SIGNING_SECRET_FIELDS) {
+            const stored = parsedKeys[name];
+            secrets[name] =
+              stored || this.secretFromEnvOrGenerated(SIGNING_SECRETS[name]);
+            if (stored) continue;
+            parsedKeys[name] = secrets[name];
             dirty = true;
           }
-          value = parsedKeys[field];
-          complete = SIGNING_SECRET_FIELDS.every((name) => !!parsedKeys[name]);
           return dirty ? parsedKeys : NO_CHANGE;
         },
         { maxAttempts: SIGNING_SECRETS_CAS_MAX_RETRIES },
@@ -770,20 +776,20 @@ export class ConfigService {
       throw error;
     }
     // a code accepts one empty start, not every later loss while this process runs
-    if (complete) endEmptyStart(process.env);
-    return value;
+    endEmptyStart(process.env);
+    return secrets;
   }
 
   public async getJwtSecret(): Promise<string> {
-    return this.getOrCreateSecret('jwtSecret', 'JWT_SECRET');
+    return (await this.getSigningSecrets()).jwtSecret;
   }
 
   public async getScopedJwtSecret(): Promise<string> {
-    return this.getOrCreateSecret('scopedJwtSecret', 'SCOPED_JWT_SECRET');
+    return (await this.getSigningSecrets()).scopedJwtSecret;
   }
 
   public async getCookieSecret(): Promise<string> {
-    return this.getOrCreateSecret('cookieSecret', 'COOKIE_SECRET');
+    return (await this.getSigningSecrets()).cookieSecret;
   }
 
   public async getOAuthBackendUrl(): Promise<string> {

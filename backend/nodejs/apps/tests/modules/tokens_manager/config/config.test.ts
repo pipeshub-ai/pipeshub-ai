@@ -20,6 +20,23 @@ describe('tokens_manager/config/config', () => {
     }
   })
 
+  it('takes the three signing secrets from one read of the store', async () => {
+    const { loadAppConfig } = await import('../../../../src/modules/tokens_manager/config/config')
+    const { ConfigService } = await import('../../../../src/modules/tokens_manager/services/cm.service')
+    const secrets = { jwtSecret: 'a', scopedJwtSecret: 'b', cookieSecret: 'c' }
+    const asked: string[] = []
+    const service = new Proxy({}, {
+      get: (_target, name) => async () => {
+        asked.push(String(name))
+        return name === 'getSigningSecrets' ? secrets : undefined
+      },
+    })
+    sinon.stub(ConfigService, 'getInstance').returns(service as never)
+    sinon.stub(console, 'warn')
+    expect(await loadAppConfig()).to.include(secrets)
+    expect(asked.filter((name) => /Secrets?$/.test(name))).to.deep.equal(['getSigningSecrets'])
+  })
+
   it('fails startup on an unusable PASSWORD_RESET_LINK_EXPIRY before reading any config', async () => {
     const { loadAppConfig } = await import('../../../../src/modules/tokens_manager/config/config')
     const { ConfigService } = await import('../../../../src/modules/tokens_manager/services/cm.service')
