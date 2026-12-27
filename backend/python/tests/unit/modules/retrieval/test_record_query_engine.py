@@ -742,7 +742,7 @@ NOT_CLASSIFIED = {"extractionStatus": "NOT_STARTED"}
     pytest.param({"field": "source_status"}, NOT_CLASSIFIED, False, id="a field classification does not write"),
     pytest.param({"field": "labels"}, {"ticket": {"labels": None}}, True, id="stored before labels were"),
     pytest.param({"field": "labels"}, {"ticket": {"labels": []}}, False, id="no labels"),
-    pytest.param({"field": "labels"}, {"recordType": "FILE", "ticket": None}, False, id="a file has no labels"),
+    pytest.param({"field": "labels"}, {"recordType": "FILE", "ticket": None}, False, id="a file, whose labels we do not keep"),
     pytest.param({"field": "source_status"}, {"ticket": None}, True, id="the ticket is not written yet"),
     pytest.param({"field": "source_status"}, {"ticket": {"sourceStatus": None}}, False, id="no status"),
     pytest.param({"month": "resolved"}, {"ticket": None}, True, id="the ticket is not written yet, by month"),
@@ -822,7 +822,8 @@ async def test_only_records_the_user_can_open_are_told_as_without_a_value_or_not
     readable.update(r["_key"] for r in (rows[0], rows[2], rows[3]))
     by_label = await run_record_query(FakeProvider(rows), CONTEXT, q(group_by={"field": "labels"}, limit=0))
     assert (by_label.total, _counts(by_label)) == (3, [("x", 1)])
-    assert [(g.label, g.count) for g in by_label.unassigned] == [("(no labels)", 2)]
+    assert [(g.label, g.count) for g in by_label.unassigned] == [("(no labels kept)", 2)]
     unsure = [{"any_of": [{"field": "component", "in": ["c"]}, {"field": "release", "in": ["1"]}]}]
     result = await run_record_query(FakeProvider(rows), CONTEXT, q(where=unsure, limit=0))
-    assert (result.unknown, result.unjudged) == ({"component": 3, "release": 3}, 3)
+    assert (result.unknown, result.unjudged) == ({"component": 1, "release": 1}, 1)
+    assert result.never_carried == {"component": 2, "release": 2}

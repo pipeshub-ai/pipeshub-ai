@@ -1069,7 +1069,7 @@ def _result(
         other=other_group(query, to_group, grouped.shown) if _reconciles(query) else None,
         unassigned=unassigned(query, to_group), not_exact=list(not_exact),
         unknown=dict(found.unknown), unjudged=found.unjudged, lacking=dict(found.lacking),
-        included_without_value=dict(found.included), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
+        never_carried=dict(sorted(found.never_carried.items())), included_without_value=dict(found.included), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
         no_state_category_unjudged=sum(found.no_state_category.values()),
         rows=[row_view(r, app_names) for r in shown], offset=start, next_cursor=next_cursor, page_stopped=page_stopped,
         not_classified=[_first_use_doc(r) for r in list(waiting.values())[:MAX_TO_CLASSIFY]],

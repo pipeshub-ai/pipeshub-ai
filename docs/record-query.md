@@ -142,13 +142,38 @@ or one connector.
 matches when any stored value is wanted, case-insensitively; a ticket
 carrying none is a miss, one stored before the property existed is unknown.
 `group_by` counts a record under each of its values (the result says so)
-and lists `(no <field>)` and `unknown (<field> not stored)` apart. These
-fields are read from tickets only, so a match that is no ticket (a file, a
-page) is in `(no <field>)`; a ticket whose own fields are not written yet is
-unknown. Two limits. The labels of pull requests and mails are stored but not
-read, so these are listed under `(no labels)` whatever labels they have. A
-Salesforce task whose ticket is not written yet is listed as carrying none,
-because the table of record types (`record_types.py`) does not list the type.
+and lists `(no <field>)`, `(no <field> kept)` and `unknown (<field> not stored)`
+apart (the last says `not stored or not read` when that is so of a record in it).
+Their keys are `WITHOUT_VALUE`, `NOT_KEPT` and `VALUE_UNKNOWN` in `evaluate.py`,
+which no stored value has, also after a `strip()` (a ticket may be labelled
+"none"). They begin with a control character: a writer that refuses or drops
+those (XML, a spreadsheet) must map them first. A group's key is its value except
+for one that begins with that character, so a filter by a group takes the
+`label`. Other keys have no such mark: `no_value`, `other`,
+`no_state_category:<status>`, and all of `described`.
+
+**Fields we do not keep for a type.** For these four fields and the state category,
+`carried_fields.py` says of every record type whether its records can hold a
+value; conditions and groupings both read it. It goes by what the connectors
+store, not by what the source has: a page may have labels there that we do not
+keep. It is apart from `record_types.py`, which also steers walks and
+parents. A new record type needs an entry in it.
+
+| Its records | Types | A condition on the field | A grouping by it |
+| --- | --- | --- | --- |
+| carry it | tickets, cases and tasks: all five; projects, releases, iterations and pull requests: the state category | judged by the value; unknown when none is stored | under the value, `(no <field>)` for an empty list, else `unknown` or `no state category` |
+| never carry it (we do not keep it for the type) | files, pages, messages, projects for labels, and so on | outside it, **with or without a negation**, counted in `never_carried` | `(no <field> kept)` |
+| may hold one that is not read | the labels of pull requests and mails; the state of deals (their closed and won flags) and comments (their resolution); any field of a record without a known type | unknown | `unknown (<field> not stored or not read)` |
+
+A record that holds a ticket carries all five, whatever its type, and one that
+holds a project or pull request its state category. In `any_of` and `all_of` a
+record that never carries the field is an unknown with a mark, so another
+condition can still match it, and "not labelled x" does not take in files. When
+one condition that must hold (a top-level one, or one in a top-level `all_of`)
+is unknown for that reason alone, the record is settled as a miss, whatever is
+not known of the others (`settle`): a file is never a "maybe" for "labelled x
+and about Acme". Below a `not` or an `any_of` it is not settled, and stays
+unknown for the other reasons only.
 
 **State categories.** A ticket stored before state categories were has no
 `stateCategory`; the evaluator reads it from the stored status with the
@@ -158,18 +183,19 @@ state category is never guessed into one: a `state_category` filter counts
 it unknown and the result names it by raw status ("No state category: 7
 records with status 'Ready for triage'"), a grouping by `state_category`
 lists it as `no state category: status '...'`, and `describe` does both. The
-grouping lists a match of a type the query reads no state category from (a
-file) under `(no state_category)`, and one whose type node is not written yet
-under `unknown (state_category not stored)`. One limit: a deal's closed and won
-flags and a comment's resolution are stored but not read, so these are listed
-under `(no state_category)` too, whatever they hold. A row shows `state_category`, with the
-source's status when it says something else ("done (Jira: Won't do)", the app
-named as in the user's apps, else its connector).
+grouping lists a match of a type we keep none for (a file) under
+`(no state_category kept)`, one whose type node is not written yet under
+`unknown (state_category not stored)`, and with a deal or a comment among them that
+line says `not stored or not read`. A row
+shows `state_category`, with the source's status when it says something else
+("done (Jira: Won't do)", the app named as in the user's apps, else its
+connector).
 
 A top-level `state_category` or list-field `in` is pushed into the scan as a
 prune of known misses (`state_categories`, `lists`): a record whose type
-node stores a value outside the wanted ones is dropped; one with nothing
-stored, or no type node, stays, and the evaluator reads its state category
+node stores a value outside the wanted ones is dropped (one with an empty list
+too, so `lacking` does not count it); one with nothing stored, or no type node,
+stays, and the evaluator reads its state category
 from its status or counts it unknown. So "open records" fills the scan cap
 with candidates, not done tickets, and its total stays exact. The wanted
 values go down in the evaluator's canonical form (`attributes/canonical.py`:
@@ -267,8 +293,12 @@ while its value cannot be known yet: its type node (ticket, deal, project)
 is not written, a derived field's input node is not written
 (`resolution_days` reads the ticket, `deal_outcome` the deal;
 `DERIVED_INPUT_NODE`), a list field was stored before the property existed,
-or the state category (said apart by raw status). Unknown is counted as
-`unknown`, said on its own line apart from `lacking`, and is never "no".
+or the state category (said apart by raw status), or its type may hold one
+that is not read (above). Unknown is counted as `unknown`, said on its own
+line apart from `lacking`, and is never "no". A record of a type that never
+carries a list field or a state category is neither: it is in `never_carried`,
+on a line of its own ("5 are of a kind whose labels we do not keep"), which does
+not say that the source has none.
 
 **Not classified yet is unknown too.** Topics, categories, subcategories,
 departments, languages and an organisation's `MENTIONS` edges are written by
@@ -440,7 +470,8 @@ there are.
   companies; by a field or a month, a record whose value is not known (stored
   before the field was, no stored content state, its type's node not written
   yet, a status that maps to
-  no state category, a source's field not read yet). A record known to carry no
+  no state category, a source's field not read yet, a type whose stored value is
+  not read). A record known to carry no
   value does not make it one, nor does a parent the asker cannot open. A count
   that stopped before it admitted any record (`stopped_before_any`) has no
   groups, and its 0 says nothing. It is for code that calls the engine: the
@@ -462,6 +493,9 @@ there are.
   classification pass would make it exact.
 - `lacking`: `{field: count}` of admitted candidates ruled out only because they
   hold no value for the field.
+- `never_carried`: `{field: count}` of admitted candidates ruled out, with or
+  without a negation, because their type never carries the field. They are in
+  neither `lacking` nor `unknown`.
 - `included_without_value`: `{field: count}` of matches a negated condition
   admitted only because they hold no value for the field.
 - `unknown`: `{field: count}` of admitted candidates a condition could not judge;
@@ -1052,7 +1086,9 @@ It is a bounded hybrid search beside the engine
   container, window, link, taxonomy entity), then the access check every
   row passes, then its row is read and evaluated in recall mode: a known
   contradicting fact (another assignee in the role, another status,
-  another value of an attribute, outside the window or container) drops it; what the graph cannot tell (no
+  another value of an attribute, outside the window or container) drops it, as
+  does a type that never carries a field a condition asks about (a file, for a
+  label); what the graph cannot tell (no
   person or organisation edge, no field, not classified, no extracted
   mention) makes it a possible match.
 - **Role carriers**: a missing person edge is unknown only for a record type

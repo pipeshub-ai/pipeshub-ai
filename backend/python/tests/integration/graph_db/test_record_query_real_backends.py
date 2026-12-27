@@ -51,6 +51,7 @@ from app.models.entities import (
     DealRecord,
     FileRecord,
     MailRecord,
+    MessageRecord,
     Person,
     ProjectRecord,
     PullRequestRecord,
@@ -1402,9 +1403,9 @@ async def test_iteration_ids_and_a_missing_value_query_alike_on_every_backend(se
     assert by_key["w1"]["ticket"]["iterationIds"] == ["cycle-s2", "cycle-s1"]
     assert by_key["w3"]["ticket"]["iterationIds"] is None
     assert by_key["w1"]["externalRecordId"] == g.rid("w1")
-    # w3 stores no ids and p1 is no ticket: unknown, as for every list field, never a miss.
-    assert await keys({"field": "iteration_id", "in": ["CYCLE-S1"]}, unknown={"iteration_id": 2}) == ["w1"]
-    assert await keys({"field": "iteration_id", "in": ["cycle-none"]}, unknown={"iteration_id": 2}) == []
+    # w3 stores no ids: unknown, as for every list field, never a miss. p1 is a project, for which none are kept.
+    assert await keys({"field": "iteration_id", "in": ["CYCLE-S1"]}, unknown={"iteration_id": 1}) == ["w1"]
+    assert await keys({"field": "iteration_id", "in": ["cycle-none"]}, unknown={"iteration_id": 1}) == []
     assert await keys({"field": "record_type", "in": ["issue"]}, {"field": "iteration_id", "missing": True}) == [
         "w4", "w3", "w2"]
     assert await keys({"field": "record_type", "in": ["issue"]},
@@ -2625,21 +2626,25 @@ async def _seed_line(g: Graph) -> None:
                              ticket=_ticket("OPEN", f"Status {i}", "HIGH", labels=["line"]))
         for i, m in enumerate(months)
     }
-    await g.graph.batch_upsert_records([_record(g, name, spec) for name, spec in specs.items()])
+    await _add_to_jira(g, [_record(g, name, spec) for name, spec in specs.items()], {n for n, spec in specs.items() if spec.readable})
+
+
+async def _add_to_jira(g: Graph, added: list[Record], readable: set[str]) -> None:
+    """Records in the "jira" group, those named in ``readable`` open to ann."""
+    await g.graph.batch_upsert_records(added)
 
     def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
         return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
                 "createdAtTimestamp": 1, **attrs}
 
     records, groups, group = C.RECORDS.value, C.RECORD_GROUPS.value, g.gid("jira")
-    held = [edge(g.rid(name), records, group, groups) for name in specs]
+    held = [edge(r.id, records, group, groups) for r in added]
     await g.graph.batch_create_edges(
-        [edge(group, groups, g.rid(name), records, relationshipType="PARENT_CHILD") for name in specs], C.NODE_RELATIONS.value)
+        [edge(group, groups, r.id, records, relationshipType="PARENT_CHILD") for r in added], C.NODE_RELATIONS.value)
     await g.graph.batch_create_edges(held, C.BELONGS_TO.value)
     await g.graph.batch_create_edges(held, C.INHERIT_PERMISSIONS.value)
     await g.graph.batch_create_edges([
-        edge(g.nid("ann"), C.USERS.value, g.rid(name), records, type="USER", role="READER")
-        for name, spec in specs.items() if spec.readable
+        edge(g.nid("ann"), C.USERS.value, g.rid(name), records, type="USER", role="READER") for name in sorted(readable)
     ], C.PERMISSION.value)
 
 
@@ -2655,11 +2660,10 @@ async def test_the_latest_months_and_the_groups_not_shown_on_every_backend(seede
         return await run_record_query(g.graph, _context(g), query, window=7, deadline_seconds=120)
 
     months = [f"{2024 + n // 12}-{n % 12 + 1:02d}" for n in range(24)]
-    # The statuses rule out the other tickets, which were stored before labels were: the condition on the label alone
-    # cannot judge those.
-    line_only: dict[str, Any] = {"field": "labels", "in": ["line"]}
-    where = [line_only, {"field": "source_status", "in": [f"Status {i}" for i in range(29)]}]
+    where = [{"field": "labels", "in": ["line"]}]
     line = await run({"month": "created"}, latest=True)
+    # We keep no labels of files and deals, so nothing about them is open and the number of groups is exact.
+    assert (line.unknown, line.never_carried) == ({}, {"labels": 5})
     assert [(grp.key, grp.count) for grp in line.groups] == [(m, 1) for m in months[4:]]
     assert (line.total, line.other.count, line.other_groups, line.other_groups_at_least) == (27, 6, 4, False)
     assert [(grp.label, grp.count) for grp in line.unassigned] == [("(no created)", 1)]
@@ -2670,11 +2674,6 @@ async def test_the_latest_months_and_the_groups_not_shown_on_every_backend(seede
 
     by_status = await run({"field": "source_status"})
     assert (len(by_status.groups), by_status.other_groups, by_status.other_groups_at_least) == (20, 7, False)
-
-    where = [line_only]
-    unjudged = await run({"field": "source_status"})
-    assert set(unjudged.unknown) == {"labels"}
-    assert (unjudged.total, unjudged.other_groups, unjudged.other_groups_at_least) == (27, 7, True)
 
     # Among the other records are files that classification has not finished: each may yet name an organisation.
     by_organisation = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
@@ -2697,14 +2696,55 @@ async def test_a_grouping_tells_the_matches_that_are_no_tickets_on_every_backend
         assert sum(grp.count for grp in [*result.groups, *result.unassigned]) == result.total
         return {grp.label: grp.count for grp in result.unassigned}
 
-    # The deal and the four files have no state category; t3 is a ticket without a status.
+    # We keep no state category of the four files, the deal's outcome is not read as one; t3 is a ticket without a status.
     by_category = await run(_context(g), group_by={"field": "state_category"})
-    assert (by_category.total, told(by_category)) == (9, {"no state category: status '(no status)'": 1, "(no state_category)": 5})
-    # Four tickets and a project: w1 alone is filed under a component, and the project never is.
+    assert (by_category.total, told(by_category)) == (9, {
+        "no state category: status '(no status)'": 1, "(no state_category kept)": 4,
+        "unknown (state_category not stored or not read)": 1})
+    # Four tickets and a project: w1 alone is filed under a component, and we keep none of the project.
     by_component = await run(_work_context(g), group_by={"field": "component"})
-    assert (by_component.total, told(by_component)) == (5, {"(no component)": 4})
+    assert (by_component.total, told(by_component)) == (5, {"(no component)": 3, "(no component kept)": 1})
 
-    # Neither list is known of the project: one record, under two reasons.
-    unsure = [{"any_of": [{"field": "component", "in": ["none-such"]}, {"field": "release", "in": ["none-such"]}]}]
-    result = await run(_work_context(g), where=unsure)
-    assert (result.total, result.unknown, result.unjudged) == (0, {"component": 1, "release": 1}, 1)
+    # We keep neither list for a project: outside the condition, and nothing about it is open.
+    neither = [{"any_of": [{"field": "component", "in": ["none-such"]}, {"field": "release", "in": ["none-such"]}]}]
+    result = await run(_work_context(g), where=neither)
+    assert (result.total, result.unknown, result.unjudged) == (0, {}, 0)
+    assert result.never_carried == {"component": 1, "release": 1}
+
+
+async def test_a_condition_leaves_out_the_types_that_never_have_the_field_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+
+    def of(name: str) -> dict[str, Any]:
+        return {"id": g.rid(name), "org_id": g.org, "external_record_id": g.rid(name), "record_name": name, "origin": OriginTypes.CONNECTOR,
+                "connector_name": JIRA, "connector_id": g.app(JIRA), "version": 1, "source_created_at": 1, "source_updated_at": 1,
+                "extraction_status": ProgressStatus.COMPLETED.value, "indexing_status": ProgressStatus.COMPLETED.value,
+                "record_group_id": g.gid("jira")}
+
+    await _add_to_jira(g, [
+        TicketRecord(**of("task"), record_type=RecordType.TASK, status="DONE", labels=["line"], state_category="done"),
+        TicketRecord(**of("other"), record_type=RecordType.TICKET, status="OPEN", labels=["else"], state_category="open"),
+        MailRecord(**of("mail"), record_type=RecordType.MAIL, label_ids=["line"]),
+        PullRequestRecord(**of("pull"), record_type=RecordType.PULL_REQUEST, status="OPEN", labels=["line"], state_category="open"),
+        CommentRecord(**of("comment"), record_type=RecordType.COMMENT, author_source_id="a", resolution_status="resolved"),
+        WebpageRecord(**of("page"), record_type=RecordType.CONFLUENCE_PAGE),
+        MessageRecord(**of("message"), record_type=RecordType.MESSAGE),
+    ], {"task", "other", "mail", "pull", "comment", "page", "message"})
+
+    async def told(*where: dict[str, Any]) -> tuple[Any, ...]:
+        r = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"where": list(where), "limit": 0}),
+                                   window=4, deadline_seconds=120)
+        return r.total, r.unknown, r.unjudged, r.never_carried
+
+    labelled, done = {"field": "labels", "in": ["line"]}, {"field": "state_category", "in": ["done"]}
+    # We keep no labels of the files, the page, the message, the comment and the deal; those of the mail and of the pull
+    # request are not read. The negation takes in the tickets alone, four of which have an empty list.
+    assert await told(labelled) == (1, {"labels": 2}, 2, {"labels": 8})
+    assert await told({"not": labelled}) == (5, {"labels": 2}, 2, {"labels": 8})
+    # The deal, the comment and a ticket without a status may have a state that is not known.
+    assert await told(done) == (1, {"state_category": 3}, 3, {"state_category": 7})
+    # The store prunes by a condition at the top and by none inside an any_of: it drops no record told in these counts.
+    for cond in (labelled, done):
+        assert await told(cond) == await told({"any_of": [cond, cond]})
+    files = {"field": "record_type", "in": ["FILE", "CONFLUENCE_PAGE"]}
+    assert await told(labelled, files) == (0, {}, 0, {"labels": 5})
