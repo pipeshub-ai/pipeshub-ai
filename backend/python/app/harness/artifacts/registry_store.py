@@ -8,6 +8,7 @@ cards and downloads as every other producer's.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, cast
 
 from app.config.constants.arangodb import Connectors
@@ -20,6 +21,7 @@ from app.services.artifact_registry.access import (
     ArtifactNotFoundError,
 )
 from app.services.artifact_registry.models import ArtifactProvenance, ArtifactVersionPin
+from app.services.artifact_registry.registry import ArtifactLookupError
 from app.services.artifact_registry.versioning import VersionConflictError
 from harness_core.artifacts.errors import (
     ArtifactNotStorable,
@@ -46,6 +48,8 @@ if TYPE_CHECKING:
         PublishOutcome,
     )
     from harness_core.interactions.ports import RunBinding
+
+logger = logging.getLogger(__name__)
 
 SOURCE_TOOL = "harness.artifact_publisher"
 
@@ -103,9 +107,14 @@ class RegistryArtifactStore:
 
     async def find_by_name(self, binding: RunBinding, name: str) -> StoredArtifact | None:
         self._check(binding)
-        found = await self._registry.resolve_by_logical_name(
-            self._actor, name, conversation_id=binding.scope, writing=True, told=self._told,
-        )
+        try:
+            found = await self._registry.resolve_by_logical_name(
+                self._actor, name, conversation_id=binding.scope, writing=True, told=self._told,
+            )
+        except ArtifactLookupError as exc:
+            # The intent then names a new file, and `register_output` looks again before it writes.
+            logger.warning("artifacts.lookup_failed op=find_by_name errorType=%s", exc.cause_type)
+            return None
         return _stored(found) if found is not None else None
 
     async def current(self, binding: RunBinding, artifact_id: str) -> StoredArtifact:
@@ -135,6 +144,10 @@ class RegistryArtifactStore:
             raise ArtifactVersionConflict(artifact_id, expected=None, current=None) from exc
         except (ArtifactNotFoundError, AccessDeniedError) as exc:
             raise ArtifactNotWritable(f"artifact named in scope {binding.scope} is not writable") from exc
+        except ArtifactLookupError as exc:
+            # Which file the name stands for is not known: this one is told as not saved, and nothing is written over.
+            logger.warning("artifacts.lookup_failed op=register_output errorType=%s", exc.cause_type)
+            raise ArtifactNotStorable(f"the files named {name!r} could not be read") from exc
         except (StorageRequestRejectedError, StorageDocumentNotFoundError) as exc:
             # A 404 here is a storage document gone under a live record: this file only, never the run.
             raise _refused(exc, f"the blob store refused {name!r}") from exc

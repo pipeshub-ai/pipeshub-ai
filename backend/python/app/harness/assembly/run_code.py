@@ -384,6 +384,7 @@ class ReceiptedSandboxTools:
             _artifact_names_for,  # pyright: ignore[reportPrivateUsage]
             _partition_sandbox_outputs,  # pyright: ignore[reportPrivateUsage]
         )
+        from app.services.artifact_registry.registry import ArtifactLookupError
 
         paths = [p for p in cast("list[object]", data.get("artifacts") or []) if isinstance(p, str)]
         deliverables, _scratch = _partition_sandbox_outputs(paths)
@@ -397,10 +398,15 @@ class ReceiptedSandboxTools:
             name = names[path]
             metadata = None
             if registry is not None and self._context.conversation_id:
-                metadata = await registry.resolve_by_logical_name(
-                    actor, name, conversation_id=self._context.conversation_id,
-                    told=own_files_only(self._context.tool_state),
-                )
+                try:
+                    metadata = await registry.resolve_by_logical_name(
+                        actor, name, conversation_id=self._context.conversation_id,
+                        told=own_files_only(self._context.tool_state),
+                    )
+                except ArtifactLookupError as exc:
+                    self._log.warning("run_code.output_unread", errorType=exc.cause_type)
+                    unsaved.append({"file": name, "error": "could not be checked: the chat's files could not be read"})
+                    continue
             if (
                 metadata is not None
                 and metadata.source_tool == f"/toolsets/coding_sandbox/{RUN_CODE}"

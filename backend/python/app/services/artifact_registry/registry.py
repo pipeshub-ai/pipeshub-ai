@@ -33,9 +33,11 @@ from app.models.entities import (
     ArtifactVersionWriter,
     ArtifactVisibility,
     LifecycleStatus,
+    RecordType,
     artifact_version_writer,
     deserialize_artifact_versions,
 )
+from app.services.graph_db.common.record_visibility import is_live_record
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 from .access import AccessDeniedError, AccessPolicy, ArtifactNotFoundError
@@ -54,6 +56,7 @@ from .versioning import (
     VersionConflictError,
     VersionManager,
     VersionMappingNotFoundError,
+    compute_content_hash,
     recover_and_persist_version_mapping,
     resolve_storage_version,
     to_metadata_from_docs,
@@ -111,6 +114,16 @@ class ConversationArtifactsDeletion:
 class ArtifactStorageError(RuntimeError):
     """Storage could not remove an artifact's file. Nothing in the graph was
     changed, so the delete can simply be retried."""
+
+
+class ArtifactLookupError(RuntimeError):
+    """The chat's files could not be read, so which one a name stands for is not known."""
+
+    @property
+    def cause_type(self) -> str:
+        """The class of the failed read's error: its text is the store's and is not for a log."""
+        return type(self.__cause__ or self).__name__
+
 
 # What the legacy pipelines read into memory before they register a file (`run_code` outputs,
 # Confluence attachments). The registry itself keeps files as large as the deployment takes as
@@ -241,6 +254,14 @@ def _of_another_run(told: ToldFiles | None, artifact_doc: Mapping[str, Any], ver
     return writer is None or writer.run_id not in told.run_ids
 
 
+async def _looked_up(read: Awaitable[_T]) -> _T:
+    """What `read` gives; a failure of it says so (`ArtifactLookupError`), never that nothing is there."""
+    try:
+        return await read
+    except Exception as exc:
+        raise ArtifactLookupError("the chat's files could not be read") from exc
+
+
 def _may_be_own(told: ToldFiles, artifact_doc: Mapping[str, Any]) -> bool:
     """Whether a run `told` keeps to its own files picked this one or wrote any version of it: no other is worth a check
     of who may open it."""
@@ -339,7 +360,8 @@ class ArtifactRegistryService:
         "version bump" event for version 1).
 
         `artifact_id` names a new artifact (the publisher derives it from its
-        intent, so a retry finds what it made); `lifecycle_status` is written
+        intent, so a retry finds what it made; one that names another file is
+        not used); `lifecycle_status` is written
         on create and on a real (non-deduplicated) bump. `told` as in `resolve`:
         a file the run is not told of is never the one bumped. A run kept to its
         own files makes a separate one where it can't write to the one it has."""
@@ -351,8 +373,7 @@ class ArtifactRegistryService:
 
         async def create() -> ArtifactMetadata:
             new_id = artifact_id
-            if own_only and new_id and await self._graph_provider.get_document(new_id, CollectionNames.RECORDS.value):
-                # Named for a file that is there but isn't the run's to write to any more: never written over.
+            if new_id and await self._is_another_file(new_id, actor, name, conversation_id, content):
                 new_id = None
             return await self._versions.create(
                 actor=actor, name=name, artifact_type=artifact_type, mime_type=mime_type,
@@ -387,6 +408,31 @@ class ArtifactRegistryService:
             # The name is the caller's own; the rest of the first version is not.
             shown = shown.model_copy(update={"name": name, "logical_name": name})
         return shown, version
+
+    async def _is_another_file(
+        self, artifact_id: str, actor: Actor, name: str, conversation_id: str, content: bytes,
+    ) -> bool:
+        """Whether the new artifact's id is that of a file already there, which is never written over. What an earlier
+        try of the same save left, whole or cut short, is that save's own: a retry finishes it, unless it was deleted
+        since."""
+        record, artifact_doc = await asyncio.gather(*(
+            _looked_up(self._graph_provider.get_document(artifact_id, collection, raise_on_error=True))
+            for collection in (CollectionNames.RECORDS.value, CollectionNames.ARTIFACTS.value)
+        ))
+        if not record and not artifact_doc:
+            return False
+        if (
+            not record or record.get("orgId") != actor.org_id or record.get("recordType") != RecordType.ARTIFACT.value
+            or record.get("recordName") != name or int(record.get("version") or 1) != 1 or not is_live_record(record)
+        ):
+            return True
+        if not artifact_doc:
+            return False
+        return (
+            not actor.run_id or artifact_doc.get("runId") != actor.run_id
+            or artifact_doc.get("conversationId") != conversation_id
+            or artifact_doc.get("contentHash") != compute_content_hash(content)
+        )
 
     async def register_copy(
         self, *, actor: Actor, source: ArtifactMetadata, content: bytes, conversation_id: str, artifact_id: str,
@@ -475,9 +521,14 @@ class ArtifactRegistryService:
         ArangoDB/Neo4j, so this is a best-effort post-hoc fix-up, not a
         prevention — the window between `create()` and this re-resolve is
         real, if narrow."""
-        winner = await self.resolve_by_logical_name(
-            actor, name, conversation_id=conversation_id, writing=True, told=told, first_made=True,
-        )
+        try:
+            winner = await self.resolve_by_logical_name(
+                actor, name, conversation_id=conversation_id, writing=True, told=told, first_made=True,
+            )
+        except ArtifactLookupError as exc:
+            # The file is written: it stays, beside another of its name if there is one.
+            logger.warning("register_output: no look for another file of the name (%s); both stay", exc.cause_type)
+            return created, None
         if winner is None or winner.artifact_id == created.artifact_id:
             return created, None
 
@@ -813,19 +864,21 @@ class ArtifactRegistryService:
     async def _files_named(
         self, actor: Actor, name: str, conversation_id: str, told: ToldFiles | None, *, first_made: bool,
     ) -> list[dict]:
-        """Every file of the chat with this name that `told` leaves the run, in the order they are to be tried."""
+        """Every file of the chat with this name that `told` leaves the run, in the order they are to be tried. A read
+        that fails raises `ArtifactLookupError`: files left out would be taken for not there."""
+        own_only = told is not None and told.this_run_only
         docs: list[dict] = []
         after: str | None = None
         while True:
-            page = await self._graph_provider.get_documents_paginated(
+            page = await _looked_up(self._graph_provider.get_documents_paginated(
                 CollectionNames.ARTIFACTS.value, limit=_NAME_PAGE, sort_field="_key", after_key=after,
                 filters={"orgId": actor.org_id, "conversationId": conversation_id, "logicalName": name},
-            )
+                raise_on_error=True,
+            ))
             docs += page
             if len(page) < _NAME_PAGE:
                 break
             after = page[-1].get("_key") or page[-1].get("id")
-        own_only = told is not None and told.this_run_only
         if own_only:
             docs = [doc for doc in docs if _may_be_own(told, doc)]
         if len(docs) < 2:
@@ -834,7 +887,9 @@ class ArtifactRegistryService:
         # The files themselves keep no time of their first version where storage gave it no index; their records do.
         records = {
             record.get("_key") or record.get("id"): record
-            for record in await self._graph_provider.get_nodes_by_field_in(CollectionNames.RECORDS.value, "_key", ids)
+            for record in await _looked_up(self._graph_provider.get_nodes_by_field_in(
+                CollectionNames.RECORDS.value, "_key", ids, raise_on_error=True,
+            ))
         }
 
         def order(doc: dict) -> tuple[bool, int, str]:

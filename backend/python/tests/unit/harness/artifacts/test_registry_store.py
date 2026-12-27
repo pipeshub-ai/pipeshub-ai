@@ -222,6 +222,57 @@ async def test_a_file_the_blob_store_refuses_is_skipped_and_the_rest_published(m
     assert [p.path for p in report.published] == ["notes.md"]
 
 
+@pytest.mark.parametrize("ahead", [True, False])
+async def test_a_file_whose_name_cannot_be_looked_up_is_told_as_not_saved(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, ahead: bool,
+) -> None:
+    """The chat's files cannot be read when the output is published: it is refused with a reason, so the turn tells of
+    it, and the file of that name keeps its content. The next save of it is published."""
+    from app.modules.agents.context.told_files import ToldFiles
+    from harness_core.artifacts.memory import InMemoryPublicationLog
+    from harness_core.artifacts.publisher import WorkspaceArtifactPublisher
+    from harness_core.artifacts.types import Derivation, OutputFile
+    from harness_core.workspace.memory import InMemoryBinaryObjectStore
+    from harness_core.workspace.types import ObjectScope, build_manifest
+
+    world = served(registry_world(), monkeypatch)
+    store = RegistryArtifactStore(
+        world.registry, Actor(org_id=TENANT, user_id=USER, run_id="run-1"),
+        told=ToldFiles(this_run_only=True, run_ids=frozenset({"run-1"})),
+    )
+    first, _ = await store.register_output(
+        binding(), artifact_id=artifact_id_for("pi_first"), name="a.md", mime_type="text/markdown", content=b"one",
+        lifecycle="final",
+    )
+    objects = InMemoryBinaryObjectStore()
+    publisher = WorkspaceArtifactPublisher(
+        store, InMemoryPublicationLog(), objects, object_scope=lambda b: ObjectScope(b.tenant, b.scope),
+    )
+    output = OutputFile("a.md", await objects.put(ObjectScope(TENANT, "conv-1"), b"two"), "text/markdown", None)
+
+    async def publish():  # noqa: ANN202
+        return await publisher.publish_changes(
+            binding(), build_manifest("ws:conv-1", revision=1, parent_revision=0, files={}, created_at_ms=0), [output],
+            draft=False, derivation=Derivation(task_id="task-1", command="codex", source_records=frozenset()),
+        )
+
+    async def away(*_: object, raise_on_error: bool = False, **__: object) -> list[dict]:
+        if raise_on_error:
+            raise ConnectionError("the graph is away")
+        return []
+
+    with monkeypatch.context() as down:
+        down.setattr(world.graph, "get_documents_paginated", away)
+        if ahead:
+            await publisher.prepare(binding(), [output])
+        report = await publish()
+    assert report.published == () and [r.reason_code for r in report.refused] == ["artifact_not_storable"]
+    assert "op=register_output errorType=ConnectionError" in caplog.text and "the graph is away" not in caplog.text
+    assert (await store.current(binding(), first.artifact_id)).version == 1
+    (saved,) = (await publish()).published
+    assert (saved.artifact_id, saved.version) == (first.artifact_id, 2)
+
+
 async def test_a_version_whose_storage_document_is_gone_is_refused_not_raised(monkeypatch: pytest.MonkeyPatch) -> None:
     """The record is live but its storage document is gone (404): that file is refused, so the run's other outputs
     still publish; a 5xx stays an outage."""
