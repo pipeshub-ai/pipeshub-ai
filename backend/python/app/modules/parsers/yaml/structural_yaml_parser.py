@@ -102,7 +102,7 @@ class StructuralParse:
 
 def _content_hash(text: str) -> str:
     data = text.encode("utf-8")
-    return f"{hashlib.sha256(data).hexdigest()}:{hashlib.md5(data).hexdigest()}"
+    return f"{hashlib.sha256(data).hexdigest()}:{hashlib.md5(data, usedforsecurity=False).hexdigest()}"
 
 
 def _indent_of(text: str) -> int:

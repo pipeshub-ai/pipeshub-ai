@@ -10208,6 +10208,7 @@
       "unavailable": "PipesHub jej nestihl včas spustit",
       "templateMissing": "jeho prompt už neexistuje",
       "catchUpSkip": "zmeškáno, když byl PipesHub mimo provoz",
+      "cronUnreadable": "její rozvrh už nebylo možné přečíst; vytvořte ji znovu a nastavte nový rozvrh",
       "byActor": "pozastaven jeho vlastníkem",
       "byAdmin": "pozastaven správcem",
       "other": "PipesHub tento běh odmítl"
