@@ -1,5 +1,5 @@
-"""A record made again under its key starts with the access its source gives it now, on PostgreSQL, which can keep an edge whose record is
-gone. The scenario is ``record_made_again_support``; the Neo4j and ArangoDB twin is ``test_record_made_again_real_backends.py``."""
+"""A record made again under its key starts with the access its source gives it now, on PostgreSQL. The scenario is
+``record_made_again_support``; the Neo4j and ArangoDB twin is ``test_record_made_again_real_backends.py``."""
 from __future__ import annotations
 
 import uuid

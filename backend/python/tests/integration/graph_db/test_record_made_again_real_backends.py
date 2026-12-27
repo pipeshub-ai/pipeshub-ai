@@ -1,5 +1,5 @@
 """A record made again under its key starts with the access its source gives it now (``record_made_again_support``): Neo4j, ArangoDB.
-ArangoDB can keep an edge whose record is gone; Neo4j drops it with the record. The PostgreSQL twin is ``postgres/test_record_made_again_pg.py``.
+The PostgreSQL twin is ``postgres/test_record_made_again_pg.py``.
 
 Runs in backend-matrix on both graph jobs. Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 """

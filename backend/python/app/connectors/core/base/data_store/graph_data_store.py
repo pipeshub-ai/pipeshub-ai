@@ -2686,7 +2686,8 @@ _HARMLESS_WRITERS = frozenset({
     "set_app_model_under_limit",
     # an empty write that only locks a record document
     "lock_record_if_present",
-    # edges at records that are not stored: nothing is stamped from them, and the upsert that creates the record is noted itself
+    # edges at records that are not stored: the upsert that creates each record is noted itself. A stored record that inherited from
+    # one is not: it is as after a delete of that record, which sweeps the same edge
     "delete_access_edges_of_missing_records",
     # a record's link references and the keys it can be found at: link keys, their edges and the record's digests
     "replace_record_refs", "attach_link_keys",

@@ -1,7 +1,6 @@
 """A record made again under its key starts with the access its source gives it now: one scenario for every graph store.
 
-A store that keeps an edge without its nodes can hold access edges of a record that is gone. ``leave`` puts one there; the record then
-comes back through the processor, listed for someone else, and the product's own access check says who opens it.
+The record is deleted and comes back through the processor, listed for someone else; the product's own access check says who opens it.
 """
 from __future__ import annotations
 
