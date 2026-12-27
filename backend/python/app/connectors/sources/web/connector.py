@@ -693,6 +693,8 @@ class WebConnector(BaseConnector):
         self._crawl4ai_fetcher_lock = asyncio.Lock()
         # Per crawl: the browser was wanted and could not start, so script-built pages may lack their text.
         self._browser_failed = False
+        # When a sync last ended with the browser missing (epoch ms): pages stored up to then may lack text.
+        self._browser_failed_at = 0
         self.max_run_seconds, self.stall_seconds = run_limits({}, os.environ)
         self._budget: CrawlBudget | None = None
         self._page_limit_reached = False
@@ -1068,6 +1070,7 @@ class WebConnector(BaseConnector):
             self._relink_pending = set((sync_point or {}).get("relinkPending") or [])
             self._sync_point_key, self._sync_point_base = sync_point_key, dict(sync_point or {})
             self._sync_point_base.update(self._render_verdict_fields())
+            self._browser_failed_at = int((sync_point or {}).get("browserFailedAt") or 0)
             self._resume = CrawlCheckpoint.decode(
                 (sync_point or {}).get("resume"),
                 fingerprint=self._settings_fingerprint(),
@@ -1173,10 +1176,12 @@ class WebConnector(BaseConnector):
             # Only a crawl that loaded its start page and went everywhere it was going to can tell a
             # page is no longer reached.
             unreached_last_sync = list((sync_point or {}).get("unreachedOnce") or [])
+            went_everywhere = (
+                report.outcome is RunOutcome.COMPLETED and self._start_page_kept and not self._stopped_short()
+            )
             unreached = (
                 await self._prune_unreached(set(unreached_last_sync), report)
-                if report.outcome is RunOutcome.COMPLETED and self._start_page_kept and not self._stopped_short()
-                else unreached_last_sync
+                if went_everywhere else unreached_last_sync
             )
             self._fill_run_report(report)
             self.last_sync_summary = report.summary()
@@ -1188,6 +1193,10 @@ class WebConnector(BaseConnector):
                     "unreachedOnce": unreached,
                     "relinkPending": sorted(self._relink_pending),
                     **self._render_verdict_fields(),
+                    # A resumed crawl skips what the earlier part stored, so it can't settle an outage.
+                    **self._browser_outage_fields(
+                        settled=went_everywhere and not self._resumed and not self.retry_urls
+                    ),
                     "lastRun": report.to_json(),
                     # A partial crawl carries on from here next time; a finished one starts over.
                     "resume": (
@@ -1375,7 +1384,7 @@ class WebConnector(BaseConnector):
             await self.record_sync_point.update_sync_point(
                 sync_point_key,
                 {
-                    **self._sync_point_base, **self._render_verdict_fields(),
+                    **self._sync_point_base, **self._render_verdict_fields(), **self._browser_outage_fields(),
                     "lastRun": report.to_json(),
                     # Before this run has a frontier, the last run's checkpoint is still the one to resume.
                     "resume": self._checkpoint_text() if self._frontier is not None
@@ -1394,6 +1403,26 @@ class WebConnector(BaseConnector):
         return (
             f"\nThe site refused {refused} of {answered} pages to the crawler. If you may crawl it, turn on "
             "Identify as a web browser (Advanced settings)."
+        )
+
+    def _browser_outage_fields(self, *, settled: bool = False) -> dict[str, object]:
+        """Until when stored pages may lack the text only a browser reads; 0 once a sync revisited them all."""
+        if self._browser_failed:
+            return {"browserFailedAt": get_epoch_timestamp_in_ms()}
+        if not self._browser_failed_at:
+            return {}
+        return {"browserFailedAt": 0 if settled else self._browser_failed_at}
+
+    def _stored_without_browser(self, url: str, stored: Record) -> bool:
+        """Whether ``stored`` may be a copy saved while the browser was missing, and is worth fetching again.
+
+        Not while the browser is still missing, which would only bring the same copy, nor for a document,
+        which no browser renders.
+        """
+        return (
+            not self._browser_failed
+            and (stored.updated_at or 0) <= self._browser_failed_at > 0
+            and not self._is_document_url(url)
         )
 
     def _browser_summary(self) -> str:
@@ -1761,6 +1790,7 @@ class WebConnector(BaseConnector):
             return
         self._checkpoint_kept, self._checkpoint_at = len(self._kept_urls), now
         self._sync_point_base["resume"] = self._checkpoint_text()
+        self._sync_point_base.update(self._browser_outage_fields())
         try:
             await self.record_sync_point.update_sync_point(self._sync_point_key, dict(self._sync_point_base))
         except Exception as e:
@@ -2105,7 +2135,7 @@ class WebConnector(BaseConnector):
         # A page the connector put in the trash comes back only when it is fetched and written.
         if (
             stored is None or stored.is_internal or self._in_connector_trash(stored) or stored.indexing_status == ProgressStatus.FAILED.value
-            or (stored.updated_at or 0) < lastmod
+            or (stored.updated_at or 0) < lastmod or self._stored_without_browser(url, stored)
         ):
             return False
         self.visited_urls.add(normalized)
@@ -2702,14 +2732,18 @@ class WebConnector(BaseConnector):
         Not for a page whose links the crawl still needs, since a 304 carries no body to read them from.
         Not on a full sync either: a page the site answers 304 for is not written, and the sync then
         unlinks it, and the pages under it, when it ends. Nor for a page the connector put in the
-        trash, which comes back only when it is written.
+        trash, which comes back only when it is written. Nor for one stored while the browser was
+        missing: the site would vouch for a copy without its text.
         """
         if self.full_sync or (links_needed and not self._is_document_url(url)):
             return None
         record = await self.data_entities_processor.get_record_by_external_id(
             connector_id=self.connector_id, external_record_id=self._ensure_trailing_slash(url)
         )
-        if record is None or not record.storage_document_id or self._in_connector_trash(record):
+        if (
+            record is None or not record.storage_document_id or self._in_connector_trash(record)
+            or self._stored_without_browser(url, record)
+        ):
             return None
         etag, last_modified = await self._stored_validators(record)
         headers = {}
