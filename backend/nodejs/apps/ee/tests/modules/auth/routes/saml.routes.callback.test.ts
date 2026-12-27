@@ -213,9 +213,10 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
     user: Record<string, unknown> = { email: 'ada@orga.com', orgId: ORG },
     session: Record<string, unknown> = {},
     samlIdp?: Record<string, unknown>,
+    record: Record<string, unknown> = {},
   ) {
     const orgId = user.orgId ?? ORG;
-    startedHere('_req', { orgId });
+    startedHere('_req', { orgId, ...record });
     sessionService.getSession.resolves({
       token: 'sess',
       orgId,
@@ -387,6 +388,23 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
       expect(token).to.equal(null);
       expect(sessionService.completeAuthentication.called).to.equal(false);
       expect(jitService.provisionUser.called).to.equal(false);
+    });
+
+    it('is refused too when that address came with the start and the session has none, as from the sign-in page', async () => {
+      const { redirect, token } = await startedCallback(
+        undefined,
+        { email: '' },
+        undefined,
+        { email: 'mallory@orga.com' },
+      );
+      expect(redirect).to.equal('http://frontend/login?saml_error=account_changed');
+      expect(token).to.equal(null);
+      expect(jitService.provisionUser.called).to.equal(false);
+      handoff.issue.resetHistory();
+      const same = await startedCallback(undefined, { email: '' }, undefined, {
+        email: 'ADA@orga.com',
+      });
+      expect(same.token).to.include({ orgId: ORG, userId: MEMBER_ID });
     });
 
     it('signs in when the assertion names the address it was started for, in any case, or none was given', async () => {
