@@ -56,12 +56,12 @@ class PassBudgetSpent(RuntimeError):
 
 
 class PassStopped(RuntimeError):
-    """The source asked the passes to stop (``reason``: ``quota_low``, ``quota``, ``throttled``): the chunk is unfinished, and no
-    call is retried, so the quota left is the sync's."""
+    """The source asked the passes to stop (``signal``: ``quota_low``, ``quota``, ``throttled``): the chunk is unfinished,
+    and no call is retried, so the quota left is the sync's."""
 
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
+    def __init__(self, signal: str) -> None:
+        super().__init__(signal)
+        self.signal = signal
 
 
 class PassBudget:
@@ -84,9 +84,9 @@ class PassBudget:
         self.calls += 1
         self.spent += points
 
-    def stop(self, reason: str) -> None:
+    def stop(self, signal: str) -> None:
         """Make no call after this one: the page in hand is still written."""
-        self._stop = reason
+        self._stop = signal
 
 
 #: The pages of one chunk, given the chunk, the definitions it reads and the budget its calls are charged to.
@@ -148,8 +148,8 @@ async def run_values_passes(
             break
         except PassStopped as e:
             log_event(logger, "values_pass.stopped", level=logging.WARNING, connector_id=connector_id, chunk=chunk,
-                      reason=e.reason, api_calls=budget.calls, points=budget.spent)
-            outcome.unfinished, outcome.stopped = chunk, e.reason
+                      signal=e.signal, api_calls=budget.calls, points=budget.spent)
+            outcome.unfinished, outcome.stopped = chunk, e.signal
             break
         except Exception as e:
             error_class.log_failure(log, "values_pass.failed", e, include_error_text=False, connector_id=connector_id,

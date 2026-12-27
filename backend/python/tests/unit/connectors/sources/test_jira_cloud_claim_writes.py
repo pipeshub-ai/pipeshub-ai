@@ -502,7 +502,7 @@ async def test_a_throttled_values_page_stops_the_passes_and_is_never_retried(
                                                      _bulk(200, [_issue("10001")]))
     with pytest.raises(PassStopped) as raised:
         await fetch(None)
-    assert raised.value.reason == stopped
+    assert raised.value.signal == stopped
     assert connector.data_source.bulk_fetch_issues.await_count == 1
     sleep.assert_not_awaited()
     assert budget.calls == 1
@@ -528,7 +528,7 @@ async def test_a_quota_running_low_writes_the_page_in_hand_and_makes_no_further_
     assert len(reads) == VALUES_PASS_PAGE_SIZE and cursor is not None
     with pytest.raises(PassStopped) as raised:
         await fetch(cursor)
-    assert raised.value.reason == "quota_low"
+    assert raised.value.signal == "quota_low"
     assert connector.data_source.bulk_fetch_issues.await_count == 1
 
 

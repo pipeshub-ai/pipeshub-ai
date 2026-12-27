@@ -127,7 +127,7 @@ def _world(records: int = 150) -> _Graph:
 def _fetcher(records: int = 150, page: int = 100, calls: list | None = None, fail_on: tuple[int, int] | None = None,
              gate: asyncio.Event | None = None, started: asyncio.Event | None = None,
              stop_on: tuple[int, int, str, bool] | None = None) -> vps.PageFetcher:
-    """Pages of ``page`` records, billed as Jira bills them (1 a call, 1 a record). ``stop_on``: (chunk, start, reason,
+    """Pages of ``page`` records, billed as Jira bills them (1 a call, 1 a record). ``stop_on``: (chunk, start, signal,
     after) has the source stop the passes at that page, refusing it (``after`` false) or after answering it."""
 
     def for_chunk(chunk: int, defs: list, budget: vps.PassBudget) -> vps.FetchPage:
@@ -275,7 +275,7 @@ async def test_a_refused_call_stops_the_passes_unfinished_and_promotes_nothing(
     assert (out.finished, out.unfinished, out.stopped, out.promoted) == ([], 2, "quota", 0)
     assert [c[:2] for c in calls] == [(2, 0), (2, 100)], "never retried, and chunk 3 is not started"
     line = logged_line(caplog.records, logging.WARNING, "values_pass.stopped")
-    assert (line.connector_id, line.chunk, line.reason) == (CONNECTOR, 2, "quota")
+    assert (line.connector_id, line.chunk, line.signal) == (CONNECTOR, 2, "quota")
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2) | _keys_of(found, 3)} == {cov.BUILDING}
 
