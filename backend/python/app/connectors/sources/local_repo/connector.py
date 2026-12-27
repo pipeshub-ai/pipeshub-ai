@@ -16,6 +16,7 @@ from typing import Any
 
 from app.config import file_types
 from app.config.constants.arangodb import Connectors, MimeTypes, PermissionModel, ProgressStatus
+from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector_builder import (
     CommonFields,
     ConnectorBuilder,
@@ -93,6 +94,8 @@ class LocalRepoConnector(FolderConnector):
         began = time.monotonic()
         try:
             await super().run_sync()
+            if self._pinned is not None and self._pinned[0].name == store.EMPTY_GENERATION:
+                self.last_sync_summary = {ConnectorStateKeys.NOTHING_SENT_YET: True}
             if self._reads_snapshots():
                 await asyncio.to_thread(self._repo().note_sync_cost, time.monotonic() - began)
         finally:
