@@ -8,6 +8,7 @@ fixture of test_record_organizations_real_backends).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -15,6 +16,7 @@ from typing import Any
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, EntityOrigin, EntityRelations
+from app.connectors.core.base.data_store import graph_data_store
 from app.models.entities import DealRecord, RecordGroupType, RecordType
 from app.modules.entity_resolution.keys import taxonomy_node_key
 from app.modules.entity_resolution.models import (
@@ -24,6 +26,7 @@ from app.modules.entity_resolution.models import (
     ResolvedEntity,
 )
 from app.modules.transformers.graphdb import GraphDBTransformer
+from tests.integration.graph_db.test_merge_people_real_backends import _neo4j_waiting
 from tests.integration.graph_db.test_record_organizations_real_backends import (
     ORGS,
     _account,
@@ -31,6 +34,7 @@ from tests.integration.graph_db.test_record_organizations_real_backends import (
     _edges_from,
     backend,  # noqa: F401 - the fixture
 )
+from tests.support.eventually import until
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 RECORDS = CollectionNames.RECORDS.value
@@ -219,3 +223,66 @@ async def test_the_graph_write_links_a_record_to_what_it_names_and_reports_what_
         ])
     finally:
         await provider.delete_nodes_and_edges([key, taxonomy_node_key(org, ORGS, "hooli")], ORGS)
+
+
+async def test_a_records_links_are_replaced_after_another_writer_held_them(backend, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """ArangoDB refuses the second writer of a link, so the write runs again; Neo4j lets it wait for the record."""
+    provider, org = backend
+    await provider.ensure_schema()
+    await provider.batch_upsert_nodes([_account(org, "acme", "Acme", parent=org), _account(org, "globex", "Globex", parent=org)], ORGS)
+    await _records(provider, org, "deal")
+    extracted = EntityOrigin.EXTRACTED.value
+    await provider.batch_create_entity_relations([_edge(org, "deal", f"{org}-acme", EntityRelations.MENTIONS.value, extracted)])
+    resolution = EntityResolution(org_id=org, mode=ResolutionMode.APPLY)
+    resolution.add(ResolvedEntity(
+        kind=ORGANIZATION, key=f"{org}-globex", name="Globex", normalized="globex", is_new=False, decision="exact", extracted_names=["Globex"],
+    ))
+    record = SimpleNamespace(id=f"{org}-deal", connector_id=f"{org}-conn", record_group_id=None)
+    refused = asyncio.Event()
+
+    async def wait_before_the_retry(_seconds: float) -> None:
+        refused.set()
+        await released.wait()
+
+    released = asyncio.Event()
+    monkeypatch.setattr(graph_data_store, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": wait_before_the_retry}))
+    transformer = GraphDBTransformer(graph_provider=provider, logger=logging.getLogger("t"))
+    is_met = (lambda: _neo4j_waiting(provider)) if hasattr(provider, "client") else refused.is_set
+
+    holder = await provider.begin_transaction([], [CollectionNames.ENTITY_RELATIONS.value], explicit=True)
+    try:
+        assert await provider.delete_record_entity_relations(f"{org}-deal", ORGS, extracted, holder) == 1
+        write = asyncio.create_task(transformer.link_organizations(record, resolution))
+        met = await until(lambda: write.done() or is_met(), timeout=60)
+    finally:
+        await provider.rollback_transaction(holder)
+        released.set()
+    await write
+
+    assert met
+    assert await _edges_from(provider, f"{org}-deal") == [(f"{org}-globex", "MENTIONS", "EXTRACTED")]
+
+
+async def test_a_link_kept_by_a_new_extraction_takes_its_spelling_and_time(backend) -> None:  # noqa: F811
+    provider, org = backend
+    await provider.ensure_schema()
+    await provider.batch_upsert_nodes([_account(org, "acme", "Acme", parent=org)], ORGS)
+    await _records(provider, org, "deal")
+    old = _edge(org, "deal", f"{org}-acme", EntityRelations.MENTIONS.value, EntityOrigin.EXTRACTED.value)
+    await provider.batch_create_entity_relations([{**old, "source": "extraction", "extractedName": "ACME", "updatedAtTimestamp": 1}])
+    resolution = EntityResolution(org_id=org, mode=ResolutionMode.APPLY)
+    resolution.add(ResolvedEntity(
+        kind=ORGANIZATION, key=f"{org}-acme", name="Acme", normalized="acme", is_new=False, decision="exact", extracted_names=["Acme Inc."],
+    ))
+    record = SimpleNamespace(id=f"{org}-deal", connector_id=f"{org}-conn", record_group_id=None)
+
+    await GraphDBTransformer(graph_provider=provider, logger=logging.getLogger("t")).link_organizations(record, resolution)
+
+    if hasattr(provider, "client"):
+        rows = await provider.client.execute_query(
+            "MATCH (:Record {id: $id})-[r]->(:Organization) RETURN r.extractedName AS name, r.updatedAtTimestamp AS at", parameters={"id": f"{org}-deal"})
+    else:
+        rows = await provider.http_client.execute_aql(
+            "FOR e IN entityRelations FILTER e._from == @f RETURN {name: e.extractedName, at: e.updatedAtTimestamp}", {"f": f"{RECORDS}/{org}-deal"})
+    (link,) = rows
+    assert link["name"] == "Acme Inc." and link["at"] > 1
