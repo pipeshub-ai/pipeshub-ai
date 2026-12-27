@@ -306,7 +306,9 @@ def domain_spec_factory(
         return AgentSpec(
             name=f"pipeshub-subagent-{role_name}",
             system_prompt=build_sub_agent_prompt(
-                role_name, context, extra_instructions=sub_agent_recipient_rule(context, tool_names),
+                role_name, context,
+                # No names means every tool, so the rule is the one for the run's tools.
+                extra_instructions=sub_agent_recipient_rule(context, tool_names or default_tool_names),
                 tool_names=tool_names,
             ),
             tool_names=list(tool_names),

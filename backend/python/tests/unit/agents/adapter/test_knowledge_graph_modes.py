@@ -147,6 +147,16 @@ class TestToolsPerMode:
         assert "`knowledgegraph__find_members`" in rule
         assert "ask about it in your answer" in rule and "ask_user_question" not in rule
 
+    def test_a_deep_sub_agent_given_no_names_has_every_tool_and_the_rule_for_them(self) -> None:
+        from app.agents.agent_loop.loops import domain_spec_factory
+
+        spec = domain_spec_factory(
+            provider="p", model_name="m", context=make_context(llm=FakeChatModel()),
+            default_tool_names=["outlook__send_email", "knowledgegraph__find_members"],
+        )("general", tool_names=[])
+        assert spec.tool_names == []
+        assert "`knowledgegraph__find_members`" in spec.system_prompt
+
 
 class TestEntityTypesPerMode:
     @pytest.fixture
