@@ -140,13 +140,37 @@ _env_advice() { # args: file key
   printf '  Write what it shows as %s='\''value'\''. If it has a '\'' in it, write %s="value" with \\$ for $, \\" for " and \\\\ for \\. A value with both a '\'' and a backtick cannot be written so that both read it alike: change it in the service first.\n' "$2" "$2"
 }
 
+# What the installer runs as a command, evals or decides by. A file it loads may name one (a later line can use the value,
+# and Compose reads the file), but never sets it. installer_day2_test.sh checks this list against the script.
+_ENV_SWITCHES="BANNER_IN_CLONE CONTAINER_HEALTHY DETECTED_ARANGO DETECTED_ETCD DETECTED_KAFKA DETECTED_NEO4J DETECTED_POSTGRES \
+DO_CUSTOMIZE ENGINES_CHECK_BROKER_AFTER_LAUNCH ENGINES_ENV_CHANGED ENGINES_ONLY ENGINES_REQUESTED ENV_EXISTS \
+ETCD_CAN_GO ETCD_COPY_PENDING FLAG_ADD_CLAUDE_CODE FLAG_ALLOW_HTTP FLAG_BUILD FLAG_DELETE_POSTGRES \
+FLAG_DISABLE_ENGINES FLAG_DOCTOR FLAG_ENABLE_ENGINES FLAG_INSTALL_GVISOR FLAG_JSON FLAG_LOGS FLAG_NO_PULL \
+FLAG_PRINT_ENV_ONLY FLAG_RECONFIGURE FLAG_REMOVE_CA_CERTS FLAG_ROTATE_SIGNING_SECRETS FLAG_SKIP_GVISOR \
+FLAG_STATUS FLAG_STOP FLAG_SUPPORT_BUNDLE FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES GVISOR_RUNSC_REGISTERED \
+INSTALL_SEPARATE IS_LINUX IS_MACOS IS_WINDOWS IS_WSL MONGO_RSEQ_HEAL_TRIED READY REDIS_AOF_HEAL_TRIED \
+REPLACE_OVERRIDES SKIP_WIZARD _AT_EXIT _ENGINES_ON _ENV_SWITCHES _FINISHED _KEEP_PINS _KEEP_VERSION _STOP_ONLY \
+_USE_BUILD _bind_kept _cached _ee_has _engines_app_ok _engines_app_running _engines_broker_registry_differs \
+_engines_broker_started _engines_migrated _engines_plane_changed _engines_plane_down _has_arango _has_neo4j \
+_is_tty _keep_pg _le_export bad do_backup docker_ok found guessed have marked_here mongo_tuned ok"
+
 # Exports the file's values. A line that cannot be taken stops the run, naming the line and the key and never the value;
 # "lenient" (for stopping and removing, which only need Compose to read the project) leaves such a line to Compose, and
 # "append" reads a file whose lines follow the last one's.
 load_env_file() { # args: file [lenient|append]
-  local LC_ALL=C
+  local LC_ALL=C _name
   [[ "${2:-}" == append ]] || _ENV_SEEN=" "
-  _env_read "$@"
+  # The installer's switches are what they were before the file. Kept in the positional parameters, which no line of the
+  # file can reach.
+  set -- "$1" "${2:-}"
+  for _name in $_ENV_SWITCHES; do
+    if [[ -n "${!_name+x}" ]]; then set -- "$@" "$_name=${!_name}"; else set -- "$@" "$_name"; fi
+  done
+  if _env_read "$1" "$2"; then set -- read "$@"; else set -- refused "$@"; fi
+  for _name in "${@:4}"; do
+    case "$_name" in *=*) printf -v "${_name%%=*}" '%s' "${_name#*=}" ;; *) unset "$_name" ;; esac
+  done
+  [[ "$1" == read ]] || die_env
 }
 
 _env_read() { # args: file [lenient|append]
@@ -229,7 +253,7 @@ _env_read() { # args: file [lenient|append]
       { printf '✗ %s line %s: %s%s. The installer of an earlier release and Docker Compose would not read it alike.\n' \
           "$_le_file" "$_le_at" "${_le_key:+$_le_key }" "$_le_why"
         _env_advice "$_le_file" "$_le_key"; } >&2
-      [[ "$_le_mode" == lenient ]] || die_env
+      [[ "$_le_mode" == lenient ]] || return 1
       continue
     fi
     # bash does not let these be set.
@@ -247,6 +271,10 @@ if [[ -n "${PIPESHUB_CHECK_ENV:-}" ]]; then
 fi
 
 INSTALLER_VERSION="1.0.0"
+# Set by etcd_copy_state. Assigned here so a value from the caller's environment never counts.
+ETCD_COPY_PENDING=false
+ETCD_CAN_GO=false
+ENGINES_ONLY=false
 # The operator's security-profile request (ADR-OPS-07), read before an .env is sourced over it.
 PIPESHUB_HARDENED_REQUESTED="${PIPESHUB_HARDENED-}"
 
@@ -2110,7 +2138,11 @@ derive_compose_profiles() {
       arangodb) p+=("graph-arango") ;;
       neo4j)    p+=("graph-neo4j") ;;
     esac
-    [[ "${KV_STORE_TYPE:-}"  == "etcd"  ]] && p+=("kv-etcd")
+    # As the app reads it: any case, blank is redis, and a name it does not know is etcd.
+    case "${KV_STORE_TYPE:-redis}" in
+      [Rr][Ee][Dd][Ii][Ss]|[Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]) [[ "${ETCD_COPY_PENDING:-false}" != true ]] || p+=("kv-etcd") ;;
+      *) p+=("kv-etcd") ;;
+    esac
     [[ "${MESSAGE_BROKER:-}" == "kafka" ]] && p+=("broker-kafka")
   fi
   # Code execution: the sandbox image and the Docker API proxy. Eval skips it
@@ -2128,6 +2160,65 @@ derive_compose_profiles() {
   # array is an unbound-variable error.
   if (( ${#p[@]} == 0 )); then echo ""; return; fi
   (IFS=','; echo "${p[*]}")
+}
+
+# The key-value store this install last ran on, from its store record; nothing when no record can be read. The app
+# writes the record to the data volume once an etcd install's settings are in Redis.
+recorded_kv_store() {
+  local id file volume="${PROJECT_NAME}_pipeshub_data" image
+  file="$(mktemp)" || return 0
+  id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+    --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | sed -n 1p)" || id=""
+  # From the app's container, running or not: this starts nothing. Without one, from the volume with the image .env
+  # names, except under --print-env-only, which starts no container.
+  if [[ -z "$id" ]] || ! docker cp "${id}:/data/pipeshub/stores.record" "$file" >/dev/null 2>&1; then
+    : >"$file"
+    image="${_PRE_APP_PIN:-${_PRE_IMAGE:-pipeshubai/pipeshub-ai}:${_PRE_TAG:-latest}}"
+    if ! ${FLAG_PRINT_ENV_ONLY:-false} && volume_exists "$volume"; then
+      docker run --rm --pull=never --network none -v "${volume}:/data:ro" --entrypoint cat "$image" \
+        /data/stores.record >"$file" 2>/dev/null || : >"$file"
+    fi
+  fi
+  # Read as the app reads it: blanks and CR trimmed, and the last line of a key counts.
+  sed -n 's/^[[:space:]]*key-value[[:space:]]*=[[:space:]]*//p' "$file" | sed 's/[[:space:]]*$//' | sed -n '$p'
+  rm -f "${file:?}"
+}
+
+# An install that kept its settings in etcd and now says Redis needs etcd until the app has copied them: without it
+# the new app finds no etcd and starts on an empty Redis. Decided by the store record, and without one by the etcd
+# volume and what .env said before this run. Sets ETCD_COPY_PENDING, and ETCD_CAN_GO when the copy is recorded and
+# this .env still asked for etcd.
+etcd_copy_state() {
+  local recorded used=false
+  ETCD_COPY_PENDING=false; ETCD_CAN_GO=false
+  [[ "${KV_STORE_TYPE:-redis}" == [Rr][Ee][Dd][Ii][Ss] && "${PIPESHUB_COMPOSE_OVERRIDES:-}" != *docker-compose.postgres-only.yml* ]] || return 0
+  volume_exists "${PROJECT_NAME}_etcd_data" || return 0
+  [[ ",${_PRE_PROFILES:-}," != *,kv-etcd,* ]] || used=true
+  case "${_PRE_KV:-redis}" in [Rr][Ee][Dd][Ii][Ss]|[Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]) ;; *) used=true ;; esac
+  recorded="$(recorded_kv_store)"
+  case "$recorded" in
+    etcd) ETCD_COPY_PENDING=true ;;
+    redis) if [[ "$used" == true ]]; then ETCD_CAN_GO=true; fi ;;
+    postgres) ;;
+    *) # No record, or a value this installer does not know.
+      if [[ "$used" == true ]]; then ETCD_COPY_PENDING=true
+      else
+        warn "There is an etcd volume (${PROJECT_NAME}_etcd_data) and nothing says whether its settings were copied to Redis, so etcd is not started."
+        warn "If this install kept its settings in etcd and you have not seen them since it moved to Redis: add kv-etcd to COMPOSE_PROFILES in ${ENV_FILE} and run this again."
+      fi ;;
+  esac
+  if [[ "$ETCD_COPY_PENDING" == true ]]; then
+    if ${ENGINES_ONLY:-false}; then
+      info "Your settings are still in etcd, which this run does not start: run ./install.sh, which keeps it, with TLS, until PipesHub has copied them to Redis."
+    else
+      info "Your settings are still in etcd: it is started, with TLS, until PipesHub has copied them to Redis. Its volume is kept."
+    fi
+  fi
+}
+
+say_etcd_can_go() {
+  info "Your settings are in Redis, so etcd is no longer needed. To remove its container (the volume ${PROJECT_NAME}_etcd_data is kept):"
+  info "  docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} --profile kv-etcd rm -sf etcd"
 }
 
 # Update KEY=VALUE in .env in place (replacing an existing line or appending),
@@ -5303,8 +5394,10 @@ if $FLAG_ROTATE_SIGNING_SECRETS && ! $ENV_EXISTS; then
   die ".env not found. Signing-secret rotation requires an existing install."
 fi
 # What the install runs before this run touches .env: a start that changes no version keeps these images.
-_PRE_TAG=""; _PRE_IMAGE=""; _PRE_APP_PIN=""; _PRE_SANDBOX_PIN=""
+_PRE_TAG=""; _PRE_IMAGE=""; _PRE_APP_PIN=""; _PRE_SANDBOX_PIN=""; _PRE_KV=""; _PRE_PROFILES=""
 if $ENV_EXISTS; then
+  _PRE_KV="$(env_unquoted KV_STORE_TYPE)"
+  _PRE_PROFILES="$(env_unquoted COMPOSE_PROFILES)"
   _PRE_TAG="$(env_unquoted IMAGE_TAG)"
   _PRE_IMAGE="$(env_unquoted PIPESHUB_IMAGE)"
   _PRE_APP_PIN="$(env_unquoted PIPESHUB_APP_PINNED)"
@@ -5371,6 +5464,8 @@ fi
 if $ENGINES_ONLY && ! $FLAG_ADD_CLAUDE_CODE; then
   PROJECT_NAME="$(resolve_project_name)"
   repair_graph_store
+  etcd_copy_state
+  [[ "$ETCD_CAN_GO" != true ]] || say_etcd_can_go
 fi
 
 if $FLAG_ENABLE_ENGINES; then
@@ -5644,7 +5739,7 @@ if ! ${SKIP_WIZARD:-false}; then
   # The stores the install already names win over a volume left from an earlier choice: another store would start empty.
   case "$(saved_choice DATA_STORE)" in arangodb) DEFAULT_GRAPH="arango" ;; neo4j) DEFAULT_GRAPH="neo4j" ;; esac
   case "$(saved_choice MESSAGE_BROKER)" in redis) DEFAULT_BROKER="redis" ;; kafka) DEFAULT_BROKER="kafka" ;; esac
-  case "$(saved_choice KV_STORE_TYPE)" in redis) DEFAULT_KV="redis" ;; etcd) DEFAULT_KV="etcd" ;; esac
+  case "$(saved_choice KV_STORE_TYPE)" in [Rr][Ee][Dd][Ii][Ss]) DEFAULT_KV="redis" ;; [Ee][Tt][Cc][Dd]) DEFAULT_KV="etcd" ;; esac
 
   if [[ "$DEPLOY_TYPE" == "eval" && "$DEFAULT_GRAPH" != "neo4j" ]]; then
     warn "Eval requires Neo4j (search ACLs live in the graph). Using neo4j instead of $DEFAULT_GRAPH."
@@ -5821,6 +5916,9 @@ if ! ${SKIP_WIZARD:-false}; then
   if [[ "$SANDBOX_MODE" == broker ]]; then PROFILES+=("sandbox-broker"); fi
   # --reconfigure rebuilds the profiles from the choices above: the opt-in ones must survive it (the saved override needs them).
   while IFS= read -r _opt; do [[ -n "$_opt" ]] && PROFILES+=("$_opt"); done < <(opt_in_profiles)
+  # Written with KV_STORE_TYPE: a stop before the check further down must not leave a .env that starts on an empty Redis.
+  KV_STORE_TYPE="$KV_STORE" etcd_copy_state >/dev/null
+  [[ "$ETCD_COPY_PENDING" != true ]] || PROFILES+=("kv-etcd")
   COMPOSE_PROFILES="$(IFS=','; echo "${PROFILES[*]}")"
 
   # Without an .env a data volume of this project is another directory's install, or one whose .env was lost.
@@ -6662,6 +6760,7 @@ apply_ai_mode "$_ai_mode_env_existed"
 # this, reusing an .env written by an older installer (or hand-edited) can start
 # the app while leaving its graph DB / broker container down, so the health
 # check can never pass. Derive the correct set, fix it in memory, and persist it.
+etcd_copy_state
 _EXPECTED_PROFILES="$(derive_compose_profiles)"
 if [[ "${COMPOSE_PROFILES:-}" != "$_EXPECTED_PROFILES" ]]; then
   warn "COMPOSE_PROFILES in .env ('${COMPOSE_PROFILES:-}') does not match the configured services"
@@ -8778,6 +8877,12 @@ if ! $CONTAINER_HEALTHY && app_is_healthy; then CONTAINER_HEALTHY=true; fi
 
 # Erase the spinner line so the result prints cleanly.
 $_is_tty && printf "\r\033[K"
+
+# Said whether or not this start is healthy: the next run no longer has the profile to say it from. The copy is made as
+# the app starts, so the record can name Redis by now.
+if [[ "${ETCD_CAN_GO:-false}" == true ]] || { [[ "${ETCD_COPY_PENDING:-false}" == true && "$(recorded_kv_store)" == redis ]]; }; then
+  say_etcd_can_go
+fi
 
 if $CONTAINER_HEALTHY; then
   success "PipesHub services are healthy (ready in $(( SECONDS - START_TS ))s)."

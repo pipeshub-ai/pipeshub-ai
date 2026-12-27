@@ -44,6 +44,16 @@ q_step() { # args: step
   fi
   [[ "${Q_FAIL:-}" != "$1" ]] || exit 1
 }
+# An install on etcd: ETCD_VOL, its volume exists; STORE_RECORD, a file that stands for stores.record, in the app's
+# container or (NO_APP=1) on the data volume alone; COPIES=1, the start copies etcd and records redis.
+case "$*" in
+  "volume inspect "*_etcd_data) [[ -n "${ETCD_VOL:-}" ]]; exit ;;
+  "volume inspect "*_pipeshub_data) [[ -n "${STORE_RECORD:-}" ]]; exit ;;
+  "ps -aq "*service=pipeshub-ai*) [[ -z "${STORE_RECORD:-}" || -n "${NO_APP:-}" ]] || echo appid; exit 0 ;;
+  "cp appid:/data/pipeshub/stores.record "*) [[ -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
+  "run "*"/data/stores.record") cat "${STORE_RECORD:-/nonexistent}" 2>/dev/null; exit ;;
+esac
+if [[ -n "${COPIES:-}" && " $* " == *" up "* ]]; then printf 'format=1\nkey-value=redis\n' >"$STORE_RECORD"; fi
 if [[ -n "${QVOL:-}" ]]; then
   last="${!#}"
   case " $* " in
@@ -1037,6 +1047,130 @@ export HAVE="$kept_have"
 check_exact "killed at each write of .env: the old choice whole or the new one, also after a plain restart" "$bad" ""
 check_exact "and the upgrade that is not killed saves the new one" "$rc $(choice "$work")" "0 $new_choice"
 (( n > 1 )) && pass "the kill was reached" || fail "the kill was reached"
+
+echo "== An install that moves from etcd to Redis keeps etcd until the copy is recorded =="
+KEPT="graph-neo4j,kv-etcd,sandbox"
+etcd_install() { # args: name COMPOSE_PROFILES record(etcd|redis|none) [KV_STORE_TYPE]
+  work="$TMP_ROOT/etcd-$1"; new_install "$work"
+  sed "s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=$2|; s|^KV_STORE_TYPE=.*|KV_STORE_TYPE=${4:-redis}|" "$work/.env" >"$work/.env.t" && mv "$work/.env.t" "$work/.env"
+  record="$work/record"; [[ "$3" == none ]] || printf 'format=1\nkey-value=%s\n' "$3" >"$record"
+}
+profiles() { val "$work" COMPOSE_PROFILES; }
+has_etcd() { [[ ",$(profiles)," == *,kv-etcd,* ]] && echo yes || echo no; }
+on_etcd() { ETCD_VOL=1 STORE_RECORD="$record" HEALTHY=1 run_in "$work" "$@"; }
+
+etcd_install switched "$KEPT" etcd; on_etcd --upgrade --yes
+check_exact "switched in .env, record says etcd: etcd stays" "$rc $(has_etcd)" "0 yes"
+check "and it says why" "$out" "until PipesHub has copied them"
+refute "and not that it can go" "$out" "no longer needed"
+etcd_install norecord "$KEPT" none; on_etcd --upgrade --yes
+check_exact "no record yet, .env asked for etcd before: etcd stays" "$rc $(has_etcd)" "0 yes"
+etcd_install removed graph-neo4j,sandbox etcd; on_etcd --upgrade --yes
+check_exact "kv-etcd taken out by hand, record says etcd: it is put back" "$rc $(has_etcd)" "0 yes"
+etcd_install reconfigure "$KEPT" none etcd
+PIPESHUB_KV_STORE=redis on_etcd --reconfigure --yes
+check_exact "moved by --reconfigure: etcd stays" "$rc $(val "$work" KV_STORE_TYPE) $(has_etcd)" "0 redis yes"
+etcd_install copies "$KEPT" etcd; COPIES=1 on_etcd --upgrade --yes
+check "a copy made during the run: it says etcd can go" "$out" "no longer needed"
+check "and that the volume is kept" "$out" "pxh-day2-test_etcd_data is kept"
+on_etcd --upgrade --yes
+check_exact "and the next run drops the profile" "$rc $(has_etcd)" "0 no"
+etcd_install done "$KEPT" redis; on_etcd --upgrade --yes
+check_exact "record says redis: no etcd" "$rc $(has_etcd)" "0 no"
+check "and it says etcd can go" "$out" "no longer needed"
+refute "removing no volume" "$(cat "$DOCKER_LOG")" "volume rm"
+refute "and not taking volumes down" "$(cat "$DOCKER_LOG")" "down -v"
+etcd_install nocontainer "$KEPT" redis; NO_APP=1 on_etcd --upgrade --yes
+check_exact "no app container: the record is read from the volume" "$rc $(has_etcd)" "0 no"
+etcd_install printenv "$KEPT" etcd; on_etcd --print-env-only --yes
+check_exact "--print-env-only keeps etcd" "$rc $(has_etcd)" "0 yes"
+refute "and starts no container to read the record" "$(cat "$DOCKER_LOG")" "docker run"
+etcd_install leftover graph-neo4j,sandbox none; on_etcd --upgrade --yes
+check_exact "an etcd volume and no evidence: no etcd" "$rc $(has_etcd)" "0 no"
+check "but it is said" "$out" "There is an etcd volume"
+work="$TMP_ROOT/etcd-always-redis"; new_install "$work"; HEALTHY=1 run_in "$work" --upgrade --yes
+check_exact "always on Redis: no etcd" "$rc $(has_etcd)" "0 no"
+refute "and nothing said about it" "$out" "etcd volume"
+work="$TMP_ROOT/etcd-new"; new_install "$work"; rm "$work/.env"; HEALTHY=1 run_in "$work" --yes
+check_exact "a new install: no etcd" "$rc $(has_etcd)" "0 no"
+
+echo "-- the record read as the app reads it; anything unknown is no record --"
+for rec in 'key-value=etcd\r\n' 'key-value = etcd  \n' 'key-value=etc\n' 'key-value=a-newer-store\n' 'key-value=redis\nkey-value=etcd\n'; do
+  etcd_install badrec "$KEPT" none; printf "$rec" >"$record"; on_etcd --upgrade --yes
+  check_exact "record '${rec}': etcd stays" "$rc $(has_etcd)" "0 yes"
+  refute "record '${rec}': not said to be done with" "$out" "no longer needed"
+  rm -rf "${work:?}"
+done
+etcd_install pgrec "$KEPT" none; printf 'key-value=postgres\n' >"$record"; on_etcd --upgrade --yes
+check_exact "record says postgres: no etcd" "$rc $(has_etcd)" "0 no"
+etcd_install mixedcase "$KEPT" etcd Redis; on_etcd --upgrade --yes
+check_exact "KV_STORE_TYPE=Redis: etcd stays" "$rc $(has_etcd)" "0 yes"
+etcd_install etcdcase graph-neo4j,sandbox etcd Etcd; on_etcd --upgrade --yes
+check_exact "KV_STORE_TYPE=Etcd: etcd is started" "$rc $(has_etcd)" "0 yes"
+
+echo "-- a --reconfigure that stops after writing .env --"
+etcd_install stopped "$KEPT" none etcd; printf '%s\n' NEO4J_HEAP_INITIAL=8G NEO4J_HEAP_MAX=2G >>"$work/.env"
+PIPESHUB_KV_STORE=redis on_etcd --reconfigure --yes
+check "it stops after the write" "$rc $out" "must be <= NEO4J_HEAP_MAX"
+check_exact "and .env already keeps etcd" "$(val "$work" KV_STORE_TYPE) $(has_etcd)" "redis yes"
+etcd_install nopro graph-neo4j,sandbox none etcd
+PIPESHUB_KV_STORE=redis on_etcd --reconfigure --yes
+check_exact ".env said etcd without the profile: etcd stays" "$rc $(has_etcd)" "0 yes"
+
+echo "-- values in .env are never run --"
+etcd_install injected graph-neo4j,sandbox none; m="$work/ran"
+printf '%s\n' "ETCD_CAN_GO=\"touch $m.can\"" "ETCD_COPY_PENDING=\"touch $m.pending\"" "FLAG_NO_PULL=\"touch $m.flag\"" \
+  "_AT_EXIT=\"touch $m.exit\"" >>"$work/.env"
+on_etcd --rotate-signing-secrets --yes
+check_exact "nothing in .env was run" "$rc $(cd "$work" && ls ran.* 2>/dev/null | tr '\n' ' ')" "0 "
+etcd_install claimed graph-neo4j,sandbox none; echo 'ETCD_CAN_GO=true' >>"$work/.env"; on_etcd --rotate-signing-secrets --yes
+refute "ETCD_CAN_GO in .env says nothing" "$out" "no longer needed"
+
+echo "-- and said when the start is not healthy --"
+etcd_install unhealthy "$KEPT" redis; ETCD_VOL=1 STORE_RECORD="$record" HEALTHY="" HEALTH_WAIT_SECS=1 run_in "$work" --upgrade --yes
+check "unhealthy start: it still says etcd can go" "$out" "no longer needed"
+
+echo "-- reading the record starts nothing it should not --"
+etcd_install printvol "$KEPT" redis; NO_APP=1 on_etcd --print-env-only --yes
+refute "--print-env-only without an app container starts none" "$(cat "$DOCKER_LOG")" "docker run"
+etcd_install nopull "$KEPT" redis; NO_APP=1 on_etcd --upgrade --yes
+check "the record is read from the volume without pulling" "$(grep 'stores.record' "$DOCKER_LOG")" "--pull=never"
+
+echo "-- an engines-only change --"
+etcd_install engines "$KEPT" etcd; on_etcd --disable-engines --yes
+# The message is what shows etcd was looked at on this path, whose --enable-engines half saves COMPOSE_PROFILES.
+check_exact "it succeeds" "$rc" 0
+check "and still counts the settings as in etcd" "$out" "until PipesHub has copied them"
+check "without saying it starts etcd" "$out" "this run does not start"
+etcd_install engines-done "$KEPT" redis; on_etcd --disable-engines --yes
+check "an engines-only change: says etcd can go" "$rc $out" "no longer needed"
+
+echo "-- the installer's switches are not decided by .env --"
+switches="$(sed -n '/^_ENV_SWITCHES="/,/"$/p' "$INSTALLER" | tr -d '\\"' | sed 's/^_ENV_SWITCHES=//' | tr -s ' \n' '  ')"
+# What the script runs as a command (and also assigns true or false) or evals has to be in the list.
+runs="$(grep -vE '^[[:space:]]*#' "$INSTALLER" | grep -oE '(^[[:space:]]*|(\bif|\belif|\bwhile|\bthen|\belse|\bdo|!|&&|\|\||;|\{|\()[[:space:]]+(![[:space:]]+)?)\$\{?[A-Za-z_][A-Za-z0-9_]*(:-[a-z]*)?\}?([[:space:]]*(;|&&|\|\||\)|$))' | sed -E 's/.*\$\{?([A-Za-z_][A-Za-z0-9_]*).*/\1/' | sort -u)"
+bools="$(grep -oE '\b[A-Za-z_][A-Za-z0-9_]*=(true|false)\b' "$INSTALLER" | cut -d= -f1 | sort -u)"
+evals="$(grep -oE 'eval "\$[A-Za-z_][A-Za-z0-9_]*"' "$INSTALLER" | sed -E 's/.*\$([A-Za-z0-9_]+)"/\1/' | sort -u)"
+missing=""
+for n in $(comm -12 <(echo "$runs") <(echo "$bools")) $evals; do [[ " $switches " == *" $n "* ]] || missing+="$n "; done
+check_exact "every switch the script runs is kept from .env" "$missing" ""
+[[ " $switches " == *" FLAG_NO_PULL "* && " $switches " == *" _AT_EXIT "* ]] && pass "and the list is read" || fail "and the list is read"
+hostile() { local n; for n in $switches ETCD_CAN_GO _AT_EXIT FLAG_NO_PULL; do printf '%s="touch %s.%s"\n' "$n" "$m" "$n"; done; }
+ran() { (cd "$work" && ls ran.* 2>/dev/null | tr '\n' ' '); }
+for opt in --upgrade --reconfigure --rotate-signing-secrets --print-env-only --stop --uninstall --doctor --status --logs \
+    --support-bundle --enable-engines --disable-engines; do
+  etcd_install "switch$opt" "$KEPT" redis; m="$work/ran"; hostile >>"$work/.env"; on_etcd "$opt" --yes
+  check_exact "$opt: no value in .env is run" "$(ran)" ""
+done
+etcd_install switchbad "$KEPT" redis; m="$work/ran"; { hostile; echo 'not a line'; } >>"$work/.env"; on_etcd --upgrade --yes
+check_exact "a refused .env: nothing is run on the way out" "$rc $(ran)" "1 "
+etcd_install refs "$KEPT" redis
+printf '%s\n' '_BASE=/srv' 'MY_DIR=${_BASE}/data' 'READY=yes' 'MY_READY=${READY}' 'IS_X=1' 'MY_X="${IS_X}"' >>"$work/.env"
+on_etcd --upgrade --yes
+check_exact "a later line may use any name set above it" "$rc" 0
+etcd_install callerenv "$KEPT" redis; m="$work/ran"
+(for n in $switches; do [[ "$n" == _* ]] || export "$n=touch $m.$n"; done; export _AT_EXIT="touch $m.exit"; on_etcd --upgrade --yes)
+check_exact "nor is a value in the caller's environment run" "$(ran)" ""
 
 echo "== A rewrite of the image digests that fails leaves .env as it was =="
 fake="$TMP_ROOT/cut-awk"; mkdir -p "$fake"; printf '#!/bin/sh\necho "IMAGE_TAG=1.0.0"\nexit 2\n' >"$fake/awk"; chmod +x "$fake/awk"

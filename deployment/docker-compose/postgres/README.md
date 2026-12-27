@@ -45,6 +45,8 @@ Once an install holds an organisation, the app records which document store, gra
 
 A record that cannot be read is left as it is, logged, and not compared: check the store settings, delete the file, and the next start records them.
 
+While an install moves from etcd to Redis, `install.sh` keeps starting etcd (the `kv-etcd` profile) until the record says `redis`, then says etcd can go and keeps its volume; with `docker compose` alone, leave `kv-etcd` in `COMPOSE_PROFILES` until then.
+
 The record holds kinds only. It does not notice a move to another, empty server of the same kind, it is not kept by an install without a persistent data volume, and an install that changes stores before its first start on a release with the record is not checked.
 
 ### The copy made without the namespace
