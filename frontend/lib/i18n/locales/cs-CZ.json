@@ -983,6 +983,7 @@
       "notStarted": "Nezahájeno",
       "queued": "Ve frontě",
       "waitingForParsingCapacity": "Čeká se na kapacitu zpracování. Indexování pokračuje automaticky.",
+      "stoppedByAdmin": "Indexování tohoto souboru zastavil správce. Znovu ho spustíte přeindexováním; u souboru z repozitáře kódu je třeba přeindexovat celý repozitář.",
       "manualIndexing": "Ruční indexování",
       "empty": "Prázdné",
       "paused": "Pozastaveno",
@@ -5732,6 +5733,7 @@
             "not_found": "Už není členem.",
             "opted_out": "Nechce připomínky.",
             "recently_sent": "Během posledního dne už něco dostal(a).",
+            "outside_limit": "Omezení přístupu ke konektoru tuto osobu nezahrnuje.",
             "not_sent": "Nepodařilo se odeslat. Zkuste to později."
           },
           "inviteWho": "Pozvat {{name}}",
@@ -8730,6 +8732,7 @@
     "serverErrorDescription": "Server to nedokázal dokončit. Zkuste to za chvíli znovu. Pokud se to opakuje, kontaktujte správce pracovního prostoru.",
     "timedOutDescription": "Server odpovídal příliš dlouho. Zkuste to znovu.",
     "somethingWentWrongDescription": "Nepovedlo se to. Zkuste to znovu. Pokud se to opakuje, kontaktujte správce pracovního prostoru.",
+    "somethingWentWrongAdminDescription": "Nepovedlo se to. Zkuste to znovu. Pokud se to opakuje, zkontrolujte protokoly serveru.",
     "serverBusyDescription": "Chvíli počkejte a zkuste to znovu.",
     "withReference": "{{message}} Reference: {{requestId}}"
   },

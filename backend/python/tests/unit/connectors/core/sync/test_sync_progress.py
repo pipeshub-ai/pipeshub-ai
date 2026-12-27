@@ -614,9 +614,47 @@ async def test_a_limited_connector_is_announced_to_its_creator_only() -> None:
     """Nobody else can search it, so nobody else is told that it is searchable."""
     from app.connectors.core.sync.first_sync_watch import check_first_syncs
 
-    notifications = AsyncMock()
-    assert await check_first_syncs(_watch_provider(_ready_app(accessLimit="CREATOR"), {}), notifications, _LOG) == ["c1"]
-    assert notifications.publish_notification.await_args.kwargs["recipient_user_ids"] == ["u1"]
+    gp, notifications = _watch_provider(_ready_app(accessLimit="CREATOR"), {}), AsyncMock()
+    gp.get_user_by_user_id = AsyncMock(return_value={"_key": "key-1"})
+    gp.get_gated_apps = AsyncMock(return_value=[{"_key": "c1"}])
+    assert await check_first_syncs(gp, notifications, _LOG) == ["c1"]
+    sent = notifications.publish_notification.await_args.kwargs
+    assert sent["recipient_user_ids"] == ["u1"]
+    assert "1,200 items from Drive are now searchable" in sent["message"]
+    gp.get_user_by_user_id.assert_awaited_once_with("u1", raise_on_error=True, org_id="org-1")
+    gp.get_gated_apps.assert_awaited_once_with("key-1", "org-1")
+
+
+@pytest.mark.parametrize("broken", ["get_user_by_user_id", "get_gated_apps"])
+async def test_a_limited_connector_is_not_announced_while_its_creators_access_cannot_be_read(broken: str) -> None:
+    """A store that cannot answer is not a creator who cannot open it: the next check asks again."""
+    from app.connectors.core.sync.first_sync_watch import check_first_syncs
+
+    gp, notifications = _watch_provider(_ready_app(accessLimit="CREATOR"), {}), AsyncMock()
+    gp.get_user_by_user_id = AsyncMock(return_value={"_key": "key-1"})
+    gp.get_gated_apps = AsyncMock(return_value=[{"_key": "c1"}])
+    # As the stores do: the soft reads answer nothing on a failure, the strict ones raise.
+    gp.get_app_creator_user = AsyncMock(return_value=None)
+    gp.get_user_apps = AsyncMock(return_value=[])
+    getattr(gp, broken).side_effect = RuntimeError("the store is down")
+    assert await check_first_syncs(gp, notifications, _LOG) == []
+    gp.update_node_fields_if_match.assert_not_awaited()
+    notifications.publish_notification.assert_not_awaited()
+
+
+@pytest.mark.parametrize("creator", [{"_key": "key-1"}, None])
+async def test_a_limited_connector_its_creator_cannot_open_is_not_called_searchable(creator: dict | None) -> None:
+    """First synced without a licence: no one was linked, so the content is hidden from the creator too."""
+    from app.connectors.core.sync.first_sync_watch import check_first_syncs
+
+    gp, notifications = _watch_provider(_ready_app(accessLimit="CREATOR"), {}), AsyncMock()
+    gp.get_user_by_user_id = AsyncMock(return_value=creator)
+    gp.get_gated_apps = AsyncMock(return_value=[{"_key": "another"}])
+    assert await check_first_syncs(gp, notifications, _LOG) == ["c1"]
+    sent = notifications.publish_notification.await_args.kwargs
+    assert "searchable" not in sent["message"]
+    assert "license key" in sent["message"]
+    assert sent["payload"]["searchable"] == 0
 
 
 async def test_the_watch_reads_each_org_under_that_org() -> None:

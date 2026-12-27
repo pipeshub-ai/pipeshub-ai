@@ -228,6 +228,17 @@ describe('agent-harness: turn labels (P2.5a)', () => {
     ).to.equal(false);
   });
 
+  it('an event whose type names what every object inherits takes nothing in, and is read without throwing', () => {
+    const page = ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf'].map((type) => ({
+      type,
+      data: { slots: { 'pre_run.goal': {} }, inputs: [{}], status: 'error', provider: 'anthropic' },
+      writer: 'worker' as const,
+      runId: 'run-1',
+      attemptId: 'att-a',
+    }));
+    expect(new AttemptMarks().note(page).lacking).to.equal(false);
+  });
+
   it('a call that failed without a record of it, whoever wrote its ending; the record or the refusal may be on a later page', () => {
     type Event = Parameters<AttemptMarks['note']>[0][number];
     const by = (type: string, data: object = {}, writer: 'worker' | 'node' = 'worker', runId = 'run-1') =>

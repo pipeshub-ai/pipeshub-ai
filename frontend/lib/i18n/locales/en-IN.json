@@ -935,6 +935,7 @@
       "notStarted": "Not started",
       "queued": "Queued",
       "waitingForParsingCapacity": "Waiting for parsing capacity. Indexing continues automatically.",
+      "stoppedByAdmin": "Indexing of this file was stopped by an administrator. Reindex it to start again; a file of a code repository starts again when the whole repository is reindexed.",
       "manualIndexing": "Manual indexing",
       "empty": "Empty",
       "paused": "Paused",
@@ -5460,6 +5461,7 @@
             "not_found": "No longer a member.",
             "opted_out": "Asked not to be reminded.",
             "recently_sent": "Already sent something in the last day.",
+            "outside_limit": "The connector's access limit doesn't include them.",
             "not_sent": "Could not be sent. Try again later."
           },
           "inviteWho": "Invite {{name}}",
@@ -8819,6 +8821,7 @@
     "serverErrorDescription": "The server couldn't finish this. Try again in a moment. If it keeps happening, contact your workspace admin.",
     "timedOutDescription": "The server took too long to respond. Try again.",
     "somethingWentWrongDescription": "That didn't work. Try again. If it keeps happening, contact your workspace admin.",
+    "somethingWentWrongAdminDescription": "That didn't work. Try again. If it keeps happening, check the server logs.",
     "serverBusyDescription": "Wait a moment, then try again.",
     "withReference": "{{message}} Reference: {{requestId}}"
   },

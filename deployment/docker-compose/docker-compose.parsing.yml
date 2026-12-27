@@ -78,6 +78,7 @@ services:
       # Blank: 300 s for a shadow run, 600 s for a hybrid parse.
       - PDF_TABLE_MODEL_DOC_SECONDS=${PDF_TABLE_MODEL_DOC_SECONDS:-}
       - PIPESHUB_TABLE_SPOOL_DIR=${PIPESHUB_TABLE_SPOOL_DIR:-}
+      - INDEX_MAX_REMOTE_IMAGES=${INDEX_MAX_REMOTE_IMAGES:-}
       # Model credentials and endpoints the parser may need when a saved model configuration omits them
       # (OCR and table summaries run here): the same values as the app.
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}

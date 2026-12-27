@@ -34,7 +34,7 @@ from app.modules.retrieval.record_query.engine import (
 from app.modules.retrieval.record_query.evaluate import (
     EDGE_ENTITY_TYPES,
     ROLE_CARRIERS,
-    evaluate_all,
+    settle,
 )
 from app.modules.retrieval.record_query.model import (
     EntityCondition,
@@ -214,7 +214,7 @@ async def reconcile(
         if row.get("virtualRecordId") and str(row["virtualRecordId"]) in result.matched_virtual_ids:
             continue  # another copy of a record already counted
         pairs = carriers.get(str(row.get("connectorId") or ""))
-        verdict = evaluate_all(resolved.where, {**row, ROLE_CARRIERS: pairs} if pairs is not None else row, recall=True)
+        verdict = settle(resolved.where, {**row, ROLE_CARRIERS: pairs} if pairs is not None else row, recall=True)
         if verdict.value is False:
             continue
         kept_row = row if people_and_companies else {k: v for k, v in row.items() if k not in ("people", "organizations")}

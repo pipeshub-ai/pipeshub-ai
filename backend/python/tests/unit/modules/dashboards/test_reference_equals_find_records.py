@@ -70,6 +70,9 @@ async def _compare(case: t.Case, monkeypatch: pytest.MonkeyPatch) -> None:
             assert result.value == (None if measured is None else pytest.approx(measured)), where
 
         assert result.unjudged == len(undecided), where
+        # Told under each condition they are open for: a record may be under several, and is under one at least.
+        by_condition = result.unknown.values()
+        assert max(by_condition, default=0) <= len(undecided) <= sum(by_condition), where
         # Of a ticket only the state category can be unsaid, when its status maps to none.
         assert ("No state category: " in text) == any(r.kind == "TICKET" for r in undecided), f"{where}\n{text}"
         assert f"Total: {result.total} matching records you can open (" in text, f"{where}\n{text}"

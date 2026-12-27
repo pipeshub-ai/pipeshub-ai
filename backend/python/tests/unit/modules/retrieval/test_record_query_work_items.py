@@ -25,12 +25,16 @@ from app.modules.retrieval.record_fields import (
 )
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.evaluate import (
+    NOT_KEPT,
+    VALUE_UNKNOWN,
+    WITHOUT_VALUE,
     aggregate_value,
     evaluate_all,
     field_value,
     groups,
     may_be_in_another_group,
     other_group,
+    settle,
     tally,
     unassigned,
 )
@@ -191,9 +195,9 @@ def test_grouping_by_a_list_field_counts_a_record_under_each_value_and_lists_the
             _file("f")]
     query = q(group_by={"field": "release"})
     assert [(g.key, g.count) for g in groups(query, rows)] == [("2.0", 2), ("2.1", 1)]
-    # The file carries no release either.
-    assert [(g.label, g.count) for g in unassigned(query, rows)] == [("(no release)", 2),
-                                                                     ("unknown (release not stored)", 1)]
+    # We keep no release of a file, which is not to say that it has none.
+    assert [(g.label, g.count) for g in unassigned(query, rows)] == [
+        ("(no release)", 1), ("(no release kept)", 1), ("unknown (release not stored)", 1)]
 
 
 def test_points_total_and_filter_like_any_number() -> None:
@@ -221,8 +225,8 @@ def test_a_status_that_maps_to_no_state_category_is_unknown_and_counted_by_its_r
     rows = [*triage, _item("done", status="DONE", source_status="Done", category="done"), _file("f")]
     found = tally(q(where=[{"field": "state_category", "in": ["done"]}]), rows)
     assert [r["_key"] for r in found.matched] == ["done"]
-    assert found.unknown == {"state_category": 4}
-    assert found.no_state_category == {"Ready for triage": 3}  # the file has no state category
+    assert (found.unknown, found.unjudged) == ({"state_category": 3}, 3)
+    assert found.no_state_category == {"Ready for triage": 3} and found.never_carried == {"state_category": 1}  # the file
 
 
 def test_projects_have_state_categories_and_their_own_fields_and_tickets_do_not() -> None:
@@ -232,9 +236,11 @@ def test_projects_have_state_categories_and_their_own_fields_and_tickets_do_not(
     assert _verdict({"field": "progress", "to": 0.5}, project) is True
     assert _verdict({"field": "target_date", "from": "2026-06-01", "to": "2026-06-30"}, project) is True
     assert _verdict({"field": "project_status", "in": ["started"]}, project) is True
-    # A field of another record type is a miss; a list written only by newer writers stays unknown.
+    # A field of another record type is a miss; a list we do not keep for a project puts it outside, with and without a negation.
     assert _verdict({"field": "health", "in": ["AT_RISK"]}, ticket) is False
-    assert _verdict({"field": "release", "in": ["2.0"]}, project) is None
+    for release in ({"field": "release", "in": ["2.0"]}, {"not": {"field": "release", "in": ["2.0"]}}):
+        found = tally(q(where=[release]), [project])
+        assert (found.matched, found.unknown, found.never_carried) == ([], {}, {"release": 1})
     assert _verdict({"field": "status", "in": ["OPEN"]}, project) is False
     # A project's status names no state category: without its own, it has none.
     assert field_value(_project("q", category=None, status="DONE"), "state_category") is None
@@ -322,23 +328,37 @@ def test_a_pull_request_is_a_work_item_with_a_state_category() -> None:
 @pytest.mark.parametrize("name", [*LIST_FIELDS, "state_category"])
 def test_a_match_that_is_no_ticket_is_told_as_a_record_without_the_value(name: str) -> None:
     unwritten = {**_item("not written yet"), "ticket": None}
-    rows = [_file("file"), {**_file("page"), "recordType": "CONFLUENCE_PAGE"}, {**_file("deal"), "recordType": "DEAL"}, unwritten]
+    rows = [_file("file"), {**_file("page"), "recordType": "CONFLUENCE_PAGE"}, {**_file("table"), "recordType": "SQL_TABLE"}, unwritten]
     told = [(g.label, g.count) for g in unassigned(q(group_by={"field": name}), rows)]
-    # Only the ticket whose own fields are not written may have a value.
-    assert told == [(f"(no {name})", 3), (f"unknown ({name} not stored)", 1)]
+    # Only the ticket whose own fields are not written may have a value here.
+    assert told == [(f"(no {name} kept)", 3), (f"unknown ({name} not stored)", 1)]
+
+
+@pytest.mark.parametrize(("name", "kind"), [("labels", "MAIL"), ("labels", "PULL_REQUEST"), ("state_category", "DEAL"),
+                                           ("state_category", "COMMENT"), ("release", None)])
+def test_a_value_stored_and_not_read_is_not_said_to_be_not_stored(name: str, kind: str | None) -> None:
+    other = {**_file("other"), "recordType": kind}
+    unwritten = {**_item("not written yet"), "ticket": None}
+    assert _told(name, unwritten) == [(f"unknown ({name} not stored)", 1)]
+    for rows in ([other], [unwritten, other]):
+        assert _told(name, *rows) == [(f"unknown ({name} not stored or not read)", len(rows))]
 
 
 def test_a_grouping_by_state_category_tells_a_status_of_none_apart_from_a_file() -> None:
     rows = [_item("a"), _item("b", status="UNKNOWN", source_status="Parked", legacy=True), _file("f"), _file("g")]
     assert [(g.label, g.count) for g in unassigned(q(group_by={"field": "state_category"}), rows)] == [
-        ("no state category: status 'Parked'", 1), ("(no state_category)", 2),
+        ("no state category: status 'Parked'", 1), ("(no state_category kept)", 2),
     ]
 
 
-# Every type a record can have, and the node its connector writes for it: written down here, so a type the registry leaves
-# out (TASK) is in the generated records all the same.
+# Every type a record can have, one the product does not know and none, and the node its connector writes for it: written
+# down here, so a type the registry leaves out (TASK) is in the generated records all the same.
+_TYPES = [*(t.value for t in RecordType), "A_NEW_TYPE", None]
 _NODES = {RecordType.TICKET: "ticket", RecordType.CASE: "ticket", RecordType.TASK: "ticket", RecordType.PROJECT: "project",
           RecordType.RELEASE: "project", RecordType.ITERATION: "project", RecordType.DEAL: "deal", RecordType.PULL_REQUEST: "pullRequest"}
+# Types whose connectors store something like the field that the query does not read, and those that say nothing.
+_NOT_READ = {"labels": {"PULL_REQUEST", "MAIL", "GROUP_MAIL"}, "state_category": {"DEAL", "COMMENT", "INLINE_COMMENT"}}
+_NOT_SAID = {"OTHERS", "A_NEW_TYPE", None}
 _SINGLE = [{"field": f.name} for f in FIELDS.values()
            if (f.kind in (FieldKind.VALUE, FieldKind.TEXT) or f.store is Store.PARENT) and not f.multi]
 _MONTHS = [{"month": f.name} for f in FIELDS.values() if f.kind is FieldKind.DATE]
@@ -348,7 +368,7 @@ _SEVERAL = [*({"field": name} for name in LIST_FIELDS), *({"person_role": r} for
 
 def _any_row(rng: random.Random, i: int) -> dict[str, Any]:
     """A record of any type: its type's node written or not, and any of its values there, empty or never stored."""
-    record_type = rng.choice(list(RecordType))
+    record_type = rng.choice(_TYPES)
 
     def value(*values: object) -> object:
         return rng.choice([None, *values])
@@ -368,7 +388,7 @@ def _any_row(rng: random.Random, i: int) -> dict[str, Any]:
         "pullRequest": {"status": value("merged", "odd"), "stateCategory": value("done")},
     }
     row: dict[str, Any] = {
-        "_key": f"r{i}", "recordType": record_type.value, "connectorName": rng.choice(["JIRA", "DRIVE"]),
+        "_key": f"r{i}", "recordType": record_type, "connectorName": rng.choice(["JIRA", "DRIVE"]),
         "createdAt": value(MAR_1 - rng.randrange(900) * day), "updatedAt": MAR_1, "parent": value("p1", "p2"),
         "extractionStatus": rng.choice(["COMPLETED", "FAILED", "NOT_STARTED"]), "contentState": value("current", "archived"),
         **dict.fromkeys(nodes),
@@ -382,8 +402,11 @@ def _any_row(rng: random.Random, i: int) -> dict[str, Any]:
 
 
 def _not_known(row: dict[str, Any], name: str) -> bool:
-    """A record that carries ``name`` by its type, and nothing says which value: its node is not written, or holds none."""
-    node = _NODES.get(RecordType(row["recordType"]))
+    """A record nothing says the value of ``name`` for: its type carries it and its node is not written or holds none, or
+    what is stored is not read, or nothing says what the record is."""
+    if row["recordType"] in _NOT_SAID or row["recordType"] in _NOT_READ.get(name, ()):
+        return True
+    node = _NODES.get(row["recordType"])
     if name == "state_category":
         return node in ("ticket", "project", "pullRequest") and (row[node] is None or field_value(row, name) is None)
     return node == "ticket" and (row[node] is None or row[node][FIELDS[name].property] is None)
@@ -445,19 +468,41 @@ def test_a_task_is_no_member_of_the_work_family() -> None:
     assert "TASK" not in WORK_ITEM_TYPES | WORK_TYPES
 
 
-@pytest.mark.parametrize("record_type", ["MAIL", "MESSAGE", "MEETING", "PRODUCT", "OTHERS", None])
-def test_a_match_of_a_type_the_registry_does_not_list_is_told(record_type: str | None) -> None:
-    row = {**_file("other"), "recordType": record_type}
-    assert _told("labels", row) == [("(no labels)", 1)]
-    assert _told("state_category", row) == [("(no state_category)", 1)]
-
-
 def test_the_lines_of_matches_in_no_group_have_keys_and_sums_of_their_own() -> None:
     none, unread = _item("none", labels=[], points=2), _item("unread", points=3)
     unread["ticket"]["labels"] = None
     lines = unassigned(q(group_by={"field": "labels"}, aggregate={"op": "sum", "field": "points"}), [none, unread])
     assert [g.value for g in lines] == [2, 3]
     assert len({g.key for g in lines}) == 2
+
+
+def test_a_ticket_labelled_as_a_line_without_a_value_is_keyed_apart_from_it() -> None:
+    legacy = _item("legacy", legacy=True)
+    legacy["ticket"]["labels"] = None
+    query = q(group_by={"field": "labels"})
+    apart = [g.key for g in unassigned(query, [_item("a"), legacy])]
+    rows = [_item("a"), legacy, _item("b", labels=["none", "unknown", *apart])]
+    shown, lines = groups(query, rows), unassigned(query, rows)
+    assert sorted(g.label for g in shown) == sorted(["none", "unknown", *apart])
+    assert [(g.label, g.count) for g in lines] == [("(no labels)", 1), ("unknown (labels not stored)", 1)]
+    assert len({g.key for g in [*shown, *lines]}) == 6
+    # The key of any value a source stores is the value, which a condition takes.
+    assert {"none", "unknown"} <= {g.key for g in shown}
+
+
+def test_the_keys_of_the_lines_without_a_value_stay_apart_when_trimmed() -> None:
+    legacy = _item("legacy", legacy=True)
+    legacy["ticket"]["labels"] = None
+    query = q(group_by={"field": "labels"})
+    apart = (WITHOUT_VALUE, NOT_KEPT, VALUE_UNKNOWN)
+    labels = ["none", " none", "unknown ", *(blank + key for blank in ("", " ") for key in apart)]
+    rows = [_item("a"), legacy, _file("f"), *(_item(f"r{i}", labels=[label]) for i, label in enumerate(labels))]
+    assert [g.key for g in unassigned(query, rows)] == list(apart)
+    assert [k.strip() for k in apart] == list(apart)
+    # Every key a label gets, as it is and trimmed, is none of the three.
+    keys = [g.key for g in groups(query, rows)]
+    assert len(set(keys)) == len(labels)
+    assert not {k.strip() for k in keys} & set(apart)
 
 
 def test_only_matches_are_told_as_without_a_value() -> None:
@@ -480,7 +525,7 @@ def test_a_record_is_counted_once_however_many_conditions_could_not_judge_it() -
 
     assert said([one], [legacy, other]) == ({"release": 1}, 1)
     assert said([{"any_of": [one, two]}], [legacy, other]) == ({"release": 1, "iteration": 1}, 1)
-    assert said([one, two], [legacy, _item("c", legacy=True), _file("f")]) == ({"release": 3, "iteration": 3}, 3)
+    assert said([one, two], [legacy, _item("c", legacy=True), _file("f")]) == ({"release": 2, "iteration": 2}, 2)
     # Judged by one condition is judged; without a condition there is nothing to judge.
     assert said([one, {"field": "labels", "in": ["x"]}], [legacy, other]) == ({}, 0)
     assert said([], [legacy, other]) == ({}, 0)
@@ -495,7 +540,7 @@ def test_the_number_of_unjudged_records_lies_between_the_largest_reason_and_thei
                              rng.sample(["labels", "release", "state_category", "component"], 2)]}]
         query = q(where=where)
         result = engine._result(query, rows, approximate=False, app_names={})
-        assert result.unjudged == sum(evaluate_all(query.where, r).value is None for r in rows)
+        assert result.unjudged == sum(settle(query.where, r).value is None for r in rows)
         assert max(result.unknown.values(), default=0) <= result.unjudged <= sum(result.unknown.values())
         seen[result.unjudged < sum(result.unknown.values())] += 1
     assert seen[True] and seen[False]

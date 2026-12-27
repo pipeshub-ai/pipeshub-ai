@@ -2940,7 +2940,7 @@ CONVERTIBLE_UPLOAD_EXTENSIONS = frozenset(
 _CONVERT_CHUNK_BYTES = 16 * 1024 * 1024
 
 CONVERT_BUFFER_PATH = "/api/v1/record/buffer/convert"
-# The largest file converted for a preview; the request itself is refused a little above it, before it is stored.
+# The largest file converted for a preview, uploaded or a record's; an upload's request itself is refused a little above it, before it is stored.
 CONVERT_MAX_UPLOAD_BYTES = env_int("CONVERT_MAX_UPLOAD_MB", 200) * 1024 * 1024
 
 # Seconds to allow a single LibreOffice conversion before giving up. Env-configurable
@@ -2949,6 +2949,14 @@ try:
     CONVERT_PDF_TIMEOUT_SECONDS = float(os.getenv("CONVERT_PDF_TIMEOUT_SECONDS", "60"))
 except ValueError:
     CONVERT_PDF_TIMEOUT_SECONDS = 60.0
+
+
+def _refuse_over_conversion_limit(size: int) -> None:
+    if size > CONVERT_MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
+            detail=f"The file is larger than {CONVERT_MAX_UPLOAD_BYTES // (1024 * 1024)} MB, the most that is converted.",
+        )
 
 
 @router.post(CONVERT_BUFFER_PATH, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
@@ -2984,11 +2992,7 @@ async def get_record_stream(request: Request, file: UploadFile = File(...)) -> S
                 with open(ppt_path, "wb") as f:
                     while chunk := await file.read(_CONVERT_CHUNK_BYTES):
                         size += len(chunk)
-                        if size > CONVERT_MAX_UPLOAD_BYTES:
-                            raise HTTPException(
-                                status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
-                                detail=f"The file is larger than {CONVERT_MAX_UPLOAD_BYTES // (1024 * 1024)} MB, the most that is converted.",
-                            )
+                        _refuse_over_conversion_limit(size)
                         await asyncio.to_thread(f.write, chunk)
 
                 # A per-request profile stops concurrent conversions from colliding on
@@ -3078,9 +3082,21 @@ async def convert_buffer_to_pdf_stream(
 
         # Write buffer content to temporary file
         with open(temp_file_path, "wb") as f:
+            size = 0
+
+            async def write(chunk: bytes) -> None:
+                nonlocal size
+                size += len(chunk)
+                _refuse_over_conversion_limit(size)
+                await asyncio.to_thread(f.write, chunk)
+
             if isinstance(buffer, StreamingResponse):
-                async for chunk in buffer.body_iterator:
-                    await asyncio.to_thread(f.write, chunk)
+                try:
+                    async for chunk in buffer.body_iterator:
+                        await write(chunk)
+                except HTTPException:
+                    await _discard(buffer)  # the rest of a file over the limit is not downloaded
+                    raise
             elif isinstance(buffer, Response):
                 body_content = buffer.body
                 if not body_content:
@@ -3096,15 +3112,15 @@ async def convert_buffer_to_pdf_stream(
                         status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                         detail=action_failed("open this file")
                     )
-                await asyncio.to_thread(f.write, body_content)
+                await write(body_content)
             elif hasattr(buffer, 'read'):
                 while True:
                     chunk = await asyncio.to_thread(buffer.read, 8192)
                     if not chunk:
                         break
-                    await asyncio.to_thread(f.write, chunk)
+                    await write(chunk)
             elif isinstance(buffer, bytes):
-                await asyncio.to_thread(f.write, buffer)
+                await write(buffer)
             else:
                 logger.error("record_preview_conversion.bad_buffer record_id=%s buffer_type=%s", record_id, type(buffer).__name__)
                 raise HTTPException(
