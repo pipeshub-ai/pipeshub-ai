@@ -444,14 +444,14 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         process.env.PYTHONPATH = backend;
         const rt = { cfg: { migrateCommand: `${python} -m db.migrate`, pgMigrateUrl: cluster.url(clean, 'pipeshub_migrate') } } as never;
         const tables = async (): Promise<string[]> =>
-          (await cluster.admin((c) => c.query("SELECT n.nspname || '.' || c.relname AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname IN ('identity','conversation','content','oauth','platform','integrations') ORDER BY 1"), clean)).rows.map((r: { t: string }) => r.t);
+          (await cluster.admin((c) => c.query("SELECT n.nspname || '.' || c.relname AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname IN ('identity','conversation','content','dashboards','oauth','platform','integrations') ORDER BY 1"), clean)).rows.map((r: { t: string }) => r.t);
         try {
           expect(await tables()).to.deep.equal([]);
           // the surface check wants the import login shut, as it is outside a move
           await cluster.admin((c) => c.query('ALTER ROLE pipeshub_import NOLOGIN'));
           expect(await runMigrateJob(rt, log)).to.equal(true);
           const built = await tables();
-          for (const t of ['identity.users', 'identity.user_credentials', 'conversation.chat_sessions', 'content.documents', 'oauth.apps', 'platform.outbox', 'integrations.slack_threads'])
+          for (const t of ['identity.users', 'identity.user_credentials', 'conversation.chat_sessions', 'content.documents', 'dashboards.dashboards', 'oauth.apps', 'platform.outbox', 'integrations.slack_threads'])
             expect(built, t).to.include(t);
           expect(await runMigrateJob(rt, log), 'a second run').to.equal(true);
           expect(await tables()).to.deep.equal(built);

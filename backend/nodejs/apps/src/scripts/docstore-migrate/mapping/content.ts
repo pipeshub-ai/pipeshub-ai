@@ -1,5 +1,5 @@
 /**
- * Verifier mappings for documents, projects, notifications, the outbox, the mail log, connector settings, OAuth apps and tokens,
+ * Verifier mappings for documents, projects, dashboards, notifications, the outbox, the mail log, connector settings, OAuth apps and tokens,
  * delegations and Slack links. Written from the Mongoose schemas and the tables; nothing here imports a repository.
  */
 import {
@@ -822,11 +822,88 @@ const prompts: CollectionMapping = {
   derived: [],
 };
 
+const savedBy: FieldMap = {
+  col: 'saved_by',
+  path: 'savedBy',
+  type: 'oid',
+  presence: 'null',
+};
+const savedAt: FieldMap = { col: 'saved_at', path: 'savedAt', type: 'date' };
+
+const dashboards: CollectionMapping = {
+  collection: 'dashboards',
+  repository: 'dashboard',
+  table: 'dashboards.dashboards',
+  idCol: 'id',
+  orgPath: 'orgId',
+  orgCol: 'org_id',
+  fields: [
+    ORG,
+    { col: 'owner_user_id', path: 'ownerUserId', type: 'oid' },
+    { col: 'version', path: 'version', type: 'int' },
+    { col: 'share_revision', path: 'shareRevision', type: 'int' },
+    { col: 'next_tile', path: 'nextTile', type: 'int' },
+    { col: 'definition', path: 'definition', type: 'json' },
+    savedBy,
+    savedAt,
+    { col: 'repeat_key', path: 'repeatKey', type: 'text' },
+    { col: 'repeat_digest', path: 'repeatDigest', type: 'text' },
+    { col: 'place', path: 'place', type: 'int' },
+    { col: 'created_at', path: 'createdAt', type: 'date' },
+  ],
+  children: [
+    {
+      table: 'dashboards.dashboard_versions',
+      parentCol: 'dashboard_id',
+      path: 'versions',
+      orderCol: 'version',
+      fields: [
+        { col: 'version', path: 'version', type: 'int' },
+        { col: 'definition', path: 'definition', type: 'json' },
+        savedBy,
+        savedAt,
+      ],
+      derived: ['org_id'],
+    },
+    {
+      table: 'dashboards.dashboard_shares',
+      parentCol: 'dashboard_id',
+      path: 'shares',
+      orderCol: 'pos',
+      fields: [
+        { col: 'principal_type', path: 'principalType', type: 'text' },
+        { col: 'principal_id', path: 'principalId', type: 'text' },
+        {
+          col: 'shared_by',
+          path: 'sharedBy',
+          type: 'oid',
+          presence: 'null',
+        },
+        { col: 'shared_at', path: 'sharedAt', type: 'date' },
+      ],
+      derived: ['org_id'],
+    },
+    {
+      table: 'dashboards.dashboard_hand_overs',
+      parentCol: 'dashboard_id',
+      path: 'handOvers',
+      orderCol: 'pos',
+      fields: [
+        { col: 'user_id', path: 'userId', type: 'oid' },
+        { col: 'at', path: 'at', type: 'date' },
+      ],
+      derived: ['org_id'],
+    },
+  ],
+  derived: [],
+};
+
 /** Parents before children: apps before their tokens and codes; Slack links after the chat sessions they continue and the users they name (copied earlier). */
 const LISTED: CollectionMapping[] = [
   documents,
   projects,
   prompts,
+  dashboards,
   notifications,
   outbox,
   mailInfo,

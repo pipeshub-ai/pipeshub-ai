@@ -135,6 +135,11 @@ describe('shadow reads (DOC_STORE=shadow)', () => {
     expect(counts['connectors-config:diff']).to.equal(1);
   });
 
+  it('the reads of dashboards that are not named like one are reads', () => {
+    for (const read of ['history', 'readersOf']) expect(isReadMethod(read), read).to.equal(true);
+    for (const write of ['create', 'saveVersion', 'setShares', 'unshareAll', 'remove', 'handOver', 'giveBack', 'erasePerson']) expect(isReadMethod(write), write).to.equal(false);
+  });
+
   it('every repository method that looks like a read is classified (a new one must be added to the list or named so it is not one)', () => {
     const root = join(__dirname, '../../../src/libs/repositories');
     const looksRead = /^(find|get|list|count|exists?|search|lookup|has|resolve|read|fetch|load|query|check|select|stats|page)/;

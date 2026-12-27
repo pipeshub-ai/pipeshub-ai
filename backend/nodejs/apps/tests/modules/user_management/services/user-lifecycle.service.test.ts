@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
+import { setDashboardRepository } from '../../../../src/libs/repositories/dashboard';
 import { setDelegationRepository } from '../../../../src/libs/repositories/delegation';
 import { setGroupRepository } from '../../../../src/libs/repositories/group';
 import { setOAuthAppRepository } from '../../../../src/libs/repositories/oauth-app';
@@ -9,14 +10,18 @@ import { getProjectRepository, setProjectRepository } from '../../../../src/libs
 import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
 import type { Tx } from '../../../../src/libs/repositories/uow';
 import { getUserRepository, setUserRepository, type HeirProjectRole, type UserDto, type UserPurgeState } from '../../../../src/libs/repositories/user';
+import { noDashboards } from '../../../helpers/no-dashboards';
 import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { currentOrgContext, getCurrentOrgId } from '../../../../src/libs/context/orgContext';
+import * as auditService from '../../../../src/libs/services/audit';
 import { Logger } from '../../../../src/libs/services/logger.service';
 import {
   deactivateUser,
+  giveBackDashboards,
   giveBackProjects,
+  handOverDashboards,
   handOverProjects,
   leaveGroups,
   leaveProjects,
@@ -88,6 +93,7 @@ function install(admins: Array<Partial<UserDto> & { _id: string }>) {
       return 1;
     },
   } as never);
+  setDashboardRepository(noDashboards({ readersOf: async () => ['r1'], handOver: async (_o, from, to, which) => (calls.push(`dashboards ${from}->${to}:${which === 'all' ? which : `read by ${which.readBy.join()}`}`), 0) }));
   setConversationRepository({
     unlinkTakenFrom: async (_o: string, user: string, projectId: string) => {
       calls.push(`chats taken from ${user} out of ${projectId}`);
@@ -118,6 +124,7 @@ function install(admins: Array<Partial<UserDto> & { _id: string }>) {
 describe('user lifecycle service', () => {
   afterEach(() => {
     setUserRepository();
+    setDashboardRepository();
     setOAuthTokenRepository();
     setOAuthAppRepository();
     setDelegationRepository();
@@ -350,6 +357,7 @@ describe('user lifecycle service', () => {
       `chats of ${U} closed:p-private`,
       `linked ${ORG}:p-private,p-team,p-org`,
       `projects->${A1}`,
+      `dashboards ${U}->${A1}:all`,
     ]);
   });
 
@@ -365,14 +373,14 @@ describe('user lifecycle service', () => {
     const { heirUserId } = await deactivateUser(ORG, U, { actorUserId: null, reason: 'delete' });
     expect(heirUserId).to.equal(A1);
     expect(calls.filter((c) => c.includes('@'))).to.deep.equal([`tokens@${ORG}`, `agentRegistrations@${ORG}`, `codes@${ORG}`]);
-    expect(calls.at(-1)).to.equal(`projects->${A1}`);
+    expect(calls.slice(-2)).to.deep.equal([`projects->${A1}`, `dashboards ${U}->${A1}:all`]);
   });
 
-  it('deactivateUser delete with deleteData hands over only the projects someone else reaches', async () => {
+  it('deactivateUser delete with deleteData hands over only the projects and dashboards someone else reaches', async () => {
     const calls = install([{ _id: A1, createdAt: new Date(1) }]);
     const { handedOverProjects } = await deactivateUser(ORG, U, { actorUserId: A1, reason: 'delete', deleteData: true });
     expect(handedOverProjects).to.deep.equal(['p-team', 'p-org']);
-    expect(calls.at(-1)).to.equal(`projects ${U}->${A1}:p-team,p-org`);
+    expect(calls.slice(-2)).to.deep.equal([`projects ${U}->${A1}:p-team,p-org`, `dashboards ${U}->${A1}:read by `]);
   });
 
   it('settleProjectsForDataDelete hands the shared projects to the heir and deletes the private ones', async () => {
@@ -833,6 +841,35 @@ describe('user lifecycle service', () => {
     }
   });
 
+  it('a hand-over and a give-back of dashboards each leave one audit line with the person and how many, none for none', async () => {
+    const written = sinon.stub(auditService, 'audit');
+    const removed = { _id: U, orgId: ORG, email: 'u@x', isDeleted: true, deletedAt: new Date(5), purge: { heirUserId: A1 } } as UserDto;
+    setUserRepository({ holdLiveAdmin: async () => true, holdRemoved: async () => removed.purge, holdOpenRestore: async () => true } as never);
+    // each answer one step, 0 when none is left
+    let steps: Array<number | Error> = [];
+    const step = async (): Promise<number> => {
+      const next = steps.shift() ?? 0;
+      if (typeof next !== 'number') throw next;
+      return next;
+    };
+    setDashboardRepository(noDashboards({ list: async () => ({ rows: [], total: 3 }), handOver: step, giveBack: step }));
+    try {
+      steps = [2, 1];
+      expect(await handOverDashboards(removed, false)).to.equal(3);
+      steps = [2, 1];
+      expect(await giveBackDashboards(ORG, U, { heirUserId: A1, restoredAt: 7 })).to.equal(true);
+      await handOverDashboards(removed, false);
+      await giveBackDashboards(ORG, U, { heirUserId: A1, restoredAt: 7 });
+      const line = { target: U, targetIsUser: true, outcome: 'success', count: 3 };
+      expect(written.args).to.deep.equal([['dashboard.hand_over', line], ['dashboard.give_back', line]]);
+      steps = [3, new Error('store down')];
+      expect(await handOverDashboards(removed, false).catch((e: Error) => e.message)).to.equal('store down');
+      expect(written.args[2], 'what had moved before it failed').to.deep.equal(['dashboard.hand_over', line]);
+    } finally {
+      written.restore();
+    }
+  });
+
   it('deactivateUser suspend only revokes (delegation grants included)', async () => {
     const calls = install([{ _id: A1, createdAt: new Date(1) }]);
     const { heirUserId } = await deactivateUser(ORG, U, { actorUserId: null, reason: 'suspend' });
@@ -844,7 +881,7 @@ describe('user lifecycle service', () => {
     const calls = install([]);
     const { heirUserId } = await deactivateUser(ORG, U, { actorUserId: null, reason: 'delete' });
     expect(heirUserId).to.equal(null);
-    expect(calls.some((c) => c.startsWith('apps->') || c.startsWith('projects->'))).to.equal(false);
+    expect(calls.some((c) => c.startsWith('apps->') || c.startsWith('projects->') || c.startsWith('dashboards'))).to.equal(false);
     expect(calls).to.include('appsActingAsUser');
   });
 

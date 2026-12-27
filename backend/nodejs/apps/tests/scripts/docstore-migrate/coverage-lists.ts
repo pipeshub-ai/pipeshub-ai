@@ -4,7 +4,7 @@ import { CARRIERS } from '../../../src/scripts/docstore-migrate/carry';
 import { EDITION_DOCSTORE_COVERAGE } from '../../../src/edition';
 
 /** The schemas of the document store: every table in them is reached by a mapping, named by a held or ignored collection, or listed here. */
-export const DOC_STORE_SCHEMAS = ['identity', 'conversation', 'content', 'oauth', 'platform', 'integrations', 'harness'];
+export const DOC_STORE_SCHEMAS = ['identity', 'conversation', 'content', 'dashboards', 'oauth', 'platform', 'integrations', 'harness'];
 
 /** Tables no collection maps to: written by functions, derived, or not data to move. */
 export const UNMAPPED_TABLES: Record<string, string> = {

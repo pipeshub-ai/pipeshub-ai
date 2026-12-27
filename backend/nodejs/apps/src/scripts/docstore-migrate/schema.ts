@@ -56,7 +56,7 @@ export async function postLoad(
   const problems: string[] = [];
   const ran = await runMigrateJob(rt, log);
   const bad = await rt.migratePool.query<{ conname: string; rel: string }>(
-    "SELECT c.conname, c.conrelid::regclass::text AS rel FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE NOT c.convalidated AND n.nspname IN ('identity','conversation','content','oauth','platform','integrations')",
+    "SELECT c.conname, c.conrelid::regclass::text AS rel FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE NOT c.convalidated AND n.nspname IN ('identity','conversation','content','dashboards','oauth','platform','integrations')",
   );
   for (const r of bad.rows)
     problems.push(`constraint ${r.conname} on ${r.rel} is not validated`);

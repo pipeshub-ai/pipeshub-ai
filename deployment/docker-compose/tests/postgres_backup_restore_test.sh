@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 DOCKER="${DOCKER:-docker}"
 rows="${DRILL_ROWS:-20000}"
 work="$(mktemp -d)"; proj=""; major=""
-schemas="kernel platform identity oauth conversation content integrations graph kg retrieval"
+schemas="kernel platform identity oauth conversation content dashboards integrations graph kg retrieval"
 copies=()
 teardown() { # one iteration's copies, stack and host repository directory, on every way out of it
   for c in "${copies[@]}"; do $DOCKER rm -f "$c" >/dev/null 2>&1 || true; $DOCKER volume rm "$c" >/dev/null 2>&1 || true; done

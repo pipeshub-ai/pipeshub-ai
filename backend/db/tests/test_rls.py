@@ -53,6 +53,7 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
         stored["graph.deletion_log"] = "org"                                                                     # graph_0047
         stored["graph.stats_sweeps"] = "org"                                                                     # graph_0023
         stored |= {f"content.{t}": "org" for t in ("documents", "projects", "project_members", "prompts")}
+        stored |= {f"dashboards.{t}": "org" for t in ("dashboards", "dashboard_versions", "dashboard_shares", "dashboard_hand_overs")}
         stored |= {f"identity.{t}": "org" for t in ("orgs", "users", "user_groups", "user_group_members", "org_auth_config", "user_activities", "used_reset_links", "org_logos", "user_pictures", "slug_counters", "user_credentials", "session_families")}
         stored["identity.org_slugs"] = "global"                                                                  # identity_0008
         stored |= {f"oauth.{t}": "org" for t in ("apps", "access_tokens", "refresh_tokens", "authorization_codes", "device_authorizations", "service_account_delegations", "delegation_events", "agent_registrations", "agent_call_events")}

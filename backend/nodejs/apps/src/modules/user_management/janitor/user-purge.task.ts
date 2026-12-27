@@ -5,6 +5,7 @@ import { getActivityRepository } from '../../../libs/repositories/activity';
 import { activeOrgIds } from '../../../libs/repositories/agent-harness/active-orgs';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getCredentialRepository } from '../../../libs/repositories/credential';
+import { getDashboardRepository } from '../../../libs/repositories/dashboard';
 import { getOAuthTokenRepository } from '../../../libs/repositories/oauth-token';
 import { getPictureRepository } from '../../../libs/repositories/picture';
 import { getResetLinkRepository } from '../../../libs/repositories/reset-link';
@@ -41,6 +42,7 @@ import { passOnConversations } from '../services/principal-deletion.service';
 import {
   pickHeir,
   projectCollections,
+  readByTheLiving,
   settleProjectsForDataDelete,
 } from '../services/user-lifecycle.service';
 
@@ -163,7 +165,8 @@ export async function eraseOwnChats(
   );
 }
 
-/** Chats and search history go to their own purge (but for chats a project's people still open), then activities, the calls
+/** Dashboards go to the heir (only the shared ones when their data is to be deleted), and the person's id leaves those of others.
+ * Chats and search history go to their own purge (but for chats a project's people still open), then activities, the calls
  * made with their tokens, used reset links, their revoked access tokens, sign-ins (refresh-token families), picture and Slack links. */
 export async function eraseUserDocs(
   user: UserDto,
@@ -187,6 +190,25 @@ export async function eraseUserDocs(
       signal,
     );
   }
+  stillOurs();
+  const dashboards = getDashboardRepository();
+  const { total } = await dashboards.list(
+    { orgId, userId },
+    { skip: 0, limit: 1 },
+  );
+  // Left here by a removal that stopped, or that found nobody to take them. The request that named an heir can be a day old.
+  if (total > 0) {
+    const heir = await pickHeir(orgId, userId, user.purge?.heirUserId ?? null);
+    if (!heir) throw new Error('No admin is there to take the dashboards over');
+    const which = user.purge?.deleteData
+      ? await readByTheLiving(orgId, userId)
+      : 'all';
+    // Each time one step; what is left after the last is deleted.
+    do stillOurs();
+    while ((await dashboards.handOver(orgId, userId, heir, which)) > 0);
+  }
+  stillOurs();
+  await dashboards.erasePerson(orgId, userId);
   stillOurs();
   await eraseOwnChats(orgId, userId, deletedAt);
   stillOurs();

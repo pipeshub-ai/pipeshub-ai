@@ -5,6 +5,7 @@ import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getCredentialRepository } from '../../../libs/repositories/credential';
+import { getDashboardRepository } from '../../../libs/repositories/dashboard';
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
 import {
   createUnitOfWork,
@@ -28,6 +29,7 @@ import {
   type UserDto,
   type UserPurgeState,
 } from '../../../libs/repositories/user';
+import { audit } from '../../../libs/services/audit';
 import { Logger } from '../../../libs/services/logger.service';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { resolveOAuthTokenService } from '../../../libs/services/oauth-token-service.provider';
@@ -272,6 +274,81 @@ export async function handOverProjects(
   return moved;
 }
 
+/** The dashboards of a person that somebody reads who is still there: one shared only with people who have left is private. */
+export async function readByTheLiving(
+  orgId: string,
+  userId: string,
+): Promise<{ readBy: string[] }> {
+  const readers = await getDashboardRepository().readersOf(orgId, userId);
+  const living =
+    readers.length === 0
+      ? []
+      : await getUserRepository().listLiveByIds(orgId, readers);
+  return { readBy: living.map((u) => u._id) };
+}
+
+/**
+ * Hands the dashboards of a removed account to its heir, under the same two locks as the projects: private ones as well,
+ * unless the person's data is to be deleted, when they wait for the purge. Nothing of it is stored with the account: each
+ * dashboard remembers whose it was, so a restore finds it with whoever has it by then.
+ */
+export async function handOverDashboards(
+  removed: UserDto,
+  rsAvailable: boolean,
+): Promise<number> {
+  const { orgId, _id: userId, purge } = removed;
+  const heirUserId = purge?.heirUserId;
+  if (!heirUserId) return 0;
+  const dashboards = getDashboardRepository();
+  const { total } = await dashboards.list(
+    { orgId, userId },
+    { skip: 0, limit: 1 },
+  );
+  if (total === 0) return 0;
+  const shared = await readByTheLiving(orgId, userId);
+  return moveDashboards('dashboard.hand_over', userId, () =>
+    createUnitOfWork(rsAvailable).run(async (tx) => {
+      if (!(await getUserRepository().holdLiveAdmin(orgId, heirUserId, tx)))
+        throw new Error(
+          'The admin who takes the dashboards over is one no longer',
+        );
+      const stored = await holdPurgeState(removed, tx);
+      if (!stored) throw new RemovedNoLongerError();
+      return dashboards.handOver(
+        orgId,
+        userId,
+        heirUserId,
+        stored.deleteData ? shared : 'all',
+        tx,
+      );
+    }),
+  );
+}
+
+/**
+ * Takes one step after another until none is left, each committed by itself and safe to stop after. One audit line then says how
+ * many moved, also when a step fails. `userId` had them, or has them again; none is named, for a person may have many.
+ */
+async function moveDashboards(
+  event: string,
+  userId: string,
+  step: () => Promise<number>,
+): Promise<number> {
+  let count = 0;
+  try {
+    for (let n = await step(); n > 0; n = await step()) count += n;
+  } finally {
+    if (count > 0)
+      audit(event, {
+        target: userId,
+        targetIsUser: true,
+        outcome: 'success',
+        count,
+      });
+  }
+  return count;
+}
+
 /**
  * Takes a removed account out of its groups, in one transaction with the check that it is still removed: an invite that
  * restores it waits, or comes first and the groups it adds stay. A standalone MongoDB has no transactions, as above.
@@ -489,6 +566,11 @@ async function removeAsOrg(
     undefined,
     undefined,
     (projectId, role) => heirProjectRoles.push({ projectId, role }),
+  );
+  const { heirUserId } = plan;
+  const which = opts.deleteData ? await readByTheLiving(orgId, userId) : 'all';
+  await moveDashboards('dashboard.hand_over', userId, () =>
+    getDashboardRepository().handOver(orgId, userId, heirUserId, which),
   );
   return { ...plan, handedOverProjects, heirProjectRoles };
 }
@@ -745,6 +827,32 @@ export async function giveBackProjects(
         ]
       : [],
   );
+}
+
+/**
+ * The dashboards a removal took from the person come back, also when no project did. False, moving nothing, when that
+ * restore is not open any more, as in `giveBackProjects`. Can stop after any step and run again.
+ */
+export async function giveBackDashboards(
+  orgId: string,
+  userId: string,
+  purge: UserPurgeState | undefined,
+): Promise<boolean> {
+  const restoredAt = purge?.restoredAt;
+  if (restoredAt === undefined) return false;
+  let open = true;
+  await moveDashboards('dashboard.give_back', userId, () =>
+    createUnitOfWork(isReplicaSet()).run(async (tx) => {
+      open = await getUserRepository().holdOpenRestore(
+        orgId,
+        userId,
+        restoredAt,
+        tx,
+      );
+      return open ? getDashboardRepository().giveBack(orgId, userId, tx) : 0;
+    }),
+  );
+  return open;
 }
 
 /**

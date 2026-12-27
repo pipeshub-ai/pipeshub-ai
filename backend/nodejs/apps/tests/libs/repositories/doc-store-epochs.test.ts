@@ -50,6 +50,12 @@ describe('doc-store schema epochs follow the migrations', () => {
     );
   });
 
+  it('so does the dashboards code: its store reads and writes every column of its tables', () => {
+    expect(schemaRequirements().dashboards?.requires).to.equal(
+      branchOf('dashboards').head,
+    );
+  });
+
   it('the conversation epoch covers every column a conversation revision adds that the PostgreSQL store names', () => {
     const dir = join(VERSIONS, 'conversation');
     const addedBy = new Map<string, number>();

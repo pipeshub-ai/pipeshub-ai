@@ -26,7 +26,7 @@ import { TestMongo, haveMongod, startMongo } from './mongo-harness';
 const suite = haveStack && haveMongod ? describe : describe.skip;
 const DB = 'es_test';
 
-const TABLE_SCHEMAS = ['identity', 'conversation', 'access', 'content', 'oauth', 'platform', 'integrations'];
+const TABLE_SCHEMAS = ['identity', 'conversation', 'access', 'content', 'dashboards', 'oauth', 'platform', 'integrations'];
 const KEEP = new Set(['platform.store_epoch', 'platform.deployment_profile', 'platform.consumer_inbox']);
 
 for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
