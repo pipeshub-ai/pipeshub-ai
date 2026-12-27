@@ -659,6 +659,12 @@ class GitHubAsyncDataSource:
         """Every milestone of a repository, open and closed, in one paged read."""
         return await self._listing(f"/repos/{owner}/{repo}/milestones", {"state": state}, None, None)
 
+    async def list_labels(
+        self, owner: str, repo: str, per_page: int | None = None, page: int | None = None,
+    ) -> GitHubResponse:
+        """One page of a repository's labels."""
+        return await self._listing(f"/repos/{owner}/{repo}/labels", None, per_page, page)
+
     async def get_issue(self, owner: str, repo: str, number: int) -> GitHubResponse:
         return await self._get_wrapped(f"/repos/{owner}/{repo}/issues/{number}")
 

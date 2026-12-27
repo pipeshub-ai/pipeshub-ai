@@ -38,11 +38,15 @@ changes, a migration rewriting both fields must land before upgrading.
 from __future__ import annotations
 
 from logging import Logger
+from typing import TYPE_CHECKING
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors, PermissionModel
 from app.connectors.core.base.connector.connector_service import BaseConnector
-from app.connectors.core.base.connector.failure_notices import reports_failed_sync
+from app.connectors.core.base.connector.failure_notices import (
+    ReconnectRequiredError,
+    reports_failed_sync,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -80,16 +84,30 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.registry.strict_filter_rows import explained
 from app.connectors.sources.github.common.apps import GithubApp
-from app.connectors.sources.github_teams.common.utils import updated_since_filter_field
+from app.connectors.sources.github.declaration import GITHUB_DECLARATION
+from app.connectors.sources.github.label_attributes import LabelAttributes
+from app.connectors.sources.github_teams.common.utils import (
+    listing_payload,
+    updated_since_filter_field,
+)
 from app.connectors.sources.github_teams.connector import (
     AUTHORIZE_URL,
     TOKEN_URL,
     GitHubSyncIncompleteError,
     GitHubTeamsConnector,
 )
+from app.connectors.sources.github_teams.issues import IssuesSync
 from app.connectors.sources.github_teams.projects import ProjectsSync
+from app.models.entities import TicketRecord
 from app.models.permission import Permission
 from app.sources.external.github.github_async import GhObject
+from app.utils import error_class
+
+if TYPE_CHECKING:
+    from app.connectors.core.interfaces.connector.declaration import (
+        ConnectorDeclaration,
+    )
+    from app.connectors.sources.github_teams.models import RecordUpdate
 
 AUTH_REDIRECT_URI = "connectors/oauth/callback/Github"
 
@@ -127,6 +145,11 @@ class GitHubPersonalProjectsSync(ProjectsSync):
         return []
 
     async def resolve_repo_scope(self) -> tuple[list[GhObject], bool]:
+        repos, complete = await self._resolve_repo_scope()
+        self.last_scope = (repos, complete)
+        return repos, complete
+
+    async def _resolve_repo_scope(self) -> tuple[list[GhObject], bool]:
         """Personal repo discovery: every repo the authenticated account reaches.
 
         ``type="all"`` is owner + organization_member + collaborator, matching
@@ -180,6 +203,29 @@ class GitHubPersonalProjectsSync(ProjectsSync):
             candidates = [r for r in candidates if getattr(r, "full_name", None) not in excluded]
         return candidates, True
 
+
+class GitHubPersonalIssuesSync(IssuesSync):
+    """``IssuesSync`` that also keeps each issue's labels as catalog attribute values."""
+
+    async def fetch_issues_batched(self, repo: GhObject) -> bool:
+        labels = self.c.label_attributes
+        if not labels.attempted:
+            # Every repository's labels before the first issue page, so the catalog is saved once per run.
+            repos, complete = getattr(self.c.projects, "last_scope", None) or ([], False)
+            try:
+                await labels.load(repos, complete=complete)
+            except ReconnectRequiredError:
+                raise
+            except Exception as e:
+                error_class.log_failure(self.logger, "github.labels.load_failed", e, include_error_text=False,
+                                        connector_id=self.c.connector_id)
+        return await super().fetch_issues_batched(repo)
+
+    async def _process_issue_to_ticket(self, repo: GhObject, issue: object) -> RecordUpdate | None:
+        update = await super()._process_issue_to_ticket(repo, issue)
+        if update is not None and isinstance(update.record, TicketRecord):
+            update.record.source_attributes = self.c.label_attributes.values(repo, listing_payload(issue))
+        return update
 
 
 @(
@@ -298,6 +344,8 @@ class GithubConnector(GitHubTeamsConnector):
         # Replace the default ProjectsSync with the personal variant so repo
         # discovery and permission-building route through ConnectorGroup.
         self.projects = GitHubPersonalProjectsSync(self)
+        self.issues = GitHubPersonalIssuesSync(self)
+        self.label_attributes = LabelAttributes(self)
         self.repo_scope.hides_by_grants = False  # app-level: every record is readable to the connector's users
 
     def creator_user_permission(self) -> Permission | None:
@@ -311,6 +359,9 @@ class GithubConnector(GitHubTeamsConnector):
         operation, not an N-record fan-out.
         """
         return self._connector_group_permission
+
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return GITHUB_DECLARATION
 
     @reports_failed_sync("GitHub")
     async def run_sync(self) -> None:
@@ -347,6 +398,7 @@ class GithubConnector(GitHubTeamsConnector):
             await self.ensure_creator_user_app_relation()
 
         self.logger.info("Starting sync of GitHub repositories")
+        self.label_attributes.reset()
         await self.projects.sync_all_repos()
         self.repos.timestamps.schedule()
         if self.projects.failures:

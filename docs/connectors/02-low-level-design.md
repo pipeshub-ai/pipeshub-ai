@@ -222,6 +222,11 @@ writes a shared `*/` key, a mapping, a person or an edge; a proposed mapping to 
 carried for review and read by nothing. `record_coverage` answers False when the coverage could not be saved: call it
 again with `complete=True` from a later run, and only while every value stored since is still of those fields. Jira's adapter (`atlassian/jira/custom_attributes.py`) is the reference.
 
+A source whose definitions are spread over several containers reads all of them before it saves: `register` replaces
+the connector's whole scope, so a save after one container's read drops the others' attributes. If any container's
+read fails, save nothing and keep the stored catalog. The personal GitHub connector's labels (`github/issue_labels.py`,
+one enum per repository) work this way.
+
 Every adapter registers a case in `tests/unit/connectors/attributes/cases.py` and passes the conformance suite there
 (complete definitions, stable keys, values from the list call, fail-closed visibility with a hidden-twin per audience,
 source-scoped keys, inactive mappings, a valid declaration); a guard test fails for an adapter with no case.
