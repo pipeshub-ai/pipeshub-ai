@@ -240,6 +240,7 @@ def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     "Od: John Smith\nTemat: Meeting 08/26/2026",
     "Op 08/26/2026 10:00, John Smith schreef:",
     "Op 08/26/2026 om 10:00 schreef John Smith <john@example.com>:",
+    "Op 08/26/2026 om 10:00 heeft John Smith het volgende geschreven:",
     "W dniu 08/26/2026 10:00, John Smith napisał(a):",
     "From: John Smith\nTo: Anna Rossi\n  <anna@example.com>\nSent: 08/26/2026 10:00",
     "  From: John Smith\n  Sent: 08/26/2026 10:00",

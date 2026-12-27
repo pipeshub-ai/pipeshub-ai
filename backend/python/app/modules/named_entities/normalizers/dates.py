@@ -146,6 +146,8 @@ _BEFORE_DATE = re.compile(
 _MAIL_HEADER = re.compile(
     r"^[^\w\n]{0,9}(?:(?:from|sent|to|cc|bcc|date)[ \t]*:.*$|subject[ \t]*:)|[^\s@]{1,64}@\S+", re.IGNORECASE | re.MULTILINE
 )
+# A mail program writes the header in its own language and the date in that language's order, so a month-first date stands below
+# labels in English, or in a language whose users often keep the English date setting.
 _HEADER_LABEL = re.compile(
     r"[^\w\n]{0,9}(?:(subject|oggetto|betreff|objet|asunto|assunto|onderwerp|temat)|from|sent|to|cc|bcc|date|da|inviato|data|a|von|gesendet"
     r"|datum|an|de|envoyé|à|enviado(?: el)?|enviada em|fecha|para|van|verzonden|aan|od|wysłano|do)\s*:(.*)", re.IGNORECASE | re.DOTALL,
@@ -154,7 +156,7 @@ _HEADER_LABEL = re.compile(
 _OTHER_LABEL = re.compile(r"[^\w\n]{0,9}()[^\W\d_][\w-]{0,30}(?: [\w-]{1,30}){0,2}\s*:(.*)", re.DOTALL)
 # The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:".
 _QUOTED_BY = re.compile(
-    r"^[^\w\n]{0,9}(?:on|il|am|le|el|em|op|w dniu|dnia)\b[^\n]{0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu|schreef|napisał|napisała|pisze)\b"
+    r"^[^\w\n]{0,9}(?:on|il|am|le|el|em|op|w dniu|dnia)\b[^\n]{0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu|schreef|geschreven|napisał|napisała|pisze)\b"
     r"[^\n]{0,100}:[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
