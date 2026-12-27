@@ -19,7 +19,7 @@ vi.mock('@/config', async () => {
 });
 const { useAuthStore } = await import('@/lib/store/auth-store');
 const { streamRequest, streamSSERequest, streamSSEGet, streamSSEUpload } = await import('../streaming');
-const { REFRESH_TOKEN_ENDPOINT } = await import('../token-refresh');
+const { REFRESH_TOKEN_ENDPOINT, isRefreshInProgress } = await import('../token-refresh');
 const { failedRowText } = await import('@/app/(main)/chat/stream-error');
 const { i18n } = await import('@/lib/i18n');
 
@@ -115,6 +115,33 @@ describe.each(Object.keys(KINDS))('%s streams', (kind) => {
     for (const s of says) expect((s.mock.calls[0][0] as Error).message).toBe(i18n.t('apiError.appSessionRenewed'));
     // What the chat and the upload rows read: the status, and that the words may be shown as they are.
     for (const s of says) { const e = s.mock.calls[0][0]; expect(e.status).toBe(403); if ('serverText' in e) expect(e.serverText).toBe(true); }
+  });
+
+  // Found by `app-session-renewal.generated.test.ts` (seed 384384735). Real timers decide its order, so the order is fixed here:
+  // the stream waits for the refresh another stream asked for, and the sign-in comes in the steps after that succeeded.
+  it.each(['u1', 'u2'])('a sign-in as %s just after the refresh it waited for: nothing said of the stream before it', async (userId) => {
+    for (let steps = 0; steps < 16; steps += 1) {
+      signIn();
+      const sent: string[] = [];
+      serve(['refused', 'refused'], 'renews', sent);
+      let left = steps;
+      let over = false;
+      const signInNext = () => {
+        if (left-- > 0) return queueMicrotask(signInNext);
+        over = true;
+        store().logout();
+        useAuthStore.setState({ accessToken: token({ userId }), isAuthenticated: true });
+      };
+      const stop = useAuthStore.subscribe(() => { stop(); signInNext(); });
+      const first = KINDS[kind](vi.fn());
+      while (!isRefreshInProgress()) await Promise.resolve();
+      const late: string[] = [];
+      await KINDS[kind]((e) => { if (over) late.push(e.message); });
+      await first;
+      expect(over, 'the sign-in happened').toBe(true);
+      expect(late, `${steps} steps after`).toEqual([]);
+      if (steps === 0) expect(sent, 'the second is not sent in the next session').toHaveLength(1);
+    }
   });
 
   it('a body that is still arriving when the person signs out: no refresh, nothing said', async () => {
