@@ -215,10 +215,7 @@ def _connector() -> MagicMock:
 
 def _labels_by_repo(by_repo: dict[str, Any]) -> AsyncMock:
     async def ds_call(method: object, owner: str, name: str, **kwargs: Any) -> MagicMock:  # noqa: ANN401
-        answer = by_repo[name]
-        if callable(answer):
-            return answer(kwargs["page"])
-        return answer if kwargs["page"] == 1 else ok_response([])
+        return by_repo[name] if kwargs["page"] == 1 else ok_response([])
 
     return AsyncMock(side_effect=ds_call)
 
