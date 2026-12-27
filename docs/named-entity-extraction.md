@@ -283,6 +283,15 @@ Agent tools, when extraction is on:
   organizations, products or places, by name, when the deployment sets
   `ENTITY_SEARCH_TOOL=true` (see below)
 
+The cursor of an entity or person listing (`find_records_by_entity`,
+`find_records_by_person`, `POST /search/entities/neighbors`) is bound to its
+question and its person (`ListingCursor`,
+`app/modules/retrieval/listing_cursor.py`): it is opaque, and it continues only
+the listing that printed it, for the same person, organization, entity, record
+types, sources and dates. Any other cursor, one printed by an earlier release
+included, is refused with one sentence that says to start again without it. The
+page length may change between pages.
+
 With extraction off, the agent is not shown `find_records_by_value` or
 `named_entity_kinds`, so it never calls a tool that can only fail. The flag is
 read once per request, before tools load.

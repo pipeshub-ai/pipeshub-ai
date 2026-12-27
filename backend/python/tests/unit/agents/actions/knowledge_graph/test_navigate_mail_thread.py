@@ -1,6 +1,7 @@
 """Opening a mail with ``navigate`` lists the mails before and after it in its thread, and names the call that reads them."""
 from __future__ import annotations
 
+import re
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -12,6 +13,7 @@ from app.agents.actions.knowledge_graph.navigator import GraphNavigator
 from app.config.constants.arangodb import RecordRelations
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
+from harness_core.context.results import RESULT_CAP_STATE, result_batch
 from tests.support.mail_threads import ORG, ROOT, USER, MailGraph
 from tests.unit.agents.actions.knowledge_graph.test_knowledge_graph_navigate import (
     _make_knowledge_hub_response,
@@ -95,6 +97,15 @@ async def test_a_mail_alone_in_its_thread_keeps_its_links_and_names_no_thread() 
     _, text, linked = await _open(_thread_of(1), "m00", linked=[link])
     assert SIBLING in linked.await_args.kwargs["relation_types"]
     assert "record_id=doc-1" in text and "mail thread" not in text
+
+
+async def test_the_next_step_names_only_the_mails_there_was_room_for() -> None:
+    with result_batch(1, 200_000):
+        _, text, _ = await _open(_thread_of(12), "m05", **{RESULT_CAP_STATE: 1_200})
+    assert "not shown here for lack of room" in text
+    listed = set(re.findall(r"record_id=(m\d\d)", text))
+    named = set(re.findall(r"m\d\d", text.rsplit("Next:", 1)[1]))
+    assert listed and named <= listed | {"m05"}
 
 
 async def test_other_links_of_the_mail_come_after_its_thread() -> None:

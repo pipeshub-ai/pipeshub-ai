@@ -195,7 +195,10 @@ from app.agents.agent_loop.private_turn import (
     shown_record_ids,
     turn_profile,
 )
-from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
+from app.agents.agent_loop.prompt_builder import (
+    PipesHubPromptBuilder,
+    with_member_lookup,
+)
 from app.agents.agent_loop.prompt_cache import cache_strategy_for
 from app.agents.agent_loop.protocol.agui_emitter import AGUIEventEmitter
 from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
@@ -1056,7 +1059,7 @@ class PipesHubAgentFactory:
                     provider=_transport_provider(), model_name=model_name,
                     default_tool_names=_initial_entity_tool_grant(composed_names, context),
                     context=context, context_window=configured_window,
-                    grant=lambda names: session_tool_grant(names, context, tool_registry),
+                    grant=lambda names: with_member_lookup(session_tool_grant(names, context, tool_registry), tool_registry),
                 )
             elif mode.loop_kind == "plan_execute":
                 # `composition_plan` was snapshotted by `plan_domain_agents()`
@@ -1080,7 +1083,7 @@ class PipesHubAgentFactory:
                     context,
                 ),
                 context=context, context_window=configured_window,
-                grant=lambda names: session_tool_grant(names, context, tool_registry),
+                grant=lambda names: with_member_lookup(session_tool_grant(names, context, tool_registry), tool_registry),
             )
 
         # `run_code`'s own description (see `CodingSandboxTool.description`)
@@ -1888,7 +1891,8 @@ def _resume_result(answers: str, *, typed: bool, files: str = "") -> dict[str, s
     if _NO_PREFERENCE in answers:
         next_step += (
             f" Where the answer is {_NO_PREFERENCE}, the user skipped it: use your best guess "
-            "and say in one line which you chose."
+            "and say in one line which you chose. Not for who a write goes to: a skip does not confirm a person or "
+            "an address, so do not write to them."
         )
     return {"status": "answered", "answers": answers, "next": next_step}
 

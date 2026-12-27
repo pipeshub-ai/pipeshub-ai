@@ -66,8 +66,9 @@ ALIASES = {
     "dropboxpersonal": {"dropbox"},
     "boxpersonal": {"box"},
     "gitlabpersonal": {"gitlab"},
-    # Not "github": a test directory by that name would shadow the PyGithub package.
-    "github": {"github_personal"},
+    # Not "github": a test directory by that name would shadow the PyGithub package. Its simulator tests are
+    # github_teams/github_sim_personal_test.py.
+    "github": {"github_personal", "github_teams"},
     "githubteams": {"github", "github_teams"},
     "slackworkspace": {"slack"},
     "outlookpersonal": {"outlook"},

@@ -74,6 +74,7 @@ from app.connectors.sources.microsoft.outlook_individual.connector import (
 from app.models.entities import RecordGroupType, RecordType
 from app.models.permission import EntityType, PermissionType
 from app.services.notification.types import NotificationType
+from app.sources.client.resilience import ResiliencePolicy
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -417,6 +418,31 @@ class TestMailboxConcurrency:
 
         assert [r.status_code for r in responses] == [200] * 12
         assert mailbox.most == 4
+
+    async def test_a_mailbox_over_its_limit_pauses_no_other_mailbox(self, connector, api, db, monkeypatch) -> None:
+        serve_delta(api, {None: page([message("m1", "Plan")], delta_link=delta_url("D1"))})
+        await connector.run_sync()
+        paused: list[tuple[str, float]] = []
+        monkeypatch.setattr(ResiliencePolicy, "pause", lambda _self, seconds: paused.append(("connector", seconds)))
+
+        async def note(seconds: float) -> None:
+            paused.append(("account", seconds))
+
+        monkeypatch.setattr("app.sources.client.microsoft.send_safe_middleware.note_throttled", note)
+        wait = {"Retry-After": "7"}
+        mail = "/v1.0/users/u-ana/messages/m1"
+
+        api.on("GET", mail, [graph_error(429, "ApplicationThrottled", headers=wait), message("m1", "Plan")])
+        await connector.stream_record(db.records["m1"])
+        assert len(api.calls("GET", mail)) == 2
+        assert paused == []
+
+        # An overloaded Microsoft 365, and a limit on any other call, are not about one mailbox.
+        api.on("GET", mail, [graph_error(503, "ServiceUnavailable", headers=wait), message("m1", "Plan")])
+        await connector.stream_record(db.records["m1"])
+        api.on("GET", "/v1.0/users", [graph_error(429, "ApplicationThrottled", headers=wait), page([])])
+        await connector.test_connection_and_access()
+        assert paused == [("account", 7.0), ("connector", 7.0)] * 2
 
     @pytest.mark.parametrize(("path", "mailbox"), [
         ("/v1.0/users/U-Ana/messages/m1", "u-ana"),

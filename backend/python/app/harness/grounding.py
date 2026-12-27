@@ -561,7 +561,7 @@ def grounding_question(grounding: Grounding) -> tuple[str, dict[str, JsonValue]]
     return _INTENT.format(subject=subject), question
 
 
-_ANSWER_LINE = re.compile(r'^\s*\d+\.\s*"(.*)"\s*→\s*(.*)$', re.MULTILINE)
+_ANSWER_LINE = re.compile(r'^[^\S\n]*\d+\.\s*"(.*)"\s*→\s*(.*)$', re.MULTILINE)
 # Either wording of the grounding question ("I couldn't find anything about “X” in your knowledge." or "I looked in
 # … and couldn't find anything about “X”."): the subject between the quote marks.
 _ASKED_SUBJECT = re.compile(r"couldn't find anything about “(.+?)”", re.IGNORECASE)
