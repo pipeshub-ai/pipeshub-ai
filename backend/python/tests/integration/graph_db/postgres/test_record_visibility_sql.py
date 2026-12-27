@@ -33,9 +33,9 @@ def _listing_predicate() -> str:
     """The visibility term of the listing's WHERE, from the source of ``get_records_by_status``, over alias ``n`` with the code as ``$1``."""
     source = Path(lookups.__file__).read_text()
     statement = source[source.index("/* pipeshub:graph.get_records_by_status */"):]
-    found = re.search(r"\(\$11::int = 0 OR .*?\$11::int = [12]\)\)", statement)
+    found = re.search(r"\(\$9::int = 0 OR .*?\$9::int = [12]\)\)", statement)
     assert found, "the listing's visibility term is not where this test reads it"
-    return found.group(0).replace("$11", "$1")
+    return found.group(0).replace("$9", "$1")
 
 
 @pytest.fixture
