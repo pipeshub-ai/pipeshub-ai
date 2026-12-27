@@ -4816,7 +4816,7 @@
           "removingTooltip": "Diese Instanz wird gelöscht."
         },
         "limited": "Eingeschränkt",
-        "limitedTooltip": "Der Zugriff auf diesen Konnektor ist eingeschränkt. Nur Personen, die seine Beschränkung zulässt, können ihn sehen oder seine Inhalte öffnen. Als Administrator sehen Sie ihn hier, damit Sie ihn verwalten können."
+        "limitedTooltip": "Der Zugriff auf diesen Konnektor ist eingeschränkt. Nur Personen, die seine Beschränkung zulässt, können ihn sehen, und sie können nur öffnen, was sie bereits öffnen konnten. Als Administrator sehen Sie ihn hier, damit Sie ihn verwalten können."
       },
       "localFsDesktop": {
         "offlineToast": "Öffnen Sie die PipesHub-Desktop-App auf dem Rechner, dem dieser Ordner gehört, um zu synchronisieren.",
@@ -7285,7 +7285,7 @@
       "subtitle": "Installieren Sie den Business-Lizenzschlüssel für diese Installation und sehen Sie, was er abdeckt.",
       "loadFailed": "Der Lizenzstatus konnte nicht geladen werden.",
       "upgradeGrace": "Diese Installation übernimmt Zugriffsrechte aus ihren Quellen, wofür ein Lizenzschlüssel nötig ist. Die Berechtigungssynchronisierung bleibt bis {{date}} aktiv. Damit sie aktiv bleibt, installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, der an diesem Datum noch gilt.",
-      "permissionSyncOff": "Die Berechtigungssynchronisierung ist aus. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
+      "permissionSyncOff": "Die Berechtigungssynchronisierung ist aus. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Diese Person kann nur öffnen, was sie bereits öffnen konnte. Die Inhalte eines Konnektors, der ohne Schlüssel hinzugefügt wurde, kann niemand öffnen. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
       "statusTitle": "Status",
       "status": {
         "active": "Aktiv",
@@ -7335,7 +7335,7 @@
         "fileRead": "Die Datei konnte nicht gelesen werden. Versuchen Sie es erneut oder fügen Sie den Schlüssel ein."
       },
       "startsOn": "Dieser Schlüssel gilt ab {{date}}.",
-      "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
+      "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Diese Person kann nur öffnen, was sie bereits öffnen konnte. Die Inhalte eines Konnektors, der ohne Schlüssel hinzugefügt wurde, kann niemand öffnen. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
       "needMoreTime": "Sie brauchen mehr Zeit? Schreiben Sie an <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Kostenlose 14-tägige Business-Testversion",
@@ -12085,8 +12085,8 @@
     "grace_one": "Unternehmensweite Connectors, die Zugriffsrechte aus ihren Quellen übernehmen, brauchen einen Lizenzschlüssel. Ohne ihn werden sie in {{count}} Tag, am {{date}}, auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "grace_other": "Unternehmensweite Connectors, die Zugriffsrechte aus ihren Quellen übernehmen, brauchen einen Lizenzschlüssel. Ohne ihn werden sie in {{count}} Tagen, am {{date}}, auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "installKey": "Lizenzschlüssel installieren",
-    "limited_one": "{{count}} unternehmensweiter Connector ist auf die Person beschränkt, die ihn erstellt hat, weil kein Lizenzschlüssel die Berechtigungssynchronisierung erlaubt. Es wurde nichts gelöscht.",
-    "limited_other": "{{count}} unternehmensweite Connectors sind auf die Personen beschränkt, die sie erstellt haben, weil kein Lizenzschlüssel die Berechtigungssynchronisierung erlaubt. Es wurde nichts gelöscht.",
+    "limited_one": "{{count}} unternehmensweiter Connector ist eingeschränkt, weil kein Lizenzschlüssel die Berechtigungssynchronisierung erlaubt. Die Person, die ihn erstellt hat, kann nur öffnen, was sie bereits öffnen konnte. Die Inhalte eines Connectors, der ohne Schlüssel hinzugefügt wurde, kann niemand öffnen. Es wurde nichts gelöscht.",
+    "limited_other": "{{count}} unternehmensweite Connectors sind eingeschränkt, weil kein Lizenzschlüssel die Berechtigungssynchronisierung erlaubt. Die Personen, die sie erstellt haben, können nur öffnen, was sie bereits öffnen konnten. Die Inhalte eines Connectors, der ohne Schlüssel hinzugefügt wurde, kann niemand öffnen. Es wurde nichts gelöscht.",
     "restoring": {
       "admin_one": "Zugriff wird wiederhergestellt: {{count}} Connector führt die vollständige Synchronisierung aus, die seinen Zugriff zurückbringt.",
       "admin_other": "Zugriff wird wiederhergestellt: {{count}} Connectors führen die vollständigen Synchronisierungen aus, die ihren Zugriff zurückbringen.",
@@ -12103,7 +12103,7 @@
       "affectedTooltipKeyLater": "Ihr Lizenzschlüssel gilt ab {{start}}, also erst nach dem Ende der Kulanzzeit nach dem Upgrade am {{date}}. Dazwischen kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
       "affectedTooltipKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Ab {{date}}, wenn die Kulanzzeit nach dem Upgrade endet, kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
       "limited": "Beschränkt",
-      "limitedTooltip": "Kein Lizenzschlüssel erlaubt die Berechtigungssynchronisierung, daher kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Installieren Sie einen Schlüssel, um den Zugriff wiederherzustellen. Es wurde nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
+      "limitedTooltip": "Kein Lizenzschlüssel erlaubt die Berechtigungssynchronisierung, daher ist der Zugriff auf diesen Connector eingeschränkt. Die Person, die ihn erstellt hat, kann nur öffnen, was sie bereits öffnen konnte. Wurde er ohne Schlüssel hinzugefügt, kann niemand seine Inhalte öffnen. Es wurde nichts gelöscht. Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung.",
       "restoring": "Zugriff wird wiederhergestellt",
       "restoringTooltip": "Ein Lizenzschlüssel ist vorhanden. Der Zugriff kehrt zurück, sobald die vollständige Synchronisierung dieses Connectors abgeschlossen ist."
     },

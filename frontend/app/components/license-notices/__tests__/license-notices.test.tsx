@@ -187,6 +187,7 @@ describe('LicenseBanners', () => {
     });
     show(<LicenseBanners />);
     expect(screen.getByText(/2 company-wide connectors are limited/)).toBeTruthy();
+    expect(screen.getByText(/can open only what they could already open\. Nobody can open the content of a connector added without a key/)).toBeTruthy();
     expect(screen.getByText(/Nothing was deleted/)).toBeTruthy();
   });
 
@@ -355,6 +356,16 @@ describe('ConnectorLicenseBadge', () => {
     show(<ConnectorLicenseBadge connectorId="a" />);
     fireEvent.focus(screen.getByText('Will be limited'));
     expect((await screen.findAllByText(new RegExp(`from ${shortDate(stops)}`))).length).toBeGreaterThan(0);
+  });
+
+  it('says who can open a limited connector: its creator what they already could, nobody one added without a key', async () => {
+    as('admin');
+    served.notice = notice({ connectors: { limited: 1, restoring: 0, items } });
+    show(<ConnectorLicenseBadge connectorId="b" />);
+    fireEvent.focus(screen.getByText('Limited'));
+    const said = (await screen.findAllByText(/could already open/))[0].textContent ?? '';
+    expect(said).toContain('If it was added without a key, nobody can open its content.');
+    expect(said).not.toContain('can see its content');
   });
 
   it('shows nothing on an unlisted connector (storage and database ones never are), nor to a member', () => {
