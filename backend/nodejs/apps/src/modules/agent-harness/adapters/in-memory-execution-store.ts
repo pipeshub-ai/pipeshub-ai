@@ -493,6 +493,8 @@ export class InMemoryExecutionStore
         throw new HarnessConflictError(
           'RUN_ACTIVE',
           'The session already has an active root run',
+          undefined,
+          active.runId,
         );
       }
       assertSteerable(active, command);

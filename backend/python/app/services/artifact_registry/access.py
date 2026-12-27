@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.config.constants.arangodb import CollectionNames
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
@@ -29,9 +29,11 @@ from app.utils.user_lookup import get_caller_user
 from .models import Actor
 
 if TYPE_CHECKING:
-    from collections.abc import Container, Mapping, Sequence
+    from collections.abc import Awaitable, Container, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 # Owner edges read at once by one `owned_by`: a page shows few artifacts, and only some of them are asked about.
 _OWNER_CHECKS = 8
@@ -41,9 +43,11 @@ __all__ = [
     "SHARED_VERSION",
     "AccessPolicy",
     "AccessDeniedError",
+    "ArtifactLookupError",
     "ArtifactNotFoundError",
     "ArtifactNotVisibleError",
     "is_direct_share",
+    "looked_up",
     "of_actors_org",
     "reader_edge",
 ]
@@ -113,6 +117,23 @@ class ArtifactNotVisibleError(ArtifactNotFoundError, AccessDeniedError):
     an `AccessDeniedError` for the callers that refuse on either."""
 
 
+class ArtifactLookupError(RuntimeError):
+    """The chat's files could not be read, so which one a name stands for is not known."""
+
+    @property
+    def cause_type(self) -> str:
+        """The class of the failed read's error: its text is the store's and is not for a log."""
+        return type(self.__cause__ or self).__name__
+
+
+async def looked_up(read: Awaitable[_T]) -> _T:
+    """What `read` gives; a failure of it says so (`ArtifactLookupError`), never that nothing is there."""
+    try:
+        return await read
+    except Exception as exc:
+        raise ArtifactLookupError("the chat's files could not be read") from exc
+
+
 def of_actors_org(actor: Actor, record: Mapping[str, Any]) -> bool:
     """Whether `record` is of `actor`'s organization; one that names no organization is of nobody's."""
     return bool(actor.org_id) and record.get("orgId") == actor.org_id
@@ -135,7 +156,9 @@ class AccessPolicy:
         user record itself cannot be resolved — this should never happen
         for an authenticated request, but failing closed is the only safe
         default."""
-        user_doc = await get_caller_user(self._graph_provider, actor.user_id, org_id=actor.org_id)
+        user_doc = await looked_up(
+            get_caller_user(self._graph_provider, actor.user_id, raise_on_error=True, org_id=actor.org_id),
+        )
         if not user_doc:
             raise ArtifactNotFoundError(f"User not found for userId: {actor.user_id}")
         user_key = user_doc.get("_key") or user_doc.get("id")
@@ -229,7 +252,9 @@ class AccessPolicy:
         return record
 
     async def _record(self, actor: Actor, artifact_id: str, *, include_deleted: bool = False) -> dict:
-        record = await self._graph_provider.get_document(artifact_id, CollectionNames.RECORDS.value)
+        record = await looked_up(
+            self._graph_provider.get_document(artifact_id, CollectionNames.RECORDS.value, raise_on_error=True),
+        )
         if not record:
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
         if not of_actors_org(actor, record):

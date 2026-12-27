@@ -488,12 +488,34 @@ class TestListForConversation:
         )
         assert [r.artifact_id for r in listed] == [last]
         # A chat of any size costs a bounded number of reads.
-        with patch("app.services.artifact_registry.registry._LIST_PAGES", 2):
+        with (
+            patch("app.services.artifact_registry.registry._LIST_PAGES", 2),
+            patch("app.services.artifact_registry.registry._NAME_PAGE", 2),
+        ):
             reads = 0
             _ = await service.list_for_conversation(
                 actor=Actor(org_id=ORG, user_id=USER, run_id="this-run"), conversation_id="conv-1", limit=2, told=told,
             )
         assert reads == 2
+
+    @pytest.mark.parametrize("page", [1, 2, 100])
+    async def test_a_turn_kept_to_its_own_files_lists_a_live_one_behind_those_it_discarded(self, page: int) -> None:
+        service, graph, _ = _make_service()
+        actor = Actor(org_id=ORG, user_id=USER, run_id="this-run")
+        ids = sorted([
+            (await service.register(
+                actor=actor, name=f"{n}.pdf", artifact_type=ArtifactType.OTHER, mime_type="application/pdf",
+                content=b"x", conversation_id="conv-1",
+            )).artifact_id
+            for n in range(6)
+        ])
+        for gone in ids[:4]:
+            graph.nodes[CollectionNames.RECORDS.value][gone]["isDeleted"] = True
+        told = ToldFiles(this_run_only=True, run_ids=frozenset({"this-run"}))
+        with patch("app.services.artifact_registry.registry._NAME_PAGE", page):
+            for limit in (1, 2, 5):
+                listed = await service.list_for_conversation(actor=actor, conversation_id="conv-1", limit=limit, told=told)
+                assert [r.artifact_id for r in listed] == ids[4:][:limit]
 
     @pytest.mark.parametrize("told", [None, ToldFiles(this_run_only=True, run_ids=frozenset({"this-run"}))])
     async def test_files_that_cannot_be_read_are_not_an_empty_list(self, told: ToldFiles | None) -> None:

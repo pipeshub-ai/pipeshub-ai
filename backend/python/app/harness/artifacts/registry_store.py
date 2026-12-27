@@ -246,6 +246,8 @@ class RegistryArtifactStore:
             metadata = await self._registry.resolve(actor=self._actor, ref=artifact_id, writing=True)
         except (ArtifactNotFoundError, AccessDeniedError) as exc:
             raise ArtifactNotWritable(f"artifact {artifact_id} is not writable") from exc
+        except ArtifactLookupError as exc:
+            raise ArtifactNotStorable(f"artifact {artifact_id} could not be read") from exc
         if (
             record.get("isDeleted")
             or metadata.conversation_id != binding.scope

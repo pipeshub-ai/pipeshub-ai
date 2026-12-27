@@ -61,7 +61,10 @@ from app.services.artifact_registry.models import (
     ArtifactProvenance,
     ArtifactVersionPin,
 )
-from app.services.artifact_registry.registry import ArtifactRegistryService
+from app.services.artifact_registry.registry import (
+    ArtifactLookupError,
+    ArtifactRegistryService,
+)
 from app.services.artifact_registry.sharing import ArtifactSharingService
 from app.services.artifact_registry.source_access import withheld_versions
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
@@ -2466,6 +2469,31 @@ async def test_a_save_that_cannot_look_up_the_file_it_is_named_for_changes_no_fi
         made, _ = await _named_for(world, THIS_RUN, theirs, b"thread", _own_only())
     assert made.artifact_id != theirs
     assert _files(world)[RECORDS][theirs] == before[RECORDS][theirs]
+
+
+@pytest.mark.parametrize("own_only", [True, False])
+@pytest.mark.parametrize(("method", "of", "nth"), [
+    ("get_document", RECORDS, 1), ("get_document", RECORDS, 2), ("get_document", ARTIFACTS, 1),
+    ("get_user_by_user_id", None, 1), ("get_user_by_user_id", None, 2),
+])
+async def test_a_save_that_finds_its_file_and_cannot_read_it_changes_no_file(
+    world: World, own_only: bool, method: str, of: str | None, nth: int,
+) -> None:
+    """The file of the name is there; a read of it fails for a moment. That is not "no such file": none is made."""
+    there, _ = await _save(world, THIS_RUN, b"one", _own_only())
+    before, contents = _files(world), _contents(world)
+    asked: list[object] = []
+
+    def once(key: str, collection: str | None = None, **__: object) -> bool:
+        if of is not None and (key, collection) != (there, of):
+            return False
+        asked.append(key)
+        return len(asked) == nth
+
+    with _reads_fail(world, method, once), pytest.raises(ArtifactLookupError):
+        await _save(world, THIS_RUN, b"two", _own_only() if own_only else None)
+    assert len(asked) == nth and _files(world) == before and _contents(world) == contents
+    assert await _save(world, THIS_RUN, b"two", _own_only() if own_only else None) == (there, 2)
 
 
 @pytest.mark.parametrize("own_only", [True, False])

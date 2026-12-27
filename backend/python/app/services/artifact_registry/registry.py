@@ -43,7 +43,9 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from .access import (
     AccessDeniedError,
     AccessPolicy,
+    ArtifactLookupError,
     ArtifactNotFoundError,
+    looked_up,
     of_actors_org,
 )
 from .limits import input_max_bytes
@@ -68,7 +70,7 @@ from .versioning import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Container, Iterable, Mapping
+    from collections.abc import AsyncIterator, Awaitable, Container, Iterable, Mapping
 
     from app.modules.agents.context.told_files import ToldFiles
     from app.modules.authz.chat_content_access import ChatContentAccess
@@ -119,15 +121,6 @@ class ConversationArtifactsDeletion:
 class ArtifactStorageError(RuntimeError):
     """Storage could not remove an artifact's file. Nothing in the graph was
     changed, so the delete can simply be retried."""
-
-
-class ArtifactLookupError(RuntimeError):
-    """The chat's files could not be read, so which one a name stands for is not known."""
-
-    @property
-    def cause_type(self) -> str:
-        """The class of the failed read's error: its text is the store's and is not for a log."""
-        return type(self.__cause__ or self).__name__
 
 
 # What the legacy pipelines read into memory before they register a file (`run_code` outputs,
@@ -260,14 +253,6 @@ def _of_another_run(told: ToldFiles | None, artifact_doc: Mapping[str, Any], ver
         return False
     writer = artifact_version_writer(dict(artifact_doc), version)
     return writer is None or writer.run_id not in told.run_ids
-
-
-async def _looked_up(read: Awaitable[_T]) -> _T:
-    """What `read` gives; a failure of it says so (`ArtifactLookupError`), never that nothing is there."""
-    try:
-        return await read
-    except Exception as exc:
-        raise ArtifactLookupError("the chat's files could not be read") from exc
 
 
 def _may_be_own(told: ToldFiles, artifact_doc: Mapping[str, Any]) -> bool:
@@ -424,7 +409,7 @@ class ArtifactRegistryService:
         try of the same save left, whole or cut short, is that save's own: a retry finishes it, unless it was deleted
         since."""
         record, artifact_doc = await asyncio.gather(*(
-            _looked_up(self._graph_provider.get_document(artifact_id, collection, raise_on_error=True))
+            looked_up(self._graph_provider.get_document(artifact_id, collection, raise_on_error=True))
             for collection in (CollectionNames.RECORDS.value, CollectionNames.ARTIFACTS.value)
         ))
         if not record and not artifact_doc:
@@ -821,7 +806,9 @@ class ArtifactRegistryService:
                 from .access import ArtifactNotFoundError
                 raise ArtifactNotFoundError(f"No artifact named {ref!r} in this conversation") from None
             return found
-        artifact_doc = await self._graph_provider.get_document(ref, CollectionNames.ARTIFACTS.value)
+        artifact_doc = await looked_up(
+            self._graph_provider.get_document(ref, CollectionNames.ARTIFACTS.value, raise_on_error=True),
+        )
         if not artifact_doc:
             from .access import ArtifactNotFoundError
             raise ArtifactNotFoundError(f"Artifact metadata missing for: {ref}")
@@ -878,7 +865,7 @@ class ArtifactRegistryService:
         docs: list[dict] = []
         after: str | None = None
         while True:
-            page = await _looked_up(self._graph_provider.get_documents_paginated(
+            page = await looked_up(self._graph_provider.get_documents_paginated(
                 CollectionNames.ARTIFACTS.value, limit=_NAME_PAGE, sort_field="_key", after_key=after,
                 filters={"orgId": actor.org_id, "conversationId": conversation_id, "logicalName": name},
                 raise_on_error=True,
@@ -895,7 +882,7 @@ class ArtifactRegistryService:
         # The files themselves keep no time of their first version where storage gave it no index; their records do.
         records = {
             record.get("_key") or record.get("id"): record
-            for record in await _looked_up(self._graph_provider.get_nodes_by_field_in(
+            for record in await looked_up(self._graph_provider.get_nodes_by_field_in(
                 CollectionNames.RECORDS.value, "_key", ids, raise_on_error=True,
             ))
         }
@@ -1003,26 +990,26 @@ class ArtifactRegistryService:
 
     async def _files_to_list(
         self, actor: Actor, conversation_id: str, told: ToldFiles | None, limit: int,
-    ) -> list[dict]:
-        """Up to `limit` files of the chat; for a run `told` keeps to its own files, of those that may be its own.
-        A read that fails raises `ArtifactLookupError`, as in `_files_named`."""
+    ) -> AsyncIterator[list[dict]]:
+        """The first `limit` files of the chat; for a run `told` keeps to its own files, those that may be its own, a
+        page at a time. A read that fails raises `ArtifactLookupError`, as in `_files_named`."""
         filters: dict[str, Any] = {"orgId": actor.org_id, "conversationId": conversation_id}
         if told is None or not told.this_run_only:
-            return await _looked_up(self._graph_provider.get_documents_paginated(
+            yield await looked_up(self._graph_provider.get_documents_paginated(
                 CollectionNames.ARTIFACTS.value, skip=0, limit=limit, filters=filters, raise_on_error=True,
             ))
-        own: list[dict] = []
+            return
+        size = max(limit, _NAME_PAGE)
         after: str | None = None
         for _ in range(_LIST_PAGES):
-            page = await _looked_up(self._graph_provider.get_documents_paginated(
-                CollectionNames.ARTIFACTS.value, limit=limit, sort_field="_key", after_key=after, filters=filters,
+            page = await looked_up(self._graph_provider.get_documents_paginated(
+                CollectionNames.ARTIFACTS.value, limit=size, sort_field="_key", after_key=after, filters=filters,
                 raise_on_error=True,
             ))
-            own += [doc for doc in page if _may_be_own(told, doc)]
-            if len(page) < limit or len(own) >= limit:
-                break
+            yield [doc for doc in page if _may_be_own(told, doc)]
+            if len(page) < size:
+                return
             after = page[-1].get("_key") or page[-1].get("id")
-        return own[:limit]
 
     async def list_for_conversation(
         self, *, actor: Actor, conversation_id: str, include_lineage: bool = True, limit: int = 100,
@@ -1045,33 +1032,33 @@ class ArtifactRegistryService:
 
         ``told`` is which files the run's model may be told about (`told_files`): in a run others read, each
         artifact the request did not pick is listed only at the newest version every member of the chat may open."""
-        docs = await self._files_to_list(
-            actor, conversation_id, told, limit * _VISIBILITY_FILTER_OVERFETCH if visibility_filter is not None else limit,
-        )
-        # One check for every version of every file listed, over the documents just read.
-        withheld = await withheld_versions(self._graph_provider, actor, docs)
-        untold = await self.untold_versions(told, docs)
         results: list[ArtifactMetadata] = []
-        for start in range(0, len(docs), _AUTHORIZE_WINDOW):
-            window = docs[start:start + _AUTHORIZE_WINDOW]
-            records = await asyncio.gather(
-                *(self._authorized_record(actor, d, told, withheld, untold) for d in window)
-            )
-            for artifact_doc, authorized in zip(window, records):
-                if authorized is None:
-                    continue
-                record, served = authorized
-                metadata = _metadata_at(record, artifact_doc, served)
-                first = 1 not in withheld.get(metadata.artifact_id, ())
-                if not first:
-                    metadata = _without_first(metadata)
-                if visibility_filter is not None and metadata.visibility != visibility_filter:
-                    continue
-                if include_lineage:
-                    metadata = await self._with_lineage(metadata)
-                results.append(_with_sources(metadata, artifact_doc, first=first))
-                if len(results) >= limit:
-                    return results
+        async for docs in self._files_to_list(
+            actor, conversation_id, told, limit * _VISIBILITY_FILTER_OVERFETCH if visibility_filter is not None else limit,
+        ):
+            # One check for every version of every file of a page, over the documents just read.
+            withheld = await withheld_versions(self._graph_provider, actor, docs)
+            untold = await self.untold_versions(told, docs)
+            for start in range(0, len(docs), _AUTHORIZE_WINDOW):
+                window = docs[start:start + _AUTHORIZE_WINDOW]
+                records = await asyncio.gather(
+                    *(self._authorized_record(actor, d, told, withheld, untold) for d in window)
+                )
+                for artifact_doc, authorized in zip(window, records):
+                    if authorized is None:
+                        continue
+                    record, served = authorized
+                    metadata = _metadata_at(record, artifact_doc, served)
+                    first = 1 not in withheld.get(metadata.artifact_id, ())
+                    if not first:
+                        metadata = _without_first(metadata)
+                    if visibility_filter is not None and metadata.visibility != visibility_filter:
+                        continue
+                    if include_lineage:
+                        metadata = await self._with_lineage(metadata)
+                    results.append(_with_sources(metadata, artifact_doc, first=first))
+                    if len(results) >= limit:
+                        return results
         return results
 
     async def untold_versions(

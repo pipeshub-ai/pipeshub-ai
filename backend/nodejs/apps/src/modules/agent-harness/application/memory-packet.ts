@@ -13,6 +13,7 @@
  */
 import { performance } from 'perf_hooks';
 import type { ConversationRepository } from '../../../libs/repositories/conversation';
+import { opensWithThreadText } from '../../../libs/utils/thread-text';
 import type { MemoryItemOrigin } from '../domain/memory-scopes';
 import {
   contentKeyOf,
@@ -280,6 +281,8 @@ export class MemoryPacketService {
             v !== undefined &&
             !v.removed &&
             v.content.length > 0 &&
+            // A question from before threads were told apart holds others' words: it is not the person's own.
+            !(row.speaker === 'user' && opensWithThreadText(v.content)) &&
             contentKeyOf({
               authorId: row.authorId,
               speaker: row.speaker,

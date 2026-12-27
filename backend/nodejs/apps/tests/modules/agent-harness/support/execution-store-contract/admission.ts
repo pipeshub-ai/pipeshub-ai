@@ -362,6 +362,13 @@ export function describeAdmissionCases(
     }
   });
 
+  it('a turn whose host pinned its earlier turns is refused, and the refusal says which run it was', async () => {
+    h.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 as const });
+    const first = await h.admit();
+    const refusal = await h.admit({ sessionId: first.sessionId, pinnedHistory: [] }).then(() => undefined, (e: unknown) => e);
+    expect(refusal).to.include({ code: 'RUN_ACTIVE', blockedBy: first.run.runId });
+  });
+
   it("a message sent only to steer is refused by the sender's own run whose turns its host pinned, and waits for nothing", async () => {
     h.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 as const });
     const first = await h.admit({ pinnedHistory: [] });

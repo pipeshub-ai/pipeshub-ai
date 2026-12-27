@@ -443,6 +443,8 @@ export class PgRunAdmissionStore
           throw new HarnessConflictError(
             'RUN_ACTIVE',
             'The session already has an active root run',
+            undefined,
+            activeRun.runId,
           );
         }
         assertSteerable(activeRun, command);

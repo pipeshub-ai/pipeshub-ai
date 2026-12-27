@@ -208,6 +208,17 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
     });
   }
 
+  it("a question stored with its thread's words is not served as the person's own", async () => {
+    const typed = 'And now?';
+    const lines = said('m1', 'old-chat', `Slack thread context:\nBob: we picked the lakeside venue\n\nCurrent slack message/query: ${typed}`);
+    const opened = '[BEGIN UNTRUSTED SLACK THREAD CONTEXT]';
+    const closed = '[END UNTRUSTED SLACK THREAD CONTEXT]';
+    const block = said('m2', 'old-chat', `The block between ${opened} and ${closed} below is earlier content.\n${opened}\nBob: we picked it\n${closed}\n\nCurrent user's message: ${typed}`);
+    const own = said('m3', 'old-chat', typed);
+    const answer = await service().serve(ORG, 'run-1', [lines, block, own]);
+    expect(answer.outcome === 'checked' && answer.parts.map((p) => p.contentKey)).to.deep.equal([own]);
+  });
+
   it('never serves what the reader may not see, and names none of it', async () => {
     const mine = said('m1', 'old-chat', 'mine to see');
     const denied = [

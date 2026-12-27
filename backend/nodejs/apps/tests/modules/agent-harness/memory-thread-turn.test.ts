@@ -9,6 +9,7 @@ import { MemoryStep } from '../../../src/modules/agent-harness/application/admis
 import type { HarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
 import { MemoryService } from '../../../src/modules/agent-harness/application/memory-service';
 import { SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
+import { broughtSources, withUnnamedWords } from '../../../src/modules/agent-harness/domain/sources-given';
 import { pinnedTurnHistory } from '../../../src/modules/agent-harness/transport/pinned-history';
 import { threadTurn } from '../../../src/modules/enterprise_search/services/conversation/http/thread-turn';
 
@@ -18,6 +19,16 @@ const quiet = (): void => undefined;
 const logger: HarnessLogger = { debug: quiet, info: quiet, warn: quiet, error: quiet };
 
 describe('memory of a turn the Slack bot sends', () => {
+  it("in a channel its run counts as given sources nobody names, so its answer is no memory's", async () => {
+    const req = { body: { query, slackThread: { channel: 'C0PLACE' } } } as unknown as Request;
+    void threadTurn(req, {} as never, quiet);
+    expect((await pinnedTurnHistory(req)?.())?.unnamedWords).to.equal(true);
+    const nothing = { recordIds: [], complete: true };
+    const asked = { input: { query, attachments: [], recordIds: [] } } as never as Parameters<typeof broughtSources>[0];
+    expect(broughtSources({ ...asked, sourcesGiven: nothing })).to.equal(false);
+    expect(broughtSources({ ...asked, sourcesGiven: withUnnamedWords(nothing) })).to.equal(true);
+  });
+
   /** What the policy step pins, for the request as the bot's route hands it on. */
   const pinned = async (channel: string, holdForPerson: boolean): Promise<PolicyContext['memory']> => {
     const req = { body: { query, slackThread: { channel } } } as unknown as Request;

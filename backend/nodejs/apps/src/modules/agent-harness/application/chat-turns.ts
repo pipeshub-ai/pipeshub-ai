@@ -297,7 +297,9 @@ export class ChatTurnService {
           : {}),
       })
       .catch(() => undefined);
-    if (run?.actorId !== request.actorId) return undefined;
+    // Another run may wait by now: its card is not what this message waited for.
+    if (run?.actorId !== request.actorId || run.runId !== error.blockedBy)
+      return undefined;
     const handOff = await this.queuedHandOff(request.surface, run);
     if (handOff === undefined) return undefined;
     return {

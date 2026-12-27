@@ -143,6 +143,8 @@ describe('R35SLACK-FU-3: a reply in a thread whose run is parked at a card', () 
     const refusal = new HarnessConflictError(
       'RUN_ACTIVE',
       'The session already has an active root run',
+      undefined,
+      'r1',
     );
     const refused = (active: HarnessRun | null, error: Error = refusal) =>
       new ChatTurnService({
@@ -190,6 +192,7 @@ describe('R35SLACK-FU-3: a reply in a thread whose run is parked at a card', () 
 
     for (const [why, service, request] of [
       ['a run that works', refused(run({ actorId: 'u' })), sent()],
+      ['a run that waits since, not the one that refused it', refused(run({ ...parked, runId: 'r2' })), sent()],
       ["another person's run", refused(run({ ...parked, actorId: 'v' })), sent()],
       ['no run left', refused(null), sent()],
       ['a turn given the chat', refused(run(parked)), sent({ pinnedHistory: undefined })],
@@ -202,6 +205,18 @@ describe('R35SLACK-FU-3: a reply in a thread whose run is parked at a card', () 
         );
         expect(error).to.equal(refusal);
       });
+  });
+
+  it('is refused as before where the refusal does not say which run it was', async () => {
+    const unsaid = new HarnessConflictError('RUN_ACTIVE', 'The session already has an active root run');
+    const svc = new ChatTurnService({
+      admissions: { submit: sinon.stub().rejects(unsaid) } as never,
+      runs: { activeRun: sinon.stub().resolves(run({ actorId: 'u', status: 'waiting_approval' })) } as never,
+      streams: {} as never,
+      waitingOn: sinon.stub().resolves([{ toolName: 'create_ticket' }]),
+    });
+    const sent = { surface: 'slack', orgId: 'o', actorId: 'u', sessionId: 's1', pinnedHistory: [] } as never;
+    expect(await svc.start(sent).then(() => undefined, (e: unknown) => e)).to.equal(unsaid);
   });
 
   it('SLACKPARK-5: the bot posts it as a hand-off, saying the message is added and read once the run goes on', async () => {
