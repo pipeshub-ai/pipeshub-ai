@@ -837,7 +837,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
 
         A connector counts as waiting in two cases. Its next buffered record
         could be dispatched now (``can_dispatch`` is the dispatch phase's own
-        check): one whose head is waiting out a retry backoff cannot take a
+        check): one with only records waiting out a retry backoff cannot take a
         slot, so it must not shrink anyone else's share. Or it has a
         dispatched record that has not reached the gate yet (``started`` but
         not ``admitted``, counted by ``SlotShare.plan``): that record holds
@@ -1235,7 +1235,9 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         not_before: float | None,
     ) -> EnqueueResult:
         """Enqueue into the scheduler, remembering the item under its record (see ``__scheduled_before``)."""
-        result = self._scheduler.enqueue(key, item, not_before=not_before)  # type: ignore[union-attr]
+        result = self._scheduler.enqueue(  # type: ignore[union-attr]
+            key, item, not_before=not_before, order_key=concurrency.work_key(item[2].payload, "") or None,
+        )
         if result == EnqueueResult.ACCEPTED:
             tp, message, parsed = item
             positions = self._record_scheduled.setdefault(self.__record_key(message, parsed), {})
@@ -1261,7 +1263,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
     def __scheduled_before(self, record_key: str, tp: TopicPartition, offset: int) -> bool:
         """Whether the scheduler still holds an older event of this record on ``tp``.
 
-        A leaf is judged by its head, so an older event can be held back in
+        A leaf is judged by its next due event, so an older event can be held back in
         another tier's leaf (at its ceiling, or waiting out a retry) while a
         younger one leaves the scheduler.
         """

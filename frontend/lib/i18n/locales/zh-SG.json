@@ -954,6 +954,7 @@
       "notStarted": "未开始",
       "queued": "已排队",
       "waitingForParsingCapacity": "正在等待解析容量。索引会自动继续。",
+      "stoppedByAdmin": "管理员已停止此文件的索引。重新索引即可再次开始；代码仓库中的文件需要重新索引整个仓库。",
       "manualIndexing": "手动索引",
       "empty": "空",
       "paused": "已暂停",
@@ -5545,6 +5546,7 @@
             "not_found": "已不是成员。",
             "opted_out": "不希望收到提醒。",
             "recently_sent": "过去一天内已发送过。",
+            "outside_limit": "连接器的访问限制不包括此人。",
             "not_sent": "无法发送。请稍后重试。"
           },
           "inviteWho": "邀请 {{name}}",
@@ -8672,6 +8674,7 @@
     "serverErrorDescription": "服务器未能完成此操作。请稍后重试。如果问题持续出现，请联系你的工作区管理员。",
     "timedOutDescription": "服务器响应时间过长。请重试。",
     "somethingWentWrongDescription": "操作未成功。请重试。如果问题持续出现，请联系你的工作区管理员。",
+    "somethingWentWrongAdminDescription": "操作未成功。请重试。如果问题持续出现，请查看服务器日志。",
     "serverBusyDescription": "请稍等片刻，然后重试。",
     "withReference": "{{message}} 参考编号：{{requestId}}"
   },

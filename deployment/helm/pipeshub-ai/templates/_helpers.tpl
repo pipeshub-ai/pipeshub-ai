@@ -3467,6 +3467,8 @@ An extraEnv entry of the same name wins. */}}
             {{- $tables := .Values.config.pdfTables | default dict }}
             {{- $composeEnv := dict
                   "HIDE_EMAIL" .Values.config.hideEmail
+                  "INVITE_MAILS_PER_HOUR" .Values.config.inviteMailsPerHour
+                  "INDEX_MAX_REMOTE_IMAGES" .Values.config.indexMaxRemoteImages
                   "JANITOR_ORG_PURGE_DRY_RUN" .Values.config.janitorOrgPurgeDryRun
                   "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN" .Values.config.janitorConversationRecordRedactionDryRun
                   "QUERY_MAX_TURNS_PER_WORKER" .Values.config.queryMaxTurnsPerWorker
