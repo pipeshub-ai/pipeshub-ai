@@ -10,6 +10,7 @@ The fake store follows the real one where it matters here:
 keeps an existing record's id.
 """
 
+import asyncio
 import hashlib
 import logging
 import time
@@ -443,6 +444,25 @@ class TestUnreadArticlePages:
             await _sync(conn, feeds)
         # Two were stored by the failed batch; the third is saved, and counted, now.
         assert "a.example.com (3 page(s): HTTP 405)" in conn.notify_and_wait.await_args.kwargs["message"]
+
+    @pytest.mark.asyncio
+    async def test_articles_stored_before_the_sync_was_stopped_are_counted_by_the_next_one(self) -> None:
+        store = FakeStore()
+        save = store.on_new_records
+
+        async def stopped_after_the_commit(batch: list[tuple[FileRecord, list[Permission]]]) -> list[FileRecord]:
+            await save(batch)
+            raise asyncio.CancelledError
+
+        store.on_new_records = stopped_after_the_commit  # type: ignore[method-assign]
+        conn = _connector(store, [FEED_A], fetch_full_content=True)
+        feeds = {FEED_A: _feed(*self._posts(1, 2))}
+        with patch(FETCH, new=AsyncMock(return_value=_failed(405))):
+            with pytest.raises(asyncio.CancelledError):
+                await _sync(conn, feeds)
+            store.on_new_records = save  # type: ignore[method-assign]
+            await _sync(conn, feeds)
+        assert "a.example.com (2 page(s): HTTP 405)" in conn.notify_and_wait.await_args.kwargs["message"]
 
     @pytest.mark.asyncio
     async def test_a_record_the_save_left_out_is_not_counted(self) -> None:

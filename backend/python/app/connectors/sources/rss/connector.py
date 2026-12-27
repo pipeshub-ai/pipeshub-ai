@@ -212,7 +212,7 @@ class RSSConnector(BaseConnector):
         self.processed_urls: Set[str] = set()
         # (site, reason) -> new articles saved without their page's text that the owner is not told of yet.
         self._unread_pages: Counter[tuple[str, str]] = Counter()
-        # Record id at the source -> (site, reason), for batches that failed: which of them are stored is not known yet.
+        # Record id at the source -> (site, reason), for batches whose save did not finish: which are stored is not known yet.
         self._unread_unconfirmed: dict[str, tuple[str, str]] = {}
         # (site, reason) -> when the owner was last told (time.monotonic).
         self._unread_told: dict[tuple[str, str], float] = {}
@@ -561,18 +561,16 @@ class RSSConnector(BaseConnector):
     ) -> None:
         """Save *batch*, and count for the owner's notice its *unread* articles (record id at the
         source -> site and reason) that were saved: a skipped or quarantined record is not."""
-        try:
-            saved = {r.external_record_id for r in await self.data_entities_processor.on_new_records(batch)}
-        except Exception:
-            # The batch is written in several transactions, so part of it can be stored.
-            self._unread_unconfirmed.update(unread)
-            raise
+        # Before the call: the batch is written in several transactions, so part of it can be
+        # stored when the call fails or the sync is stopped.
+        self._unread_unconfirmed.update(unread)
+        saved = {r.external_record_id for r in await self.data_entities_processor.on_new_records(batch)}
         self._unread_pages.update(problem for key, problem in unread.items() if key in saved)
-        for key in saved:
+        for key in saved | unread.keys():
             self._unread_unconfirmed.pop(key, None)
 
     async def _count_unconfirmed_unread(self) -> None:
-        """Count the unread articles of failed batches that are stored after all: the next sync
+        """Count the unread articles of unfinished batches that are stored after all: the next sync
         finds them stored and would not count them. They were new before their batch."""
         if not self._unread_unconfirmed:
             return
