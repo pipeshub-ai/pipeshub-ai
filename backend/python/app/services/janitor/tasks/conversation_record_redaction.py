@@ -16,6 +16,11 @@ journal's record index name (Node indexes a batch of those streams per call), th
 ``cited`` with a ``source``); the ones the graph does not hold are redacted through the same route a delete uses
 (``app.modules.indexing.conversation_redaction``).
 
+What an answer read, and the journal, also name record groups and apps: a listing shows them, and a record's header says
+where it is. One the graph holds is no deleted record: nothing that names it is redacted, nor is a redaction asked for it
+before run again. Once a container is deleted its id is in no collection, as a deleted record's is, and what names it is
+redacted: nothing tells the two apart, and a deleted record's text must go.
+
 It fails closed: a graph read or a Node call that fails raises, so the runner keeps the cursor and
 retries, with nothing redacted. In the sweep, an org whose graph holds no record at all is skipped, not redacted: that is
 a graph not filled yet (a store being moved or restored), except the records a redaction was already asked for (Node
@@ -44,6 +49,7 @@ from app.connectors.services.conversation_redaction_intents import (
 from app.connectors.services.paid_results_cleanup import PURGE_SECONDS
 from app.core.org_context import for_org
 from app.modules.indexing.conversation_redaction import (
+    container_ids,
     gone_record_ids,
     redact_record_text,
 )
@@ -192,19 +198,22 @@ class ConversationRecordRedactionTask:
                 raise SweepFailedError("Node answered no page of records")
             result.processed = len(record_ids)
             ids = [r for r in record_ids if isinstance(r, str) and r]
-            # A requested record was deleted (its delete asked for the redaction): it is finished whatever the graph
-            # holds now, as the delete's own step would. Any other: an outage is not a deletion, a failed graph read
-            # raises, and nothing is redacted.
-            gone = ids if phase == "unfinished" else await _gone(graph, org, ids)
-            if gone is None:
+            # A requested record was deleted (its delete asked for the redaction): it is finished whether or not the
+            # graph holds it now, as the delete's own step would. A container's request was an earlier sweep's, never a
+            # delete's. Any other: an outage is not a deletion, a failed graph read raises, and nothing is redacted.
+            missing = ids if phase == "unfinished" else await gone_record_ids(graph, ids)
+            containers = await container_ids(graph, missing)
+            gone = [r for r in missing if r not in containers]
+            if gone and phase != "unfinished" and len(missing) == len(record_ids) and not await _holds_a_record(graph, org):
                 # An org whose graph holds no record: only the records a redaction was already requested for (its last
                 # records' delete) are redacted again, text journaled after it; any other may only be missing from a
                 # graph that is being filled.
-                gone, _ = await self._known_to_node(ctx, org, ids)
-                if len(gone) < len(record_ids):
-                    result.skipped += len(record_ids) - len(gone)
+                unknown = len(gone)
+                gone, _ = await self._known_to_node(ctx, org, gone)
+                if len(gone) < unknown:
+                    result.skipped += unknown - len(gone)
                     ctx.logger.warning(
-                        "janitor.conversation_redaction.empty_graph", extra={"records": len(record_ids) - len(gone)},
+                        "janitor.conversation_redaction.empty_graph", extra={"records": unknown - len(gone)},
                     )
             if gone and phase != "unfinished" and not ctx.dry_run and self._holds_unasked(ctx):
                 asked, cited = await self._known_to_node(ctx, org, gone)
@@ -246,16 +255,11 @@ class ConversationRecordRedactionTask:
         return asked, cited
 
 
-async def _gone(graph: IGraphDBProvider, org: str, record_ids: list[str]) -> list[str] | None:
-    """The ids the graph does not hold; None when the org holds no record at all. A failed read raises."""
-    gone = await gone_record_ids(graph, record_ids)
-    if gone and len(gone) == len(record_ids):
-        any_record = await graph.get_documents_paginated(
-            _RECORDS, limit=1, filters={"orgId": org}, sort_field="_key", raise_on_error=True,
-        )
-        if not any_record:
-            return None
-    return gone
+async def _holds_a_record(graph: IGraphDBProvider, org: str) -> bool:
+    """Whether the graph holds any record of the org. A failed read raises."""
+    return bool(await graph.get_documents_paginated(
+        _RECORDS, limit=1, filters={"orgId": org}, sort_field="_key", raise_on_error=True,
+    ))
 
 
 __all__ = [

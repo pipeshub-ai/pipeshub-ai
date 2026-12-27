@@ -15,8 +15,12 @@ from app.connectors.services.conversation_redaction_intents import (
     record_redaction_intent,
     settle_after_delete,
 )
+from app.connectors.sources.localKB.api.knowledge_hub_models import NodeType
 from app.exceptions.indexing_exceptions import IndexingError
-from app.modules.indexing.conversation_redaction import REDACT_PATH
+from app.modules.indexing.conversation_redaction import (
+    CONTAINER_COLLECTIONS,
+    REDACT_PATH,
+)
 from app.scripts.conversation_record_redaction import sweep
 from app.services.janitor.tasks.conversation_record_redaction import (
     CITED_PATH,
@@ -37,6 +41,8 @@ if TYPE_CHECKING:
     from app.services.janitor.task import BatchResult
 
 RECORDS = CollectionNames.RECORDS.value
+GROUPS = CollectionNames.RECORD_GROUPS.value
+APPS = CollectionNames.APPS.value
 
 
 class Graph(FakeGraph):
@@ -150,6 +156,18 @@ def _graph(*live: str, orgs: list[str] | None = None) -> Graph:
     for key in live:
         graph.put(RECORDS, key, orgId="org-a")
     return graph
+
+
+def _fail_lookups(graph: Graph, collection: str) -> None:
+    """Looking ids up in this collection fails; the others still answer."""
+    whole = graph.get_existing_keys
+
+    async def failing(asked: str, keys: list[str], transaction: str | None = None) -> set[str]:
+        if asked == collection:
+            raise RuntimeError(asked)
+        return await whole(asked, keys, transaction)
+
+    graph.get_existing_keys = failing  # type: ignore[method-assign]
 
 
 async def _run(task: ConversationRecordRedactionTask, graph: Graph, cursor: dict | None = None, *, dry_run: bool = False) -> BatchResult:
@@ -601,12 +619,12 @@ async def test_a_discovery_page_that_keeps_failing_never_holds_back_an_unfinishe
     """A record lookup failing in the citations phase raises on every attempt; the unfinished redactions have a walk
     of their own, done first, so they are finished all the same."""
     graph = _graph("live-1")
-    graph.fail_on.add("get_existing_keys")
+    _fail_lookups(graph, RECORDS)
     node = Node({"org-a": ["gone-1"]}, unfinished={"org-a": ["requested"]})
     task = ConversationRecordRedactionTask(node)
 
     cursor: dict = {}
-    with pytest.raises(RuntimeError, match="get_existing_keys"):
+    with pytest.raises(RuntimeError, match=RECORDS):
         for _ in range(5):
             cursor = (await _run(task, graph, cursor)).cursor or {}
 
@@ -705,3 +723,129 @@ async def test_a_slow_purge_ends_the_page_and_the_next_batch_goes_on(monkeypatch
 
     await _drain_with(task, _graph(), config, cursor=first.cursor)
     assert not [k for k in config.held if k.startswith(DIRECTORY)]
+
+
+# --- containers: an answer also lists the record groups and apps its tools named -----------------------------------
+
+
+@pytest.mark.parametrize("kind", [GROUPS, APPS])
+@pytest.mark.parametrize("walk", ["read", "journal", "older"])
+async def test_a_container_that_exists_is_not_a_deleted_record(kind: str, walk: str) -> None:
+    graph = _graph("live-1")
+    graph.put(kind, "container-1", orgId="org-a")
+    node = Node({"org-a": []}, **{walk: {"org-a": ["container-1", "live-1"]}})
+
+    totals = await _drain(ConversationRecordRedactionTask(node), graph)
+
+    assert node.redacted == []
+    assert totals["deleted"] == 0 and totals["skipped"] == 0
+
+
+@pytest.mark.parametrize("walk", ["read", "journal", "older"])
+async def test_a_deleted_record_beside_a_container_that_exists_still_goes(walk: str) -> None:
+    graph = _graph("live-1")
+    graph.put(GROUPS, "group-1", orgId="org-a")
+    graph.put(APPS, "app-1", orgId="org-a")
+    node = Node({"org-a": []}, **{walk: {"org-a": ["app-1", "gone-1", "group-1", "live-1"]}})
+
+    await _drain(ConversationRecordRedactionTask(node), graph)
+
+    assert node.redacted == [("org-a", ["gone-1"])]
+
+
+def test_every_kind_of_node_a_listing_can_name_is_asked_about() -> None:
+    """A kind the hub gains is named in answers from that day: the sweep must know where to look it up."""
+    looked_up = {
+        NodeType.RECORD: RECORDS, NodeType.FOLDER: RECORDS, NodeType.RECORD_GROUP: GROUPS, NodeType.APP: APPS,
+    }
+    assert set(looked_up) == set(NodeType)
+    assert set(looked_up.values()) == {RECORDS, *CONTAINER_COLLECTIONS}
+
+
+async def test_a_container_really_deleted_goes_as_a_deleted_record_does() -> None:
+    """Nothing in the graph tells its id from a deleted record's."""
+    graph, node = _graph("live-1"), Node({"org-a": []}, read={"org-a": ["group-gone", "live-1"]})
+
+    await _drain(ConversationRecordRedactionTask(node), graph)
+
+    assert node.redacted == [("org-a", ["group-gone"])]
+
+
+@pytest.mark.parametrize("kind", [GROUPS, APPS])
+@pytest.mark.parametrize("walk", ["read", "unfinished"])
+async def test_a_container_that_cannot_be_looked_up_redacts_nothing_and_keeps_the_cursor(kind: str, walk: str) -> None:
+    graph = _graph("live-1")
+    _fail_lookups(graph, kind)
+    node = Node({"org-a": []}, **{walk: {"org-a": ["gone-1", "live-1"]}})
+
+    with pytest.raises(RuntimeError, match=kind):
+        await _drain(ConversationRecordRedactionTask(node), graph)
+    assert node.redacted == []
+
+
+async def test_a_graph_with_containers_and_no_record_is_still_one_not_filled_yet() -> None:
+    graph = Graph(["org-a"])
+    graph.put(APPS, "app-1", orgId="org-a")
+    node = Node({"org-a": []}, read={"org-a": ["app-1", "r1", "r2"]}, redacted_before={"r2"})
+
+    totals = await _drain(ConversationRecordRedactionTask(node), graph)
+
+    assert node.redacted == [("org-a", ["r2"])]
+    # The app is held, not skipped.
+    assert totals["skipped"] == 1
+
+
+@pytest.mark.parametrize("kind", [GROUPS, APPS])
+async def test_a_redaction_asked_for_a_container_that_exists_is_not_run_again(kind: str) -> None:
+    graph = _graph("live-1")
+    graph.put(kind, "container-1", orgId="org-a")
+    node = Node({"org-a": []}, unfinished={"org-a": ["container-1", "gone-1"]})
+
+    await _drain(ConversationRecordRedactionTask(node), graph)
+
+    assert node.redacted == [("org-a", ["gone-1"])]
+
+
+async def test_an_unfinished_redaction_of_a_record_the_graph_holds_is_still_run_again() -> None:
+    graph = _graph("live-1")
+    node = Node({"org-a": []}, unfinished={"org-a": ["live-1", "gone-1"]})
+
+    await _drain(ConversationRecordRedactionTask(node), graph)
+
+    assert sorted(r for _org, ids in node.redacted for r in ids) == ["gone-1", "live-1"]
+
+
+async def test_a_delete_s_own_records_never_wait_for_what_the_containers_say() -> None:
+    """An intent names records only: its ids are asked of the records alone, so one that a container shares, and an
+    outage of the containers, hold nothing back."""
+    graph = _graph("live-1")
+    graph.put(GROUPS, "deleted-1", orgId="org-a")
+    whole = graph.get_existing_keys
+    asked: list[str] = []
+
+    async def noted(collection: str, keys: list[str], transaction: str | None = None) -> set[str]:
+        asked.append(collection)
+        return await whole(collection, keys, transaction)
+
+    graph.get_existing_keys = noted  # type: ignore[method-assign]
+    key = f"{DIRECTORY}org-a/kb1/a1"
+    intent = {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["deleted-1"], "requestedAt": 1, "armed": True}
+    node = Node({"org-a": []})
+
+    await _drain_with(ConversationRecordRedactionTask(node), graph, _config({key: intent}))
+
+    assert node.redacted == [("org-a", ["deleted-1"])]
+    assert set(asked) == {RECORDS}
+
+
+async def test_the_operator_command_keeps_the_answers_that_list_a_container() -> None:
+    graph = _graph("live-1")
+    graph.put(GROUPS, "group-1", orgId="org-a")
+    node = Node({"org-a": []}, read={"org-a": ["group-1", "gone-1"]})
+
+    totals = await sweep(
+        ConversationRecordRedactionTask(node, redact_unasked=True), graph, _config(), logging.getLogger("test"),
+    )
+
+    assert node.redacted == [("org-a", ["gone-1"])]
+    assert totals["redacted"] == 1 and totals["finished"] is True
