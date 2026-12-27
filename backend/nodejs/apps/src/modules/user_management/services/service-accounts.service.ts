@@ -1,6 +1,26 @@
-import { injectable, inject } from 'inversify';
-import { randomUUID } from 'crypto';
-import { Logger } from '../../../libs/services/logger.service';
+import { injectable, inject, optional } from 'inversify';
+import { erasureOnDelete } from '../../agent-harness/config';
+import {
+  passOnWithProjects,
+  PRINCIPAL_DELETION,
+  PrincipalDeletionService,
+} from './principal-deletion.service';
+import {
+  MODEL_ACCOUNT_ERASER,
+  ModelAccountEraser,
+} from '../../agent-harness/ports/model-accounts';
+import {
+  MEMORY_ERASER,
+  MemoryEraser,
+} from '../../agent-harness/ports/memory-store';
+import {
+  DATA_ERASER_EXTENSION,
+  DataEraserExtension,
+} from '../../agent-harness/ports/data-eraser-extension';
+import {
+  PERSONAL_INSTANCE_ERASER,
+  PersonalInstanceEraser,
+} from '../../agent-harness/ports/personal-instances';
 import { getUserRepository } from '../../../libs/repositories/user';
 import type { UserDto } from '../../../libs/repositories/user';
 import { getGroupRepository } from '../../../libs/repositories/group';
@@ -9,7 +29,6 @@ import { isValidId } from '../../../libs/repositories/ids';
 import {
   BadRequestError,
   ConflictError,
-  InternalServerError,
   NotFoundError,
 } from '../../../libs/errors/http.errors';
 import {
@@ -18,9 +37,18 @@ import {
   EventType,
   SyncAction,
   UserAddedEvent,
-  UserDeletedEvent,
   UserUpdatedEvent,
 } from './entity_events.service';
+import {
+  handOverProjects,
+  planHandOver,
+  projectCollections,
+  runRemovalSteps,
+  userDeletedEvent,
+  withActiveHeir,
+  withProjectsLeft,
+} from './user-lifecycle.service';
+import { isReplicaSet } from '../../../libs/utils/replica-set';
 import {
   SERVICE_ACCOUNT_ROLE,
   buildServiceAccountEmail,
@@ -29,6 +57,7 @@ import {
   SERVICE_ACCOUNT_SLUG_MIN_LENGTH,
   SERVICE_ACCOUNT_SLUG_MAX_LENGTH,
 } from '../constants/service-account.constants';
+import { auditUserChange, userRefusal } from '../utils/user-audit';
 
 export interface ServiceAccountView {
   id: string;
@@ -104,9 +133,23 @@ function toView(user: UserDto, orgId: string): ServiceAccountView {
 @injectable()
 export class ServiceAccountsService {
   constructor(
-    @inject('Logger') private readonly logger: Logger,
     @inject('EntitiesEventProducer')
     private readonly eventService: EntitiesEventProducer,
+    @inject(MODEL_ACCOUNT_ERASER)
+    @optional()
+    private readonly modelAccounts: ModelAccountEraser | null = null,
+    @inject(MEMORY_ERASER)
+    @optional()
+    private readonly memories: MemoryEraser | null = null,
+    @inject(PRINCIPAL_DELETION)
+    @optional()
+    private readonly principalDeletion: PrincipalDeletionService | null = null,
+    @inject(PERSONAL_INSTANCE_ERASER)
+    @optional()
+    private readonly personalInstances: PersonalInstanceEraser | null = null,
+    @inject(DATA_ERASER_EXTENSION)
+    @optional()
+    private readonly extension: DataEraserExtension | null = null,
   ) {}
 
   private tokenRevoker?: ServiceAccountTokenRevoker;
@@ -114,7 +157,7 @@ export class ServiceAccountsService {
   /**
    * Supplied once both containers exist. Until it is, deleting a service
    * account still stops its tokens, because the auth middleware refuses a
-   * deleted account — revocation is what makes that survive a restore.
+   * deleted account.
    */
   setTokenRevoker(revoker: ServiceAccountTokenRevoker): void {
     this.tokenRevoker = revoker;
@@ -131,34 +174,35 @@ export class ServiceAccountsService {
       );
     }
 
-    const email = buildServiceAccountEmail(slug, orgId);
+    // By name, not by address: the live account of this name may hold any of the
+    // addresses below.
+    const nameTaken = (): Error =>
+      userRefusal(
+        new ConflictError(`A service account named "${slug}" already exists`),
+        'name_taken',
+      );
+    const live = await getUserRepository().listServiceAccounts(orgId);
+    if (
+      live.some((a) => serviceAccountSlugFromEmail(a.email, orgId) === slug)
+    ) {
+      throw nameTaken();
+    }
 
-    // Deliberately not filtered by isDeleted. Deleting a service account only
-    // marks the row, and email stays uniquely indexed across the whole
-    // collection, so a lookup that skipped deleted rows would report the name
-    // as free and then fail on the index — a 500 for what is really "this
-    // name is in use" or "this name is being reused".
-    const existing = await getUserRepository().getByEmail(email);
-
-    if (existing) {
-      // Only this organisation's own deleted service account may be brought
-      // back. Email uniqueness is global, so the row holding this address
-      // need not belong here: another organisation could have invited a
-      // person at it and then deleted them. Restoring that row would undelete
-      // someone else's tenant's user and announce it to the graph under this
-      // organisation's id. Anything that is not ours, not a service account,
-      // or not deleted is simply a name in use.
-      const isOurDeletedServiceAccount =
-        existing.isDeleted === true &&
-        existing.kind === 'service' &&
-        existing.orgId === orgId;
-
-      if (!isOurDeletedServiceAccount) {
-        throw new ConflictError(
-          `A service account named "${slug}" already exists`,
-        );
-      }
-      return await this.restore(existing, orgId, slug, input);
+    // The first address no stored record holds. A deleted account keeps its
+    // own until it is purged, and is never brought back: whoever reuses its
+    // name gets a new account, with an id and an address of its own and nothing
+    // the old one was given.
+    // shortcut: one indexed read per deleted account of this name. Read the
+    // highest number in one query if a name is reused by the thousand.
+    let nth = 1;
+    let email = buildServiceAccountEmail(slug, orgId);
+    let holder = await getUserRepository().getByEmail(email);
+    while (holder) {
+      // Made since the check above, by another request for the same name.
+      if (!holder.isDeleted && holder.orgId === orgId) throw nameTaken();
+      nth += 1;
+      email = buildServiceAccountEmail(slug, orgId, nth);
+      holder = await getUserRepository().getByEmail(email);
     }
 
     // Saved before the event goes out: the consumer builds a permission-graph
@@ -180,13 +224,10 @@ export class ServiceAccountsService {
       // Two administrators creating the same name at once both pass the check
       // above; the unique index fails the loser. That is a conflict, not a
       // server error.
-      if (error instanceof UniqueConstraintError) {
-        throw new ConflictError(
-          `A service account named "${slug}" already exists`,
-        );
-      }
+      if (error instanceof UniqueConstraintError) throw nameTaken();
       throw error;
     }
+    auditUserChange('service_account.create', idOf(serviceAccount));
 
     await getGroupRepository().addToEveryone(orgId, idOf(serviceAccount));
 
@@ -208,146 +249,7 @@ export class ServiceAccountsService {
       payload: addedPayload,
     });
 
-    this.logger.info('Service account created', {
-      orgId,
-      serviceAccountId: idOf(serviceAccount),
-      slug,
-    });
-
     return toView(serviceAccount, orgId);
-  }
-
-  /**
-   * Brings back a previously deleted service account under the same name.
-   *
-   * The row is reused rather than a new one created, because the address is
-   * uniquely indexed and the graph node is keyed by it: publishing userAdded
-   * for this address makes the consumer reactivate the node it already has.
-   * Creating a second row would leave the first holding that address forever
-   * and the name permanently unusable.
-   *
-   * Every field is reset from the new request, so nothing of the old account
-   * survives except its identity. It comes back enabled and not deleted.
-   */
-  private async restore(
-    existing: UserDto,
-    orgId: string,
-    slug: string,
-    input: CreateServiceAccountInput,
-  ): Promise<ServiceAccountView> {
-    // Checked before anything is written. The application supplies a revoker
-    // at startup, so its absence means something is wrong rather than that
-    // there is nothing to revoke, and restoring an identity whose old
-    // credentials might still work is not a guess worth making.
-    if (!this.tokenRevoker) {
-      throw new InternalServerError(
-        'Cannot restore a service account without the token revoker',
-      );
-    }
-
-    // Identifies this attempt, so the steps that finish or undo it cannot act
-    // on somebody else's.
-    const restoreOpId = randomUUID();
-
-    // One conditional update rather than read-then-save, because two
-    // administrators can reach here with the same deleted document in hand.
-    // Mongoose's version key does not guard scalar assignments, so both saves
-    // would succeed, both would publish userAdded, and the later would
-    // overwrite the earlier one's details. Making `isDeleted: true` part of
-    // the query means the transition happens once: the first request restores
-    // the record, and the second matches nothing.
-    // One conditional update rather than read-then-save, because two
-    // administrators can reach here with the same deleted document in hand.
-    // Making `isDeleted: true` part of the query means the transition happens
-    // once: the first request restores the record, and the second matches
-    // nothing. Restored disabled, and enabled only once the old tokens are
-    // gone: clearing isDeleted is what makes this account's tokens acceptable
-    // again, so doing that before revoking would let a pre-deletion credential
-    // authorise a request.
-    const restored = await getUserRepository().restoreServiceAccount(
-      orgId,
-      existing._id,
-      {
-        fullName: input.fullName.trim(),
-        description: input.description?.trim(),
-        restoreOpId,
-        role: SERVICE_ACCOUNT_ROLE,
-      },
-    );
-
-    if (!restored) {
-      throw new ConflictError(
-        `A service account named "${slug}" already exists`,
-      );
-    }
-
-    // Only the request that won the update above revokes. Revoking before it
-    // would mean the loser of a race — a request that restores nothing and
-    // returns a conflict — destroying tokens the winner's client had already
-    // minted from its own success.
-    try {
-      await this.tokenRevoker.revokeAllForServiceAccount(orgId, idOf(restored));
-    } catch (error) {
-      // Put it back, but only if this attempt is still the one in progress.
-      // Matching on the marker as well as the id means a restore that failed
-      // slowly cannot delete an account that has since been deleted,
-      // recreated and restored by somebody else.
-      await getUserRepository().abortServiceAccountRestore(
-        restored._id,
-        restoreOpId,
-      );
-      throw error;
-    }
-
-    // The old credentials are gone, so the account can now be used.
-    //
-    // `isDeleted: false` is part of the match, not just the marker. `remove`
-    // does not clear the marker, so a delete landing between the revoke above
-    // and this update would otherwise still match — re-enabling a deleted
-    // account, adding it back to every group, announcing it to the permission
-    // graph and returning 201 for a row that no longer exists.
-    const finished = await getUserRepository().finishServiceAccountRestore(
-      restored._id,
-      restoreOpId,
-    );
-
-    // Nothing matched, so something else has moved this account on while the
-    // restore was in flight. Carrying on with the document read earlier would
-    // mean describing a state that is no longer true — and doing the group
-    // and event work for it. Stop instead.
-    if (!finished) {
-      throw new ConflictError(
-        `The service account "${slug}" changed while it was being restored`,
-      );
-    }
-
-    await getGroupRepository().addToEveryone(orgId, finished._id);
-
-    const addedPayload: UserAddedEvent = {
-      orgId,
-      userId: idOf(finished),
-      fullName: finished.fullName,
-      email: finished.email,
-      syncAction: SyncAction.Immediate,
-      kind: 'service',
-      // Mongo was switched back on a few lines above. Saying so explicitly is
-      // what stops a disable, delete and restore coming back enabled here and
-      // still switched off on the graph.
-      isDisabled: false,
-    };
-    await this.publish({
-      eventType: EventType.NewUserEvent,
-      timestamp: Date.now(),
-      payload: addedPayload,
-    });
-
-    this.logger.info('Service account restored', {
-      orgId,
-      serviceAccountId: idOf(finished),
-      slug,
-    });
-
-    return toView(finished, orgId);
   }
 
   async list(orgId: string): Promise<ServiceAccountView[]> {
@@ -371,14 +273,11 @@ export class ServiceAccountsService {
     const wasDisabled = account.isDisabled === true;
 
     // Enabling is a conditional write, not an assignment to the document read
-    // a moment ago. While a restore is in flight the account is deliberately
-    // disabled, because that is the only thing standing between a credential
-    // issued before its deletion and the auth middleware, which refuses a
-    // disabled account and checks nothing else. This endpoint is admin plus
-    // user:write, so without the condition a second request arriving during
-    // revocation would switch the account on with those tokens still live —
-    // and the version key does not guard a scalar, so a save would simply
-    // overwrite the guard.
+    // a moment ago. An account an earlier version was still bringing back when
+    // it stopped is disabled for good (`restoreOpId`): its old tokens may never
+    // have been revoked, and the auth middleware refuses a disabled account and
+    // checks nothing else. Nothing finishes that restore any more, so the way
+    // on is a new account.
     if (input.isDisabled === false) {
       const enabled = await getUserRepository().enableServiceAccount(
         orgId,
@@ -386,10 +285,14 @@ export class ServiceAccountsService {
       );
 
       if (!enabled) {
-        throw new ConflictError(
-          'This service account is being restored. Try again once that has finished.',
+        throw userRefusal(
+          new ConflictError(
+            'This service account was only partly restored. Delete it and create it again.',
+          ),
+          'restoring',
         );
       }
+      auditUserChange('service_account.update', idOf(account), 'enable');
       account.isDisabled = false;
     }
 
@@ -423,7 +326,16 @@ export class ServiceAccountsService {
       // with. On a deleted account that state is what a bound agent is
       // checked against, so it would put a removed identity back in use.
       if (!written) {
-        throw new NotFoundError('Service account not found');
+        throw userRefusal(
+          new NotFoundError('Service account not found'),
+          'not_found',
+        );
+      }
+      if ('fullName' in changes || 'description' in changes) {
+        auditUserChange('service_account.update', idOf(account), 'profile');
+      }
+      if (changes.isDisabled === true) {
+        auditUserChange('service_account.update', idOf(account), 'disable');
       }
     }
 
@@ -485,41 +397,109 @@ export class ServiceAccountsService {
       });
     }
 
-    this.logger.info('Service account updated', {
-      orgId,
-      serviceAccountId: id,
-      disabled: account.isDisabled,
-    });
-
     return toView(account, orgId);
   }
 
-  async remove(orgId: string, id: string): Promise<void> {
-    const account = await this.findOrThrow(orgId, id);
+  async remove(orgId: string, id: string, by?: string): Promise<void> {
+    const account = await this.findOrThrow(orgId, id, true);
+    if (account.isDeleted) return this.finishRemoval(orgId, account, by);
 
-    await getUserRepository().markDeleted(orgId, account._id);
+    // CLEANUP-G2: what the account started goes; what others can open moves on, both with the removal
+    // below; with no admin to take what it shares nothing is deleted. Only where a delete erases for the org (ADR-OPS-08);
+    // otherwise its conversations stay as a release without CLEANUP-G2 kept them.
+    const chatHandOver = (await erasureOnDelete(orgId))
+      ? this.principalDeletion
+      : null;
+    await chatHandOver?.assertHandOverPossible(orgId, idOf(account));
+    // With the connectors service down the delete fails here, and nothing has changed.
+    await this.personalInstances?.assertAnswers?.();
 
-    await this.tokenRevoker?.revokeAllForServiceAccount(orgId, idOf(account));
-
-    await getGroupRepository().removeFromAll(orgId, account._id, {
-      everyGroup: true,
-    });
-
-    const deletedPayload: UserDeletedEvent = {
-      orgId,
-      userId: idOf(account),
-      email: account.email,
+    // Of two deletes at once, one removes and announces the account; the other answers as for a removed one.
+    // What it made goes to the admin who removes it: kept with the removal, so a repeated delete by another admin sends
+    // the files of a project that moved already to the project's owner.
+    const removal = {
+      onlyLive: true,
+      ...(by === undefined
+        ? {}
+        : await planHandOver(orgId, idOf(account), { actorUserId: by })),
     };
-    await this.publish({
-      eventType: EventType.DeleteUserEvent,
-      timestamp: Date.now(),
-      payload: deletedPayload,
-    });
+    const removed = chatHandOver
+      ? await chatHandOver.handOverUser(
+          orgId,
+          idOf(account),
+          by ?? idOf(account),
+          removal,
+        )
+      : await getUserRepository().markDeleted(orgId, account._id, removal);
+    if (!removed) {
+      throw userRefusal(
+        new NotFoundError('Service account not found'),
+        'not_found',
+      );
+    }
+    auditUserChange('service_account.delete', idOf(account));
+    await this.finishRemoval(orgId, removed, by);
+  }
 
-    this.logger.info('Service account deleted', {
-      orgId,
-      serviceAccountId: id,
-    });
+  /** What follows the removal; a delete of an account already removed runs it again. */
+  private finishRemoval(
+    orgId: string,
+    account: UserDto,
+    by?: string,
+  ): Promise<void> {
+    const id = idOf(account);
+    const { email } = account;
+    let heir = account;
+    const activeHeir = async (): Promise<string | null> => {
+      heir = await withActiveHeir(
+        { ...heir, deletedAt: account.deletedAt },
+        isReplicaSet(),
+      );
+      return heir.purge?.heirUserId ?? null;
+    };
+    return runRemovalSteps(account, [
+      // First. One issued after the removal is refused anyway.
+      [
+        'tokens',
+        () => this.tokenRevoker?.revokeAllForServiceAccount(orgId, id),
+      ],
+      // What the account made goes to the admin who removes it, as a removed person's things do: its projects here, and
+      // its knowledge bases, agents and skills by the event below.
+      [
+        'projects',
+        async () => {
+          if (by === undefined) return;
+          heir = await withProjectsLeft(heir);
+          await activeHeir();
+          await handOverProjects(heir, isReplicaSet());
+          await passOnWithProjects(account, this.principalDeletion);
+        },
+      ],
+      ['modelAccounts', () => this.modelAccounts?.eraseUser(orgId, id)],
+      ['memories', () => this.memories?.eraseUser(orgId, id)],
+      // An account acts through the API like a person, so stores this build does not know of may hold its data.
+      ['extension', () => this.extension?.eraseUser(orgId, id)],
+      // An account is an ordinary user record, so it may have added its own actions and MCP servers (main #4324).
+      ['instances', () => this.personalInstances?.eraseUser(orgId, id)],
+      [
+        'groups',
+        () =>
+          getGroupRepository().removeFromAll(orgId, id, { everyGroup: true }),
+      ],
+      [
+        'event',
+        async () => {
+          const heirUserId = by === undefined ? null : await activeHeir();
+          const now = await getUserRepository().getAny(orgId, id);
+          await this.publish(
+            userDeletedEvent({ orgId, _id: id, email }, 'delete', {
+              heirUserId,
+              ...(await projectCollections(orgId, now?.purge)),
+            }),
+          );
+        },
+      ],
+    ]);
   }
 
   /**
@@ -529,13 +509,29 @@ export class ServiceAccountsService {
    * afterwards, so this can never be used to reach a human user's record by
    * passing their id to a service-account route.
    */
-  private async findOrThrow(orgId: string, id: string): Promise<UserDto> {
+  private async findOrThrow(
+    orgId: string,
+    id: string,
+    orRemoved = false,
+  ): Promise<UserDto> {
+    // An id from another org reads as missing too: tagged, so a probe is audited.
     if (!isValidId(id)) {
-      throw new NotFoundError('Service account not found');
+      throw userRefusal(
+        new NotFoundError('Service account not found'),
+        'not_found',
+      );
     }
-    const account = await getUserRepository().getServiceAccount(orgId, id);
+    const users = getUserRepository();
+    let account = await users.getServiceAccount(orgId, id);
+    if (!account && orRemoved) {
+      const any = await users.getAny(orgId, id);
+      if (any?.kind === 'service' && any.isDeleted) account = any;
+    }
     if (!account) {
-      throw new NotFoundError('Service account not found');
+      throw userRefusal(
+        new NotFoundError('Service account not found'),
+        'not_found',
+      );
     }
     return account;
   }

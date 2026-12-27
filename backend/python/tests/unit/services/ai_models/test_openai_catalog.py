@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from httpx import ASGITransport, AsyncClient
 
 from app.api.routes.openai_models import router
@@ -88,6 +88,12 @@ class _Config:
 def _app(stored):
     app = FastAPI()
     app.container = SimpleNamespace(config_service=lambda: _Config(stored))
+
+    @app.middleware("http")
+    async def _signed_in(request: Request, call_next) -> Response:
+        request.state.user = {"orgId": "o1", "userId": "u1"}  # a session: the routes ask an OAuth token for config:read
+        return await call_next(request)
+
     app.include_router(router, prefix="/v1")
     app.include_router(router, prefix="/api/v1")
     return app

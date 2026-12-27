@@ -1,0 +1,857 @@
+{
+ "vr-po-55810": {
+  "id": "rec-po-55810",
+  "virtual_record_id": "vr-po-55810",
+  "record_name": "scan-Purchase-Order-PO-55810",
+  "record_type": "FILE",
+  "origin": "UPLOAD",
+  "connector_name": "KB",
+  "mime_type": "application/pdf",
+  "version": 1,
+  "weburl": "/record/rec-po-55810",
+  "preview_renderable": true,
+  "hide_weburl": false,
+  "block_containers": {
+   "blocks": [
+    {
+     "index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "VERRELL BAY INSTRUMENTSLTD.",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.08852277117484987,
+        "y": 0.07266331482700072
+       },
+       {
+        "x": 0.5027846828655567,
+        "y": 0.07266331482700072
+       },
+       {
+        "x": 0.5027846828655567,
+        "y": 0.08757144492427406
+       },
+       {
+        "x": 0.08852277117484987,
+        "y": 0.08757144492427406
+       }
+      ]
+     }
+    },
+    {
+     "index": 1,
+     "type": "text",
+     "format": "txt",
+     "data": "Purchasing Department, Bergen, Norway",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.09193556190649374,
+        "y": 0.10249407406123974
+       },
+       {
+        "x": 0.4911311748457746,
+        "y": 0.10249407406123974
+       },
+       {
+        "x": 0.4911311748457746,
+        "y": 0.1195289233005875
+       },
+       {
+        "x": 0.09193556190649374,
+        "y": 0.1195289233005875
+       }
+      ]
+     }
+    },
+    {
+     "index": 2,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "PURCHASE ORDER PO-55810",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.09161605602638624,
+        "y": 0.14230292742135955
+       },
+       {
+        "x": 0.3531770026699293,
+        "y": 0.14230292742135955
+       },
+       {
+        "x": 0.3531770026699293,
+        "y": 0.15258521139998596
+       },
+       {
+        "x": 0.09161605602638624,
+        "y": 0.15258521139998596
+       }
+      ]
+     }
+    },
+    {
+     "index": 3,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Order date: 2026-09-24",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.09116959857986452,
+        "y": 0.16118169203358237
+       },
+       {
+        "x": 0.3327681673739292,
+        "y": 0.16118169203358237
+       },
+       {
+        "x": 0.3327681673739292,
+        "y": 0.17139706294402857
+       },
+       {
+        "x": 0.09116959857986452,
+        "y": 0.17139706294402857
+       }
+      ]
+     }
+    },
+    {
+     "index": 4,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Supplier: Ostrava Photonics s.r.0.",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.09247987251336118,
+        "y": 0.19784106399172915
+       },
+       {
+        "x": 0.46036476767555834,
+        "y": 0.19784106399172915
+       },
+       {
+        "x": 0.46036476767555834,
+        "y": 0.21332843072471203
+       },
+       {
+        "x": 0.09247987251336118,
+        "y": 0.21332843072471203
+       }
+      ]
+     }
+    },
+    {
+     "index": 5,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Supplier account: OSP-0042",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.09383075736629161,
+        "y": 0.21657991287092077
+       },
+       {
+        "x": 0.37661486543902745,
+        "y": 0.21657991287092077
+       },
+       {
+        "x": 0.37661486543902745,
+        "y": 0.23283500375561375
+       },
+       {
+        "x": 0.09383075736629161,
+        "y": 0.23283500375561375
+       }
+      ]
+     }
+    },
+    {
+     "index": 6,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Item",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.0949272073453756,
+        "y": 0.25804346913593046
+       },
+       {
+        "x": 0.1405968353439721,
+        "y": 0.25804346913593046
+       },
+       {
+        "x": 0.1405968353439721,
+        "y": 0.26648263518886484
+       },
+       {
+        "x": 0.0949272073453756,
+        "y": 0.26648263518886484
+       }
+      ]
+     }
+    },
+    {
+     "index": 7,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "1",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.09735793648198503,
+        "y": 0.2779224500013303
+       },
+       {
+        "x": 0.10313433525812477,
+        "y": 0.2779224500013303
+       },
+       {
+        "x": 0.10313433525812477,
+        "y": 0.2845875860527068
+       },
+       {
+        "x": 0.09735793648198503,
+        "y": 0.2845875860527068
+       }
+      ]
+     }
+    },
+    {
+     "index": 8,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Part",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.17213115342237745,
+        "y": 0.25740978860617614
+       },
+       {
+        "x": 0.2122910283425394,
+        "y": 0.25740978860617614
+       },
+       {
+        "x": 0.2122910283425394,
+        "y": 0.2641576416789975
+       },
+       {
+        "x": 0.17213115342237745,
+        "y": 0.2641576416789975
+       }
+      ]
+     }
+    },
+    {
+     "index": 9,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "OC-12B",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.16980873929047963,
+        "y": 0.27471381251741245
+       },
+       {
+        "x": 0.24277536932552893,
+        "y": 0.27471381251741245
+       },
+       {
+        "x": 0.24277536932552893,
+        "y": 0.2838546595962583
+       },
+       {
+        "x": 0.16980873929047963,
+        "y": 0.2838546595962583
+       }
+      ]
+     }
+    },
+    {
+     "index": 10,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Description",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.2647110573123026,
+        "y": 0.25346612230505444
+       },
+       {
+        "x": 0.391370307110036,
+        "y": 0.25346612230505444
+       },
+       {
+        "x": 0.391370307110036,
+        "y": 0.26708847756240983
+       },
+       {
+        "x": 0.2647110573123026,
+        "y": 0.26708847756240983
+       }
+      ]
+     }
+    },
+    {
+     "index": 11,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Optical measurement cell",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.26533753792274434,
+        "y": 0.27188751471018197
+       },
+       {
+        "x": 0.5280831010500642,
+        "y": 0.27188751471018197
+       },
+       {
+        "x": 0.5280831010500642,
+        "y": 0.2865950505933116
+       },
+       {
+        "x": 0.26533753792274434,
+        "y": 0.2865950505933116
+       }
+      ]
+     }
+    },
+    {
+     "index": 12,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Order total (excluding VAT): EUR 92,400.00 Delivery address: VBI Warehouse, Tromso Required delivery date: 2026-12-15 Incoterms: DAP Tromso Payment terms: 45 days from invoice",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.09669482339996693,
+        "y": 0.3077469746485016
+       },
+       {
+        "x": 0.5512516850424404,
+        "y": 0.3077469746485016
+       },
+       {
+        "x": 0.5512516850424404,
+        "y": 0.40269473352106205
+       },
+       {
+        "x": 0.09669482339996693,
+        "y": 0.40269473352106205
+       }
+      ]
+     }
+    },
+    {
+     "index": 13,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Note: bridging order approved by the CFO because of the 22-week lead time. Partial deliveries accepted in lots of no fewer than 600 cells.",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.10172025650879195,
+        "y": 0.4169133255381663
+       },
+       {
+        "x": 0.8866838621034352,
+        "y": 0.4169133255381663
+       },
+       {
+        "x": 0.8866838621034352,
+        "y": 0.45825421992737864
+       },
+       {
+        "x": 0.10172025650879195,
+        "y": 0.45825421992737864
+       }
+      ]
+     }
+    },
+    {
+     "index": 14,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Approved by: Ingrid Saelen, Chief Financial Officer",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.1023276905403606,
+        "y": 0.47677899048551264
+       },
+       {
+        "x": 0.6513177080573191,
+        "y": 0.47677899048551264
+       },
+       {
+        "x": 0.6513177080573191,
+        "y": 0.49545339113327175
+       },
+       {
+        "x": 0.1023276905403606,
+        "y": 0.49545339113327175
+       }
+      ]
+     }
+    },
+    {
+     "index": 15,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Signature:",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.10348110087355183,
+        "y": 0.5015182306937855
+       },
+       {
+        "x": 0.21732960122037512,
+        "y": 0.5015182306937855
+       },
+       {
+        "x": 0.21732960122037512,
+        "y": 0.5151406221987402
+       },
+       {
+        "x": 0.10348110087355183,
+        "y": 0.5151406221987402
+       }
+      ]
+     }
+    },
+    {
+     "index": 16,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Qty",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.57046970234496,
+        "y": 0.2503053316521214
+       },
+       {
+        "x": 0.6138113873863753,
+        "y": 0.2503053316521214
+       },
+       {
+        "x": 0.6138113873863753,
+        "y": 0.2622681993214884
+       },
+       {
+        "x": 0.57046970234496,
+        "y": 0.2622681993214884
+       }
+      ]
+     }
+    },
+    {
+     "index": 17,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "2,400",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.5631766756812359,
+        "y": 0.2688581578520601
+       },
+       {
+        "x": 0.6230200655227939,
+        "y": 0.2688581578520601
+       },
+       {
+        "x": 0.6230200655227939,
+        "y": 0.2794591307231244
+       },
+       {
+        "x": 0.5631766756812359,
+        "y": 0.2794591307231244
+       }
+      ]
+     }
+    },
+    {
+     "index": 18,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Unit price",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.6554760509483236,
+        "y": 0.24722435821269467
+       },
+       {
+        "x": 0.7716204872869563,
+        "y": 0.24722435821269467
+       },
+       {
+        "x": 0.7716204872869563,
+        "y": 0.2593344636301376
+       },
+       {
+        "x": 0.6554760509483236,
+        "y": 0.2593344636301376
+       }
+      ]
+     }
+    },
+    {
+     "index": 19,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "EUR 38.50",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.6468101842934928,
+        "y": 0.2659244221607092
+       },
+       {
+        "x": 0.750194322512741,
+        "y": 0.2659244221607092
+       },
+       {
+        "x": 0.750194322512741,
+        "y": 0.2751143484889137
+       },
+       {
+        "x": 0.6468101842934928,
+        "y": 0.2751143484889137
+       }
+      ]
+     }
+    },
+    {
+     "index": 20,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "Amount",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.7913475921587906,
+        "y": 0.24531178988687632
+       },
+       {
+        "x": 0.8599862090724705,
+        "y": 0.24531178988687632
+       },
+       {
+        "x": 0.8599862090724705,
+        "y": 0.2537854636542785
+       },
+       {
+        "x": 0.7913475921587906,
+        "y": 0.2537854636542785
+       }
+      ]
+     }
+    },
+    {
+     "index": 21,
+     "parent_index": 0,
+     "type": "text",
+     "format": "txt",
+     "data": "EUR 92,400.00",
+     "citation_metadata": {
+      "page_number": 1,
+      "bounding_boxes": [
+       {
+        "x": 0.7848921280700932,
+        "y": 0.263772764670364
+       },
+       {
+        "x": 0.9228553718758358,
+        "y": 0.263772764670364
+       },
+       {
+        "x": 0.9228553718758358,
+        "y": 0.27370656422998463
+       },
+       {
+        "x": 0.7848921280700932,
+        "y": 0.27370656422998463
+       }
+      ]
+     }
+    }
+   ],
+   "block_groups": [
+    {
+     "index": 0,
+     "type": "key_value_area",
+     "children": {
+      "block_ranges": [
+       {
+        "start": 2,
+        "end": 21
+       }
+      ],
+      "block_group_ranges": []
+     }
+    }
+   ]
+  }
+ },
+ "vr-inventory": {
+  "id": "rec-inventory",
+  "virtual_record_id": "vr-inventory",
+  "record_name": "inventory-snapshot-2026-10-31",
+  "record_type": "FILE",
+  "origin": "UPLOAD",
+  "connector_name": "KB",
+  "mime_type": "text/csv",
+  "version": 1,
+  "weburl": "/record/rec-inventory",
+  "preview_renderable": true,
+  "hide_weburl": false,
+  "block_containers": {
+   "blocks": [
+    {
+     "index": 0,
+     "parent_index": 0,
+     "type": "table_row",
+     "format": "json",
+     "data": {
+      "row_natural_language_text": "sku: K5-STD-10, description: Kelpie K5 sensor, 10 m cable, warehouse: Tromso, qty_on_hand: 148, reorder_point: 120, unit_cost_eur: 1612.0",
+      "row_number": 2,
+      "row_end_number": 2,
+      "row_count": 1
+     }
+    },
+    {
+     "index": 1,
+     "parent_index": 0,
+     "type": "table_row",
+     "format": "json",
+     "data": {
+      "row_natural_language_text": "sku: K5-PRO-10, description: Kelpie K5-Pro sensor, 10 m cable, warehouse: Tromso, qty_on_hand: 64, reorder_point: 60, unit_cost_eur: 1987.0",
+      "row_number": 3,
+      "row_end_number": 3,
+      "row_count": 1
+     }
+    },
+    {
+     "index": 2,
+     "parent_index": 0,
+     "type": "table_row",
+     "format": "json",
+     "data": {
+      "row_natural_language_text": "sku: K3L-05, description: Kelpie K3 Lite sensor, 5 m cable, warehouse: Tromso, qty_on_hand: 221, reorder_point: 150, unit_cost_eur: 802.0",
+      "row_number": 4,
+      "row_end_number": 4,
+      "row_count": 1
+     }
+    },
+    {
+     "index": 3,
+     "parent_index": 0,
+     "type": "table_row",
+     "format": "json",
+     "data": {
+      "row_natural_language_text": "sku: GW-2, description: Gateway GW-2, warehouse: Tromso, qty_on_hand: 97, reorder_point: 80, unit_cost_eur: 441.0",
+      "row_number": 5,
+      "row_end_number": 5,
+      "row_count": 1
+     }
+    },
+    {
+     "index": 4,
+     "parent_index": 0,
+     "type": "table_row",
+     "format": "json",
+     "data": {
+      "row_natural_language_text": "sku: OC-12B, description: Optical measurement cell, warehouse: Tromso, qty_on_hand: 310, reorder_point: 800, unit_cost_eur: 37.9",
+      "row_number": 6,
+      "row_end_number": 6,
+      "row_count": 1
+     }
+    },
+    {
+     "index": 5,
+     "parent_index": 0,
+     "type": "table_row",
+     "format": "json",
+     "data": {
+      "row_natural_language_text": "sku: BP-9, description: Battery pack, warehouse: Tromso, qty_on_hand: 1240, reorder_point: 600, unit_cost_eur: 52.1",
+      "row_number": 7,
+      "row_end_number": 7,
+      "row_count": 1
+     }
+    },
+    {
+     "index": 6,
+     "parent_index": 0,
+     "type": "table_row",
+     "format": "json",
+     "data": {
+      "row_natural_language_text": "sku: CK-4, description: Calibration kit, warehouse: Cork, qty_on_hand: 86, reorder_point: 40, unit_cost_eur: 71.3",
+      "row_number": 8,
+      "row_end_number": 8,
+      "row_count": 1
+     }
+    },
+    {
+     "index": 7,
+     "parent_index": 0,
+     "type": "table_row",
+     "format": "json",
+     "data": {
+      "row_natural_language_text": "sku: K5-STD-10, description: Kelpie K5 sensor, 10 m cable, warehouse: Cork, qty_on_hand: 42, reorder_point: 30, unit_cost_eur: 1612.0",
+      "row_number": 9,
+      "row_end_number": 9,
+      "row_count": 1
+     }
+    },
+    {
+     "index": 8,
+     "parent_index": 0,
+     "type": "table_row",
+     "format": "json",
+     "data": {
+      "row_natural_language_text": "sku: GW-2, description: Gateway GW-2, warehouse: Cork, qty_on_hand: 18, reorder_point: 25, unit_cost_eur: 441.0",
+      "row_number": 10,
+      "row_end_number": 10,
+      "row_count": 1
+     }
+    },
+    {
+     "index": 9,
+     "parent_index": 0,
+     "type": "table_row",
+     "format": "json",
+     "data": {
+      "row_natural_language_text": "sku: PH-EL2, description: pH electrode, replacement, warehouse: Tromso, qty_on_hand: 530, reorder_point: 400, unit_cost_eur: 23.6",
+      "row_number": 11,
+      "row_end_number": 11,
+      "row_count": 1
+     }
+    },
+    {
+     "index": 10,
+     "parent_index": 0,
+     "type": "table_row",
+     "format": "json",
+     "data": {
+      "row_natural_language_text": "sku: AF-G1, description: Anti-fouling copper guard, warehouse: Tromso, qty_on_hand: 75, reorder_point: 100, unit_cost_eur: 48.4",
+      "row_number": 12,
+      "row_end_number": 12,
+      "row_count": 1
+     }
+    },
+    {
+     "index": 11,
+     "parent_index": 0,
+     "type": "table_row",
+     "format": "json",
+     "data": {
+      "row_natural_language_text": "sku: CB-10, description: Sensor cable 10 m, warehouse: Toronto, qty_on_hand: 66, reorder_point: 50, unit_cost_eur: 19.8",
+      "row_number": 13,
+      "row_end_number": 13,
+      "row_count": 1
+     }
+    },
+    {
+     "index": 12,
+     "parent_index": 0,
+     "type": "table_row",
+     "format": "json",
+     "data": {
+      "row_natural_language_text": "sku: K5-STD-10, description: Kelpie K5 sensor, 10 m cable, warehouse: Toronto, qty_on_hand: 21, reorder_point: 40, unit_cost_eur: 1612.0",
+      "row_number": 14,
+      "row_end_number": 14,
+      "row_count": 1
+     }
+    }
+   ],
+   "block_groups": [
+    {
+     "index": 0,
+     "type": "table",
+     "table_metadata": {
+      "num_of_rows": 13,
+      "num_of_cols": 6,
+      "num_of_cells": 78,
+      "has_header": false,
+      "captions": [],
+      "footnotes": []
+     },
+     "children": {
+      "block_ranges": [
+       {
+        "start": 0,
+        "end": 12
+       }
+      ],
+      "block_group_ranges": []
+     },
+     "data": {
+      "table_summary": "A table with 13 rows and columns: sku, description, warehouse, qty_on_hand, reorder_point, unit_cost_eur.",
+      "column_headers": [
+       "sku",
+       "description",
+       "warehouse",
+       "qty_on_hand",
+       "reorder_point",
+       "unit_cost_eur"
+      ],
+      "table_number": 1
+     },
+     "format": "json"
+    }
+   ]
+  }
+ }
+}

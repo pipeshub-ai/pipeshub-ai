@@ -12,11 +12,13 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
 from app.sources.client.notion.notion import NotionClient, notion_api_base_url
 from app.sources.external.notion.notion import NotionDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 # Notion's request limits: 2,000 characters per rich-text item, 100 children per request.
@@ -25,7 +27,7 @@ _MAX_CHILDREN = 100
 
 
 # Register Notion toolset
-@ToolsetBuilder("Notion")\
+@ToolsetBuilder("Notion", provider=ToolProvider.CONNECTOR)\
     .in_group("Productivity")\
     .with_description("Notion integration for pages, databases, and workspace management")\
     .with_category(ToolsetCategory.APP)\
@@ -114,7 +116,7 @@ class Notion:
             return False, json.dumps({"error": error, "status_code": getattr(response, "status_code", None)})
 
         except Exception as e:
-            logger.error(f"Error handling response: {e}")
+            logger.error(f"Error handling response: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     async def _first_data_source(self, database_id: str) -> tuple[str, dict[str, object] | None]:
@@ -168,7 +170,7 @@ class Notion:
             ToolParameter(name="parent_is_database", type=ParameterType.BOOLEAN, description="Set to True if parent_id refers to a database (or one of its data sources); the page becomes a row of its first data source", required=False, default=False),
             ToolParameter(name="title_property", type=ParameterType.STRING, description="The property name for the title in database pages (found from the database when omitted)", required=False, default="title"),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     async def create_page(
         self,
@@ -233,7 +235,7 @@ class Notion:
             return ok, result
 
         except Exception as e:
-            logger.error(f"Error creating page: {e}")
+            logger.error(f"Error creating page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -243,7 +245,7 @@ class Notion:
         parameters=[
             ToolParameter(name="page_id", type=ParameterType.STRING, description="The ID of the page to retrieve"),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_page(self, page_id: str) -> Tuple[bool, str]:
         """Get a page from Notion.
@@ -259,7 +261,7 @@ class Notion:
             return self._handle_response(response, "Page retrieved successfully")
 
         except Exception as e:
-            logger.error(f"Error getting page: {e}")
+            logger.error(f"Error getting page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -270,7 +272,7 @@ class Notion:
             ToolParameter(name="page_id", type=ParameterType.STRING, description="The ID of the page to update"),
             ToolParameter(name="title", type=ParameterType.STRING, description="The new title of the page", required=False),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="update")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="update"), Tag(key="effect", value="write")],
     )
     async def update_page(
         self,
@@ -321,7 +323,7 @@ class Notion:
             return self._handle_response(response, "Page updated successfully")
 
         except Exception as e:
-            logger.error(f"Error updating page: {e}")
+            logger.error(f"Error updating page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -331,7 +333,7 @@ class Notion:
         parameters=[
             ToolParameter(name="page_id", type=ParameterType.STRING, description="The ID of the page to delete"),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_page(self, page_id: str) -> Tuple[bool, str]:
         """Delete (archive) a page from Notion.
@@ -348,7 +350,7 @@ class Notion:
             return self._handle_response(response, "Page deleted successfully")
 
         except Exception as e:
-            logger.error(f"Error deleting page: {e}")
+            logger.error(f"Error deleting page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -367,7 +369,7 @@ class Notion:
             ToolParameter(name="start_cursor", type=ParameterType.STRING, description="Pagination cursor for getting next page of results", required=False),
             ToolParameter(name="page_size", type=ParameterType.INTEGER, description="Number of results to return (max 100, default 100)", required=False),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def search(
         self,
@@ -409,7 +411,7 @@ class Notion:
             return self._handle_response(response, "Search completed successfully")
 
         except Exception as e:
-            logger.error(f"Error searching: {e}")
+            logger.error(f"Error searching: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -420,7 +422,7 @@ class Notion:
             ToolParameter(name="start_cursor", type=ParameterType.STRING, description="Pagination cursor", required=False),
             ToolParameter(name="page_size", type=ParameterType.INTEGER, description="Number of users to return (max 100)", required=False),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def list_users(
         self,
@@ -443,7 +445,7 @@ class Notion:
             return self._handle_response(response, "Users listed successfully")
 
         except Exception as e:
-            logger.error(f"Error listing users: {e}")
+            logger.error(f"Error listing users: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -453,7 +455,7 @@ class Notion:
         parameters=[
             ToolParameter(name="user_id", type=ParameterType.STRING, description="The user ID to retrieve"),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def retrieve_user(self, user_id: str) -> Tuple[bool, str]:
         """Retrieve a Notion user by ID.
@@ -469,7 +471,7 @@ class Notion:
             return self._handle_response(response, "User retrieved successfully")
 
         except Exception as e:
-            logger.error(f"Error retrieving user: {e}")
+            logger.error(f"Error retrieving user: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -487,7 +489,7 @@ class Notion:
             ToolParameter(name="title", type=ParameterType.STRING, description="The title/name of the database to create"),
             ToolParameter(name="properties", type=ParameterType.OBJECT, description="Database properties schema defining columns"),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     async def create_database(
         self,
@@ -524,7 +526,7 @@ class Notion:
             return self._handle_response(response, "Database created successfully")
 
         except Exception as e:
-            logger.error(f"Error creating database: {e}")
+            logger.error(f"Error creating database: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -538,7 +540,7 @@ class Notion:
             ToolParameter(name="start_cursor", type=ParameterType.STRING, description="Pagination cursor", required=False),
             ToolParameter(name="page_size", type=ParameterType.INTEGER, description="Number of results (max 100)", required=False),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def query_database(
         self,
@@ -581,7 +583,7 @@ class Notion:
             return self._handle_response(response, "Database queried successfully")
 
         except Exception as e:
-            logger.error(f"Error querying database: {e}")
+            logger.error(f"Error querying database: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -591,7 +593,7 @@ class Notion:
         parameters=[
             ToolParameter(name="database_id", type=ParameterType.STRING, description="The ID of the database to retrieve"),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_database(self, database_id: str) -> Tuple[bool, str]:
         """Get a Notion database by ID.
@@ -617,7 +619,7 @@ class Notion:
             return True, json.dumps({"message": "Database retrieved successfully", "data": database})
 
         except Exception as e:
-            logger.error(f"Error getting database: {e}")
+            logger.error(f"Error getting database: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -632,7 +634,7 @@ class Notion:
             ToolParameter(name="page_id", type=ParameterType.STRING, description="The ID of the page (or block) to read"),
             ToolParameter(name="max_blocks", type=ParameterType.INTEGER, description="Most blocks to return (default 500)", required=False),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_page_content(self, page_id: str, max_blocks: int | None = 500) -> tuple[bool, str]:
         """Read a page's blocks as plain text, following the block-children cursor.
@@ -671,5 +673,5 @@ class Notion:
                                               bool(cursor and len(blocks) >= limit)}})
 
         except Exception as e:
-            logger.error(f"Error getting page content: {e}")
+            logger.error(f"Error getting page content: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

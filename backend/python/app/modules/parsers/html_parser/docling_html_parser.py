@@ -26,7 +26,9 @@ from app.utils.lazy_heavy import require_off_loop
 from app.models.blocks import BlocksContainer
 from app.modules.parsers.html_parser import url_utils
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.parsers.unaddressed_images import unaddressed_images_metadata
 from app.utils.converters.caption_map import apply_caption_map
+from app.utils.error_class import error_text
 
 
 if TYPE_CHECKING:
@@ -50,10 +52,14 @@ class DoclingHtmlParser:
         self,
         logger: logging.Logger | None = None,
         config_service: object | None = None,
+        *,
+        allow_remote_fetch: bool = True,
     ) -> None:
         self._converter: "DocumentConverter | None" = None
         self._logger = logger or logging.getLogger(__name__)
         self._config_service = config_service
+        # False for a mail's HTML: fetching its remote images would tell the sender it was read.
+        self._allow_remote_fetch = allow_remote_fetch
 
     @property
     def converter(self) -> "DocumentConverter":
@@ -205,7 +211,7 @@ class DoclingHtmlParser:
                 element.decompose()
             return str(soup)
         except Exception as e:
-            self._logger.warning("Failed to clean HTML: %s", e)
+            self._logger.warning("Failed to clean HTML: %s", error_text(e))
             return html_content
     
     async def parse(
@@ -223,17 +229,21 @@ class DoclingHtmlParser:
 
         # Extract image URLs and convert to base64 (mirrors the Markdown flow)
         caption_map: Dict[str, str] = {}
+        images_note: dict[str, str] = {}
         modified_html, images = self.extract_and_replace_images(html_content)
 
         if images:
             urls_to_convert = [image["url"] for image in images]
             base64_urls = await ImageParser.urls_to_base64(
-                urls_to_convert, allow_remote_fetch=True  # file bytes, not a pushed blocks document
+                urls_to_convert, allow_remote_fetch=self._allow_remote_fetch
             )
 
             for i, image in enumerate(images):
                 if base64_urls[i]:
                     caption_map[image["new_alt_text"]] = base64_urls[i]
+            # Where remote images are not fetched at all, a full address would not have helped.
+            if self._allow_remote_fetch:
+                images_note = unaddressed_images_metadata(images, base64_urls)
 
         from app.utils.html_markdown import html_to_markdown_async  # noqa: PLC0415
         from app.modules.parsers.pdf.docling_processor import DoclingProcessor  # noqa: PLC0415
@@ -247,7 +257,7 @@ class DoclingHtmlParser:
 
         return ParseResult(
             raw_document=doc.model_dump_json(),
-            metadata={"record_name": record_name, "caption_map": caption_map or None},
+            metadata={"record_name": record_name, "caption_map": caption_map or None, **images_note},
         )
     
     async def parse_to_blocks(

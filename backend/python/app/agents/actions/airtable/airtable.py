@@ -14,11 +14,13 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
     ToolDefinition,
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
 from app.sources.client.airtable.airtable import AirtableClient
 from app.sources.external.airtable.airtable import AirtableDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +89,7 @@ tools: List[ToolDefinition] = [
 
 
 # Register Airtable toolset
-@ToolsetBuilder("Airtable")\
+@ToolsetBuilder("Airtable", provider=ToolProvider.CONNECTOR)\
     .in_group("Database")\
     .with_description("Airtable integration for database and record management")\
     .with_category(ToolsetCategory.APP)\
@@ -158,7 +160,7 @@ class Airtable:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"Airtable shutdown encountered an issue: {exc}")
+            logger.warning(f"Airtable shutdown encountered an issue: {error_text(exc)}")
 
     def _run_async(self, coro: Coroutine[None, None, object]) -> object:
         """Run a coroutine safely from sync context via a dedicated loop."""
@@ -209,7 +211,7 @@ class Airtable:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="database"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="database"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     async def create_records(
         self,
@@ -242,7 +244,7 @@ class Airtable:
                 "Records created successfully"
             )
         except Exception as e:
-            logger.error(f"Error creating records: {e}")
+            logger.error(f"Error creating records: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -266,7 +268,7 @@ class Airtable:
                 description="Record ID (starts with 'rec')"
             )
         ],
-        tags=[Tag(key="category", value="database"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="database"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_record(
         self,
@@ -289,7 +291,7 @@ class Airtable:
                 "Record fetched successfully"
             )
         except Exception as e:
-            logger.error(f"Error getting record: {e}")
+            logger.error(f"Error getting record: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -326,7 +328,7 @@ class Airtable:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="database"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="database"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def list_records(
         self,
@@ -353,7 +355,7 @@ class Airtable:
                 "Records fetched successfully"
             )
         except Exception as e:
-            logger.error(f"Error listing records: {e}")
+            logger.error(f"Error listing records: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -389,7 +391,7 @@ class Airtable:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="database"), Tag(key="type", value="update")],
+        tags=[Tag(key="category", value="database"), Tag(key="type", value="update"), Tag(key="effect", value="write")],
     )
     async def update_records(
         self,
@@ -423,7 +425,7 @@ class Airtable:
                 "Records updated successfully"
             )
         except Exception as e:
-            logger.error(f"Error updating records: {e}")
+            logger.error(f"Error updating records: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -447,7 +449,7 @@ class Airtable:
                 description="Comma-separated record IDs (e.g. rec1,rec2)"
             )
         ],
-        tags=[Tag(key="category", value="database"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="database"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_records(
         self,
@@ -474,7 +476,7 @@ class Airtable:
                 "Records deleted successfully"
             )
         except Exception as e:
-            logger.error(f"Error deleting records: {e}")
+            logger.error(f"Error deleting records: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -504,7 +506,7 @@ class Airtable:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="database"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="database"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def search_records(
         self,
@@ -529,5 +531,5 @@ class Airtable:
                 "Search completed successfully"
             )
         except Exception as e:
-            logger.error(f"Error searching records: {e}")
+            logger.error(f"Error searching records: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

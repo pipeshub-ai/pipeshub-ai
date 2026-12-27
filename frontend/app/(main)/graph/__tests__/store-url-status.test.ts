@@ -128,6 +128,10 @@ describe('notices', () => {
     expect(noticesFor(base)).toEqual([]);
   });
 
+  it.each(['partial', 'waiting_on_memory', 'deferred_disk'] as const)('tells the person the graph is not complete while it is %s', (status) => {
+    expect(noticesFor({ ...base, status })).toEqual([{ level: 'info', key: `graph.status.${status}` }]);
+  });
+
   it('a failed check is an error and never an empty graph', () => {
     expect(noticesFor({ ...base, failure: 'unavailable' })).toEqual([{ level: 'error', key: 'graph.error.unavailable', action: 'retry' }]);
   });
@@ -139,6 +143,9 @@ describe('notices', () => {
 
   it('tells the person which repository to choose without repeating the server (no API wording)', () => {
     expect(noticesFor({ ...base, failure: 'ambiguous' })).toEqual([{ level: 'info', key: 'graph.error.ambiguous' }]);
+    expect(noticesFor({ ...base, failure: 'ambiguous', failureDetail: "'shop' matches 2 repositories: acme/shop, beta/shop." })).toEqual([
+      { level: 'info', key: 'graph.error.ambiguous', detail: "'shop' matches 2 repositories: acme/shop, beta/shop." },
+    ]);
   });
 
   it('offers Retry on a failed read, and full quality on a simplified or table-only view', () => {

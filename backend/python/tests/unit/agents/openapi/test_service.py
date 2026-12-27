@@ -127,3 +127,38 @@ class TestCredentialsStillApply:
         old = _instance(AuthScheme(name="k", type=AuthType.API_KEY, location="header", param_name="K"))
         new = _instance(AuthScheme(name="b", type=AuthType.HTTP_BEARER))
         assert service.credentials_still_apply(old, new) is False
+
+
+class TestOAuthAppFor:
+    SSO = AuthScheme(name="sso", type=AuthType.OAUTH2_AUTHORIZATION_CODE, token_url="https://login.acme.test/token",
+                     authorization_url="https://login.acme.test/authorize")
+
+    @pytest.mark.parametrize(
+        ("saved_with", "used"),
+        [
+            ({}, True),
+            ({"base_url": "https://wiki.acme.test/v2"}, True),
+            ({"base_url": "https://wiki.other.test"}, False),
+            ({"auth_scheme": SSO.model_copy(update={"name": "sso2"})}, False),
+            ({"auth_scheme": SSO.model_copy(update={"token_url": "https://login.other.test/token"})}, False),
+            ({"auth_scheme": SSO.model_copy(update={"token_url": "https://login.acme.test/v2/token"})}, False),
+        ],
+        ids=["same", "same-origin", "other-host", "other-scheme", "other-token-host", "other-token-path"],
+    )
+    async def test_an_app_is_used_only_with_the_settings_it_was_saved_with(
+        self, store: ApiToolsetStore, saved_with: dict[str, object], used: bool,
+    ) -> None:
+        instance = _instance(self.SSO)
+        app = OAuthClient(client_id="app", client_secret="app-secret")
+        await store.save_oauth_client("i1", service.bound_to(app, instance.model_copy(update=saved_with)))
+
+        found = await service.oauth_app_for(store, instance)
+
+        assert (found is not None) is used
+
+    async def test_an_app_saved_before_settings_were_recorded_is_used(self, store: ApiToolsetStore) -> None:
+        await store.save_oauth_client("i1", OAuthClient(client_id="app", client_secret="app-secret"))
+
+        found = await service.oauth_app_for(store, _instance(self.SSO))
+
+        assert found is not None and found.client_secret == "app-secret"

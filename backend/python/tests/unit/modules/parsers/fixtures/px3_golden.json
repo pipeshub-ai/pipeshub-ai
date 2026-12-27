@@ -1,0 +1,264 @@
+{
+ "html/empty_body": {
+  "blocks": 0,
+  "groups": 0,
+  "metadata": {
+   "images": []
+  },
+  "sha256": "622c7f2ac3690aea208587a866a4939494fa0e9371c605a1ef0994d791ef4b71"
+ },
+ "html/images": {
+  "blocks": 1,
+  "groups": 0,
+  "metadata": {
+   "images": [
+    {
+     "alt_text": "x",
+     "new_alt_text": "Image_1",
+     "url": "https://example.com/dir/a.png"
+    },
+    {
+     "alt_text": "",
+     "new_alt_text": "Image_2",
+     "url": "https://example.com/b.png"
+    }
+   ]
+  },
+  "sha256": "90377e360055d4e84ac17ee1f32ffc2151a09808623fcedde1f0d498a7eb80a8"
+ },
+ "html/page": {
+  "blocks": 4,
+  "groups": 1,
+  "metadata": {
+   "images": []
+  },
+  "sha256": "b9634044b95024af2424a192aad896ea5736ab1cf5ba9155bcedd4abc79d9e32"
+ },
+ "html/table": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "images": []
+  },
+  "sha256": "00cef3aba1c23197ecf06cab5db8af81d94c3bb475470240d0162a64477a1c64"
+ },
+ "html/unicode": {
+  "blocks": 1,
+  "groups": 0,
+  "metadata": {
+   "images": []
+  },
+  "sha256": "48db25466d291161b784cea95f4eb67a1c9ecd04bb0a06cfb06f4438879a03fe"
+ },
+ "json/array_of_ints": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "record_name": "r"
+  },
+  "sha256": "ccb725c6ca80c5af2f5e776b260e6bec74e7326be244f621c32c4ef35f433480"
+ },
+ "json/array_of_objects": {
+  "blocks": 40,
+  "groups": 2,
+  "metadata": {
+   "record_name": "r"
+  },
+  "sha256": "308a7cde78072fec38105a0ef176b07c61b98e6e87c8a0fae962d66cb2074e2f"
+ },
+ "json/blank": {
+  "error": "ParseError:ParseErrorCode.EMPTY_CONTENT"
+ },
+ "json/bom_utf8": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "record_name": "r"
+  },
+  "sha256": "e95b606882d380ea1bedbc592239423cf010c6eba89350d373dfa9785b1b4b13"
+ },
+ "json/comments": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "record_name": "r"
+  },
+  "sha256": "0bf05394b9d2243bf00255d951f2d8ffa7e97b2842e3e9f962c503e3a53bc006"
+ },
+ "json/empty_array": {
+  "blocks": 0,
+  "groups": 1,
+  "metadata": {
+   "record_name": "r"
+  },
+  "sha256": "e24edb2e13ebd521566518a703bfc043c9fbe9bb5885413feb5946ca1ff5e659"
+ },
+ "json/empty_object": {
+  "blocks": 0,
+  "groups": 1,
+  "metadata": {
+   "record_name": "r"
+  },
+  "sha256": "40bb669d415e66aff8180fd26a2da4dfc319aadea196764e31b8b0abdce7fe22"
+ },
+ "json/latin1": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "record_name": "r"
+  },
+  "sha256": "8acea3513a4034e159e3ee1cf21a341dae8eae7d36c98e58588c95f8b356ba41"
+ },
+ "json/long_text": {
+  "blocks": 2,
+  "groups": 1,
+  "metadata": {
+   "record_name": "r"
+  },
+  "sha256": "248105900cdd0fcbb48e3d8b0c292ea806040fa7c81057bd9eb35e21afcc4e36"
+ },
+ "json/nested_lists": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "record_name": "r"
+  },
+  "sha256": "e2998e4e67f082388a1536db13c8739008d6529b51d1e05ab5132277efe7fdde"
+ },
+ "json/not_json": {
+  "error": "ParseError:ParseErrorCode.PARSE_FAILED"
+ },
+ "json/object": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "record_name": "r"
+  },
+  "sha256": "16d532407de75c3e1cdd60bfc690b519c3fd97470a5dd3cbb7759cbb81473dfc"
+ },
+ "json/unicode": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "record_name": "r"
+  },
+  "sha256": "c73659c7c5eea886c9ecd0a864b57356beaedd0d97ea7860b20d40cf9b843d16"
+ },
+ "json/utf16_bom": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "record_name": "r"
+  },
+  "sha256": "28de53087103a8c1282aa1d610602186106e3ab7670631865c824e3cbcff067b"
+ },
+ "xlsx/blanks_inside": {
+  "blocks": 3,
+  "groups": 2,
+  "metadata": null,
+  "sha256": "b0ebf3bf61a556fa1350e05fea562ca7aa269e6c093ab9d91af0251a03d5dd8e"
+ },
+ "xlsx/headers": {
+  "blocks": 3,
+  "groups": 2,
+  "metadata": null,
+  "sha256": "53e33f088d94268777d1624db5756fbd898be1073fcfc6426fd3b13ac9be5f38"
+ },
+ "xlsx/no_headers_generated": {
+  "blocks": 3,
+  "groups": 2,
+  "metadata": null,
+  "sha256": "284d9a1760bc6dfc02b3ca60b43c4d4a963196c39c7c14625e1dbe12d321ebf4"
+ },
+ "xlsx/two_tables": {
+  "blocks": 2,
+  "groups": 3,
+  "metadata": null,
+  "sha256": "5f3322255fa38b0996a47a5fc9ebcf85aeb03149e868cdae12b9ba7c3f2c7be1"
+ },
+ "yaml/anchors": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "document_count": 1,
+   "record_name": "r"
+  },
+  "sha256": "8b8e07747cf36741082073ead8f8f634ea2ade6e71881867ea09d7a54c1eef13"
+ },
+ "yaml/bad_utf8": {
+  "error": "ParseError:ParseErrorCode.PARSE_FAILED"
+ },
+ "yaml/blank": {
+  "error": "ParseError:ParseErrorCode.EMPTY_CONTENT"
+ },
+ "yaml/comments_only": {
+  "error": "ParseError:ParseErrorCode.EMPTY_CONTENT"
+ },
+ "yaml/custom_tags": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "document_count": 1,
+   "record_name": "r"
+  },
+  "sha256": "8e2392d8fb199b3509e29f1df877a849e5b76f335f54590cc84e474e24500e48"
+ },
+ "yaml/mapping": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "document_count": 1,
+   "record_name": "r"
+  },
+  "sha256": "c86f11c303e9de2346cc12c8e2682bcf0dfcb9a231ff18b887e5a8f18b3a1eb8"
+ },
+ "yaml/multi_document": {
+  "blocks": 3,
+  "groups": 2,
+  "metadata": {
+   "document_count": 3,
+   "record_name": "r"
+  },
+  "sha256": "ee8fc0ee4c19818aa3823bbb4e8802fd3205d3312342faf0b9e8bee3daa0eed4"
+ },
+ "yaml/sequence_of_maps": {
+  "blocks": 30,
+  "groups": 2,
+  "metadata": {
+   "document_count": 1,
+   "record_name": "r"
+  },
+  "sha256": "de79ff7cf09f19fe7bc187811e6e64942fafdcc7a98d3ed6cca26a7b080316a7"
+ },
+ "yaml/syntax_error_fallback": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "document_count": 1,
+   "parser": "structural",
+   "record_name": "r",
+   "template_dialect": null
+  },
+  "sha256": "39d72a6e83c84ad1cac62f044f4824ee5d3806e667ae209b78384ea4834f7db7"
+ },
+ "yaml/template_fallback": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "document_count": 1,
+   "parser": "structural",
+   "record_name": "r",
+   "template_dialect": "go"
+  },
+  "sha256": "7bdc3790994c559b357a1ea6921b49bfc616ecd359308dd840276877d7dee4ba"
+ },
+ "yaml/unicode": {
+  "blocks": 1,
+  "groups": 1,
+  "metadata": {
+   "document_count": 1,
+   "record_name": "r"
+  },
+  "sha256": "388ae3f4ced26c9735022a09bd3328688c2020591a792887ce881c0cf003c18e"
+ }
+}

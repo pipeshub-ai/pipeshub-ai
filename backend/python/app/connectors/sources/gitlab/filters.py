@@ -57,22 +57,14 @@ class FiltersHelper:
                 success=False, options=[], page=page, limit=limit,
                 has_more=False, message="GitLab connector not initialized",
             )
-        try:
-            from app.connectors.core.registry.filters import SyncFilterKey
-            if filter_key == SyncFilterKey.GROUP_IDS.value:
-                return await self._gitlab_group_filter_options(page, limit, search)
-            if filter_key == SyncFilterKey.PROJECT_IDS.value:
-                return await self._gitlab_project_filter_options(page, limit, search)
-            if filter_key == SyncFilterKey.BRANCH.value:
-                return await self._branch_filter_options(page, limit, search)
-            raise ValueError(f"Unsupported filter key: {filter_key}")
-        except ValueError:
-            raise
-        except Exception as e:
-            self.logger.error("get_filter_options failed for %s: %s", filter_key, e, exc_info=True)
-            return FilterOptionsResponse(
-                success=False, options=[], page=page, limit=limit, has_more=False, message=str(e),
-            )
+        from app.connectors.core.registry.filters import SyncFilterKey
+        if filter_key == SyncFilterKey.GROUP_IDS.value:
+            return await self._gitlab_group_filter_options(page, limit, search)
+        if filter_key == SyncFilterKey.PROJECT_IDS.value:
+            return await self._gitlab_project_filter_options(page, limit, search)
+        if filter_key == SyncFilterKey.BRANCH.value:
+            return await self._branch_filter_options(page, limit, search)
+        raise ValueError(f"Unsupported filter key: {filter_key}")
 
     # ------------------------------------------------------------------
     # Group picker

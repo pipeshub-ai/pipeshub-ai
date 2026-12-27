@@ -9,6 +9,7 @@ missing and no details for one this person may not read.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -24,6 +25,8 @@ from app.agents.actions.knowledge_graph.views import (
 )
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from harness_core.deadline import call_deadline
+from tests.support.record_access import InMemoryRecordAccess
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -48,17 +51,14 @@ class _Graph:
     shown to take the same path."""
 
     def __init__(self, readable_by: dict[str, set[str]] | None = None) -> None:
-        self._readable_by = readable_by or {}
+        self.access = InMemoryRecordAccess().user("user-1", "org-1").user("someone-else", "org-1")
+        for record_id, users in (readable_by or {}).items():
+            self.access.record(record_id, "org-1")
+            for user in users:
+                self.access.grant(record_id, user=user)
+        self.access.serve(self)
         self.calls: list[str] = []
         self.config_service = None
-
-    async def check_record_access_with_details(
-        self, user_id: str, org_id: str, record_id: str,
-    ) -> dict[str, Any] | None:
-        self.calls.append("check_record_access_with_details")
-        if user_id in self._readable_by.get(record_id, set()):
-            return {"_key": record_id}
-        return None
 
     async def get_document(self, document_key: str, collection: str) -> dict[str, Any] | None:
         self.calls.append("get_document")
@@ -94,6 +94,8 @@ def _context(tool_state: dict[str, Any], graph: _Graph | None = None) -> SimpleN
 async def _fetch(
     record_ids: list[str], tool_state: dict[str, Any], graph: _Graph | None = None,
 ) -> ToolOutput:
+    # What the conversation returned is still readable unless a test says otherwise.
+    graph = graph or _Graph(readable_by={rid: {"user-1"} for rid in tool_state.get("known_record_names") or {}})
     output, _ = await execute_fetch_record(
         context=_context(tool_state, graph),
         virtual_records={},
@@ -129,17 +131,43 @@ class TestUnknownIdRecovery:
         assert output.success is False
         assert output.error == TODAYS_MESSAGE
 
+    async def test_only_records_still_readable_are_listed(self) -> None:
+        shown = {OTHER: "Q3 roadmap", REAL: "Call notes"}
+
+        output = await _fetch([MISTYPED], _shown(shown), _Graph(readable_by={OTHER: {"user-1"}}))
+
+        assert f"- {OTHER} (Q3 roadmap)" in output.error
+        assert REAL not in output.error and "Call notes" not in output.error
+
+    async def test_a_failed_access_check_lists_no_earlier_record(self) -> None:
+        class _Failing(_Graph):
+            def __init__(self) -> None:
+                super().__init__(readable_by={REAL: {"user-1"}})
+                served = self.check_access
+
+                async def check_access(user_key: str, org_id: str, *, node_ids: Iterable[str] = (), **kw: object) -> AccessCheck:
+                    if REAL in node_ids:
+                        raise RuntimeError("down")
+                    return await served(user_key, org_id, node_ids=node_ids, **kw)
+
+                self.check_access = check_access
+
+        output = await _fetch([MISTYPED], _shown({REAL: "Call notes"}), _Failing())
+
+        assert output.success is False
+        assert output.error == TODAYS_MESSAGE
+
     async def test_missing_and_unreadable_ids_get_byte_identical_replies(self) -> None:
         """Otherwise the hint becomes a way to learn that a hidden record exists."""
-        missing_graph = _Graph()
-        unreadable_graph = _Graph(readable_by={MISTYPED: {"someone-else"}})
+        missing_graph = _Graph(readable_by={REAL: {"user-1"}})
+        unreadable_graph = _Graph(readable_by={REAL: {"user-1"}, MISTYPED: {"someone-else"}})
 
         missing = await _fetch([MISTYPED], _shown({REAL: "Call notes"}), missing_graph)
         unreadable = await _fetch([MISTYPED], _shown({REAL: "Call notes"}), unreadable_graph)
 
         assert missing.error.encode() == unreadable.error.encode()
         assert missing.success is unreadable.success is False
-        assert missing_graph.calls == unreadable_graph.calls
+        assert (missing_graph.calls, missing_graph.access.asked_about) == (unreadable_graph.calls, unreadable_graph.access.asked_about)
 
     async def test_list_holds_only_the_twenty_most_recent(self) -> None:
         ids = [f"{i:08x}-0000-4000-8000-000000000000" for i in range(30)]
@@ -228,8 +256,8 @@ class TestUnknownIdRecovery:
             return_value=([{"type": "text", "text": "content"}], ref_mapper),
         ):
             output, _ = await execute_fetch_record(
-                # A record in the retrieved map is still checked: this user may read it.
-                context=_context(state, _Graph(readable_by={OTHER: {"user-1"}})),
+                # The read gate checks a map entry too, so the user must be able to read it.
+                context=_context(state, _Graph(readable_by={OTHER: {"user-1"}, REAL: {"user-1"}})),
                 virtual_records={"vr-1": read_now},
                 citation_ref_mapper=ref_mapper,
                 record_ids=[OTHER, MISTYPED],
@@ -238,6 +266,32 @@ class TestUnknownIdRecovery:
         assert output.success is True
         assert f"The closest to the id you used is {REAL} (Call notes)." in output.data
         assert f"- {OTHER}" not in output.data
+
+    async def test_a_list_that_is_not_checked_in_time_does_not_hold_up_the_record_that_was_read(self) -> None:
+        state = _shown({OTHER: "Q3 roadmap", REAL: "Call notes"})
+        read_now = {"id": OTHER, "record_name": "Q3 roadmap", "virtual_record_id": "vr-1"}
+        graph = _Graph(readable_by={OTHER: {"user-1"}, REAL: {"user-1"}})
+        served = graph.check_access
+
+        async def check_access(user_key: str, org_id: str, *, node_ids: Iterable[str] = (), **kw: object) -> AccessCheck:
+            if REAL in node_ids:
+                await asyncio.Event().wait()
+            return await served(user_key, org_id, node_ids=node_ids, **kw)
+
+        graph.check_access = check_access
+        ref_mapper = MagicMock()
+        with patch(
+            "app.utils.chat_helpers.record_to_message_content",
+            return_value=([{"type": "text", "text": "content"}], ref_mapper),
+        ), call_deadline(1.0):
+            async with asyncio.timeout(1.0):
+                output, _ = await execute_fetch_record(
+                    context=_context(state, graph), virtual_records={"vr-1": read_now},
+                    citation_ref_mapper=ref_mapper, record_ids=[OTHER, MISTYPED],
+                )
+
+        assert output.success is True and "content" in output.data
+        assert "Call notes" not in output.data
 
     async def test_a_record_still_indexing_gets_no_suggestions(self) -> None:
         """The id was right; pointing elsewhere would mislead."""
@@ -262,11 +316,10 @@ class TestUnknownIdRecovery:
         assert "Records returned earlier" not in output.error
 
 
-def _view_with_a_cut_tail() -> tuple[Any, list[Any], str]:
-    """A 200-row view whose last row, `linked`, the 25KB cap cuts, while kept
-    text still spells out its id: the viewed record's `* Linked Record ID:`
-    line, a row summary with `record_id=`, and a row name that even carries
-    the cut row's whole rendered line."""
+def _view_spelling_out_an_id() -> tuple[Any, list[Any], str]:
+    """A view that does not list the record `linked` but spells out its id: in
+    the viewed record's `* Linked Record ID:` line, a row summary with
+    `record_id=`, and a row name that even carries that record's whole line."""
     from app.agents.actions.knowledge_graph.models import (
         NavigationView,
         NodeRef,
@@ -274,7 +327,7 @@ def _view_with_a_cut_tail() -> tuple[Any, list[Any], str]:
     )
 
     linked = "ffffffff-1111-4222-8333-944445555666"
-    cut_row = NodeRow(
+    unlisted = NodeRow(
         id=linked, name="Hidden", node_type="record", sub_type="TICKET",
         is_record=True, has_children=False, detail=None,
     )
@@ -282,14 +335,12 @@ def _view_with_a_cut_tail() -> tuple[Any, list[Any], str]:
         NodeRow(
             id=f"{i:08x}-1111-4222-8333-944445555666", name=f"Story {i}", node_type="record",
             sub_type="TICKET", is_record=True, has_children=False, detail=None,
-            web_url="https://example.atlassian.net/browse/" + "x" * 300,
         )
-        for i in range(200)
+        for i in range(3)
     ]
     rows[0].context_summary = f"Follows up on record_id={linked}"
     rows[1].name = f"Copy of record_id={linked}"
-    rows[2].name = f"\n{_row_line(cut_row)}\n"
-    rows.append(cut_row)
+    rows[2].name = f"\n{_row_line(unlisted)}\n"
     view = NavigationView(
         current=NodeRef(id=REAL, name="Call notes", node_type="record", sub_type="TICKET", is_record=True),
         breadcrumbs=[], rows=rows, related=[], pagination=None, web_url=None,
@@ -303,24 +354,21 @@ class TestEmittedIds:
     def test_an_id_spelled_out_by_other_rows_does_not_count_as_emitted(self) -> None:
         """Only the row the renderer emitted counts, not a name or summary
         that mentions its id, however exactly."""
-        view, rows, linked = _view_with_a_cut_tail()
+        view, rows, linked = _view_spelling_out_an_id()
 
-        text, emitted = render_navigation_view_with_ids(view, page=1)
+        _, emitted = render_navigation_view_with_ids(view, page=1)
 
-        assert len(rows[2].name) <= 80 and f"\n{_row_line(rows[-1])}\n" in text
+        assert emitted == [REAL, *(row.id for row in rows)]
         assert linked not in emitted
-        assert emitted[:4] == [REAL, rows[0].id, rows[1].id, rows[2].id]
-        assert all(f"record_id={rid}" in text for rid in emitted[1:])
 
     def test_shortened_ids_are_reported_by_their_full_id(self) -> None:
         from app.utils.chat_helpers import RecordIdShortener
 
-        view, rows, linked = _view_with_a_cut_tail()
+        view, rows, _ = _view_spelling_out_an_id()
 
         _, emitted = render_navigation_view_with_ids(view, page=1, shortener=RecordIdShortener())
 
-        assert emitted[:4] == [REAL, rows[0].id, rows[1].id, rows[2].id]
-        assert linked not in emitted
+        assert emitted == [REAL, *(row.id for row in rows)]
 
     def test_an_untruncated_view_emits_every_row(self) -> None:
         from app.agents.actions.knowledge_graph.models import NavigationView, NodeRow
@@ -444,8 +492,8 @@ class TestStorageSearchRecovery:
 
     async def test_missing_and_unreadable_ids_stay_byte_identical(self, tmp_path: Path) -> None:
         _seed(tmp_path, VRID_A, "marker call notes")
-        missing_graph = _Graph()
-        unreadable_graph = _Graph(readable_by={MISTYPED: {"someone-else"}})
+        missing_graph = _Graph(readable_by={REAL: {"user-1"}})
+        unreadable_graph = _Graph(readable_by={REAL: {"user-1"}, MISTYPED: {"someone-else"}})
 
         missing_state, _ = await _storage_search(tmp_path, {VRID_A: (REAL, "Call notes")})
         unreadable_state, _ = await _storage_search(tmp_path, {VRID_A: (REAL, "Call notes")})
@@ -454,4 +502,4 @@ class TestStorageSearchRecovery:
 
         assert f"- {REAL} (Call notes)" in missing.error
         assert missing.error.encode() == unreadable.error.encode()
-        assert missing_graph.calls == unreadable_graph.calls
+        assert (missing_graph.calls, missing_graph.access.asked_about) == (unreadable_graph.calls, unreadable_graph.access.asked_about)

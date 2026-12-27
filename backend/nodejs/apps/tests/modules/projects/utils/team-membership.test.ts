@@ -74,9 +74,29 @@ describe('resolveCallerTeamIds', () => {
     await resolveCallerTeamIds(makeRequest({ authorization: 'Bearer caller-token' }), appConfig);
 
     const command = executeStub.firstCall.thisValue as any;
-    expect(command.uri).to.equal('http://localhost:8088/api/v1/entity/user/teams?page=1&limit=100');
+    expect(command.uri).to.equal('http://localhost:8088/api/v1/entity/user/teams?page=1&limit=100&membersOnly=true');
     expect(command.method).to.equal('GET');
     expect(command.headers.authorization).to.equal('Bearer caller-token');
+  });
+
+  it('grants a project role through a joined team and none through a team the caller did not join', async () => {
+    // With membersOnly the connector service answers with the caller's own teams, even for an admin session or a team:read token.
+    const executeStub = sinon
+      .stub(AIServiceCommand.prototype, 'execute')
+      .resolves({ statusCode: 200, data: { teams: [{ id: 'joined' }] } } as any);
+    const { ProjectService } = require('../../../../src/modules/projects/services/project.service');
+    const project = (teamId: string): any => ({
+      orgId: 'o1',
+      userId: 'owner',
+      visibility: 'private',
+      members: [{ principalType: 'team', principalId: teamId, role: 'editor' }],
+    });
+
+    const teamIds = await resolveCallerTeamIds(makeRequest(), appConfig);
+
+    expect((executeStub.firstCall.thisValue as any).uri).to.contain('membersOnly=true');
+    expect(ProjectService.computeRole(project('joined'), 'u1', 'o1', teamIds)).to.equal('editor');
+    expect(ProjectService.computeRole(project('not-joined'), 'u1', 'o1', teamIds)).to.equal('none');
   });
 
   it('reads every page the connector service reports', async () => {
@@ -105,7 +125,7 @@ describe('resolveCallerTeamIds', () => {
 
     expect(await resolveCallerTeamIds(makeRequest(), appConfig)).to.deep.equal([]);
     expect(warnStub.calledOnce).to.equal(true);
-    expect(warnStub.firstCall.args[1]).to.deep.equal({ statusCode: 422, page: 1 });
+    expect(warnStub.firstCall.args[1]).to.deep.equal({ status: 422, page: 1 });
   });
 
   it('falls back to `_id` and drops rows that carry no id at all', async () => {
@@ -140,13 +160,15 @@ describe('resolveCallerTeamIds', () => {
   });
 
   it('degrades to no teams, with a warning, when the lookup throws', async () => {
-    sinon.stub(AIServiceCommand.prototype, 'execute').rejects(new Error('connect ECONNREFUSED'));
+    const refused = new Error('connect ECONNREFUSED');
+    sinon.stub(AIServiceCommand.prototype, 'execute').rejects(refused);
 
     const teamIds = await resolveCallerTeamIds(makeRequest(), appConfig);
 
     expect(teamIds).to.deep.equal([]);
     expect(warnStub.calledOnce).to.equal(true);
-    expect(warnStub.firstCall.args[1]).to.deep.equal({ error: 'connect ECONNREFUSED' });
+    // the error object, so the logger's serialiser applies
+    expect(warnStub.firstCall.args[1]).to.deep.equal({ error: refused });
   });
 
   it('degrades the same way when something other than an Error is thrown', async () => {

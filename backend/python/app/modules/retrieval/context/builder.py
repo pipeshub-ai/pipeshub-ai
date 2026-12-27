@@ -4,15 +4,24 @@ The search tool, first-turn prefetch and the legacy retrieval tool all go
 through ``KnowledgeContextBuilder.build``, so they cannot drift apart:
 
     hits -> units -> rank, keep the best -> neighbours -> FK tables -> graph context
+
+With an ``EvidencePlan`` (an org in a Private mode) the rank step is ``select_evidence``: rerank and cut to the
+evidence budget, on the units of the records retrieval admitted, and no neighbours are added past that budget. The
+enriched units are cut to that budget once more, so FK tables and graph headers cannot take the evidence past it.
+
+A ``hosted`` plan (the standard mode's optional rerank) changes the order only: the caller's count is kept and
+neighbours are added as without a plan.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from app.modules.retrieval import degraded_notice
+from app.modules.retrieval.context.evidence import fit_to_budget, select_evidence
 from app.modules.retrieval.context.neighbours import expand_neighbours
-from app.modules.retrieval.context.ranking import rank_units
+from app.modules.retrieval.context.ranking import carrying_order, rank_units
 from app.utils.chat_helpers import (
     enrich_records_with_address_links,
     enrich_records_with_graph_context,
@@ -25,9 +34,11 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from app.config.configuration_service import ConfigurationService
+    from app.modules.retrieval.context.evidence import EvidencePlan, SelectedEvidence
     from app.modules.retrieval.context.units import Unit
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.utils.chat_helpers import AdmitIds
 
 
 @dataclass
@@ -36,6 +47,11 @@ class KnowledgeContext:
     """Chosen units, most relevant first; neighbours and FK tables after the hits."""
     virtual_record_id_to_result: dict[str, Any]
     """The records those units belong to, and nothing else."""
+    selection: SelectedEvidence | None = None
+    """How the evidence was chosen, when an ``EvidencePlan`` was given."""
+    storage_incomplete: bool = False
+    """A record of the results could not be read from storage (not one the store says is gone): the context is partial,
+    and whoever shows it to the model must say so."""
 
 
 class KnowledgeContextBuilder:
@@ -48,10 +64,13 @@ class KnowledgeContextBuilder:
         user_id: str,
         config_service: ConfigurationService | None = None,
         connection_sources: Mapping[str, Iterable[str]] | None = None,
+        admit_ids: AdmitIds | None = None,
     ) -> None:
         """``connection_sources`` is a connected app's limit, which keeps a
-        parent outside it out of the graph context."""
+        parent outside it out of the graph context. ``admit_ids`` is the turn's
+        people scope, which keeps out whatever it does not admit the same way."""
         self._connection_sources = connection_sources
+        self._admit_ids = admit_ids
         self._blob_store = blob_store
         self._graph_provider = graph_provider
         self._org_id = org_id
@@ -66,6 +85,7 @@ class KnowledgeContextBuilder:
         is_multimodal_llm: bool,
         max_units: int | None = None,
         include_fk_children: bool = False,
+        evidence: EvidencePlan | None = None,
     ) -> KnowledgeContext:
         """``max_units`` caps the units shown. Hits take it first; neighbours
         get only the slots the hits left, as they always did.
@@ -74,19 +94,40 @@ class KnowledgeContextBuilder:
         to any SQL table that was kept.
         """
         records: dict[str, Any] = {}
-        units = await get_flattened_results(
-            search_results,
-            self._blob_store,
-            self._org_id,
-            is_multimodal_llm,
-            records,
-            virtual_to_record_map,
-            graph_provider=self._graph_provider,
-        )
+        with degraded_notice.collect() as noted:
+            units = await get_flattened_results(
+                search_results,
+                self._blob_store,
+                self._org_id,
+                is_multimodal_llm,
+                records,
+                virtual_to_record_map,
+                graph_provider=self._graph_provider,
+                user_id=self._user_id,
+            )
+        storage_incomplete = degraded_notice.STORAGE_UNAVAILABLE in noted
         units = [unit for unit in units if records.get(unit.get("virtual_record_id")) is not None]
-        ranked = rank_units(units, max_units)
-        spare = None if max_units is None else max(max_units - len(ranked), 0)
-        ranked = expand_neighbours(ranked, records, limit=spare)
+        selection: SelectedEvidence | None = None
+        if evidence is not None and evidence.hosted:
+            # ``max_units`` is this caller's count for the merged results; the plan's is one search's.
+            cap = max_units if max_units is not None else evidence.keep_max
+            selection = await select_evidence(
+                units, readable=virtual_to_record_map, records=records, plan=replace(evidence, keep_max=cap),
+            )
+            if selection.rerank.get("scored"):
+                # A record too long to show whole is trimmed by score: the reranker's passage is the one kept.
+                selection.units = carrying_order(selection.units)
+            spare = None if max_units is None else max(max_units - len(selection.units), 0)
+            ranked = expand_neighbours(selection.units, records, limit=spare)
+        elif evidence is not None:
+            selection = await select_evidence(
+                units, readable=virtual_to_record_map, records=records, plan=evidence,
+            )
+            ranked = selection.units
+        else:
+            ranked = rank_units(units, max_units)
+            spare = None if max_units is None else max(max_units - len(ranked), 0)
+            ranked = expand_neighbours(ranked, records, limit=spare)
 
         kept = {unit.get("virtual_record_id") for unit in ranked}
         records = {vrid: record for vrid, record in records.items() if vrid in kept}
@@ -94,6 +135,7 @@ class KnowledgeContextBuilder:
             await enrich_virtual_record_id_to_result_with_fk_children(
                 records, self._blob_store, self._org_id, self._graph_provider, ranked,
                 user_id=self._user_id, connection_sources=self._connection_sources,
+                admit_ids=self._admit_ids,
             )
         if ranked and self._graph_provider:
             await enrich_records_with_graph_context(
@@ -106,12 +148,22 @@ class KnowledgeContextBuilder:
                 config_service=self._config_service,
                 user_id=self._user_id,
                 connection_sources=self._connection_sources,
+                admit_ids=self._admit_ids,
             )
             await enrich_records_with_address_links(
                 records, self._graph_provider, self._org_id, user_id=self._user_id,
-                connection_sources=self._connection_sources,
+                connection_sources=self._connection_sources, admit_ids=self._admit_ids,
             )
         await keep_record_text_inside_connection(
             records.values(), self._graph_provider, self._user_id, self._org_id, self._connection_sources,
+            admit_ids=self._admit_ids,
         )
-        return KnowledgeContext(ranked=ranked, virtual_record_id_to_result=records)
+        if selection is not None and evidence is not None and evidence.evidence_tokens is not None:
+            # Enrichment appended related tables and record headers past the first cut: the budget holds for what is shown.
+            selection.units = ranked
+            ranked = fit_to_budget(selection, records, evidence.evidence_tokens, evidence.query)
+            kept = {unit.get("virtual_record_id") for unit in ranked}
+            records = {vrid: record for vrid, record in records.items() if vrid in kept}
+        return KnowledgeContext(
+            ranked=ranked, virtual_record_id_to_result=records, selection=selection, storage_incomplete=storage_incomplete,
+        )

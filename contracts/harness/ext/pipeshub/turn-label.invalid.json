@@ -1,0 +1,45 @@
+[
+  {
+    "description": "a label says whether it is complete",
+    "instance": {
+      "sources": []
+    }
+  },
+  {
+    "description": "a web page is never a source",
+    "instance": {
+      "complete": true,
+      "sources": [
+        {
+          "kind": "web"
+        }
+      ]
+    }
+  },
+  {
+    "description": "readers are decided at check time, never stored",
+    "instance": {
+      "complete": true,
+      "sources": [],
+      "readers": "org"
+    }
+  },
+  {
+    "description": "unnamedReads is said as yes or no",
+    "instance": {
+      "complete": true,
+      "sources": [],
+      "unnamedReads": "no"
+    }
+  },
+  {
+    "description": "a memory is named by its id",
+    "instance": {
+      "complete": true,
+      "sources": [],
+      "memories": [
+        ""
+      ]
+    }
+  }
+]

@@ -63,8 +63,12 @@ export const AUTH_AUDIT_REASONS = {
     'no_account',
     'account_removed',
   ],
-  'auth.otp.send': ['unknown_user', 'locked'],
-  'auth.password_reset.request': ['unknown_user', 'captcha_failed'],
+  'auth.otp.send': ['unknown_user', 'locked', 'account_disabled'],
+  'auth.password_reset.request': [
+    'unknown_user',
+    'captcha_failed',
+    'account_disabled',
+  ],
   'auth.password_reset.complete': [
     ...TOKEN_REFUSALS,
     'link_used',
@@ -73,6 +77,7 @@ export const AUTH_AUDIT_REASONS = {
   ],
   'auth.password.change': ['bad_current_password', 'captcha_failed', 'locked'],
   'auth.email.change': [...TOKEN_REFUSALS, 'link_used', 'email_taken'],
+  'auth.email.verify': TOKEN_REFUSALS,
   'auth.session.refresh': [
     ...TOKEN_REFUSALS,
     'session_ended',

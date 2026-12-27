@@ -1,6 +1,15 @@
+import logging
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone, tzinfo
+from functools import lru_cache
+from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import AfterValidator
+
+from app.utils.logging_fields import log_event
+
+logger = logging.getLogger(__name__)
 
 MAX_TIMESTAMP_LENGTH = 13
 
@@ -8,7 +17,7 @@ MAX_TIMESTAMP_LENGTH = 13
 # rendered deep inside tools (search, knowledge graph, fetch) can show each
 # date in the zone the answer is written in, weekday included, without the
 # zone being threaded through every call site. Set once at the top of each
-# run's producer task (``stream_bridge`` and ``chat_modes.bridge``); tasks
+# run's producer task (``stream_bridge._stream_run``, both chat routes); tasks
 # started from it inherit the value. Unset means UTC.
 _llm_time_zone: ContextVar[str | None] = ContextVar("llm_time_zone", default=None)
 
@@ -26,6 +35,49 @@ _LLM_TIME_CONTEXT_SUBLINE = (
     "In replies to the user, use **Time zone** (when shown) for calendar dates and "
     "timezone-aware times (am/pm). For tools, keep each API's datetime format as required."
 )
+
+
+# The longest IANA id is well under 40 characters.
+MAX_TIME_ZONE_CHARS = 64
+
+
+def resolve_zone(name: object) -> ZoneInfo | None:
+    """The ``ZoneInfo`` for an IANA name, or ``None`` for anything that is not one.
+
+    The single place a client- or tool-supplied name becomes a zone: it never
+    raises (a path, a directory, a null byte, an oversized or non-string value
+    all give ``None``).
+    """
+    if not isinstance(name, str) or not name or len(name) > MAX_TIME_ZONE_CHARS or "\x00" in name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError, TypeError):
+        return None
+
+
+def normalize_user_time_zone(value: object) -> str | None:
+    """Validate a client-supplied IANA time zone once, at the request boundary.
+
+    Unset (``None``/blank) stays ``None``. A valid name is returned stripped. A string
+    that is not a zone (a path, an unknown name, too long) is treated as not given
+    (``None``), so no prompt claims a zone the person did not have; it is logged by type
+    only. Anything that is not a string is returned as is, so the model rejects it (422).
+    """
+    if value is None or not isinstance(value, str):
+        return value  # type: ignore[return-value]
+    name = value.strip()
+    if not name:
+        return None
+    if resolve_zone(name) is not None:
+        return name
+    log_event(logger, "time_zone.invalid", level=logging.WARNING, value_type="str")
+    return None
+
+
+# Annotate a request model's time zone field with this to validate it on input. It runs after the
+# type check, so a value pydantic coerces to a string (bytes) is checked as that string.
+UserTimeZone = Annotated[str | None, AfterValidator(normalize_user_time_zone)]
 
 
 def _utc_reference_now_iso() -> str:
@@ -58,17 +110,13 @@ def format_user_timezone_prompt_line(
 ) -> str:
     """Single markdown line for LLM prompts: IANA id, abbreviation, UTC offset.
 
-    Unknown or invalid IANA names return a line with the raw value only (no offset).
-    Whitespace-only names yield an empty string.
+    Unknown or invalid IANA names, and blank ones, yield an empty string (the raw
+    value is never shown, and no zone is claimed).
     """
-    name = (time_zone_name or "").strip()
-    if not name:
+    name = time_zone_name.strip() if isinstance(time_zone_name, str) else ""
+    tz = resolve_zone(name)
+    if tz is None:
         return ""
-
-    try:
-        tz = ZoneInfo(name)
-    except (ZoneInfoNotFoundError, OSError):
-        return f"**Time zone**: {name}"
 
     if moment is None:
         now = datetime.now(tz)
@@ -86,12 +134,18 @@ def build_llm_time_context(
     *,
     current_time: str | None = None,
     time_zone: str | None = None,
+    today: str | None = None,
 ) -> str:
-    """Heading plus **Current time** / **Time zone** lines for LLM prompts."""
+    """Heading plus **Current time** / **Time zone** lines for LLM prompts.
+
+    A request that gives neither gets today's date in UTC: told no date at all, a model answers with a made-up one.
+    The day only, in one short line, so such requests keep sharing one cached prompt. ``today`` (``YYYY-MM-DD``)
+    fixes that day for a caller whose prompt must not change when it is built again; else the clock's.
+    """
     ct = _strip_or_none(current_time)
     tz = _strip_or_none(time_zone)
     if not ct and not tz:
-        return ""
+        return f"Today (UTC): {_strip_or_none(today) or _utc_reference_now_iso()[:10]}"
 
     ref = ct or _utc_reference_now_iso()
     tz_line = format_user_timezone_prompt_line(tz) if tz else ""
@@ -116,17 +170,43 @@ def reset_llm_time_zone(token: Token[str | None]) -> None:
     _llm_time_zone.reset(token)
 
 
-def _llm_zone() -> tzinfo:
-    name = _llm_time_zone.get()
+def _zone(name: str | None) -> tzinfo:
     if not name:
         return timezone.utc
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, OSError, ValueError):
-        return timezone.utc
+    return resolve_zone(name) or timezone.utc
+
+
+def _llm_zone() -> tzinfo:
+    return _zone(_llm_time_zone.get())
 
 
 def format_epoch_ms_for_llm(epoch_ms: float) -> str:
+    """See `_format_epoch_ms`; the zone comes from this context."""
+    return _format_epoch_ms(epoch_ms, _llm_time_zone.get())
+
+
+# A stored date can be anything a client or a source sent (microseconds for milliseconds): one that no calendar shows
+# must not fail the search that found its record.
+_UNREADABLE_DATE = "N/A"
+
+
+def _in_zone(epoch_ms: float, zone: tzinfo) -> datetime | None:
+    """The moment in ``zone``; None outside the years 1 to 9999."""
+    try:
+        return datetime.fromtimestamp(epoch_ms / 1000, tz=timezone.utc).astimezone(zone)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def utc_day(epoch_ms: float) -> str | None:
+    """``2026-09-25`` in UTC; None for a date no calendar shows."""
+    moment = _in_zone(epoch_ms, timezone.utc)
+    return f"{moment:%Y-%m-%d}" if moment else None
+
+
+# Pure in (epoch_ms, zone name); ~1.6 ms of CPU per answer uncached.
+@lru_cache(maxsize=4096)
+def _format_epoch_ms(epoch_ms: float, zone_name: str | None) -> str:
     """A source timestamp as the model should read it, weekday worked out here.
 
     ``2026-07-27 03:00:00 UTC (Sun, Jul 26, 2026, 8:00 PM PDT)``: the UTC
@@ -136,8 +216,9 @@ def format_epoch_ms_for_llm(epoch_ms: float) -> str:
     in California. Models get weekdays wrong when left to work them out
     from a bare date.
     """
-    utc = datetime.fromtimestamp(epoch_ms / 1000, tz=timezone.utc)
-    local = utc.astimezone(_llm_zone())
+    utc, local = _in_zone(epoch_ms, timezone.utc), _in_zone(epoch_ms, _zone(zone_name))
+    if utc is None or local is None:
+        return _UNREADABLE_DATE
     hour = local.hour % _NOON or _NOON
     meridiem = "AM" if local.hour < _NOON else "PM"
     readable = (
@@ -155,10 +236,8 @@ def format_day_for_llm(epoch_ms: float, *, calendar_date: bool = False) -> str:
     of day; it is stored as midnight UTC and shown as that same day, since in
     a zone west of UTC that midnight is the evening before.
     """
-    moment = datetime.fromtimestamp(epoch_ms / 1000, tz=timezone.utc)
-    if not calendar_date:
-        moment = moment.astimezone(_llm_zone())
-    return f"{moment:%Y-%m-%d}"
+    moment = _in_zone(epoch_ms, timezone.utc if calendar_date else _llm_zone())
+    return f"{moment:%Y-%m-%d}" if moment else _UNREADABLE_DATE
 
 
 def get_epoch_timestamp_in_ms() -> int:

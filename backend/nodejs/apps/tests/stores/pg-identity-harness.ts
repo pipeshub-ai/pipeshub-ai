@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { OrgLedger, PgStack, inOrg } from './pg-store-harness';
 import { newObjectId } from '../../src/libs/repositories/pg-util';
+import { getCurrentOrgId } from '../../src/libs/context/orgContext';
 
 type Who = 'admin' | 'anyone' | { arg: number } | ((args: unknown[]) => string);
 export interface CallSpec {
@@ -66,7 +67,7 @@ export class IdentityWorld {
 
   /** Every organisation row and what hangs off it, gone (the single-organisation lookups are install-wide). */
   async clearOrgs(): Promise<void> {
-    await this.stack.admin((c) => c.query('TRUNCATE identity.orgs, identity.org_auth_config'));
+    await this.stack.admin((c) => c.query('TRUNCATE identity.orgs, identity.org_auth_config CASCADE'));
     this.admins.clear();
   }
 
@@ -87,7 +88,8 @@ export class IdentityWorld {
           }
           let org: string;
           try {
-            org = this.ledger.orgFor(args, s.org);
+            // An org the test bound wins, as a request's does.
+            org = getCurrentOrgId() ?? this.ledger.orgFor(args, s.org);
           } catch (e) {
             if (!s.maybePre) throw e;
             return call(...args);
@@ -115,6 +117,8 @@ export const IDENTITY_SPEC: Spec = {
   loginCandidates: { pre: true },
   oldestOrgId: { pre: true },
   orgCount: { pre: true },
+  nextOrgId: { pre: true },
+  orgsForSessionEnds: { pre: true },
   recordPreOrgActivity: { pre: true },
   find: { org: 1, as: self },
   clearBlock: { org: 1, as: self },
@@ -129,6 +133,7 @@ export const IDENTITY_SPEC: Spec = {
   touchOnRefresh: { org: 1, as: self },
   unblock: { org: 1, as: 'admin' },
   blockedUserIds: { org: 0, as: 'anyone' },
+  storedPasswordHash: { org: 1, as: 'admin' },
   clearPassword: { as: 'admin' },
   deleteForUser: { as: 'admin' },
   discardForUser: { as: 'admin' },
@@ -137,9 +142,9 @@ export const USER_SPEC: Spec = {
   ...first([
     'getLive', 'getForEdit', 'getEmail', 'getAny', 'getAuthSnapshot', 'getRoleSnapshot', 'getLiveFields', 'getByIdOrEmail', 'getOldestId', 'getLiveByEmail',
     'listLiveByIds', 'listNamesByIds', 'listAllLive', 'listSummariesByIds', 'listWithGroups', 'listByEmails', 'listAdminIds', 'listServiceAccounts',
-    'getServiceAccount', 'serviceAccountIdsAmong', 'countActiveAdmins', 'emailTakenByOther', 'hasRemovedAccount', 'create', 'createMany', 'updateProfile', 'markDeleted',
-    'restoreByEmails', 'promoteToAdmin', 'setRole', 'lockOrgAdminChanges', 'deleteRemoved', 'listRemovedIdsByEmail', 'setDisabledByEmailDomain',
-    'restoreServiceAccount', 'enableServiceAccount', 'updateServiceAccount',
+    'getServiceAccount', 'serviceAccountIdsAmong', 'countActiveAdmins', 'countLive', 'emailTakenByOther', 'hasRemovedAccount', 'create', 'createMany', 'updateProfile', 'markDeleted',
+    'restoreByEmails', 'setOpenRestore', 'holdOpenRestore', 'takeHeirProjectRole', 'putBackHeirProjectRole', 'promoteToAdmin', 'setRole', 'lockOrgAdminChanges', 'withAdminLease', 'deleteRemoved', 'listRemovedIdsByEmail', 'releaseRemovedAddress', 'setDisabledByEmailDomain',
+    'enableServiceAccount', 'updateServiceAccount', 'listRemovedSincePage',
   ]),
   listDirectory: { org: 0, as: 'anyone' },
   changeEmail: { as: self },
@@ -154,6 +159,8 @@ export const ACTIVITY_SPEC: Spec = {
   recordMany: { maybePre: true },
   latestSessionEnding: { org: 1 },
   latestPasswordChange: { org: 1 },
+  listSessionEndingPage: { org: 0 },
+  lastActive: { org: 0 },
 };
 export const AUTH_CONFIG_SPEC: Spec = {
   ...first(['get', 'getLive', 'allowsPassword', 'removedSignInMethods', 'createDefault', 'replaceSteps']),

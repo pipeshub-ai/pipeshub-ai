@@ -1,16 +1,17 @@
 """OpenAI-compatible model catalog for models configured in this organization."""
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from app.config.constants.service import config_node_constants
+from app.api.middlewares.auth import require_scopes
+from app.config.constants.service import OAuthScopes, config_node_constants
 from app.services.ai_models.openai_catalog import (
     find_openai_model,
     openai_model_list,
     openai_model_not_found,
 )
 
-router = APIRouter(tags=["models"])
+router = APIRouter(tags=["models"], dependencies=[Depends(require_scopes(OAuthScopes.CONFIG_READ))])
 
 
 async def _stored_models(request: Request) -> dict:

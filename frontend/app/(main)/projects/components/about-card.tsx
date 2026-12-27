@@ -35,6 +35,9 @@ export function projectVisibilityLabel(
   return isOwner ? t('chat.projects.workspace.visibilityPrivate') : t('chat.projects.workspace.visibilityPrivateOwner');
 }
 
+/** Avatars shown in the Members row; one directory lookup each. */
+const MAX_AVATARS = 3;
+
 export function AboutCard({ project, isOwner, onOpenShare }: AboutCardProps) {
   const { t } = useTranslation();
   const profile = useUserStore((s) => s.profile);
@@ -58,9 +61,14 @@ export function AboutCard({ project, isOwner, onOpenShare }: AboutCardProps) {
 
   const visibilityLabel = projectVisibilityLabel(project, isOwner, t);
   const memberCount = project.members?.length ?? 0;
-  const avatarMembers = (project.members ?? []).map((m) => ({
+  // The project document carries bare member ids: look the shown users up (batched, cached) for name and photo.
+  const shown = (project.members ?? []).slice(0, MAX_AVATARS);
+  const userIdAt = (i: number) => (shown[i]?.principalType === 'user' ? shown[i].principalId : null);
+  const looked = [useUserDirectoryEntry(userIdAt(0)), useUserDirectoryEntry(userIdAt(1)), useUserDirectoryEntry(userIdAt(2))];
+  const avatarMembers = (project.members ?? []).map((m, i) => ({
     id: `${m.principalType}:${m.principalId}`,
-    name: m.name || m.email || '',
+    name: m.name || userDisplayName(looked[i]) || m.email || '',
+    avatarUrl: looked[i]?.profilePicture,
     type: m.principalType,
   }));
 
@@ -73,7 +81,7 @@ export function AboutCard({ project, isOwner, onOpenShare }: AboutCardProps) {
           value={
             <Flex align="center" gap="2">
               {ownerAvatar}
-              <Text size="1" style={{ color: 'var(--slate-9)' }}>
+              <Text size="1" style={{ color: 'var(--slate-11)' }}>
                 {ownerName}
               </Text>
             </Flex>
@@ -89,8 +97,8 @@ export function AboutCard({ project, isOwner, onOpenShare }: AboutCardProps) {
           onClick={isOwner ? onOpenShare : undefined}
           value={
             <Flex align="center" gap="2">
-              {memberCount > 0 && <SharedAvatarStack members={avatarMembers} maxVisible={3} size={20} />}
-              <Text size="1" style={{ color: 'var(--slate-9)' }}>
+              {memberCount > 0 && <SharedAvatarStack members={avatarMembers} maxVisible={MAX_AVATARS} size={20} />}
+              <Text size="1" style={{ color: 'var(--slate-11)' }}>
                 {memberCount > 0
                   ? t('chat.projects.workspace.memberCount', { count: memberCount })
                   : t('chat.projects.workspace.membersStatusOnlyYou')}

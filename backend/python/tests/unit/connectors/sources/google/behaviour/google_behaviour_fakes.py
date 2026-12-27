@@ -19,6 +19,7 @@ import base64
 import copy
 import itertools
 import json
+import logging
 import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -29,6 +30,16 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import httplib2
 
+from app.connectors.core.base.connector.source_user_listing import Presence
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    AuthenticatorLink,
+    AuthenticatorLinkResult,
+)
+from app.connectors.core.base.data_processor.source_accounts import (
+    SourceAccounts,
+    _bucket,
+    source_accounts_key,
+)
 from app.models.entities import Record
 from app.models.permission import EntityType, PermissionType
 from app.services.graph_db.common.record_visibility import (
@@ -36,6 +47,8 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
     matches_visibility,
 )
+from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     import pytest
@@ -289,6 +302,9 @@ class FakeEntitiesProcessor:
     call fails loudly.
     """
 
+    async def skips_permission_writes(self, connector_id: str | None) -> bool:
+        return False  # licensed: the licence gate has its own tests
+
     def __init__(self, org_id: str = "org-1") -> None:
         self.org_id = org_id
         self.records: dict[str, Any] = {}
@@ -299,8 +315,12 @@ class FakeEntitiesProcessor:
         self.app_users: dict[str, Any] = {}
         self.user_groups: dict[str, tuple[Any, list[Any]]] = {}
         self.kept_user_groups: list[str] = []
+        self.kept_record_groups: list[str] = []
         self.external_app_users: set[str] = set()
         self.active_users: list[Any] = []
+        self.inactive_users: list[Any] = []  # stored users who cannot sign in; their grants are still read
+        self.account_grants: set[tuple[str, str]] = set()  # (external id, email) granted to a source account, not a user
+        self.fail_active_users = False
         self.deleted: list[str] = []
         self.metadata_updates: list[Any] = []
         self.content_updates: list[Any] = []
@@ -313,9 +333,47 @@ class FakeEntitiesProcessor:
         self.fail_permission_lookup = False
         self.fail_group_permission_lookup = False
         self.linked_authenticators: list[tuple[str, str, str, str]] = []
+        # The link now stored per connector: (created_by, source email, source user id); and who each creator is.
+        self.authenticator_links: dict[str, tuple[str, str, str]] = {}
+        # Per connector, the users (by id) a listing once named: the processor's listed-authenticators marker.
+        self.listed_authenticators: dict[str, set[str]] = {}
+        self.authenticator_emails: dict[str, str] = {}
         self.deleted_groups: list[str] = []
+        self._accounts: dict[str, SourceAccounts] = {}
         # The record ids the running full sync wrote or noted kept; None when no full sync runs.
         self.full_sync_seen: set[str] | None = None
+        self.settled_records: set[str] = set()  # note_records_grants_read
+        self.access_limit: str | None = None
+
+    def source_accounts(self, connector_id: str) -> SourceAccounts:
+        """The real per-address account state, kept in memory: no address changed hands unless ``reuse_address``."""
+        if connector_id not in self._accounts:
+            self._accounts[connector_id] = SourceAccounts(
+                self, connector_id, InMemoryConfigService(), logging.getLogger("fake"))
+        return self._accounts[connector_id]
+
+    def reuse_address(self, connector_id: str, email: str, holder: str) -> None:
+        """Stage what the processor saves when ``email`` passed from another account to the account ``holder``."""
+        accounts = self.source_accounts(connector_id)
+        bucket = _bucket(email.lower())
+        accounts.config_service.values[source_accounts_key(connector_id, bucket)] = {
+            "linked": {email.lower(): holder}, "reused": {email.lower(): holder},
+        }
+        accounts.config_service.values[source_accounts_key(connector_id)] = {"seeded": True, "version": holder}
+        accounts._read.discard(bucket)      # as after the processor's own check on linking: read again
+        accounts.loaded = False
+        accounts.loaded_at = 0.0
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict[str, Any], return_fields: list[str] | None = None,
+                                   *, raise_on_error: bool = False) -> list[dict[str, Any]]:
+        """Stored record groups as the graph returns them, matched field by field."""
+        assert collection == "recordGroups", collection
+        docs = [group.to_arango_base_record_group() for group in self.record_groups.values()]
+        return [d for d in docs if all(d.get(k) == v for k, v in filters.items())]
+
+    async def get_app_user_links(self, connector_id: str) -> list[Any]:
+        return [SimpleNamespace(id=email, email=email, source_user_id=u.source_user_id)
+                for email, u in self.app_users.items()]
 
     def _check_write(self, external_id: str | None) -> None:
         if external_id in self.fail_writes_for:
@@ -330,9 +388,15 @@ class FakeEntitiesProcessor:
     def full_sync_running(self, connector_id: str) -> bool:
         return self.full_sync_seen is not None
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         if self.full_sync_seen is not None:
             self.full_sync_seen.update(record_ids)
+
+    async def get_access_limit(self, connector_id: str) -> str | None:
+        return self.access_limit
+
+    def note_records_grants_read(self, connector_id: str, record_ids: list[str]) -> None:
+        self.settled_records.update(record_ids)
 
     def _note_written(self, record: Record) -> None:
         if self.full_sync_seen is not None and record.id:
@@ -364,16 +428,21 @@ class FakeEntitiesProcessor:
         """Both graph stores answer these lookups with a plain Record, never a FileRecord."""
         return Record.model_validate(record.model_dump(include=set(Record.model_fields)))
 
-    async def get_record_by_external_id(self, connector_id: str, external_record_id: str) -> Record | None:
+    async def get_record_by_external_id(
+        self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False
+    ) -> Record | None:
         stored = self.records.get(external_record_id)
         return self._plain(stored) if stored is not None else None
 
-    async def get_records_by_parent(self, connector_id: str, parent_external_record_id: str, record_type: str | None = None) -> list[Any]:
+    async def get_records_by_parent(
+        self, connector_id: str, parent_external_record_id: str, record_type: str | None = None,
+        *, visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> list[Any]:
         return [
             self._plain(r) for r in self.records.values()
             if r.parent_external_record_id == parent_external_record_id
             and (record_type is None or str(getattr(r.record_type, "value", r.record_type)) == str(getattr(record_type, "value", record_type)))
-            and is_live_record(r)
+            and matches_visibility(r, visibility)
         ]
 
     async def get_records_by_status(
@@ -414,7 +483,8 @@ class FakeEntitiesProcessor:
         group = await self.get_record_group_by_external_id(connector_id, external_group_id)
         if group is None:
             return []
-        return [r for r in self.records.values() if getattr(r, "external_record_group_id", None) == external_group_id
+        return [r for r in sorted(self.records.values(), key=lambda r: r.id)
+                if getattr(r, "external_record_group_id", None) == external_group_id
                 and getattr(r, "connector_id", None) == connector_id and matches_visibility(r, visibility)
                 and (after_key is None or r.id > after_key)][:limit]
 
@@ -450,17 +520,60 @@ class FakeEntitiesProcessor:
         return True
 
     async def link_authenticator_to_source_user(
-        self, connector_id: str, created_by: str, email: str, source_user_id: str, app_name: object
-    ) -> None:
+        self, connector_id: str, created_by: str, email: str | None, source_user_id: str | None, app_name: object,
+        *, presence: Presence, listing: object = None,
+    ) -> AuthenticatorLinkResult:
+        """The real processor's rule: an authenticator the listing shows PRESENT, or the marker holds, is never
+        linked and loses an existing link; only one proved ABSENT is linked."""
+        if listing is not None:
+            # As the processor: what the listing shows about the authenticator it resolves decides.
+            presence = listing.presence(self.authenticator_emails.get(created_by))
+        creator = (self.authenticator_emails.get(created_by) or "").strip().lower()
+        # Keyed by the user, as the marker is: an email change does not make them unlisted.
+        remembered = self.listed_authenticators.setdefault(connector_id, set())
+        if creator and (presence is Presence.PRESENT or created_by in remembered):
+            if presence is Presence.PRESENT:
+                remembered.add(created_by)
+            had = self.authenticator_links.pop(connector_id, None)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if had else AuthenticatorLink.UNCHANGED)
+        if not email or not source_user_id:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
+        if creator == email.strip().lower():
+            had = self.authenticator_links.pop(connector_id, None)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if had else AuthenticatorLink.UNCHANGED)
+        if presence is not Presence.ABSENT:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
         self.linked_authenticators.append((connector_id, created_by, email, source_user_id))
+        before = self.authenticator_links.get(connector_id)
+        self.authenticator_links[connector_id] = (created_by, email, source_user_id)
+        if before == self.authenticator_links[connector_id] or not creator:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
+        return AuthenticatorLinkResult(AuthenticatorLink.LINKED, created_by, email)
+
+    async def get_app_authenticator_user(self, connector_id: str, created_by: str | None) -> dict[str, Any]:
+        email = self.authenticator_emails.get(created_by or "")
+        return {"_key": created_by, "email": email} if email else {}
+
+    async def authenticator_has_source_account(self, connector_id: str, created_by: str | None) -> bool:
+        """TRANSITIONAL, as the processor's: a stored source user of this connector with the authenticator's email."""
+        creator = (self.authenticator_emails.get(created_by) or "").strip().lower()
+        return bool(creator) and creator in {
+            (u.email or "").strip().lower() for u in self.app_users.values()
+            if getattr(u, "source_user_id", None) and getattr(u, "connector_id", connector_id) == connector_id
+        }
 
     async def get_placeholder_records(self, connector_id: str, *_: object, **__: object) -> list[Any]:
         return [r for r in self.records.values() if getattr(r, "is_placeholder", False)]
 
-    async def get_all_active_users(self) -> list[Any]:
+    async def get_all_active_users(self, *, raise_on_error: bool = False) -> list[Any]:
+        if self.fail_active_users:
+            # As the store: the failure is logged and answered [] unless asked to raise.
+            if raise_on_error:
+                raise RuntimeError("graph unavailable while reading the active users")
+            return []
         return list(self.active_users)
 
-    async def get_user_by_user_id(self, user_id: str) -> object | None:
+    async def get_user_by_user_id(self, user_id: str, **_: object) -> object | None:
         return next((u for u in self.active_users if getattr(u, "id", None) == user_id), None)
 
     async def get_users_with_permission_to_node(
@@ -476,8 +589,15 @@ class FakeEntitiesProcessor:
         record = self.by_id(node_id)
         if record is None:
             return []
+        # As the stores: whatever a user's state, source accounts too, and who holds it where the record inherits from.
         emails = self.perm_emails(record.external_record_id)
-        return [u for u in self.active_users if u.email in emails]
+        if record.inherit_permissions:
+            emails |= {p.email for p in self.record_group_permissions.get(record.external_record_group_id, []) if p.email}
+        accounts = [
+            SimpleNamespace(id=f"account-{email}", email=email)
+            for external_id, email in sorted(self.account_grants) if external_id == record.external_record_id
+        ]
+        return [u for u in (*self.active_users, *self.inactive_users) if u.email in emails] + accounts
 
     async def get_groups_with_permission_to_node(
         self, node_id: str, node_collection: str, *, raise_on_error: bool = False
@@ -495,6 +615,25 @@ class FakeEntitiesProcessor:
             if p.entity_type == EntityType.GROUP and p.external_id
         }
         return [group for key, (group, _) in self.user_groups.items() if key in granted]
+
+    async def get_roles_on_record(self, record_id: str) -> tuple[dict[str, str], dict[str, str]]:
+        if self.fail_permission_lookup or self.fail_group_permission_lookup:
+            raise RuntimeError("graph unavailable while reading the record's grants")
+        record = self.by_id(record_id)
+        if record is None:
+            return {}, {}
+        perms = self.permissions.get(record.external_record_id, [])
+        groups = {group.source_user_group_id for group, _ in self.user_groups.values()}
+        # A person outside the users is stored as a Person, by address, as the stores do.
+        return (
+            # Nor a grant on a source account, which the real lookup leaves out.
+            {p.email.lower(): p.type.value for p in perms if p.entity_type != EntityType.GROUP and p.email
+             and (record.external_record_id, p.email) not in self.account_grants},
+            {p.external_id: p.type.value for p in perms if p.entity_type == EntityType.GROUP and p.external_id in groups},
+        )
+
+    async def delete_principal_permission_from_record(self, record_id: str, email: str, connector_id: str) -> None:
+        await self.delete_permission_from_record(record_id, email, connector_id)
 
     # writes
     async def on_new_records(
@@ -560,6 +699,11 @@ class FakeEntitiesProcessor:
         self.permissions[record.external_record_id] = list(permissions)
         self._note_written(record)
 
+    async def replace_record_grants(self, record: Record, permissions: list[Any]) -> None:
+        self._check_write(record.external_record_id)
+        self.permissions[record.external_record_id] = list(permissions)
+        self.account_grants = {(r, e) for r, e in self.account_grants if r != record.external_record_id}
+
     async def add_permission_to_record(self, record: Record, permissions: list[Any]) -> None:
         self._check_write(record.external_record_id)
         self._upsert_permissions(record.external_record_id, permissions)
@@ -572,6 +716,21 @@ class FakeEntitiesProcessor:
             self.permissions[record.external_record_id] = [
                 p for p in self.permissions.get(record.external_record_id, []) if p.email != user_email
             ]
+
+    async def remove_user_grants_from_records(
+        self, record_ids: list[str], user_emails: set[str], connector_id: str, *, batch: int = 500
+    ) -> int:
+        removed = 0
+        emails = {e.lower() for e in user_emails}
+        for record_id in record_ids:
+            record = self.by_id(record_id)
+            if record is None:
+                continue
+            perms = self.permissions.get(record.external_record_id, [])
+            kept = [p for p in perms if not (p.entity_type == EntityType.USER and (p.email or "").lower() in emails)]
+            removed += len(perms) - len(kept)
+            self.permissions[record.external_record_id] = kept
+        return removed
 
     async def stop_inheriting_permissions(self, record_id: str, connector_id: str) -> None:
         record = self.by_id(record_id)
@@ -645,11 +804,14 @@ class FakeEntitiesProcessor:
         for user in users:
             self.app_users[user.email] = user
 
-    async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
+    async def note_kept_user_group(self, connector_id: str, external_group_id: str, *, access_read: bool = False) -> None:
         self.kept_user_groups.append(external_group_id)
 
-    def note_kept_user_groups(self, connector_id: str, groups: list[Any]) -> None:
+    def note_kept_user_groups(self, connector_id: str, groups: list[Any], *, access_read: bool = False) -> None:
         self.kept_user_groups.extend(g.source_user_group_id for g in groups)
+
+    async def note_kept_record_group(self, connector_id: str, external_group_id: str) -> None:
+        self.kept_record_groups.append(external_group_id)
 
     async def on_new_user_groups(self, groups: list[tuple[Any, list[Any]]], *, replace_members: bool = True) -> None:
         for group, members in groups:
@@ -678,7 +840,7 @@ class FakeEntitiesProcessor:
         self.deleted_groups.append(external_group_id)
         return True
 
-    async def remove_user_access_to_connector(self, connector_id: str, user_email: str) -> int:
+    async def remove_user_access_to_connector(self, connector_id: str, user_email: str, **_: object) -> int:
         """Drop the user's own grants on records and record groups, and their group memberships."""
         removed = 0
         email = user_email.lower()
@@ -736,6 +898,11 @@ class FakeSyncPointStore:
     async def delete_sync_point(self, key: str) -> None:
         self.sync_points.pop(key, None)
 
+    def prepare_full_sync(self) -> None:
+        """What a full sync's preparation deletes (``delete_sync_points_by_connector_id``): every sync point but those stored
+        with ``keepOnFullSync``."""
+        self.sync_points = {k: v for k, v in self.sync_points.items() if v.get("keepOnFullSync") is True}
+
     def value(self, key_suffix: str) -> dict[str, Any] | None:
         matches = [v for k, v in self.sync_points.items() if k.endswith(key_suffix)]
         assert len(matches) <= 1, f"ambiguous sync point suffix {key_suffix}: {list(self.sync_points)}"
@@ -762,12 +929,15 @@ class FakeConfigService:
         self.config = config
         self.shared_apps = shared_apps or {}
         self.writes: list[dict[str, Any]] = []
+        self.locks: dict[str, object] = {}
 
     async def get_config(self, path: str, default: object = None, **_: object) -> object:
         if path == f"/services/connectors/{self.connector_id}/config":
             return self.config
         if path.startswith("/services/oauth/"):
             return self.shared_apps.get(path.rsplit("/", 1)[-1], default)
+        if path in self.locks:
+            return copy.deepcopy(self.locks[path])
         return default
 
     async def set_config(self, path: str, value: dict[str, Any]) -> bool:
@@ -778,3 +948,16 @@ class FakeConfigService:
         self.config.clear()
         self.config.update(copy.deepcopy(written))
         return True
+
+    async def create_config_if_absent(self, path: str, value: object, **_: object) -> bool:
+        """The refresh lock: a key nobody else reads."""
+        if path in self.locks:
+            return False
+        self.locks[path] = copy.deepcopy(value)
+        return True
+
+    async def delete_config(self, path: str) -> bool:
+        return self.locks.pop(path, None) is not None
+
+
+bridge_cas_class(FakeConfigService)

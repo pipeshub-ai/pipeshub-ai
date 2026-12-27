@@ -17,10 +17,11 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-import { ModelRolesSection } from '../components/model-roles-section';
+import { imageReadingModel, ModelRolesSection } from '../components/model-roles-section';
 import type { ConfiguredModel } from '../types';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
+import { refusal } from '../../__tests__/refusal';
 
 const MODELS = {
   llm: [
@@ -80,6 +81,18 @@ describe('ModelRolesSection cache', () => {
     expect(api.getRoles).toHaveBeenCalledTimes(1);
   });
 
+  it("a refused save says why under the section's title", async () => {
+    api.updateRoles.mockRejectedValue(refusal(400, 'Mini cannot index: it has no embedding support'));
+    await renderSection();
+
+    await pickIndexingModel('Mini');
+
+    expect(toast.error).toHaveBeenCalledWith('workspace.aiModels.roles.toastSaveError', {
+      description: 'Mini cannot index: it has no embedding support. Reference: req-e9e',
+      showCloseButton: true,
+    });
+  });
+
   it('a model change made on another tab refreshes the roles when the section is shown again', async () => {
     (await renderSection()).unmount();
     api.getRoles.mockResolvedValue({ status: 'ok', modelRoles: { indexing: { modelType: 'llm', modelKey: 'k2' } } });
@@ -108,5 +121,59 @@ describe('ModelRolesSection cache', () => {
 
     expect(toast.error).not.toHaveBeenCalled();
     expect(screen.getByRole('combobox').textContent).toContain('workspace.aiModels.roles.useDefaultModel');
+  });
+});
+
+describe('which model reads images', () => {
+  const text = { modelKey: 't', modelType: 'llm', provider: 'openAI', isDefault: true, configuration: {} } as ConfiguredModel;
+  const vision = { modelKey: 'v', modelType: 'llm', provider: 'anthropic', isDefault: false, isMultimodal: true, configuration: {} } as ConfiguredModel;
+  const nested = { modelKey: 'n', modelType: 'llm', provider: 'gemini', isDefault: false, configuration: { isMultimodal: true } } as ConfiguredModel;
+  const legacy = { ...vision, modelKey: 'm', modelType: 'multiModal' } as ConfiguredModel;
+
+  it('follows the indexing service: indexing model, then default, then the first that reads images', () => {
+    expect(imageReadingModel([text, vision], 'v')).toBe(vision);
+    expect(imageReadingModel([text, nested, vision], 't')).toBe(nested);
+    expect(imageReadingModel([text, { ...vision, isDefault: true }], undefined)?.modelKey).toBe('v');
+    expect(imageReadingModel([text], 't')).toBeUndefined();
+  });
+
+  it('counts a model in an older bucket only when it is the indexing model, as the indexing service does', () => {
+    expect(imageReadingModel([text, legacy], 't')).toBeUndefined();
+    expect(imageReadingModel([text, legacy], 'm')).toBe(legacy);
+  });
+
+  describe('notice', () => {
+    beforeEach(() => {
+      installBrowserShims();
+      vi.useFakeTimers();
+      clearSessionCache();
+      api.getRoles.mockResolvedValue({ status: 'ok', modelRoles: {} });
+    });
+    afterEach(() => {
+      cleanup();
+      vi.useRealTimers();
+    });
+
+    it('warns when no configured model reads images', async () => {
+      await renderSection();
+      expect(screen.getByTestId('image-reader-missing').textContent).toContain('workspace.aiModels.roles.noImageReader');
+    });
+
+    it('names the model that reads images when the indexing model cannot', async () => {
+      await renderSection({ configuredModels: { llm: [text, vision] } });
+      expect(screen.queryByTestId('image-reader-missing')).toBeNull();
+      expect(screen.getByTestId('image-reader-other').textContent).toContain('workspace.aiModels.roles.imageReaderOther');
+    });
+
+    it('warns when no llm model is configured and only an older bucket reads images, none assigned to indexing', async () => {
+      await renderSection({ configuredModels: { llm: [], multiModal: [{ ...legacy, isDefault: true }] } });
+      expect(screen.getByTestId('image-reader-missing').textContent).toContain('workspace.aiModels.roles.noImageReader');
+    });
+
+    it('says nothing when the indexing model reads images', async () => {
+      await renderSection({ configuredModels: { llm: [{ ...vision, isDefault: true }, text] } });
+      expect(screen.queryByTestId('image-reader-missing')).toBeNull();
+      expect(screen.queryByTestId('image-reader-other')).toBeNull();
+    });
   });
 });

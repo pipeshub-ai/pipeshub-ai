@@ -4,8 +4,24 @@ import sinon from 'sinon'
 import { Container } from 'inversify'
 import { createConversationalRouter, createSemanticSearchRouter, createAgentConversationalRouter } from '../../../../src/modules/enterprise_search/routes/es.routes'
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware'
+import { turnDeps } from '../helpers/turn-deps'
+import { markingGuards } from '../helpers/guarded-chat'
+import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types'
+import { keepChatScopeForMcp } from '../../../../src/modules/enterprise_search/utils/mcp-chat-scope'
+import { guardMarkOf } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-guards'
 import { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
+import {
+  AGENT_HARNESS_OWN_ANSWER_CHECK,
+  AGENT_HARNESS_OWN_BROUGHT_CHECK,
+  AGENT_HARNESS_OWN_SOURCE_CHECK,
+  AGENT_HARNESS_RUN_ADMISSION_SERVICE,
+  AGENT_HARNESS_RUN_STREAMS,
+  AGENT_HARNESS_SENDER_HISTORY_CHECK,
+  AGENT_HARNESS_SESSION_RUN_SERVICE,
+} from '../../../../src/modules/agent-harness/composition'
 import { Logger } from '../../../../src/libs/services/logger.service'
+import { useRunClaims } from '../../../../src/modules/enterprise_search/utils/run-claim'
+import { userAdminCheck } from '../../../../src/modules/user_management/middlewares/userAdminCheck'
 
 describe('Enterprise Search Routes', () => {
   let container: Container
@@ -32,10 +48,33 @@ describe('Enterprise Search Routes', () => {
 
     container.bind<AuthMiddleware>('AuthMiddleware').toConstantValue(mockAuthMiddleware as any)
     container.bind<AppConfig>('AppConfig').toConstantValue(mockAppConfig as any)
+    container.bind(CONVERSATION_TYPES.ConversationGuards).toConstantValue(markingGuards())
+    container.bind(CONVERSATION_TYPES.ConversationTurnDeps).toConstantValue(turnDeps())
   })
 
   afterEach(() => {
     sinon.restore()
+  })
+
+  it('both conversation routers refuse to build without the guards binding', () => {
+    const bare = new Container()
+    bare.bind<AuthMiddleware>('AuthMiddleware').toConstantValue(mockAuthMiddleware as any)
+    bare.bind<AppConfig>('AppConfig').toConstantValue(mockAppConfig as any)
+    expect(() => createConversationalRouter(bare)).to.throw()
+    expect(() => createAgentConversationalRouter(bare)).to.throw()
+  })
+
+  it("gives the harness its checks of a person's own answers, and keeps one bound before it", () => {
+    createConversationalRouter(container)
+    expect(container.get(AGENT_HARNESS_SENDER_HISTORY_CHECK)).to.be.a('function')
+    expect(container.get(AGENT_HARNESS_OWN_ANSWER_CHECK)).to.be.a('function')
+    expect(container.get(AGENT_HARNESS_OWN_SOURCE_CHECK)).to.be.a('function')
+    expect(container.get(AGENT_HARNESS_OWN_BROUGHT_CHECK)).to.be.a('function')
+
+    const bound = async () => null
+    container.rebind(AGENT_HARNESS_SENDER_HISTORY_CHECK).toConstantValue(bound)
+    createConversationalRouter(container)
+    expect(container.get(AGENT_HARNESS_SENDER_HISTORY_CHECK)).to.equal(bound)
   })
 
   it('should return a valid Express router', () => {
@@ -292,10 +331,10 @@ describe('Enterprise Search Routes', () => {
       expect(route, 'route is registered').to.exist
       expect(route.methods.get, 'not readable').to.equal(undefined)
       expect(route.methods.post, 'not a POST').to.equal(undefined)
-      // authenticate + scope check + param validation + handler: dropping one must fail here.
+      // authenticate + scope check + param validation + guard + handler: dropping one must fail here.
       // Archive also clears the Compare branches' artifacts first.
       expect(route.stack.length).to.equal(archive.stack.length - 1)
-      expect(route.stack.length).to.equal(4)
+      expect(route.stack.length).to.equal(5)
     })
   }
 
@@ -414,7 +453,8 @@ describe('Enterprise Search Routes', () => {
     )
 
     expect(layer).to.exist
-    expect(layer.route.stack.length).to.equal(4)
+    // authenticate, requireScopes, validate, guard, handler (the erasure-aware delete)
+    expect(layer!.route!.stack.length).to.equal(5)
   })
 
   it('should register internal agent stream route', () => {
@@ -562,9 +602,9 @@ describe('Enterprise Search Routes', () => {
     const routes = router.stack.filter((layer: any) => layer.route)
 
     for (const routeLayer of routes) {
-      const handlerCount = routeLayer.route.stack.length
+      const handlerCount = routeLayer.route!.stack.length
       expect(handlerCount).to.be.greaterThanOrEqual(1,
-        `Route ${routeLayer.route.path} should have at least 1 handler`)
+        `Route ${routeLayer.route!.path} should have at least 1 handler`)
     }
   })
 
@@ -645,8 +685,8 @@ describe('Enterprise Search Routes', () => {
       const routes = router.stack.filter((layer: any) => layer.route)
 
       for (const routeLayer of routes) {
-        expect(routeLayer.route.stack.length).to.be.greaterThanOrEqual(1,
-          `Conversational route ${routeLayer.route.path} should have at least 1 handler`)
+        expect(routeLayer.route!.stack.length).to.be.greaterThanOrEqual(1,
+          `Conversational route ${routeLayer.route!.path} should have at least 1 handler`)
       }
     })
 
@@ -655,8 +695,8 @@ describe('Enterprise Search Routes', () => {
       const routes = router.stack.filter((layer: any) => layer.route)
 
       for (const routeLayer of routes) {
-        expect(routeLayer.route.stack.length).to.be.greaterThanOrEqual(1,
-          `Search route ${routeLayer.route.path} should have at least 1 handler`)
+        expect(routeLayer.route!.stack.length).to.be.greaterThanOrEqual(1,
+          `Search route ${routeLayer.route!.path} should have at least 1 handler`)
       }
     })
 
@@ -665,8 +705,8 @@ describe('Enterprise Search Routes', () => {
       const routes = router.stack.filter((layer: any) => layer.route)
 
       for (const routeLayer of routes) {
-        expect(routeLayer.route.stack.length).to.be.greaterThanOrEqual(1,
-          `Agent route ${routeLayer.route.path} should have at least 1 handler`)
+        expect(routeLayer.route!.stack.length).to.be.greaterThanOrEqual(1,
+          `Agent route ${routeLayer.route!.path} should have at least 1 handler`)
       }
     })
 
@@ -723,18 +763,117 @@ describe('Enterprise Search Routes', () => {
       expect(modelUsageRoute?.stack.length ?? 0).to.be.greaterThanOrEqual(4)
     })
 
+    it('RO-3: every route that sends a turn into an existing conversation passes the role guard first (SS0)', () => {
+      const guarded = (router: any, path: string) => {
+        const route = router.stack.find((layer: any) => layer.route?.path === path && layer.route.methods.post)?.route
+        expect(route, path).to.exist
+        const names = route.stack.map((layer: any) => layer.name)
+        const at = names.indexOf('refuseNonOwnerTurn')
+        expect(at, `${path} has the guard`).to.be.greaterThan(-1)
+        expect(at, `${path} guards before its handler`).to.be.lessThan(names.length - 1)
+      }
+      const chat = createConversationalRouter(container)
+      for (const path of ['/:conversationId/messages', '/:conversationId/messages/stream', '/:conversationId/message/:messageId/regenerate']) {
+        guarded(chat, path)
+      }
+      const agent = createAgentConversationalRouter(container)
+      for (const path of [
+        '/:agentKey/conversations/:conversationId/messages',
+        '/:agentKey/conversations/:conversationId/messages/stream',
+        '/:agentKey/conversations/:conversationId/message/:messageId/regenerate',
+      ]) {
+        guarded(agent, path)
+      }
+    })
+
+    it('R38AUTHZ-FU-2: the chat stream route lets the harness admit a collaborator, and guards today’s loop for its owner', () => {
+      const chat = createConversationalRouter(container)
+      const route = chat.stack.find(
+        (layer: any) => layer.route?.path === '/:conversationId/messages/stream' && layer.route.methods.post,
+      )?.route
+      if (route === undefined) return expect.fail('the chat stream route')
+      const names: string[] = route.stack.map((layer: any) => layer.name)
+      const guards = names.flatMap((name, at) => (name === 'refuseNonOwnerTurn' ? [at] : []))
+      expect(guards, 'one guard before the durable layer, one after it').to.have.length(2)
+      const durable = names.indexOf('passThrough')
+      expect(guards[0]).to.be.lessThan(durable)
+      expect(guards[1]).to.be.greaterThan(durable)
+      expect(guards[1]).to.be.lessThan(names.length - 1)
+    })
+
+    it('the chat regenerate route lets the harness admit a collaborator, and guards today’s loop for its owner', () => {
+      const chat = createConversationalRouter(container)
+      const route = chat.stack.find(
+        (layer: any) => layer.route?.path === '/:conversationId/message/:messageId/regenerate' && layer.route.methods.post,
+      )?.route
+      if (route === undefined) return expect.fail('the chat regenerate route')
+      const names: string[] = route.stack.map((layer: any) => layer.name)
+      const guards = names.flatMap((name, at) => (name === 'refuseNonOwnerTurn' ? [at] : []))
+      expect(guards, 'one guard before the durable layer, one after it').to.have.length(2)
+      const durable = names.indexOf('passThrough')
+      expect(guards[0]).to.be.lessThan(durable)
+      expect(guards[1]).to.be.greaterThan(durable)
+      expect(guards[1]).to.be.lessThan(names.length - 1)
+    })
+
+    it('LAT2: regenerate and cancel pass the durable layer before today’s handler (a no-op while the harness is unbound)', () => {
+      const layered = (router: any, path: string) => {
+        const route = router.stack.find((layer: any) => layer.route?.path === path && layer.route.methods.post)?.route
+        expect(route, path).to.exist
+        const names = route.stack.map((layer: any) => layer.name)
+        const at = names.indexOf('passThrough')
+        expect(at, `${path} has the durable layer`).to.be.greaterThan(-1)
+        expect(at, `${path} runs it before its handler`).to.be.lessThan(names.length - 1)
+      }
+      const chat = createConversationalRouter(container)
+      for (const path of ['/:conversationId/message/:messageId/regenerate', '/:conversationId/cancel']) layered(chat, path)
+      const agent = createAgentConversationalRouter(container)
+      for (const path of [
+        '/:agentKey/conversations/:conversationId/message/:messageId/regenerate',
+        '/:agentKey/conversations/:conversationId/cancel',
+      ]) {
+        layered(agent, path)
+      }
+    })
+
+    it('every public turn route refuses a runId that was already sent, before anything is stored', async () => {
+      const turns = { conversation: ['/create', '/stream', '/:conversationId/messages', '/:conversationId/messages/stream', '/:conversationId/message/:messageId/regenerate'],
+        agent: ['', '/stream', '/:conversationId/messages', '/:conversationId/messages/stream', '/:conversationId/message/:messageId/regenerate'].map((p) => `/:agentKey/conversations${p}`) }
+      useRunClaims({ setIfAbsent: () => Promise.resolve(false) } as never)
+      try {
+        for (const [router, paths] of [
+          [createConversationalRouter(container), turns.conversation],
+          [createAgentConversationalRouter(container), turns.agent],
+        ] as const) {
+          for (const path of paths) {
+            const layer: any = router.stack.find((l: any) => l.route?.path === path && l.route.methods.post)
+            const next = sinon.stub()
+            await layer.route.stack.at(-1).handle({ user: { orgId: 'o', userId: 'u' }, params: {}, body: { query: 'q', runId: 'r' } }, {}, next)
+            expect(next.firstCall?.args[0]?.statusCode, path).to.equal(409)
+          }
+        }
+      } finally {
+        useRunClaims(undefined)
+      }
+    })
+
     it('agent router validates the non-streaming chat routes like their streaming twins', () => {
       const router = createAgentConversationalRouter(container)
       const routes = router.stack
         .filter((layer: any) => layer.route)
         .map((layer: any) => ({ path: layer.route.path, methods: layer.route.methods, stack: layer.route.stack }))
 
-      // authenticate, requireScopes, [create: rejectClientConversationHistory], validate, handler
-      for (const [path, layers] of [['/:agentKey/conversations', 5], ['/:agentKey/conversations/:conversationId/messages', 4]] as const) {
+      // authenticate, requireScopes, [create: rejectClientConversationHistory (CE-19)], validate, handler; a turn in
+      // an existing conversation also passes the role guard (SS0). The streaming twin also has the durable
+      // surface-run layer and the legacy turn metrics before its handler (C-5, DUR3), and the /command expansion (SLASH1).
+      // The conversation guards add caller() to a create, and authorize() and runLease() to a follow-up.
+      // Every agent turn checks a chat model is set up right after validation (424 SETUP_REQUIRED).
+      // A follow-up's streaming twin also keeps the chat's sources for the MCP chat tool (`guard` counts it again).
+      for (const [path, guard, historyGuard, conversationGuards] of [['/:agentKey/conversations', 0, 1, 1], ['/:agentKey/conversations/:conversationId/messages', 1, 0, 2]] as const) {
         const nonStreaming = routes.find((r: any) => r.path === path && r.methods.post)
         const streaming = routes.find((r: any) => r.path === `${path}/stream` && r.methods.post)
-        expect(nonStreaming?.stack.length, path).to.equal(layers)
-        expect(nonStreaming?.stack.length).to.equal(streaming?.stack.length)
+        expect(nonStreaming?.stack.length, path).to.equal(5 + guard + historyGuard + conversationGuards)
+        expect(streaming?.stack.length, path).to.equal(8 + 2 * guard + historyGuard + conversationGuards)
       }
     })
 
@@ -747,6 +886,22 @@ describe('Enterprise Search Routes', () => {
       const webSearchUsageRoute = routes.find((r: any) => r.path === '/web-search-usage/:provider' && r.methods.get)
       expect(webSearchUsageRoute).to.exist
       expect(webSearchUsageRoute?.stack.length ?? 0).to.be.greaterThanOrEqual(4)
+    })
+
+    // They list every agent in the org by name and creator, private ones too, for the admin's
+    // pre-delete check, so only an org admin may call them.
+    it('agent usage lookups check for an org admin before validating or proxying', () => {
+      const router = createAgentConversationalRouter(container)
+      const routes = router.stack
+        .filter((layer: any) => layer.route)
+        .map((layer: any) => ({ path: layer.route.path, methods: layer.route.methods, stack: layer.route.stack }))
+
+      for (const path of ['/model-usage/:model_key', '/web-search-usage/:provider']) {
+        const handlers = routes.find((r: any) => r.path === path && r.methods.get)?.stack.map((l: any) => l.handle) ?? []
+        const gate = handlers.indexOf(userAdminCheck)
+        expect(gate, path).to.be.greaterThan(0)
+        expect(gate, path).to.be.lessThan(handlers.length - 2)
+      }
     })
 
     it('search router should register all search CRUD operations', () => {
@@ -803,6 +958,8 @@ describe('Enterprise Search Routes - handler coverage', () => {
 
     container.bind<AuthMiddleware>('AuthMiddleware').toConstantValue(mockAuthMiddleware as any)
     container.bind<AppConfig>('AppConfig').toConstantValue(mockAppConfig as any)
+    container.bind(CONVERSATION_TYPES.ConversationGuards).toConstantValue(markingGuards())
+    container.bind(CONVERSATION_TYPES.ConversationTurnDeps).toConstantValue(turnDeps())
   })
 
   afterEach(() => {
@@ -915,7 +1072,7 @@ describe('Enterprise Search Routes - handler coverage', () => {
       const layer = router.stack.find(
         (l: any) => l.route && l.route.path === '/updateAppConfig' && l.route.methods.post,
       )
-      const handler = layer.route.stack[layer.route.stack.length - 1].handle
+      const handler = layer!.route!.stack[layer!.route!.stack.length - 1]!.handle
 
       const configModule = require('../../../../src/modules/tokens_manager/config/config')
       sinon.stub(configModule, 'loadAppConfig').resolves(mockAppConfig)
@@ -1101,6 +1258,90 @@ describe('Enterprise Search Routes - handler coverage', () => {
       expect(routes.find((r: any) => r.path === '/show/archives/search' && r.methods.get)).to.exist
     })
   })
+
+  describe('C-5: the surface stream routes ask the durable route first', () => {
+    const ENV = ['REPLICA_SET_AVAILABLE', 'AGENT_HARNESS_RELAY_ENABLED', 'AGENT_HARNESS_WORKER_ENABLED'] as const
+    let saved: Record<string, string | undefined>
+    let submit: sinon.SinonStub
+
+    beforeEach(() => {
+      saved = Object.fromEntries(ENV.map((key) => [key, process.env[key]]))
+      for (const key of ENV) process.env[key] = 'true'
+      submit = sinon.stub().resolves({ route: 'legacy', rollout: { useHarness: false, harnessMajor: 2, reason: 'org_disabled' } })
+      container.bind(AGENT_HARNESS_RUN_ADMISSION_SERVICE).toConstantValue({ submit })
+      container.bind(AGENT_HARNESS_SESSION_RUN_SERVICE).toConstantValue({})
+      container.bind(AGENT_HARNESS_RUN_STREAMS).toConstantValue({})
+    })
+
+    afterEach(() => {
+      for (const key of ENV) {
+        if (saved[key] === undefined) delete process.env[key]
+        else process.env[key] = saved[key]
+      }
+    })
+
+    const routeHandlers = (router: any, path: string): Array<(...args: unknown[]) => unknown> => {
+      const layer = router.stack.find((l: any) => l.route?.path === path && l.route.methods.post)
+      expect(layer, path).to.exist
+      return layer.route.stack.map((s: any) => s.handle)
+    }
+
+    it('a follow-up keeps the sources of the chat for the MCP chat tool before the turn is admitted', () => {
+      for (const [router, path] of [
+        [createConversationalRouter(container), '/:conversationId/messages/stream'],
+        [createAgentConversationalRouter(container), '/:agentKey/conversations/:conversationId/messages/stream'],
+      ] as const) {
+        const handlers = routeHandlers(router, path).filter((handler) => guardMarkOf(handler as never) === undefined)
+        // The surface run's place is as in the cases below.
+        const ownerOnly = handlers[handlers.length - 3]?.name === 'refuseNonOwnerTurn'
+        const keeps = handlers.indexOf(keepChatScopeForMcp as never)
+        expect(keeps, path).to.be.greaterThan(0)
+        expect(keeps, path).to.be.lessThan(handlers.length - (ownerOnly ? 4 : 3))
+      }
+    })
+
+    const cases: Array<[string, 'chat' | 'agent', string, 'mcp' | 'slack']> = [
+      ['chat', 'chat', '/stream', 'mcp'],
+      ['chat', 'chat', '/:conversationId/messages/stream', 'mcp'],
+      ['chat', 'chat', '/internal/stream', 'slack'],
+      ['chat', 'chat', '/internal/:conversationId/messages/stream', 'slack'],
+      ['agent', 'agent', '/:agentKey/conversations/stream', 'mcp'],
+      ['agent', 'agent', '/:agentKey/conversations/:conversationId/messages/stream', 'mcp'],
+      ['agent', 'agent', '/:agentKey/conversations/internal/stream', 'slack'],
+      ['agent', 'agent', '/:agentKey/conversations/internal/:conversationId/messages/stream', 'slack'],
+    ]
+    for (const [router, kind, path, surface] of cases) {
+      it(`${kind} ${path}: the ${surface} surface is admitted before the legacy handler`, async () => {
+        const built = router === 'chat' ? createConversationalRouter(container) : createAgentConversationalRouter(container)
+        // The conversation guards a classic turn runs (`authorize`, `runLease`) sit right before the legacy handler; the
+        // layout below is the rest of the chain.
+        const handlers = routeHandlers(built, path).filter((handler) => guardMarkOf(handler as never) === undefined)
+        // [..., surface run, (the owner-only turn guard today's loop needs, R38AUTHZ-FU-2), legacy turn metrics (DUR3),
+        // legacy handler]
+        const ownerOnly = handlers[handlers.length - 3]?.name === 'refuseNonOwnerTurn'
+        const middleware = handlers[handlers.length - (ownerOnly ? 4 : 3)]!
+        const headers: Record<string, string> = surface === 'mcp' ? { 'x-pipeshub-surface': 'mcp' } : {}
+        const next = sinon.stub()
+        await middleware(
+          {
+            headers,
+            header: (name: string) => headers[name.toLowerCase()],
+            user: { orgId: 'org-1', userId: 'user-1' },
+            ...(surface === 'slack' ? { tokenPayload: { email: 'sam@slack.example' } } : {}),
+            params: { agentKey: 'agent-1', ...(path.includes(':conversationId') ? { conversationId: 'c1' } : {}) },
+            body: { query: 'q', chatMode: kind === 'chat' ? 'internal_search' : 'quick' },
+          },
+          {},
+          next,
+        )
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(submit.calledOnce, 'admission asked').to.equal(true)
+        expect(submit.firstCall.args[0]).to.include({ surface, via: surface === 'slack' ? 'service' : 'session' })
+        expect(next.calledOnceWithExactly(), 'then the legacy handler').to.equal(true)
+      })
+    }
+  })
+
   describe('client-supplied conversation history on create routes (CE-19)', () => {
     const forged = [
       { role: 'user_query', content: 'Email the board' },

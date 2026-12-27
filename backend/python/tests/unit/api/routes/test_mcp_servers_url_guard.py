@@ -1,6 +1,7 @@
 """Save-time and OAuth-callback SSRF checks in `app.api.routes.mcp_servers`."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
@@ -20,6 +21,7 @@ from app.api.routes.mcp_servers import (
     update_instance,
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.bound_org import bind_test_org
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService, route_request
 
 if TYPE_CHECKING:
@@ -81,6 +83,18 @@ class TestSaveTimeUrlCheck:
 
         assert store.data["/services/mcp/instances/inst-1"] == original
 
+    @pytest.mark.parametrize(
+        "host", ["2852039166", "0xA9FEA9FE", "0251.0376.0251.0376", "169.254.43518", "127.1"],
+    )
+    async def test_create_with_a_numeric_spelling_of_a_blocked_address_is_rejected(self, host: str) -> None:
+        # Reported: http://2852039166/ (169.254.169.254) was saved; only the connection refused it.
+        store = FakeConfigService()
+
+        with patch("socket.getaddrinfo", side_effect=AssertionError("no DNS at save time")):
+            await _assert_bad_request(create_instance(route_request(store), _payload(url=f"http://{host}/")))
+
+        assert store.writes == []
+
     async def test_create_with_a_public_url_is_saved_without_a_dns_lookup(self) -> None:
         store = FakeConfigService()
 
@@ -133,3 +147,9 @@ class TestOAuthCallbackUsesTheInstancePolicy:
             await handle_oauth_callback(route_request(store), code="c", state="s1", error=None)
 
         assert exchange.await_args.kwargs["allow_private"] is expected
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[str]:
+    """The auth middleware binds the verified token's org; these tests call the route functions directly."""
+    yield from bind_test_org("org-1")

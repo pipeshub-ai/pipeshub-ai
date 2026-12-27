@@ -14,8 +14,12 @@ import { Container } from 'inversify';
 
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
-import { guardPathParams } from '../../../libs/middlewares/safe-path-params.middleware';
+import {
+  bindPathLogFields,
+  guardPathParams,
+} from '../../../libs/middlewares/safe-path-params.middleware';
 import { AppConfig } from '../../tokens_manager/config/config';
 import {
   validateApiToolsetSpec,
@@ -38,6 +42,7 @@ import {
 export function createApiToolsetsRouter(container: Container): Router {
   const router = Router();
   guardPathParams(router, 'instanceId');
+  bindPathLogFields(router, { instanceId: 'toolset_id' });
   const config = container.get<AppConfig>('AppConfig');
   // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor
   const { authenticate } = container.get<AuthMiddleware>('AuthMiddleware');
@@ -48,7 +53,14 @@ export function createApiToolsetsRouter(container: Container): Router {
   router.post('/validate', authenticate, write, validateApiToolsetSpec(config));
 
   router.get('/instances', authenticate, read, listApiToolsets(config));
-  router.post('/instances', authenticate, write, createApiToolset(config));
+  // Creating or editing an instance sets the host its credentials go to; Python refuses tokens here too.
+  router.post(
+    '/instances',
+    authenticate,
+    requireSessionAuth,
+    write,
+    createApiToolset(config),
+  );
   router.get(
     '/instances/:instanceId',
     authenticate,
@@ -64,6 +76,7 @@ export function createApiToolsetsRouter(container: Container): Router {
   router.put(
     '/instances/:instanceId',
     authenticate,
+    requireSessionAuth,
     write,
     updateApiToolset(config),
   );

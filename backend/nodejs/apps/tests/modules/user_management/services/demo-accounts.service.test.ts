@@ -1,16 +1,22 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { UserCredentials } from '../../../../src/modules/auth/schema/userCredentials.schema';
 import {
-  clearRemovedSampleAccount,
+  DEMO_ACCOUNT_DOMAIN,
   isDemoAccountEmail,
+  releaseRemovedSampleAddress,
   setSampleAccountsSignIn,
 } from '../../../../src/modules/user_management/services/demo-accounts.service';
+import * as docStore from '../../../../src/libs/repositories/doc-store';
+import * as outbox from '../../../../src/libs/repositories/outbox';
+import { setUserRepository } from '../../../../src/libs/repositories/user';
 
 describe('sample accounts', () => {
-  afterEach(() => sinon.restore());
+  afterEach(() => {
+    sinon.restore();
+    setUserRepository();
+  });
 
   it('recognises only the reserved demo domain', () => {
     expect(isDemoAccountEmail('Bob@Acme-Demo.example')).to.equal(true);
@@ -19,78 +25,131 @@ describe('sample accounts', () => {
   });
 
   it('switches sign-in for the org sample accounts, never the caller', async () => {
-    const update = sinon
-      .stub(Users, 'updateMany')
-      .resolves({ modifiedCount: 2 } as any);
+    const setDisabled = sinon.stub().resolves(2);
+    setUserRepository({ listAllLive: async () => [], setDisabledByEmailDomain: setDisabled } as never);
     const caller = '64b7f0c2a1b2c3d4e5f60718';
 
     expect(await setSampleAccountsSignIn('org-1', caller, false)).to.equal(2);
 
-    const [filter, change] = update.firstCall.args as any[];
-    expect(filter.orgId).to.equal('org-1');
-    expect(filter.isDeleted).to.equal(false);
-    expect((filter.email as RegExp).test('alice@acme-demo.example')).to.equal(
-      true,
-    );
-    expect((filter.email as RegExp).test('alice@acme-demo.examplex')).to.equal(
-      false,
-    );
-    expect(String(filter._id.$ne)).to.equal(caller);
-    expect(change).to.deep.equal({ $set: { isDisabled: true } });
+    // The org, the reserved demo domain only, never the caller, switched off.
+    expect(setDisabled.firstCall.args).to.deep.equal(['org-1', DEMO_ACCOUNT_DOMAIN, caller, true]);
   });
 
-  it("clears this org's removed sample account so its address can be used again", async () => {
-    const find = sinon
-      .stub(Users, 'find')
-      .returns({
-        select: () => ({ lean: async () => [{ _id: 'old-1' }] }),
-      } as any);
-    const remove = sinon
-      .stub(Users, 'findOneAndDelete')
-      .returns({
-        select: () => ({ lean: async () => ({ _id: 'old-1' }) }),
-      } as any);
-    const creds = sinon.stub(UserCredentials, 'deleteMany').resolves({} as any);
+  it('DEACT-6 (SEC-AZ-08): switching them off revokes their tokens and stops their harness work; switching on resumes nothing', async () => {
+    const caller = '64b7f0c2a1b2c3d4e5f60718';
+    const listAllLive = sinon.stub().resolves([
+      { _id: 'alice', email: 'alice@acme-demo.example' },
+      { _id: 'bob', email: 'bob@acme-demo.example' },
+      // Only accounts still on are stopped, so a repeat stops nobody twice; never the caller; never a person.
+      { _id: 'carol', email: 'carol@acme-demo.example', isDisabled: true },
+      { _id: caller, email: 'me@acme-demo.example' },
+      { _id: 'dave', email: 'dave@acme.example' },
+    ]);
+    setUserRepository({ listAllLive, setDisabledByEmailDomain: sinon.stub().resolves(2) } as never);
+    const tokens = { revokeEveryTokenForUser: sinon.stub().resolves() };
+    const deactivation = { deactivate: sinon.stub().resolves({ cancelledRuns: 1, pausedSchedules: 1 }) };
 
-    await clearRemovedSampleAccount('bob@acme-demo.example', 'org-1');
+    await setSampleAccountsSignIn('org-1', caller, false, { tokens, deactivation });
 
-    // Another org's removed account with the same address is not touched.
-    expect(find.firstCall.args[0]).to.deep.equal({
-      email: 'bob@acme-demo.example',
-      orgId: 'org-1',
-      isDeleted: true,
+    expect(listAllLive.firstCall.args).to.deep.equal(['org-1']);
+    expect(tokens.revokeEveryTokenForUser.args).to.deep.equal([['alice', 'owner_deactivated'], ['bob', 'owner_deactivated']]);
+    expect(deactivation.deactivate.args).to.deep.equal([
+      ['org-1', 'alice', caller],
+      ['org-1', 'bob', caller],
+    ]);
+
+    tokens.revokeEveryTokenForUser.resetHistory();
+    deactivation.deactivate.resetHistory();
+    await setSampleAccountsSignIn('org-1', caller, true, { tokens, deactivation });
+    expect(tokens.revokeEveryTokenForUser.called).to.equal(false);
+    expect(deactivation.deactivate.called).to.equal(false);
+  });
+
+  describe('releaseRemovedSampleAddress', () => {
+    const EMAIL = 'bob@acme-demo.example';
+    const removed = { _id: 'old-1', orgId: 'org-1', email: 'removed+old-1@removed.invalid', fullName: 'Bob', isDeleted: true };
+
+    const world = (released: unknown) => {
+      const users = {
+        listRemovedIdsByEmail: sinon.stub().resolves(['old-1']),
+        releaseRemovedAddress: sinon.stub().resolves(released),
+        // A hard delete here would leave what the account had without its purge.
+        deleteRemoved: sinon.stub().rejects(new Error('never hard-deleted')),
+      };
+      setUserRepository(users as never);
+      const append = sinon.stub().resolves();
+      sinon.stub(outbox, 'getOutboxRepository').returns({ append } as never);
+      const creds = sinon.stub(UserCredentials, 'deleteMany').resolves({} as never);
+      return { users, append, creds };
+    };
+
+    it("frees this org's removed account's address, keeps the account for its purge, and tells the graph", async () => {
+      const { users, append, creds } = world(removed);
+
+      await releaseRemovedSampleAddress(EMAIL, 'org-1');
+
+      expect(users.listRemovedIdsByEmail.args).to.deep.equal([['org-1', EMAIL]]);
+      expect(users.releaseRemovedAddress.firstCall.args.slice(0, 4)).to.deep.equal(['org-1', 'old-1', EMAIL, removed.email]);
+      expect(users.deleteRemoved.called).to.equal(false);
+      expect(append.callCount).to.equal(1);
+      const event = JSON.parse(append.firstCall.args[0].value);
+      expect(event.eventType).to.equal('userUpdated');
+      expect(event.payload).to.deep.equal({ orgId: 'org-1', userId: 'old-1', email: removed.email, fullName: 'Bob' });
+      // Stored in the unit that frees the address.
+      expect(append.firstCall.args[1]).to.equal(users.releaseRemovedAddress.firstCall.args[4]);
+      expect(creds.firstCall.args[0]).to.deep.equal({ userId: 'old-1' });
+      expect(creds.calledAfter(append)).to.equal(true);
     });
-    expect(remove.firstCall.args[0]).to.deep.equal({
-      _id: 'old-1',
-      orgId: 'org-1',
-      isDeleted: true,
+
+    it('leaves an account an invite restored meanwhile alone, its credentials too', async () => {
+      const { append, creds } = world(null);
+      await releaseRemovedSampleAddress(EMAIL, 'org-1');
+      expect(append.called).to.equal(false);
+      expect(creds.called).to.equal(false);
     });
-    expect(creds.firstCall.args[0]).to.deep.equal({ userId: 'old-1' });
-    expect(creds.calledAfter(remove)).to.equal(true);
-  });
 
-  it('keeps the credentials of an account an invite restored meanwhile', async () => {
-    sinon
-      .stub(Users, 'find')
-      .returns({
-        select: () => ({ lean: async () => [{ _id: 'old-1' }] }),
-      } as any);
-    sinon
-      .stub(Users, 'findOneAndDelete')
-      .returns({ select: () => ({ lean: async () => null }) } as any);
-    const creds = sinon.stub(UserCredentials, 'deleteMany');
+    it('puts the address back when the graph could not be told, so that a retry finds the account', async () => {
+      const { users, append, creds } = world(removed);
+      append.rejects(new Error('outbox down'));
+      let failure: unknown;
+      await releaseRemovedSampleAddress(EMAIL, 'org-1').catch((e: unknown) => { failure = e; });
+      expect((failure as Error).message).to.equal('outbox down');
+      expect(users.releaseRemovedAddress.secondCall.args).to.deep.equal(['org-1', 'old-1', removed.email, EMAIL]);
+      expect(creds.called).to.equal(false);
+    });
 
-    await clearRemovedSampleAccount('bob@acme-demo.example', 'org-1');
+    it('puts no address back that this call did not write, or that a rollback took back', async () => {
+      const refused = world(removed);
+      refused.users.releaseRemovedAddress.onFirstCall().rejects(new Error('store down'));
+      let failure: unknown;
+      await releaseRemovedSampleAddress(EMAIL, 'org-1').catch((e: unknown) => { failure = e; });
+      expect((failure as Error).message).to.equal('store down');
+      expect(refused.users.releaseRemovedAddress.callCount).to.equal(1);
 
-    expect(creds.called).to.equal(false);
-  });
+      sinon.restore();
+      sinon.stub(docStore, 'unitsAreAtomic').returns(true);
+      const rolledBack = world(removed);
+      rolledBack.append.rejects(new Error('outbox down'));
+      await releaseRemovedSampleAddress(EMAIL, 'org-1').catch((e: unknown) => { failure = e; });
+      expect((failure as Error).message).to.equal('outbox down');
+      expect(rolledBack.users.releaseRemovedAddress.callCount).to.equal(1);
+    });
 
-  it('does nothing when there is no removed account', async () => {
-    sinon
-      .stub(Users, 'find')
-      .returns({ select: () => ({ lean: async () => [] }) } as any);
-    const remove = sinon.stub(Users, 'findOneAndDelete');
-    await clearRemovedSampleAccount('bob@acme-demo.example', 'org-1');
-    expect(remove.called).to.equal(false);
+    it('reports the first failure when the address cannot be put back either', async () => {
+      const { users, append } = world(removed);
+      append.rejects(new Error('outbox down'));
+      users.releaseRemovedAddress.onSecondCall().rejects(new Error('store down'));
+      let failure: unknown;
+      await releaseRemovedSampleAddress(EMAIL, 'org-1').catch((e: unknown) => { failure = e; });
+      expect((failure as Error).message).to.equal('outbox down');
+    });
+
+    it('does nothing when there is no removed account', async () => {
+      const { users, append } = world(removed);
+      users.listRemovedIdsByEmail.resolves([]);
+      await releaseRemovedSampleAddress(EMAIL, 'org-1');
+      expect(users.releaseRemovedAddress.called).to.equal(false);
+      expect(append.called).to.equal(false);
+    });
   });
 });

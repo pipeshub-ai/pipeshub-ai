@@ -18,7 +18,7 @@
  * Skipped unless `REDIS_CLUSTER_ENDPOINTS` is set, so `npm test` stays
  * hermetic; the `redis-cluster-integration-tests` CI job sets it. Locally:
  *
- *   docker compose -f deployment/docker-compose/docker-compose.integration.redis-cluster.yml up -d --wait
+ *   docker compose -f deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml up -d --wait
  *   cd backend/nodejs/apps && TS_NODE_PROJECT=tsconfig.test.json \
  *     REDIS_MODE=cluster \
  *     REDIS_CLUSTER_ENDPOINTS=127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002 \

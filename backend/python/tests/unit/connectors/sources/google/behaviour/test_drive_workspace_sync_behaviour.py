@@ -10,29 +10,36 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Callable
+from types import SimpleNamespace
 from typing import Any, Optional
+from unittest.mock import AsyncMock, call
 
 import pytest
 from drive_world import FOLDER, DriveWorld, FileState
 from fastapi.responses import StreamingResponse
+from google.auth.exceptions import RefreshError
 from google_behaviour_fakes import (
     ApiRequest,
     FakeConfigService,
     FakeEntitiesProcessor,
     FakeGoogleHttp,
     FakeSyncPointStore,
+    google_error,
 )
 from googleapiclient.errors import HttpError
 
+from app.connectors.core.base.connector.connector_service import IncompleteSyncError
 from app.connectors.sources.google.common.connector_google_exceptions import (
     DriveSyncIncomplete,
     GoogleDriveError,
 )
 from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
 from app.models.entities import User
-from app.models.permission import EntityType, PermissionType
+from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.log_capture import logged_line
 
 CONNECTOR_ID = "drive-workspace-1"
 ADMIN = "admin@example.com"
@@ -140,6 +147,289 @@ def reader(email: str) -> dict[str, Any]:
 # --- identities, users and groups --------------------------------------------
 
 
+async def test_an_outsiders_address_handed_to_another_google_account_loses_the_earlier_accounts_shares(ws: Workspace) -> None:
+    """Someone outside the Workspace is never listed. Once a share names their address under another permissionId, the
+    earlier account's shares stop reaching that address, even on items not read again."""
+    ws.world.add_item("old", "old.txt", parent="root-bob", owner=BOB, perms=[{**reader(PARTNER), "id": "perm-partner-1"}])
+    await ws.sync()
+    assert PARTNER in {p.email for p in ws.records.permissions["old"]}
+
+    ws.world.add_item("new", "new.txt", parent="root-bob", owner=BOB, perms=[{**reader(PARTNER), "id": "perm-partner-2"}])
+    await ws.sync()
+
+    assert PARTNER in {p.email for p in ws.records.permissions["new"]}
+    assert PARTNER not in {p.email for p in ws.records.permissions["old"]}
+    accounts = ws.records.source_accounts(CONNECTOR_ID)
+    assert accounts.holds(PARTNER, "perm-partner-2") and not accounts.holds(PARTNER, "perm-partner-1")
+
+
+async def test_the_new_holder_of_a_reused_address_gets_the_shares_naming_its_permission_id_only(ws: Workspace) -> None:
+    """Drive names a grantee by its permissionId, not its Directory id. Once Alice's address belongs to a new
+    account, its permissionId is noted against that account, so a share naming it passes the check and one naming
+    the earlier account's does not. The groups the connector builds for her name her by her Directory id."""
+    alice = ws.world.users[ALICE]
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, alice.user_id)
+    ws.world.add_item("mine", "mine.txt", parent="root-bob", owner=BOB,
+                      perms=[{**reader(ALICE), "id": alice.permission_id}])
+
+    await ws.sync()
+
+    accounts = ws.records.source_accounts(CONNECTOR_ID)
+    assert [p.external_id for p in ws.records.permissions["mine"] if p.email == ALICE] == [alice.permission_id]
+    assert accounts.holds(ALICE, alice.permission_id)
+    assert not accounts.holds(ALICE, "perm-of-the-deleted-account")
+    own = [p for perms in ws.records.record_group_permissions.values() for p in perms if p.email == ALICE]
+    assert own and {p.external_id for p in own} == {alice.user_id}
+
+
+async def test_an_address_the_listing_hands_to_a_new_account_gets_its_shares_on_that_first_run(ws: Workspace) -> None:
+    """Inside a sync run the listing's change of hands is judged once the listing is done. The permissionIds are read
+    after that, so the new account's shares are written on the run that first lists it, not one run later."""
+    from app.connectors.core.base.data_processor.source_accounts import (
+        _bucket,
+        source_accounts_key,
+    )
+    from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+    from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
+
+    alice = ws.world.users[ALICE]
+    accounts = ws.records.source_accounts(CONNECTOR_ID)
+    accounts.config_service.values[source_accounts_key(CONNECTOR_ID, _bucket(ALICE))] = {
+        "linked": {ALICE: "directory-id-of-the-earlier-account"}}
+    accounts.config_service.values[source_accounts_key(CONNECTOR_ID)] = {"seeded": True, "version": "v1"}
+    ws.world.add_item("mine", "mine.txt", parent="root-bob", owner=BOB,
+                      perms=[{**reader(ALICE), "id": alice.permission_id}])
+
+    # As the processor reports a full sync with no gap: only then does the end of the listing judge a change of hands.
+    ws.records._full_sync_run = lambda _connector_id: FullSyncSeen()
+    linked = ws.records.on_new_app_users
+
+    async def check_then_link(users: list[Any]) -> None:
+        # As the processor: the account check runs on the listing before it links anyone.
+        assert await accounts.before_link(users)
+        await linked(users)
+
+    ws.records.on_new_app_users = check_then_link
+    token = set_run_sync_id("full-1")
+    try:
+        await ws.sync()
+    finally:
+        reset_run_sync_id(token)
+
+    assert accounts.holder_ids(ALICE) == {alice.user_id}
+    assert [p.external_id for p in ws.records.permissions["mine"] if p.email == ALICE] == [alice.permission_id]
+
+
+def _asked_for_a_full_sync(ws: Workspace) -> AsyncMock:
+    ws.records.owe_full_sync = AsyncMock()
+    return ws.records.owe_full_sync
+
+
+def _drive_does_not_say_who_alice_is(ws: Workspace, status: int = 500, reason: str = "backendError") -> None:
+    # Only that question fails. Were her own Drive's sync to fail with it, that sync's first full read would bring the
+    # items shared with her once Drive answers, before any full sync.
+    ws.http.fail("GET", r".*/drive/v3/about", status, reason,
+                 when=lambda req: ws.world.email_of(req.identity) == ALICE and req.query.get("fields") == "user(permissionId)")
+
+
+def _refuse_grants_of_other_accounts(ws: Workspace) -> None:
+    """As the processor: a grant at a re-used address that does not name its present holder is not written."""
+    accounts = ws.records.source_accounts(CONNECTOR_ID)
+    new_records, new_permissions = ws.records.on_new_records, ws.records.on_updated_record_permissions
+
+    async def held(permissions: list[Any]) -> list[Any]:
+        await accounts.ensure_loaded([p.email for p in permissions if p.email])
+        return [p for p in permissions if not p.email or accounts.holds(p.email, p.external_id)]
+
+    async def on_new_records(batch: list[tuple[Any, list[Any]]], **kwargs: object) -> None:
+        await new_records([(record, await held(permissions)) for record, permissions in batch], **kwargs)
+
+    async def on_updated_record_permissions(record: object, permissions: list[Any]) -> None:
+        await new_permissions(record, await held(permissions))
+
+    ws.records.on_new_records = on_new_records
+    ws.records.on_updated_record_permissions = on_updated_record_permissions
+
+
+@pytest.mark.parametrize(("status", "reason"), [(500, "backendError"), (404, "notFound")])
+async def test_a_permission_id_drive_did_not_give_does_not_stop_the_run_and_its_shares_come_with_a_full_sync(
+    ws: Workspace, caplog: pytest.LogCaptureFixture, status: int, reason: str,
+) -> None:
+    """Without the new holder's permissionId its shares are refused and the items' sync points move past them. The run
+    goes on for everyone else and says how many accounts wait. Once Drive answers, also for an account it refused before,
+    a full sync is asked for, once, which writes them."""
+    asked = _asked_for_a_full_sync(ws)
+    _refuse_grants_of_other_accounts(ws)
+    alice = ws.world.users[ALICE]
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, alice.user_id)
+    ws.world.add_item("mine", "mine.txt", parent="root-bob", owner=BOB,
+                      perms=[{**reader(ALICE), "id": alice.permission_id}])
+    _drive_does_not_say_who_alice_is(ws, status, reason)
+
+    with caplog.at_level(logging.WARNING):
+        await ws.sync()
+
+    assert {p.email for p in ws.records.permissions["mine"]} == {BOB}
+    logged_line(caplog.records, logging.WARNING, "The shares of 1 account(s) at a re-used address were left out")
+    assert ("Could not read the Drive permission id" in caplog.text) == (status == 500)
+    await ws.sync()
+    asked.assert_not_awaited()          # still unread: a full sync would write nothing more
+
+    ws.http.clear_faults()
+    await ws.sync()
+
+    asked.assert_awaited_once_with(CONNECTOR_ID)
+    assert {p.email for p in ws.records.permissions["mine"]} == {BOB}, "an item that did not change is not read again"
+    caplog.clear()
+    await _runner_full_sync(ws, delete_sync_points=True)
+
+    assert {p.email: p.external_id for p in ws.records.permissions["mine"]}[ALICE] == alice.permission_id
+    assert "were left out" not in caplog.text
+    await ws.sync()
+    asked.assert_awaited_once()
+
+
+@pytest.mark.parametrize("listing", ["whole", "cut", "delegated admin's", "unreadable row", "row without an address"])
+async def test_an_account_a_whole_listing_no_longer_shows_is_not_waited_for(ws: Workspace, listing: str) -> None:
+    """Alice's account was deleted before its permissionId was read. A listing that may leave people out, or that lists her
+    in a row that cannot be used, forgets nobody."""
+    _asked_for_a_full_sync(ws)
+    alice = ws.world.users[ALICE].user_id
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, alice)
+    _drive_does_not_say_who_alice_is(ws)
+    await ws.sync()
+
+    def waiting() -> list[str]:
+        return ws.sync_points.value("/unread_permission_ids")["accounts"]
+
+    assert waiting() == [alice]
+    ws.http.clear_faults()
+    lost_row = {"unreadable row": {"name": "Alice"}, "row without an address": {"primaryEmail": ""}}.get(listing)
+    if lost_row:
+        ws.world.directory_rows[ALICE] = lost_row
+    else:
+        ws.world.users.pop(ALICE)
+        ws.records.active_users = [u for u in ws.records.active_users if u.email != ALICE]
+    ws.world.cut_user_listing = set() if listing == "cut" else None
+    ws.world.delegated_admin = listing == "delegated admin's"
+    await ws.sync()
+
+    assert waiting() == ([] if listing == "whole" else [alice])
+
+
+async def test_an_account_a_cut_full_sync_left_out_is_still_waited_for(ws: Workspace) -> None:
+    """A full sync starts by deleting sync points. Its listing leaves Alice out, so nothing reads her permissionId then: the
+    run that does must still know that her shares were left out."""
+    asked = _asked_for_a_full_sync(ws)
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.world.users[ALICE].user_id)
+    _drive_does_not_say_who_alice_is(ws)
+    await ws.sync()
+    ws.http.clear_faults()
+
+    ws.world.cut_user_listing = {ALICE}
+    ws.sync_points.prepare_full_sync()
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+    await ws.sync()
+    ws.records.full_sync_seen = None
+    asked.assert_not_awaited()
+
+    ws.world.cut_user_listing = None
+    await ws.sync()
+    asked.assert_awaited_once_with(CONNECTOR_ID)
+
+
+async def test_a_full_sync_that_reads_the_permission_id_asks_for_no_other(ws: Workspace) -> None:
+    asked = _asked_for_a_full_sync(ws)
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.world.users[ALICE].user_id)
+    _drive_does_not_say_who_alice_is(ws)
+    await ws.sync()
+
+    ws.http.clear_faults()
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+    await ws.sync()
+
+    asked.assert_not_awaited()
+
+
+@pytest.mark.parametrize("answers_again", [True, False])
+async def test_a_full_sync_that_could_not_be_asked_for_is_asked_for_by_the_next_run(
+    ws: Workspace, caplog: pytest.LogCaptureFixture, *, answers_again: bool,
+) -> None:
+    """The next run knows Alice's permission id, from Drive or, when Drive fails again, from the run that noted it."""
+    asked = _asked_for_a_full_sync(ws)
+    asked.side_effect = [RuntimeError("the full sync could not be written"), None]
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.world.users[ALICE].user_id)
+    _drive_does_not_say_who_alice_is(ws)
+    await ws.sync()
+    ws.http.clear_faults()
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError, match="full sync"):
+        await ws.sync()
+    logged_line(caplog.records, logging.WARNING, "The shares of 1 account(s) at a re-used address were left out")
+    if not answers_again:
+        _drive_does_not_say_who_alice_is(ws)
+    caplog.clear()
+    await ws.sync()
+
+    asked.assert_has_awaits([call(CONNECTOR_ID)] * 2)
+    assert asked.await_count == 2
+    assert "were left out" not in caplog.text
+    assert ws.sync_points.value("/unread_permission_ids")["accounts"] == []
+
+
+async def test_a_permission_id_noted_before_stays_good_when_drive_does_not_answer_again(ws: Workspace) -> None:
+    """An account's permissionId does not change: one noted by an earlier run still passes its shares."""
+    asked = _asked_for_a_full_sync(ws)
+    alice = ws.world.users[ALICE]
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, alice.user_id)
+    await ws.sync()
+    _drive_does_not_say_who_alice_is(ws)
+
+    await ws.sync()
+    ws.http.clear_faults()
+    await ws.sync()
+
+    accounts = ws.records.source_accounts(CONNECTOR_ID)
+    await accounts.ensure_loaded([ALICE])
+    assert accounts.holds(ALICE, alice.permission_id)
+    asked.assert_not_awaited()
+
+
+async def test_an_unlicensed_run_reads_no_permission_id_and_an_unread_one_does_not_stop_it(ws: Workspace) -> None:
+    """Without a licence no share is read or written, so a re-used address's holder needs no permissionId: Drive failing
+    to answer for one must not stop everyone else's items from syncing."""
+    alice = ws.world.users[ALICE]
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, alice.user_id)
+    ws.world.add_item("b1", "bob.txt", parent="root-bob", owner=BOB)
+    ws.records.skips_permission_writes = AsyncMock(return_value=True)
+    ws.http.fail("GET", r".*/drive/v3/about", 500, "backendError",
+                 when=lambda req: ws.world.email_of(req.identity) == ALICE)
+
+    await ws.sync()
+
+    assert "bob.txt" in ws.names()
+
+
+async def test_an_account_suspended_in_the_listing_loses_its_shares_though_a_permission_id_could_not_be_read(
+    ws: Workspace,
+) -> None:
+    """With a permissionId unread, what the complete listing proves is still applied: Bob, suspended in it, keeps no
+    share."""
+    alice = ws.world.users[ALICE]
+    ws.world.add_item("b1", "shared.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
+    await ws.sync()
+    assert BOB in {p.email for p in ws.records.permissions["b1"]}
+
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, alice.user_id)
+    ws.world.users[BOB].suspended = True
+    ws.http.fail("GET", r".*/drive/v3/about", 500, "backendError",
+                 when=lambda req: ws.world.email_of(req.identity) == ALICE)
+
+    await ws.sync()
+    assert BOB not in {p.email for p in ws.records.permissions["b1"]}
+
+
 async def test_each_users_drive_is_read_as_that_user_through_domain_wide_delegation(ws: Workspace) -> None:
     ws.world.add_item("a1", "alice.txt", parent="root-alice", owner=ALICE)
     ws.world.add_item("b1", "bob.txt", parent="root-bob", owner=BOB)
@@ -165,7 +455,19 @@ async def test_service_account_sign_in_uses_delegated_tokens_and_writes_no_setti
     assert "credentials" not in ws.config
 
 
-async def test_the_admin_the_service_account_acts_as_is_registered_as_the_authenticated_account(ws: Workspace) -> None:
+async def test_a_listed_creator_is_never_linked_to_the_admin(ws: Workspace) -> None:
+    ws.records.authenticator_emails["admin-user"] = ALICE
+
+    await ws.sync()
+
+    assert ws.records.linked_authenticators == []
+    assert ws.records.authenticator_links == {}
+    assert ws.records.app_users[ADMIN].source_user_id == ws.world.users[ADMIN].user_id
+
+
+async def test_an_unlisted_creator_is_linked_to_the_admin(ws: Workspace) -> None:
+    ws.records.authenticator_emails["admin-user"] = "vendor@elsewhere.com"
+
     await ws.sync()
 
     admin_id = ws.world.users[ADMIN].user_id
@@ -173,9 +475,38 @@ async def test_the_admin_the_service_account_acts_as_is_registered_as_the_authen
     assert ws.records.app_users[ADMIN].source_user_id == admin_id
 
 
+async def test_a_stale_link_goes_on_the_next_sync(ws: Workspace) -> None:
+    ws.records.authenticator_emails["admin-user"] = ALICE
+    ws.records.authenticator_links[CONNECTOR_ID] = ("admin-user", ADMIN, ws.world.users[ADMIN].user_id)
+
+    await ws.sync()
+
+    assert ws.records.authenticator_links == {}
+
+
+async def test_an_alias_creator_is_not_linked(ws: Workspace) -> None:
+    ws.world.aliases["alice.a@example.com"] = ALICE
+    ws.records.authenticator_emails["admin-user"] = "Alice.A@example.com"
+
+    await ws.sync()
+
+    assert ws.records.linked_authenticators == []
+    assert ws.records.authenticator_links == {}
+
+
+async def test_an_admin_alias_creator_keeps_the_link(ws: Workspace) -> None:
+    ws.world.aliases["root@example.com"] = ADMIN
+    ws.records.authenticator_emails["admin-user"] = "root@example.com"
+
+    await ws.sync()
+
+    assert ws.records.authenticator_links[CONNECTOR_ID][1] == ADMIN
+
+
 async def test_an_admin_email_configured_as_an_alias_registers_the_primary_account(ws: Workspace) -> None:
     ws.world.aliases["it@example.com"] = ADMIN
     ws.config["auth"]["adminEmail"] = "it@example.com"
+    ws.records.authenticator_emails["admin-user"] = "vendor@elsewhere.com"
 
     await ws.sync()
 
@@ -279,6 +610,23 @@ async def test_user_group_domain_and_link_sharing_is_mapped(ws: Workspace) -> No
     )
 
 
+async def test_without_a_licence_key_no_sharing_or_group_is_read_and_the_files_still_sync(ws: Workspace) -> None:
+    ws.world.add_group("eng@example.com", [BOB])
+    ws.world.add_item("shared", "plan.txt", parent="root-alice", owner=ALICE, perms=[
+        {"type": "user", "role": "writer", "emailAddress": BOB},
+        {"type": "group", "role": "reader", "emailAddress": "eng@example.com"},
+    ])
+    ws.records.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed: the processor keeps what is stored
+
+    await ws.sync()
+
+    assert "plan.txt" in ws.names()
+    assert not ws.incomplete, "an item whose sharing is not read is not a failed item"
+    assert ws.http.calls("GET", "/drive/v3/files/[^/]+/permissions") == []
+    assert ws.http.calls("GET", "/admin/directory/v1/groups(/[^/]+/members)?") == []
+    assert ws.grants("shared") == set()
+
+
 def discoverable(kind: str, **extra: object) -> dict:
     return {"type": kind, "role": "reader", "allowFileDiscovery": True, **extra}
 
@@ -348,6 +696,34 @@ async def test_a_suspended_person_is_not_in_the_audience(ws: Workspace) -> None:
     ws.world.users[BOB].suspended = True
     await ws.sync()
     assert BOB not in {m.email for m in ws.records.user_groups["workspace-members"][1]}
+
+
+async def test_audience_groups_dropped_while_unlicensed_are_written_by_the_first_licensed_run(ws: Workspace) -> None:
+    """Without a licence the processor drops group writes without raising: the groups' new members must not be
+    recorded as written, or the first licensed run keeps the people the source no longer counts."""
+    await ws.sync()
+    new = "carol@example.com"
+    assert new not in {m.email for m in ws.records.user_groups["workspace-members"][1]}
+
+    licensed = False
+    write = ws.records.on_new_user_groups
+
+    async def gated_write(groups: list) -> None:
+        if licensed:
+            await write(groups)
+
+    async def skips(_: str | None) -> bool:
+        return not licensed
+
+    ws.records.on_new_user_groups = gated_write
+    ws.records.skips_permission_writes = skips
+    ws.world.add_user(new)
+    await ws.sync()
+    assert new not in {m.email for m in ws.records.user_groups["workspace-members"][1]}, "nothing written while unlicensed"
+
+    licensed = True
+    await ws.sync()
+    assert new in {m.email for m in ws.records.user_groups["workspace-members"][1]}
 
 
 async def test_a_members_only_drive_ignores_a_discoverable_share_and_a_domain_only_drive_keeps_it(ws: Workspace) -> None:
@@ -476,6 +852,23 @@ async def test_a_shared_drive_page_quota_error_is_retried(ws: Workspace, backoff
     assert backoff_sleeps
 
 
+def reaches(ws: Workspace, email: str, external_id: str) -> bool:
+    """Whether a user grant on the item, or on what it inherits from (its parents up to the top, then the top's
+    record group, as a shared drive's members), names the person."""
+    record = ws.records.records.get(external_id)
+    while record is not None:
+        if email in ws.records.perm_emails(record.external_record_id):
+            return True
+        if not record.inherit_permissions:
+            return False
+        parent = ws.records.records.get(record.parent_external_record_id or "")
+        if parent is None:
+            members = ws.records.record_group_permissions.get(record.external_record_group_id or "", [])
+            return any(getattr(p, "email", None) == email for p in members)
+        record = parent
+    return False
+
+
 async def test_a_file_shared_out_of_a_drive_the_user_is_not_a_member_of_is_synced_for_them(ws: Workspace) -> None:
     ws.world.add_user("carol@example.com")
     ws.world.add_drive("sd-x", "Carol's team", {"carol@example.com": "organizer"})
@@ -488,7 +881,8 @@ async def test_a_file_shared_out_of_a_drive_the_user_is_not_a_member_of_is_synce
     assert {"Handbook", "chapter-1.txt"} <= ws.names()
     assert "budget.txt" not in ws.names()
     assert "0S:bob@example.com" in ws.records.records["sd-x-page"].shared_with_me_record_group_ids
-    assert BOB in ws.records.perm_emails("sd-x-page")
+    # Through the folder's grant, as in Drive: the page's own list names him only as inherited.
+    assert reaches(ws, BOB, "sd-x-page")
 
 
 async def test_the_shared_drive_filter_skips_excluded_drives(ws: Workspace) -> None:
@@ -516,6 +910,18 @@ async def test_a_failed_shared_drive_page_does_not_save_the_drive_checkpoint(ws:
     await ws.sync()
 
     assert {f"f{n}.txt" for n in range(4)} <= ws.names()
+
+
+async def test_a_run_with_a_gap_is_not_logged_as_completed(ws: Workspace, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    done = "Google Drive enterprise connector sync completed successfully"
+    ws.world.add_drive("sd-1", "Engineering", {ALICE: "organizer"})
+    ws.world.incomplete_search_when = lambda r: r.query.get("driveId") == "sd-1"
+    await ws.sync()
+    assert done not in caplog.messages
+    ws.world.incomplete_search_when = None
+    await ws.sync()
+    assert done in caplog.messages
 
 
 async def test_an_incomplete_shared_drive_listing_saves_no_drive_checkpoint(ws: Workspace) -> None:
@@ -664,6 +1070,385 @@ async def test_losing_access_to_a_file_removes_only_that_users_access(ws: Worksp
     assert "shared" in ws.records.records
     assert BOB not in ws.records.perm_emails("shared")
     assert ALICE in ws.records.perm_emails("shared")
+
+
+CAROL = "carol@example.com"
+DANA = "dana@example.com"
+ENG = "eng@example.com"
+GONE_OWNER = "gone@example.com"
+
+
+def _folder_of_a_suspended_owner(ws: Workspace, *, doc_perms: Optional[list[dict[str, Any]]] = None) -> None:
+    """A suspended person's folder shared with Carol (writer) and Bob (reader), with a doc inside that only inherits.
+    Only an owner or writer may read an item's sharing, so once Carol loses the folder nobody synced can read the
+    doc's list again."""
+    ws.world.add_user(GONE_OWNER, suspended=True)
+    ws.world.add_user(CAROL)
+    ws.records.active_users.append(User(id="u-carol", email=CAROL, is_active=True))
+    ws.world.folder("dir", "Team", parent=ws.world.users[GONE_OWNER].root_id, owner=GONE_OWNER, perms=[
+        {"type": "user", "role": "writer", "emailAddress": CAROL}, reader(BOB),
+    ])
+    ws.world.add_item("doc", "plan.txt", parent="dir", owner=GONE_OWNER, perms=doc_perms)
+    for file_id in ("dir", "doc"):
+        ws.world.files[file_id].perm_access = "sharers"
+
+
+async def test_unsharing_a_folder_whose_items_nobody_can_reread_removes_the_access_on_the_next_sync(ws: Workspace) -> None:
+    _folder_of_a_suspended_owner(ws)
+    await ws.sync()
+    assert {CAROL, BOB} <= ws.records.perm_emails("doc"), "Carol's read of the doc's list stored its folder's grants"
+
+    ws.world.unshare("dir", CAROL)
+    # Only Carol's feed is read, so it is her `removed` folder that must reach the doc.
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != CAROL)
+    await ws.sync()
+
+    assert CAROL not in ws.records.perm_emails("dir")
+    assert CAROL not in ws.records.perm_emails("doc"), "Drive reports only the folder in her feed; the doc goes too"
+    assert BOB in ws.records.perm_emails("doc")
+
+
+async def test_one_item_below_a_lost_folder_that_cannot_be_checked_holds_back_only_itself(ws: Workspace) -> None:
+    _folder_of_a_suspended_owner(ws)
+    ws.world.add_item("doc2", "notes.txt", parent="dir", owner=GONE_OWNER)
+    ws.world.files["doc2"].perm_access = "sharers"
+    await ws.sync()
+    assert CAROL in ws.records.perm_emails("doc") and CAROL in ws.records.perm_emails("doc2")
+    carol_checkpoint = ws.user_checkpoint(CAROL)
+
+    ws.world.unshare("dir", CAROL)
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != CAROL)
+    # Asking whether Carol can still open the first doc keeps failing with a 403 no rule here knows.
+    ws.http.fail("GET", "/drive/v3/files/doc", 403, "somethingNew",
+                 when=lambda r: r.identity == CAROL and r.query.get("fields") == "id, trashed")
+    await ws.sync()
+
+    assert CAROL not in ws.records.perm_emails("doc2"), "the walk goes on past the item it cannot check"
+    assert CAROL in ws.records.perm_emails("doc"), "unknown is not 'cannot open'"
+    assert ws.user_checkpoint(CAROL) != carol_checkpoint, "the folder's change is not held for one item below it"
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert CAROL not in ws.records.perm_emails("doc"), "the item is checked again on the next run"
+    assert BOB in ws.records.perm_emails("doc")
+
+
+def _folder_of_a_suspended_owner_shared_with_a_group(ws: Workspace) -> None:
+    """As above, with the folder also shared with a group Dana alone is in, and Bob reading it directly."""
+    _folder_of_a_suspended_owner(ws)
+    ws.world.add_user(DANA)
+    ws.records.active_users.append(User(id="u-dana", email=DANA, is_active=True))
+    ws.world.add_group(ENG, [DANA])
+    ws.world.files["dir"].perms.append({"type": "group", "role": "reader", "emailAddress": ENG})
+
+
+async def test_unsharing_a_group_from_a_folder_nobody_can_reread_removes_its_grant_below_on_the_next_sync(
+    ws: Workspace,
+) -> None:
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    await ws.sync()
+    assert (ENG, "GROUP", "READ") in ws.grants("doc"), "Carol's read of the doc's list stored the folder's group grant"
+
+    ws.world.unshare("dir", ENG)
+    # Only Dana's feed is read: she lost the folder through the group.
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != DANA)
+    await ws.sync()
+
+    assert (ENG, "GROUP", "READ") not in ws.grants("dir")
+    assert (ENG, "GROUP", "READ") not in ws.grants("doc"), "Dana cannot open the doc, so the group no longer grants it"
+    assert {CAROL, BOB} <= ws.records.perm_emails("doc"), "people with their own grant keep it"
+
+
+async def test_a_full_read_removes_a_group_grant_nobody_can_read_the_sharing_of_any_more(ws: Workspace) -> None:
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    await ws.sync()
+    assert (ENG, "GROUP", "READ") in ws.grants("doc")
+
+    for grantee in (CAROL, ENG):
+        ws.world.unshare("dir", grantee)
+    ws.sync_points.sync_points.clear()
+    await ws.sync()
+
+    assert (ENG, "GROUP", "READ") not in ws.grants("doc"), "Bob can only show he opens it; Dana is asked and cannot"
+    assert CAROL not in ws.records.perm_emails("doc")
+    assert BOB in ws.records.perm_emails("doc")
+
+
+async def test_a_parked_item_is_asked_again_and_never_settled_as_removed(ws: Workspace) -> None:
+    _folder_of_a_suspended_owner(ws)
+    await ws.sync()
+    ws.world.unshare("dir", CAROL)
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != CAROL)
+    ws.http.fail("GET", "/drive/v3/files/doc", 403, "somethingNew",
+                 when=lambda r: r.identity == CAROL and r.query.get("fields") == "id, trashed")
+    await ws.sync()
+    assert CAROL in ws.records.perm_emails("doc"), "parked: her check failed"
+
+    ws.http.clear_faults()
+    # Now nobody's check opens the doc: the retry drops the grants of those who cannot open it, never the record.
+    ws.http.fail("GET", "/drive/v3/files/doc", 404, "notFound", when=lambda r: r.query.get("fields") == "id, trashed")
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != CAROL)
+    await ws.sync()
+
+    assert "doc" in ws.records.records, "nothing reported the doc removed: it is not deleted"
+    assert CAROL not in ws.records.perm_emails("doc")
+
+
+async def test_a_group_member_check_that_errors_leaves_the_item_undecided_not_checked(ws: Workspace) -> None:
+    from app.connectors.sources.google.drive.team.connector import _RemovalUndecided
+
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    await ws.sync()
+    ws.world.unshare("dir", ENG)
+    ws.http.fail("GET", "/drive/v3/files/doc", 500, "backendError",
+                 when=lambda r: r.identity == DANA and r.query.get("fields") == "id, trashed")
+    record = await ws.records.get_record_by_external_id(CONNECTOR_ID, "doc")
+    await ws.records.delete_permission_from_record(record.id, DANA)  # her own grant from listing it: the group's alone
+
+    with pytest.raises(_RemovalUndecided):
+        await ws.connector._drop_grants_of_people_who_cannot_open(record, {}, skip_email=BOB)
+
+    assert (ENG, "GROUP", "READ") in ws.grants("doc"), "Dana's answer failed: not taken as either"
+    ws.http.clear_faults()
+    await ws.connector._drop_grants_of_people_who_cannot_open(record, {}, skip_email=BOB)
+    assert (ENG, "GROUP", "READ") not in ws.grants("doc"), "asked again, Dana cannot open it"
+
+
+async def test_one_group_member_who_opens_the_item_decides_for_the_group_though_another_errors(ws: Workspace) -> None:
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    ws.world.groups[ENG]["members"].append(BOB)
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files/doc", 500, "backendError",
+                 when=lambda r: r.identity == DANA and r.query.get("fields") == "id, trashed")
+    record = await ws.records.get_record_by_external_id(CONNECTOR_ID, "doc")
+    await ws.records.delete_permission_from_record(record.id, DANA)
+
+    await ws.connector._drop_grants_of_people_who_cannot_open(record, {}, skip_email=CAROL)
+
+    assert (ENG, "GROUP", "READ") in ws.grants("doc"), "Bob, a member, opens it: the group still grants it"
+
+
+async def test_a_reporter_who_still_opens_an_item_through_their_own_share_does_not_keep_the_group_for_others(
+    ws: Workspace,
+) -> None:
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    ws.world.groups[ENG]["members"].append(CAROL)
+    ws.world.files["doc"].perms.append({"type": "user", "role": "writer", "emailAddress": CAROL})
+    await ws.sync()
+    assert (ENG, "GROUP", "READ") in ws.grants("doc")
+    ws.world.unshare("dir", ENG)
+    record = await ws.records.get_record_by_external_id(CONNECTOR_ID, "doc")
+    carol = next(u for u in ws.connector.synced_users if u.email == CAROL)
+
+    await ws.connector._drop_grants_of_people_who_cannot_open(record, {}, only=carol)
+
+    assert (ENG, "GROUP", "READ") not in ws.grants("doc"), "Dana, another member, cannot open it"
+    assert CAROL in ws.records.perm_emails("doc"), "Carol's own share stays"
+
+
+async def test_a_failed_grant_removal_does_not_stop_the_other_holders_being_checked(ws: Workspace) -> None:
+    _folder_of_a_suspended_owner(ws)
+    ws.world.add_user(DANA)
+    ws.records.active_users.append(User(id="u-dana", email=DANA, is_active=True))
+    ws.world.files["dir"].perms.append(reader(DANA))
+    await ws.sync()
+    assert {CAROL, DANA} <= ws.records.perm_emails("doc")
+    for grantee in (CAROL, DANA):
+        ws.world.unshare("dir", grantee)
+    record = await ws.records.get_record_by_external_id(CONNECTOR_ID, "doc")
+    real_delete = ws.records.delete_permission_from_record
+
+    async def delete(record_id: str, user_email: str, connector_id: str | None = None) -> None:
+        if user_email == CAROL:
+            raise RuntimeError("database unavailable")
+        await real_delete(record_id, user_email, connector_id)
+
+    ws.records.delete_permission_from_record = delete
+
+    with pytest.raises(RuntimeError):
+        await ws.connector._drop_grants_of_people_who_cannot_open(record, {})
+
+    assert DANA not in ws.records.perm_emails("doc"), "Dana is still checked after Carol's removal failed"
+    assert CAROL in ws.records.perm_emails("doc") and BOB in ws.records.perm_emails("doc")
+
+
+async def test_a_holder_check_that_keeps_failing_does_not_hold_the_feed_and_is_asked_again(ws: Workspace) -> None:
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
+
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    await ws.sync()
+    ws.world.unshare("dir", ENG)
+    # Only Bob's feed is read: he re-reads the folder's items, and nobody can read the doc's sharing again.
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != BOB)
+    ws.http.fail("GET", "/drive/v3/files/doc", 500, "backendError",
+                 when=lambda r: r.identity == DANA and r.query.get("fields") == "id, trashed")
+    for _ in range(MAX_HELD_RUNS + 1):
+        await ws.sync()
+    assert (ENG, "GROUP", "READ") in ws.grants("doc"), "Dana's answer keeps failing: not taken as either"
+
+    ws.http.clear_faults()
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != BOB)
+    await ws.sync()
+
+    assert (ENG, "GROUP", "READ") not in ws.grants("doc"), "asked again once the answer comes: Dana cannot open it"
+
+
+async def test_a_lost_folders_walk_reaches_items_below_a_trashed_subfolder(ws: Workspace) -> None:
+    _folder_of_a_suspended_owner(ws)
+    ws.world.folder("sub", "Old", parent="dir", owner=GONE_OWNER)
+    ws.world.add_item("doc2", "notes.txt", parent="sub", owner=GONE_OWNER)
+    for file_id in ("sub", "doc2"):
+        ws.world.files[file_id].perm_access = "sharers"
+    await ws.sync()
+    assert CAROL in ws.records.perm_emails("doc2")
+    ws.records.records["sub"].is_deleted = True  # in PipesHub's trash: restored later, it must not bring her back
+
+    ws.world.unshare("dir", CAROL)
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != CAROL)
+    await ws.sync()
+
+    assert CAROL not in ws.records.perm_emails("doc2")
+
+
+async def test_a_full_read_removes_an_audience_grant_nobody_can_read_the_sharing_of_any_more(ws: Workspace) -> None:
+    _folder_of_a_suspended_owner(ws)
+    domain_share = discoverable("domain", domain="example.com")
+    ws.world.files["dir"].perms.append(domain_share)
+    await ws.sync()
+    assert ("domain-members:example.com", "GROUP", "READ") in ws.grants("doc")
+
+    ws.world._mutate("dir", lambda: setattr(ws.world.files["dir"], "perms", [
+        p for p in ws.world.files["dir"].perms if p is not domain_share and p.get("emailAddress") != CAROL
+    ]))
+    ws.sync_points.sync_points.clear()
+    await ws.sync()
+
+    assert ("domain-members:example.com", "GROUP", "READ") not in ws.grants("doc"), "Alice, of the domain, cannot open it"
+    assert BOB in ws.records.perm_emails("doc")
+
+
+async def test_a_parked_holder_check_is_asked_again_without_the_reader_it_left_out(ws: Workspace) -> None:
+    from app.ee.permission_sync.google_drive_workspace import (
+        HOLDER_RECHECK_SYNC_POINT_KEY,
+    )
+
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    ws.world.groups[ENG]["members"].append(BOB)
+    ws.world.files["doc"].perms.append(reader(BOB))
+    await ws.sync()
+    assert (ENG, "GROUP", "READ") in ws.grants("doc")
+    record = await ws.records.get_record_by_external_id(CONNECTOR_ID, "doc")
+    await ws.records.delete_permission_from_record(record.id, DANA)  # her own grant from listing it: the group's alone
+    ws.world.unshare("dir", ENG)
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != BOB)
+    ws.http.fail("GET", "/drive/v3/files/doc", 500, "backendError",
+                 when=lambda r: r.identity == DANA and r.query.get("fields") == "id, trashed")
+    await ws.sync()
+    assert (ENG, "GROUP", "READ") in ws.grants("doc"), "Bob, the reader left out, does not decide for the group"
+    parked = next(v for k, v in ws.sync_points.sync_points.items() if k.endswith(HOLDER_RECHECK_SYNC_POINT_KEY))
+    assert any(e.partition(":")[0] == "doc" for e in parked["items"]), "still to ask: Dana has not answered"
+
+    ws.http.clear_faults()
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != BOB)
+    await ws.sync()
+
+    assert (ENG, "GROUP", "READ") not in ws.grants("doc"), "Dana, asked again, cannot open it"
+
+
+async def test_a_trashed_item_below_a_lost_folder_keeps_the_grants_its_people_can_still_open_it_by(ws: Workspace) -> None:
+    # A writer's share, so Carol can read the doc's sharing through it.
+    _folder_of_a_suspended_owner(ws, doc_perms=[{"type": "group", "role": "writer", "emailAddress": ENG}])
+    ws.world.add_group(ENG, [CAROL])
+    await ws.sync()
+    assert (ENG, "GROUP", "WRITE") in ws.grants("doc")
+    # In its owner's trash: "other users can still access the file in the owner's trash until it's permanently
+    # deleted", and files.get answers them with `trashed` set.
+    ws.world.files["doc"].meta["trashed"] = True
+    ws.records.records["doc"].is_deleted = True
+
+    ws.world.unshare("dir", CAROL)
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != CAROL)
+    await ws.sync()
+
+    assert CAROL not in ws.records.perm_emails("dir")
+    assert (ENG, "GROUP", "WRITE") in ws.grants("doc"), "the group's share is still on the doc"
+    assert CAROL in ws.records.perm_emails("doc"), "she still opens it through the group, trash and all"
+
+
+async def _park_a_folder_check_with_a_group(ws: Workspace) -> None:
+    """Carol and Dana are in a group the folder is shared with; Carol loses the folder and the group's share goes,
+    and asking whether anyone can still open the doc fails, so the doc is parked. Dana's own grant from listing the doc
+    is removed, so the group's is the one left to check."""
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    ws.world.groups[ENG]["members"].append(CAROL)
+    await ws.sync()
+    assert (ENG, "GROUP", "READ") in ws.grants("doc")
+    record = await ws.records.get_record_by_external_id(CONNECTOR_ID, "doc")
+    await ws.records.delete_permission_from_record(record.id, DANA)
+    for grantee in (CAROL, ENG):
+        ws.world.unshare("dir", grantee)
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != CAROL)
+    ws.http.fail("GET", "/drive/v3/files/doc", 500, "backendError", when=lambda r: r.query.get("fields") == "id, trashed")
+    await ws.sync()
+    assert (ENG, "GROUP", "READ") in ws.grants("doc"), "parked: nobody's answer came"
+
+
+async def test_a_parked_check_still_removes_a_group_grant_after_its_reporter_leaves_the_group(ws: Workspace) -> None:
+    await _park_a_folder_check_with_a_group(ws)
+
+    ws.world.groups[ENG]["members"].remove(CAROL)
+    ws.http.clear_faults()
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=lambda r: r.identity != CAROL)
+    await ws.sync()
+
+    assert (ENG, "GROUP", "READ") not in ws.grants("doc"), "Dana, still in the group, cannot open it"
+    assert CAROL not in ws.records.perm_emails("doc")
+    assert BOB in ws.records.perm_emails("doc")
+
+
+async def test_a_parked_check_is_still_asked_after_its_reporter_is_suspended(ws: Workspace) -> None:
+    await _park_a_folder_check_with_a_group(ws)
+
+    ws.world.users[CAROL].suspended = True
+    ws.http.clear_faults()
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError")
+    await ws.sync()
+
+    assert (ENG, "GROUP", "READ") not in ws.grants("doc"), "Dana, still in the group, cannot open it"
+    assert BOB in ws.records.perm_emails("doc")
+
+
+async def test_a_full_read_removes_a_grant_nobody_can_read_the_sharing_of_any_more(ws: Workspace) -> None:
+    _folder_of_a_suspended_owner(ws)
+    await ws.sync()
+    assert CAROL in ws.records.perm_emails("doc")
+
+    ws.world.unshare("dir", CAROL)
+    ws.sync_points.sync_points.clear()
+    await ws.sync()
+
+    assert CAROL not in ws.records.perm_emails("doc"), "Bob can only show he opens it; Carol is asked and cannot"
+    assert BOB in ws.records.perm_emails("doc")
+
+
+async def test_a_full_read_keeps_the_grant_of_a_person_who_can_still_open_the_item(ws: Workspace) -> None:
+    _folder_of_a_suspended_owner(ws, doc_perms=[reader(CAROL)])
+    await ws.sync()
+
+    ws.world.unshare("dir", CAROL)
+    ws.sync_points.sync_points.clear()
+    await ws.sync()
+
+    assert {CAROL, BOB} <= ws.records.perm_emails("doc"), "Carol's own share on the doc still opens it"
+
+
+async def test_an_item_its_synced_owner_rereads_asks_no_one_whether_they_can_open_it(ws: Workspace) -> None:
+    ws.world.add_item("shared", "plan.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
+    ws.world.files["shared"].perm_access = "sharers"
+    await ws.sync()
+
+    assert not [r for r in ws.http.calls("GET", "/drive/v3/files/shared") if r.query.get("fields") == "id, trashed"]
+    assert BOB in ws.records.perm_emails("shared")
 
 
 async def test_a_file_deleted_from_my_drive_is_deleted_for_everyone(ws: Workspace) -> None:
@@ -1302,7 +2087,7 @@ async def test_one_bad_item_does_not_abort_the_users_sync_but_holds_their_checkp
 
 
 async def test_an_item_that_keeps_failing_holds_the_checkpoint_only_for_a_few_runs(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     ws.world.add_item("a1", "good.txt", parent="root-alice", owner=ALICE)
     ws.world.add_item("a2", "bad.txt", parent="root-alice", owner=ALICE)
@@ -1348,6 +2133,80 @@ async def test_a_selected_folders_parent_shared_later_is_linked_on_the_next_sync
     assert ws.records.records["pick"].parent_external_record_id == "bob-parent"
 
 
+async def test_a_full_sync_that_cannot_read_a_selected_folders_parent_keeps_it_and_the_path(ws: Workspace) -> None:
+    ws.world.folder("bob-parent", "Bob's projects", parent="root-bob", owner=BOB)
+    ws.world.folder("pick", "Picked", parent="bob-parent", owner=BOB)
+    ws.world.add_item("deep", "deep.txt", parent="pick", owner=BOB)
+    ws.filters(folder_ids={"operator": "in", "type": "list", "value": ["pick"]})
+    await ws.sync()
+    assert not ws.records.records["bob-parent"].is_placeholder, "the sweep made the parent a real record"
+
+    # A full sync from no sync points: the listing leaves the parent out (it is outside the filter), and the
+    # sweep cannot read it again.
+    ws.sync_points.sync_points.clear()
+    ws.http.fail("GET", "/drive/v3/files/bob-parent", 500, "backendError")
+    await ws.sync()
+
+    assert "bob-parent" in ws.records.records, "kept as stored, not removed as gone"
+    assert ws.records.records["pick"].parent_external_record_id == "bob-parent"
+    assert {"Picked", "deep.txt"} <= ws.names()
+
+
+async def test_a_selected_folders_parent_one_member_cannot_read_is_written_again_by_one_who_can(ws: Workspace) -> None:
+    carol = "carol@example.com"
+    ws.world.add_user(carol)
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "organizer"})
+    ws.world.folder("team-parent", "Projects", parent="sd-1")
+    ws.world.folder("pick", "Picked", parent="team-parent")
+    ws.world.add_item("deep", "deep.txt", parent="pick")
+    ws.filters(folder_ids={"operator": "in", "type": "list", "value": ["pick"]})
+    await ws.sync()
+    assert not ws.records.records["team-parent"].is_placeholder
+
+    ws.world.files["team-parent"].perms.append(reader(carol))
+    # A full sync from no sync points; Alice's sweep (the first) cannot read the parent, Bob's can.
+    ws.sync_points.sync_points.clear()
+    ws.http.fail("GET", "/drive/v3/files/team-parent", 404, "notFound", when=lambda r: r.identity == ALICE)
+    await ws.sync()
+
+    assert (carol, "USER", "READ") in ws.grants("team-parent"), "written again by the member who can read it"
+    assert ws.records.records["pick"].parent_external_record_id == "team-parent"
+
+
+async def test_an_ancestor_above_one_already_written_is_still_read_by_a_member_who_can(ws: Workspace) -> None:
+    carol = "carol@example.com"
+    ws.world.add_user(carol)
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "organizer"})
+    ws.world.folder("top", "Top", parent="sd-1")
+    ws.world.folder("middle", "Middle", parent="top")
+    ws.world.folder("pick", "Picked", parent="middle")
+    ws.world.add_item("deep", "deep.txt", parent="pick")
+    ws.filters(folder_ids={"operator": "in", "type": "list", "value": ["pick"]})
+    await ws.sync()
+    assert not ws.records.records["top"].is_placeholder
+
+    ws.world.files["top"].perms.append(reader(carol))
+    # Alice's sweep writes Middle but cannot read Top; Bob's starts below Middle, which is already seen.
+    ws.sync_points.sync_points.clear()
+    ws.http.fail("GET", "/drive/v3/files/top", 404, "notFound", when=lambda r: r.identity == ALICE)
+    await ws.sync()
+
+    assert (carol, "USER", "READ") in ws.grants("top"), "Bob's sweep reads Top again"
+
+
+async def test_a_domain_policy_refusal_of_a_permission_read_grants_nobody_and_is_read_again(ws: Workspace) -> None:
+    ws.world.add_item("f", "x.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
+    # The administrators disabled Drive apps: the app is refused everywhere, so nothing about this item is known.
+    ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "domainPolicy")
+    await ws.sync()
+    assert "f" not in ws.records.records or not ws.records.perm_emails("f"), "no grant read from a refusal"
+    assert ws.incomplete
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert {ALICE, BOB} <= ws.records.perm_emails("f")
+
+
 async def test_a_selected_shortcut_syncs_the_folder_it_points_to(ws: Workspace) -> None:
     ws.world.folder("pick", "Picked", parent="root-bob", owner=BOB)
     ws.world.add_item("deep", "deep.txt", parent="pick", owner=BOB)
@@ -1384,7 +2243,7 @@ async def test_a_folder_shortcut_into_a_shared_drive_the_user_is_not_in_lists_it
     await ws.sync()
 
     assert {"Handbook", "chapter-1.txt"} <= ws.names()
-    assert BOB in ws.records.perm_emails("sd-x-page")
+    assert reaches(ws, BOB, "sd-x-page")
     assert ws.user_checkpoint(BOB) is not None
 
 
@@ -2461,7 +3320,7 @@ def shared_listings(ws: Workspace) -> int:
 
 
 async def test_a_file_that_fails_during_a_shared_read_is_read_again_by_id_until_it_succeeds(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     ws.world.add_drive("sd-2", "Outside", {PARTNER: "organizer"}, MEMBERS_ONLY)
     ws.world.add_item("g1", "memo.txt", parent="sd-2", perms=[BOB_WRITES])
@@ -2490,7 +3349,7 @@ async def test_a_file_that_fails_during_a_shared_read_is_read_again_by_id_until_
 async def test_an_item_that_fails_while_a_drive_is_read_under_assumed_limits_is_read_again_until_it_succeeds(
     ws: Workspace,
 ) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     await stored_as_unrestricted(ws)
     ws.world.drives["sd-1"]["restrictions"] = MEMBERS_ONLY
@@ -2509,7 +3368,7 @@ async def test_an_item_that_fails_while_a_drive_is_read_under_assumed_limits_is_
 async def g1_left_to_retry(ws: Workspace) -> None:
     """sd-2 (no synced member) holds g1, which Bob writes and whose read keeps failing, and g2, which Bob reads.
     After the runs a failure holds Bob's checkpoint for, g1 is left on it to read again by id."""
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     ws.world.add_drive("sd-2", "Outside", {PARTNER: "organizer"})
     ws.world.add_item("g1", "memo.txt", parent="sd-2", perms=[BOB_WRITES])
@@ -2543,7 +3402,7 @@ async def test_a_retry_list_left_from_an_earlier_read_never_stands_in_for_a_full
 
 
 async def test_a_drive_retry_list_never_stands_in_for_the_full_read_a_limit_change_asks_for(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     restricted_drive(ws)
     ws.world.add_item("f2", "notes.txt", parent="sd-1", perms=[reader(PARTNER)])
@@ -2572,7 +3431,7 @@ async def test_an_item_retried_by_id_that_fails_again_does_not_hold_the_users_fe
 
 
 async def test_an_item_retried_by_id_that_fails_again_does_not_hold_the_drives_feed(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     restricted_drive(ws)
     ws.http.fail("GET", "/drive/v3/files/f1/permissions", 500, "backendError")
@@ -2681,8 +3540,9 @@ async def test_members_only_counts_the_people_of_a_member_group_who_are_not_sync
 
     await ws.sync()
 
-    # Bob's own sync adds his grant; Dana is a member only through the group and is not a synced user.
-    assert f1_people(ws) == {BOB, PARTNER, "mixed@example.com"}
+    # The list is read as Alice, the drive's Manager: Bob reads it as a member and through mixed@, and has no grant
+    # of his own on it. Dana is a member only through the group and is not a synced user.
+    assert f1_people(ws) == {PARTNER, "mixed@example.com"}
 
 
 async def test_members_only_keeps_a_group_nested_in_a_member_group_whole(ws: Workspace) -> None:
@@ -2908,6 +3768,329 @@ async def test_members_only_a_non_member_who_joins_a_kept_group_gets_nothing(ws:
     assert "kept@example.com" not in f1_people(ws) and CAROL not in f1_people(ws) and BOB in f1_people(ws)
 
 
+async def test_a_person_who_leaves_a_members_only_drive_loses_their_own_shares_on_the_next_run(ws: Workspace) -> None:
+    ws.world.add_user(CAROL)
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer", CAROL: "reader"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1", perms=[{"type": "user", "role": "writer", "emailAddress": CAROL}])
+    await ws.sync()
+    assert CAROL in f1_people(ws)
+
+    del ws.world.drives["sd-1"]["members"][CAROL]  # the drive's change log names the member's removal, not its items
+    before = len(ws.http.requests)
+    await ws.sync()
+
+    assert drive_listings(ws, before) > 0, "the drive is read again: who it keeps out changed"
+    assert CAROL not in f1_people(ws)
+
+
+async def test_a_person_who_leaves_a_members_only_drive_loses_their_share_when_only_a_reader_reads_it_again(
+    ws: Workspace,
+) -> None:
+    ws.world.add_user(CAROL)
+    ws.records.active_users.append(User(id="u-carol", email=CAROL, is_active=True))
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer", BOB: "reader", CAROL: "reader"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1", perms=[{"type": "user", "role": "writer", "emailAddress": CAROL}])
+    await ws.sync()
+    assert CAROL in f1_people(ws)
+
+    # Carol leaves, and so does Alice, the only synced organizer: Bob, a reader, reads it again and sees an empty
+    # list, so the item keeps its stored grants.
+    for person in (ALICE, CAROL):
+        del ws.world.drives["sd-1"]["members"][person]
+    before = len(ws.http.requests)
+    await ws.sync()
+
+    assert drive_listings(ws, before) > 0
+    assert CAROL not in f1_people(ws), "the drive keeps out non-members, whatever the item's list"
+    assert "f1" in ws.records.records, "the item stays for the drive's members"
+
+
+async def test_a_group_share_a_non_member_joins_goes_when_only_a_reader_reads_the_drive_again(ws: Workspace) -> None:
+    ws.world.add_user(CAROL)
+    ws.world.add_group("eng@example.com", [BOB])
+    ws.world.add_group("kept@example.com", [BOB])
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer", "eng@example.com": "reader"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1", perms=[
+        {"type": "group", "role": "reader", "emailAddress": "kept@example.com"},
+    ])
+    await ws.sync()
+    assert "kept@example.com" in f1_people(ws)
+
+    # Alice, the only synced organizer, leaves: Bob, a reader, reads the drive again and sees an empty list.
+    del ws.world.drives["sd-1"]["members"][ALICE]
+    join_group(ws, "kept@example.com", CAROL)
+    before = len(ws.http.requests)
+    await ws.sync()
+
+    assert drive_listings(ws, before) > 0
+    assert "kept@example.com" not in f1_people(ws), "Carol, not a member, would reach it through the group"
+    assert CAROL not in f1_people(ws) and BOB in f1_people(ws)
+
+
+DEE = "dee@example.com"
+
+
+async def test_a_writer_group_split_on_a_relist_with_an_empty_list_keeps_its_passing_members_writers(
+    ws: Workspace,
+) -> None:
+    ws.world.add_user(CAROL)
+    # Dee, a drive member through eng, is in a writer group and a reader group, and is not the one relisting.
+    ws.world.add_group("eng@example.com", [BOB, DEE])
+    ws.world.add_group("kept@example.com", [BOB, DEE])
+    ws.world.add_group("readers@example.com", [DEE])
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer", "eng@example.com": "reader"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1", perms=[
+        {"type": "group", "role": "writer", "emailAddress": "kept@example.com"},
+        {"type": "group", "role": "reader", "emailAddress": "readers@example.com"},
+    ])
+    await ws.sync()
+    assert {("kept@example.com", "GROUP", "WRITE"), ("readers@example.com", "GROUP", "READ")} <= ws.grants("f1")
+
+    # Alice leaves, Carol, not a member, joins both groups, and the relist only ever sees an empty list: the drive
+    # does not let its writers share, so Bob, writing through a group, reads no sharing.
+    del ws.world.drives["sd-1"]["members"][ALICE]
+    for group in ("kept@example.com", "readers@example.com"):
+        join_group(ws, group, CAROL)
+    ws.world.files["f1"].perm_access = "empty"
+    ws.world.files["f1"].meta["capabilities"] = {"canShare": False, "canListChildren": False}
+    await ws.sync()
+
+    assert not {"kept@example.com", "readers@example.com", CAROL} & f1_people(ws)
+    assert (BOB, "USER", "WRITE") in ws.grants("f1"), "Bob, a member, writes through the group as before"
+    assert {g for g in ws.grants("f1") if g[0] == DEE} == {(DEE, "USER", "WRITE")}, (
+        "Dee writes through one group and reads through the other: she stays a writer"
+    )
+
+    # Another reader-only relist: Bob's own grant from it is a read grant, which must not lower what the split gave.
+    ws.world.drives["sd-1"]["members"]["fay@example.com"] = "reader"
+    await ws.sync()
+
+    assert {g for g in ws.grants("f1") if g[0] in (BOB, DEE)} == {(BOB, "USER", "WRITE"), (DEE, "USER", "WRITE")}, (
+        "the fallback's read grant does not replace Bob's write grant"
+    )
+
+
+async def test_an_audience_grant_goes_when_a_drive_turns_members_only_and_only_a_reader_reads_it_again(
+    ws: Workspace,
+) -> None:
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer", BOB: "reader"})
+    ws.world.add_item("f1", "plan.txt", parent="sd-1", perms=[discoverable("domain", domain="example.com")])
+    await ws.sync()
+    assert "domain-members:example.com" in f1_people(ws)
+
+    ws.world.drives["sd-1"]["restrictions"] = MEMBERS_ONLY
+    del ws.world.drives["sd-1"]["members"][ALICE]
+    await ws.sync()
+
+    assert "domain-members:example.com" not in f1_people(ws), "a members-only drive is read by its members alone"
+    assert "f1" in ws.records.records
+
+
+async def test_a_members_only_drive_its_last_synced_member_leaves_drops_their_stored_share(ws: Workspace) -> None:
+    ws.world.add_user("boss@example.com", suspended=True)
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer", "boss@example.com": "organizer"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1", perms=[{"type": "user", "role": "writer", "emailAddress": ALICE}])
+    await ws.sync()
+    assert ALICE in f1_people(ws)
+
+    # Alice, the only synced member, leaves: nobody synced lists the drive again.
+    del ws.world.drives["sd-1"]["members"][ALICE]
+    await ws.sync()
+
+    assert ALICE not in f1_people(ws), "her own share no longer opens a file of a drive she is not in"
+
+
+async def test_an_external_member_who_leaves_a_members_only_drive_loses_their_share_on_a_reader_only_relist(
+    ws: Workspace,
+) -> None:
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer", BOB: "reader", PARTNER: "reader"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1", perms=[{"type": "user", "role": "writer", "emailAddress": PARTNER}])
+    await ws.sync()
+    assert PARTNER in f1_people(ws), "a person outside the account, stored by address"
+
+    for person in (ALICE, PARTNER):
+        del ws.world.drives["sd-1"]["members"][person]
+    await ws.sync()
+
+    assert PARTNER not in f1_people(ws)
+
+
+async def test_a_person_who_joins_a_members_only_drive_gets_their_own_shares_on_the_next_run(ws: Workspace) -> None:
+    ws.world.add_user(CAROL)
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1", perms=[{"type": "user", "role": "writer", "emailAddress": CAROL}])
+    await ws.sync()
+    assert CAROL not in f1_people(ws), "not a member: her share does not open it"
+
+    ws.world.drives["sd-1"]["members"][CAROL] = "reader"
+    await ws.sync()
+
+    assert CAROL in f1_people(ws)
+
+
+def _forget_the_member_list(ws: Workspace, drive_id: str) -> None:
+    """A members-only drive synced before its member list was remembered: the restrictions stored, no list."""
+    from app.ee.permission_sync.google_drive_workspace import (
+        DRIVE_DIRECT_MEMBERS_MARK,
+        DRIVE_RESTRICTIONS_SYNC_POINT_PREFIX,
+    )
+
+    key = next(k for k in ws.sync_points.sync_points if k.endswith(f"{DRIVE_RESTRICTIONS_SYNC_POINT_PREFIX}{drive_id}"))
+    stored = ws.sync_points.sync_points[key]
+    stored["group_hashes"] = [h for h in stored.get("group_hashes") or [] if not h.startswith(f"{DRIVE_DIRECT_MEMBERS_MARK}|")]
+
+
+async def test_a_members_only_drive_synced_before_its_member_list_was_kept_is_read_again_once(ws: Workspace) -> None:
+    ws.world.add_user(CAROL)
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer", CAROL: "reader"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1", perms=[{"type": "user", "role": "writer", "emailAddress": CAROL}])
+    await ws.sync()
+    _forget_the_member_list(ws, "sd-1")
+    del ws.world.drives["sd-1"]["members"][CAROL]
+
+    await ws.sync()
+
+    assert CAROL not in f1_people(ws)
+
+
+async def test_a_member_group_leaving_a_members_only_drive_takes_its_peoples_own_shares_on_the_next_run(
+    ws: Workspace,
+) -> None:
+    ws.world.add_user(CAROL)
+    ws.world.add_group("eng@example.com", [CAROL])
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer", "eng@example.com": "reader"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1", perms=[{"type": "user", "role": "writer", "emailAddress": CAROL}])
+    await ws.sync()
+    assert CAROL in f1_people(ws)
+
+    del ws.world.drives["sd-1"]["members"]["eng@example.com"]  # the group's people are unchanged
+    await ws.sync()
+
+    assert CAROL not in f1_people(ws), "a member only through the group no longer opens it"
+
+
+async def test_a_member_leaving_during_a_run_is_caught_by_the_next_run(ws: Workspace) -> None:
+    ws.world.add_user(CAROL)
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer", CAROL: "reader"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1", perms=[{"type": "user", "role": "writer", "emailAddress": CAROL}])
+    ws.world.add_item("f2", "notes.txt", parent="sd-1", perms=[{"type": "user", "role": "writer", "emailAddress": CAROL}])
+    await ws.sync()
+    ws.world.rename("f2", "notes-v2.txt")  # read again this run, after the member list was checked
+    real = next(h for m, p, h in ws.http._routes if m == "GET" and p.pattern.endswith("/changes$"))
+    left: list[bool] = []
+
+    def changes(req: ApiRequest) -> object:
+        if req.query.get("driveId") == "sd-1" and not left:
+            left.append(True)
+            del ws.world.drives["sd-1"]["members"][CAROL]
+        return real(req)
+
+    ws.http.route("GET", r"/drive/v3/changes", changes)
+    await ws.sync()
+    assert left
+    await ws.sync()
+
+    assert CAROL not in f1_people(ws), "the unchanged item is rewritten too"
+
+
+async def test_a_file_deleted_before_a_relist_drops_the_drive_token_is_still_removed(ws: Workspace) -> None:
+    ws.world.add_user(CAROL)
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer", CAROL: "reader"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1")
+    ws.world.add_item("f2", "old.txt", parent="sd-1")
+    await ws.sync()
+    assert "f2" in ws.records.records
+
+    # Deleted for good, then a member leaves: the relist drops the drive token that would have reported the delete.
+    ws.world.delete("f2")
+    del ws.world.drives["sd-1"]["members"][CAROL]
+    await ws.sync()
+
+    assert "f2" not in ws.records.records, "the relisted drive's unseen item is checked as removed"
+    assert "f1" in ws.records.records
+
+
+def _drive_point(ws: Workspace, email: str, drive_id: str) -> dict | None:
+    user_id = ws.world.users[email].user_id
+    return next((v for k, v in ws.sync_points.sync_points.items() if k.endswith(f"drives/{user_id}_{drive_id}")), None)
+
+
+async def test_a_second_relist_keeps_the_unseen_item_check_the_first_one_owes(ws: Workspace) -> None:
+    from app.connectors.sources.google.drive.team.connector import DRIVE_RELISTED
+
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1")
+    await ws.sync()
+    assert (_drive_point(ws, ALICE, "sd-1") or {}).get("pageToken")
+
+    await ws.connector._read_drive_again("sd-1", reseed=False)
+    await ws.connector._read_drive_again("sd-1", reseed=False)  # before the first relist's listing completed
+
+    assert (_drive_point(ws, ALICE, "sd-1") or {}).get(DRIVE_RELISTED), "the check is still owed"
+
+
+async def test_an_undecided_unseen_item_after_a_relist_is_kept_to_check_again(ws: Workspace) -> None:
+    from app.connectors.sources.google.drive.team.connector import _Settled
+
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1")
+    await ws.sync()
+    connector = ws.connector
+    alice = next(u for u in connector.synced_users if u.email == ALICE)
+
+    async def undecided(*_: object, **__: object) -> object:
+        return _Settled.UNDECIDED  # a member group of the drive could not be read
+
+    connector._apply_shared_drive_removal = undecided
+    connector._sync_ledger.seen.clear()  # this run's listing did not see f1
+    await connector._check_unseen_after_relist("sd-1", alice, None)
+
+    _, parts = await connector._read_undecided(connector._undecided_key(alice, "sd-1"))
+    assert any(e.startswith("f1:") for part in parts for e in part), "parked with the undecided removals"
+
+
+async def test_an_unseen_item_whose_check_raises_undecided_after_a_relist_is_kept_to_check_again(ws: Workspace) -> None:
+    from app.connectors.sources.google.drive.team.connector import _RemovalUndecided
+
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1")
+    await ws.sync()
+    connector = ws.connector
+    alice = next(u for u in connector.synced_users if u.email == ALICE)
+
+    async def unanswered(*_: object, **__: object) -> object:
+        raise _RemovalUndecided("nobody of its audience answered")
+
+    connector._apply_shared_drive_removal = unanswered
+    connector._sync_ledger.seen.clear()  # this run's listing did not see f1
+    await connector._check_unseen_after_relist("sd-1", alice, None)  # the listing's token can be saved
+
+    _, parts = await connector._read_undecided(connector._undecided_key(alice, "sd-1"))
+    assert any(e.startswith("f1:") for part in parts for e in part), "parked with the undecided removals"
+
+
+async def test_a_dropped_checkpoint_keeps_the_unseen_item_check_a_relist_owes(ws: Workspace) -> None:
+    from app.connectors.sources.google.drive.team.connector import DRIVE_RELISTED
+
+    ws.world.add_user(CAROL)
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer", CAROL: "reader"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1")
+    await ws.sync()
+    connector = ws.connector
+    real_keep = connector._keep_failed_items
+
+    async def too_many(key: str, failed: set[str]) -> bool:  # too many failed items to keep by id: dropped
+        await connector.drive_delta_sync_point.delete_sync_point(key)
+        return False
+
+    connector._keep_failed_items = too_many
+    del ws.world.drives["sd-1"]["members"][CAROL]  # a relist drops the token
+    await ws.sync()
+    connector._keep_failed_items = real_keep
+
+    assert (_drive_point(ws, ALICE, "sd-1") or {}).get(DRIVE_RELISTED), "the check the relist owes is kept"
+
+
 async def relisted(ws: Workspace) -> bool:
     before = len(ws.http.requests)
     await ws.sync()
@@ -3050,6 +4233,1521 @@ async def test_an_unreadable_limited_item_loses_an_audience_grant_a_folder_above
     assert ("workspace-members", "GROUP", "READ") in ws.grants("dir")
 
 
+async def test_a_shared_drive_reader_gets_no_grant_of_its_own_when_a_manager_can_list_the_item(ws: Workspace) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f", "x.txt", parent="dir")
+    await ws.sync()
+
+    # Bob reads as a member of the drive: through the folder, so a limit on it cuts him out as Google does.
+    assert BOB not in ws.records.perm_emails("f")
+    assert BOB not in ws.records.perm_emails("dir")
+    assert ws.records.records["f"].inherit_permissions is True
+
+
+async def test_a_reader_cut_out_by_a_limited_folder_keeps_no_grant_below_it(ws: Workspace) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f", "x.txt", parent="dir")
+    await ws.sync()
+
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+
+    assert ws.records.records["dir"].inherit_permissions is False
+    assert BOB not in ws.records.perm_emails("dir")
+    assert BOB not in ws.records.perm_emails("f"), "only the folder's own grants and its Managers reach below a limit"
+
+
+async def test_a_drive_with_no_manager_gives_its_reading_members_no_grant_that_outlasts_a_limited_folder(
+    ws: Workspace, caplog: pytest.LogCaptureFixture
+) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "reader", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f", "x.txt", parent="dir")
+    await ws.sync()
+    assert BOB not in ws.records.perm_emails("f") and reaches(ws, BOB, "f"), "a member, through the drive"
+    assert sum(
+        "sd-1 has no active member who can read its items' sharing" in r.getMessage() for r in caplog.records
+    ) == 1, "once per run"
+
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+
+    assert not reaches(ws, BOB, "f") and not reaches(ws, ALICE, "f"), "the limit cuts both members out"
+    assert not reaches(ws, BOB, "dir")
+
+
+async def test_a_reading_member_loses_a_grant_of_their_own_stored_by_an_earlier_sync_when_no_manager_can_list(
+    ws: Workspace,
+) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "reader", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f", "x.txt", parent="dir")
+    await ws.sync()
+    # As an earlier version stored it: Bob's own grant on the item, standing in for his membership.
+    ws.records.permissions["f"] = [Permission(email=BOB, type=PermissionType.READ, entity_type=EntityType.USER)]
+
+    ws.world.rename("f", "y.txt")
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+
+    assert BOB not in ws.records.perm_emails("f")
+    assert not reaches(ws, BOB, "f"), "the limit cuts him out"
+
+
+async def test_a_drive_reader_with_a_write_grant_of_their_own_keeps_it_when_nobody_can_list(ws: Workspace) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "reader", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f", "x.txt", parent="dir", perms=[{"type": "user", "role": "writer", "emailAddress": BOB}])
+    await ws.sync()
+    assert (BOB, "USER", "WRITE") in ws.grants("f"), "Bob, a writer, read the item's sharing"
+
+    # The drive stops letting writers share: nobody can list the item any more, and Bob still edits it.
+    ws.world.files["f"].meta["capabilities"] = {"canShare": False, "canListChildren": False}
+    ws.world.rename("f", "y.txt")
+    await ws.sync()
+
+    assert (BOB, "USER", "WRITE") in ws.grants("f"), "his own grant gives more than the drive's reader role"
+    assert reaches(ws, BOB, "f")
+
+
+def _old_style_grant(ws: Workspace, external_id: str, email: str) -> None:
+    """A reader's own grant on an item, as an earlier version stored it to stand in for their drive membership."""
+    ws.records.permissions[external_id] = [
+        *ws.records.permissions.get(external_id, []),
+        Permission(email=email, type=PermissionType.READ, entity_type=EntityType.USER),
+    ]
+
+
+def _as_before_the_upgrade(ws: Workspace) -> None:
+    """No mark that the drives were listed again once (the key is spelled out, as an earlier version has none)."""
+    for key in [k for k in ws.sync_points.sync_points if k.endswith("stand_in_grants_cleared")]:
+        del ws.sync_points.sync_points[key]
+
+
+async def test_a_folder_turning_limited_takes_an_old_style_grant_off_the_items_below_it(ws: Workspace) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.folder("sub", "Sub", parent="dir")
+    ws.world.add_item("f", "x.txt", parent="sub")
+    await ws.sync()
+    _old_style_grant(ws, "f", BOB)
+    assert reaches(ws, BOB, "f")
+
+    # The changes feed reports the folder alone.
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+
+    assert BOB not in ws.records.perm_emails("f")
+    assert not reaches(ws, BOB, "f") and not reaches(ws, BOB, "sub"), "the limit cuts Bob out of everything below"
+    assert reaches(ws, ALICE, "f"), "a Manager keeps it"
+
+
+async def test_the_items_below_a_folder_turning_limited_are_checked_over_several_runs_past_the_bound(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.ee.permission_sync.google_drive_workspace as drive_permissions
+
+    monkeypatch.setattr(drive_permissions, "LIMITED_SUBTREE_MAX_CHECKS", 1)
+    carol = "carol@example.com"
+    ws.world.add_user(carol)
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader", carol: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f1", "a.txt", parent="dir", perms=[reader(BOB)])  # his own grants, which the limit keeps
+    ws.world.add_item("f2", "b.txt", parent="dir", perms=[reader(BOB)])
+    ws.world.add_item("f3", "c.txt", parent="dir")
+    await ws.sync()
+    _old_style_grant(ws, "f3", carol)
+
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+    # Every member's own grant below the folder goes at once, so nothing a grant does not name stays open;
+    # the bound only paces giving back the grants the lists name: one this run.
+    assert carol not in ws.records.perm_emails("f3")
+    # Ids are random, so which item is read first is too: at most one has his grant back.
+    assert sum(BOB in ws.records.perm_emails(f) for f in ("f1", "f2")) <= 1
+    assert (await ws.connector._load_limited_pending())[("sd-1", "dir")]["after"] is not None, "one read this run"
+
+    await ws.sync()  # nothing changed at the source: the rest is read from the checkpoint, one item a run
+    await ws.sync()
+    assert BOB in ws.records.perm_emails("f1") and BOB in ws.records.perm_emails("f2")
+    assert carol not in ws.records.perm_emails("f3")
+
+
+async def test_no_member_keeps_a_stand_in_grant_below_a_limited_folder_past_the_run_it_turned_limited(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.ee.permission_sync.google_drive_workspace as drive_permissions
+
+    monkeypatch.setattr(drive_permissions, "LIMITED_SUBTREE_MAX_CHECKS", 1)
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    items = [f"f{i}" for i in range(5)]
+    for item in items:
+        ws.world.add_item(item, f"{item}.txt", parent="dir")
+    await ws.sync()
+    for item in items:
+        _old_style_grant(ws, item, BOB)
+
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+
+    # However many items lie below, the bound does not leave any open to him for another run.
+    assert not any(reaches(ws, BOB, item) for item in items)
+
+
+async def test_a_descendant_a_manager_got_no_list_for_waits_and_gets_its_direct_grant_back(ws: Workspace) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f1", "a.txt", parent="dir", perms=[reader(BOB)])  # his own grant, which the limit keeps
+    await ws.sync()
+    assert BOB in ws.records.perm_emails("f1")
+
+    _viewer_list_for(ws, "f1", ALICE, [])  # the Manager's read comes back empty: not a list
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+    assert ws.incomplete
+
+    _viewer_list_for(ws, "f1", "nobody@example.com", [])  # reads answer as usual again
+    await ws.sync()
+    assert BOB in ws.records.perm_emails("f1"), "the list names him, so his grant comes back"
+
+
+async def test_a_descendant_whose_read_keeps_failing_holds_back_none_after_it(ws: Workspace) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("a", "a.txt", parent="dir", perms=[reader(BOB)])
+    ws.world.add_item("b", "b.txt", parent="dir", perms=[reader(BOB)])  # his own grants, which the limit keeps
+    await ws.sync()
+    a_id, b_id = ws.records.records["a"].id, ws.records.records["b"].id
+    first, second = sorted([("a", a_id), ("b", b_id)], key=lambda t: t[1])
+    _viewer_list_for(ws, first[0], ALICE, [])  # whichever is read first never gets a list from its Manager
+
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+
+    assert BOB in ws.records.perm_emails(second[0]), "read after the one that failed, in the same run"
+    assert BOB not in ws.records.perm_emails(first[0]), "not read yet: nothing given back from no list"
+    pending = await ws.connector._load_limited_pending()
+    assert pending[("sd-1", "dir")]["retry"] == [first[1]], "kept to read again, though the cursor went past it"
+
+    _viewer_list_for(ws, first[0], "nobody@example.com", [])  # reads answer as usual again
+    await ws.sync()
+    assert BOB in ws.records.perm_emails(first[0])
+    assert ("sd-1", "dir") not in await ws.connector._load_limited_pending()
+
+
+async def test_a_descendant_check_that_fails_still_spends_the_runs_bound(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.ee.permission_sync.google_drive_workspace as drive_permissions
+
+    monkeypatch.setattr(drive_permissions, "LIMITED_SUBTREE_MAX_CHECKS", 1)
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    for d in ("dirA", "dirB"):
+        ws.world.folder(d, d, parent="sd-1")
+        ws.world.add_item(f"{d}-1", "x.txt", parent=d)
+    await ws.sync()
+
+    ws.http.fail("GET", "/drive/v3/files/dirA-1/permissions", 500, "backendError", when=lambda r: r.identity == ALICE)
+    for d in ("dirA", "dirB"):
+        ws.world._mutate(d, lambda d=d: ws.world._bump(d, inheritedPermissionsDisabled=True))
+    before = len(ws.http.requests)
+    await ws.sync()
+
+    assert not [r for r in ws.http.requests[before:] if r.path == "/drive/v3/files/dirB-1/permissions"], (
+        "the one check this run was spent on dirA's item, though it failed"
+    )
+
+
+async def test_a_folder_the_bound_never_reached_stays_pending_until_it_is_checked(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.ee.permission_sync.google_drive_workspace as drive_permissions
+
+    monkeypatch.setattr(drive_permissions, "LIMITED_SUBTREE_MAX_CHECKS", 1)
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    for folder, item in (("dir-a", "fa"), ("dir-b", "fb")):
+        ws.world.folder(folder, folder, parent="sd-1")
+        ws.world.add_item(item, f"{item}.txt", parent=folder)
+    await ws.sync()
+    _old_style_grant(ws, "fa", BOB)
+    _old_style_grant(ws, "fb", BOB)
+
+    for folder in ("dir-a", "dir-b"):
+        ws.world._mutate(folder, lambda folder=folder: ws.world._bump(folder, inheritedPermissionsDisabled=True))
+    await ws.sync()  # dir-a's item uses the whole bound; dir-b is not reached
+    await ws.sync()
+
+    assert not reaches(ws, BOB, "fa") and not reaches(ws, BOB, "fb")
+
+
+async def test_a_member_a_group_grant_admits_keeps_their_grant_below_a_folder_turning_limited(ws: Workspace) -> None:
+    ws.world.add_group("team@example.com", [BOB])
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f", "x.txt", parent="dir", perms=[{"type": "group", "role": "reader", "emailAddress": "team@example.com"}])
+    await ws.sync()
+    _old_style_grant(ws, "f", BOB)
+
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+
+    # His own grant stood in for membership and goes; the item's group grant, which admits him, stays.
+    assert ("team@example.com", "GROUP", "READ") in ws.grants("f")
+    assert BOB in {m.email for m in ws.records.user_groups["team@example.com"][1]}
+
+
+async def test_a_manager_keeps_their_grant_on_a_limited_folder_below_one_turning_limited(ws: Workspace) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.folder("sub", "Sub", parent="dir").meta["inheritedPermissionsDisabled"] = True
+    ws.world.add_item("f", "x.txt", parent="sub")
+    await ws.sync()
+    assert ALICE in ws.records.perm_emails("sub"), "a limited folder stores its Managers"
+
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+
+    assert ALICE in ws.records.perm_emails("sub") and reaches(ws, ALICE, "f"), "Managers keep access through limits"
+
+
+async def test_a_direct_grant_below_a_folder_turning_limited_stays(ws: Workspace) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f", "x.txt", parent="dir", perms=[reader(BOB)])
+    await ws.sync()
+
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+
+    assert reaches(ws, BOB, "f"), "his own grant on the item, which the Manager's list names"
+
+
+async def test_the_first_sync_after_the_upgrade_replaces_old_style_grants(ws: Workspace) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f", "x.txt", parent="dir")
+    ws.world.folder("locked", "Locked", parent="sd-1").meta["inheritedPermissionsDisabled"] = True
+    ws.world.add_item("g", "y.txt", parent="locked")
+    await ws.sync()
+    # As an earlier version left them: Bob's own grants, one on an item he still reads through the drive, one below
+    # a folder that was already limited.
+    _old_style_grant(ws, "f", BOB)
+    _old_style_grant(ws, "g", BOB)
+    _as_before_the_upgrade(ws)
+
+    await ws.sync()
+
+    assert BOB not in ws.records.perm_emails("f") and reaches(ws, BOB, "f"), "through the drive, not a grant of his own"
+    assert BOB not in ws.records.perm_emails("g") and not reaches(ws, BOB, "g")
+    assert reaches(ws, ALICE, "g")
+
+    _old_style_grant(ws, "f", BOB)
+    await ws.sync()
+    assert BOB in ws.records.perm_emails("f"), "once per drive: the next run does not list it again"
+
+
+async def test_a_reader_whose_membership_a_member_group_hides_gets_no_grant_of_their_own(ws: Workspace) -> None:
+    ws.world.add_group("eng@example.com", [BOB])
+    ws.world.add_drive("sd-1", "Team", {"eng@example.com": "reader"})  # no Manager: the reader's own read decides
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f", "x.txt", parent="dir")
+    ws.world.unlistable_groups["eng@example.com"] = 403
+    await ws.sync()
+
+    # Bob may be a member through eng@, which cannot be listed: neither a grant of his own nor none is safe yet.
+    assert BOB not in ws.records.perm_emails("f")
+    assert ws.incomplete
+
+    del ws.world.unlistable_groups["eng@example.com"]
+    await ws.sync()
+    assert not ws.incomplete
+    # A member through eng@: he reaches it from the drive (its record group grants eng@), not a grant of his own.
+    assert "f" in ws.records.records and BOB not in ws.records.perm_emails("f")
+    assert ws.records.records["f"].inherit_permissions and ws.records.records["dir"].inherit_permissions
+
+
+async def test_a_person_a_my_drive_limited_folder_lists_for_its_metadata_only_gets_no_grant(ws: Workspace) -> None:
+    carol = "carol@example.com"
+    ws.world.add_user(carol)
+    # Google lists a person the limit cut out with view "metadata" and role reader
+    # (https://developers.google.com/workspace/drive/api/guides/limited-expansive-access).
+    ws.world.folder("locked", "Locked", parent="root-alice", owner=ALICE, perms=[
+        {"type": "user", "role": "reader", "emailAddress": carol},
+        {"type": "user", "role": "reader", "emailAddress": BOB, "view": "metadata"},
+    ]).meta["inheritedPermissionsDisabled"] = True
+    await ws.sync()
+
+    assert carol in ws.records.perm_emails("locked")
+    assert BOB not in ws.records.perm_emails("locked"), "he sees its name, not its content"
+    fields = [r.query.get("fields", "") for r in ws.http.requests if r.path == "/drive/v3/files/locked/permissions"]
+    assert fields and all("view" in f for f in fields), "the read asks for each entry's view"
+
+
+def _viewer_list_for(ws: Workspace, file_id: str, reader_email: str, entries: list[dict]) -> None:
+    """The reader's permission read of the item answers these entries (a list a Viewer is not given in full);
+    anyone else's is as usual."""
+    real = next(h for m, p, h in ws.http._routes if m == "GET" and p.pattern == r"^/drive/v3/files/([^/]+)/permissions$")
+
+    def answer(req: ApiRequest) -> object:
+        if req.identity == reader_email and req.path == f"/drive/v3/files/{file_id}/permissions":
+            return {"permissions": entries}
+        return real(req)
+
+    ws.http.route("GET", r"/drive/v3/files/([^/]+)/permissions", answer)  # the latest route matching wins
+
+
+async def test_a_viewers_list_of_a_shared_drive_item_is_read_again_by_one_who_can_read_sharing(ws: Workspace) -> None:
+    carol, dana = "carol@example.com", "dana@example.com"
+    ws.world.add_user(carol)
+    ws.world.add_user(dana)
+    ws.world.add_drive("sd-1", "Team", {BOB: "reader", dana: "organizer"})
+    ws.world.add_item("f", "x.txt", parent="sd-1", perms=[reader(carol)])
+    # A Viewer "can't access detailed file permissions" (ref-roles), so whatever it is given is not the item's list.
+    _viewer_list_for(ws, "f", BOB, [{"id": "p-bob", "type": "user", "role": "reader", "emailAddress": BOB}])
+    await ws.sync()
+
+    assert carol in ws.records.perm_emails("f"), "read as Dana, a Manager"
+    assert BOB not in ws.records.perm_emails("f"), "a member: through the drive"
+
+
+async def test_with_no_manager_a_contributor_reads_a_shared_drive_items_sharing(ws: Workspace) -> None:
+    carol, erin = "carol@example.com", "erin@example.com"
+    ws.world.add_user(carol)
+    ws.world.add_user(erin)
+    # No Manager; Erin, a Contributor (writer), "can access detailed file permissions" (ref-roles).
+    ws.world.add_drive("sd-1", "Team", {BOB: "reader", erin: "writer"})
+    ws.world.add_item("f", "x.txt", parent="sd-1", perms=[reader(carol)])
+    await ws.sync()
+
+    assert carol in ws.records.perm_emails("f"), "her direct grant is learned from Erin's read"
+
+
+async def test_a_viewer_of_another_organizations_shared_drive_keeps_the_list_they_read(ws: Workspace) -> None:
+    carol = "carol@partner.example"
+    ws.world.add_drive("sd-x", "Partner", {ALICE: "reader"})
+    ws.world.drives["sd-x"]["foreign"] = True
+    ws.world.add_item("x", "x.txt", parent="sd-x", perms=[reader(ALICE), reader(carol)])
+    ws.world.files["x"].perm_access = "all"
+    # Its member list is another organization's: this admin is refused it.
+    ws.http.fail("GET", "/drive/v3/files/sd-x/permissions", 403, "insufficientFilePermissions",
+                 when=lambda r: r.query.get("useDomainAdminAccess") == "true")
+    await ws.sync()
+
+    assert ALICE in ws.records.perm_emails("x")
+    assert not ws.incomplete
+
+
+async def test_a_folder_turning_limited_in_another_organizations_drive_leaves_the_run_complete(ws: Workspace) -> None:
+    ws.world.add_drive("sd-x", "Partner", {ALICE: "fileOrganizer"})  # she can share it, so its list is hers to read
+    ws.world.drives["sd-x"]["foreign"] = True
+    ws.world.folder("dir", "Plans", parent="sd-x", perms=[reader(ALICE)])
+    ws.http.fail("GET", "/drive/v3/files/sd-x/permissions", 403, "insufficientFilePermissions",
+                 when=lambda r: r.query.get("useDomainAdminAccess") == "true")
+    await ws.sync()
+    ws.records.records["dir"].inherit_permissions = True  # stored while it inherited
+
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    before = len(ws.http.requests)
+    await ws.sync()
+    await ws.sync()
+
+    assert not ws.incomplete, "its members are not the admin's to read, so nothing waits on them"
+    assert not [
+        r for r in ws.http.requests[before:]
+        if r.path == "/drive/v3/files/sd-x/permissions" and r.query.get("useDomainAdminAccess") == "true"
+    ]
+    assert ALICE in ws.records.perm_emails("dir")
+
+
+async def _stripped_folder_waiting_on_f1(ws: Workspace) -> None:
+    """A folder in sd-1 turned limited: the members' own grants below it are gone, and f1's direct grant to Bob waits
+    to be given back, since its Manager's read keeps coming back with no list."""
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f1", "a.txt", parent="dir", perms=[reader(BOB)])
+    await ws.sync()
+    _viewer_list_for(ws, "f1", ALICE, [])
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+    assert BOB not in ws.records.perm_emails("f1")
+    assert (await ws.connector._load_limited_pending())[("sd-1", "dir")]["stripped"]
+
+
+def _drives_listing_short(ws: Workspace) -> None:
+    """The admin's drives.list answers with no drives; drives.get still finds each."""
+    ws.http.route("GET", r"/drive/v3/drives", lambda req: {"drives": []})
+
+
+async def test_a_settling_folder_outlives_a_short_drive_listing_and_gets_its_grants_back(ws: Workspace) -> None:
+    await _stripped_folder_waiting_on_f1(ws)
+    _viewer_list_for(ws, "f1", "nobody@example.com", [])  # reads answer as usual again
+    _drives_listing_short(ws)
+    await ws.sync()
+    ws.http.route("GET", r"/drive/v3/drives", ws.world._drives_list)
+    await ws.sync()
+
+    assert BOB in ws.records.perm_emails("f1"), "the list names him: his grant comes back"
+
+
+async def test_a_settling_folder_whose_drive_cannot_be_checked_waits_and_reads_no_members(ws: Workspace) -> None:
+    await _stripped_folder_waiting_on_f1(ws)
+    _drives_listing_short(ws)
+    ws.http.fail("GET", "/drive/v3/drives/sd-1", 500, "backendError")
+    before = len(ws.http.requests)
+    await ws.sync()
+
+    assert ("sd-1", "dir") in await ws.connector._load_limited_pending()
+    assert ws.incomplete, "grants to give back are waiting on it"
+    assert not [r for r in ws.http.requests[before:] if r.path == "/drive/v3/files/sd-1/permissions"]
+
+
+async def test_a_settling_folder_of_a_deleted_drive_is_dropped(ws: Workspace) -> None:
+    await _stripped_folder_waiting_on_f1(ws)
+    del ws.world.drives["sd-1"]
+    await ws.sync()
+
+    assert ("sd-1", "dir") not in await ws.connector._load_limited_pending()
+
+
+async def test_a_shared_drives_member_list_is_read_once_a_run_for_all_its_items(ws: Workspace) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    for i in range(4):
+        ws.world.add_item(f"f{i}", f"{i}.txt", parent="sd-1")
+    await ws.sync()
+
+    admin_reads = [
+        r for r in ws.http.requests
+        if r.path == "/drive/v3/files/sd-1/permissions" and r.query.get("useDomainAdminAccess") == "true"
+    ]
+    assert len(admin_reads) == 1
+
+
+async def test_a_manager_group_the_directory_will_not_list_keeps_a_members_stored_grant(ws: Workspace) -> None:
+    ws.world.add_group("leads@example.com", [ALICE])
+    ws.world.add_drive("sd-1", "Team", {"leads@example.com": "organizer", BOB: "reader"})
+    ws.world.add_item("f", "x.txt", parent="sd-1", perms=[reader(BOB)])
+    await ws.sync()
+    assert BOB in ws.records.perm_emails("f")
+
+    ws.http.fail("GET", "/admin/directory/v1/groups/leads@example.com/members", 403, "forbidden")
+    ws.world._mutate("f", lambda: ws.world._bump("f", name="y.txt"))
+    await ws.sync()
+
+    # Whether a Manager could have read it is unknown: nothing is decided, and his direct grant stays.
+    assert BOB in ws.records.perm_emails("f")
+    assert ws.incomplete
+
+
+async def test_a_member_group_that_holds_a_whole_domain_leaves_its_people_unknown(ws: Workspace) -> None:
+    ws.world.add_group("everyone@example.com", ["customer:C0123"])
+    ws.world.add_drive("sd-1", "Team", {"everyone@example.com": "reader"})  # no Manager: the reader's own read decides
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f", "x.txt", parent="dir", perms=[{"type": "anyone", "role": "reader", "allowFileDiscovery": False}])
+    await ws.sync()
+
+    # Bob is in the domain, so a member through the group, though the directory lists no one: unknown, not a
+    # non-member, so no grant of his own.
+    assert BOB not in ws.records.perm_emails("f")
+    assert ws.incomplete
+
+
+async def test_a_folder_turning_limited_is_noted_before_the_feed_moves_on(ws: Workspace) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f", "x.txt", parent="dir")
+    await ws.sync()
+    _old_style_grant(ws, "f", BOB)
+    connector = await ws.connector_()
+    stop = RuntimeError("the run stops after the feeds")
+
+    async def stopped() -> None:
+        raise stop
+
+    real_check = connector._clear_cut_out_grants_below_limited_folders
+    connector._clear_cut_out_grants_below_limited_folders = stopped
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    with pytest.raises(RuntimeError):
+        await ws.sync()
+    assert BOB in ws.records.perm_emails("f"), "the run stopped before the check"
+
+    connector._clear_cut_out_grants_below_limited_folders = real_check
+    await ws.sync()  # the feeds have moved on and report nothing; the folder was noted on the checkpoint
+    assert not reaches(ws, BOB, "f")
+
+
+async def test_a_shared_drive_item_is_read_as_its_manager_once_for_all_its_reading_members(ws: Workspace) -> None:
+    dana = "dana@example.com"
+    ws.world.add_user(dana)
+    ws.world.add_drive("sd-1", "Team", {dana: "organizer", ALICE: "reader", BOB: "reader"})
+    ws.world.add_item("f", "x.txt", parent="sd-1")
+    await ws.sync()
+
+    as_manager = [
+        r for r in ws.http.requests
+        if r.identity == dana and r.path == "/drive/v3/files/f/permissions" and not r.query.get("pageToken")
+    ]
+    assert len(as_manager) == 1, "the list is the same for every member, so one Manager read serves them all"
+    assert reaches(ws, ALICE, "f") and reaches(ws, BOB, "f")
+
+
+async def test_a_link_shared_item_gives_a_drive_member_no_grant_that_outlasts_a_limited_folder(ws: Workspace) -> None:
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("f", "x.txt", parent="dir", perms=[{"type": "anyone", "role": "reader", "allowFileDiscovery": False}])
+    await ws.sync()
+    assert reaches(ws, BOB, "f"), "as a member of the drive"
+
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+
+    assert not reaches(ws, BOB, "f"), "the limit cuts his membership, and a link share names nobody"
+
+
+async def test_a_direct_grant_removed_from_a_shared_drive_item_goes_though_only_readers_sync_it(ws: Workspace) -> None:
+    carol, dana = "carol@example.com", "dana@example.com"
+    ws.world.add_user(carol)
+    ws.world.add_user(dana)  # in the Workspace, not synced here: only Bob's sync reads the drive
+    ws.world.add_drive("sd-1", "Team", {dana: "organizer", BOB: "reader"})
+    ws.world.add_item("f", "x.txt", parent="sd-1", perms=[reader(carol)])
+    await ws.sync()
+    assert carol in ws.records.perm_emails("f")
+
+    ws.world.unshare("f", carol)
+    await ws.sync()
+
+    assert carol not in ws.records.perm_emails("f")
+
+
+async def test_an_empty_permission_list_for_a_my_drive_item_is_read_again_so_a_removed_grant_goes(ws: Workspace) -> None:
+    carol = "carol@example.com"
+    ws.world.add_user(carol)
+    ws.world.add_item("f", "x.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB), reader(carol)])
+    await ws.sync()
+    assert (carol, "USER", "READ") in ws.grants("f")
+
+    ws.world.unshare("f", carol)
+    ws.world.files["f"].perm_access = "empty"  # a 200 with no entries: a My Drive item's list always names its owner
+    await ws.sync()
+    assert ws.incomplete, "not an answer: the item is read again"
+    assert (BOB, "USER", "READ") in ws.grants("f"), "what was stored stays meanwhile"
+
+    ws.world.files["f"].perm_access = None
+    await ws.sync()
+    assert not ws.incomplete
+    assert (carol, "USER", "READ") not in ws.grants("f")
+    assert (BOB, "USER", "READ") in ws.grants("f")
+
+
+async def test_a_my_drive_item_that_keeps_failing_is_read_again_by_id_after_its_feed_moves_on(ws: Workspace) -> None:
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
+
+    carol = "carol@example.com"
+    ws.world.add_user(carol)
+    ws.world.add_item("f", "x.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB), reader(carol)])
+    await ws.sync()
+
+    ws.world.unshare("f", carol)
+    # Every permission read fails until the fault clears (an empty list is cut down after MAX_HELD_RUNS instead).
+    ws.http.fail("GET", "/drive/v3/files/f/permissions", 500, "backendError")
+    for _ in range(MAX_HELD_RUNS + 1):  # the feeds hold, then move on past the change
+        await ws.sync()
+    assert (carol, "USER", "READ") in ws.grants("f"), "kept as stored while it cannot be read"
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert (carol, "USER", "READ") not in ws.grants("f"), "read again by id once the feed moved on"
+    assert (BOB, "USER", "READ") in ws.grants("f")
+    await ws.sync()
+    assert not ws.incomplete
+
+
+def _empty_list_for(ws: Workspace, file_id: str, *readers: str) -> None:
+    """These readers' permission reads of the item answer a 200 with no entries; anyone else's are as usual."""
+    real = next(h for m, p, h in ws.http._routes if m == "GET" and p.pattern == r"^/drive/v3/files/([^/]+)/permissions$")
+
+    def answer(req: ApiRequest) -> object:
+        if req.identity in readers and req.path == f"/drive/v3/files/{file_id}/permissions":
+            return {"permissions": []}
+        return real(req)
+
+    ws.http.route("GET", r"/drive/v3/files/([^/]+)/permissions", answer)  # the latest route matching wins
+
+
+async def test_an_empty_list_for_a_my_drive_item_is_read_again_as_its_owner(ws: Workspace) -> None:
+    carol, dana = "carol@example.com", "dana@example.com"
+    ws.world.add_user(carol)  # the owner: in the Workspace, not synced here
+    ws.world.add_user(dana)
+    ws.world.add_item("f", "x.txt", parent=f"root-{carol.split('@')[0]}", owner=carol, perms=[reader(BOB), reader(dana)])
+    await ws.sync()
+    assert (dana, "USER", "READ") in ws.grants("f")
+
+    ws.world.unshare("f", dana)
+    _empty_list_for(ws, "f", BOB)
+    await ws.sync()
+
+    assert (dana, "USER", "READ") not in ws.grants("f"), "the owner's list says she is gone"
+    assert (BOB, "USER", "READ") in ws.grants("f")
+    assert not ws.incomplete
+
+
+async def test_an_empty_list_no_one_can_read_again_cuts_the_grants_to_what_is_proven(ws: Workspace) -> None:
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
+
+    dana = "dana@example.com"
+    ws.world.add_user(dana)
+    ws.world.add_item("f", "x.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE), reader(dana)])
+    await ws.sync()
+    assert (dana, "USER", "READ") in ws.grants("f")
+
+    ws.world.unshare("f", dana)
+    _empty_list_for(ws, "f", BOB, ALICE)  # even the owner's read comes back empty
+    for _ in range(MAX_HELD_RUNS - 1):
+        await ws.sync()
+    assert (dana, "USER", "READ") in ws.grants("f"), "kept as stored while it may still be read"
+    await ws.sync()
+
+    assert (dana, "USER", "READ") not in ws.grants("f"), "a grant no list can show is not kept for good"
+    assert {ALICE, BOB} <= ws.records.perm_emails("f"), "its owner and the reader who opened it keep it"
+
+
+def _lists_read_again(ws: Workspace) -> None:
+    """Every permission read answers as usual again."""
+    real = next(h for m, p, h in ws.http._routes if m == "GET" and p.pattern == r"^/drive/v3/files/([^/]+)/permissions$")
+    ws.http.route("GET", r"/drive/v3/files/([^/]+)/permissions", real)
+
+
+async def test_a_cut_list_is_read_again_by_id_until_a_real_list_restores_it(ws: Workspace) -> None:
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
+
+    dana = "dana@example.com"
+    ws.world.add_user(dana)
+    ws.world.add_item("f", "x.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE), reader(dana)])
+    await ws.sync()
+    ws.world._mutate("f", lambda: ws.world._bump("f", name="y.txt"))  # reported once; failing, it is read each run
+    _empty_list_for(ws, "f", BOB, ALICE)
+    for _ in range(MAX_HELD_RUNS):
+        await ws.sync()
+    assert (dana, "USER", "READ") not in ws.grants("f"), "cut to what is proven"
+
+    _lists_read_again(ws)  # nothing changed at the source, so no feed reports the item
+    await ws.sync()
+
+    assert (dana, "USER", "READ") in ws.grants("f"), "she still holds it, and the real list says so"
+
+
+async def test_a_list_cut_during_a_full_listing_is_read_again_by_id_once_lists_can_be_read(ws: Workspace) -> None:
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
+
+    dana = "dana@example.com"
+    ws.world.add_user(dana)
+    ws.world.add_item("f", "x.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE), reader(dana)])
+    await ws.sync()
+    for email in (ALICE, BOB):  # their Drives are listed in full again
+        ws.sync_points.sync_points.pop(next(
+            k for k in ws.sync_points.sync_points if k.endswith(f"/users/{ws.world.users[email].user_id}")
+        ))
+    _empty_list_for(ws, "f", BOB, ALICE)
+    for _ in range(MAX_HELD_RUNS):  # held while it fails, each run a full listing; cut on the last
+        await ws.sync()
+    assert (dana, "USER", "READ") not in ws.grants("f"), "cut to what is proven"
+    assert ws.user_checkpoint(BOB), "the listing moved on"
+
+    _lists_read_again(ws)  # nothing changed at the source, so no feed reports the item
+    await ws.sync()
+
+    assert (dana, "USER", "READ") in ws.grants("f"), "read again by id: the real list names her"
+
+
+async def test_more_cuts_than_the_cap_never_cost_the_feed_its_position(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.connectors.sources.google.drive.team.connector as drive_connector
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
+
+    monkeypatch.setattr(drive_connector, "MAX_FAILED_ITEMS", 1)
+    dana = "dana@example.com"
+    ws.world.add_user(dana)
+    items = ["f1", "f2", "f3"]
+    for item in items:
+        ws.world.add_item(item, f"{item}.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE), reader(dana)])
+    ws.world.add_item("g", "g.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE)])
+    await ws.sync()
+    for email in (ALICE, BOB):  # their Drives are listed in full again
+        ws.sync_points.sync_points.pop(next(
+            k for k in ws.sync_points.sync_points if k.endswith(f"/users/{ws.world.users[email].user_id}")
+        ))
+    real = next(h for m, p, h in ws.http._routes if m == "GET" and p.pattern == r"^/drive/v3/files/([^/]+)/permissions$")
+    ws.http.route("GET", r"/drive/v3/files/([^/]+)/permissions", lambda req: (
+        {"permissions": []} if req.path in {f"/drive/v3/files/{i}/permissions" for i in items} else real(req)
+    ))
+    for _ in range(MAX_HELD_RUNS):  # cut on the last: three cuts, a cap of one
+        await ws.sync()
+    assert not any((dana, "USER", "READ") in ws.grants(i) for i in items), "cut to what is proven"
+    assert ws.user_checkpoint(ALICE) and ws.user_checkpoint(BOB), "the start token is saved whatever the count"
+
+    _lists_read_again(ws)  # nothing changed at the source but this:
+    ws.world.unshare("g", ALICE)
+    before = len(ws.http.requests)
+    await ws.sync()
+    assert any(r.path == "/drive/v3/changes" for r in ws.http.requests[before:]), "the feed is read, not the listing"
+    assert (ALICE, "USER", "READ") not in ws.grants("g"), "the removal it reports applies"
+
+    for _ in range(len(items)):  # one a run, in turn
+        await ws.sync()
+    assert all((dana, "USER", "READ") in ws.grants(i) for i in items), "every cut item is read again in the end"
+
+
+async def test_a_checkpoint_write_that_fails_after_the_queue_write_loses_no_item(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.connectors.sources.google.drive.team.connector as drive_connector
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
+
+    monkeypatch.setattr(drive_connector, "MAX_FAILED_ITEMS", 1)
+    dana = "dana@example.com"
+    ws.world.add_user(dana)
+    items = ["f1", "f2", "f3"]
+    for item in items:
+        ws.world.add_item(item, f"{item}.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE), reader(dana)])
+    await ws.sync()
+    for email in (ALICE, BOB):
+        ws.sync_points.sync_points.pop(next(
+            k for k in ws.sync_points.sync_points if k.endswith(f"/users/{ws.world.users[email].user_id}")
+        ))
+    real = next(h for m, p, h in ws.http._routes if m == "GET" and p.pattern == r"^/drive/v3/files/([^/]+)/permissions$")
+    ws.http.route("GET", r"/drive/v3/files/([^/]+)/permissions", lambda req: (
+        {"permissions": []} if req.path in {f"/drive/v3/files/{i}/permissions" for i in items} else real(req)
+    ))
+    for _ in range(MAX_HELD_RUNS):  # three cut, one on each checkpoint, two on each queue
+        await ws.sync()
+    _lists_read_again(ws)
+
+    # The next run's checkpoint writes fail once each, after their queue was written.
+    store, write = ws.sync_points, ws.sync_points.update_sync_point
+    failed_once: set[str] = set()
+
+    async def failing(key: str, data: dict) -> None:
+        if "/users/" in key and drive_connector.FEED_FAILED_ITEMS in data and key not in failed_once:
+            failed_once.add(key)
+            raise RuntimeError("store down")
+        await write(key, data)
+
+    monkeypatch.setattr(store, "update_sync_point", failing)
+    with contextlib.suppress(Exception):
+        await ws.sync()
+    monkeypatch.setattr(store, "update_sync_point", write)
+    for _ in range(len(items) + 1):
+        await ws.sync()
+
+    assert all((dana, "USER", "READ") in ws.grants(i) for i in items), "no item fell between the queue and the checkpoint"
+
+
+async def test_a_queue_write_that_fails_part_way_leaves_the_earlier_queue_whole(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.connectors.sources.google.drive.team.connector as drive_connector
+
+    monkeypatch.setattr(drive_connector, "MAX_FAILED_ITEMS", 1)
+    await ws.sync()
+    connector, store = ws.connector, ws.sync_points
+    await connector._write_id_queue("q", ["a", "b", "c"])
+    write = store.update_sync_point
+
+    async def failing(key: str, data: dict) -> None:
+        if key.endswith("q") and "parts" in data:  # the first key's write, after the new parts
+            raise RuntimeError("store down")
+        await write(key, data)
+
+    monkeypatch.setattr(store, "update_sync_point", failing)
+    with contextlib.suppress(RuntimeError):
+        await connector._write_id_queue("q", ["x", "y", "z"])
+    monkeypatch.setattr(store, "update_sync_point", write)
+
+    assert await connector._read_id_queue("q") == ["a", "b", "c"]
+
+
+async def test_an_item_read_again_by_id_then_reported_removed_in_the_same_run_is_not_written(ws: Workspace) -> None:
+    await ws.sync()
+    # A new item of Bob's shared with Alice, waiting on her checkpoint to be read again by id.
+    ws.world.add_item("n", "n.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE)])
+    key = next(k for k in ws.sync_points.sync_points if k.endswith(f"/users/{ws.world.users[ALICE].user_id}"))
+    ws.sync_points.sync_points[key]["feed_failed_items"] = ["n"]
+    ws.records.records.pop("n", None)
+    ws.records.permissions.pop("n", None)
+    # Her read by id finds it; then she loses it, and her feed in the same run says so.
+    real = next(h for m, p, h in ws.http._routes if m == "GET" and p.pattern == r"^/drive/v3/files/([^/]+)/permissions$")
+    unshared: list[bool] = []
+
+    def permissions(req: ApiRequest) -> object:
+        answer = real(req)
+        if req.identity == ALICE and req.path == "/drive/v3/files/n/permissions" and not unshared:
+            unshared.append(True)
+            ws.world.unshare("n", ALICE)
+        return answer
+
+    ws.http.route("GET", r"/drive/v3/files/([^/]+)/permissions", permissions)
+    bob = ws.world.users.pop(BOB)  # only Alice's run this time, so no other read of the item writes it
+    try:
+        await ws.sync()
+    finally:
+        ws.world.users[BOB] = bob
+
+    assert unshared, "her read by id came first"
+    assert ALICE not in ws.records.perm_emails("n"), "the flush does not write the access her feed just removed"
+
+
+def _after_permission_read_by(ws: Workspace, file_id: str, reader_email: str, then: Callable[[], None]) -> list[bool]:
+    """Run `then` right after the reader's first permission read of the item; returns a flag list it fills."""
+    real = next(h for m, p, h in ws.http._routes if m == "GET" and p.pattern == r"^/drive/v3/files/([^/]+)/permissions$")
+    done: list[bool] = []
+
+    def permissions(req: ApiRequest) -> object:
+        answer = real(req)
+        if req.identity == reader_email and req.path == f"/drive/v3/files/{file_id}/permissions" and not done:
+            done.append(True)
+            then()
+        return answer
+
+    ws.http.route("GET", r"/drive/v3/files/([^/]+)/permissions", permissions)
+    return done
+
+
+async def test_an_item_read_again_by_id_then_trashed_in_the_same_run_is_not_written(ws: Workspace) -> None:
+    await ws.sync()
+    ws.world.add_item("n", "n.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE)])
+    key = next(k for k in ws.sync_points.sync_points if k.endswith(f"/users/{ws.world.users[ALICE].user_id}"))
+    ws.sync_points.sync_points[key]["feed_failed_items"] = ["n"]
+    # Drive reports a trashed file as a change with `removed: false` and `file.trashed`.
+    done = _after_permission_read_by(ws, "n", ALICE, lambda: ws.world.trash("n"))
+    bob = ws.world.users.pop(BOB)  # only Alice's run this time, so no other read of the item writes it
+    try:
+        await ws.sync()
+    finally:
+        ws.world.users[BOB] = bob
+
+    assert done, "her read by id came first"
+    assert "n" not in ws.records.records, "the flush does not write an item her feed reported in the trash"
+
+
+async def test_a_new_item_below_a_folder_trashed_in_the_same_run_is_not_written(ws: Workspace) -> None:
+    ws.world.folder("top", "Top", parent="root-bob", owner=BOB, perms=[reader(ALICE)])
+    ws.world.folder("sub", "Sub", parent="top", owner=BOB)
+    await ws.sync()
+    ws.world.add_item("c", "c.txt", parent="sub", owner=BOB, perms=[reader(ALICE)])
+    key = next(k for k in ws.sync_points.sync_points if k.endswith(f"/users/{ws.world.users[ALICE].user_id}"))
+    ws.sync_points.sync_points[key]["feed_failed_items"] = ["c"]
+    # Only the folder is reported trashed: Google does not say each descendant gets a change of its own.
+    done = _after_permission_read_by(ws, "c", ALICE, lambda: ws.world.trash("top"))
+    bob = ws.world.users.pop(BOB)  # only Alice's run this time, so no other read of the item writes it
+    try:
+        await ws.sync()
+    finally:
+        ws.world.users[BOB] = bob
+
+    assert done, "her read by id came first"
+    assert "c" not in ws.records.records, "below a folder in the trash: not written"
+    assert "top" not in ws.records.records, "nor its folders, as placeholders above it"
+
+
+async def test_an_item_read_again_by_id_then_deleted_in_the_same_run_is_not_written(ws: Workspace) -> None:
+    await ws.sync()
+    ws.world.add_item("n", "n.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE)])
+    key = next(k for k in ws.sync_points.sync_points if k.endswith(f"/users/{ws.world.users[ALICE].user_id}"))
+    ws.sync_points.sync_points[key]["feed_failed_items"] = ["n"]
+    # Created and deleted for good in one sync: her read by id comes first, then her feed reports it removed.
+    done = _after_permission_read_by(ws, "n", ALICE, lambda: ws.world.delete("n"))
+    bob = ws.world.users.pop(BOB)  # only Alice's run this time, so no later run of Bob's tidies it up
+    try:
+        await ws.sync()
+    finally:
+        ws.world.users[BOB] = bob
+
+    assert done, "her read by id came first"
+    assert "n" not in ws.records.records, "nobody can open it any more: not written, for anyone"
+
+
+async def test_a_shared_drive_item_read_again_by_id_then_deleted_in_the_same_run_is_not_written(ws: Workspace) -> None:
+    from app.connectors.sources.google.drive.team.connector import FAILED_ITEMS
+
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer"})
+    await ws.sync()
+    ws.world.add_item("s", "s.txt", parent="sd-1")
+    user_id = ws.world.users[ALICE].user_id
+    key = next(k for k in ws.sync_points.sync_points if k.endswith("_sd-1") and user_id in k)
+    ws.sync_points.sync_points[key][FAILED_ITEMS] = ["s"]
+    done = _after_permission_read_by(ws, "s", ALICE, lambda: ws.world.delete("s"))
+    await ws.sync()
+
+    assert done, "her read by id came first"
+    assert "s" not in ws.records.records, "the drive's feed said removed, and nobody can open it: not written"
+
+
+async def test_a_new_item_below_a_child_kept_when_its_removed_folder_went_is_written(ws: Workspace) -> None:
+    from app.connectors.sources.google.drive.team.connector import FAILED_ITEMS
+
+    erin = "erin@example.com"
+    ws.world.add_user(erin)
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", erin: "organizer"})
+    ws.world.folder("d", "Old", parent="sd-1")
+    ws.world.folder("k", "Kept", parent="d")
+    await ws.sync()
+    ws.world.add_item("n", "n.txt", parent="k")
+    user_id = ws.world.users[ALICE].user_id
+    key = next(k for k in ws.sync_points.sync_points if k.endswith("_sd-1") and user_id in k)
+    ws.sync_points.sync_points[key][FAILED_ITEMS] = ["n"]
+    # The folder goes; the folder below it is still open (here: the source deletes only the folder), so it is kept.
+    done = _after_permission_read_by(ws, "n", ALICE, lambda: ws.world.delete("d"))
+    await ws.sync()
+
+    assert done, "her read by id came first"
+    assert "d" not in ws.records.records
+    assert "k" in ws.records.records, "still open: kept"
+    assert "n" in ws.records.records, "below the kept folder: written"
+
+
+async def test_a_folder_the_reporter_lost_but_another_opens_keeps_its_new_child_for_the_other(ws: Workspace) -> None:
+    erin = "erin@example.com"
+    ws.world.add_user(erin)
+    ws.world.folder("f", "Shared", parent="root-bob", owner=BOB, perms=[reader(ALICE), reader(erin)])
+    await ws.sync()
+    ws.world.add_item("c", "c.txt", parent="f", owner=BOB)
+    key = next(k for k in ws.sync_points.sync_points if k.endswith(f"/users/{ws.world.users[ALICE].user_id}"))
+    ws.sync_points.sync_points[key]["feed_failed_items"] = ["c"]
+    # Alice reads the new child by id, then loses the folder before her feed is read. Bob and Erin still open
+    # both, though their own feeds fail this run, so only Alice's read can write the child now.
+    real = next(h for m, p, h in ws.http._routes if m == "GET" and p.pattern.endswith("/changes$"))
+    done: list[bool] = []
+
+    def changes(req: ApiRequest) -> object:
+        if req.identity in (BOB, erin):
+            return google_error(500, "backendError")
+        if req.identity == ALICE and not done:
+            done.append(True)
+            ws.world.unshare("f", ALICE)
+        return real(req)
+
+    ws.http.route("GET", r"/drive/v3/changes", changes)
+    await ws.sync()
+
+    assert done, "her read by id came first"
+    assert "f" in ws.records.records, "Erin still opens the folder: only Alice's grant went"
+    assert erin in ws.records.perm_emails("c"), "the child is written for whoever still opens it"
+    assert ALICE not in ws.records.perm_emails("c"), "but not for Alice, who lost the folder"
+
+
+async def test_a_new_file_below_an_unknown_folder_under_one_trashed_this_run_is_read_again_not_written(
+    ws: Workspace,
+) -> None:
+    ws.world.folder("top", "Top", parent="root-bob", owner=BOB, perms=[reader(ALICE)])
+    await ws.sync()
+    ws.world.folder("mid", "Mid", parent="top", owner=BOB)  # never stored, never read this run
+    ws.world.add_item("c", "c.txt", parent="mid", owner=BOB, perms=[reader(ALICE)])
+    key = next(k for k in ws.sync_points.sync_points if k.endswith(f"/users/{ws.world.users[ALICE].user_id}"))
+    ws.sync_points.sync_points[key]["feed_failed_items"] = ["c"]
+    done = _after_permission_read_by(ws, "c", ALICE, lambda: ws.world.trash("top"))
+    bob = ws.world.users.pop(BOB)
+    try:
+        await ws.sync()
+    finally:
+        ws.world.users[BOB] = bob
+
+    assert done, "her read by id came first"
+    assert "c" not in ws.records.records, "its folders above are not known, and one this run trashed may hold it"
+    assert "c" in (ws.sync_points.sync_points[key].get("feed_failed_items") or []), "kept to read again by id"
+
+
+async def test_the_flush_settles_new_records_against_what_the_sync_withdrew(ws: Workspace) -> None:
+    from app.config.constants.arangodb import Connectors
+    from app.connectors.sources.google.drive.team import connector as drive_connector
+    from app.models.entities import FileRecord, OriginTypes, RecordType
+
+    await ws.sync()
+    connector = ws.connector
+
+    def new(ext: str, parent: str) -> FileRecord:
+        return FileRecord(
+            org_id="org-1", record_name=ext, record_type=RecordType.FILE, external_record_id=ext,
+            parent_external_record_id=parent, version=1, origin=OriginTypes.CONNECTOR,
+            connector_name=Connectors.GOOGLE_DRIVE, connector_id=CONNECTOR_ID, is_file=True,
+            shared_with_me_record_group_ids=[f"0S:{ALICE}"],
+        )
+
+    def grants(*emails: str) -> list:
+        return [Permission(email=e, type=PermissionType.READ, entity_type=EntityType.USER) for e in emails]
+
+    # A shared drive folder removed from Alice's feed: kept because Erin still opens it (lost), or removed for
+    # everyone (deleted), with a new child waiting in the batch under each.
+    erin = "erin@example.com"
+    w = drive_connector._SyncWithdrawals(ALICE)
+    w.lost.add("kept-folder")
+    w.deleted.add("gone-folder")
+    drive_connector._withdrawals.set(w)
+    failed = connector._track_failed_items()
+    written: list = []
+
+    async def capture(batch: list) -> None:
+        written.extend(batch)
+
+    connector.data_entities_processor.on_new_records = capture
+    batch = [(new("open-child", "kept-folder"), grants(ALICE, erin)), (new("gone-child", "gone-folder"), grants(erin))]
+    await connector._flush_batch(batch)
+    drive_connector._withdrawals.set(None)
+
+    assert [r.external_record_id for r, _ in written] == ["open-child"]
+    record, perms = written[0]
+    assert {p.email for p in perms} == {erin}, "written for Erin, who still opens it; not for Alice"
+    assert record.shared_with_me_record_group_ids == []
+    assert failed == {"open-child", "gone-child"}, "both read again by id: nothing passed over"
+
+
+async def test_a_shared_drive_item_read_again_by_id_then_trashed_in_the_same_run_is_not_written(ws: Workspace) -> None:
+    from app.connectors.sources.google.drive.team.connector import FAILED_ITEMS
+
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer"})
+    await ws.sync()
+    ws.world.add_item("s", "s.txt", parent="sd-1")
+    user_id = ws.world.users[ALICE].user_id
+    key = next(k for k in ws.sync_points.sync_points if k.endswith("_sd-1") and user_id in k)
+    ws.sync_points.sync_points[key][FAILED_ITEMS] = ["s"]
+    done = _after_permission_read_by(ws, "s", ALICE, lambda: ws.world.trash("s"))
+    await ws.sync()
+
+    assert done, "her read by id came first"
+    assert "s" not in ws.records.records, "the flush does not write an item the drive's feed reported in the trash"
+
+
+def _new_file_record(ext: str, parent: str) -> object:
+    from app.config.constants.arangodb import Connectors
+    from app.models.entities import FileRecord, OriginTypes, RecordType
+
+    return FileRecord(
+        org_id="org-1", record_name=ext, record_type=RecordType.FILE, external_record_id=ext,
+        parent_external_record_id=parent, version=1, origin=OriginTypes.CONNECTOR,
+        connector_name=Connectors.GOOGLE_DRIVE, connector_id=CONNECTOR_ID, is_file=True,
+    )
+
+
+async def test_a_shared_drive_file_kept_for_another_member_is_lost_to_the_reporter(ws: Workspace) -> None:
+    from functools import partial
+
+    from app.connectors.sources.google.drive.team import connector as drive_connector
+    from app.connectors.sources.google.drive.utils.folder_filter_utils import (
+        FolderFailureRuns,
+    )
+
+    erin = "erin@example.com"
+    ws.world.add_user(erin)
+    ws.records.active_users.append(User(id="u-erin", email=erin, is_active=True))
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", erin: "organizer"})
+    ws.world.add_item("f", "f.txt", parent="sd-1", perms=[reader(ALICE)])
+    await ws.sync()
+    assert ALICE in ws.records.perm_emails("f")
+    connector = ws.connector
+    alice = next(u for u in connector.synced_users if u.email == ALICE)
+    # Her feed reports the file removed and her own check does not open it; Erin's does.
+    ws.http.fail("GET", "/drive/v3/files/f", 404, "notFound", when=lambda r: r.identity == ALICE)
+    w = drive_connector._SyncWithdrawals(ALICE)
+    drive_connector._withdrawals.set(w)
+    try:
+        await connector._bounded_removal(
+            "f", "sd-1", FolderFailureRuns(None), "k", connector._undecided_key(alice, "sd-1"),
+            partial(connector._apply_shared_drive_removal, "f", alice, "sd-1", None),
+        )
+    finally:
+        drive_connector._withdrawals.set(None)
+
+    assert "f" in ws.records.records, "Erin still opens it: kept"
+    assert ALICE not in ws.records.perm_emails("f"), "her own grant went"
+    assert "f" in w.lost and "f" not in w.kept, "a new record of it is written without her"
+
+
+async def test_an_undecided_shared_drive_removal_is_lost_to_the_reporter(ws: Workspace) -> None:
+    from app.connectors.sources.google.drive.team import connector as drive_connector
+    from app.connectors.sources.google.drive.utils.folder_filter_utils import (
+        FolderFailureRuns,
+    )
+
+    await ws.sync()
+    connector = ws.connector
+    alice = next(u for u in connector.synced_users if u.email == ALICE)
+
+    async def undecided() -> object:  # what the drive removal answers once her grant went and a member group is unread
+        return drive_connector._Settled.UNDECIDED
+
+    w = drive_connector._SyncWithdrawals(ALICE)
+    drive_connector._withdrawals.set(w)
+    try:
+        await connector._bounded_removal(
+            "f", "sd-1", FolderFailureRuns(None), "k", connector._undecided_key(alice, "sd-1"), undecided,
+        )
+    finally:
+        drive_connector._withdrawals.set(None)
+
+    assert "f" in w.lost, "her grant went before the answer: a new record of it is written without her"
+
+
+async def test_a_placeholder_below_a_removed_folder_lets_no_new_record_under_it_be_written(ws: Workspace) -> None:
+    from app.connectors.sources.google.drive.team import connector as drive_connector
+
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer"})
+    ws.world.folder("d", "Old", parent="sd-1")
+    await ws.sync()
+    connector = ws.connector
+    alice = next(u for u in connector.synced_users if u.email == ALICE)
+    folder = ws.records.records["d"]
+    # A stand-in below the folder for a folder never read, with a new record under it waiting in the batch.
+    ws.records.records["p"] = folder.model_copy(update={
+        "id": "rec-p", "external_record_id": "p", "record_name": "p", "parent_external_record_id": "d",
+        "is_placeholder": True,
+    })
+    ws.world.delete("d")
+    w = drive_connector._SyncWithdrawals(ALICE)
+    drive_connector._withdrawals.set(w)
+    written: list = []
+
+    async def capture(batch: list) -> None:
+        written.extend(batch)
+
+    try:
+        assert await connector._apply_shared_drive_removal("d", alice, "sd-1", None) is drive_connector._Settled.REMOVED
+        connector.data_entities_processor.on_new_records = capture
+        await connector._flush_batch([(_new_file_record("n", "p"), [])])
+    finally:
+        drive_connector._withdrawals.set(None)
+
+    assert "p" not in w.kept, "nobody was asked whether the stand-in is open"
+    assert written == [], "below the deleted folder: not written"
+
+
+async def _flush_one(ws: Workspace, record: object, perms: list, *, unsettled: str) -> list:
+    """Flush one new record while the sync's own removal of `unsettled` (the record or a folder above it) found
+    nothing stored; returns what was written."""
+    from app.connectors.sources.google.drive.team import connector as drive_connector
+
+    connector = ws.connector
+    w = drive_connector._SyncWithdrawals(ALICE)
+    w.unsettled.add(unsettled)
+    drive_connector._withdrawals.set(w)
+    written: list = []
+
+    async def capture(batch: list) -> None:
+        written.extend(batch)
+
+    connector.data_entities_processor.on_new_records = capture
+    try:
+        await connector._flush_batch([(record, perms)])
+    finally:
+        drive_connector._withdrawals.set(None)
+    return written
+
+
+async def test_a_new_record_below_a_folder_removed_with_nothing_stored_is_written_for_whoever_still_opens_it(
+    ws: Workspace,
+) -> None:
+    erin = "erin@example.com"
+    ws.world.add_user(erin)
+    ws.records.active_users.append(User(id="u-erin", email=erin, is_active=True))
+    ws.world.add_item("c", "c.txt", parent="root-bob", owner=BOB, perms=[reader(erin)])
+    await ws.sync()
+    grants = [Permission(email=e, type=PermissionType.READ, entity_type=EntityType.USER) for e in (ALICE, erin)]
+
+    written = await _flush_one(ws, _new_file_record("c", "top"), grants, unsettled="top")
+
+    assert [r.external_record_id for r, _ in written] == ["c"], "Erin still opens it: written"
+    assert {p.email for p in written[0][1]} == {erin}, "without Alice, whose feed removed the folder above it"
+
+
+async def test_without_a_licence_key_a_new_record_whose_shares_were_not_read_is_kept(ws: Workspace) -> None:
+    ws.world.add_item("c", "c.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE)])
+    await ws.sync()
+    ws.records.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed: the file's shares are not read
+
+    written = await _flush_one(ws, _new_file_record("c", "top"), [], unsettled="top")
+
+    assert [r.external_record_id for r, _ in written] == ["c"], "no shares read is not 'nobody else opens it'"
+
+
+async def test_a_new_record_shared_with_a_group_the_directory_wont_list_is_written_without_the_reporter(
+    ws: Workspace,
+) -> None:
+    ws.world.add_group("sales@example.com", [BOB])
+    ws.world.unlistable_groups["sales@example.com"] = 403
+    await ws.sync()
+    grants = [
+        Permission(email=ALICE, type=PermissionType.READ, entity_type=EntityType.USER),
+        Permission(external_id="sales@example.com", type=PermissionType.READ, entity_type=EntityType.GROUP),
+    ]
+
+    written = await _flush_one(ws, _new_file_record("g", "root-carol"), grants, unsettled="g")
+
+    assert [r.external_record_id for r, _ in written] == ["g"], "an unknown group may still open it: kept"
+    assert [p.external_id for p in written[0][1]] == ["sales@example.com"], "without Alice"
+
+
+async def test_a_new_record_a_named_reader_finds_in_the_trash_is_not_written_for_an_unlisted_group(ws: Workspace) -> None:
+    ws.world.add_group("sales@example.com", [BOB])
+    ws.world.unlistable_groups["sales@example.com"] = 403
+    ws.world.add_item("t", "t.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE)])
+    await ws.sync()
+    ws.world.trash("t")
+    grants = [
+        Permission(email=ALICE, type=PermissionType.READ, entity_type=EntityType.USER),
+        Permission(email=BOB, type=PermissionType.OWNER, entity_type=EntityType.USER),
+        Permission(external_id="sales@example.com", type=PermissionType.READ, entity_type=EntityType.GROUP),
+    ]
+
+    written = await _flush_one(ws, _new_file_record("t", "root-bob"), grants, unsettled="t")
+
+    assert written == [], "Bob's read finds it in the trash: the unlisted group is not taken as still opening it"
+
+
+async def test_a_new_record_shared_with_an_audience_a_person_of_it_still_opens_is_written(ws: Workspace) -> None:
+    ws.world.add_item("a", "a.txt", parent="root-bob", owner=BOB, perms=[discoverable("domain", domain="example.com")])
+    await ws.sync()
+    grants = [
+        Permission(email=ALICE, type=PermissionType.READ, entity_type=EntityType.USER),
+        Permission(external_id="domain-members:example.com", type=PermissionType.READ, entity_type=EntityType.GROUP),
+    ]
+
+    written = await _flush_one(ws, _new_file_record("a", "root-bob"), grants, unsettled="a")
+
+    assert [r.external_record_id for r, _ in written] == ["a"], "a person of the domain still opens it: written"
+    assert [p.external_id for p in written[0][1]] == ["domain-members:example.com"], "without Alice"
+
+
+async def test_a_named_readers_not_found_does_not_drop_a_new_record_an_unlisted_group_may_open(ws: Workspace) -> None:
+    ws.world.add_group("sales@example.com", [BOB])
+    ws.world.unlistable_groups["sales@example.com"] = 403
+    await ws.sync()
+    grants = [
+        Permission(email=ALICE, type=PermissionType.READ, entity_type=EntityType.USER),
+        Permission(email=BOB, type=PermissionType.READ, entity_type=EntityType.USER),  # Bob's read: not found
+        Permission(external_id="sales@example.com", type=PermissionType.READ, entity_type=EntityType.GROUP),
+    ]
+
+    written = await _flush_one(ws, _new_file_record("k", "root-carol"), grants, unsettled="k")
+
+    assert [r.external_record_id for r, _ in written] == ["k"], "the group's share is undecided: kept, not dropped"
+    assert ALICE not in {p.email for p in written[0][1]}
+
+
+async def test_a_failed_read_does_not_stop_an_audience_that_opens_a_new_record_from_keeping_it(ws: Workspace) -> None:
+    dave = "dave@example.com"
+    ws.world.add_user(dave)
+    ws.records.active_users.append(User(id="u-dave", email=dave, is_active=True))
+    ws.world.add_item("a", "a.txt", parent="root-bob", owner=BOB, perms=[discoverable("domain", domain="example.com")])
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files/a", 500, "backendError", when=lambda r: r.identity == BOB)
+    grants = [
+        Permission(email=ALICE, type=PermissionType.READ, entity_type=EntityType.USER),
+        Permission(email=BOB, type=PermissionType.OWNER, entity_type=EntityType.USER),
+        Permission(external_id="domain-members:example.com", type=PermissionType.READ, entity_type=EntityType.GROUP),
+    ]
+
+    written = await _flush_one(ws, _new_file_record("a", "root-bob"), grants, unsettled="a")
+
+    assert [r.external_record_id for r, _ in written] == ["a"], "Dave, of the domain, still opens it"
+
+
+async def test_a_not_found_from_someone_an_audience_only_may_reach_does_not_drop_a_new_record(ws: Workspace) -> None:
+    erin = "erin@labs.example.org"
+    ws.world.add_user(erin)
+    ws.records.active_users.append(User(id="u-erin", email=erin, is_active=True))
+    await ws.sync()
+    # Nobody synced is on partner.org; Erin is only someone a share with it may reach.
+    ws.connector._audience_members["domain-members:partner.org"] = {erin}
+    grants = [
+        Permission(email=ALICE, type=PermissionType.READ, entity_type=EntityType.USER),
+        Permission(external_id="domain-members:partner.org", type=PermissionType.READ, entity_type=EntityType.GROUP),
+    ]
+
+    written = await _flush_one(ws, _new_file_record("p", "root-bob"), grants, unsettled="p")
+
+    assert [r.external_record_id for r, _ in written] == ["p"], "Erin's not found says nothing of the share's own people"
+
+
+async def test_a_new_record_a_person_of_its_audience_finds_in_the_trash_is_not_written(ws: Workspace) -> None:
+    ws.world.add_group("sales@example.com", [BOB])
+    ws.world.unlistable_groups["sales@example.com"] = 403
+    ws.world.add_item("t", "t.txt", parent="root-bob", owner=BOB, perms=[discoverable("domain", domain="example.com")])
+    await ws.sync()
+    ws.world.trash("t")
+    grants = [
+        Permission(email=ALICE, type=PermissionType.READ, entity_type=EntityType.USER),
+        Permission(external_id="domain-members:example.com", type=PermissionType.READ, entity_type=EntityType.GROUP),
+        Permission(external_id="sales@example.com", type=PermissionType.READ, entity_type=EntityType.GROUP),
+    ]
+
+    written = await _flush_one(ws, _new_file_record("t", "root-bob"), grants, unsettled="t")
+
+    assert written == [], "Bob, of the domain, finds it in the trash: no for everyone, the unlisted group too"
+
+
+async def test_the_trash_seen_by_someone_an_audience_only_may_reach_is_still_a_no(ws: Workspace) -> None:
+    erin = "erin@labs.example.org"
+    ws.world.add_user(erin)
+    ws.records.active_users.append(User(id="u-erin", email=erin, is_active=True))
+    ws.world.add_item("t", "t.txt", parent="root-bob", owner=BOB, perms=[reader(erin)])
+    await ws.sync()
+    ws.world.trash("t")
+    ws.connector._audience_members["domain-members:partner.org"] = {erin}
+    grants = [
+        Permission(email=ALICE, type=PermissionType.READ, entity_type=EntityType.USER),
+        Permission(external_id="domain-members:partner.org", type=PermissionType.READ, entity_type=EntityType.GROUP),
+    ]
+
+    written = await _flush_one(ws, _new_file_record("t", "root-bob"), grants, unsettled="t")
+
+    assert written == [], "Erin finds it in the trash"
+
+
+async def test_a_reader_who_lost_the_item_is_no_evidence_for_a_later_cut_in_the_run(ws: Workspace) -> None:
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.sources.google.drive.utils.folder_filter_utils import (
+        FolderFailureRuns,
+    )
+
+    await ws.sync()
+    connector = ws.connector
+    (await connector._load_empty_list_runs())["f"] = MAX_HELD_RUNS
+    meta = {"id": "f", "owners": [{"emailAddress": "carol@example.com"}]}
+    assert await connector._proven_grants_after_held_runs("f", meta, ALICE) is not None  # Alice's read, then
+    alice = next(u for u in connector.synced_users if u.email == ALICE)
+    await connector._apply_removed_change({"fileId": "f", "removed": True}, alice, {}, FolderFailureRuns(None), "k")
+
+    proven = await connector._proven_grants_after_held_runs("f", meta, BOB)
+
+    assert ALICE not in {p.email for p in proven[0]}, "her feed said she can no longer open it"
+
+
+async def test_a_suspended_owner_gets_no_grant_from_a_cut_list(ws: Workspace) -> None:
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
+
+    carol = "carol@example.com"
+    ws.world.add_user(carol, suspended=True)
+    await ws.sync()
+    connector = ws.connector
+    (await connector._load_empty_list_runs())["f"] = MAX_HELD_RUNS
+    meta = {"id": "f", "owners": [{"emailAddress": carol}]}
+
+    proven = await connector._proven_grants_after_held_runs("f", meta, BOB)
+
+    # The status pass takes a suspended user's grants off at the start of a run; this one would come back after it.
+    assert {p.email for p in proven[0]} == {BOB}
+
+
+async def test_a_cut_list_of_a_limited_folder_gives_a_reader_who_sees_its_name_only_no_grant(ws: Workspace) -> None:
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
+
+    carol = "carol@example.com"
+    ws.world.add_user(carol)
+    # A folder: "limited access isn't available for files"
+    # (https://developers.google.com/workspace/drive/api/guides/limited-expansive-access).
+    ws.world.folder("f", "Locked", parent="root-carol", owner=carol, perms=[reader(BOB)])
+    await ws.sync()
+    ws.world._mutate("f", lambda: ws.world._bump("f", inheritedPermissionsDisabled=True))
+    ws.world.files["f"].meta["capabilities"]["canListChildren"] = False  # he sees its name, not its content
+    _empty_list_for(ws, "f", BOB, carol)
+    for _ in range(MAX_HELD_RUNS + 1):
+        await ws.sync()
+
+    assert BOB not in ws.records.perm_emails("f")
+
+
+async def test_a_real_list_that_writes_a_new_item_clears_its_empty_list_count(ws: Workspace) -> None:
+    from app.ee.permission_sync.google_drive_workspace import (
+        EMPTY_LIST_RUNS_SYNC_POINT_KEY,
+    )
+
+    dana = "dana@example.com"  # not synced: Bob, its owner, is the only one who reads it
+    ws.world.add_user(dana)
+    ws.world.add_item("f", "x.txt", parent="root-bob", owner=BOB, perms=[reader(dana)])
+    ws.world.files["f"].meta.setdefault("capabilities", {})["canShare"] = True  # its owner can share it
+    _empty_list_for(ws, "f", BOB)
+    await ws.sync()
+    assert ws.incomplete, "an owner's empty list is not an answer: the item fails"
+
+    _lists_read_again(ws)
+    await ws.sync()
+
+    assert (dana, "USER", "READ") in ws.grants("f")
+    stored = await ws.connector.drive_delta_sync_point.read_sync_point(EMPTY_LIST_RUNS_SYNC_POINT_KEY) or {}
+    assert "f" not in (stored.get("runs") or "{}"), "a real list ends the count, new item or not"
+
+
+async def test_an_empty_list_after_a_real_one_in_the_same_run_counts_from_nothing(ws: Workspace) -> None:
+    await ws.sync()
+    connector = ws.connector
+    meta = {"id": "f", "owners": [{"emailAddress": BOB}]}
+    assert await connector._proven_grants_after_held_runs("f", meta, ALICE) is None
+    await connector._forget_empty_list_runs("f")  # a reader's real list
+    assert await connector._proven_grants_after_held_runs("f", meta, "carol@example.com") is None
+    assert (await connector._load_empty_list_runs())["f"] == 1
+
+
+async def test_an_empty_permission_list_for_a_new_my_drive_item_still_grants_its_reader(ws: Workspace) -> None:
+    carol = "carol@example.com"  # not a synced user: Bob is the only one who reads it
+    ws.world.add_user(carol)
+    ws.world.add_item("f", "x.txt", parent=f"root-{carol.split('@')[0]}", owner=carol, perms=[reader(BOB)])
+    ws.world.files["f"].perm_access = "empty"
+    await ws.sync()
+    assert (BOB, "USER", "READ") in ws.grants("f"), "nothing is stored to go stale, so the reader is not shut out"
+
+
+async def test_an_empty_permission_list_for_a_shared_drive_item_still_lets_its_reader_in(ws: Workspace) -> None:
+    ws.world.add_drive("sd-1", "Team", {BOB: "reader"})
+    ws.world.add_item("g", "x.txt", parent="sd-1")
+    await ws.sync()
+    # A reader of a shared drive item is answered with no entries. With no Manager to list it, Bob, a member,
+    # reaches it from the drive, not through a grant of his own.
+    assert reaches(ws, BOB, "g")
+    assert not ws.incomplete
+
+
+async def test_a_limited_item_whose_permission_list_comes_back_empty_stops_inheriting(ws: Workspace) -> None:
+    carol = "carol@example.com"
+    ws.world.add_user(carol)
+    ws.world.add_drive("sd-1", "Team", {BOB: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1", perms=[reader(carol)])
+    # A folder: "limited access isn't available for files"
+    # (https://developers.google.com/workspace/drive/api/guides/limited-expansive-access).
+    ws.world.folder("f", "Sub", parent="dir")
+    ws.world.files["f"].perm_access = "all"
+    await ws.sync()
+    assert ws.records.records["f"].inherit_permissions is True
+
+    ws.world._mutate("f", lambda: ws.world._bump("f", inheritedPermissionsDisabled=True))
+    ws.world.files["f"].perm_access = None  # Bob, a shared drive reader, is answered with no entries
+    await ws.sync()
+
+    assert "f" in ws.records.stopped_inheriting, "known from its metadata: a limited item inherits nothing"
+    assert ws.records.records["f"].inherit_permissions is False
+    assert (carol, "USER", "READ") not in ws.grants("f"), "the folder's share no longer reaches it"
+
+
+async def test_a_limited_shared_drive_item_answered_with_an_empty_list_keeps_its_own_audience_share(ws: Workspace) -> None:
+    dana = "dana@example.com"
+    ws.world.add_user(dana)
+    # Dana, a Manager, lets the first run read the item's sharing; then she leaves and nobody can.
+    ws.world.add_drive("sd-1", "Team", {BOB: "reader", dana: "organizer"})
+    ws.world.folder("dir", "Plans", parent="sd-1", perms=[discoverable("anyone")])
+    # A folder: "limited access isn't available for files"
+    # (https://developers.google.com/workspace/drive/api/guides/limited-expansive-access).
+    ws.world.folder("f", "Sub", parent="dir", perms=[discoverable("anyone")])
+    await ws.sync()
+    assert ("workspace-members", "GROUP", "READ") in ws.grants("f")
+
+    del ws.world.drives["sd-1"]["members"][dana]
+    ws.world._mutate("f", lambda: ws.world._bump("f", inheritedPermissionsDisabled=True))
+    await ws.sync()
+
+    assert "f" in ws.records.stopped_inheriting
+    assert ("workspace-members", "GROUP", "READ") in ws.grants("f"), "its own share, though the folder has the same"
+
+
 async def test_an_unreadable_item_that_is_not_limited_keeps_inheriting(ws: Workspace) -> None:
     ws.world.add_item("f", "x.txt", parent="root-alice", owner=ALICE, perms=[discoverable("anyone")])
     await ws.sync()
@@ -3057,6 +5755,43 @@ async def test_an_unreadable_item_that_is_not_limited_keeps_inheriting(ws: Works
     ws.http.fail("GET", "/drive/v3/files/f/permissions", 500, "backendError")
     await ws.sync()
     assert "f" not in ws.records.stopped_inheriting
+
+
+def _listed_without(ws: Workspace, group_email: str) -> None:
+    """The directory's group listing leaves this group out, as a cut listing would; the group still exists."""
+    real = next(h for m, p, h in ws.http._routes if m == "GET" and p.pattern.endswith("/groups$"))
+
+    def listing(req: ApiRequest) -> object:
+        page = real(req)
+        if isinstance(page, dict):
+            page = {**page, "groups": [g for g in page.get("groups", []) if g["email"] != group_email]}
+        return page
+
+    ws.http.route("GET", r"/admin/directory/v1/groups", listing)
+
+
+async def test_a_group_whose_member_listing_answers_not_found_is_kept_while_the_directory_still_has_it(
+    ws: Workspace,
+) -> None:
+    ws.world.add_group("eng@example.com", [BOB])
+    await ws.sync()
+    assert "eng@example.com" in ws.records.user_groups
+
+    _listed_without(ws, "eng@example.com")
+    ws.world.unlistable_groups["eng@example.com"] = 404
+    await ws.sync()
+
+    assert "eng@example.com" not in ws.records.deleted_groups, "groups.get still finds it: not deleted"
+
+
+async def test_a_group_the_directory_no_longer_has_is_deleted(ws: Workspace) -> None:
+    ws.world.add_group("eng@example.com", [BOB])
+    await ws.sync()
+
+    del ws.world.groups["eng@example.com"]
+    await ws.sync()
+
+    assert "eng@example.com" in ws.records.deleted_groups
 
 
 LABS = "zed@labs.example.org"
@@ -3129,6 +5864,56 @@ async def test_google_answers_that_a_share_with_a_domain_reaches_the_other_domai
     assert ("domain-members:example.com", "GROUP", "READ") in ws.grants("f")
     assert LABS in domain_members(ws, "example.com")
     assert reach(ws) is True and reach_domains(ws) == ["example.com", "labs.example.org"]
+
+
+async def test_a_member_a_domain_share_reaches_from_another_domain_keeps_their_grant_below_a_folder_turning_limited(
+    ws: Workspace,
+) -> None:
+    two_domains(ws, reach_all=True)
+    ws.records.active_users = [*ws.records.active_users, User(id="u-labs", email=LABS, is_active=True)]
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", LABS: "reader"})
+    ws.world.folder("dir", "Plans", parent="sd-1")
+    ws.world.add_item("g", "g.txt", parent="dir", perms=[discoverable("domain", domain="example.com")])
+    await settle(ws)
+    assert reach(ws) is True and LABS in domain_members(ws, "example.com")
+    _old_style_grant(ws, "g", LABS)
+
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    await ws.sync()
+
+    # His own grant stood in for membership and goes; the share with example.com, which reaches him, stays.
+    assert ("domain-members:example.com", "GROUP", "READ") in ws.grants("g")
+    assert LABS in domain_members(ws, "example.com")
+
+
+async def test_without_a_licence_key_a_due_reach_answer_is_not_asked_and_waits(ws: Workspace) -> None:
+    two_domains(ws, reach_all=True)
+    await settle(ws)
+    age(ws)  # due to be asked again
+    before = json.dumps(_reach_state(ws, "example.com"), sort_keys=True)
+    ws.records.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed
+    since = len(ws.http.requests)
+
+    await ws.sync()
+
+    assert not [r.path for r in ws.http.requests[since:] if r.path.endswith("/permissions")], "no sharing read"
+    assert json.dumps(_reach_state(ws, "example.com"), sort_keys=True) == before, "kept for a licensed run"
+    assert LABS in domain_members(ws, "example.com"), "the stored yes still reaches labs"
+    # What "can anyone else open it" asks: without the stored yes, labs would be a definite "nobody".
+    assert LABS.lower() in ws.connector._audience_people("domain-members:example.com")[1]
+
+
+async def test_a_licence_that_cannot_be_read_does_not_rewrite_the_domain_groups(ws: Workspace) -> None:
+    two_domains(ws, reach_all=True)
+    await settle(ws)
+    assert LABS in domain_members(ws, "example.com")
+    ws.records.skips_permission_writes = AsyncMock(side_effect=RuntimeError("licence unreadable"))
+
+    # Not taken as "reaches its own domain only": the write fails, and the stored groups and in-run members stand.
+    with pytest.raises(RuntimeError):
+        await ws.connector._write_audience_groups()
+    assert LABS in domain_members(ws, "example.com")
+    assert LABS.lower() in ws.connector._audience_people("domain-members:example.com")[1]
 
 
 async def test_google_answers_that_a_share_with_a_domain_reaches_its_own_people_only(ws: Workspace) -> None:
@@ -4387,7 +7172,7 @@ async def _runner_full_sync(ws: Workspace, *, delete_sync_points: bool) -> set[s
     """A full sync the runner starts: it may delete every sync point first, and once the run ends unlinks the
     records it neither wrote nor noted kept. Returns those it unlinked."""
     if delete_sync_points:
-        ws.sync_points.sync_points.clear()
+        ws.sync_points.prepare_full_sync()
     else:
         _read_everything_in_full_next_run(ws)
     ws.records.begin_full_sync_run(CONNECTOR_ID)
@@ -4406,6 +7191,601 @@ async def test_a_runner_full_sync_keeps_an_audience_file_no_listing_shows_linked
     unlinked = await _runner_full_sync(ws, delete_sync_points=True)
     assert ws.records.records["g1"].id not in unlinked
     assert ("workspace-members", "GROUP", "READ") in ws.grants("g1")
+
+
+@pytest.mark.parametrize("case", ["asked", "no_limit", "unlicensed", "nobody_answers", "in_a_members_drive"])
+async def test_a_limited_connector_asks_who_opens_an_audience_file_no_listing_shows(ws: Workspace, case: str) -> None:
+    """Nothing will read its sharing again, so without this the access limit could never lift."""
+    _audience_file_bob_loses(ws)
+    # Everyone the audience holds is synced, so everyone can be asked.
+    ws.records.active_users = [*ws.records.active_users, User(id="u-admin", email=ADMIN, is_active=True)]
+    await ws.sync()
+    ws.world.unshare("g1", BOB)
+    await ws.sync()
+    ws.records.access_limit = None if case == "no_limit" else "CREATOR"
+    if case == "unlicensed":
+        ws.records.skips_permission_writes = AsyncMock(return_value=True)
+    if case == "nobody_answers":
+        ws.http.fail("GET", "/drive/v3/files/g1", 500, "backendError")
+    connector = await ws.connector_()
+    if case == "in_a_members_drive":
+        ws.records.records["g1"].external_record_group_id = "sd"
+        connector._synced_drive_ids, connector._drive_has_member_cache = {"sd"}, {"sd": True}
+    connector.synced_users = connector.synced_users or ws.connector.synced_users
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+
+    await connector._keep_records_no_listing_may_show()
+
+    kept = ws.records.records["g1"].id
+    assert kept in ws.records.full_sync_seen, "linked whatever the answer"
+    assert ws.records.settled_records == ({kept} if case == "asked" else set())
+    assert ("workspace-members", "GROUP", "READ") in ws.grants("g1"), "its audience opens it"
+
+
+async def _limited_full_sync_drops_the_audience(ws: Workspace) -> None:
+    """The admin is in the directory and not synced, so the audience's grant gives way to the people who open g1."""
+    ws.records.access_limit = "CREATOR"
+    kept = ws.records.records["g1"].id
+    unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+    assert "g1" in ws.records.records and kept not in unlinked, "people can still open it"
+    assert kept in ws.records.settled_records
+    assert ALICE in ws.records.perm_emails("g1") and "GROUP" not in {g[1] for g in ws.grants("g1")}
+
+
+async def _audience_file_settled(ws: Workspace) -> None:
+    _audience_file_bob_loses(ws)
+    await ws.sync()
+    ws.world.unshare("g1", BOB)
+    await ws.sync()
+    await _limited_full_sync_drops_the_audience(ws)
+
+
+@pytest.mark.parametrize("limited", [True, False])
+async def test_a_file_settled_by_asking_outlives_the_next_full_syncs(ws: Workspace, limited: bool) -> None:
+    """No listing names it and no audience group is left on it: only the people granted it tell that it exists."""
+    await _audience_file_settled(ws)
+    ws.records.access_limit = "CREATOR" if limited else None
+    for _ in range(2):
+        unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+        assert "g1" in ws.records.records and ws.records.records["g1"].id not in unlinked
+        assert ALICE in ws.records.perm_emails("g1")
+
+
+async def test_an_ordinary_full_sync_keeps_a_file_settled_by_asking(ws: Workspace) -> None:
+    await _audience_file_settled(ws)
+    _read_everything_in_full_next_run(ws)
+    await ws.sync()
+    assert "g1" in ws.records.records
+
+
+@pytest.mark.parametrize("limited", [True, False])
+@pytest.mark.parametrize("gone", ["deleted", "unshared", "trashed"])
+async def test_a_file_settled_by_asking_goes_when_nobody_can_open_it(ws: Workspace, gone: str, limited: bool) -> None:
+    await _audience_file_settled(ws)
+    if gone == "deleted":
+        ws.world.delete("g1")
+    elif gone == "trashed":
+        ws.world.trash("g1")
+    else:
+        ws.world.files["g1"].perms = []
+    ws.records.access_limit = "CREATOR" if limited else None
+    await _runner_full_sync(ws, delete_sync_points=True)
+    assert "g1" not in ws.records.records
+
+
+@pytest.mark.parametrize(("status", "reason"), [(500, "backendError"), (403, "driveServiceDisabled")])
+async def test_a_settled_file_nobody_answers_for_is_kept_and_holds_the_limit(ws: Workspace, status: int, reason: str) -> None:
+    await _audience_file_settled(ws)
+    before = ws.grants("g1")
+    ws.records.settled_records.clear()
+    ws.http.fail("GET", "/drive/v3/files/g1", status, reason)
+
+    unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+
+    assert "g1" in ws.records.records and ws.records.records["g1"].id not in unlinked
+    assert ws.grants("g1") == before
+    assert ws.records.records["g1"].id not in ws.records.settled_records, "so its stored grants hold the access limit"
+
+
+@pytest.mark.parametrize("limited", [True, False])
+@pytest.mark.parametrize("other", ["opens", "refused", "rate_limited"])
+async def test_one_holders_not_found_speaks_for_that_holder_alone(ws: Workspace, other: str, limited: bool) -> None:
+    await _audience_file_settled(ws)
+    before = ws.grants("g1")
+    assert {ALICE, BOB} <= ws.records.perm_emails("g1")
+    ws.http.fail("GET", "/drive/v3/files/g1", 404, "notFound", when=lambda r: r.identity == BOB)
+    if other != "opens":
+        reason = {"refused": "insufficientFilePermissions", "rate_limited": "userRateLimitExceeded"}[other]
+        ws.http.fail("GET", "/drive/v3/files/g1", 403, reason, when=lambda r: r.identity != BOB)
+    ws.records.access_limit = "CREATOR" if limited else None
+    ws.records.settled_records.clear()
+
+    unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+
+    record = ws.records.records["g1"]
+    assert record.id not in unlinked
+    assert ws.grants("g1") == {g for g in before if g[0] != BOB}, "whatever Drive says of anyone else"
+    assert (record.id in ws.records.settled_records) is (limited and other == "opens")
+
+
+async def test_a_holder_who_cannot_open_a_file_loses_it_while_a_groups_people_are_unknown(ws: Workspace) -> None:
+    _file_shared_with_sales(ws, [TEN[0]])
+    record = await _stored_with_only(ws, BOB)
+    ws.connector._synced_group_members = AsyncMock(return_value=None)
+    ws.connector._group_people = {SALES: None}
+    ws.http.fail("GET", "/drive/v3/files/g1", 404, "notFound")
+
+    assert await ws.connector._still_open_by_asking(record) is None, "the file stays, not confirmed"
+
+    assert ws.grants("g1") == {(SALES, "GROUP", "READ")}
+
+
+async def test_a_settled_file_is_kept_unasked_without_a_licence_and_settled_with_one(ws: Workspace) -> None:
+    await _audience_file_settled(ws)
+    before, record = ws.grants("g1"), ws.records.records["g1"]
+    ws.http.fail("GET", "/drive/v3/files/g1", 404, "notFound", when=lambda r: r.identity == BOB)
+    licensed = ws.records.skips_permission_writes
+    ws.records.skips_permission_writes = AsyncMock(return_value=True)
+    ws.records.settled_records.clear()
+    ws.http.requests.clear()
+    for _ in range(2):
+        unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+        assert "g1" in ws.records.records and record.id not in unlinked
+        assert ws.grants("g1") == before and record.id not in ws.records.settled_records
+    assert not [r for r in ws.http.requests if r.path == "/drive/v3/files/g1"]
+
+    ws.records.skips_permission_writes = licensed
+    await _runner_full_sync(ws, delete_sync_points=True)
+    assert ws.grants("g1") == {g for g in before if g[0] != BOB} and record.id in ws.records.settled_records
+
+
+@pytest.mark.parametrize("listed", [True, False])
+async def test_only_an_owners_listing_read_to_its_end_answers_for_their_file(ws: Workspace, listed: bool) -> None:
+    _audience_file_bob_loses(ws)
+    ws.world.add_item("mine", "mine.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
+    await ws.sync()
+    assert ALICE in ws.connector._listed_to_end
+    ws.connector._listed_to_end = {ALICE} if listed else {BOB}
+    assert await ws.connector._only_asking_shows(ws.records.records["mine"]) is not listed
+
+
+@pytest.mark.parametrize(("status", "reason"), [(429, "rateLimitExceeded"), (403, "userRateLimitExceeded")])
+async def test_a_rate_limit_ends_the_asking_for_the_run(ws: Workspace, status: int, reason: str) -> None:
+    """The files left are neither asked about nor removed, the sync goes on, and a later full sync asks about them."""
+    _audience_file_bob_loses(ws)
+    many = [f"g{i}" for i in range(2, 30)]
+    for name in many:
+        ws.world.add_item(name, f"{name}.txt", parent="sd-3", perms=[{"type": "user", "role": "writer", "emailAddress": BOB}, discoverable("anyone")])
+        ws.world.files[name].perm_access = "all"
+    await ws.sync()
+    for name in ("g1", *many):
+        ws.world.unshare(name, BOB)
+    await ws.sync()
+    await _limited_full_sync_drops_the_audience(ws)
+    before = {name: ws.grants(name) for name in ("g1", *many)}
+    ws.records.settled_records.clear()
+    asked = r"/drive/v3/files/g\d+"
+    ws.http.fail("GET", asked, status, reason)
+    ws.http.requests.clear()
+
+    unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+
+    assert not unlinked & {ws.records.records[name].id for name in before}
+    assert {name: ws.grants(name) for name in before} == before
+    assert not {ws.records.records[name].id for name in before} & ws.records.settled_records
+    assert len({r.path for r in ws.http.requests if re.fullmatch(asked, r.path)}) == 1, "no other file is asked about"
+
+    ws.http.clear_faults()
+    ws.world.delete("g2")
+    await _runner_full_sync(ws, delete_sync_points=True)
+    assert "g2" not in ws.records.records and set(before) - {"g2"} <= set(ws.records.records)
+    assert ws.records.records["g3"].id in ws.records.settled_records
+
+
+@pytest.mark.parametrize("page_size", [3, 500])
+async def test_each_full_sync_starts_asking_at_another_file(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch, page_size: int
+) -> None:
+    """With three files answered before the rate limit, all eight are asked over a few syncs, not the same three."""
+    from app.connectors.sources.google.drive.team import connector as connector_module
+
+    monkeypatch.setattr(connector_module.drive_full_sync_reconciler, "RECONCILE_PAGE_SIZE", page_size)
+    _audience_file_bob_loses(ws)
+    files = [f"g{i}" for i in range(1, 9)]
+    for name in files[1:]:
+        ws.world.add_item(name, f"{name}.txt", parent="sd-3", perms=[{"type": "user", "role": "writer", "emailAddress": BOB}, discoverable("anyone")])
+        ws.world.files[name].perm_access = "all"
+    await ws.sync()
+    for name in files:
+        ws.world.unshare(name, BOB)
+    await ws.sync()
+    await _limited_full_sync_drops_the_audience(ws)
+    ids = {ws.records.records[name].id for name in files}
+    ws.records.settled_records.clear()
+
+    answered: set[str] = set()
+
+    def past_the_quota(request: Any) -> bool:  # noqa: ANN401
+        if len(answered) < 3:
+            answered.add(request.path)
+        return request.path not in answered
+
+    ws.http.fail("GET", r"/drive/v3/files/g\d+", 429, "rateLimitExceeded", when=past_the_quota)
+    for start in (sorted(ids)[1], sorted(ids)[4], sorted(ids)[7]):
+        monkeypatch.setattr(connector_module, "_random_record_id", lambda start=start: start, raising=False)
+        answered.clear()
+        unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+        assert len(answered) == 3 and not unlinked & ids
+    assert ids <= ws.records.settled_records
+
+
+@pytest.mark.parametrize("start", ["", "0", "r3", "r4", "zzzz"])
+@pytest.mark.parametrize("page_size", [1, 2, 7, 8])
+async def test_every_stored_record_is_paged_once_wherever_a_run_starts(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch, start: str, page_size: int
+) -> None:
+    from app.connectors.sources.google.drive.team import connector as connector_module
+
+    monkeypatch.setattr(connector_module.drive_full_sync_reconciler, "RECONCILE_PAGE_SIZE", page_size)
+    monkeypatch.setattr(connector_module, "_random_record_id", lambda: start)
+    stored = [SimpleNamespace(id=f"r{i}") for i in range(7)]
+
+    async def page(*_: object, limit: int, after_key: str | None, **__: object) -> list[Any]:
+        return [r for r in stored if not after_key or r.id > after_key][:limit]
+
+    connector = await ws.connector_()
+    connector.data_entities_processor.get_records_by_status = page
+    seen = [r.id async for p in connector._stored_pages_from_anywhere() for r in p]
+    assert sorted(seen) == [r.id for r in stored]
+
+
+async def test_a_run_whose_listing_stopped_removes_and_unlinks_nothing(ws: Workspace) -> None:
+    await _audience_file_settled(ws)
+    before = ws.grants("g1")
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: r.identity == ALICE)
+    assert await _runner_full_sync_with_failures(ws) == set()
+    assert ws.incomplete and "a" in ws.records.records
+    assert "g1" in ws.records.records and ws.grants("g1") == before
+
+
+async def test_an_audience_file_everyone_is_refused_keeps_its_grants_and_holds_the_limit(ws: Workspace) -> None:
+    """A refusal is no "gone": without grants the cleanup would take the file for deleted."""
+    _audience_file_bob_loses(ws)
+    await ws.sync()
+    ws.world.unshare("g1", BOB)
+    await ws.sync()
+    ws.records.access_limit = "CREATOR"
+    ws.http.fail("GET", "/drive/v3/files/g1", 403, "driveServiceDisabled")
+
+    unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+
+    assert "g1" in ws.records.records and ws.records.records["g1"].id not in unlinked
+    assert ("workspace-members", "GROUP", "READ") in ws.grants("g1")
+    assert ws.records.records["g1"].id not in ws.records.settled_records
+
+
+async def test_an_unseen_file_in_a_synced_owners_drive_is_removed_without_asking(ws: Workspace) -> None:
+    """Its owner's listing is the answer, so a cleanup costs no call per file."""
+    _audience_file_bob_loses(ws)
+    ws.world.add_item("mine", "mine.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
+    await ws.sync()
+    ws.world.delete("mine")
+    ws.http.requests.clear()
+    await _runner_full_sync(ws, delete_sync_points=True)
+    assert "mine" not in ws.records.records
+    assert not [r for r in ws.http.requests if r.path == "/drive/v3/files/mine"]
+
+
+async def test_a_file_settled_while_someone_listed_it_outlives_their_access(ws: Workspace) -> None:
+    """A suspended owner's file Bob lists and cannot read the sharing of: the audience's grant gives way to those who
+    open it, and once Bob loses it no listing names it."""
+    owner = "olga@example.com"
+    ws.world.add_user(owner)
+    ws.records.active_users = [*ws.records.active_users, User(id="u-olga", email=owner, is_active=True)]
+    for name in ("a", "b", "c", "d", "e"):
+        ws.world.add_item(name, f"{name}.txt", parent="root-alice", owner=ALICE)
+    ws.world.add_item("g1", "brief.txt", parent=f"root-{owner.split('@')[0]}", owner=owner, perms=[reader(BOB), discoverable("anyone")])
+    ws.world.files["g1"].perm_access = "sharers"
+    await ws.sync()
+    assert ("workspace-members", "GROUP", "READ") in ws.grants("g1")
+    ws.world.users[owner].suspended = True
+    ws.records.active_users = [u for u in ws.records.active_users if u.email != owner]
+    await _limited_full_sync_drops_the_audience(ws)
+
+    ws.world.unshare("g1", BOB)
+    for _ in range(2):
+        unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+        assert "g1" in ws.records.records and ws.records.records["g1"].id not in unlinked
+        assert ALICE in ws.records.perm_emails("g1")
+
+
+def _file_shared_with_sales(ws: Workspace, people: list[str], *more: dict[str, Any], outside: tuple[str, ...] = ()) -> None:
+    """A file in a shared drive no synced user is in, shared with Bob and a group of ``people`` and ``outside``, who are
+    not in the directory."""
+    for email in people:
+        ws.world.add_user(email)
+    ws.records.active_users = [*ws.records.active_users, *(User(id=f"u-{e}", email=e, is_active=True) for e in (*people, *outside))]
+    ws.world.add_group(SALES, [*people, *outside])
+    ws.world.add_drive("sd-3", "Contractors", {"ghost@example.com": "organizer"})
+    ws.world.add_item("g1", "brief.txt", parent="sd-3", perms=[
+        {"type": "user", "role": "writer", "emailAddress": BOB},
+        {"type": "group", "role": "reader", "emailAddress": SALES}, *more,
+    ])
+    ws.world.files["g1"].perm_access = "all"
+
+
+async def _stored_with_only(ws: Workspace, *people: str) -> Any:  # noqa: ANN401
+    """Sync, then leave ``people`` the only ones with a grant of their own (listing the item gives each reader one)."""
+    await ws.sync()
+    record = ws.records.records["g1"]
+    for email in ws.records.perm_emails("g1") - set(people):
+        await ws.records.delete_permission_from_record(record.id, email)
+    assert (SALES, "GROUP", "READ") in ws.grants("g1")
+    return record
+
+
+SALES = "sales@example.com"
+TEN = [f"m{i}@example.com" for i in range(10)]
+
+
+async def test_a_group_replaced_by_shares_to_most_of_its_people_loses_its_grant(ws: Workspace) -> None:
+    """Nine of ten open the item, so a few of them asked would not have shown that the group no longer grants it."""
+    _file_shared_with_sales(ws, TEN)
+    record = await _stored_with_only(ws, BOB)
+    ws.world.files["g1"].perms = [
+        {"type": "user", "role": "writer", "emailAddress": BOB}, *(reader(e) for e in TEN[:9]),
+    ]
+
+    await ws.connector._settle_stored_grants(record)
+
+    assert ws.grants("g1") == {(BOB, "USER", "WRITE"), *((e, "USER", "READ") for e in TEN[:9])}
+
+
+async def test_a_group_everyone_in_opens_the_item_keeps_its_grant(ws: Workspace) -> None:
+    others = "others@example.com"
+    ws.world.add_group(others, TEN[2:])
+    _file_shared_with_sales(ws, TEN, {"type": "group", "role": "reader", "emailAddress": others})
+    record = await _stored_with_only(ws, BOB, TEN[0])
+
+    await ws.connector._settle_stored_grants(record)
+
+    assert ws.grants("g1") == {
+        (BOB, "USER", "WRITE"), (TEN[0], "USER", "READ"), (SALES, "GROUP", "READ"), (others, "GROUP", "READ"),
+    }, "nobody needs a grant of their own beside the group's"
+
+
+@pytest.mark.parametrize("why", ["not_in_the_directory", "refused", "drive_is_off", "cannot_be_signed_in_as", "group_not_listed"])
+async def test_a_group_with_a_person_who_cannot_be_asked_loses_its_grant(ws: Workspace, why: str) -> None:
+    """The people of the group who open the item keep it, each by a grant of their own; the one not asked does not."""
+    asked, other = TEN[0], TEN[1]
+    outside = why == "not_in_the_directory"
+    _file_shared_with_sales(ws, [asked] if outside else [asked, other], outside=(other,) if outside else ())
+    record = await _stored_with_only(ws, BOB)
+    if reason := {"refused": "insufficientFilePermissions", "drive_is_off": "driveServiceDisabled"}.get(why):
+        ws.http.fail("GET", "/drive/v3/files/g1", 403, reason, when=lambda r: r.identity == other)
+    if why == "cannot_be_signed_in_as":
+        real = ws.connector._build_user_drive_data_source
+
+        async def build(user: Any) -> Any:  # noqa: ANN401
+            if user.email == other:
+                raise RefreshError("invalid_grant: Invalid email or User ID", {
+                    "error": "invalid_grant", "error_description": "Invalid email or User ID"})
+            return await real(user)
+
+        ws.connector._holder_sources = {}
+        ws.connector._build_user_drive_data_source = build
+    if why == "group_not_listed":
+        ws.connector._synced_group_members = AsyncMock(return_value=None)
+        ws.connector._group_people = {SALES: None}
+
+    await ws.connector._settle_stored_grants(record)
+
+    kept = {(BOB, "USER", "WRITE")}
+    assert ws.grants("g1") == (kept if why == "group_not_listed" else kept | {(asked, "USER", "READ")})
+
+
+async def test_a_group_whose_share_became_a_share_to_its_one_synced_person_loses_its_grant(ws: Workspace) -> None:
+    """The other is a contractor with an account here, whom Drive cannot be asked as."""
+    _file_shared_with_sales(ws, [TEN[0]], outside=("contractor@partner.org",))
+    record = await _stored_with_only(ws, BOB)
+    ws.world.files["g1"].perms = [{"type": "user", "role": "writer", "emailAddress": BOB}, reader(TEN[0])]
+
+    await ws.connector._settle_stored_grants(record)
+
+    assert ws.grants("g1") == {(BOB, "USER", "WRITE"), (TEN[0], "USER", "READ")}
+
+
+@pytest.mark.parametrize(("status", "reason"), [(500, "backendError"), (403, "userRateLimitExceeded")])
+async def test_a_check_that_fails_changes_nothing(ws: Workspace, status: int, reason: str) -> None:
+    """An error at the source says nothing about the person: all stays, and the item is asked about again."""
+    _file_shared_with_sales(ws, TEN)
+    record = await _stored_with_only(ws, BOB)
+    before = ws.grants("g1")
+    ws.http.fail("GET", "/drive/v3/files/g1", status, reason, when=lambda r: r.identity == TEN[4])
+
+    with pytest.raises(HttpError):
+        await ws.connector._settle_stored_grants(record)
+
+    assert ws.grants("g1") == before
+
+
+@pytest.mark.parametrize("holder", ["outside", "inactive", "account", "account_opens", "cannot_open"])
+async def test_a_persons_own_grant_stays_only_when_they_open_the_item(ws: Workspace, holder: str) -> None:
+    email = {"outside": "ext@partner.org", "account": "ext@partner.org", "inactive": "left@example.com"}.get(holder, TEN[0])
+    _file_shared_with_sales(ws, [TEN[0], TEN[1]])
+    record = await _stored_with_only(ws, BOB)
+    await ws.records.add_permission_to_record(record, [Permission(email=email, type=PermissionType.WRITE, entity_type=EntityType.USER)])
+    ws.world.files["g1"].perms = [
+        {"type": "user", "role": "writer", "emailAddress": BOB}, *([reader(email)] if holder == "account_opens" else []),
+    ]
+    if holder == "inactive":
+        ws.records.inactive_users = [User(id="u-left", email=email, is_active=False)]
+    if holder.startswith("account"):
+        ws.records.account_grants = {("g1", email)}
+
+    await ws.connector._settle_stored_grants(record)
+
+    assert ws.grants("g1") == {(BOB, "USER", "WRITE")} | ({(email, "USER", "READ")} if holder == "account_opens" else set())
+
+
+async def test_someone_who_only_inherits_the_item_is_not_taken_for_a_holder(ws: Workspace) -> None:
+    _file_shared_with_sales(ws, [TEN[0]])
+    record = await _stored_with_only(ws, BOB)
+    record.inherit_permissions = True
+    ws.records.inactive_users = [User(id="u-left", email="left@example.com", is_active=False)]
+    ws.records.record_group_permissions[record.external_record_group_id] = [
+        Permission(email="left@example.com", type=PermissionType.READ, entity_type=EntityType.USER)]
+
+    await ws.connector._settle_stored_grants(record)
+
+    assert ws.grants("g1") == {(BOB, "USER", "WRITE"), (SALES, "GROUP", "READ")}, "what it inherits is judged apart"
+
+
+@pytest.mark.parametrize("own", ["opens", "refused", "not_found", "others_unasked"])
+async def test_an_audience_keeps_its_grant_only_when_all_it_reaches_open_the_item(ws: Workspace, own: str) -> None:
+    ws.world.other_domains = {"labs.example.org": []}
+    ws.world.add_user(LABS)
+    ws.records.active_users = [*ws.records.active_users, User(id="u-labs", email=LABS, is_active=True)]
+    _audience_file_in_an_unwalked_drive(ws, discoverable("domain", domain="labs.example.org"))
+    await ws.sync()
+    record = ws.records.records["g1"]
+    if own in ("not_found", "refused"):
+        ws.world.files["g1"].perms = [{"type": "user", "role": "writer", "emailAddress": BOB}]
+    if own == "refused":
+        ws.http.fail("GET", "/drive/v3/files/g1", 403, "insufficientFilePermissions", when=lambda r: r.identity == LABS)
+    ws.connector._audience_members = {
+        "domain-members:labs.example.org": {"someone@else.example"} if own == "others_unasked" else set()}
+
+    await ws.connector._settle_stored_grants(record)
+
+    audience = {g for g in ws.grants("g1") if g[1] == "GROUP"}
+    assert audience == ({("domain-members:labs.example.org", "GROUP", "READ")} if own == "opens" else set())
+    # With the audience's grant kept she needs none of her own.
+    assert (LABS in ws.records.perm_emails("g1")) is (own == "others_unasked")
+
+
+@pytest.mark.parametrize("limited", [True, False])
+async def test_a_limited_full_sync_settles_an_item_nobody_can_reread(ws: Workspace, limited: bool) -> None:
+    """Carol, who could read the sharing, lost the folder. While the connector is limited everyone is asked."""
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    ws.world.groups[ENG]["members"].append("contractor@partner.org")
+    ws.records.active_users.append(User(id="u-contractor", email="contractor@partner.org", is_active=True))
+    await ws.sync()
+    ws.world.unshare("dir", CAROL)
+    ws.records.access_limit = "CREATOR" if limited else None
+    ws.sync_points.sync_points.clear()
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+    await ws.sync()
+
+    assert ((ENG, "GROUP", "READ") in ws.grants("doc")) is not limited, "the contractor could not be asked"
+    assert {BOB, DANA} <= ws.records.perm_emails("doc"), "each opens it"
+    assert CAROL not in ws.records.perm_emails("doc")
+    assert (ws.records.records["doc"].id in ws.records.settled_records) is limited
+
+
+async def _limited_full_sync_with_carol_first(ws: Workspace) -> None:
+    """Carol reads the doc's sharing first; Bob lists the doc after her and cannot read it. A contractor in the group
+    cannot be asked."""
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    ws.world.groups[ENG]["members"].append("contractor@partner.org")
+    ws.records.active_users.append(User(id="u-contractor", email="contractor@partner.org", is_active=True))
+    await ws.sync()
+    ws.records.access_limit = "CREATOR"
+    ws.sync_points.sync_points.clear()
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+    ws.records.metadata_updates.clear()
+    users_to_sync = ws.connector._get_users_to_sync
+
+    async def carol_first(users: list[Any]) -> list[Any]:
+        return sorted(await users_to_sync(users), key=lambda u: u.email != CAROL)
+
+    ws.connector._get_users_to_sync = carol_first
+    await ws.sync()
+    assert "doc" in {r.external_record_id for r in ws.records.metadata_updates}, "Bob wrote it without its sharing"
+
+
+async def test_a_sharing_list_read_this_run_is_not_replaced_by_asking(ws: Workspace) -> None:
+    """The group Drive just named keeps its grant though one of its people cannot be asked."""
+    await _limited_full_sync_with_carol_first(ws)
+
+    assert (ENG, "GROUP", "READ") in ws.grants("doc")
+    assert {CAROL, BOB} <= ws.records.perm_emails("doc")
+
+
+async def test_a_sharing_list_read_but_not_stored_does_not_count_as_read(ws: Workspace) -> None:
+    store = ws.records.on_updated_record_permissions
+
+    async def fails_for_the_doc(record: Any, permissions: list[Any]) -> None:  # noqa: ANN401
+        if record.external_record_id == "doc":
+            raise RuntimeError("database unavailable")
+        await store(record, permissions)
+
+    ws.records.on_updated_record_permissions = fails_for_the_doc
+    await _limited_full_sync_with_carol_first(ws)
+
+    assert ws.records.records["doc"].id not in ws.records.settled_records, "so its stored grants hold the access limit"
+    assert not ws.connector.full_sync_coverage().complete
+
+
+async def _runner_full_sync_with_failures(ws: Workspace) -> set[str]:
+    """A full sync the runner starts from no sync points, ended as the runner ends it: a run that returns, or fails
+    with IncompleteSyncError, has what it did not see unlinked when its coverage is complete; any other failure
+    unlinks nothing. Returns the records it unlinked."""
+    ws.sync_points.sync_points.clear()
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+    connector = await ws.connector_()
+    try:
+        await connector.run_sync()
+        ws.incomplete = False
+    except IncompleteSyncError:
+        ws.incomplete = True
+    except DriveSyncIncomplete:
+        ws.incomplete = True
+        ws.records.full_sync_seen = None
+        return set()
+    if not connector.full_sync_coverage().complete:
+        ws.records.full_sync_seen = None
+        return set()
+    return ws.records.unlink_missed_by_full_sync()
+
+
+async def test_a_full_sync_with_one_unreadable_item_still_unlinks_what_is_gone(ws: Workspace) -> None:
+    ws.world.add_item("a1", "good.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
+    ws.world.add_item("a2", "bad.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
+    ws.world.add_item("a3", "gone.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
+    await ws.sync()
+    assert (BOB, "USER", "READ") in ws.grants("a3")
+    ws.world.delete("a3")
+    ws.world.files["a2"].meta["modifiedTime"] = "garbage"
+
+    unlinked = await _runner_full_sync_with_failures(ws)
+
+    assert ws.incomplete, "the item it could not read is reported and read again"
+    assert ws.records.records["a3"].id in unlinked, "a file no listing shows any more loses its grants"
+    assert ws.grants("a3") == set()
+    assert ws.records.records["a2"].id not in unlinked, "the unreadable item keeps its stored grants"
+    assert (BOB, "USER", "READ") in ws.grants("a2")
+
+
+async def test_a_full_sync_whose_failed_item_cannot_be_looked_up_unlinks_nothing(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws.world.add_item("a2", "bad.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
+    ws.world.add_item("a3", "gone.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
+    await ws.sync()
+    ws.world.delete("a3")
+    ws.world.files["a2"].meta["modifiedTime"] = "garbage"
+    lookup = ws.records.get_record_by_external_id
+
+    async def a2_lookup_fails(connector_id: str, external_record_id: str, **kwargs: object) -> object:
+        if external_record_id == "a2" and kwargs.get("raise_on_error"):
+            raise RuntimeError("database unavailable")
+        return await lookup(connector_id, external_record_id, **kwargs)
+
+    monkeypatch.setattr(ws.records, "get_record_by_external_id", a2_lookup_fails)
+
+    assert await _runner_full_sync_with_failures(ws) == set()
+    assert (BOB, "USER", "READ") in ws.grants("a3"), "which records to keep is unknown, so nothing is unlinked"
 
 
 async def test_a_runner_full_sync_keeps_a_file_on_an_undecided_list_linked(ws: Workspace) -> None:
@@ -4608,3 +7988,24 @@ async def test_a_parked_shared_drive_file_its_members_refuse_stays_undecided(ws:
     ws.http.fail("GET", "/drive/v3/files/f5", 403, "driveServiceDisabled", when=lambda r: r.identity != BOB)
     await ws.sync()
     assert "f5" in ws.records.records and _undecided_file_ids(ws) == {"f5"}
+
+
+async def test_a_run_writes_its_grants_then_the_collaborators_memberships_then_reaps(ws: Workspace) -> None:
+    """Drive writes a run's permissions (step 5), then the external collaborators' memberships (step 7), then reaps (step 8): no grant of
+    the run is written after its reaper, so none can wait behind the reaper's second pass. (A reindex cannot either: it commits only while
+    no sync of the connector runs or has started, unless_synced_since.)"""
+    outsider = "outsider@other.org"
+    ws.world.add_item("shared", "plan.txt", parent="root-alice", owner=ALICE, perms=[{"type": "user", "role": "reader", "emailAddress": outsider}])
+    order: list[str] = []
+    rec = ws.records
+    for name, label in (("on_new_records", "grants"), ("on_updated_record_permissions", "grants"), ("on_external_app_users", "membership"),
+                        ("reap_external_app_users", "reap")):
+        real = getattr(rec, name)
+
+        async def step(*a: object, _real: Any = real, _label: str = label, **k: object) -> Any:  # noqa: ANN401
+            order.append(_label)
+            return await _real(*a, **k)
+        setattr(rec, name, step)
+    await ws.sync()
+    assert outsider in rec.external_app_users
+    assert "grants" in order and order.index("membership") > max(i for i, s in enumerate(order) if s == "grants") and order[-1] == "reap"

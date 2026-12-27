@@ -6,6 +6,7 @@ import { Badge, Box, Button, Callout, Dialog, Flex, IconButton, Separator, Text,
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { isProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { McpServersApi } from '../../../workspace/mcp-servers/api';
 import {
   buildMultiEnvAuthPayload,
@@ -25,9 +26,11 @@ import {
   toolsetDialogPrimaryActionsStyle,
 } from './toolset-config-dialog-styles';
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
+import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
+/** The server's reason when it wrote one for a reader; never our own code's error text or a stack-trace line. */
 function extractErrorDetail(e: unknown): string | undefined {
-  return isProcessedError(e) ? e.message : e instanceof Error ? e.message : undefined;
+  return (isProcessedError(e) && getUserFacingErrorMessage(e, '')) || undefined;
 }
 
 export interface McpCredentialsDialogProps {
@@ -226,6 +229,14 @@ export function McpCredentialsDialog({
                 </Callout.Text>
               </Callout.Root>
             ) : null}
+            {isAgentScoped && !isNoneMode ? (
+              <Callout.Root color="amber" variant="surface" size="1" mb="3">
+                <Callout.Icon>
+                  <MaterialIcon name="warning" size={18} />
+                </Callout.Icon>
+                <Callout.Text size="1">{t('agentBuilder.agentCredentialPersonalSignInWarning')}</Callout.Text>
+              </Callout.Root>
+            ) : null}
 
             {error ? (
               <Callout.Root color="red" variant="surface" size="1" mb="3">
@@ -254,9 +265,8 @@ export function McpCredentialsDialog({
                     <Text size="2" weight="medium" mb="2" style={{ color: 'var(--slate-12)', display: 'block' }}>
                       {t('workspace.mcpServers.form.headerValue', { headerName: instance.headerName || 'Authorization' })}
                     </Text>
-                    <TextField.Root
+                    <SecretTextField
                       size="2"
-                      type="password"
                       value={headerValue}
                       onChange={(e) => setHeaderValue(e.target.value)}
                       disabled={busy}
@@ -270,9 +280,9 @@ export function McpCredentialsDialog({
                         {envKey}
                         {!requiredEnv.includes(envKey) ? ' (optional)' : ''}
                       </Text>
-                      <TextField.Root
+                      <SecretTextField
                         size="2"
-                        type={isSecretFieldName(envKey) ? 'password' : 'text'}
+                        masked={isSecretFieldName(envKey)}
                         value={envValues[envKey] ?? ''}
                         onChange={(e) => setEnvValues((prev) => ({ ...prev, [envKey]: e.target.value }))}
                         disabled={busy}
@@ -285,9 +295,8 @@ export function McpCredentialsDialog({
                     <Text size="2" weight="medium" mb="2" style={{ color: 'var(--slate-12)', display: 'block' }}>
                       {t('workspace.mcpServers.form.apiToken')}
                     </Text>
-                    <TextField.Root
+                    <SecretTextField
                       size="2"
-                      type="password"
                       value={apiToken}
                       onChange={(e) => setApiToken(e.target.value)}
                       disabled={busy}
@@ -363,7 +372,7 @@ export function McpCredentialsDialog({
                   </Flex>
                 )}
                 <Box style={{ flexShrink: 0, marginInlineStart: 'auto' }}>
-                  <Button size="2" variant="soft" color="gray" onClick={() => !busy && onClose()} disabled={busy}>
+                  <Button size="2" variant="outline" color="gray" onClick={() => !busy && onClose()} disabled={busy}>
                     {isAuthenticated ? t('common.close') : t('action.cancel')}
                   </Button>
                 </Box>
@@ -397,7 +406,7 @@ export function McpCredentialsDialog({
           </Text>
           <Flex gap="2" justify="end">
             <Dialog.Close>
-              <Button variant="soft" color="gray" disabled={removing}>
+              <Button variant="outline" color="gray" disabled={removing}>
                 {t('action.cancel')}
               </Button>
             </Dialog.Close>

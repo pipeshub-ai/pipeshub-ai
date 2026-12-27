@@ -3,12 +3,14 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.base import (
     Skill,
     SkillFilter,
     SkillMetadata,
+    SkillProvenance,
     SkillStatus,
     matches_filter,
 )
@@ -25,6 +27,10 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
     SkillFormatError,
     SkillValidator,
 )
+from app.utils.error_class import error_text
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 """Filesystem `SkillStore` — multi-root with exactly one writable primary
 (mirrors Hermes's `external_dirs` pattern):
@@ -117,7 +123,7 @@ class FilesystemSkillStore(SkillStore):
         try:
             return load_skill_file(path, category=category, subcategory=subcategory, validator=self._validator)
         except (SkillFormatError, OSError) as e:
-            logger.warning("Skipping unreadable skill at %s: %s", skill_dir, e)
+            logger.warning("Skipping unreadable skill at %s: %s", skill_dir, error_text(e))
             return None
 
     def _write_raw(self, skill_dir: str, content: str) -> None:
@@ -195,7 +201,7 @@ class FilesystemSkillStore(SkillStore):
 
     async def create_skill(
         self, name: str, content: str, category: str | None = None, subcategory: str | None = None,
-        resources: dict[str, str] | None = None,
+        resources: dict[str, str] | None = None, *, provenance: SkillProvenance | None = None,
     ) -> SkillMetadata:
         if name in self._locations:
             raise RegistryError(f"Skill {name!r} already exists")
@@ -270,7 +276,7 @@ class FilesystemSkillStore(SkillStore):
         self._persist(skill_dir, skill.model_copy(update={"body": new_body}))
         return True
 
-    async def delete_skill(self, name: str) -> bool:
+    async def delete_skill(self, name: str, *, expected: Mapping[str, Any] | None = None) -> bool:
         skill_dir = self._locations.get(name)
         if skill_dir is None or not self._is_writable(skill_dir):
             return False

@@ -119,7 +119,7 @@ class IRedisConnectionProvider(ABC):
     @property
     @abstractmethod
     def key_namespace(self) -> str:
-        """``REDIS_KEY_NAMESPACE``, or ``""`` when unset (R9).
+        """``REDIS_KEY_NAMESPACE``, or ``""`` when unset.
 
         Callers building an explicit key (``KEY_PREFIX`` constants,
         ``_build_key`` helpers) or a pub/sub channel name prepend this

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AlertDialog, Box, Flex, Text, IconButton, Button, Tooltip } from '@radix-ui/themes';
 import { useThemeAppearance } from '@/app/components/theme-provider';
@@ -20,23 +20,36 @@ import { resolveWebUrl } from '@/app/components/file-preview/resolve-web-url';
 import { withCurrentOrgId } from '@/lib/navigation';
 import type { PaginationControls } from '@/app/components/file-preview/types';
 import { KnowledgeBaseApi } from '@/app/(main)/knowledge-base/api';
+import { refusalMessage } from '@/lib/api/api-error';
+import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
+import { openPreviewRange } from '@/lib/record-content/open-preview-range';
+import { openRecordContent, PartyLeftError, SessionEndedError, type Pending, type RecordLease, type Variant, type Grant } from '@/lib/record-content';
 import {
-  canShowReindexMenu,
+  getReindexMenuOptions,
   getReindexNodeFromHubItem,
   isRecordReindexBlocked,
   requiresForceReindexConfirmation,
 } from '@/app/(main)/knowledge-base/utils/reindex-label';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { isProcessedError } from '@/lib/api/api-error';
+import { asSentence, describeFailure } from '@/lib/api/error-description';
 import { NoAccessPage } from '@/app/components/feedback';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 import { DeleteConfirmationDialog } from '@/app/(main)/knowledge-base/components/dialogs/delete-confirmation-dialog';
 import { ReindexBlockedDialog } from '@/app/(main)/knowledge-base/components/dialogs/reindex-blocked-dialog';
 import { RecordMetadataPanel } from './record-metadata-panel';
+import { useSharedCitation } from '../hooks/use-shared-citation';
 import { ZoomActionBar } from './zoom-action-bar';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { canGoBackInApp } from '@/lib/electron';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { usePollWhile } from '@/lib/hooks/use-poll-while';
+import { hasIndexingInFlight } from '@/app/(main)/knowledge-base/hooks/use-preparing-retry';
 import { touchTarget } from '@/app/components/ui/responsive';
+
+const STILL_INDEXING = new Set(['NOT_STARTED', 'QUEUED', 'IN_PROGRESS', 'PAUSED']);
+const RECORD_STATUS_POLL_MS = 10_000;
 
 const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 3;
@@ -50,13 +63,13 @@ function isStreamableRecordType(recordType: string): boolean {
   return recordType === 'FILE' || recordType === 'ARTIFACT';
 }
 
+/**
+ * What failed, then why in the server's words (with its reference) when it wrote them for a reader.
+ * Our own code's error text ("Cannot read properties of undefined", "Session ended") is never shown.
+ */
 function getErrorMessage(e: unknown, fallback: string): string {
-  if (e instanceof Error && e.message.trim()) return e.message.trim();
-  if (e && typeof e === 'object' && 'message' in e) {
-    const msg = (e as { message?: unknown }).message;
-    if (typeof msg === 'string' && msg.trim()) return msg.trim();
-  }
-  return fallback;
+  const reason = isProcessedError(e) ? describeFailure(e) : '';
+  return reason ? `${asSentence(fallback)} ${reason}` : fallback;
 }
 
 /** Returns a Material icon name matching the record type. */
@@ -75,6 +88,9 @@ function recordTypeIcon(recordType: string): string {
   }
 }
 
+/** How long the object URL of a download stays valid after the click. */
+const DOWNLOAD_URL_LIFETIME_MS = 5 * 60 * 1000;
+
 export function RecordViewShell({ recordId }: RecordViewShellProps) {
   const { t } = useTranslation();
   const router = useRouter();
@@ -85,11 +101,18 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   const [metadataOpen, setMetadataOpen] = useState(false);
   const { appearance } = useThemeAppearance();
   const previewHostRef = useRef<HTMLDivElement>(null);
+  const sharedCitation = useSharedCitation(recordId);
+  // One array per citation: a new one each render would send the PDF back to the cited page on every page turn or zoom.
+  const sharedCitations = useMemo(() => (sharedCitation ? [sharedCitation] : undefined), [sharedCitation]);
 
   const [recordDetails, setRecordDetails] = useState<RecordDetailsResponse | null>(null);
   const [fileName, setFileName] = useState('');
   const [fileUrl, setFileUrl] = useState('');
   const [fileBlob, setFileBlob] = useState<Blob | undefined>(undefined);
+  // A large PDF read by byte ranges; `rangeBlockedFor` is the record whose range mode ended (it then opens whole).
+  const [rangeSource, setRangeSource] = useState<RecordRangeSource | undefined>(undefined);
+  const [rangeBlockedFor, setRangeBlockedFor] = useState<string | null>(null);
+  const rangeRef = useRef<RecordRangeSource | null>(null);
   const [fileType, setFileType] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -107,14 +130,39 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   const [isReindexBlockedOpen, setIsReindexBlockedOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  const blobUrlRef = useRef<string | null>(null);
+  const leaseRef = useRef<RecordLease | null>(null);
+  const pendingRef = useRef<Pending | null>(null);
+  // Bumped whenever the page lets go of its content (unmount, record change): an open that lands after
+  // that must not keep a lease nobody will release.
+  const epochRef = useRef(0);
 
+  // The page's hold on the cached content: dropping it lets the cache revoke the object URL.
   const revokeBlobUrl = useCallback(() => {
-    if (blobUrlRef.current?.startsWith('blob:')) {
-      URL.revokeObjectURL(blobUrlRef.current);
-    }
-    blobUrlRef.current = null;
+    epochRef.current += 1;
+    rangeRef.current?.destroy();
+    rangeRef.current = null;
+    pendingRef.current?.leave();
+    pendingRef.current = null;
+    leaseRef.current?.release();
+    leaseRef.current = null;
   }, []);
+
+  const openContent = useCallback(
+    async (id: string, variant: Variant, grant?: Grant | null) => {
+      const epoch = epochRef.current;
+      const pending = openRecordContent(id, variant, grant ?? undefined);
+      pendingRef.current = pending;
+      const lease = await pending.promise;
+      if (epochRef.current !== epoch) {
+        lease.release();
+        throw new PartyLeftError();
+      }
+      pendingRef.current = null;
+      leaseRef.current = lease;
+      return lease;
+    },
+    [],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -126,6 +174,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
     revokeBlobUrl();
     setFileUrl('');
     setFileBlob(undefined);
+    setRangeSource(undefined);
     setFileName('');
     setFileType('');
     setCurrentPage(1);
@@ -134,11 +183,12 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
     (async () => {
       try {
         let details: RecordDetailsResponse;
+        let grant: Grant | null = null;
         try {
           // No toast for a refusal: the server's words for a 403 ("not shared with this connected app") would confirm the record exists.
-          details = await KnowledgeBaseApi.getRecordDetails(recordId, {
+          ({ details, grant } = await KnowledgeBaseApi.getRecordDetailsForOpen(recordId, {
             suppressErrorToast: (e) => e.statusCode === 403 || e.statusCode === 404,
-          });
+          }));
         } catch (detailsErr) {
           if (cancelled) return;
           // Only this request says "no access": a 403 or 404 from it looks the same on purpose (revoked, never held and
@@ -170,6 +220,28 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
           return;
         }
 
+        // A large PDF is read by the pages shown. Anything but a partial answer opens the whole record as usual.
+        if (rangeBlockedFor !== recordId) {
+          const epoch = epochRef.current;
+          const opened = await openPreviewRange({
+            recordId,
+            record: details.record,
+            grant,
+            isStale: () => cancelled,
+            onFallback: () => {
+              if (epochRef.current === epoch) setRangeBlockedFor(recordId);
+            },
+          });
+          if (cancelled) return;
+          if (opened) {
+            rangeRef.current = opened;
+            setRangeSource(opened);
+            setFileType('application/pdf');
+            setIsLoading(false);
+            return;
+          }
+        }
+
         const wantsPdfConversion = isPresentationFile(
           details.record.mimeType,
           details.record.recordName,
@@ -181,22 +253,23 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
 
           if (wantsPdfConversion) {
             try {
-              blob = await KnowledgeBaseApi.streamRecord(recordId, {
-                convertTo: 'application/pdf',
-              });
+              blob = (await openContent(recordId, 'pdf', grant)).blob;
               usedPdfConversion = true;
-            } catch {
+            } catch (conversionErr) {
+              // The page leaving or the session ending is not a failed conversion: do not stream the original for nobody.
+              if (conversionErr instanceof PartyLeftError || conversionErr instanceof SessionEndedError) throw conversionErr;
+              // The page may have gone while the failure was in flight: an original opened now would hold a lease nobody releases.
+              if (cancelled) return;
               // Conversion failed — still fetch the original so download works.
-              blob = await KnowledgeBaseApi.streamRecord(recordId);
+              const lease = await openContent(recordId, 'original');
+              blob = lease.blob;
               if (cancelled) return;
               const isDocx = isDocxFile(resolvedType, name);
               if (isDocx) {
                 setFileBlob(blob);
                 setFileUrl('');
               } else {
-                const nextUrl = URL.createObjectURL(blob);
-                blobUrlRef.current = nextUrl;
-                setFileUrl(nextUrl);
+                setFileUrl(lease.url);
                 setFileBlob(undefined);
               }
               setPreviewError(
@@ -208,7 +281,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
               return;
             }
           } else {
-            blob = await KnowledgeBaseApi.streamRecord(recordId);
+            blob = (await openContent(recordId, 'original', grant)).blob;
           }
 
           if (cancelled) return;
@@ -220,11 +293,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
             usedPdfConversion,
           );
           const isDocx = isDocxFile(previewMime, name);
-          const nextUrl = isDocx ? '' : URL.createObjectURL(blob);
-
-          if (!isDocx) {
-            blobUrlRef.current = nextUrl;
-          }
+          const nextUrl = isDocx ? '' : (leaseRef.current?.url ?? '');
 
           setFileType(previewMime);
           setFileBlob(isDocx ? blob : undefined);
@@ -247,7 +316,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
     return () => {
       cancelled = true;
     };
-  }, [recordId, revokeBlobUrl, t]);
+  }, [recordId, rangeBlockedFor, revokeBlobUrl, openContent, t]);
 
   useEffect(() => () => revokeBlobUrl(), [revokeBlobUrl]);
 
@@ -269,7 +338,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
     setCurrentPage(1);
     setTotalPages(null);
     setZoomLevel(1);
-  }, [recordId, fileUrl, fileBlob]);
+  }, [recordId, fileUrl, fileBlob, rangeSource]);
 
   const handlePrevPage = () => setCurrentPage((p) => Math.max(1, p - 1));
   const handleNextPage = () => {
@@ -300,7 +369,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   const paginationVisibility = shouldShowPagination(fileType, fileName, totalPages, isLoading, false);
   const hasError = !isLoading && !!error;
   const hasPreviewError = !isLoading && !!previewError;
-  const hasDownloadableFile = Boolean(fileUrl || fileBlob);
+  const hasDownloadableFile = Boolean(fileUrl || fileBlob || rangeSource);
   const headerTitle = recordDetails?.record.recordName || fileName || t('recordView.loading');
   const handleFullscreenToggle = async () => {
     const el = previewHostRef.current;
@@ -312,15 +381,28 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
         await el.requestFullscreen();
       }
     } catch {
-      /* ignore */
+      // eslint-disable-next-line api-errors/no-toast-without-error -- the browser refused fullscreen, not an API call
+      toast.error(t('recordView.fullscreenBlocked'));
     }
   };
 
-  const handleDownload = useCallback(() => {
+  const handleDownload = useCallback(async () => {
+    const mime = (recordDetails?.record?.mimeType ?? '').toLowerCase();
+    if (mime === 'application/pdf' || (!mime && /\.pdf$/i.test(fileName))) {
+      // A PDF preview may be the copy with its OCR text layer, and a range-mode one holds only the pages viewed: a
+      // download is always the original file, read whole into an object URL of its own.
+      try {
+        await KnowledgeBaseApi.streamDownloadRecord(recordId, fileName);
+      } catch {
+        // apiClient has already shown the failure.
+      }
+      return;
+    }
     let url = fileUrl;
     let created = false;
-    if (!url && fileBlob) {
-      url = URL.createObjectURL(fileBlob);
+    const source = fileBlob;
+    if (!url && source) {
+      url = URL.createObjectURL(source);
       created = true;
     }
     if (!url) return;
@@ -330,8 +412,9 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    if (created) setTimeout(() => URL.revokeObjectURL(url), 100);
-  }, [fileUrl, fileBlob, fileName]);
+    // The browser reads the object URL after the click returns; a large file needs far longer than a moment.
+    if (created) setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
+  }, [fileUrl, fileBlob, fileName, recordDetails, recordId]);
 
   const handleReindexClick = () => {
     const indexingStatus = recordDetails?.record?.indexingStatus;
@@ -348,19 +431,36 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
     if (requiresForceReindexConfirmation(reindexNode)) {
       setIsForceReindexOpen(true);
     } else {
-      handleForceReindex();
+      void handleForceReindex(false);
     }
   };
 
-  const handleForceReindex = async () => {
+  const watchIndexing = usePollWhile(
+    hasIndexingInFlight([
+      { indexingStatus: recordDetails?.record?.indexingStatus },
+      { indexingStatus: recordDetails?.record?.extractionStatus },
+      ...(recordDetails?.stageStates ?? []).map((stage) => ({ indexingStatus: stage.status })),
+    ]),
+    async () => {
+      const updated = await KnowledgeBaseApi.getRecordDetails(recordId, { suppressErrorToast: true });
+      // The page may have moved to another record while this was read.
+      setRecordDetails((shown) => (shown?.record.id === updated.record.id ? updated : shown));
+    },
+  );
+
+  // ``force`` is what the dialog displayed when it opened (a Force reindex of an indexed file): the status is not read
+  // again here, so a reload while the dialog is open cannot turn a confirmed Force reindex into a plain one.
+  const handleForceReindex = async (force: boolean) => {
     setIsReindexing(true);
     setIsForceReindexOpen(false);
     try {
-      await toast.promise(KnowledgeBaseApi.reindexItem(recordId), {
+      // A Force reindex re-parses and re-indexes the file: nothing stored is reused.
+      await toast.promise(force ? KnowledgeBaseApi.reindexItem(recordId, 0, undefined, true) : KnowledgeBaseApi.reindexItem(recordId), {
         loading: t('recordView.reindexLoading'),
         success: t('recordView.reindexSuccess'),
-        error: t('recordView.reindexError'),
+        error: (err) => refusalMessage(err) ?? t('recordView.reindexError'),
       });
+      watchIndexing();
       const updated = await KnowledgeBaseApi.getRecordDetails(recordId);
       setRecordDetails(updated);
     } catch {
@@ -384,12 +484,35 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
       await KnowledgeBaseApi.deleteRecord(recordId);
       setIsDeleteOpen(false);
       goBack();
+    } catch (e) {
+      toastApiFailure(e, t('recordView.deleteFailed'));
     } finally {
       setIsDeleting(false);
     }
   };
 
   const indexingStatus = recordDetails?.record?.indexingStatus;
+
+  const [statusPollRetries, retryStatusPoll] = useReducer((n: number) => n + 1, 0);
+
+  // Until the record is searchable, keep its status current without re-streaming the file.
+  useEffect(() => {
+    if (!recordId || !indexingStatus || !STILL_INDEXING.has(indexingStatus)) return;
+    let cancelled = false;
+    const timeoutId = window.setTimeout(async () => {
+      try {
+        const updated = await KnowledgeBaseApi.getRecordDetails(recordId);
+        if (!cancelled) setRecordDetails(updated);
+      } catch {
+        // Not worth an error; try again on the next tick.
+        if (!cancelled) retryStatusPoll();
+      }
+    }, RECORD_STATUS_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeoutId);
+    };
+  }, [recordId, indexingStatus, recordDetails, statusPollRetries]);
 
   const getReindexButtonLabel = (status: string | undefined): string => {
     switch (status) {
@@ -406,15 +529,19 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   };
 
   const reindexButtonLabel = getReindexButtonLabel(indexingStatus);
-  const showReindexButton = canShowReindexMenu(
-    getReindexNodeFromHubItem({
-      nodeType: 'record',
-      indexingStatus,
-      hasChildren: false,
-    }),
-  );
+  // Same rule as the file list's menu: no reindex for a file that cannot be indexed (an unsupported type or over the page limit).
+  const showReindexButton =
+    getReindexMenuOptions(
+      getReindexNodeFromHubItem({
+        nodeType: 'record',
+        indexingStatus,
+        hasChildren: false,
+      }),
+    ).length > 0;
 
   const isConnectorRecord = recordDetails?.record?.origin === 'CONNECTOR';
+  // The server lets only owners and editors of the collection delete.
+  const canDelete = !isConnectorRecord && ['OWNER', 'WRITER'].includes(recordDetails?.permissions?.[0]?.relationship ?? '');
   const isAttachment = recordDetails?.record?.connectorName?.toUpperCase() === 'ATTACHMENTS';
 
   const canPreview = recordDetails
@@ -503,7 +630,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                 {!isMobile && reindexButtonLabel}
               </Button>
               )}
-              {!isConnectorRecord && (
+              {canDelete && (
                 <Button
                   variant="outline"
                   color="red"
@@ -549,11 +676,11 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
               overscrollBehavior: 'contain',
               background: 'linear-gradient(180deg, var(--gray-2) 0%, var(--gray-1) 100%)',
             }}
-            className="no-scrollbar"
+            className="keep-scrollbar"
           >
             {hasError ? (
               <Flex direction="column" align="center" justify="center" gap="3" style={{ padding: 'var(--space-6)' }}>
-                <MaterialIcon name="error_outline" size={48} color="var(--red-9)" />
+                <MaterialIcon name="error_outline" size={48} color="var(--red-11)" />
                 <Text size="3" weight="medium" color="red">
                   {error}
                 </Text>
@@ -566,17 +693,17 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                 gap="4"
                 style={{ width: '100%', height: '100%', minHeight: '280px', padding: 'var(--space-6)' }}
               >
-                <MaterialIcon name="error_outline" size={48} color="var(--amber-9)" />
+                <MaterialIcon name="error_outline" size={48} color="var(--amber-11)" />
                 <Flex direction="column" align="center" gap="1" style={{ maxWidth: '360px', textAlign: 'center' }}>
                   <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
                     {fileName}
                   </Text>
-                  <Text size="2" style={{ color: 'var(--gray-9)' }}>
+                  <Text size="2" style={{ color: 'var(--gray-11)' }}>
                     {previewError}
                   </Text>
                 </Flex>
                 {hasDownloadableFile && (
-                  <Button variant="solid" color="jade" size="3" onClick={handleDownload}>
+                  <Button variant="solid" size="2" onClick={handleDownload}>
                     <MaterialIcon name="download" size={18} />
                     {t('recordView.download')}
                   </Button>
@@ -614,7 +741,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                     <MaterialIcon
                       name={recordTypeIcon(recordDetails?.record.recordType ?? '')}
                       size={36}
-                      color="var(--gray-9)"
+                      color="var(--gray-11)"
                     />
                   )}
                 </Box>
@@ -642,19 +769,19 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                       padding: '2px var(--space-2)',
                     }}
                   >
-                    <Text size="1" weight="medium" style={{ color: 'var(--gray-10)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
                       {recordDetails?.record.recordType ?? ''}
                     </Text>
                   </Box>
                 </Flex>
 
                 {webUrl ? (
-                  <Button variant="solid" color="jade" size="3" onClick={handleOpenExternal}>
+                  <Button variant="solid" size="2" onClick={handleOpenExternal}>
                     <MaterialIcon name="open_in_new" size={18} />
                     {t('recordView.openExternal')}
                   </Button>
                 ) : (
-                  <Text size="2" style={{ color: 'var(--gray-9)', textAlign: 'center', maxWidth: '280px' }}>
+                  <Text size="2" style={{ color: 'var(--gray-11)', textAlign: 'center', maxWidth: '280px' }}>
                     {t('recordView.previewUnavailable')}
                   </Text>
                 )}
@@ -663,10 +790,13 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
               <div
                 style={{
                   zoom: zoomLevel,
+                  ['--preview-zoom' as string]: zoomLevel,
                   display: 'flex',
                   alignItems: 'stretch',
                   justifyContent: 'center',
                   flex: 1,
+                  // Without this a wide image widens the wrapper and its left edge is cut off.
+                  minWidth: 0,
                 }}
               >
                 <FilePreviewRenderer
@@ -674,8 +804,11 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                   fileName={fileName}
                   fileType={fileType}
                   fileBlob={fileBlob}
+                  rangeSource={rangeSource}
                   webUrl={webUrl}
                   pagination={paginationControls}
+                  citations={sharedCitations}
+                  activeCitationId={sharedCitation?.id ?? null}
                 />
               </div>
             )}
@@ -746,13 +879,13 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
               ) : null}
 
               <Tooltip content={t('recordView.download')}>
-                <Button variant="outline" color="gray" size="2" onClick={handleDownload}>
+                <Button aria-label={t('recordView.download')} variant="outline" color="gray" size="2" onClick={handleDownload}>
                   <MaterialIcon name="download" size={18} />
                 </Button>
               </Tooltip>
 
               <Tooltip content={isFs ? t('recordView.exitFullscreen') : t('recordView.openFullscreen')}>
-                <Button variant="outline" color="gray" size="2" onClick={handleFullscreenToggle}>
+                <Button aria-label={isFs ? t('recordView.exitFullscreen') : t('recordView.openFullscreen')} variant="outline" color="gray" size="2" onClick={handleFullscreenToggle}>
                   <MaterialIcon name={isFs ? 'close_fullscreen' : 'open_in_full'} size={18} />
                 </Button>
               </Tooltip>
@@ -851,7 +984,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
               <Button
                 variant="solid"
                 color="jade"
-                onClick={handleForceReindex}
+                onClick={() => void handleForceReindex(true)}
                 disabled={isReindexing}
               >
                 <MaterialIcon name="sync" size={16} />

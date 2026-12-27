@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiokafka.structs import TopicPartition
 
+from app.services.messaging import message_log
 from app.services.messaging.config import (
     IndexingEvent,
     PipelineEvent,
@@ -31,6 +32,8 @@ from app.services.messaging.kafka.consumer.indexing_consumer import (
     IndexingKafkaConsumer,
 )
 from app.services.resource_governor.models import ParseTier
+from app.utils.logger import log_record_fields
+from tests.support.eventually import until
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -447,14 +450,8 @@ class TestOnFutureDoneException:
             msg = _make_message(value=json.dumps({"eventType": "test", "payload": {"k": "v"}}).encode("utf-8"))
             await consumer._IndexingKafkaConsumer__start_processing_task(msg)
 
-            # Wait for task completion
-            import time
-            time.sleep(2)
-
-            # Future should be cleaned up via callback even after exception
-            with consumer._futures_lock:
-                remaining = len(consumer._active_futures)
-            assert remaining == 0
+            # The done callback runs on the worker thread even after the exception, so wait for it without blocking this loop.
+            assert await until(lambda: consumer._get_active_task_count() == 0)
         finally:
             consumer.running = False
             consumer._IndexingKafkaConsumer__stop_worker_thread()
@@ -676,7 +673,7 @@ class TestBackpressureAlreadyLogged:
         assigned = {tp}
         consumer.consumer.assignment.return_value = assigned
         consumer.consumer.paused.return_value = assigned  # Same set: all paused
-        consumer._backpressure_logged = True
+        consumer._backpressure_episode.engaged()
 
         # Simulate reaching capacity via gate waiters
         _fill_gate_waiters(consumer, messaging_env.max_pending_indexing_tasks + 1)
@@ -685,14 +682,52 @@ class TestBackpressureAlreadyLogged:
         # Pause not called because assigned - paused = empty set
         consumer.consumer.pause.assert_not_called()
         # Still logged
-        assert consumer._backpressure_logged is True
+        assert consumer._backpressure_episode.open is True
 
     def test_clear_when_nothing_paused_doesnt_relog(self, consumer):
         """When nothing is paused and backpressure wasn't logged, no logging."""
         consumer.consumer = MagicMock()
         consumer.consumer.paused.return_value = set()
-        consumer._backpressure_logged = False
+        consumer._backpressure_episode.reset()
 
         consumer._IndexingKafkaConsumer__apply_backpressure()
         consumer.consumer.resume.assert_not_called()
-        assert consumer._backpressure_logged is False
+        assert consumer._backpressure_episode.open is False
+
+
+class TestConsumeLoopErrorLine:
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("error_every", "level"), [(30, logging.WARNING), (1, logging.ERROR)])
+    async def test_a_loop_error_without_text_names_its_type_and_escalates_with_its_stack(
+        self, consumer: IndexingKafkaConsumer, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+        error_every: int, level: int,
+    ) -> None:
+        """A timeout has no text: the line names its type. The loop reads again, so one failure is a WARNING; the
+        ERROR a run of them escalates to carries the stack, so it says what failed and where."""
+        monkeypatch.setattr(message_log.LoopFailures, "ERROR_EVERY", error_every)
+        consumer.running = True
+        mock_consumer = MagicMock()
+        calls = 0
+
+        async def getmany(**_kwargs: object) -> dict:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise TimeoutError
+            consumer.running = False
+            return {}
+
+        mock_consumer.getmany = getmany
+        mock_consumer.assignment.return_value = set()
+        mock_consumer.paused.return_value = set()
+        consumer.consumer = mock_consumer
+        with caplog.at_level(logging.WARNING, logger=consumer.logger.name), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            await consumer._IndexingKafkaConsumer__consume_loop()
+
+        lines = [r for r in caplog.records if r.getMessage() == "consumer.loop_failed"]
+        assert [r.levelno for r in lines] == [level]
+        assert log_record_fields(lines[0])["error_type"] == "TimeoutError", "in the line itself, not only in its stack"
+        if level == logging.ERROR:
+            assert lines[0].exc_info is not None and lines[0].exc_info[0] is TimeoutError

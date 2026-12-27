@@ -5,6 +5,7 @@ import React, { useMemo, useState } from 'react';
 import { Flex, Popover, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ModelRowsSkeleton } from './model-rows-skeleton';
 import { Spinner } from '@/app/components/ui/spinner';
 import { ThemeableAssetIcon } from '@/app/components/ui/themeable-asset-icon';
 import { aiModelsCapabilityLabel } from '../capability-i18n';
@@ -120,11 +121,7 @@ export function ConfiguredModelsGrid({
 
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ width: '100%', paddingTop: 80 }}>
-        <Text size="2" style={{ color: 'var(--gray-9)' }}>
-          {t('workspace.aiModels.loadingModels')}
-        </Text>
-      </Flex>
+      <ModelRowsSkeleton variant="configured" count={4} label={t('workspace.aiModels.loadingModels')} />
     );
   }
 
@@ -137,7 +134,7 @@ export function ConfiguredModelsGrid({
         gap="2"
         style={{ width: '100%', paddingTop: 80 }}
       >
-        <MaterialIcon name="tune" size={48} color="var(--gray-9)" />
+        <MaterialIcon name="tune" size={48} color="var(--gray-11)" />
         <Text size="2" style={{ color: 'var(--gray-11)' }}>
           {t('workspace.aiModels.emptyConfiguredCategory')}
         </Text>
@@ -213,7 +210,7 @@ function ConfiguredModelRow({
               variant="flat"
             />
           ) : (
-            <MaterialIcon name="smart_toy" size={24} color="var(--gray-9)" />
+            <MaterialIcon name="smart_toy" size={24} color="var(--gray-11)" />
           )}
         </Flex>
 
@@ -222,7 +219,7 @@ function ConfiguredModelRow({
             {modelName}
           </Text>
           <Flex align="center" gap="2" wrap="wrap">
-            <Text size="1" style={{ color: 'var(--gray-10)' }}>
+            <Text size="1" style={{ color: 'var(--gray-11)' }}>
               {provider?.name ?? model.provider}
             </Text>
             <Text
@@ -251,6 +248,20 @@ function ConfiguredModelRow({
                 {t('workspace.aiModels.chipDefault')}
               </Text>
             )}
+            {model.locality === 'local' && (
+              <Text
+                size="1"
+                style={{
+                  color: 'var(--gray-11)',
+                  backgroundColor: 'var(--gray-a3)',
+                  padding: '2px 8px',
+                  borderRadius: "2px",
+                  fontWeight: 500,
+                }}
+              >
+                {t('workspace.aiModels.locality.chip')}
+              </Text>
+            )}
           </Flex>
         </Flex>
       </Flex>
@@ -267,7 +278,6 @@ function ConfiguredModelRow({
                 margin: 0,
                 padding: 6,
                 border: 'none',
-                outline: 'none',
                 background: popoverOpen ? 'var(--gray-a3)' : 'transparent',
                 cursor: 'pointer',
                 display: 'flex',
@@ -336,7 +346,7 @@ function ConfiguredModelRow({
               <PopoverMenuItem
                 icon="delete"
                 label={t('workspace.aiModels.actionDelete')}
-                color="var(--red-9)"
+                color="var(--red-11)"
                 disabled={!provider || settingDefault}
                 onClick={() => {
                   setPopoverOpen(false);
@@ -380,7 +390,6 @@ function PopoverMenuItem({
       style={{
         appearance: 'none',
         border: 'none',
-        outline: 'none',
         background: hovered && !disabled && !loading ? 'var(--gray-a3)' : 'transparent',
         cursor: disabled || loading ? 'default' : 'pointer',
         display: 'flex',

@@ -12,6 +12,7 @@ import {
   type OAuthAppDto,
 } from '../../../libs/repositories/oauth-app';
 import { isValidId } from '../../../libs/repositories/ids';
+import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import {
   BadRequestError,
   NotFoundError,
@@ -21,6 +22,9 @@ import {
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
 } from '../constants/constants';
 import { getUserRepository } from '../../../libs/repositories/user';
+import type { KnowledgeLimit } from '../types/oauth.types';
+import { audit } from '../../../libs/services/audit';
+import { userRefusal } from '../../user_management/utils/user-audit';
 
 const CLIENT_SECRET_BYTES = 32;
 const SECONDS_PER_DAY = 86400;
@@ -47,23 +51,42 @@ export const SERVICE_TOKEN_DEFAULT_EXPIRY_DAYS = 90;
 export const SERVICE_TOKEN_MAX_EXPIRY_DAYS = 365;
 
 /**
- * Scopes a service token may not hold in version one, which is read-only.
- *
- * Only `agent:execute` is listed, and that is deliberate. It is the write
- * surface: an agent run can reach connector tools that create Jira issues and
- * send Slack messages. Nothing else in the MCP scope set writes.
+ * The scopes not named `<area>:read` that a read-only token may still hold.
  *
  * `semantic:write` is NOT a write scope despite its name — it is what running
- * a search requires. Banning scopes by their name would take reading away and
- * leave the actual write path open, which is exactly backwards.
+ * a search requires. `conversation:chat` is what asking a question requires.
  */
-export const SERVICE_TOKEN_DENIED_SCOPES: readonly string[] = ['agent:execute'];
+const READING_SCOPES: readonly string[] = [
+  OAuthScopeNames.OPENID,
+  OAuthScopeNames.PROFILE,
+  OAuthScopeNames.EMAIL,
+  OAuthScopeNames.OFFLINE_ACCESS,
+  OAuthScopeNames.SEMANTIC_WRITE,
+  OAuthScopeNames.CONVERSATION_CHAT,
+];
+
+/**
+ * Scopes a service token may not hold in version one, which is read-only:
+ * every scope that changes something. Built from the scope list, so a scope
+ * added later is refused until someone decides that it only reads.
+ */
+export const SERVICE_TOKEN_DENIED_SCOPES: readonly string[] = Object.values(
+  OAuthScopeNames,
+).filter(
+  (scope) => !scope.endsWith(':read') && !READING_SCOPES.includes(scope),
+);
 
 export interface CreateServiceTokenRequest {
   serviceAccountId: string;
   name: string;
   scopes: string[];
   expiryDays?: number;
+  /**
+   * Signed into the token and stored with it. The service-token routes never
+   * set it; an extension that does must also make the stored limit editable
+   * (setEditableKnowledgeLimitClients), or a later change would not apply.
+   */
+  knowledgeLimit?: KnowledgeLimit;
 }
 
 export interface ServiceTokenListItem {
@@ -74,6 +97,8 @@ export interface ServiceTokenListItem {
   createdAt: Date;
   expiresAt: Date;
   lastUsedAt?: Date;
+  /** Absent: everything the service account can see. */
+  knowledgeLimit?: KnowledgeLimit;
 }
 
 export interface ServiceTokenWithSecret
@@ -100,7 +125,7 @@ function serviceTokenClientId(orgId: string): string {
  *   - scopes must be chosen explicitly, because the PAT path's convenience of
  *     "omit scopes and get everything" is the wrong default for a credential
  *     nobody is watching;
- *   - `agent:execute` is refused, which is what makes version one read-only;
+ *   - scopes that change something are refused: version one is read-only;
  *   - it always expires.
  */
 @injectable()
@@ -183,13 +208,16 @@ export class ServiceTokenService {
    * be used to mint a token that authenticates as a colleague by passing their
    * user id.
    */
-  private async findServiceAccount(
+  async findServiceAccount(
     orgId: string,
     serviceAccountId: string,
     options: { mustBeEnabled: boolean },
   ): Promise<{ id: string; fullName?: string }> {
     if (!isValidId(serviceAccountId)) {
-      throw new NotFoundError('Service account not found');
+      throw userRefusal(
+        new NotFoundError('Service account not found'),
+        'not_found',
+      );
     }
     const account = await getUserRepository().getLiveFields(
       orgId,
@@ -199,14 +227,20 @@ export class ServiceTokenService {
     );
 
     if (!account) {
-      throw new NotFoundError('Service account not found');
+      throw userRefusal(
+        new NotFoundError('Service account not found'),
+        'not_found',
+      );
     }
     // Only minting requires the account to be enabled. Listing and revoking
     // must keep working while it is disabled, or an administrator who has just
     // switched one off could not then clean up the tokens it still holds.
     if (options.mustBeEnabled && account.isDisabled === true) {
-      throw new BadRequestError(
-        'This service account is disabled. Enable it before issuing a token.',
+      throw userRefusal(
+        new BadRequestError(
+          'This service account is disabled. Enable it before issuing a token.',
+        ),
+        'account_disabled',
       );
     }
     return { id: serviceAccountId, fullName: account.fullName };
@@ -227,8 +261,11 @@ export class ServiceTokenService {
       SERVICE_TOKEN_DENIED_SCOPES.includes(scope),
     );
     if (denied.length > 0) {
-      throw new BadRequestError(
-        `Service tokens are read-only and cannot hold: ${denied.join(', ')}`,
+      throw userRefusal(
+        new BadRequestError(
+          `Service tokens are read-only and cannot hold: ${denied.join(', ')}`,
+        ),
+        'scope_denied',
       );
     }
 
@@ -300,6 +337,7 @@ export class ServiceTokenService {
       {
         accessTokenLifetimeOverrideSeconds: lifetimeSeconds,
         name: request.name,
+        knowledgeLimit: request.knowledgeLimit,
       },
     );
 
@@ -321,18 +359,20 @@ export class ServiceTokenService {
         actingUserId,
         'Exceeded the active token limit',
       );
-      throw new BadRequestError(
-        `This service account already holds ${String(SERVICE_TOKEN_MAX_ACTIVE)} active tokens. Revoke one before issuing another.`,
+      throw userRefusal(
+        new BadRequestError(
+          `This service account already holds ${String(SERVICE_TOKEN_MAX_ACTIVE)} active tokens. Revoke one before issuing another.`,
+        ),
+        'token_limit',
       );
     }
 
-    this.logger.info('Service token created', {
-      orgId,
-      serviceAccountId: account.id,
-      mintedBy: actingUserId,
-      name: request.name,
+    audit('service_account.token.create', {
+      target: account.id,
+      targetIsUser: true,
+      key: tokens.accessTokenId,
       scopes,
-      expiryDays,
+      outcome: 'success',
     });
 
     return {
@@ -343,6 +383,7 @@ export class ServiceTokenService {
       createdAt: new Date(),
       expiresAt: new Date(Date.now() + lifetimeSeconds * 1000),
       accessToken: `${SERVICE_TOKEN_PREFIX}${tokens.accessToken}`,
+      knowledgeLimit: request.knowledgeLimit,
     };
   }
 
@@ -377,16 +418,14 @@ export class ServiceTokenService {
       createdAt: t.createdAt,
       expiresAt: t.expiresAt,
       lastUsedAt: t.lastUsedAt,
+      knowledgeLimit: t.knowledgeLimit,
     }));
   }
 
   /**
    * Revoke every token a service account holds.
    *
-   * Called when the account is deleted, and again if it is later restored.
-   * Restoring reuses the original record, so without this a token issued
-   * before the deletion would start working again the moment the name was
-   * reused — by whoever reused it, who may not be the person who held it.
+   * Called when the account is deleted.
    *
    * Deliberately does not check whether the account is enabled, or whether it
    * still exists: it is called precisely at the moments it does not.
@@ -400,17 +439,15 @@ export class ServiceTokenService {
     // before the rule against service accounts minting their own, or an
     // access token from an app it was once pointed at, is stored under a
     // different clientId. Leaving those alive is exactly the failure this
-    // method exists to prevent, since restoring the account reuses the
-    // record and they would start working again for whoever reused the name.
+    // method exists to prevent.
     await this.oauthTokenService.revokeEveryTokenForUser(serviceAccountId);
 
     // And the tokens that act as this account without being stored against
     // it. A client_credentials token is minted with no userId at all — the
     // identity is resolved per request from the application's
     // tokenIdentityUserId — so it is invisible to the revocation above while
-    // authenticating as this account all the same. Deleting or restoring the
-    // account has to reach those too, or an old bearer would come back to
-    // life along with the name.
+    // authenticating as this account all the same. Deleting the account has
+    // to reach those too.
     const actingClientIds =
       await getOAuthAppRepository().listClientIdsActingAs(serviceAccountId);
 
@@ -427,19 +464,17 @@ export class ServiceTokenService {
         serviceAccountId,
       );
 
-    // And the allow-list itself. Same reasoning as the tokens: restoring
-    // reuses the original record, so a list of people this account could
-    // become would otherwise come back to life under whoever reused the name.
+    // And the allow-list itself.
     await this.delegationService.revokeAllForServiceAccount(
       orgId,
       serviceAccountId,
     );
 
     this.logger.info('Revoked every token held by a service account', {
-      orgId,
-      serviceAccountId,
-      actingClientIds: actingClientIds.length,
-      delegatedTokensRevoked: delegated,
+      org_id: orgId,
+      service_account_id: serviceAccountId,
+      acting_client_count: actingClientIds.length,
+      delegated_tokens_revoked: delegated,
     });
   }
 
@@ -465,8 +500,8 @@ export class ServiceTokenService {
       );
     if (revoked > 0) {
       this.logger.info('Revoked a service account’s delegated tokens', {
-        orgId,
-        serviceAccountId,
+        org_id: orgId,
+        service_account_id: serviceAccountId,
         revoked,
       });
     }
@@ -486,7 +521,10 @@ export class ServiceTokenService {
     const clientId = serviceTokenClientId(orgId);
     const app = await getOAuthAppRepository().findByClientId(clientId);
     if (!app) {
-      throw new NotFoundError('Service token not found');
+      throw userRefusal(
+        new NotFoundError('Service token not found'),
+        'not_found',
+      );
     }
 
     const revoked = await this.oauthTokenService.revokeAccessTokenById(
@@ -497,14 +535,17 @@ export class ServiceTokenService {
       reason ?? 'Revoked by administrator',
     );
     if (!revoked) {
-      throw new NotFoundError('Service token not found');
+      throw userRefusal(
+        new NotFoundError('Service token not found'),
+        'not_found',
+      );
     }
 
-    this.logger.info('Service token revoked', {
-      orgId,
-      serviceAccountId: account.id,
-      revokedBy: actingUserId,
-      tokenId,
+    audit('service_account.token.revoke', {
+      target: account.id,
+      targetIsUser: true,
+      key: tokenId,
+      outcome: 'success',
     });
   }
 }

@@ -13,11 +13,13 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
     ToolDefinition,
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
 from app.sources.client.posthog.posthog import PostHogClient
 from app.sources.external.posthog.posthog import PostHogDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +79,7 @@ tools: List[ToolDefinition] = [
 
 
 # Register PostHog toolset
-@ToolsetBuilder("PostHog")\
+@ToolsetBuilder("PostHog", provider=ToolProvider.CONNECTOR)\
     .in_group("Analytics")\
     .with_description("PostHog integration for product analytics and event tracking")\
     .with_category(ToolsetCategory.APP)\
@@ -132,7 +134,7 @@ class PostHog:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"PostHog shutdown encountered an issue: {exc}")
+            logger.warning(f"PostHog shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(
         self,
@@ -150,7 +152,7 @@ class PostHog:
                 error_msg = getattr(response, 'error', 'Unknown error')
                 return False, json.dumps({"error": error_msg})
         except Exception as e:
-            logger.error(f"Error handling response: {e}")
+            logger.error(f"Error handling response: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -181,7 +183,7 @@ class PostHog:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     def capture_event(
         self,
@@ -212,7 +214,7 @@ class PostHog:
             )
             return self._handle_response(response, "Event captured successfully")
         except Exception as e:
-            logger.error(f"Error capturing event: {e}")
+            logger.error(f"Error capturing event: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -226,7 +228,7 @@ class PostHog:
                 description="Event ID"
             )
         ],
-        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_event(self, event_id: str) -> Tuple[bool, str]:
         """Get a single event by ID from PostHog."""
@@ -236,7 +238,7 @@ class PostHog:
             )
             return self._handle_response(response, "Event retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting event: {e}")
+            logger.error(f"Error getting event: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -250,7 +252,7 @@ class PostHog:
                 description="Person ID"
             )
         ],
-        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_person(self, person_id: str) -> Tuple[bool, str]:
         """Get a person by ID from PostHog."""
@@ -260,7 +262,7 @@ class PostHog:
             )
             return self._handle_response(response, "Person retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting person: {e}")
+            logger.error(f"Error getting person: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -279,7 +281,7 @@ class PostHog:
                 description="JSON object with person properties to update"
             )
         ],
-        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="update")],
+        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="update"), Tag(key="effect", value="write")],
     )
     def update_person(
         self,
@@ -304,7 +306,7 @@ class PostHog:
             )
             return self._handle_response(response, "Person updated successfully")
         except Exception as e:
-            logger.error(f"Error updating person: {e}")
+            logger.error(f"Error updating person: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -318,7 +320,7 @@ class PostHog:
                 description="Person ID to delete"
             )
         ],
-        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_person(self, person_id: str) -> Tuple[bool, str]:
         """Delete a person from PostHog."""
@@ -328,7 +330,7 @@ class PostHog:
             )
             return self._handle_response(response, "Person deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting person: {e}")
+            logger.error(f"Error deleting person: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -373,7 +375,7 @@ class PostHog:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
     )
     def search_events(
         self,
@@ -408,5 +410,5 @@ class PostHog:
             )
             return self._handle_response(response, "Events search completed successfully")
         except Exception as e:
-            logger.error(f"Error searching events: {e}")
+            logger.error(f"Error searching events: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

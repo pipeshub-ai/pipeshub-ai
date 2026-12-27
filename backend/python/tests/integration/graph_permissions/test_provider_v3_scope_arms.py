@@ -381,6 +381,8 @@ async def _page_query(provider, monkeypatch, **overrides) -> str:
         return await original(query, *args, **kwargs)
 
     monkeypatch.setattr(provider.client, "execute_query", spy)
+    # The shape pinned here is the legacy statement's: the split browse writes no rule into it (docs/knowledge-hub-browse.md).
+    monkeypatch.setenv("KH_BROWSE_MODE", "legacy")
     await _page(provider, **overrides)
     monkeypatch.setattr(provider.client, "execute_query", original)
     return [q for q in seen if "$kh_limit" in q][-1]
@@ -444,6 +446,11 @@ async def test_a_granted_node_below_a_gap_is_visible(
 async def test_content_below_a_seed_is_visible(v3_graph, neo4j_provider) -> None:
     """Arm 6: an OPEN node inheriting from a seed comes with it."""
     assert "v3-seed-child" in await _visible(neo4j_provider)
+
+
+async def test_a_flatten_started_at_a_seed_lists_what_is_open_below_it(v3_graph, neo4j_provider) -> None:
+    """The walk down from a seed does not climb back up from each parent; it still lists only the live child that inherits."""
+    assert await _visible(neo4j_provider, start_id="v3-seed", start_type="record") == {"v3-seed-child"}
 
 
 async def test_an_undeclared_groups_contents_stay_out(
@@ -840,3 +847,24 @@ async def test_a_hidden_nested_group_hides_its_contents(
     """The group is listed; its records are not, in the flatten as in browse."""
     assert "v3-dec-nested-hidden" in await _visible(neo4j_provider)
     assert "v3-dec-nested-hidden-r1" not in await _visible(neo4j_provider)
+
+
+# Planning time grows much faster than the statement: on a small server the browse page statement, a few dozen KB,
+# takes minutes to plan without a cached plan, and milliseconds to run once one is. These are the sizes of today's
+# statements; a change that grows one past its budget has to show that it still plans in time, then raise the budget.
+_PAGE_STATEMENT_BUDGET = {
+    # page: (request, (bytes, EXISTS subqueries)); the two browse pages measure 48,684 / 84 and 66,072 / 109 on this fixture, against 43,176 and 58,427 bytes (84 and 103 EXISTS)
+    # before the browse tested whether a parent lies below a seed; the folder page is read with its grants tested from the node, where the seed test is written
+    # out (its hops read inheritance by EXISTS): limits are the measured values + 5 %
+    "app-flatten": ({"flatten": True}, (18_700, 20)),
+    "app-browse": ({"flatten": False}, (51_200, 88)),
+    "folder-browse": ({"start_id": "v3-dec-folder", "start_type": "record", "flatten": False}, (69_400, 115)),
+}
+
+
+@pytest.mark.parametrize("page", list(_PAGE_STATEMENT_BUDGET))
+async def test_the_page_statement_stays_within_its_planning_budget(v3_graph, neo4j_provider, monkeypatch, page) -> None:
+    request, (max_bytes, max_exists) = _PAGE_STATEMENT_BUDGET[page]
+    query = await _page_query(neo4j_provider, monkeypatch, **request)
+    assert len(query) <= max_bytes
+    assert query.count("EXISTS") <= max_exists

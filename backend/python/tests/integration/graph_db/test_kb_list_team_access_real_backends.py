@@ -28,11 +28,13 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.integration.kb_org import bound_to_org
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -116,13 +118,13 @@ async def org(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
             CollectionNames.PERMISSION.value,
         )
 
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = org_id
 
         async def processor_for_kb(_kb_id: str) -> DataSourceEntitiesProcessor:
             return processor
 
-        service = KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=processor_for_kb)
+        service = bound_to_org(KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=processor_for_kb), org_id)
 
         kbs: dict[str, tuple[str, str]] = {}
         for label in ("team-only", "direct-only", "both"):

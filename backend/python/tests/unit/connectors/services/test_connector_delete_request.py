@@ -1,0 +1,251 @@
+"""Starting a connector's delete: of concurrent requests only one marks it DELETING and publishes."""
+
+import asyncio
+import logging
+from typing import Any
+
+import anyio
+import pytest
+
+from app.connectors.services import connector_delete_request
+from app.connectors.services.connector_delete_request import request_connector_delete
+from app.services.graph_db.conditions import Cond, holds
+
+log = logging.getLogger("test")
+
+
+class _Graph:
+    """One app node; the conditional write checks and writes in one step, as the providers' statements do."""
+
+    def __init__(self, status: str | None) -> None:
+        self.node: dict[str, Any] | None = {"_key": "c1", "type": "RSS"}
+        if status is not None:
+            self.node["status"] = status
+        self.marks = 0
+
+    async def update_nodes_if(self, collection: str, updates_by_key: dict, conditions: list[Cond]) -> list[str]:
+        await asyncio.sleep(0)
+        if self.node is None or not all(holds(c, self.node) for c in conditions):
+            return []
+        self.node.update(updates_by_key["c1"])
+        self.marks += 1
+        return ["c1"]
+
+    async def update_node(self, key: str, collection: str, updates: dict) -> bool:
+        await asyncio.sleep(0)
+        assert self.node is not None
+        self.node.update(updates)
+        self.marks += 1
+        return True
+
+    async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict | None:
+        await asyncio.sleep(0)
+        return dict(self.node) if self.node is not None else None
+
+    async def update_node_fields_if_match(self, key: str, collection: str, updates: dict, expected: dict) -> bool:
+        assert self.node is not None
+        if any(self.node.get(field) != value for field, value in expected.items()):
+            return False
+        self.node.update(updates)
+        return True
+
+
+class _Producer:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def send_message(self, topic: str, message: dict, key: str | None = None) -> bool:
+        await asyncio.sleep(0)
+        self.sent.append(message["eventType"])
+        return True
+
+
+def _instance(status: str | None) -> dict[str, Any]:
+    return {"_key": "c1", "type": "RSS", "status": status, "isActive": True}
+
+
+async def _request(graph: _Graph, producer: _Producer, status: str | None) -> bool:
+    return await request_connector_delete(graph, producer, "o1", "c1", _instance(status), actor="u1", logger=log)
+
+
+async def test_of_three_concurrent_requests_one_marks_and_publishes() -> None:
+    graph, producer = _Graph("IDLE"), _Producer()
+    # Each request read IDLE before any of them wrote.
+    started = await asyncio.gather(*(_request(graph, producer, "IDLE") for _ in range(3)))
+    assert sorted(started) == [False, False, True]
+    assert graph.marks == 1
+    assert producer.sent.count("rss.delete") == 1
+    assert producer.sent.count("appDisabled") == 1
+    assert graph.node is not None and graph.node["status"] == "DELETING"
+
+
+async def test_a_connector_with_no_status_is_marked_once() -> None:
+    graph, producer = _Graph(None), _Producer()
+    started = await asyncio.gather(*(_request(graph, producer, None) for _ in range(2)))
+    assert sorted(started) == [False, True]
+    assert producer.sent.count("rss.delete") == 1
+
+
+async def test_a_status_a_sync_moved_meanwhile_is_read_again() -> None:
+    graph, producer = _Graph("SYNCING"), _Producer()
+    assert await _request(graph, producer, "IDLE") is True
+    assert graph.node is not None and graph.node["status"] == "DELETING"
+    assert producer.sent == ["appDisabled", "rss.delete"]
+
+
+async def test_a_connector_already_deleting_is_neither_marked_nor_published() -> None:
+    graph, producer = _Graph("DELETING"), _Producer()
+    assert await _request(graph, producer, "DELETING") is False
+    assert await _request(graph, producer, "IDLE") is False
+    assert graph.marks == 0
+    assert producer.sent == []
+
+
+async def test_a_connector_already_gone_is_not_published() -> None:
+    graph, producer = _Graph("IDLE"), _Producer()
+    graph.node = None
+    assert await _request(graph, producer, "IDLE") is False
+    assert producer.sent == []
+
+
+async def _refuse() -> None:
+    raise ValueError("somebody was given it")
+
+
+async def test_a_refused_recheck_clears_the_mark_and_sends_nothing() -> None:
+    graph, producer, seen = _Graph("IDLE"), _Producer(), []
+
+    async def recheck() -> None:
+        assert graph.node is not None
+        seen.append(graph.node["status"])
+        await _refuse()
+
+    with pytest.raises(ValueError, match="somebody"):
+        await request_connector_delete(graph, producer, "o1", "c1", _instance("IDLE"), actor="u1", logger=log, recheck=recheck)
+    assert seen == ["DELETING"]
+    assert graph.node is not None and graph.node["status"] is None
+    assert producer.sent == []
+
+
+async def test_the_mark_is_cleared_once_a_store_that_was_away_answers_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connector_delete_request, "_CLEAR_RETRY_SECONDS", (0, 0))
+    graph, producer, clear, failures = _Graph("IDLE"), _Producer(), _Graph.update_node_fields_if_match, [1, 2]
+
+    async def away_at_first(*args: object) -> bool:
+        if failures:
+            failures.pop()
+            raise ConnectionError("the store is away")
+        return await clear(graph, *args)
+
+    async def recheck() -> None:
+        raise ConnectionError("the store is away")
+    monkeypatch.setattr(graph, "update_node_fields_if_match", away_at_first)
+    with pytest.raises(ConnectionError):
+        await request_connector_delete(graph, producer, "o1", "c1", _instance("IDLE"), actor="u1", logger=log, recheck=recheck)
+    assert graph.node["status"] is None
+    assert not failures and producer.sent == []
+
+
+async def test_a_refused_recheck_leaves_the_mark_of_a_newer_delete() -> None:
+    graph = _Graph("IDLE")
+
+    async def recheck() -> None:
+        assert graph.node is not None
+        graph.node["updatedAtTimestamp"] += 1
+        await _refuse()
+
+    with pytest.raises(ValueError, match="somebody"):
+        await request_connector_delete(graph, _Producer(), "o1", "c1", _instance("IDLE"), actor="u1", logger=log, recheck=recheck)
+    assert graph.node is not None and graph.node["status"] == "DELETING"
+
+
+async def test_a_request_that_is_cancelled_during_the_recheck_clears_the_mark() -> None:
+    graph, producer = _Graph("IDLE"), _Producer()
+
+    async def recheck() -> None:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await request_connector_delete(graph, producer, "o1", "c1", _instance("IDLE"), actor="u1", logger=log, recheck=recheck)
+    assert graph.node is not None and graph.node["status"] is None
+    assert producer.sent == []
+
+
+@pytest.mark.parametrize("cancelled_at", ["mark", "appDisabled"])
+async def test_a_request_that_is_cancelled_before_the_delete_event_clears_the_mark(
+    monkeypatch: pytest.MonkeyPatch, cancelled_at: str,
+) -> None:
+    graph, producer = _Graph("IDLE"), _Producer()
+    owner, name = (graph, "update_nodes_if") if cancelled_at == "mark" else (producer, "send_message")
+    done = getattr(owner, name)
+
+    async def cancelled(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 - whatever the call takes
+        await done(*args, **kwargs)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(owner, name, cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await _request(graph, producer, "IDLE")
+    assert graph.node is not None and graph.node["status"] is None
+    assert "rss.delete" not in producer.sent
+
+
+async def test_a_request_that_is_cancelled_while_the_delete_event_goes_out_keeps_the_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The event may have been sent, and then the connector is deleted."""
+    graph, producer = _Graph("IDLE"), _Producer()
+    send = producer.send_message
+
+    async def cancelled(topic: str, message: dict, key: str | None = None) -> bool:
+        await send(topic, message, key)
+        if message["eventType"] == "rss.delete":
+            raise asyncio.CancelledError
+        return True
+
+    monkeypatch.setattr(producer, "send_message", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await _request(graph, producer, "IDLE")
+    assert graph.node is not None and graph.node["status"] == "DELETING"
+
+
+@pytest.mark.parametrize("fails_at", ["recheck", "rss.delete"])
+async def test_the_mark_is_cleared_when_the_requests_task_group_is_cancelled_while_the_store_is_slow(
+    monkeypatch: pytest.MonkeyPatch, fails_at: str,
+) -> None:
+    """As under an HTTP middleware: the task group cancels the request again at every wait, the clean-up's included."""
+    graph, producer = _Graph("IDLE"), _Producer()
+    clear, reached = graph.update_node_fields_if_match, asyncio.Event()
+
+    async def slow_clear(*args: Any, **kwargs: Any) -> bool:  # noqa: ANN401 - whatever the call takes
+        reached.set()
+        for _ in range(20):
+            await asyncio.sleep(0)
+        return await clear(*args, **kwargs)
+
+    async def recheck() -> None:
+        if fails_at == "recheck":
+            reached.set()
+            await asyncio.Event().wait()
+
+    async def refused(topic: str, message: dict, key: str | None = None) -> bool:
+        if message["eventType"] == fails_at:
+            raise ConnectionError("the broker is gone")
+        return True
+
+    monkeypatch.setattr(graph, "update_node_fields_if_match", slow_clear)
+    monkeypatch.setattr(producer, "send_message", refused)
+    went_on = False
+
+    async def request() -> None:
+        nonlocal went_on
+        await request_connector_delete(
+            graph, producer, "o1", "c1", _instance("IDLE"), actor="u1", logger=log, recheck=recheck)
+        went_on = True
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(request)
+        await reached.wait()
+        group.cancel_scope.cancel()
+
+    # The group has ended, so nothing of the request runs any more: the clean-up was awaited, not left behind.
+    assert graph.node is not None and graph.node["status"] is None
+    assert not went_on

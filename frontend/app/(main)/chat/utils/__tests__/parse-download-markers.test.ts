@@ -13,6 +13,7 @@
  * (there is currently only a Playwright e2e runner configured).
  */
 import { describe, it, expect } from 'vitest';
+import { buildChatArtifact } from '../build-chat-artifact';
 import {
   extractAnswerMarkers,
   stripAnswerMarkers,
@@ -156,6 +157,23 @@ describe('isSignedUrl', () => {
     expect(isSignedUrl('https://x.blob.core.windows.net/c/b?se=2030-01-01&sig=abc')).toBe(true);
   });
 
+  it('detects Google Cloud Storage signed links', () => {
+    expect(isSignedUrl('https://storage.googleapis.com/b/k?X-Goog-Signature=abc')).toBe(true);
+  });
+
+  it('trusts no other Google host, and no link without its signature', () => {
+    for (const url of [
+      'https://www.googleapis.com/b/k?X-Goog-Signature=abc',
+      'https://evil.storage.googleapis.com.example/k?X-Goog-Signature=abc',
+      'https://bucket.storage.googleapis.com/k?X-Goog-Signature=abc',
+      'https://storage.googleapis.com/b/k',
+      'https://storage.googleapis.com/b/k?sig=abc&se=2030',
+      'http://storage.googleapis.com/b/k?X-Goog-Signature=abc',
+    ]) {
+      expect(isSignedUrl(url)).toBe(false);
+    }
+  });
+
   it('rejects unrelated URLs', () => {
     expect(isSignedUrl('https://evil.example/steal')).toBe(false);
     expect(isSignedUrl('https://our.api/record/r1')).toBe(false);
@@ -221,5 +239,33 @@ describe('isTrustedApiUrl', () => {
 
   it('returns false for a URL string the WHATWG URL parser cannot resolve at all', () => {
     expect(isTrustedApiUrl('http://')).toBe(false);
+  });
+});
+
+describe('extractAnswerMarkers: files a shared viewer may not open (SS0, AF-1)', () => {
+  it('turns each ::artifact_unavailable into a placeholder that names nothing, in place', () => {
+    const content = [
+      'Here are the files.',
+      '::artifact[open.csv](record:art-open){text/csv|doc|art-open|SPREADSHEET|1}',
+      '::artifact_unavailable',
+      '::artifact_unavailable',
+    ].join('\n\n');
+    const { text, artifacts } = extractAnswerMarkers(content, 'persisted');
+    expect(text).toBe('Here are the files.');
+    expect(artifacts.map((a) => [a.fileName, a.recordId, !!a.unavailable])).toEqual([
+      ['open.csv', 'art-open', false],
+      ['', undefined, true],
+      ['', undefined, true],
+    ]);
+    expect(new Set(artifacts.map((a) => a.id)).size).toBe(3);
+    expect(artifacts[1]).toMatchObject({ downloadUrl: '', artifactType: '', unavailable: true });
+  });
+});
+
+describe('buildChatArtifact: an unavailable live card ignores whatever else it carries', () => {
+  it('returns the placeholder', () => {
+    const artifact = buildChatArtifact({ fileName: 'leak.csv', recordId: 'r1', downloadUrl: '/x', unavailable: true });
+    expect(artifact).toMatchObject({ fileName: '', downloadUrl: '', unavailable: true });
+    expect(artifact.recordId).toBeUndefined();
   });
 });

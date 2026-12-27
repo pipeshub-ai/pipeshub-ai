@@ -9,9 +9,9 @@ from fastapi import HTTPException
 
 from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, ProgressStatus
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
+from app.ee.permission_sync.onedrive import GraphReadFailedError, _FolderWalk
 from app.connectors.sources.microsoft.onedrive.connector import (
-    GraphReadFailedError,
-    _FolderWalk,
+    DrivePageIncompleteError,
     OneDriveConnector,
     OneDriveCredentials,
     OneDriveSubscriptionManager,
@@ -29,6 +29,9 @@ import asyncio
 from app.connectors.core.registry.filters import FilterCollection, FilterOperator
 from msgraph.generated.models.o_data_errors.main_error import MainError
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
+from tests.support.log_capture import logged_line
+from app.utils.logger import log_record_fields
 
 
 # ===========================================================================
@@ -45,6 +48,7 @@ def _make_mock_deps():
     logger = _make_mock_logger()
     data_entities_processor = MagicMock()
     data_entities_processor.org_id = "org-123"
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     data_entities_processor.on_new_app_users = AsyncMock()
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
@@ -70,7 +74,7 @@ def _make_connector():
     """Create an OneDrive connector with mocked dependencies."""
     logger, dep, dsp, cs = _make_mock_deps()
     connector = OneDriveConnector(logger, dep, dsp, cs, "conn-onedrive-1", "team", "test-user")
-    return connector
+    return stub_source_accounts(connector)
 
 
 def _make_drive_item(
@@ -245,6 +249,23 @@ class TestProcessDeltaItem:
         assert result.record.is_file is True
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("read", [True, False])
+    async def test_an_item_whose_permissions_were_not_read_keeps_the_stored_ones(self, read: bool) -> None:
+        """Saved as a new record or as an update, the empty list must not replace what is stored, nor count as read."""
+        connector = _make_connector()
+        connector.msgraph_client = MagicMock()
+        connector.msgraph_client.get_signed_url = AsyncMock(return_value="https://signed.url")
+        connector.msgraph_client.get_file_permission = AsyncMock(side_effect=None if read else RuntimeError("503"), return_value=[])
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        connector.data_entities_processor.get_file_record_by_id = AsyncMock(return_value=None)
+
+        connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(return_value=False)
+
+        result = await connector._process_delta_item(
+            _make_drive_item(name="report.docx", mime_type="text/plain"), hold_page_on_incomplete_walk=False)
+        assert result.record.adds_permissions is not read
+
+    @pytest.mark.asyncio
     async def test_folder_item(self):
         connector = _make_connector()
         connector.msgraph_client = MagicMock()
@@ -337,6 +358,91 @@ class TestConvertToPermissions:
         assert len(permissions) == 1
         assert permissions[0].entity_type == EntityType.GROUP
         assert permissions[0].type == PermissionType.WRITE
+
+    @staticmethod
+    def _shared_with_owners(through: str) -> MagicMock:
+        group = MagicMock(id="g-1", display_name="Finance Owners", additional_data={"email": "finance@example.com"})
+        site_user = MagicMock(login_name="c:0o.c|federateddirectoryclaimprovider|g-1_o")
+        identity = MagicMock(user=None, group=group, site_user=site_user)
+        perm = MagicMock(roles=["read"], granted_to_v2=None, granted_to_identities_v2=None, link=None)
+        setattr(perm, through, identity if through == "granted_to_v2" else [identity])
+        return perm
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("through", ["granted_to_v2", "granted_to_identities_v2"])
+    async def test_a_share_with_a_microsoft_365_groups_owners_reaches_the_owners_only(self, through: str) -> None:
+        connector = _make_connector()
+        owner = MagicMock(id="u-1", mail="owner@example.com", display_name="Owner", created_date_time=None, odata_type="#microsoft.graph.user")
+        app = MagicMock(id="sp-1", odata_type="#microsoft.graph.servicePrincipal")
+        connector.client = MagicMock()
+        read = connector.client.groups.by_group_id.return_value.owners
+        read.get = AsyncMock(return_value=MagicMock(value=[owner, app], odata_next_link=None))
+
+        permissions = await connector._convert_to_permissions([self._shared_with_owners(through)] * 2)
+
+        assert {(p.entity_type, p.external_id, p.email) for p in permissions} == {
+            (EntityType.USER, "u-1", "owner@example.com")}
+        read.get.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_owners_that_cannot_be_read_are_never_the_whole_group(self) -> None:
+        connector = _make_connector()
+        connector.client = MagicMock()
+        read = connector.client.groups.by_group_id.return_value.owners
+        read.get = AsyncMock(side_effect=TimeoutError())
+        with pytest.raises(GraphReadFailedError):  # for now: the item is read again
+            await connector._convert_to_permissions([self._shared_with_owners("granted_to_v2")])
+
+        # Nor "nobody", for good: the caller hears of it each time, and has the item read again.
+        read.get = AsyncMock(side_effect=ODataError(response_status_code=403))
+        person = MagicMock(id="u-2", additional_data={"email": "reader@example.com"})
+        shared = [self._shared_with_owners("granted_to_v2"), MagicMock(
+            roles=["read"], granted_to_v2=MagicMock(user=person, group=None), granted_to_identities_v2=None, link=None)]
+        for _ in range(2):
+            unread: list[GraphReadFailedError] = []
+            granted = await connector._convert_to_permissions(shared, unread_owners=unread)
+            assert [p.external_id for p in granted] == ["u-2"] and [f.permanent for f in unread] == [True]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("error", "hold", "saved"), [
+        (TimeoutError(), True, False),  # may pass: the page is read again
+        (TimeoutError(), False, True),  # it did not, five times
+        (ODataError(response_status_code=403), True, True),
+    ])
+    async def test_a_new_file_shared_with_owners_nobody_can_read_is_saved_and_read_again(
+        self, error: Exception, hold: bool, saved: bool
+    ) -> None:
+        connector = _make_connector()
+        connector.client = MagicMock()
+        connector.client.groups.by_group_id.return_value.owners.get = AsyncMock(side_effect=error)
+        connector.msgraph_client = MagicMock()
+        connector.msgraph_client.get_signed_url = AsyncMock(return_value=None)
+        connector.msgraph_client.get_file_permission = AsyncMock(return_value=[self._shared_with_owners("granted_to_v2")])
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        connector._get_existing_record = AsyncMock(return_value=None)
+        connector._inherits_parent_access = AsyncMock(return_value=False)
+        fields = AsyncMock(return_value=None)
+        connector._metadata_reader = MagicMock(return_value=MagicMock(fields_for=fields))
+        owed: list[str] = []
+
+        read = connector._process_delta_item(_make_drive_item(), hold_page_on_incomplete_walk=hold, unresolved_access=owed)
+        if not saved:
+            with pytest.raises(DrivePageIncompleteError):
+                await read
+            return
+        update = await read
+        assert update is not None and update.is_new and update.new_permissions == []
+        assert owed == ["item-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_asks_for_a_groups_owners_again(self) -> None:
+        connector = _make_connector()
+        connector.msgraph_client = MagicMock()
+        connector._check_and_fetch_updated_record = AsyncMock(return_value=None)
+        connector._settle_reindexed_drives = AsyncMock()
+        connector._m365_group_owners["g-1"] = [MagicMock()]
+        await connector.reindex_records([MagicMock(external_record_group_id="drive-1")])
+        assert connector._m365_group_owners == {}
 
     @pytest.mark.asyncio
     async def test_anonymous_link_permission(self):
@@ -754,6 +860,7 @@ class TestRunSyncDeep:
                     new_callable=AsyncMock, return_value=(MagicMock(), MagicMock())):
             connector._sync_user_groups = AsyncMock()
             connector._process_users_in_batches = AsyncMock()
+            connector._remove_deleted_drives = AsyncMock()
 
             await connector.run_sync()
 
@@ -1148,6 +1255,45 @@ class TestProcessUsersInBatches:
 
         connector._run_sync_with_yield.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    async def test_a_failed_user_whose_drive_is_not_known_is_left_for_the_stored_drive_check(self) -> None:
+        connector = _make_connector()
+        connector.msgraph_client = MagicMock()
+        connector.max_concurrent_batches = 10
+        user = MagicMock(email="u@t.com", source_user_id="su1")
+        connector.data_entities_processor.get_all_active_users = AsyncMock(return_value=[MagicMock(email="u@t.com")])
+        connector._user_has_onedrive = AsyncMock(return_value=OneDriveUserStatus.AVAILABLE)
+        connector._run_sync_with_yield = AsyncMock(side_effect=RuntimeError("delta failed"))
+        connector._keep_stored_drive = AsyncMock()
+
+        await connector._process_users_in_batches([user])
+
+        connector._keep_stored_drive.assert_not_awaited()
+        assert connector._unsynced_drive_owners == {"su1"}
+
+
+class TestKeepStoredNodesOutsideAFullSync:
+
+    @pytest.mark.asyncio
+    async def test_nothing_is_noted_kept_when_the_processor_does_not_say_a_full_sync_is_running(self) -> None:
+        connector = _make_connector()
+        processor = connector.data_entities_processor
+        processor.get_records_in_record_group = AsyncMock(return_value=[])
+        processor.get_record_by_external_id = AsyncMock(return_value=MagicMock(id="r-1"))
+
+        await connector._keep_stored_drive("d-1")
+        await connector._keep_stored_record_group("d-1")
+        await connector._keep_stored_item("i-1")
+        connector._keep_stored_record("r-1")
+        await connector._keep_stored_group("g-1")
+
+        processor.note_kept_record_group.assert_not_called()
+        processor.note_kept_records.assert_not_called()
+        processor.note_kept_user_group.assert_not_called()
+        processor.get_records_in_record_group.assert_not_awaited()
+        processor.get_record_by_external_id.assert_not_awaited()
+        assert connector.full_sync_coverage().complete is True
+
 
 # ===========================================================================
 # Deep Sync: _sync_user_groups (initial and delta)
@@ -1337,6 +1483,33 @@ class TestPerformDeltaSync:
         )
 
         connector.handle_delete_group.assert_awaited_once_with("g-del")
+
+    @pytest.mark.asyncio
+    async def test_the_completion_line_counts_every_page(self, caplog) -> None:
+        connector = _make_connector()
+        connector.logger = logging.getLogger("test.onedrive.group_delta")
+        caplog.set_level(logging.DEBUG, logger="test.onedrive.group_delta")
+        connector.msgraph_client = MagicMock()
+        connector.user_group_sync_point = MagicMock()
+        connector.user_group_sync_point.update_sync_point = AsyncMock()
+
+        def group(gid: str) -> MagicMock:
+            g = MagicMock()
+            g.id = gid
+            g.additional_data = {}
+            return g
+
+        connector.msgraph_client.get_groups_delta_response = AsyncMock(side_effect=[
+            {'groups': [group("g1"), group("g2")], 'next_link': 'https://graph.microsoft.com/v1.0/delta-2'},
+            {'groups': [group("g3")], 'next_link': None, 'delta_link': 'https://graph.microsoft.com/v1.0/delta-final'},
+        ])
+        connector.handle_group_create = AsyncMock(return_value=True)
+
+        await connector._perform_delta_sync("https://graph.microsoft.com/v1.0/groups/delta?token=xyz", "sync-key-1")
+
+        line = logged_line(caplog.records, logging.INFO, "Delta sync completed")
+        assert log_record_fields(line)["group_changes"] == 3
+        assert [r.levelno for r in caplog.records if "Fetched delta page" in r.getMessage()] == [logging.DEBUG] * 2
 
     @pytest.mark.asyncio
     async def test_handles_group_add_update(self):
@@ -1786,6 +1959,7 @@ def _make_mock_deps_cov():
     logger = _make_mock_logger_cov()
     data_entities_processor = MagicMock()
     data_entities_processor.org_id = "org-123"
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     data_entities_processor.on_new_app_users = AsyncMock()
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
@@ -1809,7 +1983,7 @@ def _make_connector_cov():
     cs = MagicMock()
     cs.get_config = AsyncMock()
     connector = OneDriveConnector(logger, dep, dsp, cs, "conn-onedrive-cov", "team", "test-user-id")
-    return connector
+    return stub_source_accounts(connector)
 
 
 def _make_drive_item(
@@ -3338,6 +3512,16 @@ class TestProcessUsersInBatchesCoverage:
             await connector._process_users_in_batches([MagicMock()])
 
     @pytest.mark.asyncio
+    async def test_the_active_users_are_read_so_that_a_failed_read_raises(self) -> None:
+        # An empty answer for a failed read would put every user's drive out of scope.
+        connector = _make_connector_cov()
+        connector.data_entities_processor.get_all_active_users = AsyncMock(return_value=[])
+
+        await connector._process_users_in_batches([MagicMock(email="u@t.com")])
+
+        connector.data_entities_processor.get_all_active_users.assert_awaited_once_with(raise_on_error=True)
+
+    @pytest.mark.asyncio
     async def test_user_without_email_filtered(self):
         """User with None email is filtered out."""
         connector = _make_connector_cov()
@@ -3564,6 +3748,7 @@ class TestRunSyncCoverage:
         connector.msgraph_client.get_all_users = AsyncMock(return_value=[MagicMock()])
         connector._sync_user_groups = AsyncMock()
         connector._process_users_in_batches = AsyncMock()
+        connector._remove_deleted_drives = AsyncMock()
 
         with patch("app.connectors.sources.microsoft.onedrive.connector.load_connector_filters",
                     new_callable=AsyncMock, return_value=(MagicMock(), MagicMock())):
@@ -3588,6 +3773,7 @@ class TestRunIncrementalSync:
         connector.msgraph_client = MagicMock()
         connector.msgraph_client.get_all_users = AsyncMock(return_value=[MagicMock()])
         connector._process_users_in_batches = AsyncMock()
+        connector._remove_deleted_drives = AsyncMock()
 
         await connector.run_incremental_sync()
         connector._process_users_in_batches.assert_awaited_once()

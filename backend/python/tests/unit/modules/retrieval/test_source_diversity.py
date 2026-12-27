@@ -278,7 +278,7 @@ def _graph() -> AsyncMock:
             if vrid != "unlisted" and (not apps or _APP[_CONNECTOR[vrid]] in apps)
         }
 
-    async def records(record_ids: list[str], org_id: str) -> list[dict[str, Any]]:
+    async def records(record_ids: list[str], org_id: str, **_: object) -> list[dict[str, Any]]:
         out = []
         for rid in record_ids:
             vrid = rid.removeprefix("rec-")
@@ -311,6 +311,8 @@ def _graph() -> AsyncMock:
 def _service(store: _FakeStore) -> mod.RetrievalService:
     service = mod.RetrievalService.__new__(mod.RetrievalService)
     service.logger = MagicMock()
+    # Knowledge publications (harness P2.13) off: the reader's own access decides, as on main.
+    service.publications = MagicMock(enabled=AsyncMock(return_value=False))
     service.config_service = AsyncMock()
     service.graph_provider = _graph()
     service.blob_store = MagicMock()
@@ -326,7 +328,6 @@ def _service(store: _FakeStore) -> mod.RetrievalService:
     embedder.aembed_query = AsyncMock(return_value=[0.1, 0.2])
     service.get_embedding_model_instance = AsyncMock(return_value=embedder)
     service._excluded_demo_apps = AsyncMock(return_value=frozenset())
-    service._container_filter_enabled = AsyncMock(return_value=False)
     service._keep_permitted_hits = AsyncMock(
         side_effect=lambda hits, enumerated, *a, **k: enumerated,
     )
@@ -359,11 +360,19 @@ async def _search(
     service = _service(store)
     if containers:
         apps = frozenset(_APP.values())
-        service._container_filter_enabled = AsyncMock(return_value=True)
         service.graph_provider.get_accessible_containers = AsyncMock(
             return_value=AccessibleContainers(app_ids=apps, app_ids_trusted=apps)
         )
-    return await service.search_with_filters(list(queries), "alice", ORG, **kwargs)
+    with patch.object(mod, "SEARCH_CONTAINER_FILTER", containers):
+        response = await service.search_with_filters(list(queries), "alice", ORG, **kwargs)
+    # The arm takes the route it names: the store saw a container filter, or only record-id filters.
+    by_container = [bool(r.filter["should"].get(CONNECTOR_IDS_FIELD)) for r in store.requests]
+    if containers:
+        service.graph_provider.get_accessible_containers.assert_awaited()
+        assert any(by_container), "the container arm fell back to record ids before its first read"
+    else:
+        assert not any(by_container), "the record-scoped arm sent a container filter"
+    return response
 
 
 def _knobs(monkeypatch: pytest.MonkeyPatch, *, window: int, per_source: int, pool: int) -> None:
@@ -556,7 +565,7 @@ class TestTheSearchApi:
         ])
         service = _service(store)
         apps = frozenset(_APP.values())
-        service._container_filter_enabled = AsyncMock(return_value=True)
+        monkeypatch.setattr(mod, "SEARCH_CONTAINER_FILTER", True)
         service.graph_provider.get_accessible_containers = AsyncMock(
             return_value=AccessibleContainers(app_ids=apps, app_ids_trusted=apps)
         )
@@ -568,6 +577,9 @@ class TestTheSearchApi:
         finally:
             mod.narrow_access_memo.clear()
 
+        # the container page was read first and judged short, so the fallback this test names really ran
+        service.graph_provider.get_accessible_containers.assert_awaited()
+        service._narrow_shortfall.assert_called()
         assert "unlisted" not in _order(response)
         assert _order(response) == ["gh0", "gh1", "chat-a", "gh2", "gh3"]
 

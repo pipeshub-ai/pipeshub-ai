@@ -43,6 +43,7 @@ import logging
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.connector.source_user_listing import Presence
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import KnowledgeHubService
 
 logger = logging.getLogger(__name__)
@@ -172,7 +173,9 @@ class TestAuthenticatedAs:
         assert await _admitted(graph_provider, creator, org, "it-aa-rg-other", "it-aa-rec-other") == frozenset()
 
         refused = await graph_provider.reindex_record_group_records("it-aa-rg-other", 0, uid, org)
-        assert (refused.get("success"), refused.get("code")) == (False, 403)
+        assert (refused.get("success"), refused.get("code")) == (False, 404)
+        missing = await graph_provider.reindex_record_group_records("it-aa-rg-none", 0, uid, org)
+        assert refused == {**missing, "reason": missing["reason"].replace("it-aa-rg-none", "it-aa-rg-other")}
 
     @pytest.mark.order(5)
     async def test_browsing_shows_source_only_records(self, graph_provider, seeded_graph) -> None:
@@ -281,10 +284,12 @@ class TestAuthenticatedAs:
 
         new_email, new_source_id = "it-aa-fresh@source.test", "it-aa-src-99"
         try:
+            # The source's listing proved the authenticator absent: only then is a link made.
             await processor.link_authenticator_to_source_user(
-                app, seeded_graph["creator_uid"], new_email, new_source_id, Connectors.GITLAB)
+                app, seeded_graph["creator_uid"], new_email, new_source_id, Connectors.GITLAB,
+                presence=Presence.ABSENT)
 
-            stub = await graph_provider.get_user_by_email(new_email)
+            stub = await graph_provider.get_user_by_email(new_email, org_id=org)
             assert stub is not None, "a source account with no PipesHub login gets an inactive stub"
             assert stub.is_active is False
             assert stub.user_id == new_source_id, "the stub carries the source id, not the email"
@@ -294,11 +299,11 @@ class TestAuthenticatedAs:
             # A source account whose email matches the authenticating user drops the link
             await processor.link_authenticator_to_source_user(
                 app, seeded_graph["creator_uid"], f"{seeded_graph['creator']}@pipeshub.test",
-                "it-aa-src-self", Connectors.GITLAB)
+                "it-aa-src-self", Connectors.GITLAB, presence=Presence.ABSENT)
             assert app not in await _links_of(graph_provider, seeded_graph["creator"])
         finally:
             await graph_provider.remove_authenticated_as(app)
-            stub = await graph_provider.get_user_by_email(new_email)
+            stub = await graph_provider.get_user_by_email(new_email, org_id=org)
             if stub:
                 # batch_upsert_app_users also wires the stub to the org and the app
                 users, apps = CollectionNames.USERS.value, CollectionNames.APPS.value

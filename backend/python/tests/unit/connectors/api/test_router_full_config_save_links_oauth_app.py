@@ -18,6 +18,8 @@ from urllib.parse import urlparse
 import pytest
 from fastapi import HTTPException
 
+from app.config.redaction import REDACTED_PLACEHOLDER
+from app.connectors.api import connector_resolvers as oss_resolvers
 from app.connectors.api import router as router_module
 from app.connectors.api.router import update_connector_instance_config
 from app.connectors.sources.google.drive.individual.connector import (
@@ -26,6 +28,7 @@ from app.connectors.sources.google.drive.individual.connector import (
 
 # Importing a connector registers its OAuth fields (which are required) by its type name.
 from app.connectors.sources.servicenow.servicenow import connector as _servicenow  # noqa: F401
+from tests.support.config_double import bridge_cas, bridge_cas_class
 
 CONNECTOR_ID = "drive-conn-1"
 ORG_ID = "org-1"
@@ -42,13 +45,15 @@ class InMemoryConfigService:
     def __init__(self, values: dict[str, Any] | None = None, *, failing_paths: tuple[str, ...] = ()) -> None:
         self.values: dict[str, Any] = copy.deepcopy(values or {})
         self.failing_paths = failing_paths
+        bridge_cas(self, raise_on_failure=True)
         self.values.setdefault("/services/endpoints", {"frontend": {"publicEndpoint": "https://pipeshub.example"}})
 
-    async def get_config(self, path: str, default: object = None, use_cache: bool = True) -> object:
-        del use_cache
+    async def get_config(self, path: str, default: object = None, use_cache: bool = True, *,
+                         raise_on_error: bool = False) -> object:
+        del use_cache, raise_on_error
         return copy.deepcopy(self.values.get(path, default))
 
-    async def set_config(self, path: str, value: object) -> bool:
+    async def set_config(self, path: str, value: object, **_: object) -> bool:
         if path in self.failing_paths:
             return False
         self.values[path] = copy.deepcopy(value)
@@ -56,6 +61,8 @@ class InMemoryConfigService:
 
     def apps(self) -> list[dict[str, Any]]:
         return self.values.get(OAUTH_APPS_PATH) or []
+
+bridge_cas_class(InMemoryConfigService)
 
 
 def _metadata(connector_type: str = "Drive") -> dict[str, Any]:
@@ -100,14 +107,15 @@ def _request(body: dict[str, Any], *, role: str = "admin", connector_type: str =
     return request
 
 
-def _instance(connector_type: str = "Drive") -> dict[str, Any]:
+def _instance(connector_type: str = "Drive", scope: str | None = None) -> dict[str, Any]:
     return {
         "_key": CONNECTOR_ID,
         "type": connector_type,
         "name": "My Drive",
         "isActive": False,
         "authType": "OAUTH",
-        "scope": "personal",
+        # ServiceNow is a team connector; Drive a personal one.
+        "scope": scope or ("team" if connector_type == "ServiceNow" else "personal"),
         "createdBy": USER_ID,
     }
 
@@ -119,15 +127,19 @@ async def _save(
     role: str = "admin",
     connector_type: str = "Drive",
     requests: list[MagicMock] | None = None,
+    scope: str | None = None,
 ) -> dict[str, Any]:
     request = _request(body, role=role, connector_type=connector_type)
     if requests is not None:
         requests.append(request)
     with (
         patch.object(
-            router_module, "get_validated_connector_instance", AsyncMock(return_value=_instance(connector_type))
+            router_module, "get_validated_connector_instance", AsyncMock(return_value=_instance(connector_type, scope))
         ),
         patch.object(router_module, "resolve_config_service", return_value=store),
+        # The OAuth apps are read from `store`, whichever resolvers the router is wired with.
+        patch.object(router_module, "resolve_oauth_config", oss_resolvers.resolve_oauth_config),
+        patch.object(router_module, "resolve_oauth_configs", oss_resolvers.resolve_oauth_configs),
     ):
         return await update_connector_instance_config(CONNECTOR_ID, request)
 
@@ -242,7 +254,11 @@ class TestInlineCredentialsLinkAnOAuthApp:
         assert await _start_drive(store) is True
 
     async def test_a_name_already_taken_by_another_app_is_refused_as_on_the_other_saves(self) -> None:
-        other = {"_id": "other-app", "orgId": ORG_ID, "oauthInstanceName": "My Drive", "config": {"clientId": "x"}}
+        # Names are unique per owner: here another of this person's own apps.
+        other = {
+            "_id": "other-app", "orgId": ORG_ID, "oauthInstanceName": "My Drive", "config": {"clientId": "x"},
+            "ownerUserId": USER_ID,
+        }
         store = InMemoryConfigService(
             {CONFIG_PATH: {"auth": {"connectorScope": "personal"}}, OAUTH_APPS_PATH: [other]}
         )
@@ -301,14 +317,15 @@ class TestOtherSavesAreUnchanged:
         assert store.apps() == []
         assert "oauthConfigId" not in store.values[CONFIG_PATH]["auth"]
 
-    async def test_a_member_saving_credentials_creates_no_app(self) -> None:
-        # As on the other save paths, only an admin's credentials become an OAuth app.
+    async def test_a_member_saving_credentials_on_their_connector_makes_their_own_app(self) -> None:
+        # As on the other save paths: a person's client on their personal connector is their own app.
         store = InMemoryConfigService({CONFIG_PATH: {"auth": {"connectorScope": "personal"}}})
 
         await _save(store, {"auth": {"clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET}}, role="member")
 
-        assert store.apps() == []
-        assert "oauthConfigId" not in store.values[CONFIG_PATH]["auth"]
+        [app] = store.apps()
+        assert app["ownerUserId"] == USER_ID
+        assert store.values[CONFIG_PATH]["auth"]["oauthConfigId"] == app["_id"]
 
     async def test_a_failed_app_write_fails_the_save_and_stores_nothing(self) -> None:
         store = InMemoryConfigService({CONFIG_PATH: {"auth": {"connectorScope": "personal"}}})
@@ -320,7 +337,8 @@ class TestOtherSavesAreUnchanged:
         assert store.values[CONFIG_PATH] == {"auth": {"connectorScope": "personal"}}
 
     async def test_a_failed_app_list_write_fails_the_save_and_stores_nothing(self) -> None:
-        # The settings store reports a failed write by returning False, not by raising.
+        # The settings store reports a failed write by returning False, not by raising. The save tried an app write,
+        # so a retry is not safe: 500, never 503.
         store = InMemoryConfigService(
             {CONFIG_PATH: {"auth": {"connectorScope": "personal"}}}, failing_paths=(OAUTH_APPS_PATH,)
         )
@@ -332,7 +350,8 @@ class TestOtherSavesAreUnchanged:
         assert store.apps() == []
         assert store.values[CONFIG_PATH] == {"auth": {"connectorScope": "personal"}}
 
-    async def test_a_failed_connector_write_takes_back_the_new_app_and_fails_the_save(self) -> None:
+    async def test_a_failed_connector_write_keeps_the_new_app_says_so_and_fails_the_save(self) -> None:
+        # As on create: taking the app back could undo a concurrent edit (the store has no compare-and-set).
         store = InMemoryConfigService(
             {CONFIG_PATH: {"auth": {"connectorScope": "personal"}}}, failing_paths=(CONFIG_PATH,)
         )
@@ -340,8 +359,9 @@ class TestOtherSavesAreUnchanged:
         with pytest.raises(HTTPException) as caught:
             await _save(store, {"auth": {"clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET}})
 
-        assert caught.value.status_code == 500
-        assert store.apps() == []
+        assert caught.value.status_code == 500  # it wrote an app: a retry is not safe
+        assert "pick that app when you try again" in caught.value.detail
+        assert len(store.apps()) == 1
         assert store.values[CONFIG_PATH] == {"auth": {"connectorScope": "personal"}}
 
 
@@ -407,7 +427,7 @@ class TestALinkedConnectorSavedAgainBehavesAsOnTheAuthOnlySave:
     async def test_a_new_secret_without_naming_the_app_links_a_new_app_and_leaves_the_old_one(self) -> None:
         store = _linked_store()
 
-        await _save(store, {"auth": {"clientSecret": "new-secret"}})
+        await _save(store, {"auth": {"clientSecret": "new-secret"}}, scope="team")
 
         apps = {app["_id"]: app for app in store.apps()}
         assert apps.pop("app-1") == SHARED_APP
@@ -423,7 +443,7 @@ class TestALinkedConnectorSavedAgainBehavesAsOnTheAuthOnlySave:
     async def test_a_new_secret_for_the_app_the_request_names_updates_that_app(self) -> None:
         store = _linked_store()
 
-        await _save(store, {"auth": {"oauthConfigId": "app-1", "clientSecret": "new-secret"}})
+        await _save(store, {"auth": {"oauthConfigId": "app-1", "clientSecret": "new-secret"}}, scope="team")
 
         assert len(store.apps()) == 1
         assert store.apps()[0]["config"] == {"clientId": "app-client", "clientSecret": "new-secret"}
@@ -438,7 +458,7 @@ class TestALinkedConnectorSavedAgainBehavesAsOnTheAuthOnlySave:
         with pytest.raises(HTTPException) as caught:
             await _save(store, {"auth": {"oauthConfigId": "app-1", "clientSecret": "new-secret"}})
 
-        assert caught.value.status_code == 500
+        assert caught.value.status_code == 503
         assert store.values == before
 
     async def test_a_get_then_put_round_trip_changes_nothing(self) -> None:
@@ -607,7 +627,7 @@ class TestTheConnectorAndItsAppAgree:
     async def test_a_new_secret_takes_the_client_id_from_the_app_not_an_older_copy(self) -> None:
         store = _linked_store(clientId=CLIENT_ID)  # an older client ID still stored inline
 
-        await _save(store, {"auth": {"clientSecret": "new-secret"}})
+        await _save(store, {"auth": {"clientSecret": "new-secret"}}, scope="team")
 
         apps = {app["_id"]: app for app in store.apps()}
         assert apps.pop("app-1") == SHARED_APP
@@ -619,7 +639,8 @@ class TestTheConnectorAndItsAppAgree:
         store = _linked_store(clientId=CLIENT_ID)
 
         await _save(
-            store, {"auth": {"oauthConfigId": "app-1", "clientId": CLIENT_ID, "clientSecret": "new-secret"}}
+            store, {"auth": {"oauthConfigId": "app-1", "clientId": CLIENT_ID, "clientSecret": "new-secret"}},
+            scope="team",
         )
 
         assert store.apps()[0]["config"] == {"clientId": "app-client", "clientSecret": "new-secret"}
@@ -688,7 +709,9 @@ class TestNewProviderUrlsForTheNamedServiceNowApp:
         store = _linked_servicenow_store(top_level)
 
         await _save(
-            store, {"auth": {"oauthConfigId": "sn-app", **NEW_SN_URLS}}, connector_type="ServiceNow"
+            store,
+            {"auth": {"oauthConfigId": "sn-app", **NEW_SN_URLS, "clientSecret": "typed-secret"}},
+            connector_type="ServiceNow",
         )
 
         def check() -> None:
@@ -706,3 +729,38 @@ class TestNewProviderUrlsForTheNamedServiceNowApp:
         await _save(store, {"auth": sent["auth"]}, connector_type="ServiceNow")
 
         check()
+
+    async def test_the_same_secret_typed_again_is_saved_with_the_new_urls(self) -> None:
+        store = _linked_servicenow_store({key: SN_URLS[key] for key in ("authorizeUrl", "tokenUrl")})
+
+        await _save(
+            store,
+            {"auth": {"oauthConfigId": "sn-app", **NEW_SN_URLS, "clientSecret": "sn-secret"}},
+            connector_type="ServiceNow",
+        )
+
+        (app,) = store.values[SERVICENOW_APPS_PATH]
+        for key, url in NEW_SN_URLS.items():
+            assert app["config"][key] == url
+        assert app["config"]["clientSecret"] == "sn-secret"
+
+
+@pytest.mark.asyncio
+class TestMovingALinkedAppsUrlsWithoutNamingIt:
+    """A save that does not name the app builds a new one from the linked app's values."""
+
+    @pytest.mark.parametrize("secret", [{"clientSecret": REDACTED_PLACEHOLDER}, {}], ids=["masked", "omitted"])
+    async def test_the_linked_apps_secret_does_not_go_to_the_new_urls(self, secret: dict[str, str]) -> None:
+        store = _linked_servicenow_store({key: SN_URLS[key] for key in ("authorizeUrl", "tokenUrl")})
+
+        with pytest.raises(HTTPException) as refused:
+            await _save(
+                store, {"auth": {**NEW_SN_URLS, "clientId": "sn-client", **secret}}, connector_type="ServiceNow"
+            )
+
+        assert refused.value.status_code == 400
+        assert refused.value.detail == "Enter the credentials again to use this new endpoint."
+        (app,) = store.values[SERVICENOW_APPS_PATH]
+        assert app["config"]["clientSecret"] == "sn-secret"
+        assert all(app["config"][key] == url for key, url in SN_URLS.items() if key in app["config"])
+

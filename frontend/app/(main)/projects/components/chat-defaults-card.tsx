@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Badge, Box, Dialog, Flex, VisuallyHidden } from '@radix-ui/themes';
+import { Box, Dialog, Flex, VisuallyHidden } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import {
   ModelSelectorPanel,
@@ -53,11 +53,7 @@ export function ChatDefaultsCard() {
         {reasoningEffortLabel && (
           <PanelRow
             label={t('chat.reasoningEffort.label', { defaultValue: 'Reasoning effort' })}
-            value={
-              <Badge color="jade" variant="soft">
-                {reasoningEffortLabel}
-              </Badge>
-            }
+            value={reasoningEffortLabel}
             onClick={() => setIsDialogOpen(true)}
           />
         )}

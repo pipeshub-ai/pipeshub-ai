@@ -91,10 +91,7 @@ export interface SearchSharing {
   sharedWith: Array<{ userId: string; accessLevel: 'read' | 'write' }>;
 }
 
-/**
- * Methods that change a search return the row as it was BEFORE the change
- * (today's `findByIdAndUpdate` without `new`); the callers' responses rely on that.
- */
+/** Methods that change a search return the row as it is after the change: what the callers' responses report. */
 export interface SemanticSearchRepository {
   /** Saves the hits (one ordered insert), then the search pointing at them. */
   create(input: NewSemanticSearch, tx?: Tx): Promise<SemanticSearchDto>;
@@ -109,7 +106,8 @@ export interface SemanticSearchRepository {
     viewerId: string,
     id: string,
     opts?: {
-      archived?: boolean;
+      /** Live searches by default; `true` archived ones only; `'any'` both. */
+      archived?: boolean | 'any';
       populateCitations?: boolean;
       /** The request's own narrowing (`search`, dates, `shared`) applies to a read by id too. */
       query?: SearchQuery;
@@ -133,8 +131,7 @@ export interface SemanticSearchRepository {
   /**
    * Replaces the recipients of a search after some were removed. When none
    * remain the search stops being shared and loses its link; otherwise
-   * the sharing flag and the link stay. Unlike the other changes it returns the
-   * row AFTER the change, which is what the unshare response reports.
+   * the sharing flag and the link stay.
    */
   unshare(
     id: string,
@@ -158,7 +155,7 @@ export interface SemanticSearchRepository {
     tx?: Tx,
   ): Promise<SemanticSearchDto | null>;
 
-  /** Deletes one visible search and its hits; null when none matched. */
+  /** Deletes one visible search, archived or not, and its hits; null when none matched. */
   delete(
     orgId: string,
     viewerId: string,
@@ -167,7 +164,7 @@ export interface SemanticSearchRepository {
     tx?: Tx,
   ): Promise<SemanticSearchDto | null>;
 
-  /** Deletes every visible search matching `q` and their hits; returns how many searches went. */
+  /** Deletes every visible search matching `q`, archived ones included, and their hits; returns how many searches went. */
   deleteVisible(
     orgId: string,
     viewerId: string,
@@ -177,4 +174,10 @@ export interface SemanticSearchRepository {
 
   /** Hit documents of the org by id (ids of other orgs or deleted hits are left out). */
   findCitations(orgId: string, ids: string[]): Promise<CitationDto[]>;
+
+  /**
+   * Deleted records leave the org's saved searches: their entries in `records` go (their hits are citations,
+   * redacted with the conversations'). How many searches changed; a second call changes none.
+   */
+  dropRecords(orgId: string, recordIds: readonly string[]): Promise<number>;
 }

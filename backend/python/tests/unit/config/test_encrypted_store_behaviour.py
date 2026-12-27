@@ -11,8 +11,8 @@ import fnmatch
 import json
 import logging
 import threading
-from collections.abc import AsyncIterator, Iterator
-from unittest.mock import patch
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from etcd3.etcdrpc import kv_pb2, rpc_pb2
@@ -26,10 +26,15 @@ from app.services.vector_db.strategy_resolver import (
     StrategyConfigurationError,
     resolve_persisted_strategy_name,
 )
-from app.utils.encryption.encryption_service import DecryptionError, EncryptionService
+from app.utils.encryption.encryption_service import (
+    DecryptionError,
+    EncryptionService,
+    SecretUnavailable,
+)
+from tests.support.log_capture import assert_not_logged
 
 ENDPOINTS_KEY = config_node_constants.ENDPOINTS.value
-SECRET_KEY = "encstore-throwaway-test-secret"
+SECRET_KEY = "fd4753a4ed0d0b07b2764602695947595e35caf128486cfe1235561112cfb9d5"
 OTHER_HEX_KEY = "22" * 32
 REDIS_PREFIX = "t:"
 REDIS_PROVIDER = "app.config.providers.redis.redis_store.get_redis_provider"
@@ -78,11 +83,28 @@ class FakeRedisClient:
         self.server.data[key] = value
         return True
 
+    def register_script(self, script: str) -> Callable[..., Awaitable[object]]:
+        """The compare-and-set script of the Redis store: swap only if the stored bytes equal ARGV[1] (absent if ARGV[3] == "1")."""
+
+        async def run(keys: list, args: list) -> int:
+            self.server.check()
+            key, (expected, new, expect_absent) = keys[0], args
+            current = self.server.data.get(key)
+            if expect_absent == "1":
+                if current is not None:
+                    return 0
+            elif current is None or current != expected:
+                return 0
+            self.server.data[key] = new
+            return 1
+
+        return run
+
     async def delete(self, key: str) -> int:
         self.server.check()
         return 1 if self.server.data.pop(key, None) is not None else 0
 
-    async def scan_iter(self, match: str) -> AsyncIterator[bytes]:
+    async def scan_iter(self, match: str, count: int | None = None) -> AsyncIterator[bytes]:
         self.server.check()
         self.server.scans.append(match)
         for key in list(self.server.data):
@@ -359,9 +381,7 @@ class TestRoundTrip:
         assert await h.store.create_key(key, entry) is True
         assert await h.store.create_key("/services/platform/artifactRollout/other", entry) is True
 
-        plain = json.loads(h.raw_value(key).decode("utf-8"))
-        # Redis keeps a dict as a JSON string of JSON; Node's reader parses a string once more.
-        assert (json.loads(plain) if isinstance(plain, str) else plain) == entry
+        assert json.loads(h.raw_value(key).decode("utf-8")) == entry
         assert "indexing-0" not in h.raw_value("/services/platform/artifactRollout/other").decode("utf-8")
         assert await h.store.get_key(key) == entry
         assert await h.store.list_keys_in_directory("/services/platform/artifactRollout/membership/") == [key]
@@ -369,6 +389,60 @@ class TestRoundTrip:
     async def test_a_missing_key_is_none_even_when_asked_to_raise(self, h) -> None:
         assert await h.store.get_key("/absent") is None
         assert await h.store.get_key("/absent", raise_on_error=True) is None
+
+
+class TestUnencryptedKeysAreOneJsonLayer:
+    """Node reads these keys with a single JSON.parse, so Python must write one layer."""
+
+    UNENCRYPTED = (
+        ENDPOINTS_KEY,
+        config_node_constants.STORAGE.value,
+        config_node_constants.DEPLOYMENT.value,
+        "/services/platform/artifactRollout/membership/holder-1",
+    )
+
+    @pytest.mark.parametrize("key", UNENCRYPTED)
+    async def test_a_dict_is_stored_as_one_json_object(self, h, key) -> None:
+        value = {"frontend": {"publicEndpoint": "http://a"}, "nodejs": {"endpoint": "http://localhost:3001"}}
+
+        assert await h.store.create_key(key, value) is True
+
+        assert json.loads(h.raw_value(key).decode("utf-8")) == value
+        assert await h.store.get_key(key) == value
+
+    @pytest.mark.parametrize("key", UNENCRYPTED)
+    async def test_a_value_written_as_a_json_string_of_json_still_reads_as_the_dict(self, h, key) -> None:
+        """Installs written before the fix hold the doubled form."""
+        value = {"frontend": {"publicEndpoint": "http://a"}}
+        h.put_raw(key, json.dumps(json.dumps(value)).encode("utf-8"))
+
+        assert await h.store.get_key(key) == value
+
+    @pytest.mark.parametrize("value", [{"k": [1, 2]}, ["a", "b"], 7, 1.5, True, False, "plain", "123", "true", '{"a": 1}'])
+    async def test_scalars_and_lists_round_trip(self, h, value) -> None:
+        if isinstance(value, str) and h.kind == "etcd":
+            # Known gap, not part of this change: the etcd store writes a str as-is, so a str that is
+            # not itself JSON fails create_key's read-back (encrypted_store.py, verification step).
+            pytest.skip("str values are not round-trippable on etcd (pre-existing)")
+        assert await h.store.create_key(ENDPOINTS_KEY, value) is True
+
+        got = await h.store.get_key(ENDPOINTS_KEY)
+        assert got == value
+        assert type(got) is type(value)
+
+    async def test_rewriting_a_doubled_value_leaves_one_layer(self, h) -> None:
+        value = {"frontend": {"publicEndpoint": "http://a"}}
+        h.put_raw(ENDPOINTS_KEY, json.dumps(json.dumps(value)).encode("utf-8"))
+
+        assert await h.store.create_key(ENDPOINTS_KEY, {**value, "nodejs": {"endpoint": "http://n"}}) is True
+
+        assert isinstance(json.loads(h.raw_value(ENDPOINTS_KEY).decode("utf-8")), dict)
+
+    async def test_encrypted_keys_are_unchanged(self, h) -> None:
+        key = "/services/connectors/x/config"
+        assert await h.store.create_key(key, {"a": 1}) is True
+        assert '"a"' not in h.raw_value(key).decode("utf-8")
+        assert await h.store.get_key(key) == {"a": 1}
 
 
 class TestUnreadableValues:
@@ -379,37 +453,32 @@ class TestUnreadableValues:
         await h.store.create_key("/k", {"v": 1})
         _use_another_secret(h.store)
 
-        assert await h.store.get_key("/k") is None
-        with pytest.raises(DecryptionError):
+        with pytest.raises(SecretUnavailable):
+            await h.store.get_key("/k")
+        with pytest.raises(SecretUnavailable):
             await h.store.get_key("/k", raise_on_error=True)
 
     async def test_plain_text_under_an_encrypted_key(self, h) -> None:
         h.put_raw("/k", b'"just text"')
 
-        assert await h.store.get_key("/k") is None
-        with pytest.raises(DecryptionError):
+        with pytest.raises(SecretUnavailable):
+            await h.store.get_key("/k")
+        with pytest.raises(SecretUnavailable):
             await h.store.get_key("/k", raise_on_error=True)
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "A plain JSON object, list or number stored under a key that should be "
-            "encrypted is returned as if it were real config, skipping decryption. "
-            "The early return that does this was added on purpose in #3028 without "
-            "a stated reason, so whether anything relies on it is for the owners."
-        ),
-    )
     async def test_a_plain_json_object_under_an_encrypted_key(self, redis_harness) -> None:
         redis_harness.put_raw("/k", b'{"v": 1}')
 
-        with pytest.raises(DecryptionError):
+        with pytest.raises(SecretUnavailable) as raised:
             await redis_harness.store.get_key("/k", raise_on_error=True)
+        assert raised.value.reason == "plaintext"
 
     async def test_bytes_that_are_not_utf8(self, h) -> None:
         h.put_raw("/k", b"\xff\xfe\xfd")
 
-        assert await h.store.get_key("/k") is None
-        with pytest.raises(ConnectionError):
+        with pytest.raises(SecretUnavailable):
+            await h.store.get_key("/k")
+        with pytest.raises(SecretUnavailable):
             await h.store.get_key("/k", raise_on_error=True)
 
     async def test_the_store_being_down(self, h) -> None:
@@ -435,6 +504,27 @@ class TestCreateIfAbsent:
         assert await h.store.create_key("/k", {"v": "mine"}, overwrite=False) is False
 
         assert await h.store.get_key("/k") == {"v": "theirs"}
+
+    async def test_losing_the_race_to_another_writer_is_not_logged_as_an_error(self, h, caplog) -> None:
+        # Two indexing workers promote the same embedding-epoch token: both read
+        # "absent", the other one writes first. That is the expected outcome of a
+        # create-if-absent, not a store failure.
+        await h.store.create_key("/k", {"v": "theirs"})
+        inner_get = h.store.store.get_key
+        calls = {"n": 0}
+
+        async def absent_on_first_read(key: str, *args: object, **kwargs: object) -> object:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return None
+            return await inner_get(key, *args, **kwargs)
+
+        with patch.object(h.store.store, "get_key", absent_on_first_read), caplog.at_level(logging.DEBUG):
+            assert await h.store.create_key("/k", {"v": "mine"}, overwrite=False) is False
+
+        assert await h.store.get_key("/k") == {"v": "theirs"}
+        assert_not_logged(caplog.records, "Failed to store key")
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
     async def test_a_value_under_another_secret_key_is_kept(self, h) -> None:
         await h.store.create_key("/k", {"v": "theirs"})
@@ -737,7 +827,7 @@ class TestAFailureIsLoggedOnce:
     async def test_a_failed_read_the_wrapper_swallows_is_logged_once(self, down, caplog) -> None:
         assert await down.store.get_key("/k") is None
 
-        assert self._logged(caplog) == ["ERROR Failed to get config /k: ConnectionError"]
+        assert self._logged(caplog) == ["WARNING config.read_failed"]  # an outage, answered as None
 
     # Decryption is patched: EncryptionService logs its own failure, which is not this wrapper's line.
     async def test_an_unreadable_value_raised_on_request_is_not_logged(self, etcd_harness, caplog) -> None:
@@ -766,7 +856,7 @@ class TestAFailureIsLoggedOnce:
     async def test_get_config_logs_one_error(self, down, caplog) -> None:
         assert await self._service(down.store).get_config("/k", default="d") == "d"
 
-        assert self._logged(caplog) == ["ERROR Failed to get config /k: ConnectionError"]
+        assert self._logged(caplog) == ["WARNING config.read_failed"]  # an outage, answered as None
 
     async def test_get_config_raising_on_request_logs_one_error(self, down, caplog) -> None:
         with pytest.raises(ConnectionError):
@@ -790,3 +880,17 @@ class TestAFailureIsLoggedOnce:
             await self._service(down.store).create_config_if_absent("/k", {"v": 1})
 
         assert self._logged(caplog) == []
+
+
+async def test_a_stored_value_that_is_not_json_is_an_error_not_an_outage(caplog) -> None:
+    from tests.unit.config.test_configuration_service import _build_service
+
+    store = AsyncMock()
+    store.get_key = AsyncMock(side_effect=json.JSONDecodeError("Expecting value", "{", 0))
+    svc = _build_service(store=store)
+    svc.logger = logging.getLogger("test-config")
+    caplog.set_level(logging.DEBUG, logger="test-config")
+    with pytest.raises(json.JSONDecodeError):
+        await svc.get_config("/k", use_cache=False, raise_on_error=True)
+    (line,) = [r for r in caplog.records if r.getMessage() == "config.read_failed"]
+    assert line.levelno == logging.ERROR  # the store answered: the value is broken, not the store

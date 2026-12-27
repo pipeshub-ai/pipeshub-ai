@@ -14,7 +14,9 @@ from app.config.constants.arangodb import ExtensionTypes
 from app.services.featureflag.featureflag import FeatureFlagService
 from app.services.featureflag.provider.etcd import EtcdProvider
 from app.services.graph_db.graph_db_provider_factory import GraphDBProviderFactory
+from app.services.vector_db.traffic import VectorLane
 from app.services.vector_db.vector_db_provider_factory import VectorDBProviderFactory
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -54,10 +56,14 @@ class ContainerUtils:
     async def get_vector_db_service(
         self,
         config_service: ConfigurationService,
+        lane: VectorLane | None = VectorLane.SEARCH,
     ) -> IVectorDBService:
+        """The vector store for this process. Searches a person waits for are the default lane; the indexing
+        container asks for ``VectorLane.INDEXING`` so its calls are admitted apart from them (``traffic.py``)."""
         return await VectorDBProviderFactory.create_provider(
             logger=self.logger,
             config_service=config_service,
+            lane=lane,
         )
 
     async def create_graph_provider(
@@ -108,9 +114,11 @@ class ContainerUtils:
         (deletes/rebuilds), and RetrievalService (reads) so the existence cache and
         collection manifest stay coherent across the indexing/query surface.
         """
+        from functools import partial
+
         from app.services.vector_db.collection_manifest import CollectionManifestStore
         from app.services.vector_db.collection_registry import CollectionRegistry
-        from app.services.vector_db.models import CollectionConfig
+        from app.services.vector_db.storage_layout import new_collection_config
         from app.services.vector_db.strategy_resolver import (
             StrategyConfigurationError,
             resolve_strategy,
@@ -130,16 +138,12 @@ class ContainerUtils:
                 f"does not support multiple collections."
             )
 
-        def collection_config_factory(embedding_size: int) -> CollectionConfig:
-            return CollectionConfig(
-                embedding_size=embedding_size,
-                enable_sparse=capabilities.supports_sparse_vectors,
-            )
-
         return CollectionRegistry(
             vector_db_service=vector_db_service,
             strategy=strategy,
-            collection_config_factory=collection_config_factory,
+            collection_config_factory=partial(
+                new_collection_config, enable_sparse=capabilities.supports_sparse_vectors
+            ),
             manifest_store=CollectionManifestStore(config_service, logger),
             logger=logger,
             max_collections_advisory=capabilities.max_recommended_collections,
@@ -183,8 +187,16 @@ class ContainerUtils:
     async def create_entity_vector_store(
         self, logger, config_service, vector_db_service, collection_name: str,
         recreate_on_dimension_mismatch: bool = False,
+        collection_registry: CollectionRegistry | None = None,
     ) -> EntityVectorStore:
-        """Async factory for EntityVectorStore"""
+        """Async factory for EntityVectorStore.
+
+        ``collection_registry`` is the process's registry. The harness worker
+        passes it because it builds through whichever ``ContainerUtils``
+        ``app.edition.container_utils`` supplies, and a subclass may name the
+        entities collection through the registry; this factory names it from
+        ``collection_name``.
+        """
         from app.modules.transformers.entity_vectorstore import EntityVectorStore
 
         return EntityVectorStore(
@@ -303,6 +315,9 @@ class ContainerUtils:
             ExtensionTypes.MD.value: MarkdownParser(
                 logger=logger, config_service=config_service
             ),
+            ExtensionTypes.MARKDOWN.value: MarkdownParser(
+                logger=logger, config_service=config_service
+            ),
             ExtensionTypes.MDX.value: MDXParser(MarkdownParser(logger=logger, config_service=config_service)),
             ExtensionTypes.CSV.value: CSVParser(config_service=config_service),
             ExtensionTypes.TSV.value: CSVParser(config_service=config_service, delimiter="\t"),
@@ -313,6 +328,10 @@ class ContainerUtils:
             ExtensionTypes.JPEG.value: image_parser,
             ExtensionTypes.WEBP.value: image_parser,
             ExtensionTypes.SVG.value: image_parser,
+            ExtensionTypes.GIF.value: image_parser,
+            ExtensionTypes.BMP.value: image_parser,
+            ExtensionTypes.TIFF.value: image_parser,
+            ExtensionTypes.TIF.value: image_parser,
             ExtensionTypes.HEIC.value: image_parser,
             ExtensionTypes.HEIF.value: image_parser,
             ExtensionTypes.SQL_TABLE.value: SQLTableParser(),
@@ -336,11 +355,13 @@ class ContainerUtils:
         """The pipeline stage runtime. Its publisher is bound to a producer when the consumers
         start, and its duplicate release to the vector-membership sync with the event processor."""
         from app.models.record_convert import convert_record_dict_to_record
+        from app.modules.pipeline.ai_mode import install_indexing_gate
         from app.modules.pipeline.runtime import build_pipeline_runtime
 
         return build_pipeline_runtime(
             logger=logger,
             config_service=config_service,
+            ai_mode_gate=install_indexing_gate(config_service),
             graph=graph_provider,
             sink=sink_orchestrator,
             document_extraction=document_extractor,
@@ -400,6 +421,7 @@ class ContainerUtils:
         object or a record can be skipped as a duplicate of something living
         in a different collection.
         """
+        from app.ai_mode.runtime import shared_resolver
         from app.events.events import EventProcessor
 
         event_processor = EventProcessor(
@@ -412,10 +434,13 @@ class ContainerUtils:
             sink_orchestrator=sink_orchestrator,
             collection_strategy=collection_registry.strategy,
             stage_ingress=pipeline_runtime.ingress if pipeline_runtime else None,
+            ai_mode_resolver=shared_resolver(config_service),
         )
         if pipeline_runtime is not None:
             # The classify stage releases a record's QUEUED copies; their reconcile syncs membership.
             pipeline_runtime.queued_copies.bind(event_processor.sync_vector_membership)
+            # A copy settles what it owes from its revision's state right after it is written.
+            event_processor.settle_owed_copy = pipeline_runtime.follower_sweep.settle_copy
         return event_processor
 
     async def create_parsing_client(self, config_service: object) -> "ParsingClient":
@@ -468,7 +493,7 @@ class ContainerUtils:
             try:
                 await provider.refresh()
             except Exception as e:
-                self.logger.debug(f"Feature flag provider refresh failed: {e}")
+                self.logger.debug(f"Feature flag provider refresh failed: {error_text(e)}")
             return await FeatureFlagService.init_with_etcd_provider(provider, self.logger)
         else:
             self.logger.debug("Creating EnvFileProvider")

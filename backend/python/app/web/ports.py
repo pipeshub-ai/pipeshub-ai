@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from app.web.deadline import Deadline
-from app.web.models import CallerContext, WebPage, WebResult
+from app.web.models import Attempt, CallerContext, WebPage, WebResult
 
 HopCheck = Callable[[str], Awaitable[bool]]
 
@@ -50,3 +50,8 @@ class WebAccessGate(Protocol):
     and every redirect, and about every search result before it is shown."""
 
     async def check(self, request: AccessRequest) -> AccessDecision: ...
+
+    async def after_search(self, request: AccessRequest, attempts: tuple[Attempt, ...]) -> None:
+        """Told once a search it allowed has run, answered or failed, with the sources it tried.
+        Not told of a search stopped before any source was tried."""
+        ...

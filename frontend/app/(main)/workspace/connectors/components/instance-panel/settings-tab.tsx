@@ -11,6 +11,8 @@ import { DotSeparator } from '../instance-card/primitives';
 import { getSyncStrategyLabel, getSyncIntervalLabel } from '../instance-card/utils';
 import type { ConnectorInstance, ConnectorConfig } from '../../types';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { PermissionFilterSetting } from './permission-freshness';
+import { RecordsWhenOffSection } from './records-when-off-section';
 
 // ========================================
 // Props
@@ -110,7 +112,7 @@ export function SettingsTab({
                 </Flex>
                 <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
                   <Text size="2" style={{ color: 'var(--gray-12)' }}>
-                    {displayName ?? '-'}
+                    {displayName ?? '—'}
                   </Text>
                   {displayAppGroup ? (
                     <>
@@ -135,7 +137,7 @@ export function SettingsTab({
                   wordBreak: 'break-all',
                 }}
               >
-                {instance._key ?? '-'}
+                {instance._key ?? '—'}
               </Text>
             }
           />
@@ -161,7 +163,7 @@ export function SettingsTab({
                   </Text>
                 </Flex>
               ) : (
-                <Text size="2" style={{ color: 'var(--gray-11)' }}>-</Text>
+                <Text size="2" style={{ color: 'var(--gray-11)' }}>—</Text>
               )
             }
           />
@@ -175,7 +177,7 @@ export function SettingsTab({
                       month: 'short',
                       year: 'numeric',
                     })
-                  : '-'}
+                  : '—'}
               </Text>
             }
           />
@@ -193,7 +195,7 @@ export function SettingsTab({
               </Text>
               <ReadOnlyField value={syncStrategy} />
             </Flex>
-            <Text size="1" weight="medium" style={{ color: 'var(--gray-10)' }}>
+            <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
               <Trans
                 i18nKey="workspace.connectors.settingsTab.syncStrategySettingsHint"
                 values={{
@@ -215,12 +217,20 @@ export function SettingsTab({
                 </Text>
                 <ReadOnlyField value={syncInterval} />
               </Flex>
-              <Text size="1" weight="medium" style={{ color: 'var(--gray-10)' }}>
+              <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
                 {t('workspace.connectors.configTab.syncIntervalHelper', { name: instance.name })}
               </Text>
             </Flex>
           )}
+
+          <PermissionFilterSetting key={instance._key} instance={instance} />
         </Flex>
+      </SectionCard>
+
+      {/* ── What its records do while it is off ── */}
+      <SectionCard title={t('workspace.connectors.settingsTab.recordsWhenOff.title')}>
+        {/* Keyed by connector only: a save must not remount it and drop keyboard focus from the chosen option. */}
+        <RecordsWhenOffSection key={instance._key} instance={instance} />
       </SectionCard>
 
       {onRequestRemoveConnector ? (
@@ -288,7 +298,7 @@ function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
         size="1"
         weight="medium"
         style={{
-          color: 'var(--gray-10)',
+          color: 'var(--gray-11)',
           width: isMobile ? 'auto' : 164,
           flexShrink: 0,
         }}

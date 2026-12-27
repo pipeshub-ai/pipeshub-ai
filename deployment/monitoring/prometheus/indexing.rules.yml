@@ -1,0 +1,35 @@
+# Alert rules for the indexing service's vector membership token. Prometheus loads them with docker-compose.monitoring.yml; scrape the
+# indexing service's /metrics into the same Prometheus (the metric names below are the service's own).
+groups:
+  - name: pipeshub-indexing-membership
+    rules:
+      - alert: MembershipSyncTokenUnpublished
+        # A bump the coordination store (Redis, or PostgreSQL with REDIS_MODE=postgres) did not take on two tries. The operation went on
+        # and left a refused mark in the graph, which stops the skip of every first-index record in flight; one that stays this way
+        # means the store is refusing writes.
+        expr: increase(pipeshub_membership_seq_bump_failed_total[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Membership token bumps are being refused
+          description: >-
+            The indexing service could not publish a membership token bump on {{ $labels.instance }} for 5 minutes. Each refused bump
+            writes a new value to the graph document membershipRefusedMark (syncPoints, id membership-refused-mark), so first-index
+            records in flight resync their membership instead of skipping it; pipeshub_membership_refused_mark_total with
+            result="failed" counts the writes that did not land either. Check that the coordination store accepts writes
+            (Redis at its maxmemory with noeviction, a read-only replica, a read-only database).
+      - alert: MembershipRefusedMarkNotWritten
+        # A refused bump whose mark write also failed: nothing tells a first-index record in flight that membership moved, so it can skip a
+        # resync it needed (the one residual the refused mark leaves). Any occurrence is worth a look; the skip should be switched off meanwhile.
+        expr: increase(pipeshub_membership_refused_mark_total{result="failed"}[15m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: A refused membership bump left no mark
+          description: >-
+            On {{ $labels.instance }} a membership token bump was refused and the write of the refused mark (graph document
+            membership-refused-mark, syncPoints) failed too. Records indexed for the first time in that window may have skipped a membership
+            resync they needed. Set VECTOR_MEMBERSHIP_RESYNC_SKIP=off until the coordination store and the graph accept writes, then re-run
+            the vector membership backfill for the connectors that changed in that window.

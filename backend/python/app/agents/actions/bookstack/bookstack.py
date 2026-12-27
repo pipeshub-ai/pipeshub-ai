@@ -13,11 +13,13 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
     ToolDefinition,
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
 from app.sources.client.bookstack.bookstack import BookStackClient
 from app.sources.external.bookstack.bookstack import BookStackDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +71,7 @@ tools: List[ToolDefinition] = [
 
 
 # Register BookStack toolset
-@ToolsetBuilder("BookStack")\
+@ToolsetBuilder("BookStack", provider=ToolProvider.CONNECTOR)\
     .in_group("Documentation")\
     .with_description("BookStack integration for documentation and knowledge management")\
     .with_category(ToolsetCategory.APP)\
@@ -125,7 +127,7 @@ class BookStack:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"BookStack shutdown encountered an issue: {exc}")
+            logger.warning(f"BookStack shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(
         self,
@@ -143,7 +145,7 @@ class BookStack:
                 error_msg = getattr(response, 'error', 'Unknown error')
                 return False, json.dumps({"error": error_msg})
         except Exception as e:
-            logger.error(f"Error handling response: {e}")
+            logger.error(f"Error handling response: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -193,7 +195,7 @@ class BookStack:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     async def create_page(
         self,
@@ -230,7 +232,7 @@ class BookStack:
             )
             return self._handle_response(response, "Page created successfully")
         except Exception as e:
-            logger.error(f"Error creating page: {e}")
+            logger.error(f"Error creating page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -244,7 +246,7 @@ class BookStack:
                 description="The ID of the page to retrieve"
             )
         ],
-        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_page(self, page_id: int) -> Tuple[bool, str]:
         """Get a page by ID from BookStack."""
@@ -254,7 +256,7 @@ class BookStack:
             )
             return self._handle_response(response, "Page retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting page: {e}")
+            logger.error(f"Error getting page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -310,7 +312,7 @@ class BookStack:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="update")],
+        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="update"), Tag(key="effect", value="write")],
     )
     async def update_page(
         self,
@@ -349,7 +351,7 @@ class BookStack:
             )
             return self._handle_response(response, "Page updated successfully")
         except Exception as e:
-            logger.error(f"Error updating page: {e}")
+            logger.error(f"Error updating page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -363,7 +365,7 @@ class BookStack:
                 description="The ID of the page to delete"
             )
         ],
-        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_page(self, page_id: int) -> Tuple[bool, str]:
         """Delete a page from BookStack."""
@@ -373,7 +375,7 @@ class BookStack:
             )
             return self._handle_response(response, "Page deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting page: {e}")
+            logger.error(f"Error deleting page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -400,7 +402,7 @@ class BookStack:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
     )
     async def search_all(
         self,
@@ -419,5 +421,5 @@ class BookStack:
             )
             return self._handle_response(response, "Search completed successfully")
         except Exception as e:
-            logger.error(f"Error searching: {e}")
+            logger.error(f"Error searching: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

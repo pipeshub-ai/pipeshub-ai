@@ -1,0 +1,139 @@
+{
+  "runner": {
+    "label": "runs-on 4cpu-linux-x64 (the runner of perf-indexing.yml)",
+    "measured": false,
+    "note": "the query p95 and small-record baselines (``baselines`` below) are measured by the first scheduled run on this runner; null means not yet measured, and the gates that use them record the number without judging it"
+  },
+  "burst_s": 10,
+  "window": {
+    "lo_frac": 0.1,
+    "hi_frac": 0.9
+  },
+  "t1": {
+    "min_pct_of_limit": 80.0,
+    "max_429_pct": 1.0,
+    "max_failed_records": 0,
+    "min_pct_by_case": {
+      "run4-p1": 50.0,
+      "t1e": 50.0,
+      "a_slow-r1": 18.0
+    },
+    "min_pct_by_case_note": "Rows whose process holds one or two records cannot supply 80% of the limit (the batches of two records cannot start before the bucket has spaced them); their floor is at least 3x what the code without a limiter reaches. Rows with the product's seven records, or with four processes, keep 80%."
+  },
+  "never_over": {
+    "max_ratio_60s": 1.0
+  },
+  "search": {
+    "query_share_of_rpm": 0.25,
+    "max_p95_ratio": 1.1
+  },
+  "baselines": {
+    "query_p95_ms": null,
+    "small_record_s": null
+  },
+  "expected_fail_note": "any_of: the reason codes a row is expected to give, and at least one of them must appear. allowed: every code the row may give today. allowed is wider than any_of for two rows because a first run showed it: a_fast-* can also read under_target (a_fast-r4 gave 72% of the limit with 75% of requests answered 429), and run4-p4 can also lose a record (failed_records). A code outside allowed fails the row, so a new kind of failure is still caught.",
+  "expected_fail_before_limiter": {
+    "a_fast-r4": {
+      "any_of": [
+        "throttled",
+        "failed_records"
+      ],
+      "allowed": [
+        "throttled",
+        "failed_records",
+        "under_target"
+      ]
+    },
+    "a_fast-r16": {
+      "any_of": [
+        "throttled",
+        "failed_records"
+      ],
+      "allowed": [
+        "throttled",
+        "failed_records",
+        "under_target"
+      ]
+    },
+    "run4-p1": {
+      "any_of": [
+        "under_target"
+      ],
+      "allowed": [
+        "under_target"
+      ]
+    },
+    "run4-p4": {
+      "any_of": [
+        "under_target",
+        "throttled"
+      ],
+      "allowed": [
+        "under_target",
+        "throttled",
+        "failed_records"
+      ]
+    },
+    "a_slow-r1": {
+      "any_of": [
+        "under_target"
+      ],
+      "allowed": [
+        "under_target"
+      ]
+    },
+    "t1e": {
+      "any_of": [
+        "under_target"
+      ],
+      "allowed": [
+        "under_target"
+      ]
+    },
+    "t1f": {
+      "any_of": [
+        "under_target"
+      ],
+      "allowed": [
+        "under_target"
+      ]
+    }
+  },
+  "parity": {
+    "runs": 5,
+    "note": "five records one after another, 500 documents each, against a provider that enforces nothing. The bands are seconds per record (median): this host measured 0.81 s (remote) and 8.32 s (local, twice); the CI-runner values replace them after the first scheduled run (runner.measured).",
+    "golden": {
+      "no_rate_limit": {
+        "local_cpu_path": false,
+        "batch_sizes": {
+          "50": 50
+        },
+        "peak_in_flight": 5
+      },
+      "local": {
+        "local_cpu_path": true,
+        "batch_sizes": {
+          "20": 125
+        },
+        "peak_in_flight": 1
+      }
+    },
+    "throughput_band_s_per_record": {
+      "no_rate_limit": [
+        0.4,
+        2.0
+      ],
+      "local": [
+        6.0,
+        12.0
+      ]
+    }
+  },
+  "hash_golden": {
+    "openai": "216d21d6b89f5e75",
+    "openai_endpoint": "9ff7852a5c0b42d4",
+    "compatible_private": "0d15cf2a0fd09e2e",
+    "bedrock": "d5a5e174a0929bb2"
+  },
+  "hash_golden_note": "computed with the identity-forwarding fingerprint salt fixed to 16 zero bytes: the salt is random per process, so a hash literal is only stable under a fixed one"
+}

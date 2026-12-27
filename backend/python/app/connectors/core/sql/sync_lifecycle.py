@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.sql.record_moves import Moves, hold_renames, rename_updates
 from app.models.entities import Record, RecordType
+from app.utils.error_class import log_skipped_part
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping
@@ -36,6 +37,41 @@ LOOKUP_ATTEMPTS = 3
 def column_fqn(table_fqn: str, column_name: str) -> str:
     """A column's id, for every engine: the table's id, a dot, the column's name as it is."""
     return f"{table_fqn}.{column_name}"
+
+
+async def note_tables_kept(
+    processor: DataSourceEntitiesProcessor,
+    data_store_provider: DataStoreProvider,
+    connector_id: str,
+    table_fqns: Collection[str],
+    logger: Logger,
+) -> bool:
+    """Note the stored records of tables still at the source that this sync did not write.
+
+    A full sync unlinks what it did not write; a table it could not read or
+    write is still there, so its stored record and column records are noted
+    kept. Outside a full sync noting does nothing. Returns False when they
+    could not all be looked up: nothing is noted, and the sync is incomplete.
+    """
+    if not table_fqns or processor.full_sync_running(connector_id) is not True:
+        return True
+    ids: list[str] = []
+    fqn = ""
+    try:
+        for fqn in sorted(table_fqns):
+            table = await processor.get_record_by_external_id(
+                connector_id=connector_id, external_record_id=fqn, raise_on_error=True,
+            )
+            async with data_store_provider.transaction() as tx_store:
+                columns = await tx_store.get_records_by_parent(connector_id, fqn, RecordType.SQL_COLUMN.value)
+            if table and table.id:
+                ids.append(table.id)
+            ids.extend(column.id for column in columns if column.id)
+    except Exception as e:
+        logger.warning(f"Could not look up the stored records of table {fqn} to keep: {type(e).__name__}: {e}")
+        return False
+    processor.note_kept_records(connector_id, ids)
+    return True
 
 
 class SqlSyncLifecycleMixin:
@@ -69,7 +105,7 @@ class SqlSyncLifecycleMixin:
                 except Exception as e:
                     if attempt == LOOKUP_ATTEMPTS:
                         self.sync_stats.errors += 1
-                        self.logger.error(f"Could not look up restructured table {fqn}: {e}")
+                        log_skipped_part(self.logger, e, f"Could not look up restructured table {fqn}: {e}")
                     else:
                         await asyncio.sleep(attempt)
             if record and record.id:
@@ -168,7 +204,7 @@ class SqlSyncLifecycleMixin:
         ]
         if not stale:
             return set()
-        self.logger.info(f"Removing {len(stale)} {record_type.value} record(s) nothing lists any more")
+        self.logger.debug(f"Removing {len(stale)} {record_type.value} record(s) nothing lists any more")
         return {external_id for external_id, _ in stale} - await self._remove_in_batches(sorted(stale))
 
     # --- renames ------------------------------------------------------------
@@ -206,7 +242,7 @@ class SqlSyncLifecycleMixin:
             except Exception as e:
                 self.sync_stats.errors += 1
                 unmoved.add(new_fqn)
-                self.logger.error(f"Could not look up renamed table {old_fqn}: {e}")
+                log_skipped_part(self.logger, e, f"Could not look up renamed table {old_fqn}: {e}")
 
         hold_renames(renamed, moves, unmoved, blocked)
         if not moves:
@@ -227,7 +263,7 @@ class SqlSyncLifecycleMixin:
                 self.sync_stats.errors += 1
                 unmoved.add(new_fqn)
                 moves.pop(old_fqn)
-                self.logger.error(f"Could not free {new_fqn} for {old_fqn}: {e}")
+                log_skipped_part(self.logger, e, f"Could not free {new_fqn} for {old_fqn}: {e}")
         hold_renames(renamed, moves, unmoved, blocked)
 
         updates = rename_updates(moves, renamed, column_fqn)
@@ -238,11 +274,11 @@ class SqlSyncLifecycleMixin:
                 )
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Could not move {len(moves)} renamed table(s): {e}")
+                log_skipped_part(self.logger, e, f"Could not move {len(moves)} renamed table(s): {e}")
                 return {}, {}
         done = {old: renamed[old] for old in moves}
         for old_fqn, new_fqn in sorted(done.items()):
-            self.logger.info(f"Table {old_fqn} is now {new_fqn}; kept its record")
+            self.logger.debug(f"Table {old_fqn} is now {new_fqn}; kept its record")
         return done, moves
 
     async def _finish_interrupted_moves(self, stored: Mapping[str, Any]) -> None:
@@ -267,7 +303,7 @@ class SqlSyncLifecycleMixin:
                     current = await tx_store.get_record_by_external_id(self.connector_id, new_fqn, raise_on_error=True)
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Could not check the move of {old_fqn} to {new_fqn}: {e}")
+                log_skipped_part(self.logger, e, f"Could not check the move of {old_fqn} to {new_fqn}: {e}")
                 continue
             if current is None or current.id != expected[old_fqn]:
                 unfinished[old_fqn] = new_fqn
@@ -312,7 +348,7 @@ class SqlSyncLifecycleMixin:
             return True
         except Exception as e:
             self.sync_stats.errors += 1
-            self.logger.error(f"Could not move the renamed columns of {table_fqn}: {e}")
+            log_skipped_part(self.logger, e, f"Could not move the renamed columns of {table_fqn}: {e}")
             return False
 
     async def _on_table_renamed(self, table_record_id: str) -> None:

@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import React from 'react';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, screen, cleanup, waitFor, act } from '@testing-library/react';
@@ -16,6 +19,7 @@ import { neutralizeDocxSymbols } from '../renderers/docx-renderer';
 import type { PreviewCitation } from '../types';
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) => {
       const template = opts?.defaultValue as string | undefined;
@@ -181,6 +185,16 @@ describe('HTML preview citation bridge', () => {
     expect(srcdoc).toContain(CITATION_CLICK);
   });
 
+  it("keeps the bridge script's hash in the page policy, which the srcdoc frame inherits", () => {
+    const html = buildPreviewDocument({ sanitizedHtml: '<p>x</p>', nonce: 'n', dark: false });
+    const script = /<script nonce="n">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
+    const pagePolicy = readFileSync(
+      resolve(__dirname, '../../../../../backend/nodejs/apps/src/libs/middlewares/security-headers.ts'),
+      'utf8',
+    );
+    expect(pagePolicy).toContain(`'sha256-${createHash('sha256').update(script, 'utf8').digest('base64')}'`);
+  });
+
   it('posts active-citation changes to the frame instead of rebuilding it', () => {
     const { iframe, rerender, base } = renderFrame();
     const frameWindow = iframe.contentWindow as Window;
@@ -222,6 +236,25 @@ describe('HTML preview citation bridge', () => {
 
     send(iframe.contentWindow, { type: CITATION_CLICK, id: 'c2' });
     expect(onHighlightClick).toHaveBeenCalledExactlyOnceWith('c2');
+  });
+
+  it('jumps to the active citation instead of animating, so a second message cannot carry the frame past it', () => {
+    const doc = buildPreviewDocument({ sanitizedHtml: sanitizePreviewHtml('<p>Revenue grew.</p>'), nonce: 'n0', dark: false, citations: CITATIONS });
+    const start = doc.indexOf('>', doc.indexOf('<script nonce=')) + 1;
+    const bridge = doc.slice(start, doc.indexOf('</script>', start));
+    const iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+    const frameWindow = iframe.contentWindow as Window & typeof globalThis;
+    frameWindow.document.body.innerHTML = doc.slice(doc.indexOf('<body>') + 6, doc.indexOf('<script nonce='));
+    const highlight = frameWindow.document.querySelector('.highlight-c1') as HTMLElement;
+    const scrollIntoView = vi.fn();
+    highlight.scrollIntoView = scrollIntoView;
+    new Function('window', 'document', bridge)(frameWindow, frameWindow.document);
+
+    frameWindow.dispatchEvent(new frameWindow.MessageEvent('message', { data: { type: SET_ACTIVE_CITATION, id: 'c1' }, source: frameWindow.parent }));
+
+    expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ behavior: 'instant', block: 'center' }));
+    iframe.remove();
   });
 
   it('parseCitationClick rejects malformed payloads', () => {

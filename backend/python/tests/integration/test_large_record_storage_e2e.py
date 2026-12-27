@@ -32,7 +32,11 @@ from app.exceptions.storage_exceptions import (
 )
 from app.modules.transformers import blob_storage as bs_mod
 from app.modules.transformers.blob_storage import BlobStorage, close_shared_session
-from app.utils.user_errors import FILE_TOO_LARGE, to_user_reason, too_large_refusal
+from app.utils.user_errors import (
+    stored_content_too_large,
+    to_user_reason,
+    too_large_refusal,
+)
 from tests.support.fake_storage_gateway import FakeStorageGateway
 
 if TYPE_CHECKING:
@@ -117,7 +121,8 @@ class TestLocalStorageUploadLimit:
             await _store(_storage(local_gateway), photos, "vr-photos")
         assert refused.value.too_large
         assert too_large_refusal(refused.value) is refused.value
-        assert to_user_reason(refused.value) == FILE_TOO_LARGE
+        # The record's reason names the limit storage gave (the file itself was accepted).
+        assert to_user_reason(refused.value) == stored_content_too_large("5 MB")
         assert local_gateway.rejected_uploads == 1, "a refusal is not retried"
 
 

@@ -66,6 +66,54 @@ export interface UploadFileItem {
   filesWithPaths?: FileWithPath[]; // For folder uploads with path preservation
 }
 
+function toFileItem(file: File): UploadFileItem {
+  return { id: createUploadItemId('file'), name: file.name, size: file.size, type: 'file', file };
+}
+
+/** The files in a dropped folder, with their paths inside it. */
+async function readFolder(folder: FileSystemDirectoryEntry, path = ''): Promise<FileWithPath[]> {
+  const found: FileWithPath[] = [];
+  for (const entry of await readAllEntries(folder.createReader())) {
+    const relativePath = path ? `${path}/${entry.name}` : entry.name;
+    if (entry.isDirectory) {
+      found.push(...(await readFolder(entry as FileSystemDirectoryEntry, relativePath)));
+    } else if (entry.isFile) {
+      const file = await new Promise<File>((resolve, reject) => {
+        (entry as FileSystemFileEntry).file(resolve, reject);
+      });
+      found.push({ file, relativePath });
+    }
+  }
+  return found;
+}
+
+/** The files and folders of a drop. The browser empties the drop at the first `await`, so its entries are taken before it. */
+export async function readDroppedItems(drop: DataTransfer): Promise<UploadFileItem[]> {
+  const dropped: UploadFileItem[] = [];
+  const folders: FileSystemDirectoryEntry[] = [];
+  for (const item of Array.from(drop.items)) {
+    const entry = item.webkitGetAsEntry?.();
+    if (entry?.isDirectory) {
+      folders.push(entry as FileSystemDirectoryEntry);
+    } else {
+      const file = item.getAsFile();
+      if (file) dropped.push(toFileItem(file));
+    }
+  }
+  for (const folder of folders) {
+    const filesWithPaths = await readFolder(folder);
+    if (filesWithPaths.length === 0) continue;
+    dropped.push({
+      id: createUploadItemId('folder'),
+      name: folder.name,
+      size: filesWithPaths.reduce((sum, f) => sum + f.file.size, 0),
+      type: 'folder',
+      filesWithPaths,
+    });
+  }
+  return dropped;
+}
+
 interface DropZoneProps {
   type: 'file' | 'folder';
   onDrop: (items: UploadFileItem[]) => void;
@@ -96,13 +144,7 @@ function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
 
   const processFiles = useCallback(
     (files: FileList | File[]) => {
-      const items: UploadFileItem[] = Array.from(files).map((file) => ({
-        id: createUploadItemId('file'),
-        name: file.name,
-        size: file.size,
-        type: 'file' as const,
-        file,
-      }));
+      const items = Array.from(files).map(toFileItem);
 
       if (items.length > 0) {
         onDrop(items);
@@ -117,61 +159,12 @@ function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
       e.stopPropagation();
       setIsDragOver(false);
 
-      const { items, files } = e.dataTransfer;
+      const { files } = e.dataTransfer;
 
-      if (type === 'folder' && items) {
-        const folderItems: UploadFileItem[] = [];
-
-        for (let i = 0; i < items.length; i++) {
-          const item = items[i];
-          const entry = item.webkitGetAsEntry?.();
-
-          if (entry?.isDirectory) {
-            const folderFiles: FileWithPath[] = [];
-            let totalSize = 0;
-
-            const readDirectory = async (
-              dirEntry: FileSystemDirectoryEntry,
-              currentPath: string = ''
-            ): Promise<void> => {
-              const reader = dirEntry.createReader();
-              const entries = await readAllEntries(reader);
-              for (const childEntry of entries) {
-                if (childEntry.isFile) {
-                  const fileEntry = childEntry as FileSystemFileEntry;
-                  const file = await new Promise<File>((res, rej) => {
-                    fileEntry.file((f) => res(f), rej);
-                  });
-                  const relativePath = currentPath
-                    ? `${currentPath}/${file.name}`
-                    : file.name;
-                  folderFiles.push({ file, relativePath });
-                  totalSize += file.size;
-                } else if (childEntry.isDirectory) {
-                  const newPath = currentPath
-                    ? `${currentPath}/${childEntry.name}`
-                    : childEntry.name;
-                  await readDirectory(childEntry as FileSystemDirectoryEntry, newPath);
-                }
-              }
-            };
-
-            await readDirectory(entry as FileSystemDirectoryEntry);
-
-            if (folderFiles.length > 0) {
-              folderItems.push({
-                id: createUploadItemId('folder'),
-                name: entry.name,
-                size: totalSize,
-                type: 'folder',
-                filesWithPaths: folderFiles,
-              });
-            }
-          }
-        }
-
-        if (folderItems.length > 0) {
-          onDrop(folderItems);
+      if (type === 'folder') {
+        const folders = (await readDroppedItems(e.dataTransfer)).filter((item) => item.type === 'folder');
+        if (folders.length > 0) {
+          onDrop(folders);
         }
       } else if (type === 'file' && files) {
         processFiles(files);
@@ -254,15 +247,12 @@ function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
           aria-label={type === 'file' ? t('kb.upload.addFiles') : t('kb.upload.addFolder')}
           data-testid={`upload-add-${type}-compact`}
           style={{
-            cursor: 'pointer',
-            backgroundColor: 'var(--emerald-9)',
-            color: 'white',
             whiteSpace: 'nowrap',
             flexShrink: 0,
             padding: '0 var(--space-2)',
           }}
         >
-          <MaterialIcon name="add" size={16} color="white" />
+          <MaterialIcon name="add" size={16} />
         </Button>
       </>
     );
@@ -301,7 +291,7 @@ function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
         background: isDragOver ? 'var(--accent-a2)' : 'rgba(255, 255, 255, 0.00)',
         padding: isEmpty ? 'var(--space-8)' : 'var(--space-4)',
         cursor: 'pointer',
-        transition: 'all 0.15s ease',
+        transition: 'background-color 150ms ease, border-color 150ms ease',
         height: '100%',
         display: 'flex',
         alignItems: 'center',
@@ -314,7 +304,7 @@ function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
         <MaterialIcon
           name="add"
           size={24}
-          color={isDragOver ? 'var(--accent-9)' : 'var(--slate-9)'}
+          color={isDragOver ? 'var(--accent-11)' : 'var(--slate-11)'}
         />
         {isEmpty && (
           <>
@@ -497,7 +487,7 @@ function UploadedItem({ item, onRemove }: UploadedItemProps) {
           }}
         >
           {item.type === 'folder' ? (
-            <MaterialIcon name="folder" size={16} color="var(--accent-9)" />
+            <MaterialIcon name="folder" size={16} color="var(--accent-11)" />
           ) : (
             <FileIcon filename={item.name} size={16} />
           )}
@@ -513,7 +503,7 @@ function UploadedItem({ item, onRemove }: UploadedItemProps) {
           >
             {item.name}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-9)' }}>
+          <Text size="1" style={{ color: 'var(--slate-11)' }}>
             {item.type === 'folder'
               ? `${item.filesWithPaths?.length ?? 0} files`
               : formatBytes(item.size)}
@@ -664,7 +654,7 @@ function FolderTreeRow({ node, depth, onRemovePath }: FolderTreeRowProps) {
             <Box style={{ width: 20, flexShrink: 0 }} />
           )}
           {isFolder ? (
-            <MaterialIcon name="folder" size={16} color="var(--accent-9)" style={{ flexShrink: 0 }} />
+            <MaterialIcon name="folder" size={16} color="var(--accent-11)" style={{ flexShrink: 0 }} />
           ) : (
             <Box style={{ flexShrink: 0, display: 'inline-flex' }}>
               <FileIcon filename={node.name} size={16} />
@@ -681,7 +671,7 @@ function FolderTreeRow({ node, depth, onRemovePath }: FolderTreeRowProps) {
             {node.name}
           </Text>
           {!isFolder && node.size != null && (
-            <Text size="1" style={{ color: 'var(--slate-9)', flexShrink: 0 }}>
+            <Text size="1" style={{ color: 'var(--slate-11)', flexShrink: 0 }}>
               {formatBytes(node.size)}
             </Text>
           )}
@@ -741,7 +731,7 @@ function UploadedFolderItem({ item, onRemoveFolder, onRemovePath }: UploadedFold
           padding: 'var(--space-1) var(--space-3) var(--space-1) var(--space-2)',
         }}
       >
-        <Text size="1" style={{ color: 'var(--slate-9)', paddingLeft: 'var(--space-2)' }}>
+        <Text size="1" style={{ color: 'var(--slate-11)', paddingLeft: 'var(--space-2)' }}>
           {fileCount} {fileCount === 1 ? 'file' : 'files'} · {formatBytes(item.size)}
         </Text>
       </Flex>
@@ -775,6 +765,10 @@ export interface UploadDataSidebarProps {
   /** Folder levels that can still be added under the upload target. */
   remainingFolderLevels?: number;
   maxFolderDepth?: number;
+  /** What was dropped on the page behind the panel; each new list is added to the selection. */
+  droppedItems?: UploadFileItem[];
+  /** Extra content above the footer. Editions plug it in via config.ts. */
+  extras?: React.ReactNode;
 }
 
 export function UploadDataSidebar({
@@ -784,6 +778,8 @@ export function UploadDataSidebar({
   isSaving = false,
   remainingFolderLevels = Infinity,
   maxFolderDepth,
+  droppedItems,
+  extras,
 }: UploadDataSidebarProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -798,6 +794,17 @@ export function UploadDataSidebar({
   const handleAddFolders = useCallback((items: UploadFileItem[]) => {
     setFolderItems((prev) => [...prev, ...items]);
   }, []);
+
+  useEffect(() => {
+    if (!droppedItems) return;
+    // By id: React runs effects twice in development.
+    const added = (prev: UploadFileItem[], type: UploadFileItem['type']) => [
+      ...prev,
+      ...droppedItems.filter((item) => item.type === type && !prev.some((p) => p.id === item.id)),
+    ];
+    setFileItems((prev) => added(prev, 'file'));
+    setFolderItems((prev) => added(prev, 'folder'));
+  }, [droppedItems]);
 
   const handleRemoveFile = useCallback((id: string) => {
     setFileItems((prev) => prev.filter((item) => item.id !== id));
@@ -865,6 +872,7 @@ export function UploadDataSidebar({
   return (
     <Dialog.Root open={open} onOpenChange={handleOpenChange}>
       <Dialog.Content
+        className="side-panel-slide"
         data-upload-data-dialog=""
         onInteractOutside={(event) => event.preventDefault()}
         // Start on the first drop zone, not the Documentation link in the header.
@@ -889,7 +897,6 @@ export function UploadDataSidebar({
           flexDirection: 'column',
           minWidth: 0,
           transform: 'none',
-          animation: 'slideInFromRight 0.2s ease-out',
         }}
       >
         <VisuallyHidden>
@@ -924,12 +931,12 @@ export function UploadDataSidebar({
               {t('kb.upload.documentation')}
             </Button>
             <IconButton
+              aria-label={t('common.close')}
               variant="ghost"
               // Radix ghost buttons pull out by their padding; keep the header's own inset
               style={{ margin: 0 }}
               color="gray"
               size="2"
-              aria-label={t('common.close')}
               onClick={() => handleOpenChange(false)}
             >
               <MaterialIcon name="close" size={16} color="var(--slate-11)" />
@@ -970,7 +977,7 @@ export function UploadDataSidebar({
                 <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
                   {t('kb.upload.filesTitle')}
                 </Text>
-                <Text size="1" style={{ color: 'var(--slate-9)' }}>
+                <Text size="1" style={{ color: 'var(--slate-11)' }}>
                   {t('kb.upload.filesHint', { maxMb: maxFileSizeMB })}
                 </Text>
               </Flex>
@@ -1016,7 +1023,7 @@ export function UploadDataSidebar({
             <>
           <Flex align="center" gap="3">
             <Box style={{ flex: 1, height: '1px', backgroundColor: 'var(--slate-6)' }} />
-            <Text size="1" style={{ color: 'var(--slate-9)' }}>
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {t('kb.upload.or')}
             </Text>
             <Box style={{ flex: 1, height: '1px', backgroundColor: 'var(--slate-6)' }} />
@@ -1042,7 +1049,7 @@ export function UploadDataSidebar({
                 <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
                   {t('kb.upload.foldersTitle')}
                 </Text>
-                <Text size="1" style={{ color: 'var(--slate-9)' }}>
+                <Text size="1" style={{ color: 'var(--slate-11)' }}>
                   {t('kb.upload.foldersHint', { maxMb: maxFileSizeMB })}
                 </Text>
               </Flex>
@@ -1095,7 +1102,7 @@ export function UploadDataSidebar({
             )}
 
             {folderItems.length === 0 && !foldersAllowed && (
-              <Text size="1" style={{ color: 'var(--slate-9)' }} data-testid="upload-folder-limit-reached">
+              <Text size="1" style={{ color: 'var(--slate-11)' }} data-testid="upload-folder-limit-reached">
                 {t('kb.upload.folderLimitReached', { max: maxFolderDepth })}
               </Text>
             )}
@@ -1103,6 +1110,10 @@ export function UploadDataSidebar({
             </>
           )}
         </Box>
+
+        {extras ? (
+          <Box style={{ padding: 'var(--space-2) var(--space-4)', flexShrink: 0 }}>{extras}</Box>
+        ) : null}
 
         {/* Footer */}
         <Flex
@@ -1119,7 +1130,7 @@ export function UploadDataSidebar({
           }}
         >
           <Button
-            variant="soft"
+            variant="outline"
             color="gray"
             size={isMobile ? '3' : '2'}
             data-testid="upload-sidebar-cancel"

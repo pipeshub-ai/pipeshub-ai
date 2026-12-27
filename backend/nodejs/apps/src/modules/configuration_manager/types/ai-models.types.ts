@@ -10,6 +10,8 @@ export interface AIModelConfiguration {
   isReasoning: boolean;
   contextLength?: number | null;
   modelFriendlyName?: string;
+  /** Set when an admin marked the model as served on this machine or a private network; its endpoint must be local. */
+  locality?: 'local';
   [key: string]: any;
 }
 
@@ -54,6 +56,13 @@ export interface AIModelsConfig {
    * default model for that model type.
    */
   modelRoles?: Record<string, ModelRoleAssignment>;
+  /** The AI mode, written only by `PUT /ai-mode`; every other writer keeps it. */
+  aiMode?: {
+    mode: string;
+    overrides: Record<string, boolean | number | string>;
+    contractVersion: number;
+    appliedPreset?: { diffHash: string; at: string; by: string };
+  };
 }
 
 /**

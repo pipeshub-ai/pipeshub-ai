@@ -133,7 +133,7 @@ async def _consumer_trace() -> dict[str, object]:
                 "mem": None if mem is None else [mem.tier.value if mem.tier else None, mem.cost],
                 "again": None if again is None else [again.tier.value if again.tier else None, again.cost],
                 "slot": slot_fields,
-                "slot_fields": sorted(slot.__dict__),
+                "slot_fields": sorted(k for k in slot.__dict__ if k != "permit"),  # the index gate's permit is not set by a parse admission
                 "record_memory": held["record_memory"],
                 "in_use": held["in_use"],
             }

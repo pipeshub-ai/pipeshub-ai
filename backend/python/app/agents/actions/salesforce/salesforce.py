@@ -119,6 +119,7 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.connector_builder import AuthField, CommonFields
 from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
@@ -126,6 +127,7 @@ from app.connectors.core.registry.types import DocumentationLink
 from app.connectors.sources.salesforce.common.auth_fields import salesforce_login_url_field
 from app.sources.client.salesforce.salesforce import SalesforceClient, SalesforceResponse
 from app.sources.external.salesforce.salesforce_data_source import SalesforceDataSource
+from app.utils.error_class import error_text
 
 _SF_KEY_ID_SET = frozenset(SF_KEY_ID_LIST)
 logger = logging.getLogger(__name__)
@@ -134,7 +136,7 @@ logger = logging.getLogger(__name__)
 # Toolset registration
 # ---------------------------------------------------------------------------
 
-@ToolsetBuilder("Salesforce")\
+@ToolsetBuilder("Salesforce", provider=ToolProvider.CONNECTOR)\
     .in_group("CRM")\
     .with_description("Salesforce CRM integration for managing accounts, contacts, leads, opportunities, cases, and executing SOQL/SOSL queries")\
     .with_category(ToolsetCategory.APP)\
@@ -487,18 +489,18 @@ class Salesforce:
         parameters=[
             ToolParameter(name="query", type=ParameterType.STRING, description="The SOQL query string to execute", required=True),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search"), Tag(key="effect", value="write")],
     )
     async def soql_query(self, query: str) -> tuple[bool, str]:
         """Execute a SOQL query."""
         try:
-            logger.info("salesforce.soql_query called with query: %s", query)
+            logger.info("salesforce.soql_query called, query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "soql_query", e)
+            logger.error(ERR_LOG, "soql_query", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -514,18 +516,18 @@ class Salesforce:
         parameters=[
             ToolParameter(name="search", type=ParameterType.STRING, description="The SOSL search string to execute", required=True),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
     )
     async def sosl_search(self, search: str) -> tuple[bool, str]:
         """Execute a SOSL search."""
         try:
-            logger.info("salesforce.sosl_search called with search: %s", search)
+            logger.info("salesforce.sosl_search called, search of %d characters", len(search))
             response = await self.client.sosl_search(
                 api_version=self.api_version, q=search
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "sosl_search", e)
+            logger.error(ERR_LOG, "sosl_search", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -547,7 +549,7 @@ class Salesforce:
             ToolParameter(name="record_id", type=ParameterType.STRING, description="The 15 or 18-character Salesforce record ID", required=True),
             ToolParameter(name="fields", type=ParameterType.STRING, description="Comma-separated list of fields to return (e.g., 'Id,Name,Email'). Omit to return all accessible fields.", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_record(
         self, sobject: str, record_id: str, fields: str | None = None
@@ -571,7 +573,7 @@ class Salesforce:
                 sobject=sobject,
             )
         except Exception as e:
-            logger.error(ERR_LOG, "get_record", e)
+            logger.error(ERR_LOG, "get_record", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -588,7 +590,7 @@ class Salesforce:
             ToolParameter(name="sobject", type=ParameterType.STRING, description="The Salesforce object API name (e.g. 'Account', 'Custom_Object__c')", required=True),
             ToolParameter(name="data", type=ParameterType.OBJECT, description="Non-empty map of field API names to values for the new record", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_record(
         self, sobject: str, data: SalesforceFieldMap | None = None
@@ -621,7 +623,7 @@ class Salesforce:
                 sobject=sobject,
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_record", e)
+            logger.error(ERR_LOG, "create_record", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -637,7 +639,7 @@ class Salesforce:
             ToolParameter(name="record_id", type=ParameterType.STRING, description="The 15 or 18-character Salesforce record ID", required=True),
             ToolParameter(name="data", type=ParameterType.OBJECT, description="Field-value pairs to update (e.g., {\"Name\": \"New Name\"})", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def update_record(
         self,
@@ -679,7 +681,7 @@ class Salesforce:
                 sobject=sobject,
             )
         except Exception as e:
-            logger.error(ERR_LOG, "update_record", e)
+            logger.error(ERR_LOG, "update_record", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -852,7 +854,7 @@ class Salesforce:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def upload_file_to_salesforce(
         self,
@@ -935,7 +937,7 @@ class Salesforce:
                 default=str,
             )
         except Exception as e:
-            logger.exception(ERR_LOG, "upload_file_to_salesforce", e)
+            logger.exception(ERR_LOG, "upload_file_to_salesforce", error_text(e))
             return False, json.dumps({SF_JSON_ERROR_KEY: str(e)})
 
     async def _with_attachments(self, body: str, record_id: str, attachment_record_ids: list[str]) -> str:
@@ -966,7 +968,7 @@ class Salesforce:
             ToolParameter(name="share_type", type=ParameterType.STRING, description="ContentDocumentLink ShareType: 'V' (Viewer), 'C' (Collaborator), or 'I' (Inferred). Defaults to 'V'.", required=False),
             ToolParameter(name="visibility", type=ParameterType.STRING, description="ContentDocumentLink Visibility: 'AllUsers' or 'InternalUsers'. Omit unless the org has Communities enabled.", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def attach_file_to_record(
         self,
@@ -1017,7 +1019,7 @@ class Salesforce:
                 default=str,
             )
         except Exception as e:
-            logger.error(ERR_LOG, "attach_file_to_record", e)
+            logger.error(ERR_LOG, "attach_file_to_record", error_text(e))
             return False, json.dumps({SF_JSON_ERROR_KEY: str(e)})
 
     # ------------------------------------------------------------------
@@ -1036,7 +1038,7 @@ class Salesforce:
         parameters=[
             ToolParameter(name="sobject", type=ParameterType.STRING, description="The Salesforce object API name to describe (e.g., 'Account', 'Opportunity')", required=True),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def describe_object(self, sobject: str) -> tuple[bool, str]:
         """Describe a Salesforce object's metadata."""
@@ -1079,7 +1081,7 @@ class Salesforce:
                 response, MSG_SUCCESS
             )
         except Exception as e:
-            logger.error(ERR_LOG, "describe_object", e)
+            logger.error(ERR_LOG, "describe_object", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1098,7 +1100,7 @@ class Salesforce:
             ToolParameter(name="sobject", type=ParameterType.STRING, description="The Salesforce object API name (e.g., 'Account', 'Contact')", required=True),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of recent records to return (default 10, max 50)", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def list_recent_records(
         self, sobject: str, limit: int = 10
@@ -1121,7 +1123,7 @@ class Salesforce:
                 response, MSG_SUCCESS
             )
         except Exception as e:
-            logger.error(ERR_LOG, "list_recent_records", e)
+            logger.error(ERR_LOG, "list_recent_records", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1141,7 +1143,7 @@ class Salesforce:
             ToolParameter(name="industry", type=ParameterType.STRING, description="Filter by industry", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of results (default 10, max 50)", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
     )
     async def search_accounts(
         self,
@@ -1158,13 +1160,13 @@ class Salesforce:
                 conditions.append(f"Industry = '{self._sanitize_soql_value(industry)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_ACCOUNTS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_accounts query: %s", query)
+            logger.info("salesforce.search_accounts query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_accounts", e)
+            logger.error(ERR_LOG, "search_accounts", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1186,7 +1188,7 @@ class Salesforce:
             ToolParameter(name="billing_state", type=ParameterType.STRING, description="Billing state/province", required=False),
             ToolParameter(name="billing_country", type=ParameterType.STRING, description="Billing country", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_account(
         self,
@@ -1222,7 +1224,7 @@ class Salesforce:
                 response, MSG_SUCCESS, sobject=SF_SOBJECT_ACCOUNT
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_account", e)
+            logger.error(ERR_LOG, "create_account", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1243,7 +1245,7 @@ class Salesforce:
             ToolParameter(name="account_id", type=ParameterType.STRING, description="Filter by parent Account ID", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of results (default 10, max 50)", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def search_contacts(
         self,
@@ -1263,13 +1265,13 @@ class Salesforce:
                 conditions.append(f"AccountId = '{self._sanitize_soql_value(account_id)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_CONTACTS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_contacts query: %s", query)
+            logger.info("salesforce.search_contacts query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_contacts", e)
+            logger.error(ERR_LOG, "search_contacts", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1289,7 +1291,7 @@ class Salesforce:
             ToolParameter(name="account_id", type=ParameterType.STRING, description="Parent Account ID to associate this contact with", required=False),
             ToolParameter(name="department", type=ParameterType.STRING, description="Department", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_contact(
         self,
@@ -1323,7 +1325,7 @@ class Salesforce:
                 response, MSG_SUCCESS, sobject=SF_SOBJECT_CONTACT
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_contact", e)
+            logger.error(ERR_LOG, "create_contact", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1344,7 +1346,7 @@ class Salesforce:
             ToolParameter(name="status", type=ParameterType.STRING, description="Filter by lead status (e.g., 'Open - Not Contacted', 'Working - Contacted')", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of results (default 10, max 50)", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
     )
     async def search_leads(
         self,
@@ -1364,13 +1366,13 @@ class Salesforce:
                 conditions.append(f"Status = '{self._sanitize_soql_value(status)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_LEADS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_leads query: %s", query)
+            logger.info("salesforce.search_leads query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_leads", e)
+            logger.error(ERR_LOG, "search_leads", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1392,7 +1394,7 @@ class Salesforce:
             ToolParameter(name="status", type=ParameterType.STRING, description="Lead status (e.g., 'Open - Not Contacted')", required=False),
             ToolParameter(name="industry", type=ParameterType.STRING, description="Industry", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_lead(
         self,
@@ -1428,7 +1430,7 @@ class Salesforce:
                 response, MSG_SUCCESS, sobject=SF_SOBJECT_LEAD
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_lead", e)
+            logger.error(ERR_LOG, "create_lead", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1449,7 +1451,7 @@ class Salesforce:
             ToolParameter(name="account_id", type=ParameterType.STRING, description="Filter by parent Account ID", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of results (default 10, max 50)", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
     )
     async def search_opportunities(
         self,
@@ -1469,13 +1471,13 @@ class Salesforce:
                 conditions.append(f"AccountId = '{self._sanitize_soql_value(account_id)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_OPPORTUNITIES.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_opportunities query: %s", query)
+            logger.info("salesforce.search_opportunities query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_opportunities", e)
+            logger.error(ERR_LOG, "search_opportunities", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1502,7 +1504,7 @@ class Salesforce:
                 extra_note=" These are PipesHub record IDs, not Salesforce IDs. The files will be linked to the new opportunity automatically.",
             ),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_opportunity(
         self,
@@ -1551,7 +1553,7 @@ class Salesforce:
                 body = await self._with_attachments(body, opp_id, attachment_record_ids)
             return ok, body
         except Exception as e:
-            logger.error(ERR_LOG, "create_opportunity", e)
+            logger.error(ERR_LOG, "create_opportunity", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1573,7 +1575,7 @@ class Salesforce:
             ToolParameter(name="account_id", type=ParameterType.STRING, description="Filter by parent Account ID", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of results (default 10, max 50)", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
     )
     async def search_cases(
         self,
@@ -1596,13 +1598,13 @@ class Salesforce:
                 conditions.append(f"AccountId = '{self._sanitize_soql_value(account_id)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_CASES.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_cases query: %s", query)
+            logger.info("salesforce.search_cases query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_cases", e)
+            logger.error(ERR_LOG, "search_cases", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1627,7 +1629,7 @@ class Salesforce:
                 extra_note=" These are PipesHub record IDs, not Salesforce IDs. The files will be linked to the new case automatically.",
             ),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_case(
         self,
@@ -1673,7 +1675,7 @@ class Salesforce:
                 body = await self._with_attachments(body, case_id, attachment_record_ids)
             return ok, body
         except Exception as e:
-            logger.error(ERR_LOG, "create_case", e)
+            logger.error(ERR_LOG, "create_case", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1696,7 +1698,7 @@ class Salesforce:
             ToolParameter(name="active_only", type=ParameterType.BOOLEAN, description="Only return active products. Default True.", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of results (default 10, max 50)", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
     )
     async def search_products(
         self,
@@ -1719,13 +1721,13 @@ class Salesforce:
                 conditions.append("IsActive = true")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_PRODUCTS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_products query: %s", query)
+            logger.info("salesforce.search_products query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_products", e)
+            logger.error(ERR_LOG, "search_products", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1746,7 +1748,7 @@ class Salesforce:
             ToolParameter(name="is_active", type=ParameterType.BOOLEAN, description="Whether the product is active. Default True.", required=False),
             ToolParameter(name="quantity_unit_of_measure", type=ParameterType.STRING, description="Unit of measure (e.g., 'Each', 'Hours', 'Kg')", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_product(
         self,
@@ -1778,7 +1780,7 @@ class Salesforce:
                 response, MSG_SUCCESS, sobject=SF_SOBJECT_PRODUCT2
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_product", e)
+            logger.error(ERR_LOG, "create_product", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1795,7 +1797,7 @@ class Salesforce:
             ToolParameter(name="active_only", type=ParameterType.BOOLEAN, description="Only return active price books. Default False.", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of results (default 20, max 200)", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
     )
     async def list_pricebooks(
         self,
@@ -1812,13 +1814,13 @@ class Salesforce:
                 conditions.append("IsActive = true")
             where = self._build_soql_conditions(conditions)
             query = SOQL_LIST_PRICEBOOKS.format(where=where, limit=self._search_limit(limit, default=20, maximum=200))
-            logger.info("salesforce.list_pricebooks query: %s", query)
+            logger.info("salesforce.list_pricebooks query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "list_pricebooks", e)
+            logger.error(ERR_LOG, "list_pricebooks", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1836,7 +1838,7 @@ class Salesforce:
             ToolParameter(name="unit_price", type=ParameterType.FLOAT, description="Unit price for the product in this pricebook", required=True),
             ToolParameter(name="is_active", type=ParameterType.BOOLEAN, description="Whether the pricebook entry is active. Default True.", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_pricebook_entry(
         self,
@@ -1861,7 +1863,7 @@ class Salesforce:
                 response, MSG_SUCCESS, sobject=SF_SOBJECT_PRICEBOOK_ENTRY
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_pricebook_entry", e)
+            logger.error(ERR_LOG, "create_pricebook_entry", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1884,7 +1886,7 @@ class Salesforce:
             ToolParameter(name="unit_price", type=ParameterType.FLOAT, description="Unit sales price. If omitted, the PricebookEntry UnitPrice is used.", required=False),
             ToolParameter(name="description", type=ParameterType.STRING, description="Optional line item description", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def add_product_to_opportunity(
         self,
@@ -1919,7 +1921,7 @@ class Salesforce:
                         if records:
                             effective_pricebook_id = records[0].get(SF_FIELD_PRICEBOOK2_ID)
                     except Exception as e:
-                        logger.warning(ERR_LOG, "add_product_to_opportunity opp pricebook lookup", e)
+                        logger.warning(ERR_LOG, "add_product_to_opportunity opp pricebook lookup", error_text(e))
                         effective_pricebook_id = None
                     if not effective_pricebook_id:
                         return self._error_response(ERR_OPP_NO_PRICEBOOK)
@@ -1936,7 +1938,7 @@ class Salesforce:
                     pbe_data = pbe_resp.data if hasattr(pbe_resp, "data") else pbe_resp
                     pbe_records = (pbe_data or {}).get(SF_KEY_RECORDS, [])
                 except Exception as e:
-                    logger.warning(ERR_LOG, "add_product_to_opportunity pricebook entry lookup", e)
+                    logger.warning(ERR_LOG, "add_product_to_opportunity pricebook entry lookup", error_text(e))
                     pbe_records = []
                 if not pbe_records:
                     return self._error_response(ERR_NO_ACTIVE_PBE)
@@ -1967,7 +1969,7 @@ class Salesforce:
                 sobject=SF_SOBJECT_OPPORTUNITY_LINE_ITEM,
             )
         except Exception as e:
-            logger.error(ERR_LOG, "add_product_to_opportunity", e)
+            logger.error(ERR_LOG, "add_product_to_opportunity", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1992,7 +1994,7 @@ class Salesforce:
             ToolParameter(name="who_id", type=ParameterType.STRING, description="Filter by related Contact or Lead ID", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of results (default 10, max 50)", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
     )
     async def search_tasks(
         self,
@@ -2021,13 +2023,13 @@ class Salesforce:
                 conditions.append(f"WhoId = '{self._sanitize_soql_value(who_id)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_TASKS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_tasks query: %s", query)
+            logger.info("salesforce.search_tasks query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_tasks", e)
+            logger.error(ERR_LOG, "search_tasks", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -2050,7 +2052,7 @@ class Salesforce:
             ToolParameter(name="what_id", type=ParameterType.STRING, description="Related record ID (Account, Opportunity, Case, etc.)", required=False),
             ToolParameter(name="who_id", type=ParameterType.STRING, description="Related Contact or Lead ID", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_task(
         self,
@@ -2086,7 +2088,7 @@ class Salesforce:
                 response, MSG_SUCCESS, sobject=SF_SOBJECT_TASK
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_task", e)
+            logger.error(ERR_LOG, "create_task", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -2106,7 +2108,7 @@ class Salesforce:
         parameters=[
             ToolParameter(name="record_id", type=ParameterType.STRING, description="The Salesforce record ID whose Chatter feed should be fetched", required=True),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_record_chatter(self, record_id: str) -> tuple[bool, str]:
         """Fetch the Chatter feed for a Salesforce record."""
@@ -2118,7 +2120,7 @@ class Salesforce:
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "get_record_chatter", e)
+            logger.error(ERR_LOG, "get_record_chatter", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -2135,7 +2137,7 @@ class Salesforce:
             ToolParameter(name="text", type=ParameterType.STRING, description="The comment text to post. When is_rich_text=True, supports markdown: **bold**, *italic*, [label](url).", required=True),
             ToolParameter(name="is_rich_text", type=ParameterType.BOOLEAN, description="If True, text is parsed as markdown and posted as rich text. Default False.", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def post_chatter_comment(
         self, feed_element_id: str, text: str, is_rich_text: bool = False
@@ -2159,7 +2161,7 @@ class Salesforce:
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "post_chatter_comment", e)
+            logger.error(ERR_LOG, "post_chatter_comment", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -2176,7 +2178,7 @@ class Salesforce:
             ToolParameter(name="text", type=ParameterType.STRING, description="The post text. When is_rich_text=True, supports markdown: **bold**, *italic*, [label](url).", required=True),
             ToolParameter(name="is_rich_text", type=ParameterType.BOOLEAN, description="If True, text is parsed as markdown and posted as rich text. Default False.", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def post_chatter_to_record(
         self, record_id: str, text: str, is_rich_text: bool = False
@@ -2200,7 +2202,7 @@ class Salesforce:
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "post_chatter_to_record", e)
+            logger.error(ERR_LOG, "post_chatter_to_record", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -2217,7 +2219,7 @@ class Salesforce:
             "object with soql_query."
         ),
         parameters=[],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_current_user(self) -> tuple[bool, str]:
         """Get the current authenticated user's info."""
@@ -2226,5 +2228,5 @@ class Salesforce:
             response = await self.client.get_user_info()
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "get_current_user", e)
+            logger.error(ERR_LOG, "get_current_user", error_text(e))
             return self._error_response(str(e))

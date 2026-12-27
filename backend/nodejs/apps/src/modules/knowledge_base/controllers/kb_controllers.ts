@@ -1,11 +1,17 @@
 import { randomUUID } from 'crypto';
+import { setUntrustedContentHeaders } from '../../../libs/utils/untrusted-content.utils';
 import * as crypto from 'crypto';
 import { AuthenticatedUserRequest } from './../../../libs/middlewares/types';
 import { injectRequestHeaders } from '../../../libs/context/request-context';
-import { NextFunction, Response } from 'express';
+import { NextFunction, Request, Response } from 'express';
 import { Logger } from '../../../libs/services/logger.service';
 import {
+  abortOnClientClose,
+  releaseOnClientClose,
+} from '../../../libs/utils/release-on-close';
+import {
   BadRequestError,
+  ConflictError,
   ForbiddenError,
   HttpError,
   InternalServerError,
@@ -13,22 +19,22 @@ import {
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
 import {
-  markClientSafe,
-  serverFailureMessage,
-} from '../../../libs/errors/reader-friendly';
-import {
   uploadNextVersionToStorage,
   createPlaceholderDocument,
   processUploadsInBackground,
+  uploadErrorMessage,
+  logUploadBatchEnd,
   FileUploadMetadata,
   PlaceholderResultWithMetadata,
+  UploadBatchFailure,
   UploadStreamPublish,
   UPLOAD_STORAGE_CONCURRENCY,
 } from '../utils/utils';
 import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 import { setSampleAccountsSignIn } from '../../user_management/services/demo-accounts.service';
-import axios from 'axios';
+import type { PrincipalDeactivationPort } from '../../agent-harness/application/principal-deactivation';
+import axios, { type AxiosResponse } from 'axios';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getMimeType } from '../../storage/mimetypes/mimetypes';
@@ -39,7 +45,15 @@ import {
   handleConnectorResponse,
 } from '../../tokens_manager/utils/connector.utils';
 import { safeParsePagination } from '../../../utils/safe-integer';
-import { KB_BEING_DELETED_MESSAGE } from '../../../libs/errors/backend-error';
+import {
+  BackendCallOptions,
+  KB_BEING_DELETED_MESSAGE,
+  unansweredKind,
+} from '../../../libs/errors/backend-error';
+import { withCause } from '../../../libs/errors/base.error';
+import { classifyError } from '../../../libs/utils/error-class';
+import { networkCode } from '../../../libs/http/upstream-call';
+import type { ConnectorServiceResponse } from '../../../libs/commands/connector_service/connector.service.command';
 
 /** Shape of the KB detail response used during pre-upload permission checks. */
 interface KbCheckData {
@@ -56,7 +70,12 @@ const kbBeingDeleted = (): HttpError =>
 
 /** Fields of the record detail response read before a file replace. */
 interface RecordDetailData {
-  record?: { externalRecordId?: string; externalRevisionId?: string };
+  record?: {
+    externalRecordId?: string;
+    externalRevisionId?: string;
+    mimeType?: string;
+    recordName?: string;
+  };
   knowledgeBase?: { id?: string };
 }
 import {
@@ -64,14 +83,71 @@ import {
   validateNoXSS,
 } from '../../../utils/xss-sanitization';
 import { FileBufferInfo, RejectedFileInfo } from '../../../libs/middlewares/file_processor/fp.interface';
+import {
+  CONTENT_MISMATCH_MESSAGE,
+  contentMatchesType,
+  hasContentSignature,
+} from '../../../libs/middlewares/file_processor/fp.service';
 import { getFileExtension } from '../../../libs/utils/file-extension.util';
-import { scopedStorageServiceJwtGenerator } from '../../../libs/utils/createJwt';
+import {
+  scopedStorageServiceJwtGenerator,
+  signUserActionToken,
+} from '../../../libs/utils/createJwt';
+import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
+import { AuthTokenService } from '../../../libs/services/authtoken.service';
+import { StorageVendor } from '../../storage/types/storage.service.types';
+import { kbDirectDownloadEnabled } from '../utils/direct-download-switch';
+import { createUploadCleanup } from '../utils/upload-cleanup';
+import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
+import { downloadNameToSend } from '../../storage/utils/utils';
+import {
+  COLLECTION_ACCESS_CHANGED,
+  COLLECTION_ACCESS_REMOVED,
+  COLLECTION_DELETED,
+  COLLECTION_SHARED,
+  notifyAccess,
+} from '../../notification/registry/access-events';
+import { minuteBucket } from '../../notification/registry/audiences';
+import { resolveTeamUserIds } from '../../projects/utils/team-membership';
+import { getCurrentOrgId } from '../../../libs/context/orgContext';
+
+/** Who the connector service says this call changed; a reply from an older service names no one, so everyone asked is told. */
+const changedOr = (changed: unknown, asked: string[]): string[] =>
+  Array.isArray(changed)
+    ? changed.filter((id): id is string => typeof id === 'string')
+    : asked;
 const logger = Logger.getInstance({
   service: 'Knowledge Base Controller',
 });
 
+/** What a notification says about a collection: its name, left out if it cannot be read, and where it opens. */
+const collectionShown = async (
+  req: AuthenticatedUserRequest,
+  appConfig: AppConfig,
+  kbId: string,
+): Promise<{ subjectId: string; name?: string; link: string }> => {
+  const link = `/knowledge-base/?nodeType=app&nodeId=${encodeURIComponent(kbId)}`;
+  try {
+    const { data } = await executeConnectorCommand<{ name?: unknown }>(
+      `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}`,
+      HttpMethod.GET,
+      req.headers as Record<string, string>,
+    );
+    const name = data?.name;
+    return {
+      subjectId: kbId,
+      ...(typeof name === 'string' ? { name } : {}),
+      link,
+    };
+  } catch {
+    return { subjectId: kbId, link };
+  }
+};
+
 const KNOWLEDGE_HUB_MIN_QUERY_LENGTH = 2;
 const KNOWLEDGE_HUB_MAX_QUERY_LENGTH = 500;
+/** Under the ~90 s a browser or proxy waits, so a slow listing fails with a 504 the page can show. */
+export const KNOWLEDGE_HUB_NODES_TIMEOUT_MS = 60_000;
 
 /**
  * The search text for a knowledge-hub listing, after trim.
@@ -122,11 +198,49 @@ export function knowledgeHubSearchQuery(raw: unknown): string | undefined {
 }
 
 /**
+ * A Knowledge Hub GET: to the read service when one is configured, else to the connector service.
+ * A refused connection to the read service (not started yet, restarting) is sent once to the connector
+ * service, which serves the same routes. A 5xx or a timeout is not: that would double the load when
+ * it is highest.
+ */
+export async function readKnowledgeHub(
+  appConfig: Pick<AppConfig, 'connectorBackend' | 'khReadBackend'>,
+  path: string,
+  headers: Record<string, string>,
+): Promise<ConnectorServiceResponse<unknown>> {
+  const options = { timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS };
+  if (appConfig.khReadBackend !== undefined) {
+    try {
+      // One attempt: a refused one goes to the connector service below rather than waiting out backoffs.
+      return await executeConnectorCommand(
+        `${appConfig.khReadBackend}${path}`,
+        HttpMethod.GET,
+        headers,
+        undefined,
+        { ...options, retries: 1 },
+      );
+    } catch (error) {
+      if (networkCode(error) !== 'ECONNREFUSED') {
+        throw error;
+      }
+      logger.debug('knowledge_hub.read_service_refused');
+    }
+  }
+  return executeConnectorCommand(
+    `${appConfig.connectorBackend}${path}`,
+    HttpMethod.GET,
+    headers,
+    undefined,
+    options,
+  );
+}
+
+/**
  * Get Knowledge Hub nodes (unified browse API)
  * Supports browsing KBs, apps, folders, record groups, and records
  */
 export const getKnowledgeHubNodes =
-  (appConfig: AppConfig) =>
+  (appConfig: AppConfig, callOptions: BackendCallOptions = {}) =>
   async (
     req: AuthenticatedUserRequest,
     res: Response,
@@ -137,12 +251,6 @@ export const getKnowledgeHubNodes =
       if (!userId || !orgId) {
         throw new UnauthorizedError('User not authenticated');
       }
-
-      logger.debug('Getting knowledge hub nodes', {
-        userId,
-        orgId,
-        query: req.query,
-      });
 
       // Build query string from request query params
       const queryParams = new URLSearchParams();
@@ -161,7 +269,8 @@ export const getKnowledgeHubNodes =
         recordTypes: 'record_types',
         origins: 'origins',
         connectorIds: 'connector_ids',
-        kbIds: 'kb_ids',
+        authorIds: 'author_ids',
+        modifierIds: 'modifier_ids',
         indexingStatus: 'indexing_status',
         createdAt: 'created_at',
         updatedAt: 'updated_at',
@@ -194,19 +303,31 @@ export const getKnowledgeHubNodes =
       }
 
       const { parentType, parentId } = req.params;
-      let url = `${appConfig.connectorBackend}/api/v1/knowledge-hub/nodes`;
+      let path = '/api/v1/knowledge-hub/nodes';
 
       if (parentType && parentId) {
-        url += `/${encodeURIComponent(parentType)}/${encodeURIComponent(parentId)}`;
+        path += `/${encodeURIComponent(parentType)}/${encodeURIComponent(parentId)}`;
       }
 
-      url += `?${queryParams.toString()}`;
+      path += `?${queryParams.toString()}`;
 
-      const response = await executeConnectorCommand(
-        url,
-        HttpMethod.GET,
+      const response = await readKnowledgeHub(
+        appConfig,
+        path,
         req.headers as Record<string, string>, // Forwards auth headers
       );
+      // handleConnectorResponse maps without the call options, so a refused
+      // credential Node minted is mapped here first.
+      if (
+        callOptions.credential !== undefined &&
+        (response.statusCode < 200 || response.statusCode >= 300)
+      ) {
+        throw handleBackendError(
+          response,
+          'get knowledge hub nodes',
+          callOptions,
+        );
+      }
 
       handleConnectorResponse(
         response,
@@ -215,10 +336,6 @@ export const getKnowledgeHubNodes =
         'Failed to get nodes',
       );
     } catch (error: any) {
-      logger.error('Error getting knowledge hub nodes', {
-        error: error.message,
-        stack: error.stack,
-      });
       const handleError = handleBackendError(error, 'get knowledge hub nodes');
       next(handleError);
     }
@@ -251,9 +368,6 @@ export const getDemoDataStatus =
         'Failed to get demo data status',
       );
     } catch (error: unknown) {
-      logger.error('Error getting demo data status', {
-        error: error instanceof Error ? error.message : String(error),
-      });
       next(handleBackendError(error, 'get demo data status'));
     }
   };
@@ -282,15 +396,15 @@ export const setDemoDataPreference =
         'Failed to save demo data preference',
       );
     } catch (error: unknown) {
-      logger.error('Error saving demo data preference', {
-        error: error instanceof Error ? error.message : String(error),
-      });
       next(handleBackendError(error, 'save demo data preference'));
     }
   };
 
 export const setDemoDataWorkspace =
-  (appConfig: AppConfig) =>
+  (
+    appConfig: AppConfig,
+    deactivation: () => PrincipalDeactivationPort | null = () => null,
+  ) =>
   async (
     req: AuthenticatedUserRequest,
     res: Response,
@@ -327,7 +441,9 @@ export const setDemoDataWorkspace =
       let response: Awaited<ReturnType<typeof executeConnectorCommand>>;
       if (!enabled) {
         // Off: stop the accounts first; if that fails, nothing is saved.
-        await setSampleAccountsSignIn(orgId, userId, false);
+        await setSampleAccountsSignIn(orgId, userId, false, {
+          deactivation: deactivation(),
+        });
         try {
           response = await executeConnectorCommand(
             `${url}/workspace`,
@@ -376,9 +492,6 @@ export const setDemoDataWorkspace =
         'Failed to save demo data for everyone',
       );
     } catch (error: unknown) {
-      logger.error('Error saving demo data for everyone', {
-        error: error instanceof Error ? error.message : String(error),
-      });
       next(handleBackendError(error, 'save demo data for everyone'));
     }
   };
@@ -403,8 +516,6 @@ export const createKnowledgeBase =
         validateNoFormatSpecifiers(kbName, 'Knowledge base name');
       }
 
-      logger.info(`Creating knowledge base '${kbName}' for user ${userId}`);
-
       const response = await executeConnectorCommand(
         `${appConfig.connectorBackend}/api/v1/kb/`,
         HttpMethod.POST,
@@ -420,9 +531,7 @@ export const createKnowledgeBase =
         'Creating knowledge base',
         'Knowledge base creation failed',
       );
-      logger.info(`Knowledge base '${kbName}' created successfully`);
     } catch (error: any) {
-      logger.error('Error creating knowledge base', { error: error.message });
       const handleError = handleBackendError(error, 'create knowledge base');
       next(handleError);
     }
@@ -442,8 +551,6 @@ export const getKnowledgeBase =
       if (!userId) {
         throw new UnauthorizedError('User authentication required');
       }
-
-      logger.info(`Getting knowledge base ${kbId} for user ${userId}`);
 
       const response = await executeConnectorCommand(
         `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}`,
@@ -470,13 +577,6 @@ export const getKnowledgeBase =
         'Knowledge base not found',
       );
     } catch (error: any) {
-      logger.error('Error getting knowledge base', {
-        error: error.message,
-        kbId: req.params.kbId,
-        userId: req.user?.userId,
-        status: error.response?.status,
-        data: error.response?.data,
-      });
       const handleError = handleBackendError(error, 'get knowledge base');
       next(handleError);
     }
@@ -581,18 +681,6 @@ export const listKnowledgeBases =
         }
       }
 
-      logger.info(
-        `Listing knowledge bases for user ${userId} with pagination`,
-        {
-          page,
-          limit,
-          search,
-          permissions,
-          sortBy,
-          sortOrder,
-        },
-      );
-
       const queryParams = new URLSearchParams();
       if (page) queryParams.set('page', String(page));
       if (limit) queryParams.set('limit', String(limit));
@@ -635,11 +723,6 @@ export const listKnowledgeBases =
       // Log successful retrieval
       logger.debug('Knowledge bases retrieved successfully');
     } catch (error: any) {
-      logger.error('Error listing knowledge bases', {
-        error: error.message,
-        userId: req.user?.userId,
-        orgId: req.user?.orgId,
-      });
       const handleError = handleBackendError(error, 'list knowledge bases');
       next(handleError);
     }
@@ -667,8 +750,6 @@ export const updateKnowledgeBase =
         validateNoFormatSpecifiers(kbName, 'Knowledge base name');
       }
 
-      logger.info(`Updating knowledge base ${kbId}`);
-
       const response = await executeConnectorCommand(
         `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}`,
         HttpMethod.PUT,
@@ -685,7 +766,6 @@ export const updateKnowledgeBase =
         'Knowledge base not found',
       );
     } catch (error: any) {
-      logger.error('Error updating knowledge base', { error: error.message });
       const handleError = handleBackendError(error, 'update knowledge base');
       next(handleError);
     }
@@ -705,7 +785,6 @@ export const deleteKnowledgeBase =
       if (!userId) {
         throw new UnauthorizedError('User authentication required');
       }
-      logger.info(`Deleting knowledge base ${kbId}`);
 
       const response = await executeConnectorCommand(
         `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}`,
@@ -713,14 +792,36 @@ export const deleteKnowledgeBase =
         req.headers as Record<string, string>,
       );
 
+      const { notifyUsers, notifyTeams, name, ...shown } = (response.data ??
+        {}) as Record<string, unknown>;
       handleConnectorResponse(
-        response,
+        response.data ? { ...response, data: shown } : response,
         res,
         'Deleting knowledge base',
         'Knowledge base not found',
       );
+      const told = {
+        subjectId: kbId,
+        name: typeof name === 'string' ? name : undefined,
+        bucket: minuteBucket(),
+      };
+      notifyAccess(
+        COLLECTION_DELETED,
+        getCurrentOrgId(),
+        notifyUsers,
+        userId,
+        told,
+      );
+      void resolveTeamUserIds(req, appConfig, notifyTeams).then((members) => {
+        notifyAccess(
+          COLLECTION_DELETED,
+          getCurrentOrgId(),
+          members,
+          userId,
+          told,
+        );
+      });
     } catch (error: any) {
-      logger.error('Error deleting knowledge base', { error: error.message });
       const handleError = handleBackendError(error, 'delete knowledge base');
       next(handleError);
     }
@@ -759,12 +860,6 @@ export const createFolder =
         validateNoFormatSpecifiers(folderName, 'Folder name');
       }
 
-      if (folderId) {
-        logger.info(`Creating folder '${folderName}' in folder ${folderId}`);
-      } else {
-        logger.info(`Creating folder '${folderName}' in KB ${kbId}`);
-      }
-
       const connectorUrl = folderId
         ? `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/folder/${encodeURIComponent(folderId)}/subfolder`
         : `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/folder`;
@@ -789,13 +884,6 @@ export const createFolder =
         'Folder not found',
       );
     } catch (error: any) {
-      logger.error('Error creating folder for knowledge base', {
-        error: error.message,
-        kbId: req.params.kbId,
-        userId: req.user?.userId,
-        status: error.response?.status,
-        data: error.response?.data,
-      });
       const handleError = handleBackendError(error, 'create folder');
       next(handleError);
     }
@@ -825,8 +913,6 @@ export const updateFolder =
         validateNoFormatSpecifiers(folderName, 'Folder name');
       }
 
-      logger.info(`Updating folder ${folderId} in KB ${kbId}`);
-
       const response = await executeConnectorCommand(
         `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/folder/${encodeURIComponent(folderId)}`,
         HttpMethod.PUT,
@@ -841,14 +927,6 @@ export const updateFolder =
         'Folder not found',
       );
     } catch (error: any) {
-      logger.error('Error updating folder for knowledge base', {
-        error: error.message,
-        kbId: req.params.kbId,
-        folderId: req.params.folderId,
-        userId: req.user?.userId,
-        status: error.response?.status,
-        data: error.response?.data,
-      });
       const handleError = handleBackendError(error, 'update folder');
       next(handleError);
     }
@@ -871,8 +949,6 @@ export const deleteFolder =
         throw new UnauthorizedError('User authentication required');
       }
 
-      logger.info(`Deleting folder ${folderId} in KB ${kbId}`);
-
       const response = await executeConnectorCommand(
         `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/folder/${encodeURIComponent(folderId)}`,
         HttpMethod.DELETE,
@@ -886,30 +962,14 @@ export const deleteFolder =
         'Folder not found',
       );
     } catch (error: any) {
-      logger.error('Error deleting folder for knowledge base', {
-        error: error.message,
-        kbId: req.params.kbId,
-        folderId: req.params.folderId,
-        userId: req.user?.userId,
-        status: error.response?.status,
-        data: error.response?.data,
-      });
       const handleError = handleBackendError(error, 'delete folder');
       next(handleError);
     }
   };
 
-/** Best-effort human-readable message from a placeholder-creation failure. */
-const placeholderErrorMessage = (err: unknown): string => {
-  if (axios.isAxiosError(err)) {
-    return (
-      err.response?.data?.error?.message ||
-      err.response?.data?.message ||
-      err.message
-    );
-  }
-  return err instanceof Error ? err.message : 'Failed to create placeholder document';
-};
+/** What the uploader is told when a file's placeholder could not be created. */
+const placeholderErrorMessage = (err: unknown): string =>
+  uploadErrorMessage(err, 'Failed to create placeholder document');
 
 // SSE headers for the streaming upload response. No global compression is
 // applied (it would buffer SSE), `X-Accel-Buffering: no` disables proxy
@@ -970,6 +1030,8 @@ const streamKbUpload = async (opts: {
   keyValueStoreService: KeyValueStoreService;
   appConfig: AppConfig;
   pythonServiceUrl: string;
+  /** The destination folder, when the upload targets one; bound into the upload grant. */
+  folderId?: string;
 }): Promise<void> => {
   const {
     req,
@@ -982,6 +1044,7 @@ const streamKbUpload = async (opts: {
     keyValueStoreService,
     appConfig,
     pythonServiceUrl,
+    folderId,
   } = opts;
 
   const userId = req.user?.userId;
@@ -1011,9 +1074,11 @@ const streamKbUpload = async (opts: {
   const publish: UploadStreamPublish = (event, data) =>
     writeUploadEvent(res, event, data);
 
+  const startedAt = Date.now();
   const total = fileBuffers.length + rejectedFiles.length;
   let succeeded = 0;
   let failed = 0;
+  let failure: UploadBatchFailure | undefined;
 
   try {
     // One scoped storage-service token for this upload request (valid 1h, reused
@@ -1027,6 +1092,19 @@ const streamKbUpload = async (opts: {
       appConfig.scopedJwtSecret,
       userId,
     );
+    const cleanup = createUploadCleanup({
+      storageUrl: () =>
+        storedServiceEndpoint(
+          keyValueStoreService,
+          'storage',
+          appConfig.storage.endpoint,
+        ),
+      storageToken,
+      connectorBackend: appConfig.connectorBackend,
+      kbId,
+      headers: req.headers as Record<string, string>,
+      logger,
+    });
 
     // 1) Files the processor rejected up front (oversize / unsupported type).
     for (const rf of rejectedFiles) {
@@ -1082,6 +1160,14 @@ const streamKbUpload = async (opts: {
           size,
         };
         try {
+          // Before anything is stored: storage reads a backslash as a folder, and refuses these.
+          if (
+            fileName.split('\\').some((part) => part === '..' || part === '.')
+          ) {
+            throw new BadRequestError(
+              'A file name cannot have ".\\" or "..\\" in it. Rename the file, then upload it again.',
+            );
+          }
           const placeholderResult = await createPlaceholderDocument(
             req,
             file,
@@ -1090,6 +1176,7 @@ const streamKbUpload = async (opts: {
             keyValueStoreService,
             appConfig.storage,
             storageToken,
+            kbId,
           );
           return { placeholderResult, metadata };
         } catch (placeholderError: any) {
@@ -1103,10 +1190,8 @@ const streamKbUpload = async (opts: {
             stage: 'upload',
           });
           failed += 1;
-          logger.error('Failed to create placeholder document for file', {
-            fileName,
-            filePath,
-            error: errorMessage,
+          logger.debug('Failed to create placeholder document for file', {
+            error_class: classifyError(placeholderError),
           });
           return null;
         }
@@ -1129,14 +1214,27 @@ const streamKbUpload = async (opts: {
         req.headers as Record<string, string>,
         logger,
         publish,
+        {
+          secret: appConfig.scopedJwtSecret,
+          userId: String(userId ?? ''),
+          folderId,
+        },
+        cleanup,
       );
       succeeded += counts.succeeded;
       failed += counts.failed;
+      failure = counts.failure;
     }
 
     writeUploadEvent(res, 'done', { summary: { total, succeeded, failed } });
+    logUploadBatchEnd(
+      logger,
+      { files: total, succeeded, failed },
+      startedAt,
+      failure,
+    );
   } catch (error: any) {
-    logger.error('Streaming upload failed', { error: error?.message });
+    logger.error('Streaming upload failed', { error });
     try {
       writeUploadEvent(res, 'error', {
         message: error?.message || 'Upload failed',
@@ -1171,7 +1269,7 @@ const assertKbWritePermission = async (
     headers,
   );
   if (kbCheckResponse.statusCode === 404) {
-    throw new NotFoundError(`Knowledge base ${kbId} not found`);
+    throw new NotFoundError('Knowledge base not found');
   }
   if (kbCheckResponse.statusCode === 403) {
     throw new ForbiddenError(
@@ -1261,15 +1359,11 @@ export const uploadRecords =
         }
       }
 
-      logger.info(
-        folderId ? 'Processing file upload to folder' : 'Processing file upload to KB',
-        {
-          totalFiles: fileBuffers.length,
-          kbId,
-          ...(folderId ? { folderId } : {}),
-          userId,
-          samplePaths: fileBuffers.slice(0, 3).map((f) => f.filePath),
-        },
+      logger.debug(
+        folderId
+          ? 'Processing file upload to folder'
+          : 'Processing file upload to KB',
+        { files: fileBuffers.length },
       );
 
       const pythonServiceUrl = folderId
@@ -1290,6 +1384,7 @@ export const uploadRecords =
         keyValueStoreService,
         appConfig,
         pythonServiceUrl,
+        folderId,
       });
     } catch (error: any) {
       // streamKbUpload handles its own errors after headers are sent, so this
@@ -1297,16 +1392,13 @@ export const uploadRecords =
       if (res.headersSent) {
         return;
       }
-      logger.error('Record upload failed', {
-        error: error.message,
-        userId: req.user?.userId,
-        kbId: req.params.kbId,
-        folderId: req.query.folderId,
-      });
       const backendError = handleBackendError(error, 'Record upload api');
       next(backendError);
     }
   };
+
+const STORED_FILE_MISSING_MESSAGE =
+  'The stored file for this record is missing. Delete this record and upload the file again.';
 
 export const updateRecord =
   (keyValueStoreService: KeyValueStoreService, appConfig: AppConfig) =>
@@ -1319,6 +1411,7 @@ export const updateRecord =
       const { recordId } = req.params as { recordId: string };
       const { userId, orgId } = req.user || {};
       let { recordName } = req.body || {};
+      const nameSent = Boolean(recordName);
 
       if (!userId || !orgId) {
         throw new BadRequestError('User authentication is required');
@@ -1340,7 +1433,6 @@ export const updateRecord =
 
       if (!recordName) {
         recordName = originalname;
-        logger.info('No custom name provided');
       }
 
       // Validate recordName for XSS and format specifiers
@@ -1371,8 +1463,8 @@ export const updateRecord =
           receivedAt: Date.now(),
         };
 
-        // Get filename without extension to use as record name
-        if (originalname && originalname.includes('.')) {
+        // Get filename without extension to use as record name, unless the caller named the record
+        if (!nameSent && originalname && originalname.includes('.')) {
           const lastDotIndex = originalname.lastIndexOf('.');
           if (lastDotIndex > 0) {
             const fileNameWithoutExt = originalname.substring(0, lastDotIndex);
@@ -1380,10 +1472,6 @@ export const updateRecord =
             validateNoXSS(fileNameWithoutExt, 'Record name');
             validateNoFormatSpecifiers(fileNameWithoutExt, 'Record name');
             updatedData.recordName = fileNameWithoutExt;
-            logger.info('Setting record name from file', {
-              recordName: updatedData.recordName,
-              originalFileName: originalname,
-            });
           }
         }
       }
@@ -1393,6 +1481,7 @@ export const updateRecord =
       // receives the update event and tries to download it.
       let fileUploaded = false;
       let storageDocumentId = null;
+      let restorePreviousFile: (() => Promise<void>) | undefined;
 
       if (hasFileBuffer) {
         // Get the existing record's externalRecordId for storage upload
@@ -1431,20 +1520,42 @@ export const updateRecord =
           );
         }
 
+        // The record keeps its type, and the stream serves the new bytes under it.
+        const recordMimeType = recordDetail.record?.mimeType;
+        if (
+          !contentMatchesType(
+            hasFileBuffer as Buffer, // the uploaded bytes (see hasFileBuffer above)
+            recordMimeType,
+          )
+        ) {
+          throw new BadRequestError(CONTENT_MISMATCH_MESSAGE);
+        }
+
         storageDocumentId = recordDetail?.record?.externalRecordId;
 
         if (!storageDocumentId) {
-          logger.error('No external record ID found on existing record', {
-            recordId,
-          });
+          logger.error('No external record ID found on existing record');
           throw new BadRequestError(
             'Cannot update file: No external record ID found for this record',
           );
         }
 
-        logger.info('Uploading new version of file to storage', {
-          recordId,
-          fileName: originalname,
+        // The connector checks the new name when it saves, after the file is stored: a refusal
+        // must come before that, while the old file is still in place.
+        const currentName = recordDetail.record?.recordName;
+        if (currentName && currentName !== updatedData.recordName) {
+          const nameCheck = await executeConnectorCommand(
+            `${appConfig.connectorBackend}/api/v1/kb/record/${encodeURIComponent(recordId)}`,
+            HttpMethod.PUT,
+            req.headers as Record<string, string>,
+            { updates: updatedData, checkOnly: true },
+          );
+          if (nameCheck.statusCode < 200 || nameCheck.statusCode >= 300) {
+            throw handleBackendError(nameCheck, 'update record');
+          }
+        }
+
+        logger.debug('Uploading new version of file to storage', {
           fileSize: size,
           mimeType: mimetype,
           extension,
@@ -1452,13 +1563,17 @@ export const updateRecord =
         });
 
         try {
-          const fileBuffer = req.body.fileBuffer;
+          const fileBuffer = req.body.fileBuffer as FileBufferInfo;
+          // Store the checked bytes under the type they were checked against, not the client's.
+          if (hasContentSignature(recordMimeType)) {
+            fileBuffer.mimetype = recordMimeType;
+          }
           const storageToken = scopedStorageServiceJwtGenerator(
             orgId,
             appConfig.scopedJwtSecret,
             userId,
           );
-          await uploadNextVersionToStorage(
+          const stored = await uploadNextVersionToStorage(
             req,
             fileBuffer,
             storageDocumentId,
@@ -1466,49 +1581,30 @@ export const updateRecord =
             appConfig.storage,
             storageToken,
           );
+          restorePreviousFile = stored.restorePrevious;
 
-          logger.info('File uploaded to storage successfully', {
-            recordId,
+          logger.debug('File uploaded to storage successfully', {
             storageDocumentId,
           });
 
           fileUploaded = true;
-        } catch (storageError: any) {
-          const is404 = storageError?.response?.status === 404;
-
-          logger.error(
-            'Failed to upload file to storage',
-            {
-              recordId,
-              storageDocumentId: storageDocumentId,
-              error: storageError.message,
-              is404,
-            },
-          );
-
-          if (is404) {
-            throw new InternalServerError(
-              `File storage document not found. The original file may have been deleted` +
-                `Please delete this record and re-upload the file.`,
-            );
+        } catch (storageError: unknown) {
+          const status = (
+            storageError as { response?: { status?: unknown } } | null
+          )?.response?.status;
+          if (status === 404) {
+            throw withCause(new ConflictError(STORED_FILE_MISSING_MESSAGE), {
+              status,
+            });
           }
-
-          logger.error('Uploading the file to storage failed', {
-            error: storageError,
+          throw handleBackendError(storageError, 'save this file', {
+            credential: 'service',
           });
-          throw markClientSafe(
-            new InternalServerError(serverFailureMessage('save this file')),
-          );
         }
       }
 
       // STEP 2: Update the record in the database (triggers reindex event via Kafka)
       // Blob is already uploaded at this point, so indexing service will find new content.
-      logger.info('Updating record in database via Python service', {
-        recordId,
-        hasFileUpload: hasFileBuffer,
-        updatedFields: Object.keys(updatedData),
-      });
 
       // Call the Python service to update the record
       const response = await executeConnectorCommand(
@@ -1520,8 +1616,20 @@ export const updateRecord =
           fileMetadata: fileMetadata,
         },
       );
-
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        // The connector answers a 4xx before it saves anything, so the old bytes go back; after a 5xx or no
+        // answer the update may have been saved, so the new bytes stay with it.
+        if (restorePreviousFile && response.statusCode < 500) {
+          try {
+            await restorePreviousFile();
+          } catch (restoreError) {
+            logger.error('Restoring the replaced file failed', {
+              recordId,
+              storageDocumentId,
+              error: restoreError,
+            });
+          }
+        }
         throw handleBackendError(response, 'update record');
       }
 
@@ -1534,18 +1642,6 @@ export const updateRecord =
       }
 
       const updateResult = updateRecordResponse.updatedRecord;
-
-      // Log the successful update
-      logger.info('Record updated successfully', {
-        recordId,
-        userId,
-        orgId,
-        fileUploaded,
-        newFileName: fileUploaded ? originalname : undefined,
-        updatedFields: Object.keys(updatedData),
-        version: updateResult?.version,
-        requestId: req.context?.requestId,
-      });
 
       // Return the updated record
       res.status(200).json({
@@ -1560,16 +1656,6 @@ export const updateRecord =
         },
       });
     } catch (error: any) {
-      // Log the error for debugging
-      logger.error('Error updating folder record', {
-        recordId: req.params.recordId,
-        kbId: req.params.kbId,
-        error: error.message,
-        stack: error.stack,
-        userId: req.user?.userId,
-        orgId: req.user?.orgId,
-        requestId: req.context?.requestId,
-      });
       const handleError = handleBackendError(error, 'update record');
       next(handleError);
     }
@@ -1599,7 +1685,16 @@ export const getRecordById =
       const responseForClient: Record<string, any> = { ...response, data: { ...(response?.data || {}) } };
 
       if (responseForClient.statusCode === 404) {
-        throw new NotFoundError(`Record ${recordId} not found`);
+        // A record whose connector was deleted answers 404 with its own detail (content-open intent);
+        // a missing record keeps the generic message.
+        const detail: unknown = (
+          responseForClient.data as { detail?: unknown } | undefined
+        )?.detail;
+        throw new NotFoundError(
+          typeof detail === 'string' && /connector/i.test(detail)
+            ? detail
+            : 'Record not found',
+        );
       }
 
       if (responseForClient.data?.record) {
@@ -1624,13 +1719,7 @@ export const getRecordById =
         'Record not found',
       );
 
-      // Log successful retrieval
-      logger.debug('Record retrieved successfully');
     } catch (error: any) {
-      logger.error('Error getting record by id', {
-        recordId: req.params.recordId,
-        error,
-      });
       const handleError = handleBackendError(error, 'get record by id');
       next(handleError);
       return; // Added return statement
@@ -1675,13 +1764,7 @@ export const reindexRecord =
         'Record not reindexed',
       );
 
-      // Log successful reindex
-      logger.info('Record reindexed successfully', { force });
     } catch (error: any) {
-      logger.error('Error reindexing record', {
-        recordId: req.params.recordId,
-        error,
-      });
       const handleError = handleBackendError(error, 'reindex record');
       next(handleError);
       return;
@@ -1726,17 +1809,7 @@ export const reindexRecordGroup =
         'Record group not reindexed',
       );
 
-      // Log successful reindex
-      logger.info('Record group reindexed successfully', {
-        recordGroupId,
-        depth,
-        force,
-      });
     } catch (error: any) {
-      logger.error('Error reindexing record group', {
-        recordGroupId: req.params.recordGroupId,
-        error,
-      });
       const handleError = handleBackendError(error, 'reindex record group');
       next(handleError);
       return;
@@ -1771,13 +1844,7 @@ export const deleteRecord =
         'Record not deleted',
       );
 
-      // Log successful retrieval
-      logger.info('Record deleted successfully');
     } catch (error: any) {
-      logger.error('Error deleting record', {
-        recordId: req.params.recordId,
-        error,
-      });
       next(error);
       return; // Added return statement
     }
@@ -1812,11 +1879,6 @@ export const restoreRecord =
         'Record not restored',
       );
     } catch (error: any) {
-      logger.error('Error restoring record', {
-        recordId: req.params.recordId,
-        error: error.message,
-        status: error.response?.status,
-      });
       next(handleBackendError(error, 'restore record'));
     }
   };
@@ -1850,10 +1912,6 @@ export const restoreRecords =
         'Records not restored',
       );
     } catch (error: any) {
-      logger.error('Error restoring records', {
-        error: error.message,
-        status: error.response?.status,
-      });
       next(handleBackendError(error, 'restore records'));
     }
   };
@@ -1873,14 +1931,32 @@ export const listTrash =
         );
       }
       const { kbId } = req.params as { kbId: string };
-      const { page, limit } = req.query as { page?: string; limit?: string };
+      const { page, limit, cursor } = req.query as {
+        page?: string;
+        limit?: string;
+        cursor?: string;
+      };
       const query = new URLSearchParams({ page: page ?? '1', limit: limit ?? '25' });
+      if (cursor) query.set('cursor', cursor);
 
-      const response = await executeConnectorCommand(
+      const response = await executeConnectorCommand<{
+        detail?: string;
+        errorCode?: string;
+      }>(
         `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/trash?${query.toString()}`,
         HttpMethod.GET,
         req.headers as Record<string, string>,
       );
+      if (
+        response.statusCode === 400 &&
+        response.data?.errorCode === 'PAGE_BEYOND_LIMIT'
+      ) {
+        throw new HttpError(
+          'PAGE_BEYOND_LIMIT',
+          response.data.detail ?? 'Follow nextCursor to page further.',
+          400,
+        );
+      }
 
       handleConnectorResponse(
         response,
@@ -1889,11 +1965,6 @@ export const listTrash =
         'Deleted items not found',
       );
     } catch (error: any) {
-      logger.error('Error listing deleted items', {
-        kbId: req.params.kbId,
-        error: error.message,
-        status: error.response?.status,
-      });
       next(handleBackendError(error, 'load the recently deleted items'));
     }
   };
@@ -1945,10 +2016,6 @@ export const createKBPermission =
         }
       }
 
-      logger.info(
-        `Creating ${role || 'team'} permissions for ${userIds.length} users and ${teamIds.length} teams on KB ${kbId}`,
-      );
-
       const payload: { userIds: string[]; teamIds: string[]; role?: string } = {
         userIds: userIds,
         teamIds: teamIds,
@@ -1974,15 +2041,35 @@ export const createKBPermission =
         throw new NotFoundError('Failed to create permissions');
       }
 
+      const { addedUsers, addedTeams, updatedUsers, ...shown } =
+        permissionResult as Record<string, unknown>;
+      const bucket = minuteBucket();
+      void collectionShown(req, appConfig, kbId).then(async (shownAs) => {
+        const notifyOf = (type: string, people: string[]): void =>
+          notifyAccess(
+            type,
+            getCurrentOrgId(),
+            people,
+            req.user?.userId,
+            { ...shownAs, bucket },
+          );
+        notifyOf(COLLECTION_SHARED, changedOr(addedUsers, userIds));
+        notifyOf(COLLECTION_ACCESS_CHANGED, changedOr(updatedUsers, []));
+        notifyOf(
+          COLLECTION_SHARED,
+          await resolveTeamUserIds(
+            req,
+            appConfig,
+            changedOr(addedTeams, teamIds),
+          ),
+        );
+      });
+
       res.status(201).json({
         kbId: kbId,
-        permissionResult,
+        permissionResult: shown,
       });
     } catch (error: any) {
-      logger.error('Error creating KB permissions', {
-        error: error.message,
-        kbId: req.params.kbId,
-      });
       const handleError = handleBackendError(error, 'create permissions');
       next(handleError);
     }
@@ -2031,10 +2118,6 @@ export const updateKBPermission =
         );
       }
 
-      logger.info(
-        `Updating permission for ${userIds.length} users and ${teamIds.length} teams on KB ${kbId} to ${role}`,
-      );
-
       const response = await executeConnectorCommand(
         `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
         HttpMethod.PUT,
@@ -2052,6 +2135,19 @@ export const updateKBPermission =
 
       const updateResult = response.data as any;
 
+      void collectionShown(req, appConfig, kbId).then((shownAs) => {
+        notifyAccess(
+          COLLECTION_ACCESS_CHANGED,
+          getCurrentOrgId(),
+          changedOr(
+            (updateResult as Record<string, unknown> | undefined)?.changedUsers,
+            userIds,
+          ),
+          req.user?.userId,
+          shownAs,
+        );
+      });
+
       res.status(200).json({
         kbId: kbId,
         userIds: updateResult.userIds,
@@ -2059,10 +2155,6 @@ export const updateKBPermission =
         newRole: updateResult.newRole,
       });
     } catch (error: any) {
-      logger.error('Error updating KB permission', {
-        error: error.message,
-        kbId: req.params.kbId,
-      });
       const handleError = handleBackendError(error, 'update permissions');
       next(handleError);
     }
@@ -2091,10 +2183,6 @@ export const removeKBPermission =
         throw new BadRequestError('User IDs or team IDs are required');
       }
 
-      logger.info(
-        `Removing permission for ${userIds.length} users and ${teamIds.length} teams from KB ${kbId}`,
-      );
-
       const response = await executeConnectorCommand(
         `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
         HttpMethod.DELETE,
@@ -2110,6 +2198,27 @@ export const removeKBPermission =
       }
 
       const removeResult = response.data as any;
+      const bucket = minuteBucket();
+
+      const removed = removeResult as Record<string, unknown> | undefined;
+      void collectionShown(req, appConfig, kbId).then(async ({ name }) => {
+        const notifyOf = (people: string[]): void =>
+          notifyAccess(
+            COLLECTION_ACCESS_REMOVED,
+            getCurrentOrgId(),
+            people,
+            req.user?.userId,
+            { subjectId: kbId, name, bucket },
+          );
+        notifyOf(changedOr(removed?.removedUsers, userIds));
+        notifyOf(
+          await resolveTeamUserIds(
+            req,
+            appConfig,
+            changedOr(removed?.teamIds, teamIds),
+          ),
+        );
+      });
 
       res.status(200).json({
         kbId: kbId,
@@ -2117,10 +2226,6 @@ export const removeKBPermission =
         teamIds: removeResult.teamIds,
       });
     } catch (error: any) {
-      logger.error('Error removing KB permission', {
-        error: error.message,
-        kbId: req.params.kbId,
-      });
       const handleError = handleBackendError(error, 'removing KB permissions');
       next(handleError);
     }
@@ -2138,8 +2243,6 @@ export const listKBPermissions =
   ): Promise<void> => {
     try {
       const { kbId } = req.params as { kbId: string };
-
-      logger.info(`Listing permissions for KB ${kbId}`);
 
       const response = await executeConnectorCommand(
         `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
@@ -2159,14 +2262,119 @@ export const listKBPermissions =
         totalCount: listResult.totalCount,
       });
     } catch (error: any) {
-      logger.error('Error listing KB permissions', {
-        error: error.message,
-        kbId: req.params.kbId,
-      });
       const handleError = handleBackendError(error, 'list permissions');
       next(handleError);
     }
   };
+
+/** Request headers the stream proxy passes to the connector service, which judges them after its access checks. */
+const RECORD_STREAM_FORWARDED_HEADERS: Array<[string, string]> = [
+  ['if-none-match', 'If-None-Match'],
+  ['range', 'Range'],
+  ['if-range', 'If-Range'],
+  ['x-record-content-open', 'X-Record-Content-Open'],
+];
+
+/** Response headers of the connector service's answer that the gateway passes on to the client. */
+const RECORD_STREAM_RELAYED_HEADERS = [
+  'etag',
+  'cache-control',
+  'accept-ranges',
+  'content-range',
+];
+
+/**
+ * A refusal of the record stream. It is written without `res.json`, because Express derives an
+ * `ETag` from a JSON body and a refusal must carry no validator; it is never cacheable.
+ */
+function refuseRecordStream(
+  res: Response,
+  status: number,
+  error: string | { reasonCode?: string; message?: string },
+): void {
+  res.status(status);
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify({ error }));
+}
+
+/**
+ * Relays an upstream byte stream to the client: the connector service's record stream, or storage's file for a
+ * download link. Status, validators and ranges, length and the untrusted-content headers, then `headers`, then the body.
+ */
+function relayRecordStream(
+  response: AxiosResponse,
+  res: Response,
+  headers: Record<string, string> = {},
+): void {
+  if (res.destroyed) {
+    // The client left while the upstream was answering: the body has nobody to go to.
+    (response.data as { destroy?: () => void }).destroy?.();
+    return;
+  }
+  const upstreamHeaders = response.headers as Record<string, unknown>;
+  for (const name of RECORD_STREAM_RELAYED_HEADERS) {
+    const value = upstreamHeaders[name];
+    if (typeof value === 'string' && value.length > 0) {
+      res.set(name, value);
+    }
+  }
+  if (response.status === 304) {
+    (response.data as { destroy?: () => void }).destroy?.();
+    res.status(304).end();
+    return;
+  }
+  // A 206 or 416 is relayed; no status (a stubbed upstream) stays 200, since res.status(undefined) fails the reply.
+  if (response.status > 200) {
+    res.status(response.status);
+  }
+  const contentLength = upstreamHeaders['content-length'];
+  if (typeof contentLength === 'string' && contentLength.length > 0) {
+    res.set('Content-Length', contentLength);
+  }
+
+  // A record is someone's file or an agent's artifact: never a page at this origin (SEC-FS-04).
+  const contentType = response.headers['content-type'];
+  const contentDisposition = response.headers['content-disposition'];
+  setUntrustedContentHeaders(
+    (name, value) => res.set(name, value),
+    contentType ? String(contentType) : undefined,
+    contentDisposition ? String(contentDisposition) : undefined,
+  );
+
+  for (const [name, value] of Object.entries(headers)) {
+    res.set(name, value);
+  }
+  // Pipe the streaming response directly to the client
+  response.data.pipe(res);
+  // A client that leaves (an aborted preview, a range reader that got a 200) must not leave the upstream read open.
+  releaseOnClientClose(res, response.data);
+
+  // Handle any errors in the stream
+  response.data.on('error', (error: any) => {
+    if (axios.isCancel(error) || res.destroyed) {
+      // The client left on purpose and the abort signal tore the upstream stream down: not a failure.
+      logger.debug('Client left while proxying record buffer');
+      return;
+    }
+    // The connector's stream broke: not our failure, and with headers out this is the request's only line.
+    logger.warn('Stream error while proxying record buffer', { error });
+    if (!res.headersSent) {
+      try {
+        res.status(500).end('Error streaming data');
+      } catch (e) {
+        logger.debug('Failed to send stream error response to client', {
+          error: e,
+        });
+      }
+      return;
+    }
+    // Headers are already out, so the status cannot be corrected. Destroy
+    // the socket so the client sees a truncated transfer rather than
+    // silently saving a partial file as if it were complete.
+    res.destroy(error);
+  });
+}
 
 export const getRecordBuffer =
   (connectorUrl: string) =>
@@ -2178,9 +2386,10 @@ export const getRecordBuffer =
     try {
       const { recordId } = req.params as { recordId: string };
       const { userId, orgId } = req.user || {};
-      const { convertTo, version } = req.query as {
+      const { convertTo, version, textLayer } = req.query as {
         convertTo: string;
         version?: string;
+        textLayer?: string;
       };
       if (!userId || !orgId) {
         throw new BadRequestError('User authentication is required');
@@ -2188,107 +2397,288 @@ export const getRecordBuffer =
 
       const queryParams = new URLSearchParams();
       if (convertTo) {
-        logger.info('Converting file to ', { convertTo });
         queryParams.append('convertTo', convertTo);
       }
       if (version !== undefined) {
         // Already validated as `^\d+$` by getRecordByIdSchema.
         queryParams.append('version', version);
       }
-      const headers = injectRequestHeaders({
+      if (textLayer === 'true') {
+        queryParams.append('textLayer', 'true');
+      }
+      const forwarded: Record<string, string> = {
         Authorization: req.headers.authorization as string,
         'Content-Type': 'application/json',
-      });
+      };
+      // The validator is the connector service's to judge, after its access checks.
+      for (const [incoming, outgoing] of RECORD_STREAM_FORWARDED_HEADERS) {
+        const value = req.headers[incoming];
+        if (typeof value === 'string' && value.length > 0) {
+          forwarded[outgoing] = value;
+        }
+      }
+      const headers = injectRequestHeaders(forwarded);
 
-      // Make request to FastAPI backend
+      // Make request to FastAPI backend. The request is cancelled when the client leaves before it answers.
+      const clientGone = abortOnClientClose(res);
       const response = await axios.get(
         `${connectorUrl}/api/v1/stream/record/${encodeURIComponent(recordId)}?${queryParams.toString()}`,
         {
           responseType: 'stream',
           headers,
+          signal: clientGone,
+          // A 304 is an answer, not a failure.
+          validateStatus: (status) =>
+            (status >= 200 && status < 300) || status === 304,
         },
       );
 
-      // Set appropriate headers from the FastAPI response
-      const contentType = response.headers['content-type'];
-      if (contentType) {
-        res.set('Content-Type', String(contentType));
-      }
-      const contentDisposition = response.headers['content-disposition'];
-      if (contentDisposition) {
-        res.set('Content-Disposition', String(contentDisposition));
-      }
-
-      // Pipe the streaming response directly to the client
-      response.data.pipe(res);
-
-      // Handle any errors in the stream
-      response.data.on('error', (error: any) => {
-        logger.error('Stream error while proxying record buffer', {
-          error: error?.message,
-          recordId,
-        });
-        if (!res.headersSent) {
-          try {
-            res.status(500).end('Error streaming data');
-          } catch (e) {
-            logger.error('Failed to send stream error response to client', {
-              error: e,
-            });
-          }
-          return;
-        }
-        // Headers are already out, so the status cannot be corrected. Destroy
-        // the socket so the client sees a truncated transfer rather than
-        // silently saving a partial file as if it were complete.
-        res.destroy(error);
-      });
+      relayRecordStream(response, res);
     } catch (error: any) {
-      logger.error('Error fetching record buffer', {
-        error: error?.message,
-        recordId: req.params.recordId,
-      });
+      if (axios.isCancel(error)) {
+        // The client left before the upstream answered; there is nobody to answer.
+        return;
+      }
       if (!res.headersSent) {
-        if (error.response) {
-          let errorMessage = 'Error from AI backend';
+        const upstream = error.response as
+          | {
+              status: number;
+              headers?: Record<string, unknown>;
+              data: NodeJS.ReadableStream;
+            }
+          | undefined;
+        if (upstream) {
+          // A string, or the connector's `{reasonCode, message}` (e.g. converter_unavailable), relayed as is so the
+          // web app can offer the original file instead of a broken preview.
+          let errorMessage: string | { reasonCode?: string; message?: string } =
+            'Error from AI backend';
           try {
             const chunks: Buffer[] = [];
             await new Promise<void>((resolve, reject) => {
-              error.response.data.on('data', (chunk: Buffer) =>
-                chunks.push(chunk),
-              );
-              error.response.data.on('end', resolve);
-              error.response.data.on('error', reject);
+              upstream.data.on('data', (chunk: Buffer) => chunks.push(chunk));
+              upstream.data.on('end', resolve);
+              upstream.data.on('error', reject);
             });
             const body = Buffer.concat(chunks).toString('utf8');
             const parsed = JSON.parse(body);
             errorMessage = parsed.detail || parsed.error || body;
-          } catch (parseError) {
-            logger.error('Failed to parse error response from AI backend', {
-              error: parseError,
-            });
+          } catch {
+            // The parse error's message quotes the body.
+            logger.debug('Failed to parse error response from AI backend');
           }
+          // Relayed as the connector service answered it, with no line of its own (#6348).
+          const upstreamStatus = upstream.status;
           // A 429 is only actionable with the source's own backoff hint, which
           // the connector service put on the response for us to relay.
-          const retryAfter = error.response.headers?.['retry-after'];
-          if (retryAfter) {
-            res.set('Retry-After', String(retryAfter));
+          const retryAfter = upstream.headers?.['retry-after'];
+          if (typeof retryAfter === 'string' && retryAfter.length > 0) {
+            res.set('Retry-After', retryAfter);
           }
-          res.status(error.response.status).json({ error: errorMessage });
-          return;
-        } else {
-          // Don't throw here to avoid uncaughtException shutdown during streams
-          res.status(500).json({ error: 'Failed to retrieve record data' });
+          const contentRange: unknown = upstream.headers?.['content-range'];
+          if (upstreamStatus === 416 && typeof contentRange === 'string') {
+            res.set('Content-Range', contentRange);
+          }
+          refuseRecordStream(res, upstreamStatus, errorMessage);
           return;
         }
+        // No answer: a timeout or an unreachable connector service is answered as the error middleware answers it.
+        const unanswered = unansweredKind(error);
+        if (unanswered === null) {
+          logger.error('Error fetching record buffer', { error });
+        }
+        // Don't throw here to avoid uncaughtException shutdown during streams
+        refuseRecordStream(
+          res,
+          unanswered === 'timeout'
+            ? 504
+            : unanswered === 'unavailable'
+              ? 503
+              : 500,
+          'Failed to retrieve record data',
+        );
+        return;
       }
       const handleError = handleBackendError(error, 'get record buffer');
-      logger.error('Error fetching record buffer', {
-        error: error.message,
-      });
       next(handleError);
     }
   };
+
+/** How long a download link works: a signed S3/Azure link and a local token link alike. */
+export const RECORD_DOWNLOAD_LINK_TTL_SECONDS = 300;
+
+/** The org's storage type as storage itself reads it; undefined means local. */
+export type StorageTypeOf = (orgId: string) => Promise<string | undefined>;
+
+interface RecordDownloadClaims {
+  orgId?: unknown;
+  userId?: unknown;
+  recordId?: unknown;
+  documentId?: unknown;
+  fileName?: unknown;
+}
+
+/**
+ * A link the browser saves a record's file from, or `{url: null}` when it should read the stream route as before.
+ * The connector service decides access and whether the record is a stored upload, and for S3/Azure has storage sign a
+ * link; a local file gets a token link to `downloadRecordWithToken`. No link is issued without that service's answer.
+ */
+export const getRecordDownloadLink =
+  (appConfig: AppConfig, storageTypeOf: StorageTypeOf) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const { recordId } = req.params as { recordId: string };
+      const { userId, orgId } = (req.user ?? {}) as {
+        userId?: string;
+        orgId?: string;
+      };
+      if (!userId || !orgId) {
+        throw new BadRequestError('User authentication is required');
+      }
+      res.set('Cache-Control', 'no-store');
+      const storageType = await storageTypeOf(orgId);
+      // Unset means local, as storage reads it.
+      const local =
+        storageType === undefined ||
+        storageType === '' ||
+        storageType === (StorageVendor.Local as string);
+      // Off, a bucket link is never issued, so the access check is left to the stream route alone.
+      if (!local && !kbDirectDownloadEnabled()) {
+        res.json({ url: null });
+        return;
+      }
+      const { version } = req.query as { version?: string };
+      // Already validated as `^\d+$` by getRecordByIdSchema.
+      const query = version !== undefined ? `?version=${version}` : '';
+      const response = await executeConnectorCommand<
+        RecordDownloadClaims & { url?: unknown; localFile?: unknown }
+      >(
+        `${appConfig.connectorBackend}/api/v1/stream/record/${encodeURIComponent(recordId)}/download-link${query}`,
+        HttpMethod.GET,
+        req.headers as Record<string, string>,
+      );
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw handleBackendError(response, 'get a download link');
+      }
+      const { url, documentId, fileName, localFile } = response.data ?? {};
+      // A bucket link only where this request found bucket storage with the switch on (checked above), never on its say-so.
+      if (typeof url === 'string' && !local) {
+        res.json({ url });
+        return;
+      }
+      // A token link only when both reads found local storage (the service checked the file there): storage switched
+      // between the two reads gets the stream.
+      if (local && localFile === true && typeof documentId === 'string') {
+        const name =
+          typeof fileName === 'string'
+            ? downloadNameToSend(fileName)
+            : undefined;
+        const token = signUserActionToken(
+          {
+            orgId,
+            userId,
+            recordId,
+            documentId,
+            ...(name !== undefined && { fileName: name }),
+            scopes: [TokenScopes.RECORD_DOWNLOAD],
+          },
+          appConfig.scopedJwtSecret,
+          { expiresIn: RECORD_DOWNLOAD_LINK_TTL_SECONDS },
+        );
+        // In the query, not the path: the access line leaves the query out and every logged URL has `token` redacted.
+        res.json({
+          url: `/api/v1/knowledgeBase/record/${encodeURIComponent(recordId)}/download?token=${encodeURIComponent(token)}`,
+        });
+        return;
+      }
+      res.json({ url: null });
+    } catch (error) {
+      next(handleBackendError(error, 'get a download link'));
+    }
+  };
+
+/**
+ * Serves a local file to whoever holds an unexpired link from `getRecordDownloadLink`. Like a bucket's signed link,
+ * the token (one record and file, its user and org, 300 s, signed with the user-action key) is its whole authority.
+ * The bytes stream from storage's internal route, ranges included; nothing holds the whole file.
+ */
+export const downloadRecordWithToken = (
+  appConfig: AppConfig,
+  keyValueStoreService: KeyValueStoreService,
+) => {
+  // Built on first use: the router is also assembled where no keys are configured (tests, tools).
+  let tokens: AuthTokenService | undefined;
+  return async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      tokens ??= new AuthTokenService(
+        appConfig.jwtSecret,
+        appConfig.scopedJwtSecret,
+      );
+      const claims: RecordDownloadClaims = await tokens.verifyUserActionToken(
+        typeof req.query.token === 'string' ? req.query.token : '',
+        TokenScopes.RECORD_DOWNLOAD,
+      );
+      const { orgId, userId, documentId, fileName } = claims;
+      if (
+        claims.recordId !== req.params.recordId ||
+        typeof orgId !== 'string' ||
+        typeof userId !== 'string' ||
+        typeof documentId !== 'string'
+      ) {
+        throw new UnauthorizedError(
+          'This download link is not valid. Download the file again for a new link.',
+        );
+      }
+      const storageUrl = await storedServiceEndpoint(
+        keyValueStoreService,
+        'storage',
+        appConfig.storage.endpoint,
+      );
+      // A resume sends If-Range with the tag it saw: storage answers the whole file once that file changed.
+      const { range, 'if-range': ifRange } = req.headers;
+      const response = await axios.get(
+        `${storageUrl}/api/v1/document/internal/${encodeURIComponent(documentId)}/download`,
+        {
+          params: typeof fileName === 'string' ? { fileName } : {},
+          headers: {
+            Authorization: `Bearer ${scopedStorageServiceJwtGenerator(orgId, appConfig.scopedJwtSecret, userId)}`,
+            ...(typeof range === 'string' && { Range: range }),
+            ...(typeof ifRange === 'string' && { 'If-Range': ifRange }),
+          },
+          responseType: 'stream',
+          signal: abortOnClientClose(res),
+          validateStatus: (status) =>
+            status === 200 || status === 206 || status === 416,
+        },
+      );
+      relayRecordStream(response, res, {
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+      });
+    } catch (error) {
+      if (axios.isCancel(error)) {
+        // The client left before storage answered; there is nobody to answer.
+        return;
+      }
+      // Storage's refusal body is an unread stream: release its connection now rather than at garbage collection.
+      (
+        error as { response?: { data?: { destroy?: () => void } } } | undefined
+      )?.response?.data?.destroy?.();
+      next(
+        handleBackendError(error, 'download the file', {
+          credential: 'service',
+        }),
+      );
+    }
+  };
+};
 
 /**
  * Move a record (file or folder) to a different location within the same KB.
@@ -2312,10 +2702,6 @@ export const moveRecord =
         throw new UnauthorizedError('User authentication required');
       }
 
-      logger.info(
-        `Moving record ${recordId} to ${newParentId ? `folder ${newParentId}` : 'KB root'} in KB ${kbId}`,
-      );
-
       const response = await executeConnectorCommand(
         `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/record/${encodeURIComponent(recordId)}/move`,
         HttpMethod.PUT,
@@ -2330,14 +2716,6 @@ export const moveRecord =
         'Record not found',
       );
     } catch (error: any) {
-      logger.error('Error moving record', {
-        error: error.message,
-        kbId: req.params.kbId,
-        recordId: req.params.recordId,
-        userId: req.user?.userId,
-        status: error.response?.status,
-        data: error.response?.data,
-      });
       const handleError = handleBackendError(error, 'move record');
       next(handleError);
     }

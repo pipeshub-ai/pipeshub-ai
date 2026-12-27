@@ -34,4 +34,6 @@ export interface ResetLinkRepository {
   }): Promise<boolean>;
   /** Hands an unused link back (the reset failed before the password changed). */
   release(linkHash: string): Promise<void>;
+  /** Removes the person's used links (their purge); a link of a removed account is refused anyway. */
+  deleteForUser(orgId: string, userId: string): Promise<number>;
 }

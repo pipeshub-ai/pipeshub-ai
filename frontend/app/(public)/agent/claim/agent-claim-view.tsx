@@ -3,12 +3,11 @@
 import { asArray } from '@/lib/utils/safe';
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import axios from 'axios';
 import { Box, Button, Flex, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 
 import { apiClient } from '@/lib/api';
-import { extractApiErrorMessage, processError } from '@/lib/api/api-error';
+import { oauthErrorMessage } from '@/lib/api/caught-api-error';
 import { useAuthStore } from '@/config';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
@@ -21,15 +20,6 @@ const COMPLETE_API = '/api/v1/agent/identity/claim/complete';
 interface ClaimContext {
   scopes: Array<{ name: string; description?: string }>;
   user: { email: string };
-}
-
-function errorMessageFromUnknown(err: unknown): string {
-  if (axios.isAxiosError(err)) {
-    const data = err.response?.data;
-    if (typeof data?.error_description === 'string') return data.error_description;
-    return extractApiErrorMessage(data) || processError(err).message;
-  }
-  return err instanceof Error ? err.message : 'An error occurred';
 }
 
 export function AgentClaimView() {
@@ -63,7 +53,7 @@ export function AgentClaimView() {
     apiClient
       .post<ClaimContext>(VERIFY_API, { claim_attempt_token: attemptToken }, { suppressErrorToast: true })
       .then(({ data }) => setContext(data))
-      .catch((err) => setError(errorMessageFromUnknown(err)))
+      .catch((err) => setError(oauthErrorMessage(err, t('common.errorOccurred'))))
       .finally(() => setLoading(false));
   }, [isHydrated, isAuthenticated, attemptToken]);
 
@@ -73,12 +63,18 @@ export function AgentClaimView() {
     try {
       await apiClient.post(
         COMPLETE_API,
-        { claim_attempt_token: attemptToken, user_code: userCode.trim(), action },
+        {
+          claim_attempt_token: attemptToken,
+          user_code: userCode.trim(),
+          action,
+          // What this page showed: the approval records exactly these, or is refused if they changed since.
+          scopes: asArray(context?.scopes).map((scope) => scope.name),
+        },
         { suppressErrorToast: true },
       );
       setDone(action);
     } catch (err) {
-      setError(errorMessageFromUnknown(err));
+      setError(oauthErrorMessage(err, t('common.errorOccurred')));
     } finally {
       setSubmitting(false);
     }

@@ -68,55 +68,18 @@ fi
 
 load_credentials
 
+# The materialized agent holds the token: remove it however this script ends,
+# including Ctrl-C.
+TMP_AGENT=""
+cleanup() {
+  if [[ -n "${TMP_AGENT}" ]]; then rm -rf -- "${TMP_AGENT}"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# Personal access tokens and client_credentials tokens don't refresh: make a new one.
 if jwt_is_expired "${PIPESHUB_MCP_TOKEN}"; then
-  if [[ -n "${PIPESHUB_REFRESH_TOKEN:-}" ]]; then
-    info "Access token expired; attempting refresh ..."
-    ORIGIN="${PIPESHUB_URL}"
-    REFRESH_BODY="$(mktemp)"
-    HTTP_CODE="$(curl -sS -o "$REFRESH_BODY" -w '%{http_code}' \
-      -X POST "${ORIGIN}/api/v1/userAccount/refresh/token" \
-      -H "Authorization: Bearer ${PIPESHUB_REFRESH_TOKEN}" \
-      -H 'Content-Type: application/json' || true)"
-    if [[ "$HTTP_CODE" == "200" ]]; then
-      NEW_TOKEN="$(python3 - "$REFRESH_BODY" <<'PY'
-import json,sys
-try:
-  d=json.load(open(sys.argv[1]))
-except Exception:
-  raise SystemExit(1)
-if not isinstance(d, dict):
-  raise SystemExit(1)
-token=d.get("accessToken") or d.get("access_token") or ""
-print(token if isinstance(token, str) else "")
-PY
-)" || true
-      NEW_REFRESH="$(python3 - "$REFRESH_BODY" <<'PY'
-import json,sys
-try:
-  d=json.load(open(sys.argv[1]))
-except Exception:
-  raise SystemExit(1)
-if not isinstance(d, dict):
-  raise SystemExit(1)
-token=d.get("refreshToken") or d.get("refresh_token") or ""
-print(token if isinstance(token, str) else "")
-PY
-)" || true
-      rm -f "$REFRESH_BODY"
-      if [[ -n "$NEW_TOKEN" ]]; then
-        write_credentials "$ORIGIN" "$NEW_TOKEN" "${NEW_REFRESH:-$PIPESHUB_REFRESH_TOKEN}" "${PIPESHUB_AUTH_METHOD:-token}"
-        load_credentials
-        info "Token refreshed."
-      else
-        die "refresh response missing access token; run ./scripts/setup.sh"
-      fi
-    else
-      rm -f "$REFRESH_BODY"
-      die "access token expired and refresh failed (HTTP ${HTTP_CODE}); run ./scripts/setup.sh"
-    fi
-  else
-    die "access token expired; run ./scripts/setup.sh"
-  fi
+  die "access token expired; run ./scripts/setup.sh"
 fi
 
 [[ -f "${CONFIG_FILE}" ]] || die "missing ${CONFIG_FILE}; run ./scripts/setup.sh first"
@@ -128,24 +91,19 @@ export PIPESHUB_MCP_TOKEN
 export PIPESHUB_URL
 export PIPESHUB_MCP_URL
 
-# Omnigent 0.7.0 does not expand ${PIPESHUB_MCP_TOKEN} in inline MCP headers
-# inside config.yaml. Materialize a temp agent with the token substituted.
+# Omnigent before 0.17.0 does not expand ${PIPESHUB_MCP_TOKEN} in inline MCP
+# headers when it uploads the agent. Materialize a temp agent with the token
+# substituted; the helpers read the token from the environment.
 TMP_AGENT="$(
   python3 "${SCRIPT_DIR}/materialize_agent.py" \
     --agent-dir "${AGENT_DIR}" \
-    --token "${PIPESHUB_MCP_TOKEN}" \
     --mcp-url "${PIPESHUB_MCP_URL}"
 )"
-cleanup() {
-  rm -rf "${TMP_AGENT}"
-}
-trap cleanup EXIT
 
 # Quick preflight so a dead/unauthorized MCP fails before the chat UI.
 # shellcheck disable=SC2086
 python3 "${SCRIPT_DIR}/mcp-check.py" \
   --url "${PIPESHUB_MCP_URL}" \
-  --token "${PIPESHUB_MCP_TOKEN}" \
   --require-tool ${REQUIRED_TOOLS} >/dev/null
 
 # Omnigent may auto-resume the last chat for this agent, which can ignore a new
@@ -167,6 +125,6 @@ if [[ "$want_resume" -eq 0 ]]; then
   EXTRA_ARGS+=(--no-session)
 fi
 
-info "Starting Omnigent with PipesHub tools (default: pipeshub__pipeshub_chat) ..."
+info "Starting Omnigent with PipesHub tools (search, then read) ..."
 # Bash 3.2 (macOS) + set -u treats empty "${arr[@]}" as unbound.
 omnigent run "${TMP_AGENT}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} "$@"

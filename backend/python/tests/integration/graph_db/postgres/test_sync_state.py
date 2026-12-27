@@ -49,21 +49,21 @@ async def test_a_users_sync_state_is_the_relation_to_the_app_of_that_name_in_thi
     await w.edge("userAppRelation", ("users", "u1"), ("apps", "drive"), syncState="NOT_STARTED")
     await w.edge("userAppRelation", ("users", "u1"), ("apps", "mail"), syncState="DONE")
     await w.edge("userAppRelation", ("users", "u2"), ("apps", "drive"), syncState="DONE")
-    s = await w.p.get_user_sync_state("a@x.io", "DRIVE")
+    s = await w.p.get_user_sync_state("a@x.io", "DRIVE", org_id=w.org)
     assert s == {"syncState": "NOT_STARTED", "from_id": "u1", "from_collection": "users", "to_id": "drive", "to_collection": "apps"}
-    assert (await w.p.get_user_sync_state("a@x.io", "GMAIL"))["syncState"] == "DONE"
-    assert await w.p.get_user_sync_state("A@x.io", "DRIVE") is None and await w.p.get_user_sync_state("a@x.io", "SLACK") is None
-    assert await w.p.get_user_sync_state("nobody@x.io", "DRIVE") is None
-    u = await w.p.update_user_sync_state("a@x.io", "IN_PROGRESS", "DRIVE")
+    assert (await w.p.get_user_sync_state("a@x.io", "GMAIL", org_id=w.org))["syncState"] == "DONE"
+    assert await w.p.get_user_sync_state("A@x.io", "DRIVE", org_id=w.org) is None and await w.p.get_user_sync_state("a@x.io", "SLACK", org_id=w.org) is None
+    assert await w.p.get_user_sync_state("nobody@x.io", "DRIVE", org_id=w.org) is None
+    u = await w.p.update_user_sync_state("a@x.io", "IN_PROGRESS", "DRIVE", org_id=w.org)
     assert u["syncState"] == "IN_PROGRESS" and u["lastSyncUpdate"] > 0 and (u["from_id"], u["to_id"]) == ("u1", "drive")
-    assert (await w.p.get_user_sync_state("a@x.io", "DRIVE"))["syncState"] == "IN_PROGRESS"
-    assert (await w.p.get_user_sync_state("a@x.io", "GMAIL"))["syncState"] == "DONE"                  # the user's other app
-    assert (await w.p.get_user_sync_state("b@x.io", "DRIVE"))["syncState"] == "DONE"                  # another user's relation to the same app
-    assert await w.p.update_user_sync_state("a@x.io", "X", "SLACK") is None and await w.p.update_user_sync_state("nobody@x.io", "X", "DRIVE") is None
+    assert (await w.p.get_user_sync_state("a@x.io", "DRIVE", org_id=w.org))["syncState"] == "IN_PROGRESS"
+    assert (await w.p.get_user_sync_state("a@x.io", "GMAIL", org_id=w.org))["syncState"] == "DONE"                  # the user's other app
+    assert (await w.p.get_user_sync_state("b@x.io", "DRIVE", org_id=w.org))["syncState"] == "DONE"                  # another user's relation to the same app
+    assert await w.p.update_user_sync_state("a@x.io", "X", "SLACK", org_id=w.org) is None and await w.p.update_user_sync_state("nobody@x.io", "X", "DRIVE", org_id=w.org) is None
     with other_org():
-        assert await w.p.get_user_sync_state("a@x.io", "DRIVE") is None
-        assert await w.p.update_user_sync_state("a@x.io", "HACKED", "DRIVE") is None
-    assert (await w.p.get_user_sync_state("a@x.io", "DRIVE"))["syncState"] == "IN_PROGRESS"
+        assert await w.p.get_user_sync_state("a@x.io", "DRIVE", org_id=w.org) is None
+        assert await w.p.update_user_sync_state("a@x.io", "HACKED", "DRIVE", org_id=w.org) is None
+    assert (await w.p.get_user_sync_state("a@x.io", "DRIVE", org_id=w.org))["syncState"] == "IN_PROGRESS"
 
 
 async def test_a_drives_sync_state_is_read_and_set_on_its_own_node(w: World) -> None:
@@ -237,8 +237,8 @@ async def test_queued_duplicates_of_the_finished_record_are_promoted_within_its_
     assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1") == 2
     for k in ("d1", "d7"):
         d = await w.p.get_document(k, "records")
-        assert (d["indexingStatus"], d["hasIndexedCopy"], d["virtualRecordId"], d["extractionStatus"], d["isDirty"]) == ("COMPLETED", True, "v1", "COMPLETED", False)
-        assert d["lastIndexTimestamp"] > 0 and "reason" not in d
+        assert (d["indexingStatus"], d["hasIndexedCopy"], d["virtualRecordId"], d["extractionStatus"], d["isDirty"]) == ("COMPLETED", True, "v1", "NOT_STARTED", False), "owes its enrichment; the follower settles it"
+        assert d["classifyOwed"] is True and d["lastIndexTimestamp"] > 0 and "reason" not in d
     assert [await field(w, k, "indexingStatus") for k in ("d2", "d3", "d4", "d5", "d6")] == ["QUEUED", "QUEUED", "QUEUED", "QUEUED", "COMPLETED"]
     ref = await w.p.get_document("ref", "records")
     assert ref["duplicateReconcilePending"] is True and ref["duplicateReconcileAttempts"] == 0 and ref["duplicateReconcileDueAt"] > 0
@@ -252,19 +252,36 @@ async def test_queued_duplicates_of_the_finished_record_are_promoted_within_its_
     assert "duplicateReconcilePending" in await w.p.get_document("ref", "records")
 
 
-async def test_queued_duplicates_wait_or_are_skipped_when_the_reference_cannot_promote_them(w: World) -> None:
-    await record(w, "pending", indexingStatus="COMPLETED", extractionStatus="QUEUED", md5Checksum="m")
+async def test_promoted_ids_gets_the_copies_the_promotion_wrote(w: World) -> None:
+    same = {"md5Checksum": "m", "sizeInBytes": 5}
+    await record(w, "ref", indexingStatus="COMPLETED", extractionStatus="COMPLETED", **same)
+    await record(w, "q1", indexingStatus="QUEUED", **same)
+    await record(w, "q2", indexingStatus="QUEUED", **same)
+    await record(w, "done", indexingStatus="COMPLETED", **same)
+    with other_org():
+        await w.nodes("records", {"_key": "x1", "indexingStatus": "QUEUED", "orgId": "x", **same})
+    promoted = ["earlier"]
+    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1", promoted_ids=promoted) == 2
+    assert promoted[0] == "earlier" and sorted(promoted[1:]) == ["q1", "q2"]
+    again: list[str] = []
+    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1", promoted_ids=again) == 0 and again == []
+
+
+async def test_queued_duplicates_are_skipped_when_the_reference_cannot_promote_them(w: World) -> None:
+    """An indexed twin promotes its copies whatever its classification is doing (they owe the enrichment instead of waiting for it)."""
+    await record(w, "indexing", indexingStatus="IN_PROGRESS", extractionStatus="QUEUED", md5Checksum="m")
     await record(w, "nomd5", indexingStatus="COMPLETED")
     await record(w, "noorg", indexingStatus="COMPLETED", md5Checksum="m", orgId=None)
     await record(w, "dup", indexingStatus="QUEUED", md5Checksum="m")
-    for ref in ("pending", "nomd5", "noorg", "missing"):
+    for ref in ("nomd5", "noorg", "missing"):
         assert await w.p.update_queued_duplicates_status(ref, "COMPLETED", "v") == 0
     assert await field(w, "dup", "indexingStatus") == "QUEUED"
     with other_org():
-        assert await w.p.update_queued_duplicates_status("pending", "FAILED") == 0
-    await w.p.update_node("pending", "records", {"extractionStatus": "COMPLETED"})              # the enrichment ended: now they are promoted
+        assert await w.p.update_queued_duplicates_status("indexing", "FAILED") == 0
+    await record(w, "pending", indexingStatus="COMPLETED", extractionStatus="QUEUED", md5Checksum="m")       # indexed, still classifying
     assert await w.p.update_queued_duplicates_status("pending", "COMPLETED", "v") == 1
     assert await field(w, "dup", "indexingStatus") == "COMPLETED"
+    assert await field(w, "dup", "extractionStatus") == "NOT_STARTED"
 
 
 async def test_a_failed_promotion_answers_minus_one_and_the_next_call_promotes(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -283,11 +300,14 @@ async def test_a_failed_promotion_answers_minus_one_and_the_next_call_promotes(w
 
 # ---- no org ----------------------------------------------------------------------------------------------------------------------------------
 
-NAMES = sorted(n for n, f in vars(SyncStateMixin).items() if not n.startswith("__") and callable(f) and n != "records_accept_indexed_copy")
+NAMES = sorted(n for n, f in vars(SyncStateMixin).items() if not n.startswith("__") and callable(f) and n not in {"records_accept_indexed_copy", "_owed"})
 CALLS = {
     "get_user_sync_state": ("e", "s"), "update_user_sync_state": ("e", "st", "s"), "get_drive_sync_state": ("d",), "update_drive_sync_state": ("d", "st"),
     "store_page_token": ("c", "r", "e", "t"), "get_page_token_db": ("c",), "backfill_indexed_copy_flags": (), "reset_indexing_status_for_connector": ("c", "s"),
-    "update_queued_duplicates_status": ("r", "s"),
+    "update_queued_duplicates_status": ("r", "s"), "_promote_queued_copies": ([], None),
+    "get_extraction_waiting_page": ("o", "queued", "", 1),
+    "owed_copies_due": ("o", "classify", 0, None, 1), "owed_copies_for_revision": ("o", "v", "1", "classify", "", 1),
+    "settle_owed_copy": ("r", "1", "classify", {}), "set_owed_due_time": ("r", "1", "classify", 1), "remove_orphan_owed_markers": ("r", "1"),
 }
 
 
@@ -295,11 +315,23 @@ def test_every_method_of_the_module_is_in_the_no_org_cases() -> None:
     assert set(NAMES) == set(CALLS)
 
 
+# the methods whose org argument is required: a call names it, and a None one is refused (never the ambient org by default)
+NAMED_ORG = {"get_user_sync_state", "update_user_sync_state"}
+
+
 @pytest.mark.parametrize("name", sorted(CALLS))
 async def test_no_org_is_an_error_even_where_a_failed_read_answers_a_default(pg_provider, name: str) -> None:
+    kwargs = {"org_id": None} if name in NAMED_ORG else {}
     with pytest.raises(MissingOrgContext):
-        await getattr(pg_provider, name)(*CALLS[name])
+        await getattr(pg_provider, name)(*CALLS[name], **kwargs)
     if name == "backfill_indexed_copy_flags":
         return                                                  # under a system context it is the sweep of every org (tested above)
     with org_context.system("test.no-org"), pytest.raises(Exception, match="(?i)system|org"):
-        await getattr(pg_provider, name)(*CALLS[name])
+        await getattr(pg_provider, name)(*CALLS[name], **kwargs)
+
+
+@pytest.mark.parametrize("name", sorted(NAMED_ORG))
+async def test_an_org_argument_of_none_is_refused_even_inside_an_org(w: World, name: str) -> None:
+    for empty in (None, ""):
+        with pytest.raises(MissingOrgContext, match="org argument is required"):
+            await getattr(w.p, name)(*CALLS[name], org_id=empty)

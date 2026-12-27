@@ -15,15 +15,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import yaml
+import pytest
 
 from app.models.entities import Record
-from app.schema.arango.documents import record_schema
+from app.schema.arango.documents import (
+    mail_record_schema,
+    record_schema,
+    ticket_record_schema,
+)
 from app.services.graph_db.common.utils import INTERNAL_RECORD_FIELDS
+from tests.support.openapi_spec import openapi_spec
 from tests.unit.models.test_entities import _record_kwargs
 
 _REPO = Path(__file__).resolve().parents[5]
-_SPEC = _REPO / "backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml"
 
 # The stored record keys its document `_key`; the API returns the same value as
 # `id`. That is the one rename between the two shapes.
@@ -31,7 +35,7 @@ _STORED_ONLY = {"_key"}
 
 
 def _spec_record_properties() -> set[str]:
-    spec = yaml.safe_load(_SPEC.read_text())
+    spec = openapi_spec()
     record = spec["components"]["schemas"]["GetRecordByIdResponseSchema"]["properties"]["record"]
     assert record.get("additionalProperties") is False, (
         "this test only matters while the schema rejects unknown fields"
@@ -50,12 +54,22 @@ def _model_record_keys() -> set[str]:
     The optional fields are populated so those branches are taken; a key that
     only appears for some records still has to be in the schema.
     """
-    record = Record(**_record_kwargs(queued_at=1, root_record_group_id="rg-root"))
+    record = Record(**_record_kwargs(
+        queued_at=1,
+        root_record_group_id="rg-root",
+        first_queued_at=1,
+        indexing_attempts=1,
+        strand_republish=True,
+    ))
     return set(record.to_arango_base_record())
 
 
 def test_the_spec_knows_every_field_a_record_carries() -> None:
-    missing = sorted(_model_record_keys() - _STORED_ONLY - _spec_record_properties())
+    # The fields the endpoint leaves out never reach the response, so the spec
+    # does not describe them (test_the_fields_the_record_endpoint_leaves_out...).
+    missing = sorted(
+        _model_record_keys() - _STORED_ONLY - INTERNAL_RECORD_FIELDS - _spec_record_properties()
+    )
     assert missing == [], (
         "these are on the record but not in GetRecordByIdResponseSchema, so the "
         "response-validation tests will reject them: " + ", ".join(missing)
@@ -130,3 +144,12 @@ def test_the_fields_the_record_endpoint_leaves_out_are_stored_and_undocumented()
     assert documented == [], "documented but left out of the response: " + ", ".join(documented)
     unknown = sorted(INTERNAL_RECORD_FIELDS - _stored_record_fields())
     assert unknown == [], "not a records collection field: " + ", ".join(unknown)
+
+
+@pytest.mark.parametrize(("field", "schema"), [("mailRecord", mail_record_schema), ("ticketRecord", ticket_record_schema)])
+def test_the_spec_knows_every_field_of_a_mail_and_a_ticket(field: str, schema: dict) -> None:
+    """The endpoint returns these documents whole, less their storage key."""
+    record = openapi_spec()["components"]["schemas"]["GetRecordByIdResponseSchema"]["properties"]["record"]
+    detail = record["properties"][field]
+    assert detail.get("additionalProperties") is False
+    assert sorted(set(schema["rule"]["properties"]) - set(detail["properties"])) == []

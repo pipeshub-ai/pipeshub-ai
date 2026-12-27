@@ -2,10 +2,16 @@ import type { ThreadMessageLike } from '@assistant-ui/react';
 import { AgentsApi } from '@/app/(main)/agents/api';
 import { ChatApi } from '../api';
 import { getThreadMessagePlainText, loadHistoricalMessages, prependOlderRows } from '../runtime';
-import type { CitationMaps } from '../components/message-area/response-tabs/citations';
-import type { ConversationMessage } from '../types';
+import { emptyCitationMaps, type CitationMaps } from '../components/message-area/response-tabs/citations';
+import type { CitedAnswer } from './cited-answer';
+import type { ConversationMessage, MessagePart } from '../types';
+import { allReplies } from './earlier-replies';
 import { stripAnswerMarkers } from './parse-download-markers';
 import { saveTextFile } from './save-text-file';
+import { safeFileStem } from './file-name';
+import { chatExtension } from '@/config';
+import { answerErrorText, isCutOffAnswer } from '../harness-errors';
+import type { RowCustom } from '../chat-extension';
 
 export interface ExportLabels {
   you: string;
@@ -39,9 +45,13 @@ export async function fetchAllConversationRows(
   return rows;
 }
 
-/** What the chat shows for an answer: the text without the markers that become download cards. */
-function answerText(message: ThreadMessageLike): string {
-  return stripAnswerMarkers(getThreadMessagePlainText(message)).trim();
+/** What the chat shows for an answer: every reply its run gave, without the markers that become download cards. */
+function answerOf(message: ThreadMessageLike): CitedAnswer {
+  const last = stripAnswerMarkers(getThreadMessagePlainText(message)).trim();
+  const parts = message.metadata?.custom?.persistedParts as MessagePart[] | undefined;
+  const maps = message.metadata?.custom?.citationMaps as CitationMaps | undefined;
+  const all = allReplies(parts, last, maps ?? emptyCitationMaps());
+  return { ...all, text: chatExtension.answer.toPlainText(all.text) };
 }
 
 function escapeLinkText(text: string): string {
@@ -61,8 +71,7 @@ function safeLinkTarget(url: string | undefined): string | null {
   }
 }
 
-function sourceLines(text: string, maps: CitationMaps | undefined): string[] {
-  if (!maps) return [];
+function sourceLines(text: string, maps: CitationMaps): string[] {
   const cited = new Set<number>();
   // `items[1]` in code is an index, not a source: the chat only turns `[N]` outside code into a badge.
   const prose = text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`/g, '');
@@ -90,13 +99,17 @@ export function buildConversationMarkdown(
   for (const message of messages) {
     if (message.role === 'user') {
       const text = getThreadMessagePlainText(message).trim();
-      if (text) blocks.push(`## ${labels.you}\n\n${text}`);
+      const author = chatExtension.answer.questionAuthorName((message.metadata?.custom ?? {}) as RowCustom);
+      if (text) blocks.push(`## ${author ?? labels.you}\n\n${text}`);
     } else if (message.role === 'assistant') {
-      const text = answerText(message);
+      const { text, citationMaps } = answerOf(message);
       if (!text) continue;
-      const maps = message.metadata?.custom?.citationMaps as CitationMaps | undefined;
-      const sources = sourceLines(text, maps);
+      const sources = sourceLines(text, citationMaps);
       const block = [`## ${labels.assistant}`, text];
+      // A cut-off answer is exported with its notice, never as if it were complete.
+      const failure = message.metadata?.custom?.streamError as { code?: string } | undefined;
+      const notice = isCutOffAnswer(failure?.code) ? answerErrorText(failure?.code) : null;
+      if (notice) block.push(`> ${notice}`);
       if (sources.length > 0) block.push(`**${labels.sources}**\n\n${sources.join('\n')}`);
       blocks.push(block.join('\n\n'));
     }
@@ -106,13 +119,7 @@ export function buildConversationMarkdown(
 
 /** A name every operating system accepts: no path or reserved characters, no trailing dot. */
 export function exportFileName(title: string): string {
-  const cleaned = title
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  // Cut by character, not by UTF-16 unit, so an emoji at the limit is not split in half.
-  const base = Array.from(cleaned).slice(0, 80).join('').replace(/[. ]+$/, '');
-  return `${base || 'chat'}.md`;
+  return `${safeFileStem(title, { maxChars: 80, fallback: 'chat' })}.md`;
 }
 
 export async function exportConversation(input: {

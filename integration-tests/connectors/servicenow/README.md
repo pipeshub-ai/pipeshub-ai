@@ -6,6 +6,10 @@ syncs them with its own connectors, changes them, and removes everything at the 
 `servicenow_sim` suite in this folder runs against the ServiceNow simulator instead and needs no
 instance: [SERVICENOW_SIM_ITS.md](SERVICENOW_SIM_ITS.md).
 
+CI runs the simulator suite nightly. This one runs by hand only: pick `servicenow` in *Run workflow* on
+`integration-tests.yml`. The simulator suite is much smaller, so run this one before changing the connector's
+sign-in, hierarchy, attachments, filters or permissions.
+
 | File | What it covers |
 | --- | --- |
 | `servicenow_integration_test.py` | sync, hierarchy, versions, deletes, attachments, content, lifecycle, filters |

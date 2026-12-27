@@ -9,9 +9,44 @@
  * Every method that reads or writes inside one organisation takes its id; the
  * only cross-organisation calls are on `IdentityPort`.
  */
+import type { ProjectMemberRole } from '../../../modules/projects/types/project.interfaces';
 import type { Tx } from '../uow';
 
 export type UserRole = 'admin' | 'member';
+
+/** A project an heir was a member of before they became its owner, and their role in it. */
+export interface HeirProjectRole {
+  projectId: string;
+  role: ProjectMemberRole;
+}
+
+/**
+ * Progress of a removed account's permanent erasure; `requestedAt` is epoch ms. Of a live account only `getForEdit`,
+ * `getAny`, `listByEmails` and `restoreByEmails` return it (`restoredAt`), for the caller's own use, never for an answer.
+ */
+export interface UserPurgeState {
+  requestedAt?: number;
+  attempts?: number;
+  lastError?: string;
+  /** Who took over what the person owned (an admin); absent when nobody could. */
+  heirUserId?: string;
+  /** The projects the heir took over, given back by a restore while the heir still owns them. */
+  handedOverProjects?: string[];
+  /** The roles the heir had as a member of those projects, put back when they are given back. */
+  heirProjectRoles?: HeirProjectRole[];
+  /** The admin chose to delete what only the person reached: the purge deletes it instead of handing it over. */
+  deleteData?: boolean;
+  /**
+   * On a restored, live account only: when it was restored (epoch ms), while what the heir took over is still being
+   * given back. The whole state goes once that is done.
+   */
+  restoredAt?: number;
+  /**
+   * The `at` of an answer without `requestedAt` (from a service that does not echo it) that a later request was sent
+   * after: it answers that earlier request, never this one. 0 for an answer without `at`.
+   */
+  retriedAnswerAt?: number;
+}
 
 export interface UserDto {
   _id: string;
@@ -33,6 +68,8 @@ export interface UserDto {
   address?: Record<string, unknown>;
   isDeleted?: boolean;
   deletedBy?: string;
+  deletedAt?: Date;
+  purge?: UserPurgeState;
   createdAt?: Date;
   updatedAt?: Date;
   __v?: number;
@@ -69,11 +106,13 @@ export interface DirectoryQuery {
   hasLoggedIn?: boolean;
   /** `true`: only blocked people (or, with `hasLoggedIn`, either); `false`: only the unblocked. */
   blocked?: boolean;
+  /** `true`: only deactivated people (or, with the filters above, either); `false`: only the others. */
+  disabled?: boolean;
   groupIds?: string[];
   /** Joined in `[from, to)`; either bound may be left out. */
   createdAt?: TimeRange;
-  /** Last updated (shown as last active) in `[from, to)`. */
-  updatedAt?: TimeRange;
+  /** Last signed in or used their sign-in in `[from, to)`; a person who never did matches no range. */
+  lastActive?: TimeRange;
 }
 
 export interface TimeRange {
@@ -117,12 +156,13 @@ export interface MemberSummaryDto {
   email?: string;
 }
 
-export interface RestoreServiceAccountInput {
-  fullName: string;
-  /** `undefined` clears the stored text. */
-  description?: string;
-  restoreOpId: string;
-  role: UserRole;
+/**
+ * The admin-role lease a `withAdminLease` callback runs under. Nothing stops a holder
+ * whose lease expired, so a write that removes an admin confirms the lease first.
+ */
+export interface AdminLease {
+  /** True, and renewed for a full term, while the lease is still this holder's. */
+  confirm(): Promise<boolean>;
 }
 
 export interface UserRepository {
@@ -203,9 +243,28 @@ export interface UserRepository {
 
   // --- lists
   listLiveByIds(orgId: string, ids: string[]): Promise<UserDto[]>;
+  /**
+   * Active human members (live, not disabled, not service accounts) of whom every token (lowercase) starts the first,
+   * middle or last name, a word of the full name, or the address. `tier` says how the first token must match: 0 the
+   * first name or the start of the full name, 1 the middle or last name or a later full-name word, 2 anyhow. Leaves out
+   * `excludeIds`; by full name, then id; at most `limit`.
+   */
+  searchActiveMembers(
+    orgId: string,
+    tokens: string[],
+    q: { tier: 0 | 1 | 2; excludeIds: string[]; limit: number },
+  ): Promise<UserDto[]>;
+  /** Active human members who have signed in and have a full name, leaving out `excludeIds`; by full name, then id; at most `limit`. */
+  listNamedActiveMembers(
+    orgId: string,
+    limit: number,
+    excludeIds: string[],
+  ): Promise<UserDto[]>;
   /** Display names of live accounts among these ids (callers pass well-formed ids). */
   listNamesByIds(orgId: string, ids: string[]): Promise<MemberSummaryDto[]>;
   listAllLive(orgId: string): Promise<UserDto[]>;
+  /** The ids of every account of the organisation, removed ones included. */
+  listIdsInOrg(orgId: string): Promise<string[]>;
   /** Name, role and sign-in state for graph-listed users (removed ones included). */
   listSummariesByIds(
     orgId: string,
@@ -240,6 +299,8 @@ export interface UserRepository {
   serviceAccountIdsAmong(orgId: string, ids: string[]): Promise<string[]>;
   getServiceAccount(orgId: string, id: string): Promise<UserDto | null>;
   countActiveAdmins(orgId: string, tx?: Tx): Promise<number>;
+  /** Accounts not removed, invited ones too; service accounts only when `withServiceAccounts`. */
+  countLive(orgId: string, withServiceAccounts: boolean): Promise<number>;
 
   // --- address checks
   existsLiveEmail(email: string): Promise<boolean>;
@@ -256,8 +317,8 @@ export interface UserRepository {
 
   // --- writes
   /** Throws `UniqueConstraintError{key}` on a duplicate address or slug. */
-  create(orgId: string, fields: UserFields): Promise<UserDto>;
-  createMany(orgId: string, rows: UserFields[]): Promise<UserDto[]>;
+  create(orgId: string, fields: UserFields, tx?: Tx): Promise<UserDto>;
+  createMany(orgId: string, rows: UserFields[], tx?: Tx): Promise<UserDto[]>;
   /** Writes the given fields on the live account; null when there is none. */
   updateProfile(
     orgId: string,
@@ -265,24 +326,164 @@ export interface UserRepository {
     fields: UserFields,
     tx?: Tx,
   ): Promise<UserDto | null>;
-  /** Marks the account removed (kept for restore); null when there is none. */
+  /**
+   * Marks the account removed (kept for restore); null when there is none, with `onlyMember` when it is an admin at
+   * the moment of the write, and with `onlyLive` when it was already removed (of two removals at once, one gets null).
+   * With `tx`, only if that commits.
+   */
   markDeleted(
     orgId: string,
     id: string,
-    extra?: { signedOut?: boolean; deletedBy?: string },
+    extra?: {
+      signedOut?: boolean;
+      deletedBy?: string;
+      onlyMember?: boolean;
+      onlyLive?: boolean;
+      /** Stored as `purge.heirUserId` (null: nobody took over). */
+      heirUserId?: string | null;
+      /** Stored as `purge.handedOverProjects`, with the heir. */
+      handedOverProjects?: string[];
+      /** Stored as `purge.heirProjectRoles`, with the heir. */
+      heirProjectRoles?: HeirProjectRole[];
+      /** Stored as `purge.deleteData`, with or without an heir. */
+      deleteData?: boolean;
+    },
+    tx?: Tx,
   ): Promise<UserDto | null>;
-  /** Brings removed accounts at these addresses back; returns them. */
-  restoreByEmails(orgId: string, emails: string[]): Promise<UserDto[]>;
-  /** Makes these people admins (service accounts excluded). */
-  promoteToAdmin(orgId: string, ids: string[]): Promise<void>;
+  /**
+   * One organisation's accounts removed at or after `since` (when: the row's last change), `limit` per page in id order after the
+   * cursor `after` (null for the first page); `next` is the cursor for the page after, null at the end. Reads that organisation only.
+   */
+  listRemovedSincePage(
+    orgId: string,
+    since: Date,
+    after: string | null,
+    limit: number,
+  ): Promise<{
+    rows: Array<{ id: string; removedAt: Date }>;
+    next: string | null;
+  }>;
+  /**
+   * Brings removed accounts at these addresses back as members, clearing `deletedAt`; returns every live account at
+   * them, restored now or already live. `purge` stays, with `restoredAt`, until `setOpenRestore` clears it. An account
+   * whose erasure has started stays removed.
+   */
+  restoreByEmails(orgId: string, emails: string[], tx?: Tx): Promise<UserDto[]>;
+  /** Writes what is still to be given back to the person restored at `restoredAt` (null: nothing), while that restore is open. */
+  setOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    purge: UserPurgeState | null,
+    tx?: Tx,
+  ): Promise<void>;
+  /**
+   * Inside `tx`, holds the account restored at `restoredAt` while that restore is open, until `tx` ends, so a removal of
+   * it and the caller's write cannot both commit; false when the restore is closed or the account was removed again.
+   */
+  holdOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    tx?: Tx,
+  ): Promise<boolean>;
+  /**
+   * Takes one project off `purge.heirProjectRoles` of the person restored at `restoredAt`, while that restore is open.
+   * False when it is not on the list any more: another run took it, and its role is not this run's to give.
+   */
+  takeHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    projectId: string,
+    tx?: Tx,
+  ): Promise<boolean>;
+  /** Puts back what `takeHeirProjectRole` took, for a store without transactions, while that restore is open. */
+  putBackHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    role: HeirProjectRole,
+  ): Promise<void>;
+  /** Stamps `deletedAt = at` on removed accounts removed before it was stored; number stamped (at most `limit`). */
+  stampDeletedAt(orgId: string, at: Date, limit: number): Promise<number>;
+  /**
+   * Removed accounts, service accounts included, whose `deletedAt` is at or before `cutoff`, oldest first (by
+   * `deletedAt`, then id), after `after` when given.
+   */
+  listPurgeDue(
+    orgId: string,
+    cutoff: Date,
+    limit: number,
+    after?: { deletedAt: Date; id: string },
+  ): Promise<UserDto[]>;
+  /**
+   * Writes `purge` (null clears it) while the account is still removed at `deletedAt` (null as in `holdRemoved`); false
+   * when it is not. With
+   * `whileRequestedAt`, only while the stored request is still the one sent at that time (null: while there is none).
+   */
+  setPurgeState(
+    orgId: string,
+    id: string,
+    deletedAt: Date | null,
+    purge: UserPurgeState | null,
+    tx?: Tx,
+    opts?: { whileRequestedAt?: number | null },
+  ): Promise<boolean>;
+  /** Hard delete while the account is still removed at `deletedAt` (not restored, not removed again); false otherwise. */
+  hardDeleteIfStillDeleted(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+  ): Promise<boolean>;
+  /** Makes these live people admins; removed accounts are skipped, and a batch naming a live service account is refused. */
+  promoteToAdmin(orgId: string, ids: string[], tx?: Tx): Promise<void>;
   setRole(orgId: string, id: string, role: UserRole): Promise<void>;
   /** Serialises concurrent admin changes in this organisation (inside a transaction). */
   lockOrgAdminChanges(orgId: string, tx: Tx): Promise<void>;
+  /**
+   * Inside `tx`, holds an active (live, not disabled) human admin's account until `tx` ends, so a demotion or removal of the account and the
+   * caller's write (an approval decision) cannot both commit; false when the account is not one.
+   */
+  holdLiveAdmin(orgId: string, id: string, tx?: Tx): Promise<boolean>;
+  /**
+   * Inside `tx`, holds an account that is still removed at `deletedAt` (null: with no time stored, as people removed
+   * before it was kept) until `tx` ends, so a restore of it, or another
+   * writer of its purge state, and the caller's write cannot both commit. Returns that state as it is stored now (empty
+   * when there is none); null when the account is not removed.
+   */
+  holdRemoved(
+    orgId: string,
+    id: string,
+    deletedAt: Date | null,
+    tx?: Tx,
+  ): Promise<UserPurgeState | null>;
+  /**
+   * Runs `fn` while holding this organisation's admin-role lease, for stores whose
+   * units of work are not transactions (a standalone MongoDB), where
+   * `lockOrgAdminChanges` cannot serialise anything. Not re-entrant: a nested call
+   * for the same organisation waits for itself and then fails as busy.
+   */
+  withAdminLease<T>(
+    orgId: string,
+    fn: (lease: AdminLease) => Promise<T>,
+  ): Promise<T>;
   /** Hard delete, to undo a create that did not finish. */
   deleteById(id: string): Promise<void>;
-  /** Hard delete of a removed account (sample accounts); false when it was brought back meanwhile. */
+  /** Hard delete of a removed account, to undo a create that did not finish; false when it was brought back meanwhile. */
   deleteRemoved(orgId: string, id: string): Promise<boolean>;
   listRemovedIdsByEmail(orgId: string, email: string): Promise<string[]>;
+  /**
+   * Gives a removed account another address, so its own is free for a new account while the removed one waits for its
+   * purge. Null, and nothing written, when the account is live again or no longer holds `email` at the write.
+   */
+  releaseRemovedAddress(
+    orgId: string,
+    id: string,
+    email: string,
+    replacement: string,
+    tx?: Tx,
+  ): Promise<UserDto | null>;
   /** Switch sample accounts at this domain on or off, except the caller's own. */
   setDisabledByEmailDomain(
     orgId: string,
@@ -290,24 +491,27 @@ export interface UserRepository {
     exceptId: string | undefined,
     disabled: boolean,
   ): Promise<number>;
-  /** Moves the account to this address; null when it does not exist. */
-  changeEmail(id: string, email: string): Promise<UserDto | null>;
+  /** Disables every live account of the organisation that is enabled (its deletion); the ids it disabled, sorted. */
+  disableEnabledAccounts(orgId: string): Promise<string[]>;
+  /** Sets the disabled flag of these live accounts of the organisation; how many changed. */
+  setAccountsDisabled(
+    orgId: string,
+    ids: string[],
+    disabled: boolean,
+  ): Promise<number>;
+  /**
+   * Moves the account to this address; null when it does not exist, and with `onlyLive` when it is removed at the
+   * moment of the write (a removal that lands first wins).
+   */
+  changeEmail(
+    id: string,
+    email: string,
+    extra?: { onlyLive?: boolean },
+  ): Promise<UserDto | null>;
   /** Rewrites an address without validation of ownership (token-verified UPN fix). */
   correctEmail(id: string, email: string): Promise<void>;
 
   // --- service accounts (same table, `kind: 'service'`)
-  restoreServiceAccount(
-    orgId: string,
-    id: string,
-    input: RestoreServiceAccountInput,
-  ): Promise<UserDto | null>;
-  /** Puts a half-restored account back; only when `restoreOpId` still marks this attempt. */
-  abortServiceAccountRestore(id: string, restoreOpId: string): Promise<void>;
-  /** Re-enables a restored account; null when something else moved it on. */
-  finishServiceAccountRestore(
-    id: string,
-    restoreOpId: string,
-  ): Promise<UserDto | null>;
   /** Enable a service account unless a restore is in flight. */
   enableServiceAccount(orgId: string, id: string): Promise<boolean>;
   /** False when no live service account matched (it was deleted since it was read): nothing was written. */

@@ -30,12 +30,15 @@ import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from dropbox.files import DeletedMetadata, FileMetadata, FolderMetadata
 from dropbox.sharing import AccessLevel
 
+from app.connectors.core.base.data_processor import (
+    data_source_entities_processor as processor_module,
+)
 from app.config.constants.arangodb import Connectors, MimeTypes, ProgressStatus
 from app.connectors.core.registry.filters import (
     Filter,
@@ -66,6 +69,7 @@ def _make_connector():
     dep.on_new_app_users = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_new_user_groups = AsyncMock()
     dep.on_record_deleted = AsyncMock()
     dep.on_record_metadata_update = AsyncMock()
@@ -420,10 +424,9 @@ class TestHandleWebhookNotification:
     @pytest.mark.asyncio
     async def test_no_exception(self):
         c = _make_connector()
-        c.run_incremental_sync = AsyncMock()
-        with patch("asyncio.create_task") as mock_create_task:
-            c.handle_webhook_notification({"type": "test"})
-            mock_create_task.assert_called_once()
+        c.request_sync = MagicMock()
+        c.handle_webhook_notification({"type": "test"})
+        c.request_sync.assert_called_once_with()
 
 
 # ===========================================================================
@@ -444,6 +447,41 @@ class TestReindexRecords:
         record.id = "r1"
         await c.reindex_records([record])
         c.data_entities_processor.reindex_existing_records.assert_called_once()
+
+
+class TestReindexExternalMembership:
+    """A reindex writes grants outside a sync: the save that writes them is told who becomes an external member
+    (``members_with_grants``), so grant and membership commit together."""
+
+    @staticmethod
+    async def _members(team: set[str]) -> list[str]:
+        c = _make_connector()
+        c._team_emails = team
+        grants = [
+            Permission(email="Partner@Other.org", type=PermissionType.READ, entity_type=EntityType.USER),
+            Permission(email="member@team.com", type=PermissionType.WRITE, entity_type=EntityType.USER),
+        ]
+        update = MagicMock(record=MagicMock(), new_permissions=grants, is_new=False, content_changed=False)
+        c._check_and_fetch_updated_record = AsyncMock(return_value=update)
+        members: list[str] = []
+
+        async def save(_batch) -> None:
+            is_external = processor_module._EXTERNAL_MEMBER.get()
+            members.extend(g.email for g in grants if is_external and is_external(g.email))
+
+        c.data_entities_processor.on_new_records = AsyncMock(side_effect=save)
+        await c.reindex_records([MagicMock(id="r1")])
+        c.data_entities_processor.on_new_records.assert_awaited_once()
+        return members
+
+    @pytest.mark.asyncio
+    async def test_the_save_of_a_reindex_brings_the_membership_of_the_people_outside_the_team(self) -> None:
+        assert await self._members({"member@team.com"}) == ["Partner@Other.org"]
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_before_any_team_listing_writes_no_membership(self) -> None:
+        # Every grant would look external: the team members among them must not be flagged as outsiders.
+        assert await self._members(set()) == []
 
 
 # ===========================================================================

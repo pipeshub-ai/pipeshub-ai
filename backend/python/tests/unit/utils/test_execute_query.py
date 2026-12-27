@@ -560,12 +560,11 @@ class TestExecuteMariadbQuery:
         from app.utils.execute_query import _execute_mariadb_query
 
         mock_client = MagicMock()
-        mock_client.execute_query_raw = AsyncMock(return_value=(["col"], [(1,)]))
+        mock_client.execute_read_only_query = AsyncMock(return_value=(["col"], [(1,)], False))
         mock_client.get_connection_info.return_value = {
             "host": "localhost", "port": 3306, "database": "mydb", "user": "root"
         }
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client.close = AsyncMock()
 
         mock_builder = MagicMock()
         mock_builder.get_client.return_value = mock_client
@@ -580,6 +579,37 @@ class TestExecuteMariadbQuery:
         assert result["ok"] is True
         assert result["columns"] == ["col"]
         assert result["rows"] == [(1,)]
+        mock_client.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_the_certificate_file_is_gone_after_a_query_that_fails(self, tmp_path, monkeypatch) -> None:
+        """The private authority of a connector is written to a file for the driver; only close() removes it."""
+        import tempfile
+
+        from app.sources.client.mariadb.mariadb import MariaDBClient
+        from app.utils.execute_query import _execute_mariadb_query
+
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        client = MariaDBClient(host="127.0.0.1", port=1, user="u", password="p", database="d", timeout=1, ssl_ca_pem="PEM")
+        builder = MagicMock()
+        builder.get_client.return_value = client
+        seen = []
+        kwargs = client._connect_kwargs
+
+        async def written() -> dict:
+            made = await kwargs()
+            seen.extend(p.name for p in tmp_path.glob("mariadb-ca-*.pem"))
+            return made
+
+        monkeypatch.setattr(client, "_connect_kwargs", written)
+        with patch(
+            "app.sources.client.mariadb.mariadb.MariaDBClientBuilder.build_from_services",
+            new_callable=AsyncMock,
+            return_value=builder,
+        ):
+            result = await _execute_mariadb_query("SELECT 1", MagicMock(), "conn-m")
+        assert result["ok"] is False
+        assert seen and not list(tmp_path.glob("mariadb-ca-*"))
 
     @pytest.mark.asyncio
     async def test_failure(self):
@@ -780,6 +810,17 @@ class TestSqlToolConnectorAccess:
         impl.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_a_failed_access_check_keeps_the_graph_error_out_of_the_tool_result(self) -> None:
+        """The tool result goes to the model; the graph's text (host, query, values) must not."""
+        secret = "neo4j://graph-db.internal.example:7687 MATCH (u:User {id: 'gk-7f3a9c'})"
+        factory = _reachable()
+        factory["graph_provider"].get_user_by_user_id = AsyncMock(side_effect=ConnectionError(secret))
+        result, impl = await self._call(**factory)
+        assert result["ok"] is False and "Query execution failed" in result["error"]
+        assert secret not in result["error"] and "graph-db.internal" not in result["error"]
+        impl.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_a_connector_of_another_org_is_refused(self) -> None:
         factory = _reachable(app_org="org-2")
         result, impl = await self._call(**factory)
@@ -873,6 +914,16 @@ class TestCreateExecuteQueryTool:
 
         assert result["ok"] is False
         assert "unexpected" in result["error"]
+
+class TestTheFullResultRows:
+    """The tool hands a query's full result rows to the edition's hook (``SqlExtension``). These run with the
+    default one, whichever this build installs: a CSV of the rows is exported in the background."""
+
+    @pytest.fixture(autouse=True)
+    def _default_sql_extension(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.modules.agents.sql_extension import default_sql_extension
+
+        monkeypatch.setattr("app.edition_services.sql_extension", default_sql_extension)
 
     @pytest.mark.asyncio
     async def test_csv_export_registered_when_prerequisites_met(self):
@@ -1050,6 +1101,53 @@ class TestCreateExecuteQueryTool:
             })
 
         mock_register.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_csv_export_is_stamped_with_the_turn_run_id(self) -> None:
+        from app.utils.execute_query import create_execute_query_tool
+
+        impl = {"ok": True, "markdown_result": "|x|", "row_count": 1, "column_count": 1,
+                "raw_columns": ["x"], "raw_rows": [(1,)]}
+        with patch("app.utils.execute_query._execute_query_impl", new_callable=AsyncMock, return_value=impl), \
+                patch("app.utils.execute_query.register_task") as register, \
+                patch("app.sandbox.artifact_upload.save_query_result_csv", new_callable=AsyncMock) as save:
+            tool = create_execute_query_tool(
+                config_service=MagicMock(), conversation_id="conv-1", blob_store=MagicMock(),
+                run_id="run-9", **_reachable(),
+            )
+            result = await tool.ainvoke({"query": "SELECT 1", "source_name": "PostgreSQL", "connector_id": "conn-1"})
+            await register.call_args[0][1]
+
+        assert save.await_args.kwargs["run_id"] == "run-9"
+        assert "result_artifact" not in result
+
+    @pytest.mark.asyncio
+    async def test_the_rows_and_the_turn_go_to_the_editions_hook(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.modules.agents.sql_extension import SqlExtension
+        from app.utils.execute_query import create_execute_query_tool
+
+        kept: list[dict] = []
+
+        class _Recording(SqlExtension):
+            async def keep_query_result(self, result: dict, **kwargs: object) -> None:
+                kept.append(kwargs)
+                result["kept"] = True
+
+        monkeypatch.setattr("app.edition_services.sql_extension", lambda: _Recording())
+        impl = {"ok": True, "markdown_result": "|x|", "row_count": 1, "column_count": 1,
+                "raw_columns": ["x"], "raw_rows": [(1,)]}
+        with patch("app.utils.execute_query._execute_query_impl", new_callable=AsyncMock, return_value=impl):
+            tool = create_execute_query_tool(
+                config_service=MagicMock(), conversation_id="conv-1", run_id="run-9",
+                artifact_owner_user_id="u-bob", **_reachable(),
+            )
+            result = await tool.ainvoke({"query": "SELECT 1", "source_name": "PostgreSQL", "connector_id": "conn-1"})
+
+        (call,) = kept
+        assert (call["columns"], call["rows"], call["run_id"]) == (["x"], [(1,)], "run-9")
+        assert (call["user_id"], call["artifact_owner_user_id"], call["source_name"]) == ("u1", "u-bob", "PostgreSQL")
+        assert result["kept"] is True
+        assert "raw_columns" not in result and "raw_rows" not in result
 
 
 class TestExecuteQueryToolConnectorAllowlist:
@@ -1418,17 +1516,20 @@ async def test_postgres_executor_asks_for_the_bounds() -> None:
 
 @pytest.mark.asyncio
 async def test_mariadb_executor_asks_for_the_bounds() -> None:
-    raw = AsyncMock(return_value=(["id"], [(1,)]))
+    raw = AsyncMock()
+    read_only = AsyncMock(return_value=(["id"], [(1,)], False))
     builder = _patched_client(raw)
-    builder.get_client.return_value.__aenter__ = AsyncMock(return_value=None)
-    builder.get_client.return_value.__aexit__ = AsyncMock(return_value=False)
+    builder.get_client.return_value.execute_read_only_query = read_only
     with patch(
         "app.sources.client.mariadb.mariadb.MariaDBClientBuilder.build_from_services",
         new_callable=AsyncMock,
         return_value=builder,
     ):
-        await eq._execute_mariadb_query("SELECT 1", MagicMock(), "c")
-    assert raw.await_args.kwargs == {"timeout_s": SQL_QUERY_TIMEOUT_S, "max_rows": SQL_MAX_ROWS + 1}
+        result = await eq._execute_mariadb_query("SELECT 1", MagicMock(), "c")
+    assert result["ok"] is True
+    assert result["rows"] == [(1,)]
+    raw.assert_not_awaited()
+    assert read_only.await_args.kwargs == {"timeout_s": SQL_QUERY_TIMEOUT_S, "max_rows": SQL_MAX_ROWS + 1}
 
 
 @pytest.mark.asyncio

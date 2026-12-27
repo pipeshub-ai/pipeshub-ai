@@ -43,6 +43,14 @@ describe('mail/utils/smtp-transport', () => {
       expect(await smtpSettingsProblem(settings(await closedPort(), 'mailer', 'right'))).to.equal('unreachable')
     })
 
+    it('reports a host that may not be reached as unreachable, without connecting to it', async () => {
+      server = await startFakeSmtpServer({ user: 'mailer', pass: 'right' })
+      const refused = { ...settings(server.port, 'mailer', 'right'), connectAddress: null }
+
+      expect(await smtpSettingsProblem(refused)).to.equal('unreachable')
+      expect(server.logins).to.deep.equal([])
+    })
+
     it('reports any other refusal as rejected', async () => {
       server = await startFakeSmtpServer({ user: 'mailer', pass: 'right', greeting: '554 5.7.1 Go away\r\n' })
 
@@ -76,5 +84,22 @@ describe('mail/utils/smtp-transport', () => {
       expect(smtpTransportOptions({ host: 'h', port: 25, fromEmail: 'a@b.c', username: 'u', password: 'p' }).auth)
         .to.deep.equal({ user: 'u', pass: 'p' })
     })
+
+    it('connects to the hostname of a host saved as a URL', () => {
+      expect(smtpTransportOptions({ host: 'https://smtp.example.com/', port: 587, fromEmail: 'a@b.c' }).host)
+        .to.equal('smtp.example.com')
+    })
+  })
+
+  it('checks settings whose host was typed as a URL against the server it names', async () => {
+    const server = await startFakeSmtpServer({ user: 'mailer', pass: 'right' })
+    try {
+      expect(await smtpSettingsProblem({
+        host: 'smtp://127.0.0.1/', port: server.port, fromEmail: 'noreply@example.com',
+        username: 'mailer', password: 'right',
+      })).to.equal(null)
+    } finally {
+      await server.close()
+    }
   })
 })

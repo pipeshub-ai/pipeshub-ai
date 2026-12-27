@@ -24,7 +24,9 @@ from app.services.messaging.messaging_factory import MessagingFactory
 
 def _unwrap(producer):
     """The broker producer behind any lane-routing decorator."""
-    return getattr(producer, "inner", producer)
+    while hasattr(producer, "inner"):
+        producer = producer.inner
+    return producer
 
 
 

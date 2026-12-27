@@ -48,7 +48,9 @@ from app.services.redis.connection_provider_factory import (
     get_redis_provider,
     uses_pg_state,
 )
+from app.services.redis.generation import seeded_incr
 from app.services.redis.loop_clients import LoopBoundClients
+from app.utils.error_class import error_text
 from app.utils.loop_local import LoopLocal
 
 if TYPE_CHECKING:
@@ -79,6 +81,10 @@ def _ttl_from_env(default: int) -> int:
         return default
 
 
+def _split(client: "RedisClient | LoopBoundClients[RedisClient] | None") -> "tuple[LoopBoundClients[RedisClient] | None, RedisClient | None]":
+    return (client, None) if isinstance(client, LoopBoundClients) else (None, client)
+
+
 class AccessibleRecordsCache(IAccessibleRecordsCache):
     """Read-through cache of accessible-record maps, shared across workers."""
 
@@ -99,9 +105,6 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
     # Waits between background attempts at a delete that failed; the last
     # repeats until the delete lands or the entries' TTL has passed.
     INVALIDATION_RETRY_DELAYS_SECONDS = (0.5, 1.0, 2.0, 5.0, 10.0)
-    # A connector's epoch must outlive any fill that read it, or an expired
-    # epoch reads as unchanged; a day is far beyond any search.
-    EPOCH_TTL_SECONDS = 86400
 
     def __init__(
         self,
@@ -111,17 +114,16 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         enabled: bool,  # noqa: FBT001 - positional keeps the test fakes terse
         key_namespace: str = "",
         bus: "PgCacheBus | None" = None,
+        epoch_client: "RedisClient | LoopBoundClients[RedisClient] | None" = None,
     ) -> None:
         """``redis_client`` is either one client, used from a single loop, or
         the per-loop holder `create()` builds: the indexing service invalidates
-        from its consumer's worker loop as well as the main one."""
+        from its consumer's worker loop as well as the main one. It holds the
+        maps; ``epoch_client`` (same shape; ``redis_client`` when not given)
+        holds the connector epochs, on the main Redis where nothing evicts them."""
         self.logger = logger
-        if isinstance(redis_client, LoopBoundClients):
-            self._loop_clients: LoopBoundClients[RedisClient] | None = redis_client
-            self._redis: RedisClient | None = None
-        else:
-            self._loop_clients = None
-            self._redis = redis_client
+        self._loop_clients, self._redis = _split(redis_client)
+        self._epoch_loop_clients, self._epoch_redis = _split(epoch_client)
         self._ttl = ttl_seconds
         self._bus = bus      # REDIS_MODE=postgres: invalidations reach the other processes through it
         self._enabled = enabled and redis_client is not None
@@ -132,7 +134,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         self._pending_lock = threading.Lock()
         # At most one retry task per loop; each clears its own slot when it ends.
         self._retry_tasks: dict[asyncio.AbstractEventLoop, asyncio.Task[None]] = {}
-        # REDIS_KEY_NAMESPACE (R9): set by `create()` from the provider;
+        # REDIS_KEY_NAMESPACE: set by `create()` from the provider;
         # stays empty when a raw `redis_client` is injected directly without
         # a namespace (mostly tests), same as an unset namespace.
         self._key_namespace = key_namespace
@@ -159,17 +161,11 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
             return NoopAccessibleRecordsCache()
 
         clients: LoopBoundClients[RedisClient] | None = None
+        epoch_clients: LoopBoundClients[RedisClient] | None = None
         try:
             redis_config = await config_service.get_redis_config()
-            provider = get_redis_provider(
-                RedisConnectionConfig.from_host_port(
-                    host=redis_config.host,
-                    port=redis_config.port,
-                    password=redis_config.password,
-                    db=redis_config.db,
-                    tls=redis_config.tls,
-                )
-            )
+            provider = get_redis_provider(RedisConnectionConfig.for_cache(redis_config))
+            main = get_redis_provider(RedisConnectionConfig.from_redis_config(redis_config))
             options = ClientOptions(
                 decode_responses=True,
                 socket_timeout_seconds=cls.OP_TIMEOUT_SECONDS,
@@ -177,15 +173,19 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
             )
             clients = LoopBoundClients(lambda: provider.create_client(options))
             await clients.get().ping()
+            if main is not provider:
+                epoch_clients = LoopBoundClients(lambda: main.create_client(options))
+                await epoch_clients.get().ping()
         except Exception as e:
             logger.warning(
-                "Accessible-records cache unavailable (%s); falling back to live queries", str(e)
+                "Accessible-records cache unavailable (%s); falling back to live queries", error_text(e)
             )
             # `create_client()` hands out caller-owned clients (not the
             # provider's shared one) -- release them ourselves on failure, or
             # the ping-that-never-succeeded connection leaks for good.
-            if clients is not None:
-                await clients.aclose()
+            for held in (clients, epoch_clients):
+                if held is not None:
+                    await held.aclose()
             return NoopAccessibleRecordsCache()
 
         bus = None
@@ -206,14 +206,14 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
                 cache._bus = bus
                 bus.start()
             except Exception as e:  # create() never raises: no cache is the safe answer
-                logger.warning("Accessible-records cache off: the invalidation channel could not be set up (%s)", e)
+                logger.warning("Accessible-records cache off: the invalidation channel could not be set up (%s)", error_text(e))
                 await clients.aclose()
                 return NoopAccessibleRecordsCache()
             logger.info("Accessible-records cache ready (ttl=%ss, invalidated across processes by NOTIFY)", ttl)
             return cache
 
         logger.info("Accessible-records cache ready (ttl=%ss)", ttl)
-        return cls(logger, clients, ttl, enabled=True, key_namespace=provider.key_namespace)
+        return cls(logger, clients, ttl, enabled=True, key_namespace=provider.key_namespace, epoch_client=epoch_clients)
 
     @property
     def enabled(self) -> bool:
@@ -234,6 +234,8 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
             await bus.stop()
         client, self._redis = self._redis, None
         loop_clients, self._loop_clients = self._loop_clients, None
+        epoch_client, self._epoch_redis = self._epoch_redis, None
+        epoch_loop_clients, self._epoch_loop_clients = self._epoch_loop_clients, None
         self._enabled = False
         with self._pending_lock:
             retries = list(self._retry_tasks.items())
@@ -241,18 +243,25 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         for loop, task in retries:
             if not loop.is_closed():
                 loop.call_soon_threadsafe(task.cancel)
-        if loop_clients is not None:
-            await loop_clients.aclose()
-        if client is not None:
-            try:
-                await client.aclose()
-            except Exception as e:
-                self.logger.debug("Error closing accessible-records cache: %s", str(e))
+        for held in (loop_clients, epoch_loop_clients):
+            if held is not None:
+                await held.aclose()
+        for one in (client, epoch_client):
+            if one is not None:
+                try:
+                    await one.aclose()
+                except Exception as e:
+                    self.logger.debug("Error closing accessible-records cache: %s", error_text(e))
 
     def _client(self) -> "RedisClient":
         if self._loop_clients is not None:
             return self._loop_clients.get()
         return self._redis  # type: ignore[return-value]
+
+    def _epoch_client(self) -> "RedisClient":
+        if self._epoch_loop_clients is not None:
+            return self._epoch_loop_clients.get()
+        return self._epoch_redis or self._client()
 
     # ---- keys ---------------------------------------------------------
 
@@ -264,6 +273,13 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
 
     def _app_connector_key(self, org_id: str, connector_id: str) -> str:
         return f"{self._namespaced_prefix()}:capp:{org_id}:{connector_id}"
+
+    def _legacy_app_connector_keys(self, org_id: str, connector_id: str) -> tuple[str, str]:
+        """The keys an app-level connector's map was cached under by earlier versions (its members, then its candidates). Nothing reads
+        them now; invalidation still deletes them, so a worker of an earlier version that runs beside this one never serves a stale one.
+        shortcut: kept for one release, then dropped with the readers it guards against."""
+        prefix = self._namespaced_prefix()
+        return f"{prefix}:capp:m:{org_id}:{connector_id}", f"{prefix}:capp:c:{org_id}:{connector_id}"
 
     def _user_connector_key(self, org_id: str, connector_id: str) -> str:
         return f"{self._namespaced_prefix()}:cusr:{org_id}:{connector_id}"
@@ -293,6 +309,15 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
             self._user_connector_key(org_id, connector_id), user_id, loader,
             self._connector_epoch_key(org_id, connector_id),
         )
+
+    async def peek_kb(self, org_id: str, kb_id: str) -> dict[str, str] | None:
+        return await self._read(self._kb_key(org_id, kb_id), None) if self.enabled else None
+
+    async def peek_app_connector(self, org_id: str, connector_id: str) -> dict[str, str] | None:
+        return await self._read(self._app_connector_key(org_id, connector_id), None) if self.enabled else None
+
+    async def peek_user_connector(self, org_id: str, connector_id: str, user_id: str) -> dict[str, str] | None:
+        return await self._read(self._user_connector_key(org_id, connector_id), user_id) if self.enabled else None
 
     async def _get_or_compute(
         self, key: str, field: str | None, loader: Loader, epoch_key: str | None = None
@@ -370,11 +395,23 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
             return None
         return stored
 
+    async def _epoch(self, epoch_key: str) -> str:
+        identity, value = await seeded_incr(self._epoch_client(), epoch_key, 0)
+        return f"{identity}/{value}"
+
     async def _read_epoch(self, epoch_key: str) -> str | None:
-        """The epoch, ``""`` when never bumped; None (and the breaker tripped)
-        when Redis could not answer."""
+        """The epoch; None (and the breaker tripped) when Redis could not answer.
+
+        Epochs live on the main Redis with no TTL, so nothing evicts them. A
+        failover or restore can still lose one, and a lost epoch must never
+        read the same as the one a fill started from, or a fill that read the
+        graph before a change could write the old map back. So a missing epoch
+        is seeded from the server's clock in the same script as the read or
+        bump (`seeded_incr`), and the epoch includes the server's identity, so
+        one restored to an older value (which comes with a restart or a
+        promotion) never equals the one a fill read either."""
         try:
-            return await self._client().get(epoch_key) or ""
+            return await self._epoch(epoch_key)
         except Exception as e:
             self._mark_down("read", e)
             return None
@@ -395,7 +432,8 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         written = False
         try:
             client = self._client()
-            if epoch_key is not None and (await client.get(epoch_key) or "") != epoch:
+            # A lost epoch is reseeded, and an older one comes back with a new server identity: neither equals the one read.
+            if epoch_key is not None and await self._epoch(epoch_key) != epoch:
                 return
             if field is None:
                 await client.set(key, json.dumps(value, separators=(",", ":")), ex=self._ttl)
@@ -404,7 +442,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
                 await client.hset(key, field, envelope)
                 await client.expire(key, self._ttl)
             written = True
-            if epoch_key is not None and (await client.get(epoch_key) or "") != epoch:
+            if epoch_key is not None and await self._epoch(epoch_key) != epoch:
                 await (client.delete(key) if field is None else client.hdel(key, field))
         except Exception as e:
             self._mark_down("write", e)
@@ -419,9 +457,22 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         await self._delete(
             self._connector_epoch_key(org_id, connector_id),
             self._app_connector_key(org_id, connector_id),
+            *self._legacy_app_connector_keys(org_id, connector_id),
             self._user_connector_key(org_id, connector_id),
         )
         await self._publish("c", org_id, connector_id)
+
+    async def forget_connector(self, org_id: str, connector_id: str) -> None:
+        """A deleted connector: drop its entries, then let its epoch expire instead of staying forever. The bump in
+        ``invalidate_connector`` has already rejected every fill in flight, and an epoch read after it expired is reseeded
+        above every value it had, so a later fill is rejected too."""
+        await self.invalidate_connector(org_id, connector_id)
+        if not self._enabled:
+            return
+        try:
+            await self._epoch_client().expire(self._connector_epoch_key(org_id, connector_id), self._ttl)
+        except Exception as e:
+            self.logger.warning("Could not set an expiry on the epoch of deleted connector %s: %s", connector_id, error_text(e))
 
     async def mark_connector_changed(self, org_id: str, connector_id: str) -> None:
         """Reject every fill of this connector already in flight, without deleting
@@ -447,7 +498,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
             self.logger.error(
                 "Could not tell the other processes to drop accessible-records cache entries (%s %s): %s; "
                 "they expire within %ss",
-                kind, scope_id, e, self._ttl,
+                kind, scope_id, error_text(e), self._ttl,
             )
 
     async def _apply_remote(self, kind: str, org_id: str, scope_id: str) -> None:
@@ -464,7 +515,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
                     self._user_connector_key(org_id, scope_id),
                 )
         except Exception as e:
-            self.logger.error("Could not apply a cache invalidation from another process: %s", e)
+            self.logger.error("Could not apply a cache invalidation from another process: %s", error_text(e))
             await self._flush_local()
 
     async def _flush_local(self) -> None:
@@ -505,7 +556,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
             self.logger.warning(
                 "Could not drop accessible-records cache entries %s (%s); retrying in the "
                 "background until it works or they expire in %ss",
-                list(keys), str(e), self._ttl,
+                list(keys), error_text(e), self._ttl,
             )
             return
         # Keys can be left pending by a retry task that was cancelled with its
@@ -524,17 +575,17 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         epochs = [key for key in keys if self._is_epoch_key(key)]
         others = [key for key in keys if not self._is_epoch_key(key)]
         client = self._client()
-        if epochs:
-            async with client.pipeline(transaction=False) as pipe:
-                for key in epochs:
-                    pipe.incr(key)
-                    pipe.expire(key, self.EPOCH_TTL_SECONDS)
-                await pipe.execute()
-        if others:
-            async with client.pipeline(transaction=False) as pipe:
-                for key in others:
-                    pipe.delete(key)
-                await pipe.execute()
+        try:
+            for key in epochs:  # one connector per change, so one script call
+                await seeded_incr(self._epoch_client(), key, 1)
+        finally:
+            # Epochs and maps can be on different Redis servers: a failed bump must not keep the maps. The bump's error
+            # still propagates, so every key stays queued and the retry bumps again before it deletes.
+            if others:
+                async with client.pipeline(transaction=False) as pipe:
+                    for key in others:
+                        pipe.delete(key)
+                    await pipe.execute()
 
     def _retry_later(self, keys: tuple[str, ...]) -> None:
         """Queue keys for the one retry task on this loop, starting it if none runs.
@@ -599,7 +650,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
             try:
                 await self._delete_now(list(pending))
             except Exception as e:
-                self.logger.debug("Accessible-records cache delete retry failed: %s", str(e))
+                self.logger.debug("Accessible-records cache delete retry failed: %s", error_text(e))
                 continue
             with self._pending_lock:
                 for key, expires_at in pending.items():
@@ -708,7 +759,7 @@ class AccessibleRecordsInvalidator:
             self.logger.warning(
                 "Could not invalidate accessible-records cache for connector %s after a "
                 "permission change: %s",
-                connector_id, str(e),
+                connector_id, error_text(e),
             )
 
     def _join_settle_run(
@@ -757,7 +808,7 @@ class AccessibleRecordsInvalidator:
                 except Exception as e:
                     self.logger.warning(
                         "Could not invalidate accessible-records cache for connector %s: %s",
-                        connector_id, str(e),
+                        connector_id, error_text(e),
                     )
         finally:
             with self._settle_lock:
@@ -784,7 +835,16 @@ class AccessibleRecordsInvalidator:
         except Exception as e:
             self.logger.warning(
                 "Could not invalidate accessible-records cache for connector %s: %s",
-                connector_id, str(e),
+                connector_id, error_text(e),
+            )
+
+    async def on_connector_deleted(self, connector_id: str, org_id: str) -> None:
+        try:
+            if connector_id and org_id:
+                await self.cache.forget_connector(org_id, connector_id)
+        except Exception as e:
+            self.logger.warning(
+                "Could not drop accessible-records cache for deleted connector %s: %s", connector_id, error_text(e)
             )
 
     async def on_kb_records_changed(self, kb_id: str, org_id: str | None = None) -> None:
@@ -807,8 +867,32 @@ class AccessibleRecordsInvalidator:
             await self.cache.invalidate_kb(org_id, kb_id)
         except Exception as e:
             self.logger.warning(
-                "Could not invalidate accessible-records cache for KB %s: %s", kb_id, str(e)
+                "Could not invalidate accessible-records cache for KB %s: %s", kb_id, error_text(e)
             )
+
+    async def on_record_vrid_moved(
+        self,
+        connector_name: "Connectors | str | None" = None,
+        connector_id: str | None = None,
+        external_record_group_id: str | None = None,
+        org_id: str | None = None,
+    ) -> None:
+        """Drop the entry the record is cached under at once, not coalesced: a record that moved to another virtual record
+        (the commit of a replacement copy) would otherwise map to the old one, which is about to go, until the entry turns over."""
+        try:
+            from app.config.constants.arangodb import Connectors
+
+            name = getattr(connector_name, "value", connector_name)
+            if name == Connectors.KNOWLEDGE_BASE.value:
+                kb_id = connector_id or external_record_group_id
+                if kb_id and org_id:
+                    await self.cache.invalidate_kb(org_id, kb_id)
+            elif connector_id:
+                org_id = org_id or await self._org_for_app(connector_id)
+                if org_id:
+                    await self.cache.invalidate_connector(org_id, connector_id)
+        except Exception as e:
+            self.logger.warning("Could not invalidate accessible-records cache after a record moved: %s", error_text(e))
 
     async def on_record_indexed(
         self,
@@ -845,7 +929,7 @@ class AccessibleRecordsInvalidator:
             await self.cache.invalidate_kb(org_id, kb_id)
         except Exception as e:
             self.logger.warning(
-                "Could not invalidate accessible-records cache after indexing: %s", str(e)
+                "Could not invalidate accessible-records cache after indexing: %s", error_text(e)
             )
 
     async def _on_connector_record_indexed(

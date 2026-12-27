@@ -4,14 +4,25 @@ A vector or graph lookup that raises is retried once, then raised as
 ``EntityLookupUnavailableError``. Callers let it propagate: the record's
 resolution is retried by redelivery (taxonomy) or by the named-entity persist
 retry, and no node is created for a name whose lookup did not run.
+
+A vector search that gave up (``VectorSearchUnavailableError``) is not retried
+here: it already spent its own retry budget. A failure of the store itself (a
+timeout, the store out of reach) is raised as
+``EntityLookupStoreUnavailableError``, which the classify stage waits out
+instead of retrying at once.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, TypeVar
 
-from app.exceptions.indexing_exceptions import EntityLookupUnavailableError
-from app.telemetry.modules import entity_resolution_metrics as metrics
+from app import platform_events
+from app.exceptions.indexing_exceptions import (
+    EntityLookupStoreUnavailableError,
+    EntityLookupUnavailableError,
+)
+from app.services.vector_db.search_retry import VectorSearchUnavailableError
+from app.utils.error_class import chain_has, retry_later
 from app.utils.retry import retry_async
 
 if TYPE_CHECKING:
@@ -35,14 +46,16 @@ async def run_lookup(
     on_failure: Callable[[], None] | None = None,
 ) -> T:
     """``call()``, retried; raises ``EntityLookupUnavailableError`` when every
-    attempt failed. ``on_failure`` runs once per failed attempt. Logs only the
-    error type: a graph or vector error can echo the names it was asked for."""
+    attempt failed, as ``EntityLookupStoreUnavailableError`` when the store
+    timed out or could not be reached. ``on_failure`` runs once per failed
+    attempt. Logs only the error type: a graph or vector error can echo the
+    names it was asked for."""
 
     async def attempt() -> T:
         try:
             return await call()
         except Exception as exc:
-            metrics.record_lookup_error(lookup, "failed")
+            platform_events.emit("entity_resolution.lookup.failed", lookup=lookup, outcome="failed")
             if on_failure is not None:
                 on_failure()
             logger.warning("entity lookup %s failed: %s", lookup, type(exc).__name__)
@@ -53,13 +66,24 @@ async def run_lookup(
             attempt,
             max_attempts=LOOKUP_ATTEMPTS,
             base_delay_seconds=LOOKUP_RETRY_DELAY_SECONDS,
+            # A vector search that gave up has already had its own retry within its budget.
+            should_retry=lambda exc: not chain_has(exc, VectorSearchUnavailableError),
         )
     except Exception as exc:
-        metrics.record_lookup_error(lookup, "deferred")
-        raise EntityLookupUnavailableError(
+        platform_events.emit("entity_resolution.lookup.failed", lookup=lookup, outcome="deferred")
+        error = EntityLookupStoreUnavailableError if store_unavailable(exc) else EntityLookupUnavailableError
+        raise error(
             f"Entity lookup '{lookup}' could not run; resolution is deferred",
             details={"lookup": lookup, "error": type(exc).__name__},
         ) from exc
 
 
-__all__ = ["LOOKUP_ATTEMPTS", "LOOKUP_RETRY_DELAY_SECONDS", "EntityLookupUnavailableError", "run_lookup"]
+def store_unavailable(exc: BaseException) -> bool:
+    """Whether a lookup failed because its store timed out or was out of reach, not because of the request or a bug."""
+    return chain_has(exc, VectorSearchUnavailableError) or retry_later(exc)
+
+
+__all__ = [
+    "LOOKUP_ATTEMPTS", "LOOKUP_RETRY_DELAY_SECONDS", "EntityLookupStoreUnavailableError", "EntityLookupUnavailableError",
+    "run_lookup", "store_unavailable",
+]

@@ -46,6 +46,7 @@ def _make_mock_deps():
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
     data_entities_processor.on_new_record_groups = AsyncMock()
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     data_entities_processor.on_record_deleted = AsyncMock()
     data_entities_processor.on_record_content_update = AsyncMock()
     data_entities_processor.get_all_active_users = AsyncMock(return_value=[
@@ -295,7 +296,9 @@ class TestFetchUsers:
             {"accountId": "u2", "accountType": "atlassian", "emailAddress": "user2@example.com", "displayName": "User 2", "active": True},
             {"accountId": "u3", "accountType": "atlassian", "active": False, "emailAddress": "inactive@example.com", "displayName": "Inactive"},
         ]
-        mock_ds.get_all_users = AsyncMock(return_value=_make_mock_response(200, users_data))
+        empty = _make_mock_response(200)
+        empty.json = MagicMock(return_value=[])  # only an empty page ends the list
+        mock_ds.get_all_users = AsyncMock(side_effect=[_make_mock_response(200, users_data), empty])
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
         users = await connector._fetch_users()
@@ -313,7 +316,9 @@ class TestFetchUsers:
         users_data = [
             {"accountId": "u1", "accountType": "atlassian", "displayName": "No Email", "active": True},
         ]
-        mock_ds.get_all_users = AsyncMock(return_value=_make_mock_response(200, users_data))
+        empty = _make_mock_response(200)
+        empty.json = MagicMock(return_value=[])  # only an empty page ends the list
+        mock_ds.get_all_users = AsyncMock(side_effect=[_make_mock_response(200, users_data), empty])
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
         users = await connector._fetch_users()
@@ -369,6 +374,23 @@ class TestFetchGroups:
         assert len(account_ids) == 2
         assert "acc-1" in account_ids
         assert "acc-2" in account_ids
+
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("page", "ok"), [({"values": [], "isLast": True}, True), ({"isLast": True}, False),
+                                              ({"values": None}, False), ([], False)],
+                             ids=["empty_group", "no_values", "values_null", "not_an_object"])
+    async def test_a_member_page_without_a_values_list_is_an_unread_group(self, page, ok) -> None:
+        """An empty group is known; a page with no member list is not (licensing read from it would withdraw everyone)."""
+        connector = _make_connector()
+        connector.data_source = MagicMock()
+        mock_ds = MagicMock()
+        resp = _make_mock_response(200)
+        resp.json = MagicMock(return_value=page)
+        mock_ds.get_users_from_group = AsyncMock(return_value=resp)
+        connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+
+        assert await connector._fetch_group_members("g1", "jira-software-users") == ([], ok)
 
 
 # ===========================================================================
@@ -445,6 +467,7 @@ def _make_mock_deps_fullcov():
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
     data_entities_processor.on_new_record_groups = AsyncMock()
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     data_entities_processor.on_record_deleted = AsyncMock()
     data_entities_processor.on_record_content_update = AsyncMock()
     data_entities_processor.on_new_app_roles = AsyncMock()
@@ -607,7 +630,8 @@ class TestSyncUserGroups:
 
         result = await connector._sync_user_groups([user])
         assert "g1" in result
-        assert "developers" in result
+        assert "developers" not in result  # by id only: a name resolves through _group_ids_by_name
+        assert connector._group_ids_by_name == {"developers": "g1"}
         assert len(result["g1"]) == 1
         connector.data_entities_processor.on_new_user_groups.assert_awaited_once()
 
@@ -632,7 +656,7 @@ class TestSyncUserGroups:
         connector._fetch_group_members = AsyncMock(side_effect=Exception("API error"))
 
         result = await connector._sync_user_groups([])
-        assert result == {"g1": None, "devs": None}, "members unknown, not empty"
+        assert result == {"g1": None}, "members unknown, not empty"
 
     @pytest.mark.asyncio
     async def test_returns_none_on_exception(self):
@@ -2052,7 +2076,9 @@ class TestFetchProjectPermissionScheme:
     @pytest.mark.asyncio
     async def test_user_permission(self):
         connector = _make_connector()
+        connector.data_entities_processor.source_accounts.return_value.before_grants = AsyncMock(return_value=True)  # checked in its own tests
         connector._user_read_unfinished = True  # no user map: the grant's own email is only used after a cut-short user read
+        connector._licensed_account_ids = {"acc-1"}  # a licensed account the cut-short read did not show
         mock_ds = MagicMock()
         mock_ds.get_assigned_permission_scheme = AsyncMock(return_value=_make_mock_response_fullcov(200, {"id": 1}))
         mock_ds.get_permission_scheme_grants = AsyncMock(return_value=_make_mock_response_fullcov(200, {
@@ -2070,6 +2096,10 @@ class TestFetchProjectPermissionScheme:
         permissions = await connector._fetch_project_permission_scheme("PROJ")
         assert len(permissions) == 1
         assert permissions[0].entity_type == EntityType.USER
+
+        # An account the cut-short listing did not show goes through the address check before its grant is written.
+        accounts = connector.data_entities_processor.source_accounts.return_value
+        accounts.before_grants.assert_awaited_once_with([("user@test.com", "acc-1")])
 
     @pytest.mark.asyncio
     async def test_project_role_permission(self):

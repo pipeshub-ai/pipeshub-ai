@@ -10,6 +10,8 @@ vi.mock('@/app/(main)/toolsets/api', async (importOriginal) => ({
 }));
 
 import { useToolsetTypeInstanceList } from '../hooks/use-toolset-type-instance-list';
+import { useToastStore } from '@/lib/store/toast-store';
+import { refusal } from '../../__tests__/refusal';
 
 type Res = Awaited<ReturnType<typeof import('@/app/(main)/toolsets/api').ToolsetsApi.getMyToolsets>>;
 
@@ -89,5 +91,42 @@ describe('useToolsetTypeInstanceList', () => {
     await waitFor(() => expect(result.current.typeListLoading).toBe(false));
     expect(result.current.typeListInstances).toEqual([]);
     expect(result.current.typeListFilterCounts).toBeNull();
+    expect(result.current.typeListStoredSettingsError).toBeNull();
+  });
+
+  it('reports stored instances that cannot be read as such, not as an empty list', async () => {
+    api.getMyToolsets.mockRejectedValue({
+      type: 'SERVER_ERROR',
+      message: 'x',
+      statusCode: 503,
+      originalError: { response: { status: 503, data: { error: { code: 'CONFIG_UNREADABLE' } } } },
+    });
+    const { result } = setup();
+    await waitFor(() => expect(result.current.typeListLoading).toBe(false));
+    expect(result.current.typeListStoredSettingsError).toBe('unreadable');
+    expect(result.current.typeListInstances).toEqual([]);
+  });
+
+  it('clears the report once the instances can be read again', async () => {
+    api.getMyToolsets
+      .mockRejectedValueOnce({ response: { status: 503, data: { error: { code: 'CONFIG_UNREADABLE' } } } })
+      .mockResolvedValue(page('calendar', ['Calendar']));
+    const { result, rerender } = setup();
+    await waitFor(() => expect(result.current.typeListStoredSettingsError).toBe('unreadable'));
+    rerender({ type: 'drive' });
+    rerender({ type: 'calendar' });
+    await waitFor(() => expect(result.current.typeListInstances).toHaveLength(1));
+    expect(result.current.typeListStoredSettingsError).toBeNull();
+  });
+
+  it("says why the list didn't load, under the page's title", async () => {
+    useToastStore.getState().clearAll();
+    api.getMyToolsets.mockRejectedValue(refusal(403, 'Actions are turned off for your role'));
+    const { result } = setup();
+    await waitFor(() => expect(result.current.typeListLoading).toBe(false));
+    const shown = useToastStore.getState().toasts.filter((t) => !t.isExiting);
+    expect(shown.map((t) => [t.variant, t.title, t.description])).toEqual([
+      ['error', 'Could not load actions. Try again.', 'Actions are turned off for your role. Reference: req-e9e'],
+    ]);
   });
 });

@@ -31,15 +31,13 @@ LOG = getLogger("wiring")
 
 def test_the_factory_builds_the_postgres_producer_and_both_consumers() -> None:
     cfg = RedisStreamsConfig(topics=["t"], group_id="g")
-    assert isinstance(
-        MessagingFactory.create_producer(
-            LOG,
-            cfg,
-            broker_type=MessageBrokerType.POSTGRES,
-            lane_config=LaneConfig(lane_count=1),
-        ),
-        PgMessagingProducer,
+    producer = MessagingFactory.create_producer(
+        LOG,
+        cfg,
+        broker_type=MessageBrokerType.POSTGRES,
+        lane_config=LaneConfig(lane_count=1),
     )
+    assert isinstance(getattr(producer, "inner", producer), PgMessagingProducer)
     simple = MessagingFactory.create_consumer(
         LOG, cfg, broker_type=MessageBrokerType.POSTGRES
     )

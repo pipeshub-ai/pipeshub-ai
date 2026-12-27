@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 
 POOL = "Neo.TransientError.General.MemoryPoolOutOfMemoryError"
 SLEEP = "app.connectors.core.base.data_store.graph_data_store.asyncio.sleep"
+_WRITES = ("MERGE", "CREATE", "DELETE", "SET ")
 
 
 def _pool_error(code: str = POOL) -> TransientError:
@@ -47,11 +48,11 @@ def _pool_error(code: str = POOL) -> TransientError:
 
 
 class _Result:
-    def __init__(self, server: _Server) -> None:
-        self.server = server
+    def __init__(self, server: _Server, fails: bool = True) -> None:
+        self.server, self.fails = server, fails
 
     async def data(self) -> list[dict]:
-        if self.server.fail_at == "pull":
+        if self.server.fail_at == "pull" and self.fails:
             self.server.attempts += 1
             raise self.server.error
         return []
@@ -81,10 +82,12 @@ class _Tx:
 
     async def run(self, query, parameters=None) -> _Result:
         self.server.statements += 1
-        if self.server.fail_at == "run":
+        # the bulk write fails, not a lock of its memberships sent apart nor the store's read of the connectors the write changes
+        fails = any(w in query.upper() for w in _WRITES) and not query.lstrip().startswith("UNWIND $rows AS row")
+        if self.server.fail_at == "run" and fails:
             self.server.attempts += 1
             raise self.server.error
-        return _Result(self.server)
+        return _Result(self.server, fails)
 
     async def commit(self) -> None:
         self.server.commits += 1
@@ -188,7 +191,7 @@ class TestPoolErrorOnABulkStatement:
         _assert_not_retryable(raised.value, provider)
         assert raised.value.operation == "group replace"
         assert raised.value.size == BULK_EDGE_ROWS
-        assert "NEO4J_HEAP_MAX" in str(raised.value)
+        assert "NEO4J_MEMORY_LIMIT" in str(raised.value)
         assert "10,000 rows" in str(raised.value)
 
     @pytest.mark.asyncio
@@ -218,7 +221,7 @@ class TestPoolErrorOnABulkStatement:
         assert fields["bulk"] == "group replace" and fields["size"] == BULK_EDGE_ROWS
         caplog.clear()
         error_class.log_failure(provider.client.logger, "sync_run.end", raised.value)  # the handler keeps our own hint
-        assert "10,000 rows" in caplog.records[0].error_message and "NEO4J_HEAP_MAX" in caplog.records[0].error_message
+        assert "10,000 rows" in caplog.records[0].error_message and "NEO4J_MEMORY_LIMIT" in caplog.records[0].error_message
 
     @pytest.mark.asyncio
     async def test_execute_in_transaction_runs_it_once(self) -> None:
@@ -262,6 +265,7 @@ class TestPoolErrorOnABulkStatement:
     async def test_create_user_group_membership_does_not_swallow_it(self) -> None:
         graph = MagicMock()
         graph.batch_create_edges = AsyncMock(side_effect=GraphMemoryLimitError("full"))
+        graph.lock_external_app_memberships = AsyncMock()
         graph.is_transient_error = MagicMock(return_value=False)
         store = GraphTransactionStore(graph, "txn", explicit=True)
         store.get_user_by_source_id = AsyncMock(return_value=MagicMock(id="u", email="u@example.com"))

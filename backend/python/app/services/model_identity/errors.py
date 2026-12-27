@@ -15,6 +15,8 @@ import json
 import logging
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from email.utils import parsedate_to_datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -30,7 +32,9 @@ BUDGET_EXCEEDED_CODE = "budget_exceeded"
 MODEL_ACCESS_DENIED_CODE = "model_access_denied"
 
 _BUDGET_TYPES = frozenset({"budget_exceeded"})
-_BUDGET_PHRASES = ("budget has been exceeded", "exceededbudget", "over budget", "max budget")
+_INVALID_REQUEST_TYPES = frozenset({"invalid_request_error", "invalid_request"})
+_BUDGET_STATUSES = frozenset({402, 422})
+_BUDGET_PHRASES = ("budget has been exceeded", "exceededbudget", "over budget", "max budget", "budget exceeded:")
 _MODEL_ACCESS_TYPE_SUFFIX = "model_access_denied"
 _MODEL_ACCESS_PHRASES = (
     "not allowed to access model",
@@ -38,6 +42,9 @@ _MODEL_ACCESS_PHRASES = (
     "does not have access to model",
 )
 _ERROR_CODE_RE = re.compile(r"Error code:\s*(\d+)\s*-\s*", re.IGNORECASE)
+# An SDK that flattens the response into its message without the OpenAI prefix: the Gemini SDK ("402 None. {...}"),
+# LiteLLM ("litellm.APIError: {...}"). The status, when there is one, opens the message or the body.
+_LEADING_STATUS_RE = re.compile(r"(?<![\w.])([1-5]\d\d)\b(?=[^{]{0,40}\{)")
 _MAX_RETRY_AFTER_SECONDS = 3600.0
 
 
@@ -130,7 +137,13 @@ def classify_gateway_error(
     message = str(error.get("message") or "").lower()
     code = _clean_code(error.get("code") or error.get("type"))
 
-    if kind_hint in _BUDGET_TYPES or any(p in message for p in _BUDGET_PHRASES):
+    # A provider's own "invalid request" error may mention a budget (a token or thinking budget over a maximum). Its type
+    # says it is the request that is wrong, so the wording alone must not turn it into a refusal that waits.
+    # Google's errors carry no ``type``: the same verdict is their ``status`` word. The gateway answers its own in-call budget refusal with
+    # 402 or 422 and the generic ``invalid_request_error`` type, so at those statuses the budget text is read as it was before.
+    google_status = str(error.get("status") or "").lower()
+    request_is_invalid = (kind_hint in _INVALID_REQUEST_TYPES or google_status == "invalid_argument") and status not in _BUDGET_STATUSES
+    if kind_hint in _BUDGET_TYPES or (not request_is_invalid and any(p in message for p in _BUDGET_PHRASES)):
         kind = GatewayPolicyKind.BUDGET
     elif kind_hint.endswith(_MODEL_ACCESS_TYPE_SUFFIX) or any(p in message for p in _MODEL_ACCESS_PHRASES):
         kind = GatewayPolicyKind.MODEL_ACCESS
@@ -150,64 +163,158 @@ def classify_gateway_error(
     )
 
 
-def policy_error_from_exception(exc: BaseException) -> GatewayPolicyError | None:
+# A gateway's refusal is a small JSON body. Text past this length is a document, a page or a log quoted in an error.
+_MAX_TEXT_CHARS = 8192
+# Words one of which a flattened refusal always carries; an error text without one is never parsed.
+_POLICY_MARKERS = ("budget", "access")
+# The packages whose exceptions are a model provider's (or a gateway's) answer: an error raised by anything else may
+# quote document content shaped like a refusal.
+_PROVIDER_PACKAGES = ("openai", "anthropic", "google", "litellm", "httpx")
+
+
+def _is_provider_error(exc: BaseException) -> bool:
+    module = type(exc).__module__ or ""
+    # LangChain's own errors (OutputParserException ...) quote model output; a refusal under one is read through its cause.
+    if module == "langchain_core.exceptions" or module.startswith("langchain_core.exceptions."):
+        return False
+    return any(module == package or module.startswith(package + ".") for package in _PROVIDER_PACKAGES) or (
+        module.startswith("langchain_")
+    )
+
+
+def policy_error_from_exception(
+    exc: BaseException, *, provider_errors_only: bool = False, this_link_only: bool = False, causes_only: bool = False
+) -> GatewayPolicyError | None:
     """``classify_gateway_error`` for an SDK exception, whatever shape it has.
 
     OpenAI-style exceptions carry ``status_code``, ``body`` and ``response``;
     LangChain and our own wrappers flatten them into a message such as
     ``Error code: 400 - {'error': {...}}``, which is parsed as a fallback.
+
+    ``provider_errors_only`` reads the provider's own error objects and nothing else: an exception raised by our code
+    or a parser may quote a document, and a document is not a refusal. A wrapper is skipped, its cause is read.
+    ``this_link_only`` reads ``exc`` alone, not its causes. ``causes_only`` follows ``raise ... from`` and not the implicit
+    context: a failure raised while a refusal was being handled may be unrelated to it.
     """
-    for current in _chain(exc):
+    for current in ((exc,) if this_link_only else _chain(exc, causes_only=causes_only)):
         if isinstance(current, GatewayPolicyError):
             return current
+        if provider_errors_only and not _is_provider_error(current):
+            continue
         status = getattr(current, "status_code", None)
         body = getattr(current, "body", None)
+        if status is None and isinstance(getattr(current, "code", None), int):
+            # google.genai's APIError: the HTTP status is ``code`` and the response body is ``details``.
+            status, body = current.code, getattr(current, "details", None)
         response = getattr(current, "response", None)
         headers = getattr(response, "headers", None)
-        if isinstance(status, int) and body is not None:
-            hit = classify_gateway_error(status, body, headers)
+        # An SDK's error event inside an accepted stream has a body and no status.
+        if body is not None and (isinstance(status, int) or isinstance(body, (dict, str, bytes, bytearray))):
+            hit = classify_gateway_error(status if isinstance(status, int) else None, body, headers)
             if hit is not None:
                 return hit
-        hit = classify_gateway_text(str(current))
+        try:
+            text = str(current)
+        except Exception:
+            continue
+        # Text is read as a refusal from a provider's own error; from any other exception only in the SDK's own
+        # "Error code: N - {...}" shape, so an error quoting a document is not taken for one.
+        hit = classify_gateway_text(text, require_prefix=not _is_provider_error(current))
         if hit is not None:
             return hit
     return None
 
 
-def classify_gateway_text(message: str) -> GatewayPolicyError | None:
-    """Classify an error already flattened to a string."""
+def classify_gateway_text(message: str, *, require_prefix: bool = False) -> GatewayPolicyError | None:
+    """Classify an error already flattened to a string.
+
+    Only a bounded prefix is read, and a text with no sign of a policy refusal is not parsed at all: a gateway body is a
+    few hundred bytes, and an error that quotes a megabyte of a document must cost nothing on the event loop.
+    """
+    message = message[:_MAX_TEXT_CHARS]
     match = _ERROR_CODE_RE.search(message)
-    if match is None:
+    if match is None and require_prefix:
         return None
+    if match is None:
+        lowered = message.lower()
+        if not any(marker in lowered for marker in _POLICY_MARKERS):
+            return None
     # SDKs append hints ("For troubleshooting, visit ...") after the body.
-    start, end = message.find("{", match.end()), message.rfind("}")
+    start, end = message.find("{", match.end() if match else 0), message.rfind("}")
     if start < 0 or end < start:
         return None
-    return classify_gateway_error(int(match.group(1)), message[start : end + 1])
+    if match is not None:
+        status: int | None = int(match.group(1))
+    else:
+        # Without the OpenAI prefix only the body decides, and only a policy refusal is read: a bare 429 with some
+        # braces in its text is left to the callers that know the status.
+        leading = _LEADING_STATUS_RE.search(message[: start + 1])
+        status = int(leading.group(1)) if leading else None
+    hit = classify_gateway_error(status, message[start : end + 1])
+    if hit is not None and match is None and hit.kind is GatewayPolicyKind.RATE_LIMIT:
+        return None
+    return hit
 
 
-def classify_for_user(message: str) -> tuple[str, str] | None:
+def classify_for_user(message: str, *, require_prefix: bool = False) -> tuple[str, str] | None:
     """``(error_code, user_message)`` for a flattened budget or model-access refusal.
 
     A plain rate limit is left to the existing classifier, which already gives
     the right advice for it.
     """
-    hit = classify_gateway_text(message)
+    hit = classify_gateway_text(message, require_prefix=require_prefix)
     if hit is None or hit.kind is GatewayPolicyKind.RATE_LIMIT:
         return None
     return hit.error_code, hit.user_message()
 
 
+_watched_refusals: ContextVar[list[GatewayPolicyError] | None] = ContextVar("watched_refusals", default=None)
+
+
+@contextmanager
+def watch_refusals() -> Iterator[list[GatewayPolicyError]]:
+    """Collect the gateway refusals met by the model calls made inside this block (one pipeline stage run)."""
+    seen: list[GatewayPolicyError] = []
+    token = _watched_refusals.set(seen)
+    try:
+        yield seen
+    finally:
+        _watched_refusals.reset(token)
+
+
+@contextmanager
+def recovered_refusals() -> Iterator[None]:
+    """A block whose caller falls back when its model call is refused: a refusal it met and handled is forgotten, so a
+    later, unrelated retry of the stage is not failed for it. One that escapes the block (or a cancel) is kept."""
+    seen = _watched_refusals.get()
+    mark = len(seen) if seen is not None else 0
+    yield
+    if seen is not None:
+        del seen[mark:]
+
+
+def _note_watched(error: GatewayPolicyError) -> None:
+    seen = _watched_refusals.get()
+    if seen is not None:
+        seen.append(error)
+
+
 def record_refusal(error: GatewayPolicyError, workload_class: str) -> None:
     metrics.inc(metrics.GATEWAY_POLICY_REFUSALS, error.kind.value, workload_class)
+    _note_watched(error)
 
 
-def _chain(exc: BaseException | None) -> Iterator[BaseException]:
+def note_remote_refusal(error: GatewayPolicyError) -> None:
+    """A refusal a service met for this stage's request. The service counted it, so only the watcher is told."""
+    _note_watched(error)
+
+
+def _chain(exc: BaseException | None, *, causes_only: bool = False) -> Iterator[BaseException]:
     seen: set[int] = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
         yield exc
-        exc = exc.__cause__ or exc.__context__
+        exc = exc.__cause__ if causes_only else (exc.__cause__ or exc.__context__)
 
 
 def _error_object(body: Any) -> dict[str, Any]:  # noqa: ANN401 - a value of unknown shape (JSON or user input)
@@ -284,6 +391,7 @@ def report_background_refusal(error: GatewayPolicyError, *, now: float | None = 
     """
     from app.services.resource_governor.feedback import get_default_downstream_feedback
 
+    _note_watched(error)
     get_default_downstream_feedback().report_throttle("llm_gateway")
     if error.kind is GatewayPolicyKind.RATE_LIMIT:
         return

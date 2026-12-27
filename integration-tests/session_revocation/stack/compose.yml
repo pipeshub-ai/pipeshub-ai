@@ -1,0 +1,90 @@
+# One isolated stack for the session-revocation probes (see README.md). Env: STACK (name), IMAGE, SUB (third octet of the
+# stack's /24), APORT (API on the host), A2PORT (second API instance), PYPORT (Python query service, published here only).
+name: ${PROJECT_PREFIX:-sessrev}-${STACK}
+x-app: &app
+  image: ${IMAGE}
+  init: true
+  entrypoint: ["/bin/sh","-c","exec /usr/local/bin/docker-entrypoint.sh /app/process_monitor.sh"]
+  env_file:
+    - secrets-${STACK}.env
+    - path: extra-${STACK}.env   # optional: more settings for this stack (written by `EXTRA_ENV="A=1 B=2" up.sh`)
+      required: false
+  environment: &appenv
+    NODE_ENV: production
+    LOG_LEVEL: info
+    FRONTEND_PUBLIC_URL: http://localhost:${APORT}
+    ALLOWED_ORIGINS: http://localhost:${APORT}
+    QUERY_BACKEND: http://localhost:8000
+    CONNECTOR_BACKEND: http://localhost:8088
+    INDEXING_BACKEND: http://localhost:8091
+    EMBEDDING_SERVER_URL: http://localhost:8002
+    DATA_STORE: neo4j
+    NEO4J_URI: bolt://neo4j:7687
+    NEO4J_USERNAME: neo4j
+    NEO4J_DATABASE: neo4j
+    KV_STORE_TYPE: redis
+    MESSAGE_BROKER: redis
+    REDIS_HOST: redis
+    REDIS_PORT: "6379"
+    REDIS_URL: redis://redis:6379
+    REDIS_KV_PREFIX: "pipeshub:kv:"
+    MONGO_DB_NAME: es
+    REPLICA_SET_AVAILABLE: "false"
+    QDRANT_HOST: qdrant
+    QDRANT_GRPC_PORT: "6334"
+    QDRANT_PORT: "6333"
+    TELEMETRY_COLLECTION_FLAG: "false"
+    SANDBOX_MODE: disabled
+    HIDE_SECRET_CONFIG: "true"
+    MAX_AUTH_REQUESTS_PER_MINUTE: "${AUTH_RATE:-1000}"
+    MAX_REQUESTS_PER_MINUTE: "${AUTH_RATE:-1000}"
+    ADDRESS_RATE_LIMIT_PER_MINUTE: "${AUTH_RATE:-1000}"
+  deploy: {resources: {limits: {memory: 7G}}}
+  depends_on: [mongodb, redis, neo4j, qdrant]
+services:
+  app:
+    <<: *app
+    ports: ["127.0.0.1:${APORT}:3000", "127.0.0.1:${PYPORT}:8000"]
+    networks: {net: {ipv4_address: "10.249.${SUB}.20"}}
+  app2:
+    <<: *app
+    profiles: ["two"]
+    # With a skewed clock, libfaketime's shared memory and semaphore (made by the root phase of the entrypoint) is opened up for the user it drops to.
+    entrypoint: ["/bin/sh","-c","chmod a+rw /dev/shm/*faketime* 2>/dev/null; exec /usr/local/bin/docker-entrypoint.sh /app/process_monitor.sh"]
+    # Optional clock skew for the second instance: FAKETIME_DIR holds libfaketime.so.1, FAKETIME is e.g. "+3s" or "-3s".
+    environment:
+      <<: *appenv
+      LD_PRELOAD: ${APP2_LD_PRELOAD:-}
+      FAKETIME: ${APP2_FAKETIME:-}
+      FAKETIME_DONT_RESET: "1"
+    volumes: ["${FAKETIME_DIR:-.}:/faketime:ro"]
+    ports: ["127.0.0.1:${A2PORT}:3000"]
+    networks: {net: {ipv4_address: "10.249.${SUB}.21"}}
+  mailpit:
+    image: axllent/mailpit:v1.30.6@sha256:7f33095f80e901f6ad08028f06ca284aa58fe84942be5496008d041d3b9f4d4d
+    environment: {MP_SMTP_AUTH_ACCEPT_ANY: "1", MP_SMTP_AUTH_ALLOW_INSECURE: "1"}
+    ports: ["127.0.0.1:${MPPORT}:8025"]
+    networks: {net: {ipv4_address: "10.249.${SUB}.30"}}
+  mongodb:
+    image: mongo:7@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1
+    command: ["mongod","--bind_ip_all","--wiredTigerCacheSizeGB","0.5"]
+    environment: {MONGO_INITDB_ROOT_USERNAME: admin, MONGO_INITDB_ROOT_PASSWORD: "${MONGO_PASSWORD}"}
+    ulimits: {nofile: {soft: 64000, hard: 64000}}
+    deploy: {resources: {limits: {memory: 2G}}}
+    networks: {net: {ipv4_address: "10.249.${SUB}.10"}}
+  redis:
+    image: redis:7.4-bookworm@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738
+    networks: {net: {ipv4_address: "10.249.${SUB}.11"}}
+  neo4j:
+    image: neo4j:5.26.0@sha256:5a015e53de1895e7eee1574ae0325cf8c4b89587222778108c594bdd45a474b5
+    environment: {NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD}", NEO4J_PLUGINS: '["apoc"]', NEO4J_dbms_security_procedures_unrestricted: "apoc.*", NEO4J_dbms_memory_heap_max__size: 1G, NEO4J_dbms_memory_pagecache_size: 512M}
+    deploy: {resources: {limits: {memory: 2G}}}
+    networks: {net: {ipv4_address: "10.249.${SUB}.16"}}
+  qdrant:
+    image: qdrant/qdrant:v1.15@sha256:0fb8897412abc81d1c0430a899b9a81eb8328aa634e7242d1bc804c1fe8fe863
+    environment: {QDRANT__SERVICE__API_KEY: "${QDRANT_API_KEY}"}
+    deploy: {resources: {limits: {memory: 1G}}}
+    networks: {net: {ipv4_address: "10.249.${SUB}.17"}}
+networks:
+  net:
+    ipam: {config: [{subnet: "10.249.${SUB}.0/24"}]}

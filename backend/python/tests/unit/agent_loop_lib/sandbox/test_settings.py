@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from app.agent_loop_lib.sandbox.coding.base import SandboxContext
@@ -24,6 +26,7 @@ _SANDBOX_ENV_KEYS = (
     "E2B_API_KEY",
     "SANDBOX_MAX_TOTAL",
     "SANDBOX_MAX_PER_ORG",
+    "SANDBOX_MAX_RUN_TIMEOUT_S",
 )
 
 
@@ -41,10 +44,10 @@ class TestSandboxSettingsDefaults:
         assert s.allow_network is False
         assert s.max_concurrent_per_request == 5
 
-    def test_governor_settings_defaults(self) -> None:
+    def test_governor_settings_default_to_unset(self) -> None:
         g = GovernorSettings()
-        assert g.max_total_sandboxes == 50
-        assert g.max_per_org == 10
+        assert g.max_total_sandboxes is None
+        assert g.max_per_org is None
 
 
 class TestEnvSandboxSettingsLoader:
@@ -71,6 +74,18 @@ class TestEnvSandboxSettingsLoader:
         assert "image" in opts
         assert "egress_network" in opts
 
+    async def test_fm_f1_a_blank_image_or_network_reads_as_unset_as_the_broker_reads_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.sandbox_broker_main import allowed_images
+
+        monkeypatch.setenv("SANDBOX_MODE", "broker")
+        monkeypatch.setenv("SANDBOX_DOCKER_IMAGE", "")
+        monkeypatch.setenv("SANDBOX_EGRESS_NETWORK", "")
+        opts = (await EnvSandboxSettingsLoader().load(SandboxContext())).backend_options["broker"]
+        assert opts["image"] in allowed_images()
+        assert opts["egress_network"] == "pipeshub_sandbox_egress"
+
     async def test_env_loader_network_disabled(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -79,6 +94,33 @@ class TestEnvSandboxSettingsLoader:
         monkeypatch.setenv("SANDBOX_ALLOW_NETWORK", "false")
         settings = await EnvSandboxSettingsLoader().load(SandboxContext())
         assert settings.allow_network is False
+
+    @pytest.mark.parametrize(("flag", "expected"), [(None, False), ("false", False), ("true", True)])
+    async def test_e2b_internet_follows_the_network_flag(
+        self, monkeypatch: pytest.MonkeyPatch, flag: str | None, expected: bool,
+    ) -> None:
+        """E2B gives a VM the internet unless told otherwise: the loader states it, and the factory's own
+        default is off, so no path that builds the backend from these settings hands generated code egress."""
+        from app.agent_loop_lib.sandbox.coding.factories.e2b import (
+            E2BCodingSandboxFactory,
+            E2BFactoryConfig,
+        )
+        from app.agent_loop_lib.sandbox.coding.registry import build_default_registry
+        from app.agent_loop_lib.sandbox.coding.settings import SharedSandboxConfig
+
+        monkeypatch.setenv("SANDBOX_MODE", "e2b")
+        if flag is not None:
+            monkeypatch.setenv("SANDBOX_ALLOW_NETWORK", flag)
+        settings = await EnvSandboxSettingsLoader().load(SandboxContext())
+
+        assert settings.backend_options["e2b"] == {"allow_internet_access": expected}
+        assert "api_key" not in settings.backend_options["e2b"]
+        monkeypatch.setattr(E2BCodingSandboxFactory, "is_installed", lambda _self: True)
+        factory = build_default_registry(
+            shared_config=SharedSandboxConfig(), backend_options=settings.backend_options,
+        ).get("e2b")
+        assert factory.config.allow_internet_access is expected
+        assert E2BFactoryConfig().allow_internet_access is False
 
     async def test_env_loader_custom_limits(
         self, monkeypatch: pytest.MonkeyPatch
@@ -91,6 +133,19 @@ class TestEnvSandboxSettingsLoader:
 
         assert settings.governor.max_total_sandboxes == 20
         assert settings.governor.max_per_org == 5
+
+    @pytest.mark.parametrize("raw", ["", "abc"])
+    async def test_an_empty_or_malformed_cap_is_unset(
+        self, monkeypatch: pytest.MonkeyPatch, raw: str,
+    ) -> None:
+        monkeypatch.setenv("SANDBOX_MODE", "local")
+        monkeypatch.setenv("SANDBOX_ALLOW_LOCAL", "true")
+        monkeypatch.setenv("SANDBOX_MAX_TOTAL", raw)
+        monkeypatch.setenv("SANDBOX_MAX_PER_ORG", raw)
+        settings = await EnvSandboxSettingsLoader().load(SandboxContext())
+
+        assert settings.governor.max_total_sandboxes is None
+        assert settings.governor.max_per_org is None
 
 
 class TestConfigServiceSandboxSettingsLoader:
@@ -316,3 +371,40 @@ class TestLocalModeNeedsDevFlag:
             await EnvSandboxSettingsLoader().load(SandboxContext())
 
         assert "kernel confinement UNAVAILABLE" in caplog.text
+
+
+class TestMaxRunTimeout:
+    @pytest.fixture(autouse=True)
+    def _fresh_warnings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.agent_loop_lib.sandbox.coding import settings as settings_mod
+
+        monkeypatch.setattr(settings_mod, "_warned_run_timeout_values", set())
+
+    def _parse(self, raw: str | None) -> float:
+        from app.agent_loop_lib.sandbox.coding.settings import max_run_timeout_from_env
+
+        return max_run_timeout_from_env({} if raw is None else {"SANDBOX_MAX_RUN_TIMEOUT_S": raw})
+
+    def test_default_is_300(self) -> None:
+        assert self._parse(None) == 300
+        assert SandboxSettings().max_run_timeout_s == 300
+
+    def test_valid_value_is_used(self, caplog) -> None:
+        with caplog.at_level(logging.WARNING):
+            assert self._parse("600") == 600
+        assert "SANDBOX_MAX_RUN_TIMEOUT_S" not in caplog.text
+
+    @pytest.mark.parametrize(("raw", "used"), [("5", 10), ("99999", 3600), ("0", 300), ("-1", 300), ("abc", 300)])
+    def test_out_of_range_or_invalid_warns_once(self, raw: str, used: float, caplog) -> None:
+        with caplog.at_level(logging.WARNING):
+            assert self._parse(raw) == used
+            assert self._parse(raw) == used
+        warnings = [r for r in caplog.records if "SANDBOX_MAX_RUN_TIMEOUT_S" in r.getMessage()]
+        assert len(warnings) == 1
+        assert f"is outside 10..3600; using {used:g}" in warnings[0].getMessage()
+
+    async def test_loader_reads_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SANDBOX_MODE", "docker")
+        monkeypatch.setenv("SANDBOX_MAX_RUN_TIMEOUT_S", "120")
+        settings = await EnvSandboxSettingsLoader().load(SandboxContext())
+        assert settings.max_run_timeout_s == 120

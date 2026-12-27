@@ -11,9 +11,9 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.core.org_context import for_org
 from app.services.permissions.currency import app_is_current
-from app.services.permissions.metrics import SERVING_UNREADABLE_ROWS
 from app.services.permissions.pending import PendingUnreadable, parse
 from app.services.permissions.rewrite_lease import REWRITE_LEASE_KEY, read_lease
 from app.services.permissions.structure_generation import (
@@ -75,8 +75,9 @@ class OrgView:
         out = [c.line() for c in self.connectors]
         if self.group_rows_ahead:
             rows, ahead = self.group_rows_ahead
-            out.append(f"! group_rows_ahead: {rows} pgvector group row(s) were computed up to {int(ahead)} s after the database's clock; a rewrite of their "
-                       "virtual records is refused (the roots stay pending) until the clock passes them, or they are indexed again")
+            out.append(f"! group_rows_ahead: {rows} pgvector group row(s) were computed up to {int(ahead)} s after the database's clock by a writer whose "
+                       "clock was ahead; the next write of their groups (a rewrite included) replaces them, so their roots clear on the next rewrite. "
+                       "Check the clock of the hosts that pass their own time")
         out += [f"! {n}" for n in self.notes]
         return out
 
@@ -171,7 +172,7 @@ async def org_view(graph_provider: IGraphDBProvider, org_id: str, vector_db: IVe
         if unreadable is not None:
             try:
                 n = await unreadable(org_id)
-                SERVING_UNREADABLE_ROWS.set("pgvector", org_id, value=n)
+                platform_events.emit("permission.unreadable_group_rows.counted", store="pgvector", org_id=org_id, count=n)
                 if n:
                     view.notes.append(f"unreadable_group_rows: {n} pgvector group row(s) hold a trusted stamp with a NULL list, which can hide their points in a served search; index them again")
             except Exception as exc:

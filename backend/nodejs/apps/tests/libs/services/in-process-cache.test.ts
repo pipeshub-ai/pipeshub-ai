@@ -24,6 +24,31 @@ describe('InProcessCacheService', () => {
     expect(await c.get('k')).to.equal(null)
   })
 
+  it('takes a value once, and saves only when a key is absent or expired', async () => {
+    const c = new InProcessCacheService()
+    await c.set('t', { a: 1 }, { ttl: 10 })
+    const [first, second] = await Promise.all([c.take('t'), c.take('t')])
+    expect([first, second]).to.deep.equal([{ a: 1 }, null])
+    expect(await c.setIfAbsent('n', 1, { ttl: 5 })).to.equal(true)
+    expect(await c.setIfAbsent('n', 2, { ttl: 5 })).to.equal(false)
+    expect(await c.get('n')).to.equal(1)
+    await c.set('x', 1, { ttl: 5 })
+    clock.tick(5_001)
+    // The expired entry is still stored here; setIfAbsent must replace it.
+    expect(await c.setIfAbsent('n', 3, { ttl: 5 })).to.equal(true)
+    expect(await c.get('n')).to.equal(3)
+    expect(await c.take('x')).to.equal(null)
+  })
+
+  it('saves once even when serializing the value saves the same key', async () => {
+    const c = new InProcessCacheService()
+    const inner: Promise<boolean>[] = []
+    const value = { toJSON: () => { inner.push(c.setIfAbsent('r', 'inner', { ttl: 5 })); return 'outer' } }
+    const outer = await c.setIfAbsent('r', value, { ttl: 5 })
+    const results = [outer, ...(await Promise.all(inner))]
+    expect(results.filter(Boolean)).to.have.length(1)
+  })
+
   it('deletes, and counts with the expiry fixed when the counter is created', async () => {
     const c = new InProcessCacheService()
     await c.set('d', 1)
@@ -41,6 +66,8 @@ describe('InProcessCacheService', () => {
     expect(await c.increment('plain')).to.equal(1)
     clock.tick(365 * 24 * 3600 * 1000)
     expect(await c.increment('plain')).to.equal(2)
+    expect(await c.increment('plain', { by: 998 })).to.equal(1000)
+    expect(await c.increment('many', { by: 1000, ttl: 10 })).to.equal(1000)
   })
 
   it('a counter created without a ttl takes the first ttl it is given, and then keeps that expiry', async () => {

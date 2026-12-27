@@ -4,7 +4,7 @@ import sinon from 'sinon'
 import { ValidationMiddleware } from '../../src/libs/middlewares/validation.middleware'
 
 /**
- * Builds every router factory under src/modules with stand-in services and
+ * Builds every router factory under src/modules and src/plugins with stand-in services and
  * returns each ValidationMiddleware mount (the real middleware function) with
  * the route it sits on, so a test can drive the real validation of the real
  * route schemas.
@@ -46,15 +46,19 @@ const mountPrefix = (layer: Layer): string => {
 export interface ValidatorMount {
   key: string
   handler: (req: any, res: any, next: (arg?: unknown) => void) => Promise<void>
+  /** The schema the route passed to ValidationMiddleware.validate. */
+  schema: unknown
 }
 
 export async function collectValidatorMounts(): Promise<ValidatorMount[]> {
-  const captured = new Map<unknown, true>()
+  const captured = new Map<unknown, unknown>()
   const original = ValidationMiddleware.validate.bind(ValidationMiddleware)
-  process.env.SECRET_KEY = process.env.SECRET_KEY ?? 'route-validator-contract-key'
+  const hadSecretKey = Object.prototype.hasOwnProperty.call(process.env, 'SECRET_KEY')
+  const previousSecretKey = process.env.SECRET_KEY
+  process.env.SECRET_KEY = process.env.SECRET_KEY ?? '37b9fd9507a9f825189657837c6338d81e12624a5af33941d1e7cd7604e040bf'
   const stub = sinon.stub(ValidationMiddleware, 'validate').callsFake((schema, options) => {
     const handler = original(schema, options)
-    captured.set(handler, true)
+    captured.set(handler, schema)
     return handler
   })
   const mounts: ValidatorMount[] = []
@@ -62,7 +66,7 @@ export async function collectValidatorMounts(): Promise<ValidatorMount[]> {
   const add = (key: string, handler: ValidatorMount['handler']): void => {
     const n = (seen.get(key) ?? 0) + 1
     seen.set(key, n)
-    mounts.push({ key: n > 1 ? `${key} dup${n}` : key, handler })
+    mounts.push({ key: n > 1 ? `${key} dup${n}` : key, handler, schema: captured.get(handler) })
   }
   const walk = (stack: Layer[], prefix: string, factory: string, inherited: any[]): void => {
     const routerWide = inherited.slice()
@@ -82,9 +86,13 @@ export async function collectValidatorMounts(): Promise<ValidatorMount[]> {
     }
   }
   try {
-    const files = (fs.readdirSync(path.join(SRC, 'modules'), { recursive: true }) as string[])
-      .filter((f) => /(^|\/)routes\/[^/]+\.ts$/.test(f) || /(^|\/)[^/]+\.routes\.ts$/.test(f))
-      .map((f) => path.join(SRC, 'modules', f))
+    // A plug-in's routes are part of every build that ships the plug-in.
+    const files = ['modules', 'plugins']
+      .flatMap((dir) =>
+        (fs.readdirSync(path.join(SRC, dir), { recursive: true }) as string[])
+          .filter((f) => /(^|\/)routes\/[^/]+\.ts$/.test(f) || /(^|\/)[^/]+\.routes\.ts$/.test(f))
+          .map((f) => path.join(SRC, dir, f)),
+      )
       .sort()
     for (const file of files) {
       const mod = (await import(file)) as Record<string, unknown>
@@ -101,6 +109,9 @@ export async function collectValidatorMounts(): Promise<ValidatorMount[]> {
     }
   } finally {
     stub.restore()
+    // Collecting needs a key to build the routers; later files in the same process must see the environment as it was.
+    if (hadSecretKey) process.env.SECRET_KEY = previousSecretKey
+    else delete process.env.SECRET_KEY
   }
   return mounts
 }

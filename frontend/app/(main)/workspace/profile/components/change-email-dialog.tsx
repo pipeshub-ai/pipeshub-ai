@@ -8,7 +8,6 @@ import {
   Flex,
   Text,
   Button,
-  Box,
   TextField,
   Spinner,
   VisuallyHidden,
@@ -53,6 +52,7 @@ export function ChangeEmailDialog({
     emailError,
     checkedEmail,
     isLoading,
+    sendError,
     setNewEmail,
     setEmailError,
     handleClose,
@@ -71,7 +71,6 @@ export function ChangeEmailDialog({
     border: '1px solid var(--olive-a3)',
     boxShadow:
       '0 16px 36px -20px rgba(0, 6, 46, 0.2), 0 16px 64px rgba(0, 0, 85, 0.02), 0 12px 60px rgba(0, 0, 0, 0.15)',
-    zIndex: 1000,
     overflow: 'hidden',
   };
 
@@ -79,20 +78,6 @@ export function ChangeEmailDialog({
 
   return (
     <Dialog.Root open={open} onOpenChange={handleOpenChange}>
-      {/* Dark overlay */}
-      {open && (
-        <Box
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(28, 32, 36, 0.5)',
-            zIndex: 999,
-            cursor: isLoading ? 'not-allowed' : 'pointer',
-          }}
-          onClick={handleClose}
-        />
-      )}
-
       <Dialog.Content style={contentStyle}>
         <VisuallyHidden>
           <Dialog.Title>{t('workspace.profile.changeEmail.title')}</Dialog.Title>
@@ -107,10 +92,10 @@ export function ChangeEmailDialog({
 
             {/* Description */}
             <Flex direction="column" gap="3">
-              <Text size="2" style={{ color: 'var(--gray-10)', lineHeight: '20px' }}>
+              <Text size="2" style={{ color: 'var(--gray-11)', lineHeight: '20px' }}>
                 {t('workspace.profile.changeEmail.description')}
               </Text>
-              <Text size="2" style={{ color: 'var(--gray-10)', lineHeight: '20px' }}>
+              <Text size="2" style={{ color: 'var(--gray-11)', lineHeight: '20px' }}>
                 {t('workspace.profile.changeEmail.validityNote')}
               </Text>
             </Flex>
@@ -183,9 +168,15 @@ export function ChangeEmailDialog({
             </Text>
 
             {/* Confirmation message */}
-            <Text size="2" style={{ color: 'var(--gray-10)', lineHeight: '20px' }}>
+            <Text size="2" style={{ color: 'var(--gray-11)', lineHeight: '20px' }}>
               {t('workspace.profile.changeEmail.validSuccess', { email: checkedEmail })}
             </Text>
+
+            {sendError && (
+              <Text size="2" role="alert" style={{ color: 'var(--red-a11)', lineHeight: '20px' }}>
+                {sendError}
+              </Text>
+            )}
 
             {/* Buttons */}
             <Flex justify="end" gap="2" style={{ marginTop: 'var(--space-1)' }}>

@@ -78,7 +78,7 @@ class TestKeyHelpers:
         assert store._build_key("key") == "custom:key"
 
     def test_build_key_applies_redis_key_namespace(self, monkeypatch):
-        """REDIS_KEY_NAMESPACE (R9) is applied inside this explicit key
+        """REDIS_KEY_NAMESPACE is applied inside this explicit key
         builder -- never as a client-level ioredis-style prefix."""
         monkeypatch.setenv("REDIS_KEY_NAMESPACE", "tenant-a")
         store = _make_store()
@@ -91,7 +91,7 @@ class TestKeyHelpers:
 
     def test_invalidation_channel_is_namespaced(self, monkeypatch):
         """Two deployments sharing one Redis/MemoryDB endpoint must not
-        invalidate each other's caches (R9)."""
+        invalidate each other's caches."""
         monkeypatch.setenv("REDIS_KEY_NAMESPACE", "tenant-a")
         store = _make_store()
         assert store._invalidation_channel() == "tenant-a:pipeshub:cache:invalidate"
@@ -318,10 +318,25 @@ class TestDeleteKey:
 
 class TestGetAllKeys:
     @pytest.mark.asyncio
+    async def test_glob_characters_in_the_prefix_are_literal(self) -> None:
+        store = _make_store()
+        store._key_namespace_prefix = "a*[1]:"
+        patterns = []
+
+        async def _scan_iter(match: str | None = None, count: int | None = None) -> AsyncIterator[str]:
+            patterns.append(match)
+            for key in ():
+                yield key
+
+        store._mock_client.scan_iter = _scan_iter
+        await store.get_all_keys()
+        assert patterns == ["a\\*\\[1\\]:pipeshub:kv:*"]
+
+    @pytest.mark.asyncio
     async def test_returns_decoded_keys(self):
         store = _make_store()
 
-        async def _scan_iter(match=None):
+        async def _scan_iter(match=None, count=None):
             for key in [b"pipeshub:kv:a", b"pipeshub:kv:b/c"]:
                 yield key
 
@@ -333,7 +348,7 @@ class TestGetAllKeys:
     async def test_empty(self):
         store = _make_store()
 
-        async def _scan_iter(match=None):
+        async def _scan_iter(match=None, count=None):
             return
             yield  # noqa: E501 - make it an async generator
 
@@ -346,7 +361,7 @@ class TestGetAllKeys:
         """If Redis returns string keys (decode_responses=True), handle them."""
         store = _make_store()
 
-        async def _scan_iter(match=None):
+        async def _scan_iter(match=None, count=None):
             for key in ["pipeshub:kv:x"]:
                 yield key
 
@@ -358,7 +373,7 @@ class TestGetAllKeys:
     async def test_redis_error_raises(self):
         store = _make_store()
 
-        async def _scan_iter(match=None):
+        async def _scan_iter(match=None, count=None):
             raise Exception("scan fail")
             yield  # noqa: E501
 
@@ -438,12 +453,43 @@ class TestWatchKey:
 # list_keys_in_directory
 # ============================================================================
 
+class TestScanBatchSize:
+    """SCAN walks the whole database whatever it matches; Redis' default of 10 keys per round trip
+    made a directory listing take seconds on a shared Redis."""
+
+    @staticmethod
+    def _recording(store) -> list[int | None]:
+        counts: list[int | None] = []
+
+        async def _scan_iter(match: str | None = None, count: int | None = None) -> AsyncIterator[bytes]:
+            counts.append(count)
+            return
+            yield
+
+        store._mock_client.scan_iter = _scan_iter
+        return counts
+
+    @pytest.mark.asyncio
+    async def test_directory_listing_reads_keys_in_large_batches(self) -> None:
+        store = _make_store()
+        counts = self._recording(store)
+        await store.list_keys_in_directory("/services/mcp/instances/")
+        assert counts and counts[0] >= 1000
+
+    @pytest.mark.asyncio
+    async def test_listing_every_key_reads_keys_in_large_batches(self) -> None:
+        store = _make_store()
+        counts = self._recording(store)
+        await store.get_all_keys()
+        assert counts and counts[0] >= 1000
+
+
 class TestListKeysInDirectory:
     @pytest.mark.asyncio
     async def test_returns_keys(self):
         store = _make_store()
 
-        async def _scan_iter(match=None):
+        async def _scan_iter(match=None, count=None):
             for key in [b"pipeshub:kv:dir/a", b"pipeshub:kv:dir/b"]:
                 yield key
 
@@ -458,7 +504,7 @@ class TestListKeysInDirectory:
 
         scan_calls = []
 
-        async def _scan_iter(match=None):
+        async def _scan_iter(match=None, count=None):
             scan_calls.append(match)
             return
             yield  # noqa: E501
@@ -473,7 +519,7 @@ class TestListKeysInDirectory:
 
         scan_calls = []
 
-        async def _scan_iter(match: str | None = None) -> AsyncIterator[bytes]:
+        async def _scan_iter(match: str | None = None, count: int | None = None) -> AsyncIterator[bytes]:
             scan_calls.append(match)
             return
             yield
@@ -489,7 +535,7 @@ class TestListKeysInDirectory:
 
         scan_calls = []
 
-        async def _scan_iter(match=None):
+        async def _scan_iter(match=None, count=None):
             scan_calls.append(match)
             return
             yield  # noqa: E501
@@ -502,7 +548,7 @@ class TestListKeysInDirectory:
     async def test_redis_error_raises(self):
         store = _make_store()
 
-        async def _scan_iter(match=None):
+        async def _scan_iter(match=None, count=None):
             raise Exception("fail")
             yield  # noqa: E501
 
@@ -923,7 +969,7 @@ class TestListKeysInDirectoryBytes:
         """Bytes keys are properly decoded in list_keys_in_directory."""
         store = _make_store()
 
-        async def _scan_iter(match=None):
+        async def _scan_iter(match=None, count=None):
             for key in [b"pipeshub:kv:dir/key1", b"pipeshub:kv:dir/key2"]:
                 yield key
 
@@ -936,7 +982,7 @@ class TestListKeysInDirectoryBytes:
         """String keys (non-bytes) are handled in list_keys_in_directory."""
         store = _make_store()
 
-        async def _scan_iter(match=None):
+        async def _scan_iter(match=None, count=None):
             for key in ["pipeshub:kv:dir/key1"]:
                 yield key
 
@@ -1315,11 +1361,50 @@ class TestPubsubUsesADedicatedProviderConnection:
         pubsub_client.aclose.assert_awaited()
 
 
+class TestAReconnectedSubscriptionResyncsThisProcess:
+    """Messages published while no connection is subscribed are lost, so each subscribe after the first tells
+    this process's callback to drop everything; it does not publish, which would flush every other process too."""
+
+    @pytest.mark.asyncio
+    async def test_each_resubscribe_after_the_first_calls_back_clear_all_and_publishes_nothing(self) -> None:
+        store = _make_store()
+        connections = iter([
+            [{"type": "subscribe", "data": 1}, {"type": "message", "data": b"k1"}, ConnectionError("lost")],
+            [{"type": "subscribe", "data": 1}, {"type": "message", "data": b"k2"}, ConnectionError("lost")],
+            [{"type": "subscribe", "data": 1}, None],
+        ])
+
+        def make_pubsub() -> AsyncMock:
+            events = next(connections)
+            pubsub = AsyncMock()
+
+            async def _listen() -> AsyncIterator[dict]:
+                for event in events:
+                    if event is None:
+                        store._is_closing = True
+                        return
+                    if isinstance(event, Exception):
+                        raise event
+                    yield event
+
+            pubsub.listen = _listen
+            return pubsub
+
+        store._mock_client.pubsub = MagicMock(side_effect=make_pubsub)
+        seen: list[str] = []
+        with patch("app.config.providers.redis.redis_store.asyncio.sleep", new_callable=AsyncMock):
+            task = await store.subscribe_cache_invalidation(seen.append)
+            await asyncio.wait_for(task, timeout=2)
+
+        assert seen == ["k1", "__CLEAR_ALL__", "k2", "__CLEAR_ALL__"]
+        store._mock_client.publish.assert_not_called()
+
+
 # ============================================================================
 # Failures are raised, not logged: the caller that handles one logs it once
 # ============================================================================
 
-async def _scan_fails(match: str | None = None) -> AsyncIterator[bytes]:
+async def _scan_fails(match: str | None = None, count: int | None = None) -> AsyncIterator[bytes]:
     raise OSError("Error 111 connecting")
     yield b""  # unreachable; makes this an async generator
 

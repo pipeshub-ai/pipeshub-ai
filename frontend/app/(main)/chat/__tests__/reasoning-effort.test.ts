@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createElement } from 'react';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 
 // `runtime.ts` transitively pulls in several API modules that ultimately
 // import `lib/store/auth-store.ts`, which eagerly hydrates itself from
@@ -408,6 +408,47 @@ describe('streamRegenerateForSlot — reasoningEffort forwarding', () => {
     expect((await regenerate(null)).agentStreamTools).toEqual(['jira.search_issues']);
   });
 
+  it("asks a project's question again with the actions left on in the project, not the assistant's own pick", async () => {
+    registerModel(ASSISTANT_CTX, { isReasoning: false });
+    useChatStore.setState({
+      universalAgentStreamTools: ['x:other.tool'],
+      projectScope: { projectId: 'p1' } as never,
+    });
+    try {
+      for (const [picked, sent] of [[[], []], [['i1:slack.read'], ['slack.read']]]) {
+        useChatStore.setState({ projectStreamTools: picked });
+        expect((await regenerate(null)).agentStreamTools).toEqual(sent);
+      }
+      useChatStore.setState({ projectStreamTools: null });
+      expect(await regenerate(null)).not.toHaveProperty('agentStreamTools');
+    } finally {
+      useChatStore.setState({ projectScope: null, projectStreamTools: null, universalAgentStreamTools: null });
+    }
+  });
+
+  it.each(['assistant', 'agent'])('keeps the tools picked in an %s chat that is left while the models load', async (kind) => {
+    const { apiClient } = await import('@/lib/api');
+    const send = kind === 'agent' ? 'streamAgentRegenerate' : 'streamRegenerate';
+    const asked = vi.spyOn(ChatApi, send).mockResolvedValue(undefined);
+    const slotId = regenSlot(kind === 'agent' ? 'agent-1' : null);
+    if (kind === 'assistant') useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+    useChatStore.setState({ projectScope: { projectId: 'p1' } as never, projectStreamTools: [], agentStreamTools: [] });
+    vi.mocked(apiClient.get).mockImplementation(async () => {
+      useChatStore.getState().setProjectScope(null);
+      useChatStore.getState().hydrateAgentChatResources(null);
+      throw new Error('models down');
+    });
+    try {
+      await streamRegenerateForSlot(slotId, 'a1', null);
+      expect(useChatStore.getState()).toMatchObject({ projectStreamTools: null, agentStreamTools: null });
+      expect(asked.mock.calls[0].at(-1)).toMatchObject(kind === 'agent' ? { tools: [] } : { agentStreamTools: [] });
+    } finally {
+      vi.mocked(apiClient.get).mockReset();
+      asked.mockRestore();
+      useChatStore.setState({ projectScope: null, projectStreamTools: null, agentStreamTools: null });
+    }
+  });
+
   it('leaves answers out of an ordinary regenerate', async () => {
     registerModel(ASSISTANT_CTX, { isReasoning: false });
     expect(await regenerate(null)).not.toHaveProperty('answers');
@@ -512,22 +553,51 @@ describe('reasoning effort picker', () => {
   it("marks the default level when nothing is picked and says it is the model's own", () => {
     renderPicker({ value: null, modelDefault: 'medium' });
     expect(screen.getByRole('radio', { name: 'Medium' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('radio', { name: 'High' }).getAttribute('aria-checked')).toBe('false');
     expect(screen.getByText("Defaults to Medium, this model's own default, when not set.")).toBeTruthy();
   });
 
-  it('marks the pick over the default and says how to clear it', () => {
+  it('marks the pick over the default, says how to clear it, and a press on it passes the level on', () => {
     const onSelect = renderPicker({ value: 'high', modelDefault: 'medium' });
     expect(screen.getByRole('radio', { name: 'High' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getByRole('radio', { name: 'Medium' }).getAttribute('aria-checked')).toBe('false');
     expect(screen.getByText('Click again to use the default.')).toBeTruthy();
     fireEvent.click(screen.getByRole('radio', { name: 'High' }));
     expect(onSelect).toHaveBeenCalledWith('high');
+    fireEvent.click(screen.getByRole('radio', { name: 'Low' }));
+    expect(onSelect).toHaveBeenLastCalledWith('low');
   });
 
-  it("marks the agent's default over the model's", () => {
+  it("marks the agent's default over the model's, and High with neither", () => {
     renderPicker({ value: null, agentDefault: 'low', modelDefault: 'max' });
     expect(screen.getByRole('radio', { name: 'Low' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getByText('Defaults to Low when not set.')).toBeTruthy();
+    cleanup();
+    renderPicker({ value: null });
+    expect(screen.getByRole('radio', { name: 'High' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('Defaults to High when not set.')).toBeTruthy();
+  });
+
+  it('is one radio group with one Tab stop; an arrow key picks the next effort and moves focus to it', () => {
+    const onSelect = renderPicker({ value: null });
+    expect(screen.getByRole('radiogroup', { name: 'Reasoning effort' })).toBeTruthy();
+    const radios = screen.getAllByRole('radio');
+    expect(radios.map((r) => r.textContent)).toEqual(['Low', 'Medium', 'High', 'Max']);
+    const high = screen.getByRole('radio', { name: 'High' });
+    expect(radios.filter((r) => r.getAttribute('tabindex') === '0')).toEqual([high]);
+    high.focus();
+    fireEvent.keyDown(high, { key: 'ArrowRight' });
+    expect(onSelect).toHaveBeenCalledWith('max');
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Max' }));
+  });
+
+  it('is a segmented control, not a slider', () => {
+    renderPicker({ value: null });
+    expect(screen.queryByRole('slider')).toBeNull();
+    for (const radio of screen.getAllByRole('radio')) {
+      expect(radio.tagName).toBe('BUTTON');
+      expect(radio.className).toContain('segmented-tab');
+    }
   });
 });
 

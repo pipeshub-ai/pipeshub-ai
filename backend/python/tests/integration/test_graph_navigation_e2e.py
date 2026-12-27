@@ -236,7 +236,7 @@ class SeededGraphProvider:
                 return _node_to_record(node)
         return None
 
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False):
+    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, **_: object):
         return {"_key": self._user_key}
 
     async def get_record_by_id(self, record_id: str, transaction: str | None = None):
@@ -693,10 +693,10 @@ class TestNavigateTimeFiltering:
     async def test_invalid_date_returns_error_and_does_not_navigate(self, state, provider):
         with _patch_kh_service():
             tool = KnowledgeGraph(state=state)
-            success, text = await tool.navigate(node_id="rec-epic", created_after="not-a-date")
+            out = await tool.navigate(node_id="rec-epic", created_after="not-a-date")
 
-        assert not success
-        assert "ISO 8601" in text
+        assert not out.success and out.error_code == "invalid_call"
+        assert "ISO 8601" in (out.error or "")
 
 
 class TestPagination:

@@ -20,13 +20,37 @@ class WebResult:
 
 
 @dataclass(frozen=True)
+class WebImage:
+    """An image a fetched page shows: its absolute http(s) address, not its bytes."""
+
+    url: str
+    alt: str = ""
+
+
+@dataclass(frozen=True)
+class LoadedImage:
+    """An image's bytes as a ``data:`` URI, and where they were read (as ``WebPage``'s)."""
+
+    data_uri: str
+    hosts: tuple[str, ...] = ()
+    addresses: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class WebPage:
-    """The readable text of one fetched page."""
+    """The readable text of one fetched page, and the images it shows in reading order."""
 
     url: str  # after redirects
     title: str
     blocks: tuple[TextBlock, ...]
     fetched_by: str
+    images: tuple[WebImage, ...] = ()
+    # False when the reader cannot tell where it landed: ``url`` is then no evidence of it.
+    landed: bool = True
+    # The addresses the page was read from, redirects included; empty when they are not known.
+    addresses: tuple[str, ...] = ()
+    # The hosts asked on the way, redirects included.
+    hosts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

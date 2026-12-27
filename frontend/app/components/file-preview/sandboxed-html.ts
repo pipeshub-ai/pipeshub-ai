@@ -49,7 +49,9 @@ export function sanitizePreviewHtml(rawHtml: string, { rich = false }: SanitizeO
 
 /**
  * The only script allowed in the frame. It takes the active citation from the
- * parent and reports highlight clicks; every message field is checked.
+ * parent and reports highlight clicks; every message field is checked. The
+ * page's own policy names its hash too (PREVIEW_BRIDGE_SCRIPT_HASH in the Node
+ * API's security-headers.ts), so a change here changes that hash.
  */
 const BRIDGE_SCRIPT = `(function () {
   var ACTIVE = 'ph-highlight-active';
@@ -62,7 +64,9 @@ const BRIDGE_SCRIPT = `(function () {
     var matches = document.getElementsByClassName('highlight-' + id);
     if (!matches.length) return;
     matches[0].classList.add(ACTIVE);
-    matches[0].scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    // Instant: the frame is told the active citation more than once as it loads, and in Chromium a smooth scroll
+    // started while another runs can end hundreds of lines past the highlight.
+    matches[0].scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
   }
   window.addEventListener('message', function (event) {
     if (event.source !== window.parent) return;

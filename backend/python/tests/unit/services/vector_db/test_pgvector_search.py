@@ -3,13 +3,29 @@
 from __future__ import annotations
 
 import dataclasses
+import logging
+import re
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
+from app.core.db import (
+    ConnectionLost,
+    DbError,
+    DbTimeout,
+    PoolTimeout,
+    TooManyConnections,
+)
 from app.services.vector_db.pgvector import dense, fusion, validate
 from app.services.vector_db.pgvector.errors import PgVectorError
 from app.services.vector_db.pgvector.tuning import Tuning
 from app.services.vector_db.pgvector.visibility import Scope
+from tests.support.eventually import done_without_waiting
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable
+    from contextlib import AbstractAsyncContextManager
 
 T = Tuning()
 N = T.n_e0
@@ -324,7 +340,7 @@ def test_every_statement_of_the_dense_path_pins_the_org_the_collection_and_the_s
     for sql in (validate._BOUNDS, validate._NEXT):
         assert "p.org_id = $1 AND p.collection_id = $2 AND p.space_id = $3" in sql
     assert "m.org_id = $1" in dense.exact_sql(query()) and "m.collection_id = $2" in dense.exact_sql(query())     # the membership probe too
-    for sql in (validate._LOAD, validate._SAVE, validate._FAIL):
+    for sql in (validate._LOAD, validate._SAVE, validate._CLAIM):
         assert "org_id" in sql and "$1" in sql
 
 
@@ -384,10 +400,14 @@ def test_the_statements_the_search_builds_from_parts_are_exactly_these() -> None
         for fn, count in _built_statements(path.read_text()).items():
             found[(path.name, fn)] = count
     # the four statements of the dense path, and the fragments they and the filters are made of (membership probes and the payload
-    # conditions and the scope filter's condition in its two forms, admitting and deferring: fixed text, every value a ``$n``)
-    assert found == {("dense.py", "exact_sql"): 1, ("dense.py", "index_sql"): 1, ("dense.py", "bounded_sql"): 1, ("dense.py", "count_sql"): 1,
-                     ("lexical.py", "lexical_sql"): 1, ("scope_filter.py", "predicate"): 2, ("sql_filters.py", "_match"): 2,
-                     ("visibility.py", "candidates"): 1, ("visibility.py", "probe"): 1}, found
+    # conditions and the scope filter's condition in its two forms, admitting and deferring, and the range on a ranged column with its
+    # payload probe for rows the column predates: fixed text, every column from a constant map, every value a ``$n``)
+    assert found == {("dense.py", "exact_sql"): 1, ("dense.py", "index_sql"): 1, ("dense.py", "bounded_sql"): 1, ("dense.py", "count_sql"): 4,
+                     ("lexical.py", "lexical_sql"): 1, ("scope_filter.py", "predicate"): 2, ("sql_filters.py", "_match"): 3,
+                     ("sql_filters.py", "_range"): 1,
+                     ("visibility.py", "admitted"): 1, ("visibility.py", "probe"): 1,
+                     # the record index writer's statements, each its table's constant name and fixed text
+                     ("record_index.py", "<module>"): 8}, found
 
 
 @pytest.mark.asyncio
@@ -436,12 +456,79 @@ async def test_a_check_stops_taking_samples_after_its_deadline_and_never_sets_th
             assert opts["timeout_ms"] == 60_000                      # per statement, and never above the org's limit
             return await fn(Tx())
 
+        def uow(self, **opts: object) -> AbstractAsyncContextManager[Tx]:
+            from contextlib import asynccontextmanager
+
+            @asynccontextmanager
+            async def one() -> AsyncIterator[Tx]:
+                assert opts["timeout_ms"] == 60_000                  # per statement, and never above the org's limit
+                yield Tx()
+
+            return one()
+
     assert await validate.bit_recall(Db(), T, ORG, 1, 1, 8, "cosine", samples=5) is None          # no exact neighbours: no verdict, 5 samples read
     assert sum("check_next" in s for s in seen) == 5 and not any("statement_timeout" in s for s in seen)
     seen.clear()
     monkeypatch.setattr(validate, "CHECK_DEADLINE_S", -1)
     await validate.bit_recall(Db(), T, ORG, 1, 1, 8, "cosine", samples=50)
     assert not any("check_next" in s for s in seen)                                                   # the deadline had passed: no sample started
+
+
+@pytest.mark.asyncio
+async def test_a_check_runs_once_and_its_deadline_starts_before_its_setup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The claim's lease covers one attempt: a conflict ends the check (no re-run of its scans), and time spent on the pool, the slot
+    and the bounds counts against the deadline."""
+    from contextlib import asynccontextmanager
+
+    from app.core.db import KernelDB, SerializationConflict
+
+    clock = [0.0]
+    monkeypatch.setattr(validate, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    seen: list[str] = []
+
+    class Tx:
+        def __init__(self, conflict: bool) -> None:
+            self.conflict = conflict
+
+        async def fetchval(self, sql: str, *args: object) -> int:
+            if self.conflict:
+                raise SerializationConflict("could not serialize access")
+            return 1
+
+        async def fetchrow(self, sql: str, *args: object) -> object:
+            seen.append(sql)
+            if "min(" in sql:
+                clock[0] += validate.CHECK_DEADLINE_S + 1                      # a slow bounds read
+                return (1, 100)
+            return {"point_sk": 1, "v": "[1]"}
+
+        async def fetch(self, sql: str, *args: object) -> list:
+            return []
+
+    class Db:
+        def __init__(self, conflict: bool = False) -> None:
+            self.conflict, self.attempts = conflict, 0
+
+        @asynccontextmanager
+        async def uow(self, **opts: object) -> AsyncIterator[Tx]:
+            assert opts["timeout_ms"] == validate.CHECK_STATEMENT_MS
+            self.attempts += 1
+            yield Tx(self.conflict)
+
+        async def run(self, fn, **opts: object) -> object:
+            return await KernelDB.run(self, fn, **opts)                      # the runtime's own re-run on a conflict
+
+    db = Db(conflict=True)
+    with pytest.raises(SerializationConflict):
+        await validate.bit_recall(db, T, ORG, 1, 1, 8, "cosine", samples=5)
+    assert db.attempts == 1                                                  # not re-run past the claim's lease
+    assert await validate.bit_recall(Db(), T, ORG, 1, 1, 8, "cosine", samples=5) is None
+    assert not any("check_next" in s for s in seen)                          # the bounds read used up the deadline: no sample started
+    assert validate.CHECK_LEASE_S >= validate.CHECK_DEADLINE_S + 4 * validate.CHECK_STATEMENT_MS / 1000      # and the save's statement
+    db = Db(conflict=True)
+    with pytest.raises(SerializationConflict):
+        await validate.save(db, ORG, 1, 0.99, 5)
+    assert db.attempts == 1                                                  # the save is one attempt too: inside the lease
 
 
 @pytest.mark.asyncio
@@ -469,9 +556,117 @@ async def test_connector_checks_that_miss_together_share_one_read() -> None:
     sizer = dense.Sizer(Db(), T)
     with org_context.bind(org_context.OrgContext(ORG, None, "service", "t", "-")):
         got = await asyncio.gather(*[sizer.connectors(ORG, 1) for _ in range(8)])
-        assert all(g == frozenset({"c1"}) for g in got) and len(reads_made) == 1
-        await sizer.connectors(ORG, 1)
+        assert got == [None] * 8 and len(reads_made) == 1                             # the arms apply while the one check runs
+        await asyncio.sleep(0.1)
+        assert await sizer.connectors(ORG, 1) == frozenset({"c1"})
         assert len(reads_made) == 1                                                   # and the answer is reused for its ttl
+
+
+@pytest.mark.asyncio
+async def test_the_unconnected_points_scan_runs_only_for_a_user_who_reads_every_connector() -> None:
+    """The scan of the org's points (22 s at 10 M points, so it always ran out of its budget) ran for every user with a connector arm, though
+    only a user who reads every connector can have the arms dropped."""
+    import asyncio
+
+    from app.core import org_context
+
+    asked: list[str] = []
+
+    class Db:
+        async def run(self, fn, **opts: object) -> object:
+            class Tx:
+                async def fetch(self, sql: str, *a: object) -> list:
+                    asked.append("list")
+                    return [{"member_id": "c1"}, {"member_id": "c2"}]
+
+                async def fetchval(self, sql: str, *a: object) -> object:
+                    asked.append("scan" if "unconnected" in sql else "budget")
+                    return False
+
+            return await fn(Tx())
+
+    for apps, scanned, found in ((["c1"], False, None), (["c1", "c2", "c9"], True, frozenset({"c1", "c2"}))):
+        asked.clear()
+        sizer = dense.Sizer(Db(), T)
+        with org_context.bind(org_context.OrgContext(ORG, None, "service", "t", "-")):
+            assert await sizer.connectors(ORG, 1, apps) is None
+            await asyncio.wait_for(asyncio.gather(*sizer._connectors_inflight.values()), 10)
+            assert ("scan" in asked) is scanned and await sizer.connectors(ORG, 1, apps) == found
+
+
+class _SlowPoolDb:
+    """A unit of work like the kernel's: it first waits ``wait_s`` for a pooled connection, and a caller's ``timeout_ms`` covers that wait
+    and the statements together (a wait longer than it is a timeout). The checked org has one connector and no unconnected point."""
+
+    def __init__(self, wait_s: float, *, fail: Exception | None = None) -> None:
+        self.wait_s, self.fail, self.runs, self.budgets, self.waited = wait_s, fail, 0, [], 0
+
+    async def run(self, fn, **opts: object) -> object:
+        import asyncio
+
+        from app.core.db import DbTimeout
+
+        self.runs += 1
+        await asyncio.sleep(self.wait_s)
+        self.waited += 1
+        timeout_ms = opts.get("timeout_ms")
+        if timeout_ms is not None and self.wait_s * 1000 >= timeout_ms:
+            raise DbTimeout("the statement ran out of the budget the pool wait used up")
+        if self.fail is not None:
+            raise self.fail
+        budgets = self.budgets
+
+        class Tx:
+            async def fetch(self, sql: str, *a: object) -> list:
+                return [{"member_id": "c1"}]
+
+            async def fetchval(self, sql: str, *a: object) -> object:
+                if "statement_timeout" in sql:
+                    budgets.append(a)
+                    return None
+                return False
+
+        return await fn(Tx())
+
+
+@pytest.mark.asyncio
+async def test_a_search_never_waits_for_the_connector_check_and_a_slow_pool_does_not_make_it_fail() -> None:
+    """Under load the wait for a pooled connection used up the check's whole budget, so it failed and the arms stayed on for
+    ``connector_fail_ttl_s``. The check now runs beside the searches, and its budget is the statements' own."""
+    import asyncio
+
+    from app.core import org_context
+
+    db = _SlowPoolDb(0.3)                                                             # longer than connector_check_ms (150 ms by default)
+    sizer = dense.Sizer(db, dataclasses.replace(T, connector_check_ms=150))
+    with org_context.bind(org_context.OrgContext(ORG, None, "service", "t", "-")):
+        assert done_without_waiting(sizer.connectors(ORG, 1)) is None                 # the search goes on with the arms
+        await asyncio.wait_for(asyncio.gather(*sizer._connectors_inflight.values()), 10)
+        assert await sizer.connectors(ORG, 1) == frozenset({"c1"})                     # the check finished despite the wait
+        assert db.runs == 1 and db.budgets == [(150,)]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_connector_check_keeps_the_arms_and_only_a_statement_timeout_waits_the_long_back_off() -> None:
+    import asyncio
+
+    from app.core import org_context
+    from app.core.db import ConnectionLost, DbTimeout, PoolTimeout
+
+    t = dataclasses.replace(T, connector_ttl_s=0.0, connector_fail_ttl_s=300.0)
+    # a connection the server dropped (a restart, a failover) says nothing about the org's size either: asked again soon, as a busy pool is
+    for fail, again in ((PoolTimeout("no pooled connection"), True), (ConnectionLost("connection was closed in the middle of operation", retry_safe=True), True),
+                        (DbTimeout("canceling statement due to statement timeout"), False)):
+        db = _SlowPoolDb(0.0, fail=fail)
+        sizer = dense.Sizer(db, t)
+        with org_context.bind(org_context.OrgContext(ORG, None, "service", "t", "-")):
+            assert await sizer.connectors(ORG, 1) is None
+            await asyncio.wait_for(asyncio.gather(*sizer._connectors_inflight.values()), 10)     # the first check has finished
+            assert await sizer.connectors(ORG, 1) is None                              # fails closed: the arms stay on
+            # a busy pool or a lost connection is asked again soon (a second check runs); a big org is not (none is scheduled)
+            assert bool(sizer._connectors_inflight) is again, fail
+            await asyncio.wait_for(asyncio.gather(*sizer._connectors_inflight.values()), 10)
+            assert db.runs == (2 if again else 1), fail
 
 
 # ---- the lexical leg -------------------------------------------------------------------------------------------------------------------
@@ -563,7 +758,7 @@ async def test_a_selective_condition_pages_further_into_the_function_rows_and_sa
     assert len(rows) == 10 and len(tx.calls) == 1
 
 
-@pytest.mark.parametrize(("error", "reason"), [("DbTimeout", "timeout"), ("PoolTimeout", "timeout"), ("ConnectionLost", "error"), ("DbError", "error")])
+@pytest.mark.parametrize(("error", "reason"), [("DbTimeout", "timeout"), ("PoolTimeout", "timeout"), ("DbError", "error")])
 async def test_a_lexical_leg_that_fails_answers_nothing_and_says_why(error: str, reason: str, caplog: pytest.LogCaptureFixture) -> None:
     import logging
 
@@ -571,11 +766,200 @@ async def test_a_lexical_leg_that_fails_answers_nothing_and_says_why(error: str,
     from app.services.vector_db.models import SparseVector
     from app.services.vector_db.pgvector import lexical
 
-    exc = errors.ConnectionLost("down", retry_safe=True) if error == "ConnectionLost" else getattr(errors, error)("down")
+    exc = getattr(errors, error)("down")
     caplog.set_level(logging.WARNING)
     rows, degraded = await lexical.search(_LexDb(raises=exc), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
     assert rows == [] and degraded == reason
     assert any(r.levelno >= (logging.ERROR if reason == "error" else logging.WARNING) for r in caplog.records)
+
+
+async def test_a_lexical_leg_that_cannot_reach_the_database_fails_the_search_without_an_error_line(caplog: pytest.LogCaptureFixture) -> None:
+    from app.services.vector_db.models import SparseVector
+    from app.services.vector_db.pgvector import lexical
+
+    lost = ConnectionLost("cannot connect", retry_safe=True)
+    caplog.set_level(logging.WARNING)
+    with pytest.raises(ConnectionLost) as raised:
+        await lexical.search(_LexDb(raises=lost), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
+    assert raised.value is lost and not caplog.records      # the search retry answers it as unavailable; no traceback here
+
+
+class _ScriptedDb:
+    """``run`` raises the next scripted error: the sizing read first, then the bounded degraded read."""
+
+    def __init__(self, *errors: Exception) -> None:
+        self.errors = list(errors)
+
+    async def run(self, fn: object, **_: object) -> object:
+        raise self.errors.pop(0)
+
+
+async def test_the_wait_for_a_connection_is_not_charged_to_a_legs_statement_budget() -> None:
+    """Charged to it, a busy process sent most legs to the degraded path, which needs a connection too."""
+    from app.core import org_context
+    from app.services.vector_db.models import SparseVector
+    from app.services.vector_db.pgvector import lexical
+    from app.services.vector_db.pgvector.tuning import POOL_WAIT_MS
+
+    asked: list[tuple[object, object]] = []
+
+    class Db:
+        async def run(self, fn: object, **opts: object) -> object:
+            asked.append((opts["timeout_ms"], opts["pool_wait_ms"]))
+            raise PoolTimeout("busy")
+
+    with org_context.bind(org_context.OrgContext(ORG, None, "service", "t", "-")):
+        await dense.search(Db(), dense.Sizer(Db(), T), query(), T)
+        await lexical.search(Db(), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
+    assert asked == [(T.e0_timeout_ms * 3, POOL_WAIT_MS), (T.degraded_timeout_ms, POOL_WAIT_MS), (T.h_timeout_ms(20), POOL_WAIT_MS)]
+
+
+def _lost() -> ConnectionLost:
+    return ConnectionLost("cannot connect", retry_safe=True)
+
+
+@pytest.mark.parametrize("first", [None, PoolTimeout("busy")], ids=["sizing-read", "degraded-read"])
+async def test_a_dense_leg_that_cannot_reach_the_database_fails_instead_of_answering_an_empty_degraded_leg(first) -> None:
+    db = _ScriptedDb(*([first] if first else []), _lost())
+    with pytest.raises(ConnectionLost):
+        await dense.search(db, dense.Sizer(db, T), query(), T)
+
+
+async def test_a_dense_leg_that_hits_another_database_failure_still_answers_an_empty_overload_leg() -> None:
+    db = _ScriptedDb(PoolTimeout("busy"), DbError("no slot"))
+    leg, _ = await dense.search(db, dense.Sizer(db, T), query(), T)
+    assert leg.rows == [] and leg.degraded == "overload"
+
+
+def _rows(n: int) -> list[tuple[int, str]]:
+    return [(i, f"p{i}") for i in range(n)]
+
+
+async def test_a_count_that_runs_out_of_its_budget_is_remembered_as_too_many_and_the_index_serves_the_filter() -> None:
+    """At 10M points a broad filter's count never fit its budget: every query spent it again, then took the degraded path, and
+    under load that path failed too and the search answered nothing."""
+    q = query()
+    db = _AnswersDb(DbTimeout("canceling statement due to statement timeout"), _rows(q.leg), _rows(q.leg))
+    sizer = dense.Sizer(db, T)
+    for _ in range(2):
+        leg, sz = await dense.search(db, sizer, q, T)
+        assert leg.degraded is None and leg.plan.tier is dense.Tier.H and leg.rows == _rows(q.leg)
+        assert sz.assumed and sz.capped and sz.tombstones > T.tombstone_hash_max      # tombstones unread: the anti-join, safe at any count
+    assert db.answers == []                                                           # one count for both queries
+
+
+async def test_a_short_index_answer_after_an_assumed_count_is_read_exactly_by_groups(monkeypatch: pytest.MonkeyPatch) -> None:
+    narrow: list[bool] = []
+    real = dense._bounded
+
+    async def spy(tx, q, t, *, narrow: bool) -> list:
+        narrow_seen.append(narrow)
+        return await real(tx, q, t, narrow=narrow)
+
+    narrow_seen = narrow
+    monkeypatch.setattr(dense, "_bounded", spy)
+
+    class _Tx:
+        async def fetch(self, sql: str, *a: object) -> list:
+            return [{"point_sk": i, "point_id": f"p{i}"} for i in range(5)]
+
+    class _Db(_AnswersDb):
+        async def run(self, fn: object, **_: object) -> object:
+            answer = self.answers.pop(0)
+            if answer is _Tx:
+                return await fn(_Tx())                                                # the exact path runs its own statement
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    db = _Db(DbTimeout("statement timeout"), _rows(2), _Tx)                           # the count, the index tier, the exact path
+    leg, _ = await dense.search(db, dense.Sizer(db, T), query(), T)
+    assert leg.rows == _rows(5) and leg.degraded == "sizing"                          # flagged: the size was never counted
+    assert db.answers == [] and narrow == [True]                                      # by groups: only the few candidates are read
+
+
+async def test_a_short_index_answer_is_kept_when_the_exact_read_cannot_run() -> None:
+    """The exact read after a short index answer ran out of time: the leg answered nothing, though the index had found rows."""
+    db = _AnswersDb(DbTimeout("statement timeout"), _rows(2), PoolTimeout("no connection"))
+    leg, _ = await dense.search(db, dense.Sizer(db, T), query(), T)
+    assert leg.rows == _rows(2) and leg.degraded == "overload"
+    db = _AnswersDb(DbTimeout("statement timeout"), _rows(2), _lost())
+    with pytest.raises(ConnectionLost):
+        await dense.search(db, dense.Sizer(db, T), query(), T)
+
+
+async def test_an_assumed_count_is_reused_for_its_ttl_even_when_the_leaf_it_keeps_is_older(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A leaf read earlier and expired since kept its old deadline, so every query of the minute ran the count again."""
+    clock = [1000.0]
+    monkeypatch.setattr(dense.time, "monotonic", lambda: clock[0])
+    q = query()
+    db = _AnswersDb((("points_o_x", 5_000_000), 10, False, 0), _rows(q.leg))         # first: counted, ten candidates
+    sizer = dense.Sizer(db, T)
+    await dense.search(db, sizer, q, T)
+    clock[0] += T.leaf_ttl_s + 1                                                      # leaf and count expired
+    db.answers = [DbTimeout("statement timeout"), _rows(q.leg), _rows(q.leg)]          # the count runs out of time once
+    for _ in range(2):
+        leg, sz = await dense.search(db, sizer, q, T)
+        assert sz.assumed and sz.own_leaf and sz.leaf_rows == 5_000_000               # the leaf keeps what was known
+    assert db.answers == []                                                           # the second query reused the assumed count
+
+
+@pytest.mark.parametrize("busy", [PoolTimeout("no connection"), DbError("other")], ids=["pool", "error"])
+async def test_a_count_that_could_not_run_is_not_remembered(busy) -> None:
+    db = _AnswersDb(busy, _rows(3), busy, _rows(3))
+    sizer = dense.Sizer(db, T)
+    for _ in range(2):
+        leg, _ = await dense.search(db, sizer, query(), T)
+        assert leg.degraded == "sizing"
+    assert db.answers == []                                                           # asked again: a busy pool says nothing about the filter
+
+
+async def test_a_pgvector_search_that_cannot_reach_the_database_ends_unavailable_after_one_retry() -> None:
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.services.vector_db.models import SearchFailureKind
+    from app.services.vector_db.pgvector.errors import classify_pg_search_error
+    from app.services.vector_db.search_retry import (
+        VectorSearchUnavailableError,
+        query_nearest_points_with_retry,
+    )
+
+    service = MagicMock()
+    service.query_nearest_points = AsyncMock(side_effect=[_lost(), _lost()])
+    service.transient_search_error = classify_pg_search_error
+    service.get_service_name = MagicMock(return_value="pgvector-f58f")
+    with patch("app.utils.retry.asyncio.sleep", new_callable=AsyncMock), pytest.raises(VectorSearchUnavailableError) as raised:
+        await query_nearest_points_with_retry(service, "records", ["req"], logger=logging.getLogger("t"))
+    assert raised.value.kind is SearchFailureKind.UNAVAILABLE and service.query_nearest_points.await_count == 2
+
+
+@pytest.mark.parametrize(("lost", "attempts", "recovers"), [
+    pytest.param(TooManyConnections(), 1, False, id="53300-full-server"),
+    pytest.param(ConnectionLost("connection lost", retry_safe=False), 2, True, id="loss-after-a-statement"),
+])
+async def test_a_full_server_gets_one_search_attempt_and_any_other_connection_loss_two(lost, attempts, recovers) -> None:
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.services.vector_db.models import SearchFailureKind
+    from app.services.vector_db.pgvector.errors import classify_pg_search_error
+    from app.services.vector_db.search_retry import (
+        VectorSearchUnavailableError,
+        query_nearest_points_with_retry,
+    )
+
+    results = [[MagicMock()]]
+    service = MagicMock()
+    service.query_nearest_points = AsyncMock(side_effect=[lost, results])
+    service.transient_search_error = classify_pg_search_error
+    service.get_service_name = MagicMock(return_value="pgvector-f58f-full")
+    with patch("app.utils.retry.asyncio.sleep", new_callable=AsyncMock):
+        if recovers:      # a read search is safe to run again, whatever retry_safe said about the unit
+            assert await query_nearest_points_with_retry(service, "records", ["req"], logger=logging.getLogger("t")) is results
+        else:             # unavailable, as the plan says, but no second attempt on a server with no slot left
+            with pytest.raises(VectorSearchUnavailableError) as raised:
+                await query_nearest_points_with_retry(service, "records", ["req"], logger=logging.getLogger("t"))
+            assert raised.value.kind is SearchFailureKind.UNAVAILABLE and raised.value.__cause__ is lost
+    assert service.query_nearest_points.await_count == attempts
 
 
 def test_a_weight_that_does_not_fit_a_32_bit_float_is_refused() -> None:
@@ -601,3 +985,104 @@ async def test_a_lexical_leg_for_a_filter_that_trusts_nothing_asks_nothing_and_i
     tx = _LexTx(5000, lambda i: False)
     rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, SparseVector([4], [1.0]), Scope(scope_filter=live), 20, T)
     assert tx.calls and degraded == "partial"
+
+
+# ---- leg latency by tier ------------------------------------------------------------------------------------------------------------------
+class _AnswersDb:
+    """``run`` answers the scripted values in order (an exception is raised): the sizing read, then the leg's read."""
+
+    def __init__(self, *answers: object) -> None:
+        self.answers = list(answers)
+
+    async def run(self, fn: object, **_: object) -> object:
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+@pytest.fixture
+def leg_seconds(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], float]:
+    from app.plugins.telemetry.backend import PrometheusBackend
+    from app.plugins.telemetry.modules import pgvector_search_metrics
+
+    backend = PrometheusBackend()
+    monkeypatch.setattr(pgvector_search_metrics, "LEG_SECONDS", backend.histogram("t_leg_seconds", "t", ["tier", "leg_band"], (0.1, 1.0)))
+
+    def count(tier: str) -> float:
+        line = f't_leg_seconds_count{{leg_band="40",tier="{tier}"}} '
+        return next((float(x.split()[-1]) for x in backend.serialize().splitlines() if x.startswith(line)), 0.0)
+
+    return count
+
+
+async def test_a_dense_leg_is_timed_under_the_tier_that_answered_it(leg_seconds) -> None:
+    db = _AnswersDb((None, 10, False, 0), [(1, "p1")])          # ten candidates: the exact tier
+    leg, _ = await dense.search(db, dense.Sizer(db, T), query(), T)
+    assert leg.plan.tier is dense.Tier.E0 and leg.rows == [(1, "p1")]
+    assert (leg_seconds("e0"), leg_seconds("degraded")) == (1, 0)
+
+
+@pytest.mark.parametrize("answers", [
+    pytest.param((DbError("sizing"), []), id="sizing-failed"),
+    pytest.param(((None, 10, False, 0), DbTimeout("busy"), []), id="tier-timed-out"),
+    pytest.param(((None, 10, False, 0), DbTimeout("busy"), DbError("no slot")), id="overload"),
+])
+async def test_a_degraded_dense_leg_is_timed_as_degraded_not_under_its_tier(leg_seconds, answers) -> None:
+    db = _AnswersDb(*answers)
+    leg, _ = await dense.search(db, dense.Sizer(db, T), query(), T)
+    assert leg.degraded in ("sizing", "timeout", "overload")
+    assert (leg_seconds("degraded"), leg_seconds("e0")) == (1, 0)
+
+
+async def test_a_lexical_leg_is_timed_whether_it_answers_or_runs_out_of_time(leg_seconds) -> None:
+    from app.services.vector_db.models import SparseVector
+    from app.services.vector_db.pgvector import lexical
+
+    await lexical.search(_LexDb(_LexTx(5, lambda i: True)), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
+    await lexical.search(_LexDb(raises=DbTimeout("busy")), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
+    nothing = dataclasses.replace(Scope(), scope_filter=SimpleNamespace(matches_nothing=True))
+    db = _LexDb(raises=AssertionError("a scope that matches nothing asks the database nothing"))
+    assert await lexical.search(db, ORG, 7, SparseVector([4], [1.0]), nothing, 20, T) == ([], None)
+    with pytest.raises(ConnectionLost):
+        await lexical.search(_LexDb(raises=_lost()), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
+    assert leg_seconds("lexical") == 4 and db.opts == []
+
+
+class _SettingsTx:
+    """Records each statement of a unit of work, in order."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, tuple[object, ...]]] = []
+
+    async def fetchval(self, sql: str, *args: object) -> None:
+        self.sent.append((sql, args))
+
+    async def fetch(self, sql: str, *args: object) -> list:
+        self.sent.append((sql, args))
+        return []
+
+
+@pytest.mark.parametrize("tier", [dense.Tier.H, dense.Tier.H_DEEP])
+async def test_every_vector_index_statement_sets_its_own_hnsw_scan_settings_first(tier) -> None:
+    # The server's defaults differ between pgvector versions (1.0 turned iterative scans on for HNSW), so each setting an HNSW scan
+    # reads is set for the statement's own transaction, before it: the answer is the same on every version.
+    tx, r = _SettingsTx(), 600
+    q = dense.Query("a" * 24, 1, 1, 8, "cosine", "[1]", Scope(), 10)
+    await dense._run(tx, q, dense.Plan(tier, r, 1_000, None, "own_leaf"), T)
+    (settings, args), (statement, _) = tx.sent
+    assert "pipeshub:pgvector.dense_index" in statement
+    sent = {name: args[int(v[1:]) - 1] if v.startswith("$") else v.strip("'")
+            for name, v in re.findall(r"set_config\('([\w.]+)', (\$\d+|'[^']*'), true\)", settings)}
+    assert settings.count("set_config(") == len(sent)                    # every one local to the transaction
+    mb, mult = T.scan_memory()
+    assert sent == {"hnsw.ef_search": str(min(r, T.ef_cap)), "hnsw.iterative_scan": "relaxed_order", "hnsw.max_scan_tuples": str(max(200_000, 2 * r)),
+                    "hnsw.scan_mem_multiplier": str(mult), "work_mem": f"{mb}MB"}
+
+
+def test_the_exact_statements_never_take_the_vector_index() -> None:
+    # Only the index tier reads the HNSW index (with its settings above); the exact and degraded paths order by a distance the index
+    # cannot serve, so what the server's defaults say about index scans never reaches them.
+    q = dense.Query("a" * 24, 1, 1, 8, "cosine", "[1]", Scope(["c"], [], [], []), 10)
+    for sql in (dense.exact_sql(q), dense.bounded_sql(q, narrow=True), dense.bounded_sql(q, narrow=False)):
+        assert re.search(r"ORDER BY \([^)]*OPERATOR\(ext\.<=>\)[^)]*\) \+ 0", sql), sql

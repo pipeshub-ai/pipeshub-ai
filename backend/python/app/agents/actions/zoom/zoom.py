@@ -17,6 +17,7 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
@@ -24,6 +25,7 @@ from app.connectors.core.registry.types import DocumentationLink
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.zoom.zoom import ZoomClient, ZoomResponse
 from app.sources.external.zoom.zoom import ZoomDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +185,7 @@ _STRIP_FIELDS = {"global_dial_in_numbers", "global_dial_in_countries", "dial_in_
 # Toolset registration
 # ---------------------------------------------------------------------------
 
-@ToolsetBuilder("Zoom")\
+@ToolsetBuilder("Zoom", provider=ToolProvider.CONNECTOR)\
     .in_group("Video & Meetings")\
     .with_description("Zoom integration for meetings, webinars, and collaboration")\
     .with_category(ToolsetCategory.APP)\
@@ -329,7 +331,7 @@ class Zoom:
             response = await self.client.http.execute(request)  # type: ignore[reportUnknownMemberType]
             return response.text() if hasattr(response, "text") else str(response)
         except Exception as e:
-            logger.error("Error downloading transcript VTT: %s", e)
+            logger.error("Error downloading transcript VTT: %s", error_text(e))
             return None
 
     @staticmethod
@@ -395,7 +397,7 @@ class Zoom:
         parameters=[
             ToolParameter(name="user_id", type=ParameterType.STRING, description="Zoom user ID or email. Use 'me' for the authenticated user.", required=False, default="me"),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_my_profile(self, user_id: str = "me") -> Tuple[bool, str]:
         """Get Zoom user profile."""
@@ -404,7 +406,7 @@ class Zoom:
             response = await self.client.user(userId=user_id)
             return self._handle_response(response, "User profile fetched successfully")
         except Exception as e:
-            logger.error("Error fetching user profile: %s", e)
+            logger.error("Error fetching user profile: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -424,7 +426,7 @@ class Zoom:
             ToolParameter(name="top", type=ParameterType.INTEGER, description="Maximum number of meetings to return.", required=False, default=10),
             ToolParameter(name="search", type=ParameterType.STRING, description="Search keyword to filter meetings by topic/name.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def list_meetings(
         self,
@@ -582,7 +584,7 @@ class Zoom:
             })
 
         except Exception as e:
-            logger.error("Error listing meetings in range: %s", e)
+            logger.error("Error listing meetings in range: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -593,7 +595,7 @@ class Zoom:
             ToolParameter(name="meeting_id", type=ParameterType.STRING, description="Zoom meeting ID.", required=True),
             ToolParameter(name="occurrence_id", type=ParameterType.STRING, description="Occurrence ID for recurring meetings.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_meeting(
         self,
@@ -609,7 +611,7 @@ class Zoom:
             )
             return self._handle_response(response, "Meeting fetched successfully")
         except Exception as e:
-            logger.error("Error getting meeting: %s", e)
+            logger.error("Error getting meeting: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -634,7 +636,7 @@ class Zoom:
             ToolParameter(name="invitees", type=ParameterType.ARRAY, description="List of email addresses to invite to the meeting.", required=False, items={"type": "string"}),
             ToolParameter(name="recurrence", type=ParameterType.OBJECT, description="Recurrence configuration for type 8 meetings.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_meeting(
         self,
@@ -676,7 +678,7 @@ class Zoom:
             response = await self.client.meeting_create(userId=user_id, body=body)
             return self._handle_response(response, "Meeting created successfully")
         except Exception as e:
-            logger.error("Error creating meeting: %s", e)
+            logger.error("Error creating meeting: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -701,7 +703,7 @@ class Zoom:
             ToolParameter(name="invitees", type=ParameterType.ARRAY, description="List of email addresses to invite to the meeting.", required=False, items={"type": "string"}),
             ToolParameter(name="recurrence", type=ParameterType.OBJECT, description="New recurrence configuration. Only set to change the recurrence pattern of the entire series.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def update_meeting(
         self,
@@ -749,7 +751,7 @@ class Zoom:
             )
             return self._handle_response(response, "Meeting updated successfully")
         except Exception as e:
-            logger.error("Error updating meeting: %s", e)
+            logger.error("Error updating meeting: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -764,7 +766,7 @@ class Zoom:
             ToolParameter(name="occurrence_id", type=ParameterType.STRING, description="To delete a single occurrence of a recurring meeting, provide the occurrence_id. To delete the entire series, leave this blank.", required=False),
             ToolParameter(name="cancel_meeting_reminder", type=ParameterType.BOOLEAN, description="Send cancellation email to registrants.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="destructive")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="destructive"), Tag(key="effect", value="write")],
     )
     async def delete_meeting(
         self,
@@ -782,7 +784,7 @@ class Zoom:
             )
             return self._handle_response(response, "Meeting deleted successfully")
         except Exception as e:
-            logger.error("Error deleting meeting: %s", e)
+            logger.error("Error deleting meeting: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -792,7 +794,7 @@ class Zoom:
         parameters=[
             ToolParameter(name="user_id", type=ParameterType.STRING, description="Zoom user ID or email. Use 'me' for the authenticated user.", required=False, default="me"),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def list_upcoming_meetings(self, user_id: str = "me") -> Tuple[bool, str]:
         """List upcoming meetings for a user."""
@@ -801,7 +803,7 @@ class Zoom:
             response = await self.client.list_upcoming_meeting(userId=user_id)
             return self._handle_response(response, "Upcoming meetings listed successfully")
         except Exception as e:
-            logger.error("Error listing upcoming meetings: %s", e)
+            logger.error("Error listing upcoming meetings: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -811,7 +813,7 @@ class Zoom:
         parameters=[
             ToolParameter(name="meeting_id", type=ParameterType.STRING, description="Zoom meeting ID.", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_meeting_invitation(self, meeting_id: str) -> Tuple[bool, str]:
         """Get meeting invitation text."""
@@ -820,7 +822,7 @@ class Zoom:
             response = await self.client.meeting_invitation(meetingId=meeting_id)
             return self._handle_response(response, "Meeting invitation fetched successfully")
         except Exception as e:
-            logger.error("Error getting meeting invitation: %s", e)
+            logger.error("Error getting meeting invitation: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -836,7 +838,7 @@ class Zoom:
             ToolParameter(name="to_", type=ParameterType.STRING, description="Range end in ISO 8601 UTC (e.g. '2026-03-31T23:59:59Z').", required=True),
             ToolParameter(name="top", type=ParameterType.INTEGER, description="Max results to return.", required=False, default=10),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def list_recurring_meetings_ending_in_range(
         self,
@@ -987,7 +989,7 @@ class Zoom:
             })
 
         except Exception as e:
-            logger.error("Error listing recurring meetings ending in range: %s", e)
+            logger.error("Error listing recurring meetings ending in range: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1004,7 +1006,7 @@ class Zoom:
         parameters=[
             ToolParameter(name="meeting_id", type=ParameterType.STRING, description="Meeting ID or UUID of the recorded meeting.", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_meeting_transcript(self, meeting_id: str) -> Tuple[bool, str]:
         try:
@@ -1072,7 +1074,7 @@ class Zoom:
             })
 
         except Exception as e:
-            logger.error("Error getting meeting transcript: %s", e)
+            logger.error("Error getting meeting transcript: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1091,7 +1093,7 @@ class Zoom:
             ToolParameter(name="type_", type=ParameterType.STRING, description="Filter contacts by type: 'company' (same org), 'external' (outside contacts), or 'personal' (your contacts). Omit to return all.", required=False, enum=["company", "external", "personal"]),
             ToolParameter(name="top", type=ParameterType.INTEGER, description="Maximum number of contacts to return.", required=False, default=10),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def list_contacts(
         self,
@@ -1146,7 +1148,7 @@ class Zoom:
                 },
             })
         except Exception as e:
-            logger.error("Error listing contacts: %s", e)
+            logger.error("Error listing contacts: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
 
@@ -1161,7 +1163,7 @@ class Zoom:
         parameters=[
             ToolParameter(name="identifier", type=ParameterType.STRING, description="Contact's user ID, email address, or member ID.", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_contact(
         self,
@@ -1174,7 +1176,7 @@ class Zoom:
             )
             return self._handle_response(response, "Contact fetched successfully")
         except Exception as e:
-            logger.error("Error getting contact: %s", e)
+            logger.error("Error getting contact: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1195,7 +1197,7 @@ class Zoom:
             ToolParameter(name="folder_id", type=ParameterType.STRING, description="The file/folder ID whose children to list. Use 'root' (default) to list the contents of the authenticated user's root 'My Docs' folder. Pass a specific folder ID to drill into a sub-folder.", required=False, default="root"),
             ToolParameter(name="page_size", type=ParameterType.INTEGER, description="Results per page (max 50).", required=False, default=50),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def list_folder_children(
         self,
@@ -1210,5 +1212,5 @@ class Zoom:
             )
             return self._handle_response(response, f"Folder contents listed successfully for '{folder_id}'")
         except Exception as e:
-            logger.error("Error listing folder children: %s", e)
+            logger.error("Error listing folder children: %s", error_text(e))
             return False, json.dumps({"error": str(e)})

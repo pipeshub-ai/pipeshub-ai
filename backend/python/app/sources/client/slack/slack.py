@@ -7,6 +7,8 @@ from slack_sdk import WebClient  # type: ignore
 
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.iclient import IClient
+from app.sources.client.slack.send_safe_retry import send_safe_retry_handlers
+from app.utils.error_class import error_text
 
 
 @dataclass
@@ -83,7 +85,7 @@ class SlackRESTClientViaToken:
     """
     def __init__(self, token: str) -> None:
         _check_token(token)
-        self.client = WebClient(token=token)
+        self.client = WebClient(token=token, retry_handlers=send_safe_retry_handlers())
 
     def get_web_client(self) -> WebClient:
         return self.client
@@ -93,7 +95,7 @@ class SlackRESTClientViaToken:
 
     def set_token(self, token: str) -> None:
         _check_token(token)
-        self.client = WebClient(token=token)
+        self.client = WebClient(token=token, retry_handlers=send_safe_retry_handlers())
 
 @dataclass
 class SlackUsernamePasswordConfig:
@@ -245,7 +247,7 @@ class SlackClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Slack client from services: {str(e)}")
+            logger.error(f"Failed to build Slack client from services: {error_text(e)}")
             raise
 
     @classmethod
@@ -299,7 +301,7 @@ class SlackClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Slack client from toolset config: {str(e)}")
+            logger.error(f"Failed to build Slack client from toolset config: {error_text(e)}")
             raise
 
     @staticmethod
@@ -324,5 +326,5 @@ class SlackClient(IClient):
                 raise ValueError(f"Failed to get Slack connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get Slack connector config: {e}")
+            logger.error(f"Failed to get Slack connector config: {error_text(e)}")
             raise ValueError(f"Failed to get Slack connector configuration for instance {connector_instance_id}")

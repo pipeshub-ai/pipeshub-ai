@@ -1,5 +1,6 @@
 # ruff: noqa
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 
 from app.sources.client.box.box import BoxClient
 from app.sources.external.box.box import BoxDataSource
@@ -7,6 +8,7 @@ from app.config.configuration_service import ConfigurationService
 import logging
 
 from app.config.providers.etcd.etcd3_encrypted_store import Etcd3EncryptedKeyValueStore
+from app.utils.error_class import error_text
 
 async def main() -> None:
     # Set up logging
@@ -27,12 +29,12 @@ async def main() -> None:
         )
         print(f"Box client created successfully: {box_client}")
     except Exception as e:
-        logger.error(f"Failed to create Box client: {e}")
+        logger.error(f"Failed to create Box client: {error_text(e)}")
         print(f"❌ Error creating Box client: {e}")
         return
     
     # Create data source and use it
-    box_data_source = BoxDataSource(box_client)
+    box_data_source = BoxDataSource(box_client, ThreadPoolExecutor(max_workers=4, thread_name_prefix="box"))
     
     # Test get current user
     try:

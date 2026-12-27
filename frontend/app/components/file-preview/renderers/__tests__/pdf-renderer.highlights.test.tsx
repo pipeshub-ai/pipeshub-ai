@@ -6,12 +6,21 @@ import { Theme } from '@radix-ui/themes';
 // What PDFRenderer hands PdfHighlighter, render by render.
 const highlighterProps = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 
-vi.mock('react-pdf-highlighter', () => ({
-  PdfLoader: ({ children }: { children: (doc: unknown) => React.ReactNode }) =>
+vi.mock('../owned-pdf-loader', () => ({
+  OwnedPdfLoader: ({ children }: { children: (doc: unknown) => React.ReactNode }) =>
     children({ numPages: 4 }),
-  PdfHighlighter: (props: Record<string, unknown>) => {
-    highlighterProps.push(props);
-    return null;
+}));
+
+vi.mock('react-pdf-highlighter', () => ({
+  // A class: the renderer extends it.
+  PdfHighlighter: class PdfHighlighter extends React.Component<Record<string, unknown>> {
+    containerNodeRef = React.createRef<HTMLDivElement>();
+    highlightRoots = {};
+    componentWillUnmount() {}
+    render() {
+      highlighterProps.push(this.props);
+      return null;
+    }
   },
   Highlight: () => null,
   AreaHighlight: () => null,

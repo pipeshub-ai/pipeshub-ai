@@ -10,12 +10,13 @@ import {
 } from '../../../src/scripts/docstore-migrate/fence';
 import { fenceCutoverWaitMs } from '../../../src/libs/repositories/fence';
 
-// short client options keep the tests fast: 2 x (100 + 100 + 100) + 2500 ms
+// short client options keep the tests fast: 2 x (100 + 100) + 100 + 2500 ms
 const SHORT = {
   waitQueueTimeoutMS: 100,
-  connectTimeoutMS: 100,
   serverSelectionTimeoutMS: 100,
+  socketTimeoutMS: 100,
   retryWrites: true,
+  maxAdaptiveRetries: 0,
 };
 const fenceDwellMs = (): number => fenceCutoverWaitMs(SHORT);
 
@@ -57,9 +58,9 @@ describe('the fence dwell before readonly or retired', () => {
   });
 
   it('is the visibility window plus what a client can hold a write, from the client options', () => {
-    expect(fenceDwellMs()).to.equal(2500 + 600);
+    expect(fenceDwellMs()).to.equal(2500 + 500);
     expect(fenceCutoverWaitMs({ ...SHORT, retryWrites: false })).to.equal(
-      2500 + 300,
+      2500 + 200,
     );
   });
 

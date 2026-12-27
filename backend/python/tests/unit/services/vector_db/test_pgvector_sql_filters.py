@@ -47,6 +47,12 @@ CASES = {
                 F("metadata.level", 2), F("metadata.kind", "alias")]),
         f"{ORG_COND} AND (p.ent_type = ANY($6::text[])) AND (p.ent_id = ANY($7::text[])) AND (p.ent_level = ANY($8::text[])) AND "
         "(p.ent_kind = ANY($9::text[]))", [[ORG], ["Person"], ["e1", "e2"], ["2"], ["alias"]]),
+    "a memory owner's items (reconciliation, deletes by item)": (
+        E(must=[F("metadata.orgId", ORG), F("metadata.ownerId", "u1"), F("metadata.itemId", values=["i1", "i2"])]),
+        f"{ORG_COND} AND (p.owner_id = ANY($6::text[])) AND (p.item_id = ANY($7::text[]))", [[ORG], ["u1"], ["i1", "i2"]]),
+    "a memory search's partition and status (columns)": (
+        E(must=[F("metadata.orgId", ORG), F("metadata.partitionKey", "person:u1"), F("metadata.status", "active")]),
+        f"{ORG_COND} AND (p.partition_key = ANY($6::text[])) AND (p.item_status = ANY($7::text[]))", [[ORG], ["person:u1"], ["active"]]),
     "must_not keeps points that lack the field": (
         E(must=[F("metadata.orgId", ORG)], must_not=[F("metadata.virtualRecordId", "r9"), F("connectorIds", "c1")]),
         f"{ORG_COND} AND NOT coalesce((p.vrid = ANY($6::text[])), false) AND NOT coalesce(({MEMBER.format(kind=1, n=7)}), false)",
@@ -54,6 +60,13 @@ CASES = {
     "another payload key": (
         E(must=[F("metadata.orgId", ORG), F("metadata.isBlock", True)]),
         f"{ORG_COND} AND (pt.payload #>> $6::text[] = ANY($7::text[]))", [[ORG], ["metadata", "isBlock"], ["true"]]),
+    "weight precision of one record (the end-of-record leak check)": (
+        E(must=[F("metadata.orgId", ORG), F("metadata.virtualRecordId", "r1"), F("metadata.embedPrecision", values=["int8-w"])]),
+        f"{ORG_COND} AND (p.vrid = ANY($6::text[])) AND (pt.payload #>> $7::text[] = ANY($8::text[]))",
+        [[ORG], ["r1"], ["metadata", "embedPrecision"], ["int8-w"]]),
+    "weight precision in an org (the first-claim probe)": (
+        E(must=[F("metadata.orgId", ORG), F("metadata.embedPrecision", values=["fp32"])]),
+        f"{ORG_COND} AND (pt.payload #>> $6::text[] = ANY($7::text[]))", [[ORG], ["metadata", "embedPrecision"], ["fp32"]]),
     "an empty value list matches nothing": (E(must=[F("metadata.orgId", ORG), F("metadata.virtualRecordId", values=[])]), f"{ORG_COND} AND (false)", [[ORG]]),
 }
 

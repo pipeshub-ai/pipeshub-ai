@@ -6,14 +6,23 @@ process_image, process_delimited_document.
 """
 
 import logging
-from collections.abc import AsyncGenerator
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.exceptions.indexing_exceptions import DocumentProcessingError, RecordDeletedError
-from app.services.messaging.config import IndexingEvent, PipelineEvent, PipelineEventData
+from app.exceptions.indexing_exceptions import (
+    DocumentProcessingError,
+    RecordDeletedError,
+)
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed
+from app.services.docling.client import DoclingParseError
+from app.services.messaging.config import (
+    IndexingEvent,
+    PipelineEvent,
+    PipelineEventData,
+)
+from tests.unit.attempt_start import attempt_start_via
 
 log = logging.getLogger(__name__)
 log.setLevel(logging.CRITICAL)
@@ -140,7 +149,8 @@ class TestProcessHtmlDocument:
 
         with pytest.raises(DocumentProcessingError, match="parse failure"):
             await _collect_events(
-                proc.process_html_document("t.html", "r1", "1", "w", "o1", b"<p>Hi</p>", "vr1")
+                # NUL bytes: not text, so the parse error stands instead of the plain-text fallback.
+                proc.process_html_document("t.html", "r1", "1", "w", "o1", b"<p>Hi</p>\x00\x00\x00" * 8, "vr1")
             )
 
 
@@ -466,6 +476,7 @@ class TestProcessImage:
             recordName="photo.png", mimeType="image/png",
         ))
         proc.graph_provider.update_node = AsyncMock(return_value=True)
+        proc.graph_provider.write_attempt_start = attempt_start_via(proc.graph_provider)
 
         with patch("app.events.processor.get_llm_for_role", new_callable=AsyncMock) as mock_llm, \
              patch("app.events.processor.get_embedding_model_config", new_callable=AsyncMock) as mock_emb:
@@ -478,6 +489,35 @@ class TestProcessImage:
 
         assert any(e.event == "parsing_complete" for e in events)
         assert any(e.event == "indexing_complete" for e in events)
+
+    @pytest.mark.asyncio
+    async def test_a_vision_model_a_placement_rule_refuses_leaves_the_image_waiting_for_one(self) -> None:
+        from app.utils.llm import ModelNotAllowedError
+
+        text = {"modelKey": "t", "provider": "openAI", "isMultimodal": False, "isDefault": True}
+        vision = {"modelKey": "v", "provider": "openAI", "isMultimodal": True}
+        image_parser = MagicMock()
+        proc = _make_processor(parsers={"png": image_parser})
+        proc.graph_provider.get_document = AsyncMock(return_value=_mock_record_dict(
+            recordName="photo.png", mimeType="image/png",
+        ))
+        proc.graph_provider.update_node = AsyncMock(return_value=True)
+        proc.graph_provider.write_attempt_start = attempt_start_via(proc.graph_provider)
+        refused = AsyncMock(side_effect=ModelNotAllowedError())
+
+        with patch("app.events.processor.get_llm_for_role", AsyncMock(return_value=(MagicMock(), text))), \
+             patch("app.events.processor.load_ai_models", AsyncMock(return_value={"llm": [text, vision]})), \
+             patch("app.events.processor.require_placement", refused, create=True), \
+             patch("app.events.processor.get_embedding_model_config", AsyncMock(return_value={"isMultimodal": False})):
+            try:
+                await _collect_events(proc.process_image("r1", b"imgdata", "vr1"))
+            finally:
+                # Checked even when the processing fails: an image sent on to the parser breaks the mocks after it.
+                image_parser.parse_image.assert_not_called()
+
+        assert refused.await_args.args[2] == vision
+        written = proc.graph_provider.update_node.await_args.args[2]
+        assert written["indexingStatus"] == "ENABLE_MULTIMODAL_MODELS"
 
     @pytest.mark.asyncio
     async def test_no_content_raises(self):
@@ -607,7 +647,7 @@ class TestProcessPdfWithPymupdf:
         proc = _make_processor()
 
         mock_processor = AsyncMock()
-        mock_processor.parse_document = AsyncMock(return_value=MagicMock())
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
         mock_blocks = MagicMock()
         mock_blocks.blocks = []
         mock_processor.create_blocks = AsyncMock(return_value=mock_blocks)
@@ -632,7 +672,7 @@ class TestProcessPdfWithPymupdf:
         proc = _make_processor()
 
         mock_processor = AsyncMock()
-        mock_processor.parse_document = AsyncMock(return_value=MagicMock())
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
         mock_processor.create_blocks = AsyncMock(return_value=MagicMock())
 
         proc.graph_provider.get_document = AsyncMock(return_value=None)
@@ -649,7 +689,7 @@ class TestProcessPdfWithPymupdf:
         proc = _make_processor()
 
         mock_processor = AsyncMock()
-        mock_processor.parse_document = AsyncMock(side_effect=RuntimeError("bad pdf"))
+        mock_processor.parse_document_with_page_ocr = AsyncMock(side_effect=RuntimeError("bad pdf"))
 
         with patch("app.events.processor.PDFPlumberOpenCVProcessor", return_value=mock_processor):
             with pytest.raises(DocumentProcessingError, match="bad pdf"):
@@ -663,7 +703,7 @@ class TestProcessPdfWithPymupdf:
         proc = _make_processor()
 
         mock_processor = AsyncMock()
-        mock_processor.parse_document = AsyncMock(return_value=MagicMock())
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
         mock_processor.create_blocks = AsyncMock(return_value=MagicMock())
         proc.graph_provider.get_document = AsyncMock(return_value=_mock_record_dict(recordName="report"))
 
@@ -677,7 +717,7 @@ class TestProcessPdfWithPymupdf:
             )
 
         # parse_document should receive the name with .pdf appended
-        call_args = mock_processor.parse_document.call_args
+        call_args = mock_processor.parse_document_with_page_ocr.call_args
         assert call_args[0][0] == "report.pdf"
 
 
@@ -707,16 +747,15 @@ class TestProcessPdfWithDocling:
         assert any(e.event == "indexing_complete" for e in events)
 
     @pytest.mark.asyncio
-    async def test_parse_returns_none(self):
-        """When docling parse_pdf_batched returns None, yields docling_failed."""
+    async def test_parse_error_propagates(self):
+        """A parse error from parse_pdf_batched reaches the caller, which falls back."""
         proc = _make_processor()
-        proc.docling_client.parse_pdf_batched = AsyncMock(return_value=None)
+        proc.docling_client.parse_pdf_batched = AsyncMock(side_effect=DoclingParseError("Docling could not parse the document", status_code=422, reason="parse_failed"))
 
-        events = await _collect_events(
-            proc.process_pdf_with_docling("test.pdf", "r1", b"pdfdata", "vr1")
-        )
-
-        assert any(e.event == "docling_failed" for e in events)
+        with pytest.raises(DoclingParseError):
+            await _collect_events(
+                proc.process_pdf_with_docling("test.pdf", "r1", b"pdfdata", "vr1")
+            )
 
     @pytest.mark.asyncio
     async def test_create_blocks_returns_none_yields_docling_failed(self):
@@ -981,6 +1020,7 @@ class TestMarkRecord:
 
         proc.graph_provider.get_document = AsyncMock(return_value=_mock_record_dict())
         proc.graph_provider.update_node = AsyncMock(return_value=True)
+        proc.graph_provider.write_attempt_start = attempt_start_via(proc.graph_provider)
 
         with patch("app.events.processor.get_epoch_timestamp_in_ms", return_value=12345):
             await proc._mark_record("r1", ProgressStatus.EMPTY)
@@ -1000,6 +1040,7 @@ class TestMarkRecord:
         proc = _make_processor()
         proc.graph_provider.get_document = AsyncMock(return_value=_mock_record_dict())
         proc.graph_provider.update_node = AsyncMock(return_value=True)
+        proc.graph_provider.write_attempt_start = attempt_start_via(proc.graph_provider)
 
         await proc._mark_record("r1", ProgressStatus(status))
 
@@ -1029,6 +1070,7 @@ class TestMarkRecord:
 
         proc.graph_provider.get_document = AsyncMock(return_value=_mock_record_dict())
         proc.graph_provider.update_node = AsyncMock(return_value=False)
+        proc.graph_provider.write_attempt_start = attempt_start_via(proc.graph_provider)
 
         with patch("app.events.processor.get_epoch_timestamp_in_ms", return_value=12345):
             await proc._mark_record("r1", ProgressStatus.EMPTY)
@@ -1052,15 +1094,15 @@ class TestConvertRecordDictToRecordDefaults:
 
     def test_unknown_connector_defaults(self):
         """Unknown connectorName defaults to KNOWLEDGE_BASE."""
-        from app.events.processor import convert_record_dict_to_record
         from app.config.constants.arangodb import Connectors
+        from app.events.processor import convert_record_dict_to_record
         rec = convert_record_dict_to_record(_mock_record_dict(connectorName="UNKNOWN_XYZ"))
         assert rec.connector_name == Connectors.KNOWLEDGE_BASE
 
     def test_missing_connector_defaults(self):
         """Missing connectorName defaults to KNOWLEDGE_BASE."""
-        from app.events.processor import convert_record_dict_to_record
         from app.config.constants.arangodb import Connectors
+        from app.events.processor import convert_record_dict_to_record
         d = _mock_record_dict()
         d.pop("connectorName", None)
         rec = convert_record_dict_to_record(d)
@@ -1068,8 +1110,8 @@ class TestConvertRecordDictToRecordDefaults:
 
     def test_unknown_origin_defaults(self):
         """Unknown origin defaults to UPLOAD."""
-        from app.events.processor import convert_record_dict_to_record
         from app.config.constants.arangodb import OriginTypes
+        from app.events.processor import convert_record_dict_to_record
         rec = convert_record_dict_to_record(_mock_record_dict(origin="BOGUS"))
         assert rec.origin == OriginTypes.UPLOAD
 
@@ -1288,8 +1330,8 @@ class TestProcessPdfDocumentWithOcr:
     @pytest.mark.asyncio
     async def test_azure_ocr_failure_propagates(self):
         """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.exceptions.indexing_exceptions import IndexingError
         from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
+        from app.exceptions.indexing_exceptions import IndexingError
         proc = _make_processor()
         proc.config_service.get_config = AsyncMock(return_value={
             "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://e", "apiKey": "k"}}],
@@ -1305,8 +1347,8 @@ class TestProcessPdfDocumentWithOcr:
     @pytest.mark.asyncio
     async def test_non_vlm_ocr_with_blocks(self):
         """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.exceptions.indexing_exceptions import IndexingError
         from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
+        from app.exceptions.indexing_exceptions import IndexingError
         proc = _make_processor()
         proc.config_service.get_config = AsyncMock(return_value={
             "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
@@ -1488,8 +1530,8 @@ class TestProcessImageValidation:
 class TestConvertRecordDictAdditional:
     def test_missing_origin_defaults_to_upload(self):
         """Missing origin field defaults to UPLOAD."""
-        from app.events.processor import convert_record_dict_to_record
         from app.config.constants.arangodb import OriginTypes
+        from app.events.processor import convert_record_dict_to_record
         d = _mock_record_dict()
         d.pop("origin", None)
         rec = convert_record_dict_to_record(d)
@@ -1497,8 +1539,8 @@ class TestConvertRecordDictAdditional:
 
     def test_known_connector_name(self):
         """Known connectorName is preserved."""
-        from app.events.processor import convert_record_dict_to_record
         from app.config.constants.arangodb import Connectors
+        from app.events.processor import convert_record_dict_to_record
         rec = convert_record_dict_to_record(
             _mock_record_dict(connectorName=Connectors.KNOWLEDGE_BASE.value)
         )
@@ -1506,8 +1548,8 @@ class TestConvertRecordDictAdditional:
 
     def test_none_connector_name_defaults(self):
         """None connectorName defaults to KNOWLEDGE_BASE."""
-        from app.events.processor import convert_record_dict_to_record
         from app.config.constants.arangodb import Connectors
+        from app.events.processor import convert_record_dict_to_record
         rec = convert_record_dict_to_record(
             _mock_record_dict(connectorName=None)
         )
@@ -1537,8 +1579,8 @@ class TestProcessPdfDocumentWithOcrAdditional:
     @pytest.mark.asyncio
     async def test_no_handler_no_multimodal_llm_raises_indexing_error(self):
         """No OCR handler and no multimodal LLM raises IndexingError with scanned PDF message."""
-        from app.exceptions.indexing_exceptions import IndexingError
         from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
+        from app.exceptions.indexing_exceptions import IndexingError
         proc = _make_processor()
 
         proc.graph_provider.get_document = AsyncMock(
@@ -1590,8 +1632,8 @@ class TestProcessPdfDocumentWithOcrAdditional:
     @pytest.mark.asyncio
     async def test_ocr_exception_propagates(self):
         """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.exceptions.indexing_exceptions import IndexingError
         from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
+        from app.exceptions.indexing_exceptions import IndexingError
         proc = _make_processor()
         proc.config_service.get_config = AsyncMock(return_value={
             "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
@@ -1607,8 +1649,8 @@ class TestProcessPdfDocumentWithOcrAdditional:
     @pytest.mark.asyncio
     async def test_non_vlm_ocr_with_paragraph_blocks(self):
         """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.exceptions.indexing_exceptions import IndexingError
         from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
+        from app.exceptions.indexing_exceptions import IndexingError
         proc = _make_processor()
         proc.config_service.get_config = AsyncMock(return_value={
             "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
@@ -1624,8 +1666,8 @@ class TestProcessPdfDocumentWithOcrAdditional:
     @pytest.mark.asyncio
     async def test_non_vlm_ocr_paragraph_with_bounding_box(self):
         """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.exceptions.indexing_exceptions import IndexingError
         from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
+        from app.exceptions.indexing_exceptions import IndexingError
         proc = _make_processor()
         proc.config_service.get_config = AsyncMock(return_value={
             "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
@@ -1641,8 +1683,8 @@ class TestProcessPdfDocumentWithOcrAdditional:
     @pytest.mark.asyncio
     async def test_non_vlm_ocr_empty_paragraph_skipped(self):
         """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.exceptions.indexing_exceptions import IndexingError
         from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
+        from app.exceptions.indexing_exceptions import IndexingError
         proc = _make_processor()
         proc.config_service.get_config = AsyncMock(return_value={
             "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
@@ -1658,8 +1700,8 @@ class TestProcessPdfDocumentWithOcrAdditional:
     @pytest.mark.asyncio
     async def test_non_vlm_ocr_record_not_found(self):
         """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.exceptions.indexing_exceptions import IndexingError
         from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
+        from app.exceptions.indexing_exceptions import IndexingError
         proc = _make_processor()
         proc.config_service.get_config = AsyncMock(return_value={
             "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
@@ -1675,8 +1717,8 @@ class TestProcessPdfDocumentWithOcrAdditional:
     @pytest.mark.asyncio
     async def test_no_handler_multimodal_llm_check_exception(self):
         """Exception during multimodal LLM check causes IndexingError (no handler available)."""
-        from app.exceptions.indexing_exceptions import IndexingError
         from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
+        from app.exceptions.indexing_exceptions import IndexingError
         proc = _make_processor()
 
         proc.graph_provider.get_document = AsyncMock(
@@ -1699,8 +1741,8 @@ class TestProcessPdfDocumentWithOcrAdditional:
     @pytest.mark.asyncio
     async def test_non_vlm_ocr_with_table_row_blocks(self):
         """AzureDI provider is not yet supported; raises IndexingError."""
-        from app.exceptions.indexing_exceptions import IndexingError
         from app.events.processor import SCANNED_PDF_NO_OCR_MESSAGE
+        from app.exceptions.indexing_exceptions import IndexingError
         proc = _make_processor()
         proc.config_service.get_config = AsyncMock(return_value={
             "ocr": [{"provider": "azureDI", "configuration": {"endpoint": "https://test.com", "apiKey": "k"}}],
@@ -1819,6 +1861,7 @@ class TestProcessImageStatusUpdateFailure:
             recordName="photo.png", mimeType="image/png",
         ))
         proc.graph_provider.update_node = AsyncMock(return_value=False)
+        proc.graph_provider.write_attempt_start = attempt_start_via(proc.graph_provider)
 
         with patch("app.events.processor.get_llm_for_role", new_callable=AsyncMock) as mock_llm, \
              patch("app.events.processor.get_embedding_model_config", new_callable=AsyncMock) as mock_emb:

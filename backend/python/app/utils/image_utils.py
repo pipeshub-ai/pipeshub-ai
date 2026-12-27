@@ -1,10 +1,18 @@
 import base64
+import io
 import math
 import os
 import re
+from enum import Enum
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlparse
 
+from app.config import file_types
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
+
+if TYPE_CHECKING:
+    from PIL.Image import Image as PILImage
 
 logger = create_logger(__name__)
 
@@ -66,6 +74,58 @@ def get_mime_type_from_base64(b64: str) -> str | None:
 
     return None
 
+# Decoded size, which a byte cap does not bound: a small, highly compressible file can decode to
+# hundreds of MB. Models are sent at most ~1.6k px a side, so a larger image buys nothing.
+MAX_DECODED_PIXELS = 4096 * 4096
+
+
+class ImageCheck(str, Enum):
+    """Whether an image can be sent to a model, and if not, why (the value reads in a note)."""
+
+    OK = "ok"
+    UNREADABLE = "unreadable image data"
+    TOO_LARGE = "image too large"
+    ANIMATED = "animated image"
+
+
+def check_image(content: bytes, *, max_pixels: int | None = MAX_DECODED_PIXELS) -> ImageCheck:
+    """Whether ``content`` is a still image that decodes in full.
+
+    A format signature or a readable header proves neither: a truncated or corrupt body passes
+    both, and a provider refuses the whole model request over one such image. An animated image
+    is refused: ``load()`` decodes only its first frame, so a damaged later frame would pass, and
+    models read still images. ``max_pixels`` (None: only Pillow's own decompression-bomb guard)
+    is checked against the header before any pixel is decoded. CPU-bound: run it off the event loop.
+    """
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(content)) as image:
+            if getattr(image, "is_animated", False):
+                return ImageCheck.ANIMATED
+            width, height = image.size
+            if max_pixels is not None and width * height > max_pixels:
+                return ImageCheck.TOO_LARGE
+            image.load()
+    except Image.DecompressionBombError:
+        return ImageCheck.TOO_LARGE
+    except Exception:  # Pillow raises many types (OSError, SyntaxError, ValueError, ...)
+        return ImageCheck.UNREADABLE
+    return ImageCheck.OK
+
+
+def check_data_uri(image_uri: str, *, max_pixels: int | None = MAX_DECODED_PIXELS) -> ImageCheck:
+    """``check_image`` for a base64 ``data:`` URI; UNREADABLE when it holds no base64 payload."""
+    b64 = normalize_image_to_base64(image_uri)
+    if not b64:
+        return ImageCheck.UNREADABLE
+    try:
+        content = base64.b64decode(b64, validate=False)
+    except Exception:
+        return ImageCheck.UNREADABLE
+    return check_image(content, max_pixels=max_pixels)
+
+
 def read_image_dimensions(image_uri: str | None) -> tuple[int, int] | None:
     """`(width, height)` of an image, read from its header bytes alone.
 
@@ -79,14 +139,40 @@ def read_image_dimensions(image_uri: str | None) -> tuple[int, int] | None:
     Returns None when the format is unrecognized or the header is truncated.
     Callers must treat None as "unknown", never as "too small" -- dropping a
     real figure because its header was unusual is the expensive mistake.
+
+    Only the header is normalized and validated, so a payload that is corrupt
+    past it still reports dimensions; it fails later, where it is decoded.
     """
-    b64 = normalize_image_to_base64(image_uri)
+    return _dimensions_from_base64(_normalized_head(image_uri, _HEADER_BASE64_CHARS))
+
+
+# 512 base64 chars -> 384 bytes: past the JPEG APPn/EXIF blocks that commonly
+# precede the SOF marker, and a multiple of 4.
+_HEADER_BASE64_CHARS = 512
+
+
+def _normalized_head(image_uri: str | None, length: int) -> str | None:
+    """`normalize_image_to_base64(image_uri)[:length]` for a well-formed URI,
+    normalizing only a prefix: the whole-payload pass costs ~2 ms per MB."""
+    if not image_uri or not isinstance(image_uri, str):
+        return None
+    head_end = image_uri.find(",") + 1  # 0 for bare base64
+    window = length + 64  # room for MIME line breaks
+    while True:
+        b64 = normalize_image_to_base64(image_uri[: head_end + window])
+        # Padding adds up to 3 chars, so this many guarantees `length` real
+        # ones. None may only mean the window held nothing but whitespace.
+        if (b64 and len(b64) >= length + 3) or head_end + window >= len(image_uri):
+            return b64[:length] if b64 else None
+        window *= 2
+
+
+def _dimensions_from_base64(b64: str | None) -> tuple[int, int] | None:
     if not b64:
         return None
     try:
-        # 512 base64 chars -> 384 bytes: past the JPEG APPn/EXIF blocks that
-        # commonly precede the SOF marker, and a multiple of 4.
-        header = base64.b64decode(b64[:512] + "=" * ((-len(b64[:512])) % 4))
+        head = b64[:_HEADER_BASE64_CHARS]
+        header = base64.b64decode(head + "=" * ((-len(head)) % 4))
     except Exception:
         return None
 
@@ -193,6 +279,51 @@ def is_decorative_image(width: int | None, height: int | None) -> bool:
     return is_below_content_size(width, height) or is_extreme_aspect_ratio(width, height)
 
 
+def on_white(image: "PILImage") -> "PILImage":
+    """*image* as RGB with its see-through parts white: dropping the alpha instead shows the colour stored under
+    each transparent pixel, usually black."""
+    from PIL import Image
+
+    rgba = image.convert("RGBA")
+    flat = Image.new("RGB", rgba.size, (255, 255, 255))
+    flat.paste(rgba, mask=rgba.getchannel("A"))
+    return flat
+
+
+def _has_alpha(image: "PILImage") -> bool:
+    return image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info
+
+
+# On white, a picture with nothing darker than this (white text made for a dark page) cannot be read.
+_FAINT_ON_WHITE = 215
+
+
+def see_through_to_white_png(content: bytes) -> bytes | None:
+    """A PNG of *content* on a white background, or None to keep the file as it is.
+
+    A model reads the see-through part of a picture as black, so black text on it is lost. None for a picture
+    without a see-through pixel, one that only shows on a dark background, one too large to decode here and one that
+    cannot be decoded. CPU-bound: run it off the event loop.
+    """
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(content)) as image:
+            if not _has_alpha(image) or image.width * image.height > MAX_DECODED_PIXELS:
+                return None
+            if image.convert("RGBA").getchannel("A").getextrema()[0] == 255:  # fully opaque
+                return None
+            flat = on_white(image)
+        if flat.convert("L").getextrema()[0] > _FAINT_ON_WHITE:
+            return None
+        buffer = io.BytesIO()
+        flat.save(buffer, format="PNG")
+        return buffer.getvalue()
+    except Exception:
+        logger.debug("Could not put a see-through picture on white; keeping it unchanged", exc_info=True)
+        return None
+
+
 def downscale_to_limits(
     image_uri: str,
     *,
@@ -214,7 +345,7 @@ def downscale_to_limits(
     if not b64:
         return image_uri
 
-    dimensions = read_image_dimensions(image_uri)
+    dimensions = _dimensions_from_base64(b64)
     too_large = bool(dimensions) and max(dimensions) > max_long_edge_px  # type: ignore[arg-type]
     # 4 base64 chars per 3 bytes; compare against the encoded size, which is
     # what actually travels.
@@ -234,12 +365,8 @@ def downscale_to_limits(
             ratio = max_long_edge_px / max(source.size)
             if ratio < 1:
                 source.draft(source.mode, (math.ceil(source.width * ratio), math.ceil(source.height * ratio)))
-            if source.mode in ("RGBA", "LA", "PA") or "transparency" in source.info:
-                # JPEG has no alpha, and dropping it shows the colour stored
-                # under each transparent pixel, usually black: lay it on white.
-                rgba = source.convert("RGBA")
-                image = Image.new("RGB", rgba.size, (255, 255, 255))
-                image.paste(rgba, mask=rgba.getchannel("A"))
+            if _has_alpha(source):
+                image = on_white(source)  # JPEG has no alpha
             else:
                 image = source.convert("RGB") if source.mode not in ("RGB", "L") else source.copy()
         if max(image.size) > max_long_edge_px:
@@ -370,7 +497,7 @@ def to_llm_image_format(image_uri: str, *, max_long_edge_px: int) -> str | None:
             image.save(buffer, format="PNG")
             png_b64 = base64.b64encode(buffer.getvalue()).decode("ascii")
     except Exception as e:
-        logger.warning("Could not convert %s image to PNG for the LLM: %s", media_type or "svg", e)
+        logger.warning("Could not convert %s image to PNG for the LLM: %s", media_type or "svg", error_text(e))
         return None
     return f"data:image/png;base64,{png_b64}"
 
@@ -409,7 +536,7 @@ def _rasterize_svg(b64: str, max_long_edge_px: int) -> str:
 
 
 def get_extension_from_mimetype(mime_type: str | None) -> str | None:
-    return mime_to_extension.get(mime_type)
+    return file_types.extension_for_mime(mime_type)
 
 def get_image_info_from_url(url: str) -> tuple[str | None, str | None]:
     """
@@ -459,135 +586,28 @@ EXT_TO_MIME = {
 }
 
 
-mime_to_extension = {
-    # PNG
-    "image/png": "png",
-    "image/x-png": "png",
-    "image/png; charset=binary": "png",
-    "application/png": "png",
-    "application/x-png": "png",
-    "image/vnd.mozilla.apng": "png",
+mime_to_extension = file_types.MIME_EXTENSION_HINTS
 
-    # JPEG/JPG
-    "image/jpeg": "jpeg",
-    "image/jpg": "jpg",
-    "image/x-jpeg": "jpeg",
-    "image/x-jpg": "jpg",
-    "image/pjpeg": "jpeg",
-    "image/jpeg; charset=binary": "jpeg",
-    "image/jpg; charset=binary": "jpg",
 
-    # WEBP
-    "image/webp": "webp",
-    "image/x-webp": "webp",
+def eight_bit_on_white(frame: Any) -> Any:  # noqa: ANN401 - PIL images
+    """``frame`` with wide greys scaled to 8 bits and any transparency put on white; other frames as they are.
 
-    # SVG
-    "image/svg+xml": "svg",
-    "image/svg": "svg",
-    "image/svg+xml; charset=utf-8": "svg",
-    "application/svg+xml": "svg",
-    "text/xml-svg": "svg",
-    "application/xml-svg": "svg",
-
-    # PDF
-    "application/pdf": "pdf",
-    "application/x-pdf": "pdf",
-    "application/acrobat": "pdf",
-    "application/vnd.pdf": "pdf",
-    "text/pdf": "pdf",
-    "text/x-pdf": "pdf",
-
-    # DOCX
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document+xml": "docx",
-
-    # DOC
-    "application/msword": "doc",
-    "application/x-msword": "doc",
-    "application/msword; charset=utf-8": "doc",
-    "application/x-msword; charset=utf-8": "doc",
-    "application/doc": "doc",
-    "application/x-doc": "doc",
-    "zz-application/zz-winassoc-doc": "doc",
-
-    # XLSX
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet+xml": "xlsx",
-
-    # XLS
-    "application/vnd.ms-excel": "xls",
-    "application/vnd.ms-excel.sheet.macroEnabled.12": "xls",
-    "application/x-msexcel": "xls",
-    "application/x-excel": "xls",
-    "application/excel": "xls",
-    "application/xls": "xls",
-    "application/x-xls": "xls",
-    "application/vnd.ms-excel; charset=utf-8": "xls",
-    "zz-application/zz-winassoc-xls": "xls",
-
-    # CSV
-    "text/csv": "csv",
-    "application/csv": "csv",
-    "text/comma-separated-values": "csv",
-    "text/x-comma-separated-values": "csv",
-    "text/x-csv": "csv",
-    "application/csv; charset=utf-8": "csv",
-    "text/csv; charset=utf-8": "csv",
-    "text/csv; charset=us-ascii": "csv",
-
-    # TSV
-    "text/tab-separated-values": "tsv",
-    "text/tsv": "tsv",
-    "application/tsv": "tsv",
-    "text/tab-separated-values; charset=utf-8": "tsv",
-    "text/tsv; charset=utf-8": "tsv",
-
-    # PPTX
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation+xml": "pptx",
-
-    # PPT
-    "application/vnd.ms-powerpoint": "ppt",
-    "application/vnd.ms-powerpoint.presentation.macroEnabled.12": "ppt",
-    "application/x-mspowerpoint": "ppt",
-    "application/powerpoint": "ppt",
-    "application/x-ppt": "ppt",
-    "application/vnd.ms-powerpoint; charset=utf-8": "ppt",
-    "zz-application/zz-winassoc-ppt": "ppt",
-
-    # MDX
-    "text/mdx": "mdx",
-    "text/x-mdx": "mdx",
-    "application/mdx": "mdx",
-    "application/x-mdx": "mdx",
-    "text/mdx; charset=utf-8": "mdx",
-
-    "text/plain": "txt",
-    "text/plain; charset=utf-8": "txt",
-    "text/plain; charset=us-ascii": "txt",
-    "text/plain; charset=iso-8859-1": "txt",
-    "text/plain; charset=windows-1252": "txt",
-    "text/plain; charset=ascii": "txt",
-    "text/x-text": "txt",
-    "text/txt": "txt",
-    "application/text": "txt",
-    "application/txt": "txt",
-    "text/html": "html",
-    "text/html; charset=utf-8": "html",
-    "text/html; charset=us-ascii": "html",
-    "text/html; charset=iso-8859-1": "html",
-    "text/html; charset=windows-1252": "html",
-    "text/html; charset=ascii": "html",
-    "application/xhtml+xml": "html",
-    "application/xhtml": "html",
-    "text/xhtml": "html",
-    "application/html": "html",
-    "text/markdown": "md",
-    "text/x-markdown": "md",
-    "text/x-md": "md",
-    "application/markdown": "md",
-    "application/x-markdown": "md",
-    "text/markdown; charset=utf-8": "md",
-    "text/markdown; charset=us-ascii": "md",
-    "text/gmail_content": "html",
-}
+    A plain 8-bit conversion clips wide greys (16- or 32-bit integers, floats) to white or black, and turns
+    transparent pixels black, so text on them is lost. Integers up to 16 bits are scaled by the bit depth their
+    brightest value needs (at least 8: 0..4095 as 12-bit, 0..255 as 8-bit), floats up to 1.0 keep their scale;
+    larger values are scaled by the frame's brightest. Floats have no fixed range: past 1.0 they are always
+    scaled by their brightest, as a 16-bit scale would turn floats of a few hundred black."""
+    if frame.mode.startswith("I;16") or frame.mode in ("I", "F"):
+        wide = frame.convert("F") if frame.mode == "F" else frame.convert("I").convert("F")
+        brightest = wide.getextrema()[1]
+        if frame.mode == "F":
+            scale = 255.0 if brightest <= 1.0 else 255.0 / brightest
+        else:
+            # Scaled by the depth the values use: 12-bit scanner output in a 16-bit file, or 8-bit values in an
+            # ``I`` frame, would come out near black under a fixed 16-bit scale.
+            depth = (1 << max(8, int(brightest).bit_length())) - 1
+            scale = 255.0 / depth if brightest <= 65535 else 255.0 / brightest
+        return wide.point(lambda v: v * scale).convert("L")
+    if _has_alpha(frame):
+        return on_white(frame)
+    return frame

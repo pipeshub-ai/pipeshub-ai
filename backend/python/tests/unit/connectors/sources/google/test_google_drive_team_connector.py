@@ -56,6 +56,7 @@ import io
 import logging
 import os
 import re
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -63,6 +64,10 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
+from app.connectors.core.base.data_processor import (
+    data_source_entities_processor as processor_module,
+)
+from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
 from app.connectors.sources.google.drive.team.user_status import UserStatusChange, UserStatusTracker
 from app.config.constants.arangodb import (
     CollectionNames,
@@ -101,6 +106,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
 
 
 # ===========================================================================
@@ -164,12 +170,14 @@ def _make_connector(existing_record=None, user_with_permission=None, user_by_id=
         dep.on_new_app_users = AsyncMock()
         dep.on_external_app_users = AsyncMock()
         dep.on_new_record_groups = AsyncMock()
+        dep.skips_permission_writes = AsyncMock(return_value=False)
         dep.on_new_user_groups = AsyncMock()
         dep.on_record_deleted = AsyncMock()
         dep.on_record_metadata_update = AsyncMock()
         dep.on_record_content_update = AsyncMock()
         dep.on_updated_record_permissions = AsyncMock()
         dep.add_permission_to_record = AsyncMock()
+        dep.get_roles_on_record = AsyncMock(return_value=({}, {}))
         dep.inheritance_when_unreadable = AsyncMock(return_value=False)
         dep.get_all_active_users = AsyncMock(return_value=[])
         dep.reindex_existing_records = AsyncMock()
@@ -183,6 +191,7 @@ def _make_connector(existing_record=None, user_with_permission=None, user_by_id=
         dep.get_users_with_permission_to_node = AsyncMock(
             return_value=[user_with_permission] if user_with_permission is not None else []
         )
+        dep.get_groups_with_permission_to_node = AsyncMock(return_value=[])
 
         ds_provider = _make_mock_data_store_provider(existing_record, user_with_permission, user_by_id)
         config_service = AsyncMock()
@@ -199,6 +208,7 @@ def _make_connector(existing_record=None, user_with_permission=None, user_by_id=
             scope="personal",
             created_by="test-user-id",
         )
+        stub_source_accounts(conn)
         conn.connector_name = Connectors.GOOGLE_DRIVE_WORKSPACE
         conn.sync_filters = FilterCollection()
         conn.indexing_filters = FilterCollection()
@@ -3437,7 +3447,7 @@ class TestConvertToPdf:
         with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=mock_process):
             with patch("os.path.exists", return_value=False):
                 with pytest.raises(HTTPException):
-                    await conn._convert_to_pdf("/tmp/test.docx", str(tmp_path))
+                    await conn._convert_to_pdf(str(tmp_path / "test.docx"), str(tmp_path))
 
     @pytest.mark.asyncio
     async def test_timeout(self):
@@ -5117,9 +5127,170 @@ class TestSweepPlaceholderRecords:
         assert backfilled_record.is_placeholder is False
 
     @pytest.mark.asyncio
-    async def test_unreadable_ancestor_is_resubmitted_as_a_stub(self):
-        """Re-submitting restores the record-group and parent edges a full sync drops,
-        without promoting the stub to a real record."""
+    async def test_an_unreadable_ancestor_found_by_external_id_is_not_rewritten(self) -> None:
+        """B is read and backfilled; its parent A, read back by external id (a plain Record in every graph store), can
+        not be read at the source. A is kept as stored, not written: a plain Record fails every store's file write,
+        which stopped the user's whole sync."""
+        conn = _make_connector()
+        stub_b = _make_existing_record(
+            record_id="rec-b", external_record_id="B", external_record_group_id="my-drive", parent_external_record_id="A",
+        )
+        stub_b.is_placeholder = True
+
+        async def files_get(fileId: str, **_: object) -> dict:
+            if fileId == "A":
+                raise _make_http_error(404)
+            return {"id": "B", "name": "Folder B", "mimeType": MimeTypes.GOOGLE_DRIVE_FOLDER.value, "parents": ["A"]}
+
+        ds = AsyncMock()
+        ds.files_get = AsyncMock(side_effect=files_get)
+        backfilled_b = MagicMock()
+        backfilled_b.parent_external_record_id = "A"
+        backfilled_b.parent_record_type = RecordType.FILE
+
+        async def _fake_generator(metadata: list, *args: object, **kwargs: object) -> AsyncIterator[tuple]:
+            for _ in metadata:
+                yield (backfilled_b, [], MagicMock())
+
+        conn._process_drive_items_generator = _fake_generator
+        stub_a = _make_existing_record(record_id="rec-a", external_record_id="A", parent_external_record_id=None)
+        stub_a.is_placeholder = True
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=stub_a)
+
+        await conn._sweep_placeholders_for_drive(
+            user_id="u1", user_email="u@example.com", drive_data_source=ds, drive_id="my-drive",
+            is_shared_drive=False, seeds=[stub_b],
+        )
+
+        written = [r for call in conn.data_entities_processor.on_new_records.await_args_list for r, _ in call.args[0]]
+        assert written == [backfilled_b]
+        conn.data_entities_processor.note_kept_records.assert_any_call(conn.connector_id, ["rec-a"])
+
+    @pytest.mark.asyncio
+    async def test_the_walk_climbs_past_an_unreadable_stub_and_keeps_its_unreadable_parent(self) -> None:
+        """B and its parent A, both stubs, cannot be read. Both are noted kept, so a full sync's unlink leaves the
+        A -> B parent edge and A's own edges: a walk that stopped at B left A unseen and its edges were removed."""
+        conn = _make_connector()
+        stub_b = _make_existing_record(
+            record_id="rec-b", external_record_id="B", external_record_group_id="my-drive", parent_external_record_id="A",
+        )
+        stub_b.is_placeholder = True
+        stub_b.parent_record_type = None  # as the store returns a stub: it keeps the parent id, not its type
+        stub_a = _make_existing_record(record_id="rec-a", external_record_id="A", parent_external_record_id=None)
+        stub_a.is_placeholder = True
+        stub_a.parent_record_type = None
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, ext_id: stub_a if ext_id == "A" else None
+        )
+        ds = AsyncMock()
+        ds.files_get = AsyncMock(side_effect=_make_http_error(404))
+
+        await conn._sweep_placeholders_for_drive(
+            user_id="u1", user_email="u@example.com", drive_data_source=ds, drive_id="my-drive",
+            is_shared_drive=False, seeds=[stub_b],
+        )
+
+        assert sorted(c.kwargs["fileId"] for c in ds.files_get.await_args_list) == ["A", "B"]
+        kept = [i for c in conn.data_entities_processor.note_kept_records.call_args_list for i in c.args[1]]
+        assert kept == ["rec-b", "rec-a"]
+        conn.data_entities_processor.on_new_records.assert_not_called()
+
+    @staticmethod
+    def _b_under_a(*, b_is_placeholder: bool) -> tuple[MagicMock, MagicMock]:
+        """B under A, as the store returns them: the parent id kept, not its type."""
+        stub_b = _make_existing_record(
+            record_id="rec-b", external_record_id="B", external_record_group_id="my-drive", parent_external_record_id="A",
+        )
+        stub_b.is_placeholder = b_is_placeholder
+        stub_b.parent_record_type = None
+        stub_a = _make_existing_record(record_id="rec-a", external_record_id="A", parent_external_record_id=None)
+        stub_a.is_placeholder = True
+        stub_a.parent_record_type = None
+        return stub_b, stub_a
+
+    @staticmethod
+    def _kept(conn: MagicMock) -> list:
+        return [i for c in conn.data_entities_processor.note_kept_records.call_args_list for i in c.args[1]]
+
+    @pytest.mark.asyncio
+    async def test_a_real_ancestor_whose_fetch_fails_is_kept_and_its_parent_walked(self) -> None:
+        """A folder-filtered full sync walks real ancestors too. One that cannot be fetched is kept, and its parent A
+        is still reached and kept, so the unlink leaves A's edges."""
+        conn = _make_connector()
+        stub_b, stub_a = self._b_under_a(b_is_placeholder=False)
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, ext_id: stub_a if ext_id == "A" else None
+        )
+        ds = AsyncMock()
+        ds.files_get = AsyncMock(side_effect=_make_http_error(404))
+
+        await conn._sweep_placeholders_for_drive(
+            user_id="u1", user_email="u@example.com", drive_data_source=ds, drive_id="my-drive",
+            is_shared_drive=False, seeds=[stub_b], rewrite_real_ancestors=True,
+        )
+
+        assert self._kept(conn) == ["rec-b", "rec-a"]
+        conn.data_entities_processor.on_new_records.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_ancestor_whose_permissions_cannot_be_read_is_kept_and_its_parent_walked(self) -> None:
+        """B is fetched but processing it fails (its permission read failed), so nothing is written for it. It is
+        kept, and the walk still reaches A through B's stored parent id."""
+        conn = _make_connector()
+        stub_b, stub_a = self._b_under_a(b_is_placeholder=True)
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, ext_id: stub_a if ext_id == "A" else None
+        )
+
+        async def files_get(fileId: str, **_: object) -> dict:
+            if fileId == "A":
+                raise _make_http_error(404)
+            return {"id": "B", "name": "Folder B", "mimeType": MimeTypes.GOOGLE_DRIVE_FOLDER.value, "parents": ["A"]}
+
+        ds = AsyncMock()
+        ds.files_get = AsyncMock(side_effect=files_get)
+
+        async def nothing_written(*args: object, **kwargs: object) -> AsyncIterator[tuple]:
+            return
+            yield
+
+        conn._process_drive_items_generator = nothing_written
+
+        await conn._sweep_placeholders_for_drive(
+            user_id="u1", user_email="u@example.com", drive_data_source=ds, drive_id="my-drive",
+            is_shared_drive=False, seeds=[stub_b],
+        )
+
+        assert self._kept(conn) == ["rec-b", "rec-a"]
+        conn.data_entities_processor.on_new_records.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_walk_the_safety_bound_stops_leaves_the_run_incomplete(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The ancestors above where the bound stopped the walk were never reached, so nothing the run did not see
+        may be taken for gone: the run is incomplete, which holds the cleanup and the unlink."""
+        import app.connectors.sources.google.drive.team.connector as team
+
+        monkeypatch.setattr(team, "PLACEHOLDER_SWEEP_SAFETY_MAX", 0)
+        conn = _make_connector()
+        stub_b, stub_a = self._b_under_a(b_is_placeholder=True)
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, ext_id: stub_a if ext_id == "A" else None
+        )
+        ds = AsyncMock()
+        ds.files_get = AsyncMock(side_effect=_make_http_error(404))
+
+        await conn._sweep_placeholders_for_drive(
+            user_id="u1", user_email="u@example.com", drive_data_source=ds, drive_id="my-drive",
+            is_shared_drive=False, seeds=[stub_b],
+        )
+
+        assert conn._sync_ledger.incomplete
+        assert "rec-a" in self._kept(conn), "the next ancestor, reached but not read, is kept too"
+
+    @pytest.mark.asyncio
+    async def test_unreadable_ancestor_is_kept_as_a_stub(self):
+        """Noted kept, so a full sync's unlink leaves its record-group and parent edges; not rewritten, since a stub
+        read back by external id is a plain Record that no graph store writes as a file."""
         conn = _make_connector()
         stub = _make_existing_record(
             record_id="rec-b",
@@ -5142,9 +5313,108 @@ class TestSweepPlaceholderRecords:
             seeds=[stub],
         )
 
-        submitted = conn.data_entities_processor.on_new_records.await_args.args[0]
-        assert submitted == [(stub, [])]
+        conn.data_entities_processor.on_new_records.assert_not_called()
+        conn.data_entities_processor.note_kept_records.assert_called_once_with(conn.connector_id, ["rec-b"])
         assert stub.is_placeholder is True
+
+    @staticmethod
+    def _stub(external_record_id: str, group: str | None = None) -> MagicMock:
+        stub = _make_existing_record(
+            record_id=f"rec-{external_record_id}", external_record_id=external_record_id,
+            external_record_group_id=group, parent_external_record_id=None,
+        )
+        stub.is_placeholder = True
+        stub.parent_record_type = None
+        return stub
+
+    @staticmethod
+    async def _sweep_as(conn: MagicMock, user: str, drive: str, ds: AsyncMock) -> None:
+        await conn._sweep_placeholder_records(
+            user_id=user, user_email=f"{user}@example.com", drive_data_source=ds,
+            personal_drive_id=drive, synced_drive_ids={drive},
+        )
+
+    @pytest.mark.asyncio
+    async def test_another_users_my_drive_root_is_read_only_by_its_owner(self) -> None:
+        """A My Drive root cannot be shared: every other user read it on every sync and got 404."""
+        conn = _make_connector()
+        conn._my_drive_root_ids = {"drive-1", "drive-2", "drive-3"}
+        conn.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[self._stub("drive-2")])
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        first, owner, third = AsyncMock(), AsyncMock(), AsyncMock()
+        owner.files_get = AsyncMock(return_value={
+            "id": "drive-2", "name": "My Drive", "mimeType": MimeTypes.GOOGLE_DRIVE_FOLDER.value,
+        })
+
+        await self._sweep_as(conn, "u1", "drive-1", first)
+        await self._sweep_as(conn, "u2", "drive-2", owner)
+        await self._sweep_as(conn, "u3", "drive-3", third)
+
+        first.files_get.assert_not_called()
+        third.files_get.assert_not_called()
+        owner.files_get.assert_awaited_once()
+        assert owner.files_get.await_args.kwargs["fileId"] == "drive-2"
+
+    @pytest.mark.asyncio
+    async def test_a_later_user_still_reads_a_stub_an_earlier_user_could_not(self) -> None:
+        """Drive answers 404 to a caller who cannot see the file: A's 404 says nothing about B, who can read it (through
+        a group, say, which reaches no changes feed), and B's sweep fills it."""
+        conn = _make_connector()
+        conn._my_drive_root_ids = {"drive-a", "drive-b"}
+        conn.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[self._stub("elsewhere")])
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        user_a, user_b = AsyncMock(), AsyncMock()
+        user_a.files_get = AsyncMock(side_effect=_make_http_error(404))
+        user_b.files_get = AsyncMock(return_value={
+            "id": "elsewhere", "name": "Group folder", "mimeType": MimeTypes.GOOGLE_DRIVE_FOLDER.value,
+        })
+        filled = MagicMock()
+        filled.parent_external_record_id = None
+
+        async def fill(metadata: list, *args: object, **kwargs: object) -> AsyncIterator[tuple]:
+            for _ in metadata:
+                yield (filled, [], MagicMock())
+
+        conn._process_drive_items_generator = fill
+
+        await self._sweep_as(conn, "a", "drive-a", user_a)
+        await self._sweep_as(conn, "b", "drive-b", user_b)
+
+        user_a.files_get.assert_awaited_once()
+        user_b.files_get.assert_awaited_once()
+        conn.data_entities_processor.on_new_records.assert_awaited_once_with([(filled, [])])
+        assert filled.is_placeholder is False
+
+    @pytest.mark.asyncio
+    async def test_the_walk_does_not_climb_into_another_users_my_drive_root(self) -> None:
+        conn = _make_connector()
+        child = self._stub("child", "drive-2")
+        child.parent_external_record_id = "drive-1"
+        root = self._stub("drive-1")
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, ext_id: root if ext_id == "drive-1" else None
+        )
+        ds = AsyncMock()
+        ds.files_get = AsyncMock(side_effect=_make_http_error(404))
+
+        await conn._sweep_placeholders_for_drive(
+            user_id="u2", user_email="u2@example.com", drive_data_source=ds, drive_id="drive-2",
+            is_shared_drive=False, seeds=[child], skip_groupless_ids={"drive-1"},
+        )
+
+        assert [c.kwargs["fileId"] for c in ds.files_get.await_args_list] == ["child"]
+
+    @pytest.mark.asyncio
+    async def test_a_new_run_reads_the_my_drive_roots_again(self) -> None:
+        """The roots are those this run's record-group step read, not a list kept from an earlier run."""
+        conn = _make_connector()
+        conn._my_drive_root_ids = {"drive-1"}
+        conn._run_sync_steps = AsyncMock(side_effect=RuntimeError("stop"))
+
+        with pytest.raises(RuntimeError, match="stop"):
+            await conn.run_sync()
+
+        assert conn._my_drive_root_ids == set()
 
 
 class TestExternalCollaborators:
@@ -5271,3 +5541,151 @@ def test_only_an_explicit_directory_forbidden_is_a_refusal(status: int, details:
     error = HttpError(resp, b"{}")
     error.error_details = details
     assert is_directory_refusal_403(error) is refused
+
+
+# ===========================================================================
+# Tests: reindex_records gives external collaborators app membership
+# ===========================================================================
+
+
+class TestReindexExternalMembership:
+    """A reindex writes grants outside a sync: each save that writes them is told who becomes an external member, so
+    grant and membership commit together."""
+
+    def _connector(self) -> GoogleDriveTeamConnector:
+        conn = _make_connector()
+        conn.synced_user_emails = {"member@x.com"}
+        return conn
+
+    @staticmethod
+    def _saving(members: list[str]) -> AsyncMock:
+        """A save that notes who the re-index told it becomes an external member (``members_with_grants``)."""
+
+        async def save(*args) -> None:
+            grants = args[-1] if isinstance(args[-1], list) else []
+            if grants and isinstance(grants[0], tuple):  # on_new_records: (record, permissions) pairs
+                grants = [g for _, permissions in grants for g in permissions]
+            is_external = processor_module._EXTERNAL_MEMBER.get()
+            members.extend(g.email for g in grants if is_external and is_external(g.email))
+
+        return AsyncMock(side_effect=save)
+
+    @staticmethod
+    def _grants() -> list[Permission]:
+        return [
+            Permission(email="Partner@Other.org", type=PermissionType.READ, entity_type=EntityType.USER),
+            Permission(email="member@x.com", type=PermissionType.WRITE, entity_type=EntityType.USER),
+        ]
+
+    async def _reindex_sharing_change(self, conn, grants, *, read=None) -> None:
+        """Reindex one file whose content is unchanged and whose sharing changed (with ``read``: whose sharing could
+        not be listed, so ``read`` stands in for what the read writes)."""
+        user = MagicMock(email="member@x.com", source_user_id="su-1")
+        conn.data_entities_processor.get_users_with_permission_to_node = AsyncMock(return_value=[user])
+        conn.data_store_provider = _make_mock_data_store_provider(user_with_permission=user)
+        record = MagicMock(id="r1", external_record_id="f1", external_record_group_id="d1")
+        ds = AsyncMock()
+        ds.about_get = AsyncMock(return_value={"user": {"permissionId": "p", "emailAddress": "member@x.com"}})
+        ds.files_get = AsyncMock(return_value=_make_file_metadata())
+        update = MagicMock(
+            is_deleted=False, is_new=False, is_updated=True, content_changed=False, metadata_changed=False,
+            permissions_changed=read is None, new_permissions=grants, record=MagicMock(record_name="f"),
+        )
+
+        async def process(*_args, **_kwargs) -> MagicMock:
+            if read is not None:
+                await read(record)
+            return update
+
+        with patch.object(conn, "_get_drive_service_for_user", new_callable=AsyncMock, return_value=MagicMock()), \
+                patch("app.connectors.sources.google.drive.team.connector.GoogleDriveDataSource", return_value=ds), \
+                patch.object(conn, "_process_drive_item", new_callable=AsyncMock, side_effect=process):
+            await conn.reindex_records([record])
+
+    @pytest.mark.asyncio
+    async def test_a_sharing_change_saved_by_a_reindex_brings_the_membership(self) -> None:
+        conn, members = self._connector(), []
+        conn.data_entities_processor.on_updated_record_permissions = self._saving(members)
+
+        await self._reindex_sharing_change(conn, self._grants())
+
+        conn.data_entities_processor.on_updated_record_permissions.assert_awaited_once()
+        assert members == ["Partner@Other.org"]
+
+    @pytest.mark.asyncio
+    async def test_a_grant_a_members_only_drive_keeps_on_an_unlistable_item_gets_a_membership(self) -> None:
+        # The reader cannot list the item's sharing, so the stored grants stay, and the drive's limits are applied
+        # to them: a group grant is split into grants for those of its people the drive keeps, here one outside
+        # collaborator who is a member of the drive.
+        conn, members = self._connector(), []
+        conn._listed_shared_drive_ids = {"d1"}
+        kept = Permission(email="partner@other.org", type=PermissionType.READ, entity_type=EntityType.USER)
+        dep = conn.data_entities_processor
+        dep.get_roles_on_record = AsyncMock(return_value=({}, {"team@x.com": "READER"}))
+        dep.delete_group_permission_from_record = AsyncMock()
+        dep.add_permission_to_record = self._saving(members)
+
+        async def restrict(_held) -> list[Permission]:
+            return [kept]
+
+        with patch.object(conn, "_drive_restrictions_of", new_callable=AsyncMock,
+                          return_value={"driveMembersOnly": True}), \
+                patch.object(conn, "_restriction_filter", new_callable=AsyncMock,
+                             return_value=(restrict, lambda _email: True)):
+            await self._reindex_sharing_change(
+                conn, [], read=lambda record: conn._drop_grants_the_drive_keeps_out(record, "d1")
+            )
+
+        dep.add_permission_to_record.assert_awaited_once()
+        dep.on_updated_record_permissions.assert_not_awaited()
+        assert members == ["partner@other.org"]
+
+    async def _reindex_changed_content(self, conn) -> list[str]:
+        members: list[str] = []
+        conn.data_entities_processor.on_new_records = self._saving(members)
+        with patch.object(conn, "_check_and_fetch_updated_record", new_callable=AsyncMock,
+                          return_value=(MagicMock(), self._grants())):
+            await conn.reindex_records([MagicMock(id="r1")])
+        conn.data_entities_processor.on_new_records.assert_awaited_once()
+        return members
+
+    @pytest.mark.asyncio
+    async def test_a_first_share_saved_with_new_content_brings_the_membership(self) -> None:
+        assert await self._reindex_changed_content(self._connector()) == ["Partner@Other.org"]
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_holds_back_the_people_a_cut_listing_may_have_missed(self) -> None:
+        conn = self._connector()
+        conn._held_back_domains = AsyncMock(return_value={"other.org"})
+
+        assert await self._reindex_changed_content(conn) == []
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_that_writes_no_external_grant_writes_no_membership(self) -> None:
+        conn, members = self._connector(), []
+        conn.data_entities_processor.on_updated_record_permissions = self._saving(members)
+
+        await self._reindex_sharing_change(conn, self._grants()[1:])
+
+        conn.data_entities_processor.on_updated_record_permissions.assert_awaited_once()
+        assert members == []
+
+
+class TestUnlistedNeedsTheWholeDirectory:
+    """An address is taken for an outsider's only after a listing of the whole directory: a delegated admin's listing
+    leaves the users of other organizational units out, so their addresses are not outsiders."""
+
+    @pytest.mark.parametrize("partial", [True, False])
+    def test_a_partial_directory_listing_takes_nobody_for_an_outsider(self, partial: bool) -> None:
+        from app.connectors.core.base.connector.source_user_listing import SourceUserListing
+
+        conn = _make_connector()
+        conn._listed_ids, conn._listed_domains, conn._listing_cut = {"a@x.com": "1"}, {"x.com"}, False
+        conn._user_listing = SourceUserListing(includes_inactive=True)
+        if partial:
+            conn._user_listing.cut("delegated admin sees only its OUs")
+        else:
+            conn._user_listing.finish()
+
+        assert conn._is_unlisted("other.ou@secondary.org") is (not partial)
+

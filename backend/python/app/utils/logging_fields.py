@@ -12,17 +12,19 @@ import contextlib
 import contextvars
 import logging
 import math
+import re
+import threading
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from types import MappingProxyType
 
-CONTEXT_FIELDS: tuple[str, ...] = ("org_id", "user_id", "ctx_kind", "ctx_source")
+CONTEXT_FIELDS: tuple[str, ...] = ("org_id", "user_id", "ctx_kind", "ctx_source", "channel")
 """Set by the record factory from the bound contexts; never bound here, and dropped from ``extra=``."""
 
 LOG_FIELD_NAMES: frozenset[str] = frozenset({
     "conversation_id", "agent_id", "run_id", "parent_run_id", "agent_run_id", "attempt", "connector_id", "connector_type",
-    "record_id", "kb_id", "tool", "tool_call_id", "mcp_server_id", "toolset_id", "job",
+    "record_id", "kb_id", "tool", "tool_call_id", "mcp_server_id", "toolset_id", "job", "template_id",
     "refresh_kind", "trigger", "provider", "scheduled_by", "owner_id", "topic", "message_id", "event_type",
     # The user a step acts on, never an email (docs/logging.md, "Personal data"): a PipesHub user id, or an opaque provider id.
     "target_user_id", "source_user_id",
@@ -41,6 +43,22 @@ RESERVED_RECORD_ATTRS: frozenset[str] = (
 )
 """Record attributes that are not fields: the standard ones, the record factory's, uvicorn's
 ``color_message``, the EE provider's ``organization_id_hash`` and ``event_name``."""
+
+# Node's isShownId (logger.service.ts): one rule for an id on a line, in both services.
+_SHOWN_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+NOT_AN_ID = "[not an id]"
+
+
+def is_shown_id(value: object) -> bool:
+    """Whether ``value`` is shaped like an id, so it may be written to a log line as it is."""
+    return isinstance(value, str) and _SHOWN_ID.fullmatch(value) is not None
+
+
+def shown_id(value: object) -> str:
+    """``value`` for a log message when it is shaped like an id, else ``[not an id]`` as Node writes it: a value taken
+    from a request (an email or text typed into a path) never lands in the logs."""
+    return value if is_shown_id(value) else NOT_AN_ID  # type: ignore[return-value]
+
 
 _EMPTY: Mapping[str, object] = MappingProxyType({})
 _bound: contextvars.ContextVar[Mapping[str, object]] = contextvars.ContextVar("log_fields", default=_EMPTY)
@@ -99,15 +117,19 @@ def log_event(logger: logging.Logger, event: str, /, *, level: int = logging.INF
 
 
 _log_once_last: dict[str, float] = {}
+_log_once_lock = threading.Lock()
 
 
 def log_once(key: str, interval_s: float = math.inf) -> bool:
     """True the first time ``key`` is seen, then again only once ``interval_s`` seconds have
     passed. Keys are process-wide: prefix them with the module, and keep their number bounded
     (no record or user ids in them)."""
-    now = time.monotonic()
-    last = _log_once_last.get(key)
-    if last is not None and now - last < interval_s:
-        return False
-    _log_once_last[key] = now
-    return True
+    # The read and the write are one step: of two threads here at the same moment, one gets True.
+    with _log_once_lock:
+        # Read under the lock: a time taken before a wait for the lock would be stored already old.
+        now = time.monotonic()
+        last = _log_once_last.get(key)
+        if last is not None and now - last < interval_s:
+            return False
+        _log_once_last[key] = now
+        return True

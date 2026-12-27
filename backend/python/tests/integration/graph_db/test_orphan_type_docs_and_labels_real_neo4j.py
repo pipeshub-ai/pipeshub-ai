@@ -4,7 +4,7 @@ A label another connector still links, and that connector's relationship, stay.
 
 Runs on Neo4j (backend-matrix). Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_orphan_type_docs_and_labels_real_neo4j.py -m integration
 """
@@ -186,6 +186,55 @@ async def test_connector_delete_keeps_a_label_it_never_linked(neo4j) -> None:
     assert await provider.get_document(pending, TOPICS) is not None
 
 
+def _operators(plan: dict) -> list[tuple[str, str]]:
+    return [
+        (plan["operatorType"], plan.get("args", {}).get("Details", "")),
+        *[op for child in plan.get("children", []) for op in _operators(child)],
+    ]
+
+
+async def test_the_code_file_sweep_seeks_the_orgs_files_and_removes_only_its_orphans(neo4j, monkeypatch) -> None:
+    """The sweep removes a code file whose record is gone, keeps one whose record is there, and does not read or remove another org's."""
+    provider, org_id = neo4j
+    other_org = f"{org_id}-other"
+    label = collection_to_label(CollectionNames.CODE_FILES.value)
+    await provider.client.execute_query(
+        f"UNWIND range(1, 5000) AS i CREATE (:`{label}` {{id: $org + '-' + toString(i), orgId: $org}})",
+        parameters={"org": other_org},
+    )
+    await provider.client.execute_query(
+        f"""
+        CREATE (:`{collection_to_label(RECORDS)}` {{id: $live, orgId: $org}})
+        CREATE (:`{label}` {{id: $live, orgId: $org}})
+        CREATE (:`{label}` {{id: $orphan, orgId: $org}})
+        """,
+        parameters={"org": org_id, "live": f"{org_id}-live", "orphan": f"{org_id}-orphan"},
+    )
+
+    execute = provider.client.execute_query
+    statements: list[str] = []
+
+    async def recording(query: str, *args, **kwargs) -> list:
+        statements.append(query)
+        return await execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(provider.client, "execute_query", recording)
+    assert await provider._sweep_orphan_type_docs_for_org(org_id) >= 1
+    monkeypatch.setattr(provider.client, "execute_query", execute)
+
+    rows = await execute(f"MATCH (t:`{label}`) WHERE t.orgId = $org RETURN t.id AS id", parameters={"org": org_id})
+    assert [row["id"] for row in rows] == [f"{org_id}-live"]
+    rows = await execute(f"MATCH (t:`{label}`) WHERE t.orgId = $org RETURN count(t) AS n", parameters={"org": other_org})
+    assert rows[0]["n"] == 5000
+
+    (statement,) = [q for q in statements if f"(t:`{label}`" in q]
+    async with provider.client.driver.session(database=provider.client.database) as session:
+        result = await session.run("EXPLAIN " + statement, org_id=org_id)
+        operators = _operators((await result.consume()).plan)
+    assert any("NodeIndexSeek" in op and label in details and "orgId" in details for op, details in operators), operators
+    assert not any(op.startswith("NodeByLabelScan") for op, _ in operators), operators
+
+
 async def test_a_link_committed_while_the_label_delete_waits_keeps_the_label(neo4j, monkeypatch) -> None:
     """A belongsTo that holds the node lock when the label delete reaches it survives its commit."""
     provider, org_id = neo4j
@@ -214,7 +263,7 @@ async def test_a_link_committed_while_the_label_delete_waits_keeps_the_label(neo
     }], BELONGS_TO_TOPIC)
 
     rel = edge_collection_to_relationship(BELONGS_TO_TOPIC)
-    delete_labels = provider._delete_unlinked_taxonomy_nodes
+    delete_labels = provider.delete_unlinked_taxonomy_nodes
     waited = []
 
     async def link_while_the_delete_runs(*args, **kwargs) -> int:
@@ -234,7 +283,7 @@ async def test_a_link_committed_while_the_label_delete_waits_keeps_the_label(neo
             await tx.commit()
         return await task
 
-    monkeypatch.setattr(provider, "_delete_unlinked_taxonomy_nodes", link_while_the_delete_runs)
+    monkeypatch.setattr(provider, "delete_unlinked_taxonomy_nodes", link_while_the_delete_runs)
     result = await provider.delete_connector_instance(conn_a, org_id)
     assert result.get("success") is True, result
 

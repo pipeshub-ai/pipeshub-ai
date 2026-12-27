@@ -220,7 +220,6 @@ class TestCheckUserIsAdmin:
             ("valid", "admin", True),
             ("valid", "member", False),
             ("rejected", "member", False),
-            ("unknown", "member", False),
         ],
     )
     async def test_uses_the_callers_live_role(self, status, role, expected) -> None:
@@ -239,6 +238,17 @@ class TestCheckUserIsAdmin:
 
         assert result is expected
         mock_role.assert_awaited_once_with(request, config_service)
+
+    async def test_no_answer_from_node_is_the_sign_in_503_not_a_member(self) -> None:
+        from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
+        from app.api.routes.toolset_resolvers import check_user_is_admin
+
+        unknown = CallerRole(CallerRoleStatus.UNKNOWN, "member")
+        with patch("app.api.routes.toolset_resolvers.fetch_caller_role", new=AsyncMock(return_value=unknown)):
+            with pytest.raises(HTTPException) as caught:
+                await check_user_is_admin("user-1", "org-1", MagicMock(), AsyncMock())
+
+        assert (caught.value.status_code, caught.value.headers) == (503, {"Retry-After": "5"})
 
     async def test_no_request_returns_false(self) -> None:
         from app.api.routes.toolset_resolvers import check_user_is_admin

@@ -26,7 +26,7 @@ function makeService() {
     } as any,
     tokens as any,
   );
-  return { service, tokens };
+  return { service, tokens, logger };
 }
 
 describe('updating the scopes of an OAuth app', () => {
@@ -52,12 +52,20 @@ describe('updating the scopes of an OAuth app', () => {
   afterEach(() => sinon.restore());
 
   it('revokes every token of the app when a scope is removed', async () => {
-    const { service, tokens } = makeService();
+    const { service, tokens, logger } = makeService();
 
     await service.updateApp(appId, orgId, userId, true, { allowedScopes: ['kb:read'] });
 
     expect(app.allowedScopes).to.deep.equal(['kb:read']);
     expect(tokens.revokeAllTokensForApp.calledOnceWith('client123')).to.equal(true);
+    expect(
+      logger.info.args.map(([message, meta]) => [message, { ...meta, app_id: String(meta.app_id) }]),
+    ).to.deep.equal([
+      ['OAuth app access changed; tokens revoked', {
+        app_id: appId, org_id: orgId, removed_scopes: ['conversation:chat'], limit_narrowed: false,
+      }],
+      ['OAuth app updated', { app_id: appId, org_id: orgId }],
+    ]);
   });
 
   it('revokes nothing when scopes are only added', async () => {
@@ -93,6 +101,8 @@ describe('updating the scopes of an OAuth app', () => {
 
     expect(app.allowedScopes).to.deep.equal(['conversation:chat', 'kb:read']);
     expect(app.save.calledTwice).to.equal(true);
+    // Only over the scopes this request saved: a later edit to them stands.
+    expect(app.$where).to.deep.equal({ allowedScopes: ['kb:read'] });
   });
 });
 
@@ -252,8 +262,9 @@ describe('updating what an OAuth app can see', () => {
 
     expect(app.$where).to.deep.equal({
       'knowledgeLimit.apps': ['app-1'],
-      'knowledgeLimit.recordGroups': [],
+      'knowledgeLimit.recordGroups': { $in: [null, []] },
       'knowledgeLimit.records': ['folder-1'],
+      allowedGrantTypes: { $ne: 'client_credentials' },
     });
   });
 
@@ -262,7 +273,10 @@ describe('updating what an OAuth app can see', () => {
 
     await service.updateApp(appId, orgId, userId, true, { knowledgeLimit: limit });
 
-    expect(app.$where).to.deep.equal({ knowledgeLimit: null });
+    expect(app.$where).to.deep.equal({
+      knowledgeLimit: null,
+      allowedGrantTypes: { $ne: 'client_credentials' },
+    });
   });
 
   it('refuses with a conflict, and revokes nothing more, when the limit changed since it was read', async () => {
@@ -328,12 +342,14 @@ describe('updating what an OAuth app can see', () => {
       expect((error as Error).message).to.equal('mongo down');
     }
 
+    // The rollback puts back only the limit, the one field this request changed.
     expect(filters).to.deep.equal([
-      { knowledgeLimit: null },
+      { knowledgeLimit: null, allowedGrantTypes: { $ne: 'client_credentials' } },
       {
         'knowledgeLimit.apps': ['app-1'],
-        'knowledgeLimit.recordGroups': [],
+        'knowledgeLimit.recordGroups': { $in: [null, []] },
         'knowledgeLimit.records': ['folder-1'],
+        allowedGrantTypes: { $ne: 'client_credentials' },
       },
     ]);
   });

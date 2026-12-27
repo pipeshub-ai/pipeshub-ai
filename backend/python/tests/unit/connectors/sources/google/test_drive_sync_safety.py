@@ -13,6 +13,12 @@ from google.auth.exceptions import RefreshError
 from googleapiclient.errors import HttpError
 
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.sync_point.checkpoint_hold import (
+    HELD_RUNS_FIELD,
+    MAX_HELD_RUNS,
+    hold_again,
+    released,
+)
 from app.connectors.sources.google.common.access_problems import (
     AccessProblem,
     classify_access_problem,
@@ -21,12 +27,6 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
     ServiceAccountKeyError,
 )
 from app.connectors.sources.google.drive.team.user_status import UserStatusTracker
-from app.connectors.sources.google.drive.utils.checkpoint_hold import (
-    HELD_RUNS_FIELD,
-    MAX_HELD_RUNS,
-    hold_again,
-    released,
-)
 from app.connectors.sources.google.drive.utils.drive_full_sync_reconciler import (
     FullSyncLedger,
 )
@@ -38,6 +38,7 @@ from app.connectors.sources.google.drive.utils.drive_run_report import (
 )
 from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     drive_error_reasons,
+    is_permission_denied_403,
     is_retryable_403,
     is_unrecognised_403,
 )
@@ -45,6 +46,7 @@ from app.connectors.sources.google.drive.utils.native_revisions import (
     native_content_changed,
 )
 from app.models.entities import AppUser
+from tests.support.log_capture import warnings_of
 
 LOGGER = logging.getLogger("drive-sync-safety")
 
@@ -191,6 +193,58 @@ class TestRunReport:
         await report.finish(complete=True)
         assert len(sent) == 1 and "2 folders" in sent[0]["message"]
 
+    async def test_a_workspace_with_no_active_user_is_reported_and_not_as_an_outage(self) -> None:
+        sent: list = []
+        sync_point = _SyncPoint()
+        for _ in range(3):
+            report = self._report(sent, sync_point)
+            report.note_nobody_to_sync(nobody=True)
+            await report.finish(complete=False)
+        assert {s["title"] for s in sent} == {"Drive: nobody to sync Google Drive for"}
+        for _ in range(3):  # an outage after that is still reported
+            await self._report(sent, sync_point).finish(complete=False)
+        assert "some of Google Drive is not syncing" in sent[-1]["title"]
+
+    @pytest.mark.parametrize(("active", "accounts", "cut", "nobody"), [
+        (["someone@else.example"], ["a@acme.example"], False, True),
+        (["someone@else.example"], ["a@acme.example"], True, False),  # the listing may leave the match out
+        (["A@acme.example"], ["a@acme.example"], False, False),
+        ([], ["a@acme.example"], False, False),  # the read failed: not a Workspace without users
+        (["a@acme.example"], [], False, False),
+    ])
+    async def test_nobody_to_sync_is_told_from_a_failed_read(
+        self, active: list, accounts: list, cut: bool, nobody: bool,
+    ) -> None:
+        from unittest.mock import AsyncMock, MagicMock
+
+        from app.connectors.sources.google.drive.team.connector import (
+            GoogleDriveTeamConnector,
+        )
+
+        conn = object.__new__(GoogleDriveTeamConnector)
+        conn.data_entities_processor = MagicMock()
+        conn.data_entities_processor.get_all_active_users = AsyncMock(return_value=[MagicMock(email=e) for e in active])
+        conn._run_report = self._report([], _SyncPoint())
+        conn._listing_cut = cut
+        await conn._get_users_to_sync([_user(e) for e in accounts])
+        assert conn._run_report.nobody_to_sync is nobody
+        conn.data_entities_processor.get_all_active_users = AsyncMock(return_value=[MagicMock(email=e) for e in accounts])
+        await conn._get_users_to_sync([_user(e) for e in accounts])
+        assert conn._run_report.nobody_to_sync is False, "the last selection counts"
+
+    async def test_users_to_sync_can_be_asked_for_outside_a_run(self) -> None:
+        from unittest.mock import AsyncMock, MagicMock
+
+        from app.connectors.sources.google.drive.team.connector import (
+            GoogleDriveTeamConnector,
+        )
+
+        conn = object.__new__(GoogleDriveTeamConnector)
+        conn.data_entities_processor = MagicMock()
+        conn.data_entities_processor.get_all_active_users = AsyncMock(return_value=[MagicMock(email="b@else.example")])
+        conn._run_report = None
+        assert await conn._get_users_to_sync([_user("a@acme.example")]) == []
+
     async def test_a_refused_connection_names_the_setup_problem(self) -> None:
         from unittest.mock import AsyncMock
 
@@ -290,9 +344,13 @@ class TestRunReport:
 
         assert conn._create_personal_record_group.await_count == 4
         assert conn._run_report.refused_users == {"refused1@acme.example", "refused2@acme.example"}
-        errors = [c for c in conn.logger.error.call_args_list if "My Drive" in str(c.args[0])]
-        assert len(errors) == 1 and "broken@acme.example" in errors[0].args[0]
-        assert errors[0].kwargs.get("exc_info") is True
+        skipped = [c for c in warnings_of(conn.logger) if "My Drive" in str(c)]
+        assert len(skipped) == 1 and "broken@acme.example" in str(skipped[0])
+        assert not skipped[0].kwargs.get("exc_info")  # an upstream failure: no stack
+        assert not [c for c in conn.logger.log.call_args_list if c.args[0] >= logging.ERROR]
+        conn.logger.error.assert_not_called()
+        conn.logger.exception.assert_not_called()
+        conn.logger.critical.assert_not_called()
         assert len(sent) == 1 and "s1" in sent[0]["message"]
 
     async def test_syncing_users_reports_refused_users_once_and_keeps_the_others_errors(self, monkeypatch) -> None:
@@ -304,6 +362,7 @@ class TestRunReport:
 
         monkeypatch.setattr(team_connector.asyncio, "sleep", AsyncMock())
         conn = object.__new__(team_connector.GoogleDriveTeamConnector)
+        conn.connector_id = "conn-1"
         conn.logger = MagicMock()
         conn.max_concurrent_batches = 10
         conn._sync_ledger = MagicMock()
@@ -324,8 +383,12 @@ class TestRunReport:
 
         await conn._process_users_in_batches(users)
 
-        errors = conn.logger.error.call_args_list
-        assert len(errors) == 1 and "broken@acme.example" in errors[0].args[0]
+        skipped = [c for c in warnings_of(conn.logger) if "broken@acme.example" in str(c)]
+        assert len(skipped) == 1
+        assert not [c for c in conn.logger.log.call_args_list if c.args[0] >= logging.ERROR]
+        conn.logger.error.assert_not_called()
+        conn.logger.exception.assert_not_called()
+        conn.logger.critical.assert_not_called()
         conn._sync_ledger.note_incomplete.assert_called()
         assert [c.args[0] for c in conn.logger.warning.call_args_list if "batch failed" in c.args[0]] == [
             "1 user sync(s) in this batch failed"
@@ -457,6 +520,39 @@ class TestCheckpointHold:
         assert released({}) == {}
 
 
+class TestProvenOwnerGrant:
+    async def test_the_owner_grant_names_the_owner_by_the_permission_id_the_metadata_gives(self) -> None:
+        """At a re-used address the metadata's owner may be the earlier account. Named by its own permissionId, that
+        grant fails closed; named by the address's current Directory id, it would reach the current holder."""
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        from app.ee.permission_sync.google_drive_workspace import (
+            GoogleDriveWorkspacePermissionsMixin,
+        )
+        from tests.support.address_handoff import handed_over
+
+        accounts = await handed_over("drive-1", "ana@x.com", "dir-old", "dir-new")
+        await accounts.note_other_ids([("ana@x.com", "dir-new", "perm-new")])
+        stub = SimpleNamespace(
+            _empty_list_lock=asyncio.Lock(), _empty_list_counted={"f1"}, _empty_list_readers={},
+            _load_empty_list_runs=AsyncMock(return_value={"f1": MAX_HELD_RUNS}), _save_empty_list_runs=AsyncMock(),
+            _is_inactive_email=lambda _email: False, _listed_id=lambda _email: "dir-new", logger=MagicMock(),
+        )
+
+        async def owner_grant(permission_id: str) -> object:
+            batch, _, _ = await GoogleDriveWorkspacePermissionsMixin._proven_grants_after_held_runs(
+                stub, "f1", {"owners": [{"emailAddress": "ana@x.com", "permissionId": permission_id}]}, None)
+            [grant] = list(batch)
+            return grant
+
+        earlier, current = await owner_grant("perm-old"), await owner_grant("perm-new")
+
+        assert earlier.external_id == "perm-old" and not accounts.holds(earlier.email, earlier.external_id)
+        assert current.external_id == "perm-new" and accounts.holds(current.email, current.external_id)
+
+
 class TestNativeRevisions:
     @staticmethod
     def _lister(pages: list[dict]) -> object:
@@ -505,6 +601,12 @@ class TestReasons:
     def test_quota_reasons_are_read_from_errors_even_when_details_are_present(self) -> None:
         error = _http_error(403, "rateLimitExceeded", details=True)
         assert {"rateLimitExceeded", "RATELIMITEXCEEDED"} <= drive_error_reasons(error)
+        assert is_retryable_403(error) and not is_unrecognised_403(error)
+
+
+    def test_a_domain_policy_refusal_is_app_wide_retried_and_never_skips_an_item(self) -> None:
+        error = _http_error(403, "domainPolicy")
+        assert not is_permission_denied_403(error), "it refuses the app everywhere, not this item"
         assert is_retryable_403(error) and not is_unrecognised_403(error)
 
 

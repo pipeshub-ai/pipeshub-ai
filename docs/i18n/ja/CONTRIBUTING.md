@@ -34,7 +34,6 @@
 sudo apt update
 sudo apt install python3.12-venv
 sudo apt-get install libreoffice
-sudo apt install libmariadb-dev
 ```
 
 #### Mac
@@ -69,12 +68,12 @@ brew install mariadb-connector-c # Add to path
 
 **Redis：**
 ```bash
-docker run -d --name redis --restart always -p 6379:6379 redis:7.4-bookworm
+docker run -d --name redis --restart always -p 127.0.0.1:6379:6379 redis:7.4.12-bookworm
 ```
 
 **Qdrant：**（API Key は .env と一致している必要があります）
 ```bash
-docker run -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.15
+docker run -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.20.2
 ```
 
 **ETCD サーバー：**
@@ -82,7 +81,7 @@ docker run -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_sec
 
 Bash:
 ```bash
-docker run -d --name etcd-server --restart always -p 2379:2379 -p 2380:2380 quay.io/coreos/etcd:v3.5.17 /usr/local/bin/etcd \
+docker run -d --name etcd-server --restart always -p 127.0.0.1:2379:2379 -p 127.0.0.1:2380:2380 quay.io/coreos/etcd:v3.5.17 /usr/local/bin/etcd \
   --name etcd0 \
   --data-dir /etcd-data \
   --listen-client-urls http://0.0.0.0:2379 \
@@ -93,7 +92,7 @@ docker run -d --name etcd-server --restart always -p 2379:2379 -p 2380:2380 quay
 Powershell:
 ```powershell
 docker run -d --name etcd-server --restart always `
-  -p 2379:2379 -p 2380:2380 `
+  -p 127.0.0.1:2379:2379 -p 127.0.0.1:2380:2380 `
   quay.io/coreos/etcd:v3.5.17 /usr/local/bin/etcd `
   --name etcd0 `
   --data-dir /etcd-data `
@@ -104,7 +103,7 @@ docker run -d --name etcd-server --restart always `
 
 **ArangoDB：**（パスワードは .env と一致している必要があります）
 ```bash
-docker run -e ARANGO_ROOT_PASSWORD=your_password -p 8529:8529 --name arango --restart always -d arangodb:3.12.4
+docker run -e ARANGO_ROOT_PASSWORD=your_password -p 127.0.0.1:8529:8529 --name arango --restart always -d arangodb:3.12.4
 ```
 
 **Neo4j Desktop（ArangoDB の代わりに）：** PipesHub は ArangoDB の代わりに **Neo4j** をグラフデータベースとして使用できます（`DATA_STORE=neo4j`）。ローカルの GUI を使いたい場合や、ArangoDB コンテナを動かしたくない場合に便利です。
@@ -129,7 +128,7 @@ ArangoDB の代わりに Neo4j を使う Docker でのフルスタックにつ�
 
 Bash:
 ```bash
-docker run -d --name mongodb --restart always -p 27017:27017 \
+docker run -d --name mongodb --restart always -p 127.0.0.1:27017:27017 \
   -e MONGO_INITDB_ROOT_USERNAME=admin \
   -e MONGO_INITDB_ROOT_PASSWORD=password \
   mongo:8.0.17
@@ -137,7 +136,7 @@ docker run -d --name mongodb --restart always -p 27017:27017 \
 
 Powershell:
 ```powershell
-docker run -d --name mongodb --restart always -p 27017:27017 `
+docker run -d --name mongodb --restart always -p 127.0.0.1:27017:27017 `
   -e MONGO_INITDB_ROOT_USERNAME=admin `
   -e MONGO_INITDB_ROOT_PASSWORD=password `
   mongo:8.0.17
@@ -147,7 +146,7 @@ docker run -d --name mongodb --restart always -p 27017:27017 `
 
 Bash:
 ```bash
-docker run -d --name zookeeper --restart always -p 2181:2181 \
+docker run -d --name zookeeper --restart always -p 127.0.0.1:2181:2181 \
   -e ZOOKEEPER_CLIENT_PORT=2181 \
   -e ZOOKEEPER_TICK_TIME=2000 \
   confluentinc/cp-zookeeper:7.9.0
@@ -155,7 +154,7 @@ docker run -d --name zookeeper --restart always -p 2181:2181 \
 
 Powershell:
 ```powershell
-docker run -d --name zookeeper --restart always -p 2181:2181 `
+docker run -d --name zookeeper --restart always -p 127.0.0.1:2181:2181 `
   -e ZOOKEEPER_CLIENT_PORT=2181 `
   -e ZOOKEEPER_TICK_TIME=2000 `
   confluentinc/cp-zookeeper:7.9.0
@@ -166,7 +165,7 @@ docker run -d --name zookeeper --restart always -p 2181:2181 `
 
 Bash:
 ```bash
-docker run -d --name kafka --restart always --link zookeeper:zookeeper -p 9092:9092 \
+docker run -d --name kafka --restart always --link zookeeper:zookeeper -p 127.0.0.1:9092:9092 \
   -e KAFKA_BROKER_ID=1 \
   -e KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181 \
   -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://localhost:9092 \
@@ -178,7 +177,7 @@ docker run -d --name kafka --restart always --link zookeeper:zookeeper -p 9092:9
 
 Powershell:
 ```powershell
-docker run -d --name kafka --restart always --link zookeeper:zookeeper -p 9092:9092 `
+docker run -d --name kafka --restart always --link zookeeper:zookeeper -p 127.0.0.1:9092:9092 `
   -e KAFKA_BROKER_ID=1 `
   -e KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181 `
   -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://localhost:9092 `
@@ -192,7 +191,7 @@ docker run -d --name kafka --restart always --link zookeeper:zookeeper -p 9092:9
 ```bash
 cd backend/nodejs/apps
 cp ../../env.template .env  # Create .env file from template
-npm install
+npm ci
 npm run dev
 ```
 
@@ -204,11 +203,8 @@ cp ../env.template .env
 python3.12 -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
 
-# Install uv
-pip install uv
-
 # Install dependencies
-uv pip install -e .
+PYTHON=venv/bin/python requirements/install.sh dev --project . --editable
 
 # Install additional language models
 python -m spacy download en_core_web_sm
@@ -225,7 +221,7 @@ python -m app.docling_main
 ```bash
 cd frontend
 cp env.template .env  # Modify port if Node.js backend uses a different one
-npm install
+npm ci
 PORT=3001 npm run dev
 ```
 
@@ -338,7 +334,7 @@ pytest -n auto
 1. 依存関係をインストール（`@playwright/test` を含む）：
    ```bash
    cd frontend
-   npm install
+   npm ci
    ```
 
 2. Playwright のブラウザをインストール：

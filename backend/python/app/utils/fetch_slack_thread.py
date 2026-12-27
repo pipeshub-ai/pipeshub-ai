@@ -24,6 +24,8 @@ from pydantic import BaseModel, Field
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames, Connectors
 from app.connectors.core.registry.connector_builder import ConnectorScope
+from app.harness.knowledge.read_gate import RecordReadGate
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.utils.chat_helpers import AdmitIds
 
 logger = create_logger("fetch_slack_thread")
 
@@ -53,6 +56,17 @@ _THREAD_LOOKUP_CONCURRENCY = 8
 # The Slack connectors end a message's block with this line when it has
 # replies, so those messages are looked up first.
 _REPLY_COUNT_MARKER = "Reply Count:"
+
+
+def _turn_admission(
+    scope_state: dict[str, Any] | None, graph_provider: IGraphDBProvider | None, org_id: str,
+) -> AdmitIds | None:
+    """The turn's people and dates as a check over ids, for the links named beside a record; None without a turn."""
+    if scope_state is None or graph_provider is None:
+        return None
+    from app.agents.actions.knowledge_graph.ops.scope import ids_by_turn_filters
+
+    return lambda ids: ids_by_turn_filters(scope_state, graph_provider, org_id, ids)
 
 
 def _is_slack_meta(meta: dict[str, Any]) -> bool:
@@ -90,7 +104,7 @@ async def has_slack_connector_configured(
             for i in (instances or [])
         )
     except Exception as e:
-        logger.warning(f"Slack connector check failed: {e}")
+        logger.warning(f"Slack connector check failed: {error_text(e)}")
         return False
 
 
@@ -121,14 +135,16 @@ def agent_knowledge_has_slack_connector(agent_knowledge: Optional[List[Dict[str,
 async def resolve_user_key(
     graph_provider: "IGraphDBProvider",
     user_id: str | None,
+    org_id: str,
 ) -> str | None:
-    """Map the chat's external ``userId`` to the user's graph key, or None."""
+    """Map the chat's external ``userId`` to the user's graph key in ``org_id`` (a person in two orgs has a node in
+    each), or None."""
     if not user_id:
         return None
     try:
-        user = await graph_provider.get_user_by_user_id(user_id=user_id)
+        user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
     except Exception as e:
-        logger.warning("Failed to resolve user key for %s: %s", user_id, e)
+        logger.warning("Failed to resolve user key for %s: %s", user_id, error_text(e))
         return None
     if not user:
         return None
@@ -150,7 +166,7 @@ async def user_can_access_node(
             folder_mime_types=FOLDER_MIME_TYPES,
         )
     except Exception as e:
-        logger.warning("Access check failed for node %s: %s", node_id, e)
+        logger.warning("Access check failed for node %s: %s", node_id, error_text(e))
         return False
     # A placeholder is listed for browsing but is not a record to open: it is refused like one the user cannot read.
     return node is not None and node.get("isPlaceholder") is not True
@@ -193,6 +209,16 @@ def _record_key(record: object) -> str | None:
     return meta.get("id") or meta.get("_key")
 
 
+def _note_shown_records(records: list[dict[str, Any]]) -> None:
+    """Every thread record returned is in the answer's label."""
+    from app.modules.agents.privacy.ledger import note_shown
+
+    note_shown(
+        records=[rid for r in records if (rid := _record_key(r))],
+        vrids=[str(r["virtual_record_id"]) for r in records if isinstance(r, dict) and r.get("virtual_record_id")],
+    )
+
+
 async def _fetch_record_by_id(
     record_id: str,
     graph_provider: Optional["IGraphDBProvider"],
@@ -232,27 +258,15 @@ async def _fetch_record_by_id(
         if vrid in virtual_record_id_to_result:
             return virtual_record_id_to_result.get(vrid)
 
-        record_id_value = meta.get("id") or meta.get("_key") or record_id
-        virtual_to_record_map: Dict[str, Dict[str, Any]] = {
-            vrid: {
-                "id": record_id_value,
-                "_key": record_id_value,
-                "recordName": meta.get("record_name"),
-                "recordType": meta.get("record_type"),
-                "version": meta.get("version"),
-                "origin": meta.get("origin"),
-                "connectorName": meta.get("connector_name"),
-                "connectorId": meta.get("connector_id"),
-                "webUrl": meta.get("weburl"),
-                "previewRenderable": meta.get("preview_renderable", True),
-                "hideWeburl": meta.get("hide_weburl", False),
-                "mimeType": meta.get("mime_type"),
-                "sourceCreatedAtTimestamp": meta.get("source_created_at"),
-                "sourceLastModifiedTimestamp": meta.get("source_updated_at"),
-            }
-        }
+        from app.utils.chat_helpers import (
+            attach_connector_instance_names,
+            get_record,
+            record_graph_map,
+        )
 
-        from app.utils.chat_helpers import attach_connector_instance_names, get_record
+        record_id_value = meta.get("id") or meta.get("_key") or record_id
+        # The map carries the source name the stored document held: a missing one stays missing.
+        virtual_to_record_map: Dict[str, Dict[str, Any]] = {vrid: record_graph_map(graph_record, record_id_value)}
 
         await attach_connector_instance_names(graph_provider, virtual_to_record_map.values(), connection_sources)
         await get_record(
@@ -282,7 +296,7 @@ async def _fetch_record_by_id(
         return record
 
     except Exception as e:
-        logger.warning("Error fetching record %s: %s", record_id, str(e))
+        logger.warning("Error fetching record %s: %s", record_id, error_text(e))
         return None
 
 
@@ -317,7 +331,7 @@ async def _resolve_thread_record_group(
     try:
         record = await graph_provider.get_record_by_id(record_id)
     except Exception as e:
-        logger.warning(f"Failed to fetch record {record_id} from graph: {e}")
+        logger.warning(f"Failed to fetch record {record_id} from graph: {error_text(e)}")
         if raise_on_error:
             raise
         return None
@@ -372,7 +386,7 @@ async def _resolve_thread_record_group(
             )
         except Exception as e:
             logger.warning(
-                f"Failed to look up thread RG external_id={ext_thread_id}: {e}"
+                f"Failed to look up thread RG external_id={ext_thread_id}: {error_text(e)}"
             )
             if raise_on_error:
                 raise
@@ -409,7 +423,7 @@ async def _resolve_slack_channel_record(
     try:
         record = await graph_provider.get_record_by_id(record_id)
     except Exception as e:
-        logger.warning(f"Failed to fetch record {record_id} from graph: {e}")
+        logger.warning(f"Failed to fetch record {record_id} from graph: {error_text(e)}")
         if raise_on_error:
             raise
         return None
@@ -507,7 +521,7 @@ def _blob_store_for(
             graph_provider=graph_provider,
         )
     except Exception as e:
-        logger.warning("Slack thread tool: could not initialise BlobStorage: %s", e)
+        logger.warning("Slack thread tool: could not initialise BlobStorage: %s", error_text(e))
         return None
 
 
@@ -520,22 +534,52 @@ _MISSING_BLOB_ERROR = {
 }
 
 
-async def _readable_ids(
+async def _within_scope(
     graph_provider: "IGraphDBProvider",
     ids: set[str],
     user_id: str | None,
-    user_key: str,
+    org_id: str,
+    scope_state: dict[str, Any],
+) -> set[str]:
+    """Of ``ids``, those the turn's scope admits (main #4255), publications laid over it (S11), held to the turn's
+    people and dates as a read by id is."""
+    from app.agents.actions.knowledge_graph.ops.scope import (
+        ids_by_turn_dates,
+        ids_within_scope,
+    )
+    from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+    from app.harness.knowledge.scope_overlay import published_within_scope
+
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
+    if not user_key:
+        return set()
+    asked = sorted(ids)
+    inside = await ids_within_scope(scope_state, graph_provider, user_key, org_id, asked, with_dates=True)
+    # The read gate serves a published id only through a live publication.
+    published = await published_within_scope(
+        scope_state, graph_provider, user_key, org_id, [i for i in asked if i not in inside]
+    )
+    if published:
+        # A publication lifts the place scope only: the turn's people and dates still hold.
+        for gate in (ids_by_turn_people, ids_by_turn_dates):
+            kept = await gate(scope_state, graph_provider, org_id, sorted(published))
+            if kept is not None:
+                published &= kept
+    return inside | published
+
+
+async def _readable_ids(
+    graph_provider: "IGraphDBProvider",
+    ids: set[str],
+    gate: RecordReadGate,
+    user_id: str | None,
     org_id: str,
     scope_state: dict[str, Any] | None,
 ) -> set[str]:
-    """Of ``ids``, those the user may access and the turn's scope admits."""
-    from app.utils.chat_helpers import accessible_node_ids
-
-    allowed = await accessible_node_ids(graph_provider, ids, user_id or "", org_id)
-    if scope_state is not None:
-        from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
-
-        allowed &= await ids_within_scope(scope_state, graph_provider, user_key, org_id, sorted(allowed))
+    """Of ``ids``, those ``gate`` lets the user read in full and the turn's scope admits."""
+    allowed = await _readable(gate, sorted(ids)) if ids else set()
+    if scope_state is not None and allowed:
+        allowed &= await _within_scope(graph_provider, allowed, user_id, org_id, scope_state)
     return allowed
 
 
@@ -547,18 +591,18 @@ async def _read_channel_record(
     blob_store: "BlobStorage",
     org_id: str,
     user_id: str | None,
-    user_key: str,
+    gate: RecordReadGate,
     scope_state: dict[str, Any] | None,
     not_a_thread: dict[str, Any],
 ) -> dict[str, Any]:
     """A Slack record in no single thread, then the threads its messages started.
 
     The record itself is checked before it is read, and every reply goes
-    through the same permission-filtered listing and access check as a thread
-    read; replies the user may not see are left out without a trace.
+    through the same read gate and scope check as a thread read; replies the
+    user may not see are left out without a trace.
     """
     if record_id not in await _readable_ids(
-        graph_provider, {record_id}, user_id, user_key, org_id, scope_state,
+        graph_provider, {record_id}, gate, user_id, org_id, scope_state,
     ):
         return not_a_thread
 
@@ -583,7 +627,7 @@ async def _read_channel_record(
                 timestamps, channel["channel_id"], channel["connector_id"], graph_provider,
             )
         except Exception as e:
-            logger.error(f"Looking up the threads of record {record_id} failed: {e}")
+            logger.error(f"Looking up the threads of record {record_id} failed: {error_text(e)}")
             return {"ok": False, "error": f"Failed to look up the threads of this record: {e}"}
     read_groups, unread_groups = groups[:MAX_THREADS_PER_RECORD], groups[MAX_THREADS_PER_RECORD:]
 
@@ -595,11 +639,10 @@ async def _read_channel_record(
                 connector_id=channel["connector_id"],
                 org_id=org_id,
                 depth=0,
-                user_key=user_key,
             )
         except Exception as e:
             logger.error(
-                f"get_records_by_record_group failed for thread {group['record_group_id']}: {e}"
+                f"get_records_by_record_group failed for thread {group['record_group_id']}: {error_text(e)}"
             )
             return {"ok": False, "error": f"Failed to list thread records: {e}"}
         listings.append((group, list(listed or [])))
@@ -609,7 +652,7 @@ async def _read_channel_record(
         if (rid := _record_key(r)) and rid != record_id
     }
     allowed = (
-        await _readable_ids(graph_provider, reply_ids, user_id, user_key, org_id, scope_state)
+        await _readable_ids(graph_provider, reply_ids, gate, user_id, org_id, scope_state)
         if reply_ids else set()
     )
 
@@ -651,8 +694,12 @@ async def _read_channel_record(
 
     await enrich_read_records_with_address_links(
         found_records, graph_provider, org_id, user_id=user_id, connection_sources=limit,
+        admit_ids=_turn_admission(scope_state, graph_provider, org_id),
     )
-    await keep_record_text_inside_connection(found_records, graph_provider, user_id or "", org_id, limit)
+    await keep_record_text_inside_connection(
+        found_records, graph_provider, user_id or "", org_id, limit,
+        admit_ids=_turn_admission(scope_state, graph_provider, org_id),
+    )
 
     if threads:
         messages = max(len(in_record), 1)
@@ -681,6 +728,7 @@ async def _read_channel_record(
         record_id, len(threads), len(found_records), len(skipped),
     )
 
+    _note_shown_records(found_records)
     return {
         "ok": True,
         "records": found_records,
@@ -701,6 +749,7 @@ async def _fetch_thread_records_impl(
     blob_store: Optional["BlobStorage"] = None,
     org_id: Optional[str] = None,
     config_service: Optional["ConfigurationService"] = None,
+    gate: RecordReadGate | None = None,
     user_id: str | None = None,
     scope_state: dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
@@ -719,37 +768,16 @@ async def _fetch_thread_records_impl(
     retrieval mutates state; when ``config_service`` and ``graph_provider`` are set,
     a ``BlobStorage`` instance is created on demand (same pattern as ``execute_query``).
 
-    ``record_id`` comes from the model, so it is untrusted: the record must be in
-    the caller's org and accessible to the user, and the thread listing is
-    permission-filtered for them.
+    ``record_id`` comes from the model, so it is untrusted, and the thread's records are written into the
+    request's record map: only records ``gate`` (the requesting user, as ``fetch_full_record`` checks them)
+    may read in full and the turn's scope admits are returned. A record the user may not read reads as one
+    that is not in a thread.
     """
     if not graph_provider:
         return {
             "ok": False,
             "error": "Slack thread tool requires graph_provider (graph DB).",
         }
-
-    effective_org = (org_id or "").strip()
-    if not effective_org:
-        return {
-            "ok": False,
-            "error": "Slack thread tool could not determine org_id from the chat.",
-        }
-
-    user_key = await resolve_user_key(graph_provider, user_id)
-    if not user_key:
-        return {
-            "ok": False,
-            "error": "Slack thread tool could not resolve the current user.",
-        }
-
-    # Same error for missing and forbidden, so the tool doesn't confirm a record exists.
-    if not await user_can_access_node(graph_provider, record_id, user_key, effective_org):
-        return {
-            "ok": False,
-            "error": f"Record '{record_id}' was not found or you don't have access to it.",
-        }
-
     not_a_thread = {
         "ok": False,
         "error": (
@@ -758,6 +786,20 @@ async def _fetch_thread_records_impl(
             f"message or thread reply."
         ),
     }
+    # Built here when the caller passed none, as fetch_full_record's reader does: the record-read route
+    # (thread mode) calls this with the user only, and without a gate every read was "not a thread".
+    if gate is None and org_id and user_id:
+        gate = RecordReadGate(graph_provider, org_id, user_id)
+    if gate is None or not await _opens(gate, record_id):
+        return not_a_thread
+
+    effective_org = (org_id or "").strip()
+    if not effective_org:
+        return {
+            "ok": False,
+            "error": "Slack thread tool could not determine org_id from the chat.",
+        }
+
     resolved = await _resolve_thread_record_group(record_id, graph_provider)
     if not resolved:
         channel = await _resolve_slack_channel_record(record_id, graph_provider)
@@ -774,7 +816,7 @@ async def _fetch_thread_records_impl(
             blob_store=effective_blob,
             org_id=effective_org,
             user_id=user_id,
-            user_key=user_key,
+            gate=gate,
             scope_state=scope_state,
             not_a_thread=not_a_thread,
         )
@@ -794,19 +836,20 @@ async def _fetch_thread_records_impl(
             connector_id=connector_id,
             org_id=effective_org,
             depth=0,
-            user_key=user_key,
         )
     except Exception as e:
-        logger.error(f"get_records_by_record_group failed for thread {thread_rg_id}: {e}")
+        logger.error(f"get_records_by_record_group failed for thread {thread_rg_id}: {error_text(e)}")
         return {"ok": False, "error": f"Failed to list thread records: {e}"}
 
-    thread_ids = {rid for r in thread_records or [] if (rid := _record_key(r))}
-    allowed = await _readable_ids(
-        graph_provider, thread_ids | {record_id}, user_id, user_key, effective_org, scope_state,
-    )
-    if record_id not in allowed:
-        return not_a_thread
-    thread_records = [r for r in thread_records if _record_key(r) in allowed]
+    if scope_state is not None:
+        # The turn's scope bounds the thread too (main #4255): a record outside it reads as not in a thread.
+        inside = await _within_scope(
+            graph_provider, {rid for r in thread_records or [] if (rid := _record_key(r))} | {record_id},
+            user_id, effective_org, scope_state,
+        )
+        if record_id not in inside:
+            return not_a_thread
+        thread_records = [r for r in thread_records if _record_key(r) in inside]
 
     if not thread_records:
         return {
@@ -823,9 +866,12 @@ async def _fetch_thread_records_impl(
     found_records: List[Dict[str, Any]] = []
     skipped: List[str] = []
 
-    for r in thread_records:
-        rid = _record_key(r)
-        if not rid:
+    metas = [_model_to_dict(r) for r in thread_records]
+    thread_ids = [rid for rid in (meta.get("id") or meta.get("_key") for meta in metas) if rid]
+    readable = await _readable(gate, thread_ids)
+    for rid in thread_ids:
+        if rid not in readable:
+            # Left out without a trace: listing it would tell the model a record it may not read exists.
             continue
 
         record = await _fetch_record_by_id(
@@ -853,14 +899,19 @@ async def _fetch_thread_records_impl(
 
     await enrich_read_records_with_address_links(
         found_records, graph_provider, effective_org, user_id=user_id, connection_sources=limit,
+        admit_ids=_turn_admission(scope_state, graph_provider, effective_org),
     )
-    await keep_record_text_inside_connection(found_records, graph_provider, user_id or "", effective_org, limit)
+    await keep_record_text_inside_connection(
+        found_records, graph_provider, user_id or "", effective_org, limit,
+        admit_ids=_turn_admission(scope_state, graph_provider, effective_org),
+    )
 
     logger.info(
         "Fetched Slack thread %s: %d records returned, %d skipped (input record_id=%s)",
         thread_rg_id, len(found_records), len(skipped), record_id,
     )
 
+    _note_shown_records(found_records)
     return {
         "ok": True,
         "records": found_records,
@@ -871,6 +922,19 @@ async def _fetch_thread_records_impl(
     }
 
 
+async def _opens(gate: RecordReadGate, record_id: str) -> bool:
+    """A record the user may read in full: their own, or under a ``full`` publication."""
+    return record_id in await _readable(gate, [record_id])
+
+
+async def _readable(gate: RecordReadGate, record_ids: list[str]) -> set[str]:
+    """The ids the user may read in full, decided in one batch. A check the graph could not answer propagates
+    (main #6059): answering "not a thread" or "not readable" for a thread it simply could not read would be wrong,
+    and the tool's result then carries the error's fixed text, never the driver's."""
+    decided = await gate.decide_many(record_ids)
+    return {rid for rid, decision in decided.items() if decision in ("own", "published_full")}
+
+
 def create_fetch_slack_thread_tool(
     virtual_record_id_to_result: Dict[str, Any],
     org_id: Optional[str] = None,
@@ -879,12 +943,11 @@ def create_fetch_slack_thread_tool(
     config_service: Optional["ConfigurationService"] = None,
     tool_state: Optional[Dict[str, Any]] = None,
     user_id: str | None = None,
+    caller_user_id: str | None = None,
 ) -> Callable:
     """Factory for the fetch_slack_thread tool with runtime deps injected.
 
     Args:
-        user_id: The chat user's external ``userId``. Required: without it
-            every call fails, because thread access is checked per user.
         virtual_record_id_to_result: Shared map of vrid -> built record dict.
             Newly fetched thread records are inserted here so subsequent tool
             calls (e.g. fetch_full_record) reuse the same instances.
@@ -901,6 +964,8 @@ def create_fetch_slack_thread_tool(
             `utils/chat_helpers.py`. Slack records go through the same
             retrieval-block shortening as everything else, so a `record_id`
             copied from context may be a short "R<n>" label.
+        user_id: The retrieval principal; without one no thread is read.
+        caller_user_id: A service-account agent's caller (see ``RecordReadGate``).
     """
 
     @tool("fetch_slack_thread", args_schema=FetchSlackThreadArgs)
@@ -954,16 +1019,27 @@ def create_fetch_slack_thread_tool(
                 record_id_shortener = tool_state.get("record_id_shortener")
                 if record_id_shortener is not None:
                     record_id = record_id_shortener.resolve(record_id)
-            return await _fetch_thread_records_impl(
+            gate = (
+                RecordReadGate(graph_provider, org_id, user_id, caller_user_id=caller_user_id)
+                if graph_provider is not None and org_id and user_id
+                else None
+            )
+            result = await _fetch_thread_records_impl(
                 record_id=record_id,
                 virtual_record_id_to_result=virtual_record_id_to_result,
                 graph_provider=graph_provider,
                 blob_store=blob_store,
                 org_id=org_id,
                 config_service=config_service,
+                gate=gate,
                 user_id=user_id,
                 scope_state=tool_state,
             )
+            if result.get("records"):
+                # When a record was read is for its citations, which take it from the run's record map; in the answer it
+                # would make every read of one thread a different text.
+                result = {**result, "records": [{k: v for k, v in r.items() if k != "fetched_at"} for r in result["records"]]}
+            return result
         except Exception as e:
             logger.exception("fetch_slack_thread_tool failed")
             return {"ok": False, "error": f"Failed to fetch Slack thread: {e}"}

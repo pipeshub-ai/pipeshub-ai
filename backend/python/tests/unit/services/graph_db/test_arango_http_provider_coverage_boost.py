@@ -295,13 +295,13 @@ class TestGetAccessibleVirtualRecordIds:
 
     @pytest.mark.asyncio
     async def test_merges_results_across_tasks(self, provider):
-        """Results from connector + kb paths are merged; first wins on duplicates."""
+        """Results from connector + kb paths are merged; the smallest record id wins on duplicates."""
         async def fake_connector(user, org, cid, metadata, time_range=None, raise_on_error=False):
             return {"v1": "r1", "v2": "r2"}
 
-        async def fake_kb(user, org, kb_ids, metadata, time_range=None, raise_on_error=False):
-            # v2 is a duplicate with a different recordId; existing mapping wins
-            return {"v2": "OVERRIDE", "v3": "r3"}
+        async def fake_kb(user, org, kb_ids, metadata, time_range=None, raise_on_error=False, exclude_app_ids=frozenset()):
+            # v2 is a duplicate with a larger recordId, v1 one with a smaller recordId
+            return {"v1": "r0", "v2": "r9", "v3": "r3"}
 
         provider._get_user_app_ids = AsyncMock(return_value=["c1"])
         provider._get_virtual_ids_for_connector = fake_connector
@@ -310,8 +310,8 @@ class TestGetAccessibleVirtualRecordIds:
         result = await provider.get_accessible_virtual_record_ids(
             "u1", "org1", filters={"apps": ["c1"], "kb": ["kb1"]}
         )
-        assert result["v1"] == "r1"
-        assert result["v2"] == "r2"  # first-wins
+        assert result["v1"] == "r0"  # the smaller id wins, from whichever task it came
+        assert result["v2"] == "r2"
         assert result["v3"] == "r3"
 
     @pytest.mark.asyncio
@@ -319,7 +319,7 @@ class TestGetAccessibleVirtualRecordIds:
         async def failing(user, org, cid, metadata, time_range=None, raise_on_error=False):
             raise RuntimeError("boom")
 
-        async def ok(user, org, kb_ids, metadata, time_range=None, raise_on_error=False):
+        async def ok(user, org, kb_ids, metadata, time_range=None, raise_on_error=False, exclude_app_ids=frozenset()):
             return {"v1": "r1"}
 
         provider._get_user_app_ids = AsyncMock(return_value=["c1"])

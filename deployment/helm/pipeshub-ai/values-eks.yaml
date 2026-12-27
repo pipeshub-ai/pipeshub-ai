@@ -11,27 +11,25 @@
 
 image:
   repository: pipeshubai/pipeshub-ai
-  tag: "0.10.0-slim"
+  # Empty runs the slim image of the chart's appVersion, as in values.yaml.
+  tag: ""
   pullPolicy: IfNotPresent
 
 s3SignatureV4Preload: false
 
+preset: eks
+# The two app nodes hold two app pods. To run more, add app nodes (one per pod)
+# before raising replicaCount, or extra pods stay Pending.
 replicaCount: 2
-# Two app nodes hold four pods. A surge pod needs a free 3 CPU and stays Pending.
-rollingUpdate:
-  maxSurge: 0
-  maxUnavailable: 1
-# 4 app pods fit on the two app nodes. Add Karpenter or Cluster Autoscaler
-# before raising maxReplicas, or extra pods stay Pending.
-autoscaling:
-  enabled: true
-  minReplicas: 2
-  maxReplicas: 4
-  targetCPUUtilizationPercentage: 70
-  targetMemoryUtilizationPercentage: 80
+# An app pod requests about 6 CPU (app 2, dind 4), so one fits an m7i.2xlarge
+# app node. A rollout starts one extra app pod (the chart default: maxSurge 1,
+# maxUnavailable 0) before it removes an old one, so the app node group needs
+# room for one more node while it runs. Without room the new pod stays Pending
+# and the rollout waits with the old pods serving: nothing goes down.
 podDisruptionBudget:
   enabled: true
-  minAvailable: 1
+  maxUnavailable: 1
+  minAvailable: null
 
 resources:
   requests:
@@ -46,6 +44,7 @@ persistence:
   enabled: false
 
 # Privileged DinD only on the app node group. See deployment/helm/aws/cluster.yaml.
+# For a node group of its own (SEC-D-09), taint it and set sandbox.nodePool.
 nodeSelector:
   pipeshub/role: app
 tolerations:
@@ -53,6 +52,49 @@ tolerations:
     operator: Equal
     value: app
     effect: NoSchedule
+
+# Parsing in its own pods, off by default. Turn it on with
+#   parsing.enabled=true
+# (a file in PIPESHUB_EXTRA_VALUES, or helm --set). The parsing pods call the app's
+# paid-result routes, which the API refuses unless their pod network is trusted. This
+# preset trusts none: networkPolicy.ingress below admits every source on 3001 (the ALB
+# targets pod IPs), so a trusted VPC range would be open to every address in it, and the
+# chart refuses that. Either set parsing.podCidrs to the subnets the pods take addresses
+# from (not the whole VPC) and give that rule a `from` with an ipBlock of the ALB's
+# subnets, the two not overlapping (the chart refuses an overlap), or, when the ALB and
+# the pods share subnets, set config.internalRoutesPublicAccess=log, only on a network
+# you trust. The pods run on the
+# `parsing` node group in deployment/helm/aws/cluster.yaml, a c7i.2xlarge
+# (8 vCPU, 16 GiB; about 7.9 CPU and 14.5 GiB allocatable). Docling is CPU-bound.
+# Three pods of 2 CPU / 4 GiB requested fit one node, and each pod runs two
+# parses at once (maxConcurrent), so a node does six.
+# replicas is a fixed count. The application keeps at most
+# clientConcurrency = replicas x maxConcurrent parses in flight toward the
+# pool: change the two together. Do not set replicas above 3 x the node
+# group's current node count, or the extra pods stay Pending.
+parsing:
+  enabled: false
+  replicas: 2
+  # The group is sized to its ceiling (three pods a node), so a surge pod would stay Pending: roll one pod at a time.
+  rollingUpdate:
+    maxSurge: 0
+    maxUnavailable: 1
+  maxConcurrent: "2"
+  clientConcurrency: "4"
+  resources:
+    requests:
+      cpu: "2"
+      memory: 4Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
+  nodeSelector:
+    pipeshub/role: parsing
+  tolerations:
+    - key: pipeshub/role
+      operator: Equal
+      value: parsing
+      effect: NoSchedule
 
 global:
   storageClass: gp3
@@ -66,8 +108,19 @@ ingress:
     alb.ingress.kubernetes.io/target-type: ip
     alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
     alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/healthcheck-interval-seconds: "10"
+    alb.ingress.kubernetes.io/healthy-threshold-count: "2"
+    # TLS 1.3 preferred, TLS 1.2 only with ECDHE + AES-GCM ciphers (no CBC, no SHA-1). Without it AWS applies its
+    # default policy, which still accepts TLS 1.0 and 1.1. ELBSecurityPolicy-TLS13-1-3-2021-06 allows TLS 1.3 only
+    # (install.sh: ALB_SSL_POLICY). Policies: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/describe-ssl-policies.html
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-Res-2021-06
     # alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:REGION:ACCOUNT:certificate/ID
     # alb.ingress.kubernetes.io/wafv2-acl-arn: arn:aws:wafv2:REGION:ACCOUNT:regional/webacl/NAME/ID
+  # Every target group (3001, and 8088 when a host routes to it) is checked on the pod's port 3001 at the app's readiness
+  # path, the one the kubelet uses for this image (pipeshub-ai.appReadinessPath), not "/", which answers as soon as the web
+  # server does. With the namespace label elbv2.k8s.aws/pod-readiness-gate-inject=enabled a new pod is Ready only when the
+  # load balancer also finds it healthy, so a rollout never removes the last old target before the new one takes traffic.
+  albHealthCheck: true
   # hosts, frontendPublicUrl, and allowedOrigins are not set here. An empty
   # value in this file would override the --set values from install.sh on the
   # next `helm upgrade -f values-eks.yaml --reuse-values`.
@@ -75,8 +128,12 @@ ingress:
 
 config:
   kvStoreType: redis
-  sandboxMode: docker
-  sandboxDockerImage: "pipeshubai/pipeshub-sandbox:0.8.0"
+  # Empty follows `hardened`: broker (the DinD sidecar below then runs in the
+  # sandbox-broker pod, not the app pods), else docker as this preset ran before,
+  # which a first install must ask for: the chart refuses it left empty.
+  sandboxMode: ""
+  # Empty: pipeshubai/pipeshub-sandbox at the chart's appVersion.
+  sandboxDockerImage: ""
   sandboxAllowNetwork: false
   sandboxEgressNetwork: pipeshub_sandbox_egress
 
@@ -84,9 +141,10 @@ sandbox:
   dind:
     enabled: true
     resources:
+      # Requests equal limits: the code sandbox cap is sized from the limits.
       requests:
-        cpu: "1"
-        memory: 1Gi
+        cpu: "4"
+        memory: 4Gi
       limits:
         cpu: "4"
         memory: 4Gi
@@ -197,7 +255,7 @@ qdrant:
     QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS: "4"
     QDRANT__STORAGE__OPTIMIZERS__DEFAULT_SEGMENT_NUMBER: "8"
     QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD: "10000"
-    QDRANT__STORAGE__WAL__WAL_CAPACITY_MB: "256"
+    QDRANT__STORAGE__WAL__WAL_CAPACITY_MB: "32"
     QDRANT__CLUSTER__CONSENSUS__MAX_MESSAGE_QUEUE_SIZE: "1000"
     QDRANT__STORAGE__COLLECTION__REPLICATION_FACTOR: "2"
     QDRANT__STORAGE__COLLECTION__WRITE_CONSISTENCY_FACTOR: "1"
@@ -249,36 +307,24 @@ neo4j:
       value: data
       effect: NoSchedule
 
+# ADR-OPS-04: the chart's default-deny and per-component rules, plus what EKS adds.
 networkPolicy:
-  enabled: true
+  # Unset follows `hardened` (ADR-OPS-07): an upgrade from a release whose preset used broad rules gets no
+  # policy rather than stricter ones it was not written for; a hardened release gets the per-pair rules below.
+  enabled: null
+  # The ALB sends to pod IPs itself; there is no in-cluster controller.
+  ingressControllers: []
+  # ALB target-type ip is not a pod and has no namespace. Nodes are private;
+  # these are the only Service ports the chart publishes.
   ingress:
-    - from:
-        - podSelector: {}
-    # ALB target-type ip is not a pod. Nodes are private; these are the only
-    # Service ports the chart publishes.
     - ports:
         - protocol: TCP
           port: 3001
         - protocol: TCP
           port: 8088
-  egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-      ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
-    - to:
-        - podSelector: {}
-      ports:
-        - protocol: TCP
-    - ports:
-        - protocol: TCP
-          port: 443
-    # EKS Pod Identity agent on the node; S3 credentials come from here.
+  # EKS Pod Identity agent on the node; the app's S3 credentials come from here.
+  # The sandbox broker gets no such rule (its ServiceAccount has no role).
+  extraEgress:
     - to:
         - ipBlock:
             cidr: 169.254.170.23/32

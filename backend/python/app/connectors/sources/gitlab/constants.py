@@ -8,7 +8,7 @@ change them without reading those comments first.
 
 import re
 
-from app.config.constants.arangodb import ExtensionTypes
+from app.config import file_types
 
 # ---------------------------------------------------------------------------
 # Instance URLs
@@ -94,6 +94,39 @@ _GITLAB_BACKFILL_CONCURRENCY = 4
 _GITLAB_TREE_PAGE_MAX_ATTEMPTS = 3
 _GITLAB_TREE_PAGE_RETRY_BACKOFF_SECONDS = 2.0
 
+# ---------------------------------------------------------------------------
+# Rate limits (RuntimeHelper.call_with_auth_retry)
+# ---------------------------------------------------------------------------
+
+# A 429 (or a 403 that names a rate limit) is waited out on the event loop for as
+# long as GitLab asks (Retry-After, else until RateLimit-Reset), then the same call
+# is sent again. python-gitlab is told not to sleep it out in the worker thread:
+# that sleep (up to ten waits per request) ran past the per-attempt wall-clock
+# budget and kept a pool worker asleep after the caller had given up.
+#
+# Inside a sync run nobody waits on the call, so one call may wait up to this long
+# in all: an hour plus a minute. gitlab.com asks for anything from under a minute
+# to about 40 minutes (Retry-After 2452 s was seen on a merge request listing);
+# a capped retry inside that window is only refused again. Past this the call
+# returns the 429 and the sync keeps what it has; the next run tries again.
+_GITLAB_SYNC_RATE_LIMIT_MAX_WAIT_SECONDS = 3660.0
+# Outside a sync run (a record's content stream, a filter picker) someone waits on
+# the answer: a short wait, then the 429 goes back with its Retry-After.
+_GITLAB_RATE_LIMIT_MAX_WAIT_SECONDS = 60.0
+# A refusal that says nothing about when to come back: a minute, doubled each time.
+_GITLAB_RATE_LIMIT_DEFAULT_WAIT_SECONDS = 60.0
+# When an answer says this few calls are left in the window, or a call is refused,
+# new calls of the connector hold until the window resets, for at most
+# _GITLAB_RATE_LIMIT_PACE_MAX_SECONDS, instead of each spending a request to be
+# refused. Then each call asks again and waits its own Retry-After: gitlab.com
+# limits some endpoints apart from the rest, so one long refusal must not stall
+# every other kind of call for its whole length. The connector runs several calls
+# at once, so the reserve is not 0.
+_GITLAB_RATE_LIMIT_RESERVE = 10
+_GITLAB_RATE_LIMIT_PACE_MAX_SECONDS = 120.0
+# No rate-limit window lasts longer than this: a longer wait in a header (1e20, a millisecond epoch) is not a time.
+_GITLAB_RATE_LIMIT_WINDOW_MAX_SECONDS = 3600.0
+
 
 # ---------------------------------------------------------------------------
 # Attachment / repo constants
@@ -101,21 +134,13 @@ _GITLAB_TREE_PAGE_RETRY_BACKOFF_SECONDS = 2.0
 
 PSEUDO_USER_GROUP_PREFIX = "[Pseudo-User]"
 
-# A merge request's changed file that GitLab returns without a diff (too large
-# to show) has its contents inlined into the MR's blocks payload instead, held
-# in memory while the container is serialised, so cap what gets inlined. Same
-# cap as GitHub's ``PR_FILE_INLINE_CONTENT_MAX_BYTES``.
-MR_FILE_INLINE_CONTENT_MAX_BYTES = 256 * 1024
-
 IMAGE_EXTENSIONS: frozenset[str] = frozenset(
     {"png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"}
 )
 
 # Extensions for documents/media that the UI can render as a preview (i.e. not
 # raw source code).  Anything outside this set is treated as a code file.
-PREVIEW_RENDERABLE_EXTENSIONS: frozenset[str] = frozenset(
-    ext.value for ext in ExtensionTypes
-)
+PREVIEW_RENDERABLE_EXTENSIONS: frozenset[str] = file_types.preview_extensions()
 
 # Regex matching GitLab upload links embedded in Markdown.
 # Examples:
@@ -152,3 +177,46 @@ _AUTH_ERROR_MARKERS: tuple[str, ...] = (
 # Filter-options picker limits
 _FILTER_OPTIONS_MAX_PER_PAGE = 100   # GitLab caps per_page at 100
 _FILTER_OPTIONS_MAX_SCAN_PAGES = 20  # Stop local scanning after this many upstream pages
+
+# ---------------------------------------------------------------------------
+# Deleted-item check (deleted_work_items.py)
+# ---------------------------------------------------------------------------
+# Every number here bounds work per run and per day; none of them decides whether an item is removed (only
+# a 404 for that item does). Tests change them on ``deleted_work_items`` itself.
+
+DELETION_BATCH = 100            # stored iids asked about in one GraphQL read
+DELETION_CALLS_RUN = 400        # GitLab calls per kind and project in one run (soft: a batch in progress finishes)
+DELETION_BOOST_RUN = 300        # extra calls in a run the count hint says is worth it
+DELETION_BOOST_DAY = 1500       # extra calls per kind and project in 24 h, the hard stop of the boost
+DELETION_KIND_SECONDS = 450     # the check's own time budget per kind (soft by one call)
+DELETION_BOOST_SECONDS = 150    # added to it for a boosted kind
+# With a run deadline: the check ends this long before it. One call can take minutes under a rate budget
+# (up to 879 s was measured), so the reserve is a margin and not a bound.
+DELETION_RUN_RESERVE_S = 600
+DELETION_MIN_LEFT_S = 660       # less than this left before the run deadline: the check is skipped
+# Until the connector's rate-limit layer paces calls: the check's own pace, per (host, token account).
+DELETION_PACE_GITLAB_COM_S = 1.4
+DELETION_PACE_OTHER_S = 0.1
+DELETION_RATE_WAIT_MAX_S = 60   # a 429 asking for longer than this ends the check for the run
+DELETION_RATE_WAIT_TRIES = 3    # waits for one call
+DELETION_LAG_S = 900            # a row changed within this of now is not looked up (replica lag); also the least time
+                                # between the two 404s that remove an item
+DELETION_WATCHDOG_MIN_S = 3 * 24 * 3600
+DELETION_WATCHDOG_REPEAT_S = 24 * 3600
+DELETION_RETRY_MAX = 200
+DELETION_CONFIRM_MAX = 100      # items with one 404 waiting for the second (the state stores each with its time)
+DELETION_ZERO_HOLD_S = 24 * 3600  # a count of 0 for stored items holds removals this long, then the per-item rule runs
+DELETION_BAD_RUNS = 3
+DELETION_WINDOWS_MIN = (5, 3)   # (D batches, R pages) per run at least
+DELETION_WINDOWS_MAX = 180
+DELETION_RPOS_MAX = 200
+DELETION_CREATED_REMOVALS_RUN = 2000  # items outside the Created filter removed in one run (not a deletion: no 404)
+DELETION_STATE_EVERY = 25       # steps between state writes
+DELETION_COUNT_TIMEOUT_S = 20.0
+DELETION_CALL_TIMEOUT_S = 60.0  # one deletion-check call, each attempt (the run's 600 s reserve covers one in flight)
+DELETION_COUNT_BREAKER = 3
+DELETION_COUNT_SKIP_S = 24 * 3600
+DELETION_INDEX_ROWS_MAX = 2_000_000
+DELETION_INDEX_MAX_AGE_S = 36 * 3600
+DELETION_LADDER_PAGES = 10      # first:10 pages, then first:1 pages, each at most this many
+DELETION_REST_WINDOW_SLACK = 10_000

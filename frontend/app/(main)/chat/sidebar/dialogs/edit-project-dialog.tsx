@@ -7,6 +7,7 @@ import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ProjectApi } from '@/chat/project-api';
 import type { ProjectDetail } from '@/chat/project-types';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { CharCount, LabeledField, PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX } from './project-form-fields';
 
 export interface EditProjectDialogProps {
@@ -59,8 +60,8 @@ export function EditProjectDialog({ open, onOpenChange, project, onSaved }: Edit
       onSaved(updated);
       toast.success(t('chat.projects.editDialog.saved'));
       onOpenChange(false);
-    } catch {
-      toast.error(t('chat.projects.editDialog.saveFailed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.editDialog.saveFailed'));
     } finally {
       setSaving(false);
     }
@@ -69,7 +70,7 @@ export function EditProjectDialog({ open, onOpenChange, project, onSaved }: Edit
   return (
     <Dialog.Root open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
       <Dialog.Content style={{ maxWidth: '28rem', width: '100%', padding: 'var(--space-5)' }}>
-        <Dialog.Title size="4">{t('chat.projects.editDialog.title')}</Dialog.Title>
+        <Dialog.Title>{t('chat.projects.editDialog.title')}</Dialog.Title>
         <Flex direction="column" gap="3">
           <LabeledField
             id={nameId}
@@ -114,7 +115,7 @@ export function EditProjectDialog({ open, onOpenChange, project, onSaved }: Edit
             />
           </LabeledField>
           <Flex gap="2" justify="end" mt="2">
-            <Button type="button" variant="soft" color="gray" onClick={() => onOpenChange(false)} disabled={saving}>
+            <Button type="button" variant="outline" color="gray" onClick={() => onOpenChange(false)} disabled={saving}>
               {t('action.cancel')}
             </Button>
             <LoadingButton

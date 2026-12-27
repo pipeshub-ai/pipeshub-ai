@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import threading
 from typing import TYPE_CHECKING
 
 import pytest
@@ -200,3 +201,70 @@ class TestLogOnce:
         monkeypatch.setattr(F, "_log_once_last", {})
         assert F.log_once("a") is True and F.log_once("a") is False
         assert F.log_once("b") is True
+
+    def test_the_time_stored_is_the_one_after_the_wait_for_the_lock(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        now = [100.0]
+
+        class _SlowLock:
+            def __enter__(self) -> None:
+                now[0] = 159.0  # the caller waited 59 seconds for the lock
+
+            def __exit__(self, *exc: object) -> None:
+                pass
+
+        monkeypatch.setattr(F, "_log_once_last", {})
+        monkeypatch.setattr(F.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(F, "_log_once_lock", _SlowLock())
+        assert F.log_once("k", 60) is True
+
+        monkeypatch.setattr(F, "_log_once_lock", threading.Lock())
+        now[0] = 160.0
+        assert F.log_once("k", 60) is False
+        now[0] = 219.0
+        assert F.log_once("k", 60) is True
+
+    def test_two_threads_at_the_same_moment_get_one_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The second thread arrives after the first has read the last time and before it writes the new one."""
+        second_arrived = threading.Event()
+        answers: list[bool] = []
+
+        class _Lock:
+            def __init__(self) -> None:
+                self._lock = threading.Lock()
+
+            def __enter__(self) -> None:
+                if not self._lock.acquire(blocking=False):
+                    second_arrived.set()  # held by the first thread: the second waits for it
+                    self._lock.acquire()
+
+            def __exit__(self, *exc: object) -> None:
+                self._lock.release()
+
+        class _Last(dict[str, float]):
+            def get(self, key: str, default: float | None = None) -> float | None:  # type: ignore[override]
+                last = super().get(key, default)
+                if threading.current_thread() is second:
+                    second_arrived.set()  # read with no lock held: the first thread has not written yet
+                else:
+                    second.start()
+                    assert second_arrived.wait(5)
+                return last
+
+        second = threading.Thread(target=lambda: answers.append(F.log_once("k", 30)))
+        monkeypatch.setattr(F, "_log_once_last", _Last())
+        monkeypatch.setattr(F, "_log_once_lock", _Lock())
+
+        answers.append(F.log_once("k", 30))
+        second.join(5)
+
+        assert sorted(answers) == [False, True]
+
+
+@pytest.mark.parametrize("value", ["ts-1", "65f0a1b2c3d4e5f6a7b8c9d0", "3fa85f64-5717-4562-b3fc-2c963f66afa6", "all_ab:c.d", "a" * 128])
+def test_shown_id_keeps_a_value_shaped_like_an_id(value: str) -> None:
+    assert F.shown_id(value) == value
+
+
+@pytest.mark.parametrize("value", ["ada.lovelace@example.com", "some free text", "a" * 129, "ts-1\n", "Zoë", "", None, 7])
+def test_shown_id_writes_not_an_id_for_anything_else(value: object) -> None:
+    assert F.shown_id(value) == "[not an id]"

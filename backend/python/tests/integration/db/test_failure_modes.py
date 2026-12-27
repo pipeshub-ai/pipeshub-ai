@@ -21,11 +21,13 @@ from app.core.db import (
     DbTimeout,
     FailedTransaction,
     KernelDB,
+    LockTimeout,
     PoolTimeout,
     PrologueFailed,
     SessionRoleLeak,
     UnsupportedIsolation,
     UowUsageError,
+    notify,
 )
 
 if TYPE_CHECKING:
@@ -59,7 +61,7 @@ class Proxy:
         self.conns += 1
         ur, uw = await asyncio.open_connection("127.0.0.1", self.target)
         self.writers += [w, uw]
-        st = {"drop": False}
+        st = {"drop": False, "replied": asyncio.Event()}
 
         async def c2s() -> None:
             try:
@@ -74,7 +76,10 @@ class Proxy:
                             uw.write(data)
                             await uw.drain()
                             st["drop"] = True
-                            await asyncio.sleep(0.2)
+                            # Close only once the server has answered the COMMIT (``s2c`` swallows that answer and sets the event):
+                            # the answer is the proof that it committed, so the test reads the row without racing a slow commit.
+                            # A fixed 0.2 s sleep closed the connection before a slow commit finished and the row was not there yet.
+                            await asyncio.wait_for(st["replied"].wait(), timeout=60)
                             break
                         if self.mode == "hold_reply":
                             st["hold"] = True
@@ -90,6 +95,7 @@ class Proxy:
             try:
                 while data := await ur.read(65536):
                     if st["drop"]:
+                        st["replied"].set()
                         continue
                     if st.get("hold"):
                         await asyncio.sleep(self.delay)
@@ -214,6 +220,29 @@ async def test_commit_reply_dropped_is_never_retried(env, make, mode, applied, t
                 assert await tx.fetchval("SELECT 1") == 1
     finally:
         await px.stop()
+
+
+async def test_a_dropped_reply_to_a_slow_commit_is_unknown_and_the_row_is_there_when_it_is_raised(env, make) -> None:
+    """The proxy closes only after the server answered COMMIT. The commit takes 0.6 s here (a deferred trigger sleeps),
+    longer than the 0.2 s the proxy once waited, so a close on a timer is seen as the row missing: ``applied`` read 0."""
+    admin = await env.admin()
+    await admin.execute("CREATE OR REPLACE FUNCTION kx.slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.6); RETURN NULL; END $$")
+    await admin.execute("CREATE CONSTRAINT TRIGGER slow_c AFTER INSERT ON kx.log DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kx.slow()")
+    px = Proxy(env.cluster.port)
+    await px.start()
+    try:
+        db = await make("indexing", px.port, pool_max=2)
+
+        async def fn(tx) -> None:
+            await tx.execute("INSERT INTO kx.log VALUES ('aaaaaaaaaaaaaaaaaaaaaaaa', 'slow-reply')")
+
+        px.mode, px.commits_seen = "drop_reply", 0
+        with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"), pytest.raises(CommitOutcomeUnknown):
+            await db.run(fn, write=True, idempotent=False)
+        assert await admin.fetchval("SELECT count(*) FROM kx.log WHERE note='slow-reply'") == 1
+    finally:
+        await px.stop()
+        await admin.close()
 
 
 async def test_connection_terminated_during_slow_commit_is_unknown(env, make) -> None:
@@ -675,3 +704,54 @@ async def test_cancellation_variants(env, make, where) -> None:
     assert idle == 0 and ok == 1
     if px:
         await px.stop()
+
+
+
+@pytest.mark.parametrize("held_s, commits", [(6.5, True), (14, False)], ids=["short_holder_commits", "stuck_holder_fails_at_the_bound"])
+async def test_a_unit_that_notifies_waits_at_commit_for_another_notifying_commit_up_to_its_statement_timeout(env, make, held_s, commits) -> None:
+    """A COMMIT that queued a NOTIFY takes the notification-queue lock, which another notifying commit holds until it is durable. Here that
+    commit waits for a synchronous standby that never answers, holding the lock, for ``held_s``. The unit (lock_timeout 5 s, an 8 s budget)
+    waits past its lock_timeout for a holder that lets go within the budget, and still fails at the budget for one that does not: the
+    server does not apply statement_timeout to the commit itself, so the wait has to stay bounded."""
+    admin, holder = await env.admin(), await env.admin()
+    await admin.execute(f"ALTER DATABASE {env.db} SET synchronous_commit = local")         # this database's units never wait for the standby
+    await admin.execute("ALTER SYSTEM SET synchronous_standby_names = 'nosuchstandby'")
+    await admin.execute("SELECT pg_reload_conf()")
+    hold = None
+    try:
+        db = await make("indexing", pool_max=2)                                            # lock_timeout 5 s
+        await holder.execute("SET synchronous_commit = on")
+        await holder.execute("BEGIN")
+        await holder.execute("INSERT INTO kx.log VALUES ('bbbbbbbbbbbbbbbbbbbbbbbb', 'holder')")
+        await holder.execute("SELECT pg_notify('pipeshub_test', 'holder')")
+        hold = asyncio.create_task(holder.execute("COMMIT"))                              # waits for the standby, holding the queue lock
+        for _ in range(50):
+            if await admin.fetchval("SELECT wait_event FROM pg_stat_activity WHERE pid = $1", holder.get_server_pid()) == "SyncRep":
+                break
+            await asyncio.sleep(0.1)
+        else:
+            pytest.fail("the holder never waited for the standby: there is no contention to test")
+
+        async def fn(tx) -> None:
+            await tx.execute("INSERT INTO kx.log VALUES ('aaaaaaaaaaaaaaaaaaaaaaaa', 'notified')")
+            await notify(tx, "pipeshub_test")
+        loop = asyncio.get_running_loop()
+        loop.call_later(held_s, lambda: loop.create_task(admin.execute("SELECT pg_cancel_backend($1)", holder.get_server_pid())))
+        t0 = time.monotonic()
+        with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"):
+            if commits:
+                await db.run(fn, write=True, timeout_ms=8000)
+            else:
+                with pytest.raises(LockTimeout):
+                    await db.run(fn, write=True, timeout_ms=8000)
+        waited = time.monotonic() - t0
+        assert await admin.fetchval("SELECT count(*) FROM kx.log WHERE note = 'notified'") == (1 if commits else 0)
+        assert (held_s - 0.5 < waited < 8) if commits else (7 < waited < 10), waited
+    finally:
+        await admin.execute("ALTER SYSTEM RESET synchronous_standby_names")
+        await admin.execute("SELECT pg_reload_conf()")
+        if hold is not None:
+            with contextlib.suppress(Exception):
+                await hold
+        await holder.close()
+        await admin.close()

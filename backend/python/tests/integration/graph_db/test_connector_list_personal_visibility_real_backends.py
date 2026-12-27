@@ -4,7 +4,9 @@ Two members and an admin in one org each own a personal connector, and the org
 has one team connector. With no ``scope`` the list query used to return all
 four to everyone, admins included, although opening another user's personal
 connector answers 404. Each caller must see their own personal connector and
-the team one, and the total must match the rows on every page.
+the team one, and the total must match the rows on every page. A list that
+fails raises when the caller asks (a route would show "no connectors"), and
+answers empty otherwise.
 
 Runs in backend-matrix on both graph jobs. Environment: NEO4J_IT_URI,
 NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
@@ -167,3 +169,25 @@ async def test_the_agent_and_chat_lookup_agrees_with_the_list(org: _Org, caller:
     )
 
     assert {d.get("_key") or d.get("id") for d in documents} == {org.personal[caller], org.team}
+
+
+async def _down(*_: object, **__: object) -> None:
+    raise ConnectionError("store down")
+
+
+async def test_a_failed_listing_raises_when_asked_and_answers_absent_otherwise(org: _Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    graph, user = org.graph, org.user_ids["admin"]
+    reads = {
+        "get_filtered_connector_instances": ((CollectionNames.APPS.value, CollectionNames.ORG_APP_RELATION.value, org.org_id, user), ([], 0)),
+        "get_user_connector_instances": ((CollectionNames.APPS.value, user, org.org_id, ConnectorScope.TEAM.value, ConnectorScope.PERSONAL.value), []),
+        "get_knowledge_hub_filter_options": ((user, org.org_id), {"apps": []}),
+    }
+    assert await org.page("admin", raise_on_error=True) == await org.page("admin")
+    with monkeypatch.context() as down:
+        down.setattr(*((graph.http_client, "execute_aql") if hasattr(graph, "http_client") else (graph.client, "execute_query")), _down)
+        for name, (args, absent) in reads.items():
+            with pytest.raises(ConnectionError):
+                await getattr(graph, name)(*args, raise_on_error=True)
+            assert await getattr(graph, name)(*args) == absent, name
+    keys, total = await org.page("admin", raise_on_error=True)
+    assert set(keys) == {org.personal["admin"], org.team} and total == 2

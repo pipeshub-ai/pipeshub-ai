@@ -3,6 +3,7 @@
 import { Button, Callout, Flex } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { asSentence } from '@/lib/api/error-description';
 import type { Notice, NoticeAction } from '../status';
 
 const COLOUR = { info: 'gray', warning: 'amber', error: 'red' } as const;
@@ -17,7 +18,10 @@ function NoticeRow({ notice, onAction, alert }: { notice: Notice; onAction?: (ac
           <MaterialIcon name={ICON[notice.level]} size={16} />
         </span>
       </Callout.Icon>
-      <Callout.Text>{t(notice.key)}</Callout.Text>
+      <Callout.Text>
+        {t(notice.key)}
+        {notice.detail ? ` ${asSentence(notice.detail)}` : null}
+      </Callout.Text>
       {notice.action && onAction ? (
         <Button size="1" variant="soft" highContrast ml="3" onClick={() => onAction(notice.action!)}>
           {t(`graph.ui.action.${notice.action}`)}

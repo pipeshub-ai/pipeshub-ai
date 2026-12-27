@@ -49,7 +49,7 @@ class _Store:
         self.failures = list(failures)
         self.entered = 0
 
-    def transaction(self):
+    def transaction(self, explicit=None):
         return self
 
     async def __aenter__(self):

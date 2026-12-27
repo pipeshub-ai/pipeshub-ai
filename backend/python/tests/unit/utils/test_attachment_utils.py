@@ -18,6 +18,7 @@ from app.utils.attachment_utils import (
     resolve_attachments,
 )
 from app.utils.image_admission import ImageOrigin
+from tests.support.record_access import InMemoryRecordAccess
 
 # ---------------------------------------------------------------------------
 # Helpers / fixtures
@@ -564,7 +565,7 @@ class TestAttachmentContentRequiresAccess:
         blob = AsyncMock()
         graph = AsyncMock()
         graph.get_records_by_virtual_record_id.return_value = ["rec-1"]
-        graph.check_record_access_with_details.return_value = None
+        InMemoryRecordAccess().user("user-1", "org1").record("rec-1", "org1").serve(graph)
         att = {
             "mimeType": "application/pdf",
             "recordName": "secret.pdf",
@@ -583,7 +584,7 @@ class TestAttachmentContentRequiresAccess:
         blob = AsyncMock()
         graph = AsyncMock()
         graph.get_records_by_virtual_record_id.return_value = ["rec-1"]
-        graph.check_record_access_with_details.return_value = {"id": "rec-1"}
+        InMemoryRecordAccess().readable("user-1", "org1", "rec-1").serve(graph)
         att = {
             "mimeType": "text/plain",
             "recordName": "notes.txt",
@@ -840,13 +841,14 @@ class TestKeepAccessibleAttachments:
 
     @staticmethod
     async def _keep(
-        graph, attachments, history, *, service_account=False, user_id="u1",
+        graph, attachments, history, *, service_account=False, user_id="u1", **chat,
     ) -> tuple[list[dict], list[dict]]:
         from app.utils.attachment_utils import keep_accessible_attachments
 
         return await keep_accessible_attachments(
             graph, org_id="org-1", user_id=user_id, is_service_account=service_account,
             attachments=attachments, previous_conversations=history, logger=logging.getLogger("t"),
+            **chat,
         )
 
     @pytest.mark.asyncio
@@ -892,6 +894,48 @@ class TestKeepAccessibleAttachments:
         assert kept_turn == [{"virtualRecordId": "mine", "recordId": "rec-mine"}]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("allow", [False, True])
+    async def test_a_chat_attachment_with_no_grant_is_left_to_the_chat_content_access(self, allow: bool) -> None:
+        """Another member's file in a shared chat's history: the graph grants the
+        user nothing on it, the installed ChatContentAccess decides."""
+        graph = self._graph({"mine"})
+        graph.get_nodes_by_field_in = AsyncMock(return_value=[
+            {"id": "up-b", "virtualRecordId": "bobs", "orgId": "org-1",
+             "origin": "UPLOAD", "connectorId": "attachments_org-1"},
+            {"id": "drive-1", "virtualRecordId": "connector-file", "orgId": "org-1",
+             "origin": "CONNECTOR", "connectorId": "drive"},
+        ])
+        access = MagicMock(graph_grants_chat_content=False)
+        access.can_read_chat_content = AsyncMock(return_value=allow)
+        history = [{"role": "user_query", "attachments": [
+            {"virtualRecordId": "bobs"}, {"virtualRecordId": "connector-file"}, {"virtualRecordId": "mine"},
+        ]}]
+
+        with patch("app.utils.attachment_utils.get_chat_content_access", return_value=access):
+            _, kept_history = await self._keep(graph, [], history, conversation_id="conv-1", acl_version=3)
+
+        expected = [{"virtualRecordId": "mine", "recordId": "rec-mine"}]
+        if allow:
+            expected.insert(0, {"virtualRecordId": "bobs", "recordId": "up-b"})
+        assert kept_history[0]["attachments"] == expected
+        access.can_read_chat_content.assert_awaited_once_with(
+            graph, user_id="u1", org_id="org-1", record="up-b", conversation_id="conv-1", acl_version=3,
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_reader_with_no_grant_gets_the_smallest_copy_they_may_read_whatever_order_the_rows_come_in(self) -> None:
+        graph = self._graph(set())
+        copies = [{"id": rid, "virtualRecordId": "shared", "orgId": "org-1", "origin": "UPLOAD", "connectorId": "attachments_org-1"}
+                  for rid in ("up-c", "up-a", "up-b")]
+        access = MagicMock(graph_grants_chat_content=False)
+        access.can_read_chat_content = AsyncMock(side_effect=lambda graph, *, record, **kw: record != "up-a")  # the smallest is not theirs
+        for rows in (copies, list(reversed(copies))):
+            graph.get_nodes_by_field_in = AsyncMock(return_value=rows)
+            with patch("app.utils.attachment_utils.get_chat_content_access", return_value=access):
+                kept, _ = await self._keep(graph, [{"virtualRecordId": "shared", "recordId": "forged"}], [], conversation_id="conv-1", acl_version=3)
+            assert kept == [{"virtualRecordId": "shared", "recordId": "up-b"}]
+
+    @pytest.mark.asyncio
     async def test_a_service_account_keeps_only_this_orgs_chat_attachments(self) -> None:
         graph = self._graph(set())
         graph.get_nodes_by_field_in = AsyncMock(return_value=[
@@ -907,3 +951,15 @@ class TestKeepAccessibleAttachments:
         kept_turn, _ = await self._keep(graph, turn, [], service_account=True)
         assert kept_turn == [{"virtualRecordId": "svc-upload", "recordId": "up-1"}]
         graph.check_access.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_service_account_names_the_smallest_copy_whatever_order_the_rows_come_in(self) -> None:
+        graph = self._graph(set())
+        copies = [
+            {"id": "up-b", "virtualRecordId": "svc-upload", "orgId": "org-1", "origin": "UPLOAD", "connectorId": "attachments_org-1"},
+            {"id": "up-a", "virtualRecordId": "svc-upload", "orgId": "org-1", "origin": "UPLOAD", "connectorId": "attachments_org-1"},
+        ]
+        for rows in (copies, list(reversed(copies))):
+            graph.get_nodes_by_field_in = AsyncMock(return_value=rows)
+            kept_turn, _ = await self._keep(graph, [{"virtualRecordId": "svc-upload", "recordId": "forged"}], [], service_account=True)
+            assert kept_turn == [{"virtualRecordId": "svc-upload", "recordId": "up-a"}]

@@ -35,6 +35,7 @@ from app.connectors.sources.web.connector import (
 )
 from app.connectors.sources.web.fetch_strategy import MAX_RATE_LIMIT_BACKOFF, FetchResponse
 from app.models.entities import RecordType
+from tests.support.log_capture import warnings_of
 from PIL import Image as PILImage
 
 _TINY_PNG = base64.b64decode(
@@ -920,13 +921,14 @@ class TestRunSyncOrchestration:
 
 class TestCrawlSinglePageOrchestration:
     @pytest.mark.asyncio
-    async def test_logs_error_on_exception(self):
+    async def test_a_page_that_could_not_be_crawled_is_a_warning(self):
         c = _make_connector()
         c.url = "https://example.com"
         c._fetch_and_process_url = AsyncMock(side_effect=RuntimeError("boom"))
         c._normalize_url = MagicMock(return_value="https://example.com/")
         await c._crawl_single_page("https://example.com")
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_skips_on_new_without_permissions(self):
@@ -974,7 +976,8 @@ class TestAncestorPlaceholderOrchestration:
         c.url = "https://example.com"
         c.data_entities_processor.on_new_records = AsyncMock(side_effect=Exception("db down"))
         await c._create_ancestor_placeholder_records("https://example.com/a/b/")
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_value_error_logged(self):
@@ -985,7 +988,8 @@ class TestAncestorPlaceholderOrchestration:
             side_effect=ValueError("bad"),
         ):
             await c._create_ancestor_placeholder_records("https://example.com/a/b/")
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
 
 class TestRecursiveCrawlOrchestration:
@@ -1820,44 +1824,49 @@ class TestRetryAndOrchestrationHelpers:
 # Image / SVG / HTML processing
 # ===========================================================================
 class TestImageProcessingComprehensive:
-    def test_convert_svg_tag_success(self):
+    @pytest.mark.asyncio
+    async def test_convert_svg_tag_success(self):
         c = _make_connector()
         soup = BeautifulSoup(f"<html><body>{_MINIMAL_SVG.decode()}</body></html>", "html.parser")
         svg = soup.find("svg")
         fake_png = base64.b64encode(_TINY_PNG).decode()
         with patch(
-            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64",
+            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64_async",
             return_value=fake_png,
         ):
-            assert c._convert_svg_tag_to_png(soup, svg) is True
+            assert await c._convert_svg_tag_to_png(soup, svg) is True
         assert soup.find("img") is not None
 
-    def test_convert_svg_tag_empty_png_decomposes(self):
+    @pytest.mark.asyncio
+    async def test_convert_svg_tag_empty_png_decomposes(self):
         c = _make_connector()
         soup = BeautifulSoup(f"<html><body>{_MINIMAL_SVG.decode()}</body></html>", "html.parser")
         svg = soup.find("svg")
         with patch(
-            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64",
+            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64_async",
             return_value="valid",
         ), patch.object(c, "_clean_base64_string", return_value=""):
-            assert c._convert_svg_tag_to_png(soup, svg) is False
+            assert await c._convert_svg_tag_to_png(soup, svg) is False
         assert soup.find("svg") is None
 
-    def test_convert_svg_tag_failure_decomposes(self):
+    @pytest.mark.asyncio
+    async def test_convert_svg_tag_failure_decomposes(self):
         c = _make_connector()
         soup = BeautifulSoup(f"<html><body>{_MINIMAL_SVG.decode()}</body></html>", "html.parser")
         svg = soup.find("svg")
         with patch(
-            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64",
+            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64_async",
             side_effect=RuntimeError("convert fail"),
         ):
-            assert c._convert_svg_tag_to_png(soup, svg) is False
+            assert await c._convert_svg_tag_to_png(soup, svg) is False
 
-    def test_process_svg_tags_iterates(self):
+    @pytest.mark.asyncio
+    async def test_process_svg_tags_iterates(self):
         c = _make_connector()
         soup = BeautifulSoup(f"<html><body>{_MINIMAL_SVG.decode()}</body></html>", "html.parser")
-        with patch.object(c, "_convert_svg_tag_to_png", return_value=True):
-            c._process_svg_tags(soup)
+        with patch.object(c, "_convert_svg_tag_to_png", return_value=True) as convert:
+            await c._process_svg_tags(soup)
+        convert.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_inline_svg_data_uri_base64_converted(self):
@@ -2152,21 +2161,23 @@ class TestImageProcessingComprehensive:
             resp.headers = {"content-type": "application/octet-stream"}
             assert c._determine_image_content_type(resp, f"https://x.com/a{path}") == expected
 
-    def test_convert_svg_bytes_returns_none_on_failure(self):
+    @pytest.mark.asyncio
+    async def test_convert_svg_bytes_returns_none_on_failure(self):
         c = _make_connector()
         with patch(
-            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64",
+            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64_async",
             side_effect=RuntimeError("fail"),
         ):
-            assert c._convert_svg_bytes_to_png_base64(_MINIMAL_SVG, "url") is None
+            assert await c._convert_svg_bytes_to_png_base64(_MINIMAL_SVG, "url") is None
 
-    def test_convert_svg_bytes_empty_after_clean(self):
+    @pytest.mark.asyncio
+    async def test_convert_svg_bytes_empty_after_clean(self):
         c = _make_connector()
         with patch(
-            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64",
+            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64_async",
             return_value="x",
         ), patch.object(c, "_clean_base64_string", return_value=""):
-            assert c._convert_svg_bytes_to_png_base64(_MINIMAL_SVG, "url") is None
+            assert await c._convert_svg_bytes_to_png_base64(_MINIMAL_SVG, "url") is None
 
     def test_convert_avif_bytes_via_pillow(self):
         c = _make_connector()
@@ -2864,7 +2875,8 @@ class TestWebConnectorRemainingCoverageGaps:
             side_effect=RuntimeError("db fail")
         )
         await c._ensure_parent_records_exist("https://example.com/a/b/")
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_reindex_records_raises_on_error(self):
@@ -2981,14 +2993,15 @@ class TestWebConnectorRemainingCoverageGaps:
         resp.headers = {"content-type": "application/octet-stream"}
         assert c._determine_image_content_type(resp, "https://x.com/file.unknown") == "image/jpeg"
 
-    def test_convert_svg_bytes_success(self):
+    @pytest.mark.asyncio
+    async def test_convert_svg_bytes_success(self):
         c = _make_connector()
         fake_png = base64.b64encode(_TINY_PNG).decode()
         with patch(
-            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64",
+            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64_async",
             return_value=fake_png,
         ):
-            result = c._convert_svg_bytes_to_png_base64(_MINIMAL_SVG, "https://example.com/icon.svg")
+            result = await c._convert_svg_bytes_to_png_base64(_MINIMAL_SVG, "https://example.com/icon.svg")
         assert result == fake_png
 
     def test_convert_avif_bytes_empty_after_clean(self):

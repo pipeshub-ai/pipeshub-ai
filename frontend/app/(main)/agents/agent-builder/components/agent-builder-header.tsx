@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Avatar,
@@ -17,11 +17,14 @@ import {
   DropdownMenu,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { PermissionLockIcon } from '@/config';
 import { useTranslation } from 'react-i18next';
+import type { AgentVersioning } from '../../types';
+import { AgentVersionStatus } from './agent-version-status';
 import { useUserDirectoryEntry } from '@/lib/hooks/use-user-directory-entry';
 import { userDisplayName } from '@/lib/utils/formatters';
-import { useIsBelowDesktop, useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { touchTarget } from '@/app/components/ui/responsive';
 import { ServiceAgentIdentityControl } from './service-agent-identity-control';
 
@@ -32,7 +35,22 @@ export function AgentBuilderHeader(props: {
   agentNameError?: string | null;
   agentNameInputRef?: React.RefObject<HTMLInputElement | null>;
   saving: boolean;
+  /** Creates a new agent (which publishes its version 1). */
   onSave: () => void;
+  /** Editing: keeps the edits a draft that chats do not run yet (OWD-14). */
+  onSaveDraft?: () => void;
+  /** Editing: asks to publish the edits as the next version. */
+  onPublish?: () => void;
+  onOpenVersions?: () => void;
+  /** The agent's published versions; absent for a new agent or when they could not be read. */
+  versioning?: AgentVersioning | null;
+  /** Edits chats do not run yet, saved to the draft or only in the editor. */
+  unpublished?: boolean;
+  /**
+   * Whether agents have versions here (ADR-OPS-08): only with the agent harness on for the org. Without them an edit
+   * is saved as the agent chats run, behind one "Save changes", as in a release without the harness.
+   */
+  versioned?: boolean;
   /** Called when the back chevron is clicked; parent handles dirty-check logic. */
   onGoBack?: () => void;
   /** True when there are unsaved changes; disables the save button when false (edit mode only). */
@@ -57,10 +75,19 @@ export function AgentBuilderHeader(props: {
   /** Open service-account confirmation (create or convert). */
   onEnableServiceAccount?: () => void;
   serviceAccountPermissionDenied?: boolean;
+  /**
+   * The viewer may see which identity this service agent searches as, but not
+   * change it. Separate from `serviceAccountPermissionDenied` because an owner
+   * who is not an administrator may still convert an agent, and only an
+   * administrator may choose the account it then searches as.
+   */
+  serviceAccountIdentityPermissionDenied?: boolean;
   /** When editing, show meatball → delete (opens confirmation in parent). */
   canDeleteAgent?: boolean;
   deletePermissionDenied?: boolean;
   onRequestDeleteAgent?: () => void;
+  /** Editing: opens "Export configuration" (C4.08), for anyone who can open the agent. */
+  onExport?: () => void;
   sharePermissionDenied?: boolean;
   /** MongoDB user ID from agent.createdBy — resolved via by-ids for display. */
   createdBy?: string | null;
@@ -68,11 +95,14 @@ export function AgentBuilderHeader(props: {
   hideShareControls?: boolean;
   /** The convert tooltip leaves out organization-wide sharing, for builds that share service agents with chosen people instead. */
   hideOrgAccess?: boolean;
+  /** Extra settings rendered under the agent name. */
+  nameFieldExtra?: React.ReactNode;
+  /** A saved agent: opens a chat with it. */
+  onOpenInChat?: () => void;
 }) {
   const router = useRouter();
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const isBelowDesktop = useIsBelowDesktop();
   const {
     agentName,
     onAgentNameChange,
@@ -80,6 +110,12 @@ export function AgentBuilderHeader(props: {
     agentNameInputRef,
     saving,
     onSave,
+    onSaveDraft,
+    onPublish,
+    onOpenVersions,
+    versioning = null,
+    unpublished = false,
+    versioned = true,
     onGoBack,
     isDirty = true,
     shareWithOrg,
@@ -95,94 +131,120 @@ export function AgentBuilderHeader(props: {
     loading = false,
     onEnableServiceAccount,
     serviceAccountPermissionDenied = false,
+    serviceAccountIdentityPermissionDenied = false,
     canDeleteAgent = false,
     deletePermissionDenied = false,
     onRequestDeleteAgent,
+    onExport,
     createdBy = null,
     onShare,
     hideShareControls = false,
     hideOrgAccess = false,
     sharePermissionDenied = false,
+    nameFieldExtra,
+    onOpenInChat,
   } = props;
 
-  const [agentMenuTriggerHovered, setAgentMenuTriggerHovered] = useState(false);
   const creator = useUserDirectoryEntry(createdBy);
   const creatorName = userDisplayName(creator);
   const creatorAvatarUrl = creator?.profilePicture;
 
   const showDeleteOption = Boolean(editing && canDeleteAgent && onRequestDeleteAgent);
   const showConvertOption = Boolean(!isServiceAccount && onEnableServiceAccount);
+  const showExportOption = Boolean(editing && onExport);
   const convertLabel = editing
     ? t('agentBuilder.agentMenuConvertToServiceAgent')
     : t('agentBuilder.agentMenuCreateAsServiceAgent');
-  // On phones the share control lives in the … menu; below desktop the service-agent action does too,
-  // since the header row is too narrow for it beside the name field.
+  // On phones the share control lives in the … menu. Converting to a service agent is a rare, one-way step:
+  // it always lives there, so the header keeps one row of everyday actions.
   const showShareInMenu = isMobile && !hideShareControls;
-  const showConvertInMenu = isBelowDesktop && showConvertOption;
+  const showConvertInMenu = showConvertOption;
   const convertDisabled = saving || loading || serviceAccountPermissionDenied;
-  const showAgentMenu = showDeleteOption || showShareInMenu || showConvertInMenu;
+  const showAgentMenu = showDeleteOption || showExportOption || showShareInMenu || showConvertInMenu;
+
+  const showMeta = Boolean(nameFieldExtra || creatorName);
 
   return (
     <Flex
       align="center"
       justify="between"
-      gap={isMobile ? '3' : '4'}
+      gap="3"
       wrap="wrap"
-      px="4"
-      py="3"
+      px="3"
+      py="2"
       style={{
         flexShrink: 0,
-        borderBottom: '1px solid var(--gray-5)',
+        minHeight: 60,
+        borderBottom: '1px solid var(--olive-4)',
         background: 'var(--color-panel)',
-        boxShadow: 'var(--shadow-1)',
       }}
     >
-      <Flex align="center" gap="3" style={{ minWidth: 0, flex: 1 }}>
+      <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
         <IconButton
           type="button"
           variant="ghost"
           color="gray"
           size="2"
-          onClick={() => (onGoBack ? onGoBack() : router.push('/chat'))}
+          onClick={() => (onGoBack ? onGoBack() : router.push('/agents/'))}
           aria-label={t('agentBuilder.goBack')}
+          style={{ margin: 0, flexShrink: 0 }}
         >
-          <MaterialIcon name="chevron_left" size={22} color="var(--olive-11)" />
+          <MaterialIcon name="arrow_back" size={20} color="var(--olive-11)" />
         </IconButton>
-        <Separator orientation="vertical" size="2" style={{ height: 28 }} />
-        <Box style={isMobile ? { minWidth: 0, flex: 1 } : { flexShrink: 0 }}>
-          <Text
-            size="1"
-            weight="medium"
-            mb="1"
-            style={{ color: 'var(--olive-11)', textTransform: 'uppercase', letterSpacing: '0.05em' }}
-          >
-            {t('agentBuilder.agentName')}
-          </Text>
-          <Flex align="center" gap="3">
-            <Box style={{ minWidth: 0, flex: isMobile ? 1 : undefined }}>
+        {/* The name is the page title: no label above it; the meta line (handle, creator) sits under it. */}
+        <Flex direction="column" gap="1" style={isMobile ? { minWidth: 0, flex: 1 } : { minWidth: 0 }}>
+          <Flex align="center" gap="2" wrap="wrap">
+            {/* A full row on a phone, so the version status wraps below instead of squeezing the field. */}
+            <Box style={{ minWidth: 0, flexShrink: 0, maxWidth: '100%', flex: isMobile ? '1 0 100%' : undefined }}>
               <TextField.Root
                 ref={agentNameInputRef}
                 value={agentName}
                 onChange={(e) => onAgentNameChange(e.target.value)}
                 placeholder={t('agentBuilder.agentNamePlaceholder')}
+                aria-label={t('agentBuilder.agentName')}
                 disabled={isFlowStructureLocked || loading}
                 size="2"
                 aria-invalid={agentNameError ? true : undefined}
                 color={agentNameError ? 'red' : undefined}
-                style={{ width: isMobile ? '100%' : 200 }}
-              >
-                <TextField.Slot side="left">
-                  <MaterialIcon name="smart_toy" size={18} color="var(--olive-11)" />
-                </TextField.Slot>
-              </TextField.Root>
+                className="agent-builder-name-field"
+                style={{ width: isMobile ? '100%' : 240, maxWidth: '100%' }}
+              />
               {agentNameError ? (
-                <Text size="1" mt="1" style={{ color: 'var(--red-11)' }}>
+                <Text as="p" size="1" mt="1" style={{ color: 'var(--red-11)' }}>
                   {agentNameError}
                 </Text>
               ) : null}
+            </Box>
+            {versioned ? (
+              <AgentVersionStatus editing={editing} versioning={versioning} unpublished={unpublished} />
+            ) : null}
+            {isServiceAccount ? (
+              <Tooltip content={t('agentBuilder.serviceAgentBadgeTooltip')}>
+                <Badge
+                  size="1"
+                  color="jade"
+                  variant="soft"
+                  style={{
+                    flexShrink: 0,
+                    cursor: 'default',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <MaterialIcon name="admin_panel_settings" size={14} style={{ color: 'var(--accent-11)' }} />
+                  {t('agentBuilder.serviceAgentBadge')}
+                </Badge>
+              </Tooltip>
+            ) : null}
+          </Flex>
+          {showMeta ? (
+            <Flex align="center" gap="3" wrap="wrap" style={{ minWidth: 0, paddingLeft: 2 }}>
+              {nameFieldExtra}
               {creatorName ? (
-                <Flex align="center" gap="1" mt="1">
-                  <Text size="1" style={{ color: 'var(--olive-10)' }}>
+                <Flex align="center" gap="1" style={{ minWidth: 0 }}>
+                  <Text size="1" style={{ color: 'var(--olive-11)', whiteSpace: 'nowrap' }}>
                     {t('agentBuilder.createdBy')}
                   </Text>
                   <Avatar
@@ -206,78 +268,91 @@ export function AgentBuilderHeader(props: {
                   </Text>
                 </Flex>
               ) : null}
-            </Box>
-            {isServiceAccount ? (
-              <Tooltip content={t('agentBuilder.serviceAgentBadgeTooltip')}>
-                <Badge
-                  size="2"
-                  color="jade"
-                  variant="soft"
-                  style={{
-                    flexShrink: 0,
-                    cursor: 'default',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  <MaterialIcon name="admin_panel_settings" size={16} style={{ color: 'var(--accent-11)' }} />
-                  {t('agentBuilder.serviceAgentBadge')}
-                </Badge>
-              </Tooltip>
-            ) : null}
-          </Flex>
-        </Box>
+            </Flex>
+          ) : null}
+        </Flex>
       </Flex>
-      <Flex align="center" gap="4" style={{ flexShrink: 0, marginLeft: 'auto' }}>
+      <Flex align="center" gap="2" wrap="wrap" style={{ flexShrink: 0, maxWidth: '100%', marginLeft: 'auto' }}>
+        {onOpenInChat ? (
+          isMobile ? (
+            <IconButton type="button" variant="soft" color="gray" size="2" aria-label={t('agentBuilder.openInChat')} onClick={onOpenInChat}>
+              <MaterialIcon name="chat" size={18} />
+            </IconButton>
+          ) : (
+            <Button type="button" variant="soft" color="gray" size="2" onClick={onOpenInChat}>
+              <MaterialIcon name="chat" size={16} />
+              {t('agentBuilder.openInChat')}
+            </Button>
+          )
+        ) : null}
         {showAgentMenu ? (
           <DropdownMenu.Root modal={false}>
             <DropdownMenu.Trigger>
-              <button
+              <IconButton
                 type="button"
+                variant="soft"
+                color="gray"
+                size="2"
                 aria-label={t('agentBuilder.agentActionsMenuAria')}
                 onClick={(e) => e.stopPropagation()}
-                onMouseEnter={() => setAgentMenuTriggerHovered(true)}
-                onMouseLeave={() => setAgentMenuTriggerHovered(false)}
                 className="touch-hit"
-                style={{
-                  appearance: 'none',
-                  border: 'none',
-                  background: agentMenuTriggerHovered ? 'var(--olive-5)' : 'transparent',
-                  borderRadius: 'var(--radius-1)',
-                  padding: 2,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                }}
+                style={{ flexShrink: 0 }}
               >
-                <MaterialIcon name="more_horiz" size={18} color="var(--slate-11)" />
-              </button>
+                <MaterialIcon name="more_horiz" size={18} />
+              </IconButton>
             </DropdownMenu.Trigger>
             <DropdownMenu.Content side="bottom" align="end" sideOffset={4} style={{ minWidth: 140 }}>
-              {showConvertInMenu ? (
+              {showExportOption ? (
                 <DropdownMenu.Item
-                  disabled={convertDisabled}
-                  onClick={() => onEnableServiceAccount?.()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onExport?.();
+                  }}
                 >
                   <Flex align="center" gap="2">
-                    <MaterialIcon name="admin_panel_settings" size={16} />
-                    <Text size="2">{convertLabel}</Text>
-                    {serviceAccountPermissionDenied && <PermissionLockIcon />}
+                    <MaterialIcon name="file_download" size={16} color="var(--slate-11)" />
+                    <Text size="2">{t('agentTransfer.export.menuItem')}</Text>
                   </Flex>
                 </DropdownMenu.Item>
               ) : null}
+              {showConvertInMenu ? (
+                <Tooltip
+                  side="left"
+                  content={
+                    editing
+                      ? t(hideOrgAccess ? 'agentBuilder.convertToServiceAgentTooltipNoOrg' : 'agentBuilder.convertToServiceAgentTooltip')
+                      : t(
+                          hideOrgAccess
+                            ? 'agentBuilder.convertToServiceAgentTooltipNewAgentNoOrg'
+                            : 'agentBuilder.convertToServiceAgentTooltipNewAgent'
+                        )
+                  }
+                >
+                  <IconMenuItem
+                    icon="admin_panel_settings"
+                    textValue={convertLabel}
+                    disabled={convertDisabled}
+                    onClick={() => {
+                      // A disabled menu item can still receive a click; it must not open the confirmation.
+                      if (convertDisabled) return;
+                      onEnableServiceAccount?.();
+                    }}
+                  >
+                    {convertLabel}
+                    {serviceAccountPermissionDenied && <PermissionLockIcon />}
+                  </IconMenuItem>
+                </Tooltip>
+              ) : null}
               {showShareInMenu && onShare ? (
-                <DropdownMenu.Item disabled={sharePermissionDenied} onClick={() => onShare()}>
-                  <Flex align="center" gap="2">
-                    <MaterialIcon name="person_add" size={16} />
-                    <Text size="2">{t('agentBuilder.share')}</Text>
-                    {sharePermissionDenied && <PermissionLockIcon />}
-                  </Flex>
-                </DropdownMenu.Item>
+                <IconMenuItem
+                  icon="ios_share"
+                  textValue={t('agentBuilder.share')}
+                  disabled={sharePermissionDenied}
+                  onClick={() => onShare()}
+                >
+                  {t('agentBuilder.share')}
+                  {sharePermissionDenied && <PermissionLockIcon />}
+                </IconMenuItem>
               ) : null}
               {showShareInMenu && !onShare ? (
                 <DropdownMenu.CheckboxItem
@@ -286,13 +361,15 @@ export function AgentBuilderHeader(props: {
                   disabled={isFlowStructureLocked || loading || isServiceAccount || sharePermissionDenied}
                 >
                   <Flex align="center" gap="2">
-                    <MaterialIcon name="groups" size={16} />
+                    <MaterialIcon name="groups" size={16} color="var(--text-secondary)" />
                     <Text size="2">{t('agentBuilder.shareWithOrg')}</Text>
                   </Flex>
                 </DropdownMenu.CheckboxItem>
               ) : null}
               {showDeleteOption ? (
-                <DropdownMenu.Item
+                <IconMenuItem
+                  icon="delete"
+                  textValue={t('chat.deleteAgent')}
                   color="red"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -301,14 +378,9 @@ export function AgentBuilderHeader(props: {
                   }}
                   disabled={deletePermissionDenied}
                 >
-                  <Flex align="center" gap="2">
-                    <MaterialIcon name="delete" size={16} color="var(--red-11)" />
-                    <Text size="2" style={{ color: 'var(--red-11)' }}>
-                      {t('chat.deleteAgent')}
-                    </Text>
-                    {deletePermissionDenied && <PermissionLockIcon />}
-                  </Flex>
-                </DropdownMenu.Item>
+                  {t('chat.deleteAgent')}
+                  {deletePermissionDenied && <PermissionLockIcon />}
+                </IconMenuItem>
               ) : null}
             </DropdownMenu.Content>
           </DropdownMenu.Root>
@@ -325,7 +397,7 @@ export function AgentBuilderHeader(props: {
             style={{ cursor: sharePermissionDenied ? 'not-allowed' : 'pointer' }}
           >
             <Flex align="center" gap="2">
-              <MaterialIcon name="person_add" size={16} />
+              <MaterialIcon name="ios_share" size={16} />
               <Text size="2">{t('agentBuilder.share')}</Text>
               {sharePermissionDenied && <PermissionLockIcon />}
             </Flex>
@@ -338,7 +410,9 @@ export function AgentBuilderHeader(props: {
                 : t('agentBuilder.shareWithOrgTooltip')
             }
           >
+            {/* A label around the words and the switch: the words name the switch, and a click on them toggles it. */}
             <Flex
+              asChild
               align="center"
               gap="2"
               px="2"
@@ -349,15 +423,17 @@ export function AgentBuilderHeader(props: {
                 background: 'var(--gray-2)',
               }}
             >
-              <MaterialIcon name="groups" size={18} color="var(--olive-11)" />
-              <Text size="2" style={{ color: 'var(--olive-12)' }}>
-                {t('agentBuilder.shareWithOrg')}
-              </Text>
-              <Switch
-                checked={shareWithOrg || isServiceAccount}
-                onCheckedChange={onShareWithOrgChange}
-                disabled={isFlowStructureLocked || loading || isServiceAccount || sharePermissionDenied}
-              />
+              <label>
+                <MaterialIcon name="groups" size={18} color="var(--olive-11)" />
+                <Text size="2" style={{ color: 'var(--olive-12)' }}>
+                  {t('agentBuilder.shareWithOrg')}
+                </Text>
+                <Switch
+                  checked={shareWithOrg || isServiceAccount}
+                  onCheckedChange={onShareWithOrgChange}
+                  disabled={isFlowStructureLocked || loading || isServiceAccount || sharePermissionDenied}
+                />
+              </label>
             </Flex>
           </Tooltip>
         ))}
@@ -366,79 +442,108 @@ export function AgentBuilderHeader(props: {
             value={serviceAccountUserId}
             onChange={onServiceAccountUserIdChange}
             disabled={isFlowStructureLocked || loading || saving}
-            permissionDenied={serviceAccountPermissionDenied}
+            permissionDenied={
+              serviceAccountPermissionDenied || serviceAccountIdentityPermissionDenied
+            }
           />
         ) : null}
-        {showConvertOption && !showConvertInMenu ? (
-          <Tooltip
-            content={
-              editing
-                ? t(hideOrgAccess ? 'agentBuilder.convertToServiceAgentTooltipNoOrg' : 'agentBuilder.convertToServiceAgentTooltip')
-                : t(
-                    hideOrgAccess
-                      ? 'agentBuilder.convertToServiceAgentTooltipNewAgentNoOrg'
-                      : 'agentBuilder.convertToServiceAgentTooltipNewAgent'
-                  )
-            }
-          >
-            <Button
-              type="button"
-              variant="soft"
-              color="jade"
-              size="2"
-              disabled={convertDisabled}
-              onClick={() => {
-                if (serviceAccountPermissionDenied) return;
-                onEnableServiceAccount?.();
-              }}
-              style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
-            >
-              <Flex align="center" gap="2">
-                <MaterialIcon name="admin_panel_settings" size={16} />
-                {convertLabel}
-                {serviceAccountPermissionDenied && <PermissionLockIcon />}
-              </Flex>
-            </Button>
-          </Tooltip>
+        {!hideShareControls || (isServiceAccount && onServiceAccountUserIdChange) ? (
+          <Separator orientation="vertical" size="1" style={{ height: 20, marginInline: 2 }} />
         ) : null}
         {(() => {
-          const isSaveDisabled =
-            saving || loading || !canPersist || saveBlockedByDeprecatedTools || Boolean(saveBlockedReason) || (editing && !isDirty);
-          const saveLabel = saving
-            ? t('agentBuilder.saving')
-            : editing
-              ? t('agentBuilder.saveChanges')
-              : t('agentBuilder.createAgent');
-          const saveButton = (
-            <Button
-              size="2"
-              onClick={onSave}
-              disabled={isSaveDisabled}
-              aria-label={isMobile ? saveLabel : undefined}
-              style={isMobile ? touchTarget(true) : { minWidth: 132 }}
-            >
-              <Flex align="center" gap="2">
-                {saving ? (
-                  <MaterialIcon name="hourglass_empty" size={18} />
-                ) : (
-                  <MaterialIcon name="save" size={18} />
-                )}
-                {isMobile ? null : saveLabel}
-              </Flex>
-            </Button>
-          );
-          if (!saveBlockedByDeprecatedTools && !saveBlockedReason) return saveButton;
-          return (
-            <Tooltip content={saveBlockedByDeprecatedTools ? t('agentBuilder.removeDeprecatedTools') : saveBlockedReason}>
-              <span
-                style={{
-                  display: 'inline-flex',
-                  cursor: 'not-allowed',
-                }}
+          const blocked = saveBlockedByDeprecatedTools || Boolean(saveBlockedReason);
+          const blockedTooltip = saveBlockedByDeprecatedTools ? t('agentBuilder.removeDeprecatedTools') : saveBlockedReason;
+          const withBlockedTooltip = (button: React.ReactElement, key: string) =>
+            blocked ? (
+              <Tooltip key={key} content={blockedTooltip}>
+                <span style={{ display: 'inline-flex', cursor: 'not-allowed' }}>{button}</span>
+              </Tooltip>
+            ) : (
+              <React.Fragment key={key}>{button}</React.Fragment>
+            );
+
+          if (!editing) {
+            const createLabel = saving ? t('agentBuilder.saving') : t('agentBuilder.createAgent');
+            return withBlockedTooltip(
+              <Button
+                size="2"
+                onClick={onSave}
+                disabled={saving || loading || !canPersist || blocked}
+                aria-label={isMobile ? createLabel : undefined}
+                style={isMobile ? touchTarget(true) : { minWidth: 132 }}
               >
-                {saveButton}
-              </span>
-            </Tooltip>
+                <Flex align="center" gap="2">
+                  <MaterialIcon name={saving ? 'hourglass_empty' : 'save'} size={18} />
+                  {isMobile ? null : createLabel}
+                </Flex>
+              </Button>,
+              'create',
+            );
+          }
+
+          if (!versioned) {
+            const saveLabel = saving ? t('agentBuilder.saving') : t('agentBuilder.saveChanges');
+            return withBlockedTooltip(
+              <Button
+                size="2"
+                onClick={onSaveDraft}
+                disabled={saving || loading || !canPersist || blocked || !isDirty}
+                aria-label={isMobile ? saveLabel : undefined}
+                style={isMobile ? touchTarget(true) : { minWidth: 132 }}
+              >
+                <Flex align="center" gap="2">
+                  <MaterialIcon name={saving ? 'hourglass_empty' : 'save'} size={18} />
+                  {isMobile ? null : saveLabel}
+                </Flex>
+              </Button>,
+              'save',
+            );
+          }
+
+          const canPublish = isDirty || Boolean(versioning?.unpublishedChanges);
+          return (
+            <>
+              <Tooltip content={t('agentVersions.versionsTooltip')}>
+                <Button type="button" variant="outline" color="gray" size="2" onClick={onOpenVersions}>
+                  <Flex align="center" gap="2">
+                    <MaterialIcon name="history" size={18} />
+                    {t('agentVersions.versions')}
+                  </Flex>
+                </Button>
+              </Tooltip>
+              {withBlockedTooltip(
+                <Button
+                  type="button"
+                  variant="soft"
+                  size="2"
+                  onClick={onSaveDraft}
+                  disabled={saving || loading || !canPersist || blocked || !isDirty}
+                  title={t('agentVersions.saveDraftTooltip')}
+                >
+                  <Flex align="center" gap="2">
+                    <MaterialIcon name="save" size={18} />
+                    {t('agentVersions.saveDraft')}
+                  </Flex>
+                </Button>,
+                'draft',
+              )}
+              {withBlockedTooltip(
+                <Button
+                  type="button"
+                  size="2"
+                  onClick={onPublish}
+                  disabled={saving || loading || !canPersist || blocked || !canPublish}
+                  title={canPublish ? t('agentVersions.publishTooltip') : t('agentVersions.nothingToPublish')}
+                  style={{ minWidth: 112 }}
+                >
+                  <Flex align="center" gap="2">
+                    <MaterialIcon name={saving ? 'hourglass_empty' : 'publish'} size={18} />
+                    {saving ? t('agentBuilder.saving') : t('agentVersions.publish')}
+                  </Flex>
+                </Button>,
+                'publish',
+              )}
+            </>
           );
         })()}
       </Flex>

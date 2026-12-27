@@ -33,3 +33,4 @@ export const PASSWORD_RESET_FAILURE_MESSAGE_KEYS: Record<PasswordResetFailureVar
  * lifetime longer than this cutoff is treated as an invite.
  */
 export const INVITE_VS_RESET_LIFETIME_CUTOFF_SECONDS = 60 * 60; // 1h
+export const INVITE_LIFETIME_SECONDS = 48 * 60 * 60;

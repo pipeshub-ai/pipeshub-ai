@@ -17,6 +17,8 @@ export interface EditorPrefill {
   prefillSubcategory?: string;
   prefillTags?: string[];
   candidateId?: string;
+  /** "Save as command" from a chat message (SLASH1): the new skill starts as a /command. */
+  prefillCommand?: boolean;
 }
 
 interface SkillsState {
@@ -74,7 +76,8 @@ interface SkillsActions {
 const initialState: SkillsState = {
   skills: [],
   candidates: [],
-  isLoading: false,
+  // Loading until the first list arrives: the page waits for the feature flag before it asks, and must not say "No skills yet" meanwhile.
+  isLoading: true,
   error: null,
   searchQuery: '',
   statusFilter: null,

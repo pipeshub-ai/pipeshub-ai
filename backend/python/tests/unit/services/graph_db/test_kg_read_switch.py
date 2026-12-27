@@ -30,17 +30,17 @@ async def test_a_failing_read_is_answered_by_the_walk() -> None:
     assert await kg_read.accessible_rows(run, "o", ["a"], [], {"gated_app_ids": [], "by_connector": {}}, walk) == [{"id": "w"}]
 
 
-async def test_virtual_record_ids_are_always_the_walks() -> None:
+async def test_the_walk_answers_only_the_virtual_record_ids_kg_left() -> None:
     seen = []
 
     async def run(fn) -> tuple:
-        return kg_read.Decision(admit={"a"}), [{"id": "a"}]
+        return kg_read.Decision(admit={"a"}), [{"id": "a"}], ["left"]
 
     async def walk(ids, vrids, acc) -> list:
         seen.append((ids, vrids))
         return [{"id": "v"}]
-    got = await kg_read.accessible_rows(run, "o", ["a"], ["vr"], {"gated_app_ids": [], "by_connector": {}}, walk)
-    assert seen == [([], ["vr"])] and {r["id"] for r in got} == {"a", "v"}
+    got = await kg_read.accessible_rows(run, "o", ["a"], ["decided", "left"], {"gated_app_ids": [], "by_connector": {}}, walk)
+    assert seen == [([], ["left"])] and {r["id"] for r in got} == {"a", "v"}
 
 
 @pytest.mark.parametrize("bad", ["true", "false", "yes", "2", "off"])

@@ -15,7 +15,8 @@ masks are honoured, so a connector only gets the fields it asked for.
 
 Knobs a test can turn: ``page_size`` (small by default, so every listing pages),
 ``empty_page_at`` (Drive may return an empty page that still has a next token),
-per-file ``perm_access`` ("all", "empty" or "forbidden") for permissions.list, and
+per-file ``perm_access`` ("all", "empty", "forbidden", or "sharers": the list for an owner or writer, 403 for
+anyone else) for permissions.list, and
 the HTTP layer's ``fail(...)`` for quota errors and outages.
 """
 
@@ -96,10 +97,28 @@ def _mask(fields: Optional[str], container: str) -> Optional[list[str]]:
     """Field names requested inside ``container(...)`` of a Drive ``fields`` mask."""
     if not fields:
         return None
-    match = re.search(rf"\b{container}\(([^()]*)\)", fields)
+    # Drive nests masks (``files(id, permissions(id, role))``), so the container's
+    # parentheses are matched by depth and a nested one is kept by its head name.
+    match = re.search(rf"\b{container}\(", fields)
     if match is None:
         return None
-    return [f.strip() for f in match.group(1).split(",") if f.strip()]
+    depth, start = 1, match.end()
+    for end in range(start, len(fields)):
+        depth += {"(": 1, ")": -1}.get(fields[end], 0)
+        if depth == 0:
+            break
+    else:
+        return None
+    names, depth, current = [], 0, ""
+    for ch in fields[start:end]:
+        depth += {"(": 1, ")": -1}.get(ch, 0)
+        if ch == "," and depth == 0:
+            names.append(current)
+            current = ""
+        else:
+            current += ch
+    names.append(current)
+    return [n.strip().split("(", 1)[0].strip() for n in names if n.strip()]
 
 
 # Top-level properties of each Drive v3 list response. Drive rejects a ``fields``
@@ -191,6 +210,13 @@ class DriveWorld:
         self.domains_unreadable = False
         # When set, the user listing is cut: these people are left out of it.
         self.cut_user_listing: Optional[set[str]] = None
+        self.user_listing_stops_early = False   # the empty page of a cut listing comes last, not first
+        self.outside_admin_units: set[str] = set()      # people a delegated admin is neither shown nor allowed to look up
+        # What the directory answers instead of someone's usual fields: {"alice@example.com": {"primaryEmail": ""}}.
+        self.directory_rows: dict[str, dict[str, Any]] = {}
+        # The admin the service account acts as is a delegated admin (isAdmin false): users.list answers it with
+        # the users of the organizational units it manages only.
+        self.delegated_admin = False
         # Whether a domain share reaches the people of the account's other domains, which Google does not document.
         self.domain_share_reaches_all = False
         # Or only from one domain to another: {("example.com", "labs.example.org")}.
@@ -289,6 +315,8 @@ class DriveWorld:
         role = self.direct_role(meta["id"], email) or self.member_role(meta["id"], email)
         capabilities = dict(meta.get("capabilities") or {})
         capabilities["canEdit"] = role in ("owner", "organizer", "fileOrganizer", "writer")
+        # Who may change sharing (https://developers.google.com/workspace/drive/api/guides/ref-roles).
+        capabilities.setdefault("canShare", role in ("owner", "organizer", "fileOrganizer", "writer"))
         capabilities["canDownload"] = role is not None
         meta["capabilities"] = capabilities
         # Real Drive omits a parent the caller cannot open (an item shared on its own). Opt-in:
@@ -383,7 +411,11 @@ class DriveWorld:
         while pending:
             member = pending.pop()
             for group, data in self.groups.items():
-                if member in data["members"] and group not in found:
+                # A CUSTOMER member holds every user of the account's domain.
+                holds_domain = any(m.startswith("customer:") for m in data["members"]) and (
+                    member.rpartition("@")[2] == self.domain
+                )
+                if (member in data["members"] or holds_domain) and group not in found:
                     found.add(group)
                     pending.append(group)
         return found
@@ -484,6 +516,7 @@ class DriveWorld:
         r("GET", f"{ADMIN_API}/users/([^/]+)", self._admin_user)
         r("GET", f"{ADMIN_API}/groups", self._admin_groups)
         r("GET", f"{ADMIN_API}/groups/([^/]+)/members", self._admin_members)
+        r("GET", f"{ADMIN_API}/groups/([^/]+)", self._admin_group)
         r("GET", f"{ADMIN_API}/customer/([^/]+)/domains", self._admin_domains)
 
     def _caller(self, req: ApiRequest) -> str:
@@ -623,7 +656,10 @@ class DriveWorld:
             return google_error(404, "notFound")
         state = self.files[resource_id]
         role = self.direct_role(resource_id, email) or self.member_role(resource_id, email)
-        access = state.perm_access or ("all" if role in ("owner", "organizer", "fileOrganizer", "writer") else ("empty" if state.meta.get("driveId") else "all"))
+        sharer = role in ("owner", "organizer", "fileOrganizer", "writer")
+        access = state.perm_access or ("all" if sharer else ("empty" if state.meta.get("driveId") else "all"))
+        if access == "sharers":
+            access = "all" if sharer else "forbidden"
         if access == "forbidden":
             return google_error(403, "insufficientFilePermissions", "The user does not have sufficient permissions for this file.")
         if access == "empty":
@@ -739,17 +775,23 @@ class DriveWorld:
         return {
             "id": u.user_id, "primaryEmail": u.email, "name": {"fullName": u.name}, "suspended": u.suspended,
             "creationTime": "2023-01-01T00:00:00.000Z", "aliases": sorted(a for a, e in self.aliases.items() if e == u.email),
+            "isAdmin": u.email == self.admin_email and not self.delegated_admin,
+            **self.directory_rows.get(u.email, {}),
         }
 
     def _admin_users(self, req: ApiRequest) -> object:
         if denied := self._admin_guard(req):
             return denied
-        users = [self._directory_user(u) for u in sorted(self.users.values(), key=lambda u: u.email)]
+        users = [self._directory_user(u) for u in sorted(self.users.values(), key=lambda u: u.email)
+                 if u.email not in self.outside_admin_units]
         if self.cut_user_listing is not None:
             # A cut listing: an empty page that still has a next token, then a listing without these people.
-            if not req.query.get("pageToken"):
+            first_page = not req.query.get("pageToken")
+            if first_page is not self.user_listing_stops_early:
                 return {"users": [], "nextPageToken": "0"}
             users = [u for u in users if u["primaryEmail"] not in self.cut_user_listing]
+            if self.user_listing_stops_early:
+                return {"users": users, "nextPageToken": "0"}
         return paginate(users, req.query, default_size=self.admin_page_size, key="users")
 
     def _admin_user(self, req: ApiRequest) -> object:
@@ -762,6 +804,8 @@ class DriveWorld:
         )
         if user is None:
             return google_error(404, "notFound", "Resource Not Found: userKey")
+        if user.email in self.outside_admin_units:
+            return google_error(403, "forbidden", "Not Authorized to access this resource/api")
         return self._directory_user(user)
 
     def _admin_groups(self, req: ApiRequest) -> object:
@@ -786,6 +830,12 @@ class DriveWorld:
             })
         return {"domains": domains}
 
+    def _admin_group(self, req: ApiRequest) -> object:
+        if denied := self._admin_guard(req):
+            return denied
+        group = self.groups.get(req.path.split("/groups/")[1].split("/")[0])
+        return google_error(404, "notFound") if group is None else {"id": group["id"], "email": group["email"], "name": group["name"]}
+
     def _admin_members(self, req: ApiRequest) -> object:
         if denied := self._admin_guard(req):
             return denied
@@ -800,7 +850,10 @@ class DriveWorld:
             # Like the directory, members of nested groups are listed alongside the direct ones.
             for email in emails:
                 emails.extend(m for m in self.groups.get(email, {}).get("members", []) if m not in emails)
+        # "customer:<id>" stands for a CUSTOMER member, every user of a domain, which carries no email
+        # (https://developers.google.com/workspace/admin/directory/reference/rest/v1/members).
         members = [
+            {"id": m.split(":", 1)[1], "type": "CUSTOMER", "role": "MEMBER"} if m.startswith("customer:") else
             {"id": self.users[m].user_id if m in self.users else f"ext-{m}", "email": m, "type": "GROUP" if m in self.groups else "USER", "role": "MEMBER"}
             for m in emails
         ]

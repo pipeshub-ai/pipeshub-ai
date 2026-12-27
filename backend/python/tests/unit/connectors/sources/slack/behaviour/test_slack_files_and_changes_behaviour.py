@@ -280,3 +280,29 @@ class TestReindexingChanges:
 
         assert store.content_updates == []
         assert [r.external_record_id for r in store.reindexed] == [ts]
+
+
+class TestSharesOutsideTheWindow:
+    """Before a licence access limit lifts: which channels an old file is shared into now (``current_shared_groups``)."""
+
+    async def test_slack_answers_the_channels_a_file_is_shared_into_now(self, workspace, store, checkpoints) -> None:
+        workspace.add_file("F0SHARED", "a.pdf")["shares"] = {"public": {GENERAL: [{}], "C0SALES": [{}]}, "private": {"G0FIN": [{}]}}
+        workspace.add_file("F0GONE", "b.pdf")["is_deleted"] = True
+        workspace.add_file("F0NOSHARES", "c.pdf")   # no shares object: which channels it left is not said
+        connector, _ = await workspace_connector(store, checkpoints)
+
+        current = await connector.current_shared_groups(["F0SHARED", "F0GONE", "F0NOSHARES", "F0MISSING"])
+
+        assert sorted(current["F0SHARED"]) == sorted([GENERAL, "C0SALES", "G0FIN"])
+        assert current["F0GONE"] == []
+        # Not answered: left out, so their shares are dropped rather than kept on a guess.
+        assert "F0NOSHARES" not in current and "F0MISSING" not in current
+
+    @pytest.mark.parametrize("error", ["internal_error", "ratelimited", "missing_scope"])
+    async def test_an_answer_that_says_nothing_of_the_file_is_no_answer(self, workspace, store, checkpoints, error: str) -> None:
+        workspace.add_file("F0SHARED", "a.pdf")["shares"] = {"public": {GENERAL: [{}]}}
+        workspace.fail("files.info", SlackError(error), times=None)
+        connector, _ = await workspace_connector(store, checkpoints)
+
+        with pytest.raises(RuntimeError, match=error):
+            await connector.current_shared_groups(["F0SHARED"])

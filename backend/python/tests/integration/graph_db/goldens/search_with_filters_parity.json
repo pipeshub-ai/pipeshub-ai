@@ -1,0 +1,1064 @@
+{
+ "arango": {
+  "apps": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "K2",
+    "M1",
+    "P1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ]
+  },
+  "dates_only": {
+   "incomplete": null,
+   "map": [
+    "v-J1",
+    "v-M1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "J1",
+    "M1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-J1",
+    "v-M1",
+    "v-P2",
+    "v-Q1"
+   ]
+  },
+  "delegated_off": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "K2",
+    "M1",
+    "P1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ]
+  },
+  "people": {
+   "incomplete": null,
+   "map": [
+    "v-M1",
+    "v-P1",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "M1",
+    "P1",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-M1",
+    "v-P1",
+    "v-Q1"
+   ]
+  },
+  "people_nobody": {
+   "incomplete": null,
+   "map": [],
+   "message": "No relevant documents found for your search query. Try using different keywords or broader search terms.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [],
+   "status": "empty_response",
+   "status_code": 200,
+   "vrids": []
+  },
+  "people_with_apps": {
+   "incomplete": null,
+   "map": [
+    "v-M1",
+    "v-P1",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "M1",
+    "P1",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-M1",
+    "v-P1",
+    "v-Q1"
+   ]
+  },
+  "publications_delegated": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [
+    "pub-M1"
+   ],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "M1",
+    "P1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ]
+  },
+  "publications_delegated_people": {
+   "incomplete": null,
+   "map": [
+    "v-P1",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "P1",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-P1",
+    "v-Q1"
+   ]
+  },
+  "publications_own": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1",
+    "v-X1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [
+    "pub-X1"
+   ],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "K2",
+    "M1",
+    "P1",
+    "P2",
+    "Q1",
+    "X1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1",
+    "v-X1"
+   ]
+  },
+  "selection_records": {
+   "incomplete": null,
+   "map": [
+    "v-M1",
+    "v-P1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "M1",
+    "P1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-M1",
+    "v-P1"
+   ]
+  },
+  "strict_empty": {
+   "incomplete": null,
+   "map": [],
+   "message": "No documents are available for you to search yet. Upload files in Collections and/or connect a data source under Connectors so content can be indexed.",
+   "notices": null,
+   "path": "container",
+   "publications": [],
+   "records": [],
+   "status": "accessible_records_not_found",
+   "status_code": 404,
+   "vrids": []
+  },
+  "too_broad": {
+   "incomplete": null,
+   "map": [],
+   "message": "This entity filter matches too many documents. Narrow it: a tighter range, a name, or fewer kinds.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [],
+   "status": "invalid_filter",
+   "status_code": 422,
+   "vrids": []
+  },
+  "unfiltered": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "K2",
+    "M1",
+    "P1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ]
+  }
+ },
+ "neo4j": {
+  "apps": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "K2",
+    "M1",
+    "P1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ]
+  },
+  "dates_only": {
+   "incomplete": null,
+   "map": [
+    "v-J1",
+    "v-M1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "J1",
+    "M1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-J1",
+    "v-M1",
+    "v-P2",
+    "v-Q1"
+   ]
+  },
+  "delegated_off": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "K2",
+    "M1",
+    "P1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ]
+  },
+  "people": {
+   "incomplete": null,
+   "map": [
+    "v-M1",
+    "v-P1",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "M1",
+    "P1",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-M1",
+    "v-P1",
+    "v-Q1"
+   ]
+  },
+  "people_nobody": {
+   "incomplete": null,
+   "map": [],
+   "message": "No relevant documents found for your search query. Try using different keywords or broader search terms.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [],
+   "status": "empty_response",
+   "status_code": 200,
+   "vrids": []
+  },
+  "people_with_apps": {
+   "incomplete": null,
+   "map": [
+    "v-M1",
+    "v-P1",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "M1",
+    "P1",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-M1",
+    "v-P1",
+    "v-Q1"
+   ]
+  },
+  "publications_delegated": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [
+    "pub-M1"
+   ],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "M1",
+    "P1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ]
+  },
+  "publications_delegated_people": {
+   "incomplete": null,
+   "map": [
+    "v-P1",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "P1",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-P1",
+    "v-Q1"
+   ]
+  },
+  "publications_own": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1",
+    "v-X1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [
+    "pub-X1"
+   ],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "K2",
+    "M1",
+    "P1",
+    "P2",
+    "Q1",
+    "X1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1",
+    "v-X1"
+   ]
+  },
+  "selection_records": {
+   "incomplete": null,
+   "map": [
+    "v-M1",
+    "v-P1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "M1",
+    "P1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-M1",
+    "v-P1"
+   ]
+  },
+  "strict_empty": {
+   "incomplete": null,
+   "map": [],
+   "message": "No documents are available for you to search yet. Upload files in Collections and/or connect a data source under Connectors so content can be indexed.",
+   "notices": null,
+   "path": "container",
+   "publications": [],
+   "records": [],
+   "status": "accessible_records_not_found",
+   "status_code": 404,
+   "vrids": []
+  },
+  "too_broad": {
+   "incomplete": null,
+   "map": [],
+   "message": "This entity filter matches too many documents. Narrow it: a tighter range, a name, or fewer kinds.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [],
+   "status": "invalid_filter",
+   "status_code": 422,
+   "vrids": []
+  },
+  "unfiltered": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "K2",
+    "M1",
+    "P1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ]
+  }
+ },
+ "postgres": {
+  "apps": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "K2",
+    "M1",
+    "P1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ]
+  },
+  "dates_only": {
+   "incomplete": null,
+   "map": [
+    "v-J1",
+    "v-M1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "J1",
+    "M1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-J1",
+    "v-M1",
+    "v-P2",
+    "v-Q1"
+   ]
+  },
+  "delegated_off": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "K2",
+    "M1",
+    "P1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ]
+  },
+  "people": {
+   "incomplete": null,
+   "map": [
+    "v-M1",
+    "v-P1",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "M1",
+    "P1",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-M1",
+    "v-P1",
+    "v-Q1"
+   ]
+  },
+  "people_nobody": {
+   "incomplete": null,
+   "map": [],
+   "message": "No relevant documents found for your search query. Try using different keywords or broader search terms.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [],
+   "status": "empty_response",
+   "status_code": 200,
+   "vrids": []
+  },
+  "people_with_apps": {
+   "incomplete": null,
+   "map": [
+    "v-M1",
+    "v-P1",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "M1",
+    "P1",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-M1",
+    "v-P1",
+    "v-Q1"
+   ]
+  },
+  "publications_delegated": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [
+    "pub-M1"
+   ],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "M1",
+    "P1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ]
+  },
+  "publications_delegated_people": {
+   "incomplete": null,
+   "map": [
+    "v-P1",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "P1",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-P1",
+    "v-Q1"
+   ]
+  },
+  "publications_own": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1",
+    "v-X1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [
+    "pub-X1"
+   ],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "K2",
+    "M1",
+    "P1",
+    "P2",
+    "Q1",
+    "X1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1",
+    "v-X1"
+   ]
+  },
+  "selection_records": {
+   "incomplete": null,
+   "map": [
+    "v-M1",
+    "v-P1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "M1",
+    "P1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-M1",
+    "v-P1"
+   ]
+  },
+  "strict_empty": {
+   "incomplete": null,
+   "map": [],
+   "message": "No documents are available for you to search yet. Upload files in Collections and/or connect a data source under Connectors so content can be indexed.",
+   "notices": null,
+   "path": "container",
+   "publications": [],
+   "records": [],
+   "status": "accessible_records_not_found",
+   "status_code": 404,
+   "vrids": []
+  },
+  "too_broad": {
+   "incomplete": null,
+   "map": [],
+   "message": "This entity filter matches too many documents. Narrow it: a tighter range, a name, or fewer kinds.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [],
+   "status": "invalid_filter",
+   "status_code": 422,
+   "vrids": []
+  },
+  "unfiltered": {
+   "incomplete": null,
+   "map": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ],
+   "message": "Query processed successfully. Relevant records retrieved.",
+   "notices": null,
+   "path": "record_id",
+   "publications": [],
+   "records": [
+    "D1",
+    "J1",
+    "K1",
+    "K2",
+    "M1",
+    "P1",
+    "P2",
+    "Q1"
+   ],
+   "status": "success",
+   "status_code": 200,
+   "vrids": [
+    "v-D1",
+    "v-J1",
+    "v-K1",
+    "v-K2",
+    "v-M1",
+    "v-P1",
+    "v-P2",
+    "v-Q1"
+   ]
+  }
+ }
+}

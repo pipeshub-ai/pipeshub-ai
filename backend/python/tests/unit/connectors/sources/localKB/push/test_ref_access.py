@@ -36,7 +36,7 @@ class FakeProvider:
         self.hint_calls = 0
         self.fail = False
 
-    async def get_user_by_user_id(self, user_id, *, raise_on_error=False) -> object:
+    async def get_user_by_user_id(self, user_id, *, raise_on_error=False, org_id=None) -> object:
         return {"id": f"key-of-{user_id}", "userId": user_id}
 
     async def _ref_link_rows(self, ids) -> object:

@@ -21,6 +21,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.sync.sync_runner import run_sync_task
+from app.core.org_context import for_org
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 from app.services.cache import invalidation_hooks as hooks
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -200,7 +201,7 @@ class TestIndexingCompletionSite:
         orchestrator.logger = MagicMock()
         orchestrator.config_service = None
         orchestrator.graph_provider = MagicMock()
-        orchestrator.graph_provider.batch_update_nodes = AsyncMock(return_value=True)
+        orchestrator.graph_provider.update_node_fields_if = AsyncMock(return_value=True)
 
         record = MagicMock()
         record.id = "rec-1"
@@ -222,7 +223,7 @@ class TestIndexingCompletionSite:
         ):
             await orchestrator._update_indexing_status(ctx)
 
-        orchestrator.graph_provider.batch_update_nodes.assert_awaited_once()
+        orchestrator.graph_provider.update_node_fields_if.assert_awaited_once()
         notify.assert_awaited_once_with(
             connector_name=Connectors.KNOWLEDGE_BASE,
             connector_id="kb-1",
@@ -248,9 +249,11 @@ class TestDeleteRecordResultShape:
         )
         provider.delete_nodes_and_edges = AsyncMock()
         provider.execute_query = AsyncMock(return_value=[])
+        provider._refuse_without_delete_role = AsyncMock(return_value=None)  # its own tests: test_delete_record_authz.py
         provider.client.execute_query = AsyncMock(return_value=[])
 
-        result = await provider.delete_record(record_id="rec-1", user_id="user-1", org_id="org-1")
+        with for_org("org-1", job="test"):  # the delete route runs inside the caller's org
+            result = await provider.delete_record(record_id="rec-1", user_id="user-1", org_id="org-1")
 
         assert result["success"] is True
         assert result["connectorId"] == "conn-1"

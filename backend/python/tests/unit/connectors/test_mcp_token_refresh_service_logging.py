@@ -11,7 +11,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -20,6 +20,7 @@ from app.agents.constants.mcp_server_constants import (
     get_mcp_instance_path,
     get_mcp_shared_dcr_client_path,
 )
+from app.agents.mcp import token_refresh
 from app.agents.mcp.models import OAuthTokens
 from app.agents.mcp.oauth_client import MCPRefreshTokenInvalidError
 from app.connectors.core.base.token_service import (
@@ -49,6 +50,8 @@ OWNER = "65f0a1b2c3d4e5f6a7b8c9d1"
 ORG, ORG2 = "65f0a1b2c3d4e5f6a7b8c9d0", "65f0a1b2c3d4e5f6a7b8c9d2"
 PATH = get_mcp_credentials_path(INST, OWNER)
 INVALID_GRANT = (400, {"error": "invalid_grant", "error_description": f"refresh token {SEEDED_RT} is not active"})
+# A refused request shape: the background's own in-process count, not token_refresh's shared rule.
+INVALID_SCOPE = (400, {"error": "invalid_scope", "error_description": f"refresh token {SEEDED_RT} is not active"})
 OK = (200, {"access_token": "at-new", "refresh_token": "rt-new", "expires_in": 3600})
 SKIPPED = "credential_refresh.skipped"
 REMOVING = "Removing an MCP credential whose server no longer exists"
@@ -87,7 +90,6 @@ class Endpoint:
 def _raw_ids_fresh_gate_no_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.utils.logger.get_provider", lambda: DefaultLoggingProvider())
     monkeypatch.setattr(logging_fields, "_log_once_last", {})
-    monkeypatch.setattr(rc, "_service_suffix", "")
     monkeypatch.setattr(svc_module, "MIN_IMMEDIATE_RECHECK_DELAY_SECONDS", 0)
     monkeypatch.setattr(svc_module, "REFRESH_COOLDOWN_SECONDS", 0)
 
@@ -241,8 +243,10 @@ class TestRejectedGrant:
         endpoint.answers = [INVALID_GRANT] * 3
         _seed(store)
 
-        for _ in range(svc_module.MAX_REFRESH_TOKEN_INVALID_FAILURES):
-            await service._refresh_all_tokens()
+        # token_refresh's shared rule counts one strike per window.
+        for n in range(svc_module.MAX_REFRESH_TOKEN_INVALID_FAILURES):
+            with patch.object(token_refresh, "get_epoch_timestamp_in_ms", return_value=n * token_refresh.STRIKE_SPACING_MS):
+                await service._refresh_all_tokens()
 
         assert [r.levelno for r in events(caplog, CR.EVENT_END)] == [logging.WARNING] * 3
         assert [(r.levelno, fields(r)["strike"], fields(r)["error_class"], fields(r)["org_id"])
@@ -250,9 +254,11 @@ class TestRejectedGrant:
         [deauth] = events(caplog, CR.EVENT_DEAUTHENTICATED)
         assert deauth.levelno == logging.WARNING
         assert fields(deauth).items() >= {
-            "reason": "refresh_token_invalid", "strikes": 3, "path": "background", "mcp_server_id": INST, "org_id": ORG,
+            "reason": "refresh_token_invalid", "strikes": 3, "trigger": "scan", "mcp_server_id": INST, "org_id": ORG,
         }.items()
-        assert store.data[PATH]["isAuthenticated"] is False
+        assert "path" not in fields(deauth)
+        assert (store.data[PATH]["isAuthenticated"], store.data[PATH]["deauthReason"]) == (False, "refresh_token_invalid")
+        assert service._invalid_refresh_failures == {}
         assert _at_least(logging.ERROR, caplog) == []
         assert_no_secrets(caplog)
 
@@ -266,17 +272,20 @@ class TestRejectedGrant:
             store.set_config = AsyncMock(return_value=False)  # type: ignore[method-assign]
         service._invalid_refresh_failures[PATH] = 2
 
-        await service._handle_refresh_token_invalid(PATH, MCPRefreshTokenInvalidError("x", error_code="invalid_grant", status=400))
+        await service._handle_refresh_token_invalid(PATH, MCPRefreshTokenInvalidError("x", error_code="invalid_scope", status=400))
 
         [line] = events(caplog, CR.EVENT_DEAUTHENTICATE_FAILED)
-        assert (line.levelno, fields(line)["reason"]) == (logging.ERROR, reason)
+        # A write the store did not take raises from update_config (ConfigStoreUnavailable), so it is logged as the failed
+        # write, not a reason.
+        got = fields(line)["reason"] if reason == "not_found" else fields(line)["error_type"]
+        assert (line.levelno, got) == (logging.ERROR, reason if reason == "not_found" else "ConfigStoreUnavailable")
         assert events(caplog, CR.EVENT_DEAUTHENTICATED) == []
 
     async def test_a_deauth_write_that_raises_is_an_error_with_a_stack_and_no_provider_text(
         self, service: svc_module.MCPTokenRefreshService, store: FakeConfigService, endpoint: Endpoint,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        endpoint.answers = [INVALID_GRANT]
+        endpoint.answers = [INVALID_SCOPE]
         _seed(store)
         store.set_config = AsyncMock(side_effect=ConnectionError("store down"))  # type: ignore[method-assign]
         service._invalid_refresh_failures[PATH] = 2
@@ -284,7 +293,7 @@ class TestRejectedGrant:
         await service._refresh_all_tokens()
 
         [line] = events(caplog, CR.EVENT_DEAUTHENTICATE_FAILED)
-        assert (line.levelno, fields(line)["error_type"]) == (logging.ERROR, "ConnectionError")
+        assert (line.levelno, fields(line)["error_type"]) == (logging.ERROR, "ConfigStoreUnavailable")
         assert line.exc_text
         assert fields(line)["org_id"] == ORG
         assert_no_secrets(caplog)

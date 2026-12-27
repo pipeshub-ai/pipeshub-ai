@@ -37,3 +37,10 @@ async def test_a_hidden_record_answers_like_an_unknown_one(
     assert path is None
     assert "src/b.py" not in str(error)
     assert error == {"error": unknown["error"].replace("rec-missing", "rec-b")}
+
+
+@pytest.mark.asyncio
+async def test_a_qualified_name_alone_is_told_it_needs_the_file_path() -> None:
+    ok, out = await _tool(FakeGraphProvider()).read_code(connector_id=CONN, qualified_name="function:target")
+    assert not ok
+    assert "qualified_name needs file_path too" in out

@@ -2,7 +2,7 @@
 behind a GitLab backlog because both hashed to the same lane.
 
 Requires:
-  docker compose -f deployment/docker-compose/docker-compose.integration.messaging.yml up -d
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d
 
 See ``report_scenario.py`` for the scenario. The cluster run is
 ``tests/integration/redis_cluster/test_assigned_lanes_report_cluster_it.py``.

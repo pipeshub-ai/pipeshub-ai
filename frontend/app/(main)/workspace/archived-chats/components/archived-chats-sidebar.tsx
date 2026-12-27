@@ -5,6 +5,9 @@ import { Flex, Box, Text, DropdownMenu } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { Fold } from '@/app/components/ui/fold';
+import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { SidebarItem } from '@/chat/sidebar/sidebar-item';
 import {
   CHAT_ITEM_HEIGHT,
@@ -16,16 +19,21 @@ import {
 } from '@/app/components/sidebar';
 import { getModifierSymbol } from '@/lib/utils/platform';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { Spinner } from '@/app/components/ui/spinner';
 import type { Conversation, AgentArchivedGroup } from '../types';
 import { ArchivedChatsApi } from '../api';
 import { DeleteConfirmDialog } from './delete-confirm-dialog';
+import { chatExtension } from '@/config';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 
 interface ArchivedChatsSidebarProps {
   conversations: Conversation[];
   agentGroups: AgentArchivedGroup[];
   isLoading: boolean;
   isLoadingAgentGroups: boolean;
+  /** Set when one of the two lists could not be read. */
+  onRetry?: () => void;
   selectedConversationId: string | null;
   selectedAgentKey: string | null;
   onSelect: (conversation: Conversation, agentKey?: string | null) => void;
@@ -53,6 +61,8 @@ interface ArchivedChatsSidebarProps {
 interface ArchivedChatItemMenuProps {
   isParentHovered: boolean;
   isRestoring: boolean;
+  /** Only the chat's owner can delete it; `false` hides the entry. */
+  isOwner?: boolean;
   onOpenChange?: (open: boolean) => void;
   onRestore: () => void;
   onDelete: () => void;
@@ -61,6 +71,7 @@ interface ArchivedChatItemMenuProps {
 function ArchivedChatItemMenu({
   isParentHovered,
   isRestoring,
+  isOwner,
   onOpenChange,
   onRestore,
   onDelete,
@@ -84,6 +95,7 @@ function ArchivedChatItemMenu({
         <button
           type="button"
           className="touch-hit"
+          aria-label={t('common.moreOptions')}
           onMouseEnter={() => setIsMeatballHovered(true)}
           onMouseLeave={() => setIsMeatballHovered(false)}
           onClick={(e) => {
@@ -129,20 +141,22 @@ function ArchivedChatItemMenu({
             </Text>
           </Flex>
         </DropdownMenu.Item>
-        <DropdownMenu.Item
-          color="red"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete();
-          }}
-        >
-          <Flex align="center" gap="2">
-            <MaterialIcon name="delete" size={16} color="var(--red-11)" />
-            <Text size="2" style={{ color: 'var(--red-11)' }}>
-              {t('workspace.archivedChats.permanentlyDelete')}
-            </Text>
-          </Flex>
-        </DropdownMenu.Item>
+        {isOwner !== false && (
+          <DropdownMenu.Item
+            color="red"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete();
+            }}
+          >
+            <Flex align="center" gap="2">
+              <MaterialIcon name="delete" size={16} color="var(--red-11)" />
+              <Text size="2" style={{ color: 'var(--red-11)' }}>
+                {t('workspace.archivedChats.permanentlyDelete')}
+              </Text>
+            </Flex>
+          </DropdownMenu.Item>
+        )}
       </DropdownMenu.Content>
     </DropdownMenu.Root>
   );
@@ -174,15 +188,13 @@ const SectionHeader = ({ label, count }: { label: string; count?: number }) => (
       size="1"
       weight="medium"
       style={{
-        color: 'var(--slate-9)',
-        textTransform: 'uppercase',
-        letterSpacing: '0.06em',
+        color: 'var(--slate-11)',
       }}
     >
       {label}
     </Text>
     {count != null && count > 0 && (
-      <Text size="1" style={{ color: 'var(--slate-9)' }}>
+      <Text size="1" style={{ color: 'var(--slate-11)' }}>
         {count}
       </Text>
     )}
@@ -218,8 +230,8 @@ function LoadMoreButton({
         width: '100%',
       }}
     >
-      <MaterialIcon name="expand_more" size={14} color="var(--accent-9)" />
-      <Text size="1" style={{ color: 'var(--accent-9)' }}>
+      <MaterialIcon name="expand_more" size={14} color="var(--accent-11)" />
+      <Text size="1" style={{ color: 'var(--accent-11)' }}>
         {isLoading ? t('action.loading') : label}
       </Text>
     </button>
@@ -282,13 +294,13 @@ function AgentGroupSection({
         <MaterialIcon
           name={isExpanded ? 'expand_more' : 'chevron_right'}
           size={16}
-          color="var(--slate-10)"
+          color="var(--slate-11)"
         />
         <Text
           size="1"
           weight="medium"
           style={{
-            color: 'var(--slate-10)',
+            color: 'var(--slate-11)',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
@@ -298,12 +310,12 @@ function AgentGroupSection({
         >
           {displayName}
         </Text>
-        <Text size="1" style={{ color: 'var(--slate-9)', flexShrink: 0 }}>
+        <Text size="1" style={{ color: 'var(--slate-11)', flexShrink: 0 }}>
           {group.pagination.totalCount}
         </Text>
       </button>
 
-      {isExpanded && (
+      <Fold open={isExpanded}>
         <Flex direction="column" gap="0" style={{ paddingLeft: 8 }}>
           {group.conversations.map((conv) => {
             const isActive =
@@ -329,13 +341,14 @@ function AgentGroupSection({
                       fontWeight: isActive ? 500 : 400,
                     }}
                   >
-                    {conv.title}
+                    {chatExtension.formatConversationTitle(conv.title)}
                   </Text>
                 }
                 rightSlot={
                   <ArchivedChatItemMenu
                     isParentHovered={hoveredId === conv.id || openMenuId === conv.id}
                     isRestoring={restoringId === conv.id}
+                    isOwner={conv.isOwner}
                     onOpenChange={(open) => onMenuOpenChange(open ? conv.id : null)}
                     onRestore={() => onRestore(conv.id, group.agentKey)}
                     onDelete={() => onDeleteRequest(conv.id, group.agentKey)}
@@ -355,7 +368,7 @@ function AgentGroupSection({
             />
           )}
         </Flex>
-      )}
+      </Fold>
     </Box>
   );
 }
@@ -365,6 +378,7 @@ export function ArchivedChatsSidebar({
   agentGroups,
   isLoading,
   isLoadingAgentGroups,
+  onRetry,
   selectedConversationId,
   selectedAgentKey,
   onSelect,
@@ -417,8 +431,8 @@ export function ArchivedChatsSidebar({
         icon: 'restore',
       });
       onRestored(convId, convAgentKey);
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.archivedChats.restoreError') });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.archivedChats.restoreError'));
     } finally {
       setRestoringId(null);
     }
@@ -442,8 +456,8 @@ export function ArchivedChatsSidebar({
         icon: 'check',
       });
       onDeleted(conversationId, agentKey);
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.archivedChats.deleteError') });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.archivedChats.deleteError'));
     } finally {
       setIsDeletingId(null);
     }
@@ -469,12 +483,12 @@ export function ArchivedChatsSidebar({
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
+          gap: 'var(--space-2)',
           padding: '0 var(--space-4)',
-          // Full width means phone, where the floating menu button sits at the top left.
-          paddingInlineStart: fullWidth ? 56 : undefined,
           backgroundColor: 'var(--olive-1)',
         }}
       >
+        <SidebarExpandButton placement="inline" />
         <Text size="2" weight="medium" style={{ color: 'var(--slate-11)' }}>
           {t('workspace.archivedChats.title')}
         </Text>
@@ -503,11 +517,7 @@ export function ArchivedChatsSidebar({
               count={assistantChatsTotalCount}
             />
             {isLoading ? (
-              <Flex align="center" justify="center" style={{ paddingTop: 'var(--space-8)' }}>
-                <Text size="1" style={{ color: 'var(--slate-9)' }}>
-                  {t('action.loading')}
-                </Text>
-              </Flex>
+              <ListSkeleton variant="sidebar-row" count={5} statusLabel={t('action.loading')} />
             ) : (
               <>
                 {conversations.map((conversation) => {
@@ -535,7 +545,7 @@ export function ArchivedChatsSidebar({
                             fontWeight: isActive ? 500 : 400,
                           }}
                         >
-                          {conversation.title}
+                          {chatExtension.formatConversationTitle(conversation.title)}
                         </Text>
                       }
                       rightSlot={
@@ -545,6 +555,7 @@ export function ArchivedChatsSidebar({
                             openMenuId === conversation.id
                           }
                           isRestoring={restoringId === conversation.id}
+                          isOwner={conversation.isOwner}
                           onOpenChange={(open) =>
                             setOpenMenuId(open ? conversation.id : null)
                           }
@@ -580,11 +591,7 @@ export function ArchivedChatsSidebar({
               count={agentGroupsTotalCount}
             />
             {isLoadingAgentGroups ? (
-              <Flex align="center" justify="center" style={{ paddingTop: 'var(--space-8)' }}>
-                <Text size="1" style={{ color: 'var(--slate-9)' }}>
-                  {t('action.loading')}
-                </Text>
-              </Flex>
+              <ListSkeleton variant="sidebar-row" count={3} statusLabel={t('action.loading')} />
             ) : (
               <Flex direction="column" gap="1" style={{ marginTop: 'var(--space-4)' }}>
                 {agentGroups.map((group) => (
@@ -619,9 +626,10 @@ export function ArchivedChatsSidebar({
         )}
 
         {/* ── Empty state ────────────────────────────────────────── */}
-        {!isLoading && !isLoadingAgentGroups && !hasNormal && !hasAgents && (
+        {!isLoading && !isLoadingAgentGroups && onRetry && <LoadFailed onRetry={onRetry} />}
+        {!isLoading && !isLoadingAgentGroups && !onRetry && !hasNormal && !hasAgents && (
           <Flex align="center" justify="center" style={{ paddingTop: 'var(--space-8)' }}>
-            <Text size="1" style={{ color: 'var(--slate-9)' }}>
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.archivedChats.emptyList')}
             </Text>
           </Flex>

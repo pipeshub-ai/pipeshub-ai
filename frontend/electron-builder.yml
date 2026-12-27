@@ -9,6 +9,7 @@ files:
   - electron/compile/deep-link.js
   - electron/compile/navigation.js
   - electron/compile/static-export.js
+  - electron/compile/session-vault.js
   - electron/package.json
   - electron/compile/local-sync/**/*.js
   - "!electron/compile/local-sync/**/*.test.js"
@@ -52,7 +53,6 @@ protocols:
   - name: PipesHub
     schemes:
       - pipeshub
-afterPack: scripts/electron/after-pack.cjs
 mac:
   category: public.app-category.productivity
   darkModeSupport: true
@@ -91,5 +91,7 @@ linux:
   vendor: PipesHub
 appImage:
   artifactName: PipesHub-linux-${arch}.${ext}
+  # The default here is --no-sandbox. The AppImage's own start script adds it only where user namespaces are missing.
+  executableArgs: []
 deb:
   artifactName: PipesHub-linux-${arch}.${ext}

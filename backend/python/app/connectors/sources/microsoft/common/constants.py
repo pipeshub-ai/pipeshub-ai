@@ -30,6 +30,7 @@ class MicrosoftOAuthParams:
 class MicrosoftGraphScopes:
     """Microsoft Graph delegated scopes."""
     MAIL_READ = "https://graph.microsoft.com/Mail.Read"
+    MAIL_READ_SHARED = "https://graph.microsoft.com/Mail.Read.Shared"
     USER_READ = "https://graph.microsoft.com/User.Read"
     OFFLINE_ACCESS = "offline_access"
 

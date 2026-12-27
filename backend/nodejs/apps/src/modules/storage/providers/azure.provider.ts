@@ -1,17 +1,33 @@
 import {
+  BlobGenerateSasUrlOptions,
   BlobSASPermissions,
   BlobServiceClient,
   BlockBlobClient,
   ContainerClient,
+  SASProtocol,
   StorageSharedKeyCredential,
+  UserDelegationKey,
 } from '@azure/storage-blob';
+import {
+  AZURE_IDENTITY_AUTH,
+  AZURE_IDENTITY_ENDPOINT_MESSAGE,
+  createIdentityBlobServiceClient,
+  isAzureIdentityEndpoint,
+} from '../utils/azure-identity.util';
 import { injectable } from 'inversify';
+import {
+  PAID_RESULT_CALL_DEADLINE_MS,
+  withDeadline,
+} from '../utils/call-deadline';
 import { Logger } from '../../../libs/services/logger.service';
 import { StorageServiceInterface } from '../services/storage.service';
 import {
   FilePayload,
   StorageServiceResponse,
   Document,
+  ObjectPage,
+  ConditionalCapabilities,
+  ConditionalDeleteResult,
   SignObjectUrlOptions,
   SignedObjectUrl,
 } from '../types/storage.service.types';
@@ -26,16 +42,58 @@ import {
   MultipartUploadError,
   PresignedUrlError,
 } from '../../../libs/errors/storage.errors';
+import { vendorFailure } from './vendor-failure';
 import { AzureBlobStorageConfig } from '../config/storage.config';
 import { encodeRFC5987 } from '../utils/utils';
-import { normalizeEtag, type ObjectStat } from '../utils/storage-fingerprint';
+import {
+  normalizeEtag,
+  quoteEtag,
+  type ObjectStat,
+} from '../utils/storage-fingerprint';
+import { signedLinkLifetimeSeconds } from '../utils/signed-link-lifetime';
+
+/**
+ * Containers (by URL) that a check in this process has seen to exist, and until when. The verification expires, so a
+ * container deleted after a successful check is created again by a later adapter instead of failing every upload
+ * with ContainerNotFound until the process restarts.
+ */
+const verifiedContainers = new Map<string, number>();
+const VERIFIED_CONTAINER_TTL_MS = 5 * 60 * 1000;
+
+/** Containers (by URL) whose adapter creation this process has already logged. */
+const announcedAdapters = new Set<string>();
+
+/**
+ * The key that signs links under a managed identity, per account URL, until it expires. Asking for one is a request,
+ * and adapters are built per request.
+ */
+const delegationKeys = new Map<
+  string,
+  { expiresAt: number; key: Promise<UserDelegationKey> }
+>();
+/** How long a new delegation key outlives the link that asked for it, so later links can use it. */
+const DELEGATION_KEY_SPARE_MS = 60 * 60 * 1000;
+/** Azure's limit on a delegation key's life. */
+const DELEGATION_KEY_MAX_MS = 7 * 24 * 60 * 60 * 1000;
+/** Tolerated difference between this server's clock and Azure's. */
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+/** For tests: forget which containers were seen, so the next adapter checks again. */
+export const forgetVerifiedContainers = (): void => {
+  verifiedContainers.clear();
+  announcedAdapters.clear();
+  delegationKeys.clear();
+};
 
 @injectable()
 class AzureBlobStorageAdapter implements StorageServiceInterface {
   private blobServiceClient: BlobServiceClient;
-  private containerClient: any;
+  private containerClient: ContainerClient;
   private readonly containerName!: string;
   private containerReady!: Promise<void>;
+  /** The deadline of each storage call this adapter makes on the paid-result sweep path (tests shorten it). */
+  callDeadlineMs?: number;
+  private usesIdentity = false;
   private readonly logger = Logger.getInstance({
     service: 'AzureBlobStorageAdapter',
   });
@@ -48,9 +106,41 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
         containerName,
         endpointProtocol,
         endpointSuffix,
+        authMethod,
       } = credentials;
 
-      if (azureBlobConnectionString) {
+      if (authMethod !== undefined && authMethod !== AZURE_IDENTITY_AUTH) {
+        throw new StorageConfigurationError(
+          'Unknown Azure authentication method',
+        );
+      }
+
+      if (authMethod === AZURE_IDENTITY_AUTH) {
+        if (azureBlobConnectionString || accountKey) {
+          throw new StorageConfigurationError(
+            'Azure settings for a managed identity must not hold a key',
+          );
+        }
+        if (!containerName) {
+          throw new StorageConfigurationError(
+            'Missing required Azure credentials',
+            { missingFields: { containerName: true } },
+          );
+        }
+        if (
+          !isAzureIdentityEndpoint({
+            accountName,
+            endpointProtocol,
+            endpointSuffix,
+          })
+        ) {
+          throw new StorageConfigurationError(AZURE_IDENTITY_ENDPOINT_MESSAGE);
+        }
+        this.usesIdentity = true;
+        this.blobServiceClient = createIdentityBlobServiceClient(
+          `https://${accountName}.blob.${endpointSuffix ?? 'core.windows.net'}`,
+        );
+      } else if (azureBlobConnectionString) {
         if (!containerName) {
           throw new StorageConfigurationError(
             'Missing required Azure credentials',
@@ -96,10 +186,15 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
 
       this.containerReady = this.startContainerCheck();
 
-      this.logger.info('Azure Blob Storage adapter initialized', {
-        account: accountName,
-        container: containerName,
-      });
+      // The controller builds an adapter per request: say so once per container, not once per request.
+      const announced: string = this.containerClient.url;
+      if (!announcedAdapters.has(announced)) {
+        announcedAdapters.add(announced);
+        this.logger.info('Azure Blob Storage adapter initialized', {
+          account: accountName,
+          container: containerName,
+        });
+      }
     } catch (error) {
       if (error instanceof StorageError) {
         throw error;
@@ -107,11 +202,72 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       throw new StorageConfigurationError(
         'Failed to initialize Azure Blob Storage adapter',
         {
-          originalError:
-            error instanceof Error ? error.message : 'Unknown error',
+          ...vendorFailure(error),
         },
       );
     }
+  }
+
+  /**
+   * A link to one blob, signed with the account key or, under a managed identity, a user delegation key.
+   * The only place an Azure link is signed: the expiry is set here, never by the caller.
+   */
+  private async sasUrl(
+    blobClient: BlockBlobClient,
+    lifetimeSeconds: number | undefined,
+    options: Omit<BlobGenerateSasUrlOptions, 'expiresOn'>,
+  ): Promise<string> {
+    const requested = new Date(
+      Date.now() + signedLinkLifetimeSeconds(lifetimeSeconds) * 1000,
+    );
+    if (!this.usesIdentity) {
+      return blobClient.generateSasUrl({ ...options, expiresOn: requested });
+    }
+    const { key, expiresOn } = await this.delegationKey(requested);
+    return blobClient.generateUserDelegationSasUrl(
+      { ...options, expiresOn, protocol: SASProtocol.Https },
+      key,
+    );
+  }
+
+  private async delegationKey(
+    requested: Date,
+  ): Promise<{ key: UserDelegationKey; expiresOn: Date }> {
+    const account = this.blobServiceClient.url;
+    const now = Date.now();
+    const startsOn = now - CLOCK_SKEW_MS;
+    // A link cannot outlive its key, so the longest ones end a few minutes early.
+    const wanted = Math.min(
+      requested.getTime(),
+      startsOn + DELEGATION_KEY_MAX_MS,
+    );
+    let held = delegationKeys.get(account);
+    if (held === undefined || held.expiresAt < wanted) {
+      const expiresAt = Math.min(
+        wanted + DELEGATION_KEY_SPARE_MS,
+        startsOn + DELEGATION_KEY_MAX_MS,
+      );
+      // Every later link waits on this one request, so it may not wait for ever: a failure or a
+      // timeout drops the entry below, and the next link asks again.
+      const deadlineMs = this.callDeadlineMs ?? PAID_RESULT_CALL_DEADLINE_MS;
+      const key = withDeadline(
+        this.blobServiceClient.getUserDelegationKey(
+          new Date(startsOn),
+          new Date(expiresAt),
+          { abortSignal: AbortSignal.timeout(deadlineMs) },
+        ),
+        deadlineMs,
+        'Azure user delegation key',
+      );
+      held = { expiresAt, key };
+      delegationKeys.set(account, held);
+      key.catch(() => {
+        if (delegationKeys.get(account)?.key === key) {
+          delegationKeys.delete(account);
+        }
+      });
+    }
+    return { key: await held.key, expiresOn: new Date(wanted) };
   }
 
   /**
@@ -119,7 +275,15 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
    * rejection; the failure surfaces from the next storage operation instead.
    */
   private startContainerCheck(): Promise<void> {
-    const check = this.ensureContainerExists();
+    const ready = this.containerClient.url;
+    // A container seen to exist is not asked about again by the adapters built later in this process
+    // (the controller builds one per request): a cache lookup is a request, and the check is a round trip.
+    if ((verifiedContainers.get(ready) ?? 0) > Date.now()) {
+      return Promise.resolve();
+    }
+    const check = this.ensureContainerExists().then(() => {
+      verifiedContainers.set(ready, Date.now() + VERIFIED_CONTAINER_TTL_MS);
+    });
     check.catch(() => undefined);
     return check;
   }
@@ -158,7 +322,7 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
     } catch (error) {
       throw new StorageConfigurationError('Failed to create/check container', {
         containerName: this.containerName,
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }
@@ -188,9 +352,8 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
 
       await blobClient.uploadData(documentInPayload.buffer, uploadOptions);
       if (process.env.NODE_ENV == 'development') {
-        this.logger.info('Azure Blob Storage upload successful', {
+        this.logger.debug('Azure Blob Storage upload successful', {
           path: documentInPayload.documentPath,
-          url: blobClient.url,
         });
       }
 
@@ -205,8 +368,7 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       throw new StorageUploadError(
         'Failed to upload document to Azure Blob Storage',
         {
-          originalError:
-            error instanceof Error ? error.message : 'Unknown error',
+          ...vendorFailure(error),
         },
       );
     }
@@ -240,9 +402,8 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
 
       await blobClient.uploadData(bufferDataInPayLoad, uploadOptions);
       if (process.env.NODE_ENV == 'development') {
-        this.logger.info('Azure Blob Storage update successful', {
+        this.logger.debug('Azure Blob Storage update successful', {
           path: blobPath,
-          url: blobClient.url,
         });
       }
 
@@ -257,8 +418,7 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       throw new StorageUploadError(
         'Failed to update document in Azure Blob Storage',
         {
-          originalError:
-            error instanceof Error ? error.message : 'Unknown error',
+          ...vendorFailure(error),
         },
       );
     }
@@ -271,9 +431,7 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
 
   /** The client for one blob, typed, since the container client is not. */
   private blobAt(blobPath: string): BlockBlobClient {
-    return (this.containerClient as ContainerClient).getBlockBlobClient(
-      blobPath,
-    );
+    return this.containerClient.getBlockBlobClient(blobPath);
   }
 
   async deleteObject(document: Document): Promise<void> {
@@ -281,7 +439,9 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       throw new StorageNotFoundError('Azure Blob Storage URL not found');
     }
     await this.waitForContainer();
-    await this.blobAt(this.getBlobPath(document.azureBlob.url)).deleteIfExists();
+    await this.blobAt(
+      this.getBlobPath(document.azureBlob.url),
+    ).deleteIfExists();
   }
 
   async objectExists(document: Document): Promise<boolean> {
@@ -358,7 +518,7 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
         downloadResponse.readableStreamBody,
       );
       if (process.env.NODE_ENV == 'development') {
-        this.logger.info('Azure Blob Storage fetch successful', {
+        this.logger.debug('Azure Blob Storage fetch successful', {
           path: blobPath,
         });
       }
@@ -373,8 +533,7 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       throw new StorageDownloadError(
         'Failed to get document from Azure Blob Storage',
         {
-          originalError:
-            error instanceof Error ? error.message : 'Unknown error',
+          ...vendorFailure(error),
         },
       );
     }
@@ -403,15 +562,18 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       const blobClient = this.containerClient.getBlockBlobClient(blobPath);
 
       // Prepare safe content-disposition for non-ASCII filenames
-      const fullName = fileName ? `${fileName}${document.extension}` : undefined;
+      // A stored document may lack an extension, whatever the schema type says.
+      const stored: { extension?: string } = document;
+      const fullName = fileName
+        ? `${fileName}${stored.extension ?? ''}`
+        : undefined;
       const filenameStar = fullName ? encodeRFC5987(fullName) : undefined;
 
       // Generate SAS token
-      const sasUrl = await blobClient.generateSasUrl({
+      const sasUrl = await this.sasUrl(blobClient, expirationTimeInSeconds, {
         // The SDK parses permissions from their string form, so a plain
         // object literal is rejected ("Invalid permission: [").
         permissions: BlobSASPermissions.from({ read: true }),
-        expiresOn: new Date(Date.now() + expirationTimeInSeconds * 1000),
         ...(fullName && {
           contentDisposition: `attachment; filename*=UTF-8''${filenameStar}`,
         }),
@@ -428,8 +590,7 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       throw new PresignedUrlError(
         'Failed to generate signed URL for Azure Blob Storage',
         {
-          originalError:
-            error instanceof Error ? error.message : 'Unknown error',
+          ...vendorFailure(error),
         },
       );
     }
@@ -507,9 +668,8 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       await this.waitForContainer();
       const blobClient = this.containerClient.getBlockBlobClient(documentPath);
 
-      const sasUrl = await blobClient.generateSasUrl({
+      const sasUrl = await this.sasUrl(blobClient, undefined, {
         permissions: BlobSASPermissions.from({ write: true }),
-        expiresOn: new Date(Date.now() + 3600000), // 1 hour
       });
 
       return {
@@ -523,8 +683,7 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       throw new PresignedUrlError(
         'Failed to generate direct upload URL for Azure Blob Storage',
         {
-          originalError:
-            error instanceof Error ? error.message : 'Unknown error',
+          ...vendorFailure(error),
         },
       );
     }
@@ -536,16 +695,13 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
   ): Promise<SignedObjectUrl> {
     try {
       await this.waitForContainer();
-      const blobClient = (
-        this.containerClient as ContainerClient
-      ).getBlockBlobClient(storageKey);
-      const url = await blobClient.generateSasUrl({
+      const blobClient = this.containerClient.getBlockBlobClient(storageKey);
+      const url = await this.sasUrl(blobClient, options.expiresInSeconds, {
         permissions: BlobSASPermissions.from(
           options.method === 'PUT'
             ? { create: true, write: true }
             : { read: true },
         ),
-        expiresOn: new Date(Date.now() + options.expiresInSeconds * 1000),
       });
       if (options.method === 'PUT') {
         return {
@@ -554,6 +710,14 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
           headers: {
             'x-ms-blob-type': 'BlockBlob',
             'Content-Type': options.contentType ?? 'application/octet-stream',
+            // Enforced by the service when the uploader sends it; a SAS with `create` alone is refused by Azurite
+            // (403) even for a new blob, so the URL itself cannot be made once-only here.
+            ...(options.ifAbsent === true && { 'If-None-Match': '*' }),
+            // Not signed (Azure signs no conditional header): enforced because the uploader sends the headers verbatim.
+            // A `bump` URL is, like a `refresh` one, an overwrite capability for the URL's lifetime.
+            ...(options.ifMatch !== undefined && {
+              'If-Match': quoteEtag(options.ifMatch),
+            }),
           },
         };
       }
@@ -565,8 +729,178 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       throw new PresignedUrlError(
         'Failed to generate signed URL for Azure Blob Storage',
         {
-          originalError:
-            error instanceof Error ? error.message : 'Unknown error',
+          ...vendorFailure(error),
+        },
+      );
+    }
+  }
+
+  async listObjects(
+    prefix: string,
+    options: { after?: string; limit: number },
+  ): Promise<ObjectPage> {
+    try {
+      await this.waitForContainer();
+      const iterator = this.containerClient.listBlobsFlat({ prefix }).byPage({
+        maxPageSize: options.limit,
+        continuationToken: options.after,
+      });
+      const result = await withDeadline(
+        iterator.next(),
+        this.callDeadlineMs ?? PAID_RESULT_CALL_DEADLINE_MS,
+        'listing',
+      );
+      if (result.done === true) {
+        return { objects: [] };
+      }
+      const page = result.value;
+      const next = page.continuationToken;
+      return {
+        objects: page.segment.blobItems.map((b) => ({
+          key: b.name,
+          size: b.properties.contentLength ?? 0,
+          lastModifiedMs: b.properties.lastModified.getTime(),
+          // Typed required by the SDK; a stub or an older emulator may omit it.
+          ...((b.properties as { etag?: string }).etag !== undefined && {
+            etag: normalizeEtag(b.properties.etag),
+          }),
+        })),
+        ...(next !== undefined && next !== '' && { next }),
+      };
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      const status = (error as { statusCode?: number }).statusCode;
+      if (options.after !== undefined && status === 400) {
+        throw new StorageValidationError('The listing cursor is not valid');
+      }
+      throw new StorageDownloadError(
+        'Failed to list blobs in Azure Blob Storage',
+        {
+          ...vendorFailure(error),
+        },
+      );
+    }
+  }
+
+  async deleteObjects(storageKeys: string[]): Promise<void> {
+    try {
+      await this.waitForContainer();
+      const container = this.containerClient;
+      for (let i = 0; i < storageKeys.length; i += 16) {
+        await Promise.all(
+          storageKeys
+            .slice(i, i + 16)
+            .map((key) => container.getBlockBlobClient(key).deleteIfExists()),
+        );
+      }
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      throw new StorageUploadError(
+        'Failed to delete blobs in Azure Blob Storage',
+        {
+          ...vendorFailure(error),
+        },
+      );
+    }
+  }
+
+  /** Azure honours `If-Match` on Delete Blob and on Put Blob (Azurite too): no probe needed. */
+  conditionalCapabilities(): Promise<ConditionalCapabilities> {
+    return Promise.resolve({ conditionalDelete: true, bump: true });
+  }
+
+  /**
+   * Deletes each blob only if its ETag is still the listed one (412 `ConditionNotMet`: changed, kept; 404: already
+   * gone). `allSettled`: one refusal never rejects the others' deletes.
+   */
+  async deleteObjectsIfMatch(
+    items: { key: string; etag: string }[],
+  ): Promise<ConditionalDeleteResult> {
+    const changed: string[] = [];
+    try {
+      await this.waitForContainer();
+      const container = this.containerClient;
+      const failures: string[] = [];
+      for (let i = 0; i < items.length; i += 16) {
+        const slice = items.slice(i, i + 16);
+        const settled = await Promise.allSettled(
+          slice.map(({ key, etag }) =>
+            withDeadline(
+              container.getBlockBlobClient(key).deleteIfExists({
+                conditions: { ifMatch: quoteEtag(etag) },
+              }),
+              this.callDeadlineMs ?? PAID_RESULT_CALL_DEADLINE_MS,
+              'delete by version',
+            ),
+          ),
+        );
+        // A refused condition (Azurite answers 412 for a blob that is gone, too) is told apart from a changed blob
+        // by one existence check: a missing blob is a success, not a change.
+        const refused: number[] = [];
+        settled.forEach((outcome, idx) => {
+          if (outcome.status === 'fulfilled') return;
+          const failedKey = slice[idx]?.key ?? '';
+          const reason = outcome.reason as {
+            statusCode?: number;
+            code?: string;
+            details?: { errorCode?: string };
+          };
+          const status = reason.statusCode;
+          const errorCode = reason.details?.errorCode ?? reason.code;
+          // Only a refused condition is "changed". A snapshot that blocks the delete (409), a lease (412 with another
+          // code) or anything else is a failure to retry, never a skip.
+          if (
+            status === 412 &&
+            (errorCode === undefined || errorCode === 'ConditionNotMet')
+          )
+            refused.push(idx);
+          else if (status !== 404) {
+            failures.push(
+              `${failedKey}: ${
+                outcome.reason instanceof Error
+                  ? outcome.reason.message
+                  : 'error'
+              }`,
+            );
+          }
+        });
+        for (const idx of refused) {
+          const refusedKey = slice[idx]?.key ?? '';
+          try {
+            if (
+              await withDeadline(
+                container.getBlockBlobClient(refusedKey).exists(),
+                this.callDeadlineMs ?? PAID_RESULT_CALL_DEADLINE_MS,
+                'existence check',
+              )
+            ) {
+              changed.push(refusedKey);
+            }
+          } catch (existsError) {
+            // The check failed: reported after every slice has run, never abandoning the rest of the batch.
+            failures.push(
+              `${refusedKey}: ${
+                existsError instanceof Error
+                  ? existsError.message
+                  : 'existence check failed'
+              }`,
+            );
+          }
+        }
+      }
+      if (failures.length > 0) {
+        throw new StorageUploadError(
+          'Failed to delete some blobs in Azure Blob Storage',
+          { originalError: failures.slice(0, 10).join('; ') },
+        );
+      }
+      return { changed };
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      throw new StorageUploadError(
+        'Failed to delete blobs in Azure Blob Storage',
+        {
+          ...vendorFailure(error),
         },
       );
     }
@@ -576,7 +910,9 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
     try {
       await this.waitForContainer();
       // Delete all blobs with this prefix
-      const prefix = storagePath.endsWith('/') ? storagePath : `${storagePath}/`;
+      const prefix = storagePath.endsWith('/')
+        ? storagePath
+        : `${storagePath}/`;
       for await (const blob of this.containerClient.listBlobsFlat({ prefix })) {
         const blobClient = this.containerClient.getBlockBlobClient(blob.name);
         await blobClient.deleteIfExists();
@@ -584,13 +920,16 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       // Also try to delete the exact path as a blob
       const exactClient = this.containerClient.getBlockBlobClient(storagePath);
       await exactClient.deleteIfExists();
-      this.logger.info('Azure delete successful', { path: storagePath });
+      this.logger.debug('Azure delete successful', { path: storagePath });
       return { statusCode: 200, data: undefined };
     } catch (error) {
       if (error instanceof StorageError) throw error;
-      throw new StorageUploadError('Failed to delete object from Azure Blob Storage', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
-      });
+      throw new StorageUploadError(
+        'Failed to delete object from Azure Blob Storage',
+        {
+          ...vendorFailure(error),
+        },
+      );
     }
   }
 
@@ -601,16 +940,23 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
     try {
       await this.waitForContainer();
       const srcClient = this.containerClient.getBlockBlobClient(sourcePath);
-      const dstClient = this.containerClient.getBlockBlobClient(destinationPath);
+      const dstClient =
+        this.containerClient.getBlockBlobClient(destinationPath);
       const copyPoller = await dstClient.beginCopyFromURL(srcClient.url);
       await copyPoller.pollUntilDone();
-      this.logger.info('Azure copy successful', { src: sourcePath, dst: destinationPath });
+      this.logger.debug('Azure copy successful', {
+        src: sourcePath,
+        dst: destinationPath,
+      });
       return { statusCode: 200, data: dstClient.url };
     } catch (error) {
       if (error instanceof StorageError) throw error;
-      throw new StorageUploadError('Failed to copy object in Azure Blob Storage', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
-      });
+      throw new StorageUploadError(
+        'Failed to copy object in Azure Blob Storage',
+        {
+          ...vendorFailure(error),
+        },
+      );
     }
   }
 
@@ -626,12 +972,16 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
   ): Promise<StorageServiceResponse<void>> {
     try {
       await this.waitForContainer();
-      const srcPrefix = sourcePrefix.endsWith('/') ? sourcePrefix : `${sourcePrefix}/`;
+      const srcPrefix = sourcePrefix.endsWith('/')
+        ? sourcePrefix
+        : `${sourcePrefix}/`;
       const dstPrefix = destinationPrefix.endsWith('/')
         ? destinationPrefix
         : `${destinationPrefix}/`;
 
-      for await (const blob of this.containerClient.listBlobsFlat({ prefix: srcPrefix })) {
+      for await (const blob of this.containerClient.listBlobsFlat({
+        prefix: srcPrefix,
+      })) {
         const relativePath = blob.name.substring(srcPrefix.length);
         const destName = `${dstPrefix}${relativePath}`;
         const srcClient = this.containerClient.getBlockBlobClient(blob.name);
@@ -640,13 +990,19 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
         await copyPoller.pollUntilDone();
       }
 
-      this.logger.info('Azure tree copy successful', { src: sourcePrefix, dst: destinationPrefix });
+      this.logger.debug('Azure tree copy successful', {
+        src: sourcePrefix,
+        dst: destinationPrefix,
+      });
       return { statusCode: 200, data: undefined };
     } catch (error) {
       if (error instanceof StorageError) throw error;
-      throw new StorageUploadError('Failed to copy tree in Azure Blob Storage', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
-      });
+      throw new StorageUploadError(
+        'Failed to copy tree in Azure Blob Storage',
+        {
+          ...vendorFailure(error),
+        },
+      );
     }
   }
 
@@ -657,17 +1013,24 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
     try {
       await this.waitForContainer();
       const srcClient = this.containerClient.getBlockBlobClient(sourcePath);
-      const dstClient = this.containerClient.getBlockBlobClient(destinationPath);
+      const dstClient =
+        this.containerClient.getBlockBlobClient(destinationPath);
       const copyPoller = await dstClient.beginCopyFromURL(srcClient.url);
       await copyPoller.pollUntilDone();
       await srcClient.deleteIfExists();
-      this.logger.info('Azure rename successful', { src: sourcePath, dst: destinationPath });
+      this.logger.debug('Azure rename successful', {
+        src: sourcePath,
+        dst: destinationPath,
+      });
       return { statusCode: 200, data: dstClient.url };
     } catch (error) {
       if (error instanceof StorageError) throw error;
-      throw new StorageUploadError('Failed to rename object in Azure Blob Storage', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
-      });
+      throw new StorageUploadError(
+        'Failed to rename object in Azure Blob Storage',
+        {
+          ...vendorFailure(error),
+        },
+      );
     }
   }
 
@@ -679,13 +1042,19 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       await this.waitForContainer();
       await this.copyTree(sourcePrefix, destinationPrefix);
       await this.deleteTree(sourcePrefix);
-      this.logger.info('Azure tree rename successful', { src: sourcePrefix, dst: destinationPrefix });
+      this.logger.debug('Azure tree rename successful', {
+        src: sourcePrefix,
+        dst: destinationPrefix,
+      });
       return { statusCode: 200, data: undefined };
     } catch (error) {
       if (error instanceof StorageError) throw error;
-      throw new StorageUploadError('Failed to rename tree in Azure Blob Storage', {
-        originalError: error instanceof Error ? error.message : 'Unknown error',
-      });
+      throw new StorageUploadError(
+        'Failed to rename tree in Azure Blob Storage',
+        {
+          ...vendorFailure(error),
+        },
+      );
     }
   }
 
@@ -748,7 +1117,7 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
       throw new StorageUrlParseError('Invalid Azure Blob Storage URL format', {
         url,
         container: this.containerName,
-        originalError: error instanceof Error ? error.message : 'Unknown error',
+        ...vendorFailure(error),
       });
     }
   }

@@ -6,6 +6,7 @@ import type { Connector } from '@/app/(main)/workspace/connectors/types';
 import type { KnowledgeBaseForBuilder, AgentToolsListRow, SkillForBuilder } from '../../types';
 import type { AvailableLlmModel } from '@/chat/types';
 import type { NodeTemplate } from '../types';
+import { skillDisplayName } from '@/chat/utils/tool-display';
 import {
   normalizeDisplayName,
   truncateText,
@@ -151,7 +152,7 @@ export function useAgentBuilderNodeTemplates(
       })),
       ...availableTools.map((tool) => ({
         type: `tool-${tool.tool_id}`,
-        label: normalizeDisplayName(tool.tool_name.replace(/_/g, ' ')),
+        label: normalizeDisplayName(tool.tool_name),
         description: tool.description || t('agentBuilder.toolInlineSuffix', { name: tool.app_name }),
         icon: getAppIconName(tool.app_name),
         defaultConfig: {
@@ -166,7 +167,7 @@ export function useAgentBuilderNodeTemplates(
       })),
       ...availableSkills.map((skill) => ({
         type: `skill-${skill.name}`,
-        label: normalizeDisplayName(skill.name),
+        label: skillDisplayName(skill.name),
         description: skill.description || t('agentBuilder.skillNodeTemplateDescription'),
         icon: 'psychology',
         defaultConfig: {

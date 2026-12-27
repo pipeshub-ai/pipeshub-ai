@@ -20,6 +20,8 @@ import asyncpg
 import pytest
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from app.connectors.sources.cifs.connector import CifsConnector
 
 import app.sources.client.postgres.postgres as pg_client
@@ -74,12 +76,16 @@ def _resolve(monkeypatch, answers: dict[str, str]) -> MagicMock:
 
 
 @pytest.fixture
-def no_socket_connect(monkeypatch) -> None:
-    """Any attempt to open a TCP connection fails the test."""
+async def no_socket_connect() -> AsyncIterator[MagicMock]:
+    """Any attempt to open a TCP connection fails the test.
+
+    Async, and undone in its own teardown, so the patch is on only while the test's
+    event loop exists: on Windows building a loop connects a loopback socketpair."""
     connect = MagicMock(side_effect=AssertionError("a socket connect was attempted"))
-    monkeypatch.setattr(socket.socket, "connect", connect)
-    monkeypatch.setattr(socket.socket, "connect_ex", connect)
-    return connect
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(socket.socket, "connect", connect)
+        mp.setattr(socket.socket, "connect_ex", connect)
+        yield connect
 
 
 @pytest.fixture
@@ -371,8 +377,8 @@ class TestSmb:
         _resolve(monkeypatch, {"files.example": "10.0.0.7"})
         fake = _fake_smbclient()
         connector = self._connector("personal")
-        with patch.object(SmbClient, "_smbclient", return_value=fake):
-            assert await connector.init() is False
+        with patch.object(SmbClient, "_smbclient", return_value=fake), pytest.raises(ConnectorInitError):
+            await connector.init()
         fake.register_session.assert_not_called()
         no_socket_connect.assert_not_called()
         assert connector._auth_error.await_args.args[1] == public_address_refusal("files.example")
@@ -392,8 +398,8 @@ class TestSmb:
         monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, "true")
         _resolve(monkeypatch, {"files.example": "10.0.0.7"})
         connector = self._connector("team")
-        with patch.object(SmbClient, "_smbclient", return_value=_fake_smbclient()):
-            assert await connector.init() is False
+        with patch.object(SmbClient, "_smbclient", return_value=_fake_smbclient()), pytest.raises(ConnectorInitError):
+            await connector.init()
         assert "private or internal" in connector._auth_error.await_args.args[1]
 
     def test_a_dfs_referral_follows_the_rule_of_the_client_that_followed_it(self, monkeypatch) -> None:

@@ -12,6 +12,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    ReindexSuperseded,
+)
+from app.connectors.sources.dropbox.errors import log_unexpected
 
 if TYPE_CHECKING:
     import logging
@@ -42,9 +46,11 @@ async def repath_descendants(
         return 0, True
     try:
         return await _repath(processor, connector_id, folder_external_id, old_prefix, new_prefix, logger)
+    except ReindexSuperseded:
+        raise
     except Exception as e:
-        logger.error(f"Could not move the stored paths below {folder_external_id}: {e}; "
-                     "the folder is listed again from the start", exc_info=True)
+        log_unexpected(logger, f"Could not move the stored paths below {folder_external_id}: {type(e).__name__}; "
+                     "the folder is listed again from the start", e)
         return 0, False
 
 

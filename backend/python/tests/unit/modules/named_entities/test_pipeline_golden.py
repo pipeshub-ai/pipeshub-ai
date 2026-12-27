@@ -189,7 +189,7 @@ class _Store:
         self._graph = graph
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[_Tx]:
+    async def transaction(self, explicit: bool | None = None) -> AsyncIterator[_Tx]:
         yield _Tx(self._graph)
 
 

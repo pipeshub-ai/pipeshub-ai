@@ -29,8 +29,7 @@ from app.migrations.all_team_migration import run_all_team_migration
 from app.modules.indexing import named_entity_completion
 from app.modules.transformers.blob_storage import StorageDocumentNotFoundError
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-
-from .test_legacy_migrations import orgs as orgs
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -46,6 +45,7 @@ async def unbound(coro: Coroutine[Any, Any, Any]) -> Any:  # noqa: ANN401
     return await asyncio.create_task(coro, context=contextvars.Context())
 
 
+@bridge_cas_class
 class _KV:
     """The configuration store, in memory."""
 
@@ -57,6 +57,18 @@ class _KV:
 
     async def set_config(self, key: str, value: object, **_kw: object) -> bool:
         self.values[key] = value
+        return True
+
+    async def create_config_if_absent(self, key: str, value: object, **_kw: object) -> bool:
+        if key in self.values:
+            return False
+        return await self.set_config(key, value)
+
+    async def compare_and_set_config(self, key, expected, new) -> bool:
+        # The connector processor keeps per-connector state by compare-and-set (SourceAccounts).
+        if await self.get_config(key) != expected:
+            return False
+        await self.set_config(key, new)
         return True
 
     async def delete_config(self, key: str) -> bool:
@@ -127,7 +139,7 @@ async def test_named_entity_completion_works_each_orgs_job_in_that_org_with_no_o
         with org_ctx(w.org):
             await w.nodes("organizations", {"_key": w.org, "isActive": True})      # the system read of the jobs sweeps the organisations
     with org_ctx(a.org):
-        await a.nodes("records", {"_key": "ra", "recordName": "ra", "virtualRecordId": vrid})
+        await a.nodes("records", {"_key": "ra", "recordName": "ra", "virtualRecordId": vrid, "indexingStatus": "COMPLETED"})
         await a.p.schedule_named_entity_reextract(a.org, "ra")
     with org_ctx(b.org):
         await b.p.schedule_named_entity_reextract(b.org, "rb")       # its record is gone

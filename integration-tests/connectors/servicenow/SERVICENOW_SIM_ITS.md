@@ -3,7 +3,7 @@
 The `servicenow_sim` suite (`servicenow_sim_*_test.py`, marker `servicenow_sim`) runs the real PipesHub stack
 against the connectors-simulator's ServiceNow simulator (`connsim serve servicenow`). It needs no ServiceNow
 account and no secrets, so it runs on every CI run that selects its shard. The live `servicenow` suite
-([README.md](README.md)) keeps running against a real instance when its secrets are set.
+([README.md](README.md)) runs against a real instance, by hand only (*Run workflow*).
 
 The simulator answers the Table, Aggregate and Attachment APIs of a Zurich instance over a generated instance:
 14 knowledge bases, one per access pattern (default criteria, a group, a department, roles, a location, a
@@ -16,11 +16,13 @@ instance (connectors-simulator `docs/SERVICENOW-SIMULATOR.md`, §5).
 
 First set up the integration suite as [integration-tests/README.md](../../README.md) describes: its
 [prerequisites](../../README.md#prerequisites) and the PipesHub login, organization, admin account and graph
-database settings in its [environment variables](../../README.md#environment-variables-reference). Then:
+database settings in its [environment variables](../../README.md#environment-variables-reference). The stack reads
+`SECRET_KEY` from `deployment/docker-compose/integration/.env`: copy `integration/env.template` there and set the
+value `.env.local` has. Then:
 
 ```bash
 cd deployment/docker-compose
-docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.servicenow-sim.yml up -d
+docker compose -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.servicenow-sim.yml up -d
 cd ../../integration-tests
 set -a; . connectors/servicenow_sim.env; set +a
 pytest -m servicenow_sim -v

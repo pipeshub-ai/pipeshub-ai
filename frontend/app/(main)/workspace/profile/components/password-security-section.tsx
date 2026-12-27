@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Box, Text, Button } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -33,7 +33,6 @@ export function PasswordSecuritySection({
   onSetPasswordClick,
 }: PasswordSecuritySectionProps) {
   const { t } = useTranslation();
-  const [btnHovered, setBtnHovered] = useState(false);
 
   return (
     <SettingsSection title={t('workspace.profile.passwordSecurity.title')}>
@@ -62,20 +61,20 @@ export function PasswordSecuritySection({
             >
               {t('workspace.profile.passwordSecurity.accountPassword')}
             </Text>
-            <Text
-              size="1"
-              style={{
-                color: 'var(--gray-11)',
-                display: 'block',
-                marginTop: 2,
-                lineHeight: '16px',
-                fontWeight: 300,
-              }}
-            >
-              {hasPassword === false
-                ? t('workspace.profile.passwordSecurity.setPasswordDescription')
-                : t('workspace.profile.passwordSecurity.followEmailDescription')}
-            </Text>
+            {hasPassword === false && (
+              <Text
+                size="1"
+                style={{
+                  color: 'var(--gray-11)',
+                  display: 'block',
+                  marginTop: 2,
+                  lineHeight: '16px',
+                  fontWeight: 300,
+                }}
+              >
+                {t('workspace.profile.passwordSecurity.setPasswordDescription')}
+              </Text>
+            )}
           </Box>
         </Flex>
 
@@ -88,13 +87,9 @@ export function PasswordSecuritySection({
         <Button
           type="button"
           onClick={hasPassword ? onChangePasswordClick : onSetPasswordClick}
-          onMouseEnter={() => setBtnHovered(true)}
-          onMouseLeave={() => setBtnHovered(false)}
-          variant='solid'
-          size='2'
-          style={{
-            backgroundColor: btnHovered ? 'var(--slate-a4)' : 'var(--slate-a3)',
-          }}
+          variant="soft"
+          color="gray"
+          size="2"
         >
           {t(
             hasPassword

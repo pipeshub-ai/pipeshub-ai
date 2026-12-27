@@ -71,9 +71,37 @@ describe('error-class', () => {
       expect(classifyError(Object.assign(new Error('x'), { code: 'ECONNREFUSED', request: {} }))).to.equal('unavailable')
     })
 
+    it('an answer cut before its end is unavailable, though its cause has no code', () => {
+      const cause = Object.assign(new Error('Response does not match the HTTP/1.1 protocol (Invalid EOF state)'), {
+        name: 'HTTPParserError',
+      })
+      expect(classifyError(Object.assign(new TypeError('terminated'), { cause }))).to.equal('unavailable')
+    })
+
     it('a timed-out call is a timeout (AbortSignal.timeout and axios)', () => {
       expect(classifyError(new DOMException('timed out', 'TimeoutError'))).to.equal('timeout')
       expect(classifyError(Object.assign(new Error('x'), { code: 'ECONNABORTED', request: {} }))).to.equal('timeout')
+    })
+
+    it('our 502 for a refused credential Node minted (cause 401/403) is misconfigured; any other 502 stays upstream_5xx', () => {
+      expect(classifyError(withCause(new BadGatewayError('x'), { status: 401 }))).to.equal('misconfigured')
+      expect(classifyError(withCause(new BadGatewayError('x'), { status: 403 }))).to.equal('misconfigured')
+      expect(classifyRequestError(withCause(new BadGatewayError('x'), { status: 403 }), 502)).to.equal('misconfigured')
+      expect(classifyError(withCause(new BadGatewayError('x'), { status: 502 }))).to.equal('upstream_5xx')
+      expect(classifyError(withCause(new BadGatewayError('x'), { status: 404 }))).to.equal('upstream_5xx')
+      // No cause, or one that is not an object, must not throw (the catch would class it internal).
+      expect(classifyError(new BadGatewayError('x'))).to.equal('upstream_5xx')
+      expect(classifyError(withCause(new BadGatewayError('x'), 'refused' as never))).to.equal('upstream_5xx')
+      expect(classifyError(withCause(new BadGatewayError('x'), null))).to.equal('upstream_5xx')
+      // Another module's 502 around a service's own 401 (an axios error) is not that mark.
+      expect(classifyError(withCause(new BadGatewayError('x'), axiosAnswered(401)))).to.equal('upstream_5xx')
+      // Only our 502 decides this way: any other status with that cause keeps its own class.
+      expect(classifyError(withCause(new UnauthorizedError('x'), { status: 401 }))).to.equal('auth_expired')
+      expect(classifyError(withCause(new ServiceUnavailableError('x'), { status: 401 }))).to.equal('unavailable')
+      // Only our own BaseError: a plain object with status 502 and that cause is not the mark.
+      expect(classifyError({ status: 502, cause: { status: 401 } })).to.equal('upstream_5xx')
+      // A service's own 401 (an axios error, not our 502) is still auth_expired.
+      expect(classifyError(axiosAnswered(401))).to.equal('auth_expired')
     })
 
     it('a cancelled call is cancelled', () => {

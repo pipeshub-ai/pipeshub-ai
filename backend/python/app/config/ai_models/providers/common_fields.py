@@ -169,6 +169,15 @@ REGION = AIModelField(
     placeholder="us-east-1",
 )
 
+BEDROCK_ENDPOINT_URL = AIModelField(
+    name="endpoint_url",
+    display_name="Endpoint URL",
+    field_type="TEXT",
+    required=False,
+    placeholder="Leave empty to use the regional endpoint",
+    description="Optional private endpoint for Bedrock runtime, for example an interface VPC endpoint.",
+)
+
 BEDROCK_PROVIDER = AIModelField(
     name="provider",
     display_name="Provider",

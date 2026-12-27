@@ -22,6 +22,7 @@ import os
 import threading
 from enum import StrEnum
 
+from app.config import file_types
 from app.modules.parsers.excel.limits import (
     excel_document_memory_bytes,
     excel_load_max_bytes,
@@ -39,11 +40,22 @@ MIB = 2**20
 
 FALLBACK_LANE_GB = 1.25
 FALLBACK_PARENT_GB = 1.5
-PDF_LAYOUT_LANE_GB = 1.25
+# A PDF layout parse peaked at about 1.5 GiB resident measured in a running container; the charge had been 1.25.
+PDF_LAYOUT_LANE_GB = 1.5
 RENDER_LANE_GB = 0.65
+# An OCR engine job (OnnxTR or RapidOCR loads its model and reads the page images) peaks at about 1.06 GB measured.
+OCR_LANE_GB = 1.1
+# The pdfium process beside it rendering a page (ocr/render.py): 0.05-0.2 GB for scans, measured. A larger page
+# (a colour JPEG 2000 scan) is held to what the container has free when it renders, not to this charge.
+OCR_RENDER_GB = 0.25
 TEXT_BASE_GB = 0.064
 TEXT_MIN_GB = 0.10
 TEXT_MAX_GB = 1.75
+# A chat .docx worker builds the Docling converter before its memory limit applies, then may grow by the limit. The
+# converter (torch among its imports) peaked at 0.57 GiB on macOS arm64; 1 GiB leaves room for the Linux wheels, and
+# the charge scale raises the figure on a host where the reaper sees more.
+DOCLING_CONVERTER_GB = 1.0
+DOCLING_DOCX_GROWTH_LIMIT_BYTES = 2 * GIB
 LANE_CHARGE_FLOOR_BYTES = 64 * MIB
 # The parent's working set while a PDF is parsed: PdfPlumber (base + 0.25 GiB of result
 # building) or, because the parser is chosen later, the OCR worst case.
@@ -59,11 +71,12 @@ MAX_CHARGE_SCALE = 4.0
 class ParseKind(StrEnum):
     PDF_LAYOUT = "pdf_layout"  # lane job: PdfPlumber layout parse (worker + raster child)
     RENDER = "render"  # lane job: a batch of page images for OCR
+    OCR = "ocr"  # lane job: a CPU OCR engine reading pages (its model and the page images)
     TEXT = "text"  # lane job: markdown, plain text, html, json
     CSV = "csv"
     CODE = "code"
     EXCEL_LOAD = "excel_load"  # lane job: the openpyxl load, worker retired after it
-    DOCLING_DOCX = "docling_docx"  # local Docling conversion in the parent
+    DOCLING_DOCX = "docling_docx"  # local Docling conversion: in the parent when indexing, a lane job for chat
     DOCLING_PDF = "docling_pdf"  # the Docling service's own conversion
     INSPECT = "inspect"  # lane job: PDF inspection
     PDF = "pdf"  # a PDF as the permit sees it (the parser is chosen later)
@@ -88,52 +101,24 @@ TEXT_PARENT_SLOPES: dict[ParseKind, float] = {
 }
 TEXT_PARENT_BASE_GB = 16 * MIB / GIB
 
-_PDF_EXTENSIONS = frozenset({"pdf"})
-_EXCEL_EXTENSIONS = frozenset({"xlsx", "xls", "xlsm"})
-_DOCLING_EXTENSIONS = frozenset({"docx", "doc", "pptx", "ppt"})
-_CSV_EXTENSIONS = frozenset({"csv", "tsv"})
-_TEXT_EXTENSIONS = frozenset({"txt", "md", "mdx", "html", "htm", "json", "yaml", "yml", "sql_table", "sql_view"})
-_CODE_EXTENSIONS = frozenset({
-    "c", "h", "cpp", "cc", "cxx", "hpp", "hxx", "cs", "java", "py", "js", "jsx", "mjs", "cjs", "ts",
-    "tsx", "go", "rs", "rb", "php", "swift", "kt", "kts", "dart", "sh", "bash",
-})
-_MIME_KINDS: dict[str, ParseKind] = {
-    "application/pdf": ParseKind.PDF,
-    "application/vnd.ms-excel": ParseKind.EXCEL_LOAD,
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ParseKind.EXCEL_LOAD,
-    "application/msword": ParseKind.DOCLING_DOCX,
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ParseKind.DOCLING_DOCX,
-    "application/vnd.ms-powerpoint": ParseKind.DOCLING_DOCX,
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ParseKind.DOCLING_DOCX,
-    "text/csv": ParseKind.CSV,
-    "text/tab-separated-values": ParseKind.CSV,
-    "text/plain": ParseKind.TEXT,
-    "text/markdown": ParseKind.TEXT,
-    "text/mdx": ParseKind.TEXT,
-    "text/html": ParseKind.TEXT,
-    "application/json": ParseKind.TEXT,
-    "application/yaml": ParseKind.TEXT,
-    "application/x-yaml": ParseKind.TEXT,
-}
-
 
 def classify_kind(extension: str | None, mime_type: str | None) -> ParseKind:
-    """The kind of a record, from its extension, else its mime type, as ``tiers.classify`` does.
+    """The kind of a record, from its labels, as ``tiers.classify`` does: the kind of the reader they select.
 
     Anything not recognised is ``UNKNOWN``, which is charged the old safe figures.
     """
-    ext = (extension or "").lower().lstrip(".")
-    for names, kind in (
-        (_PDF_EXTENSIONS, ParseKind.PDF),
-        (_EXCEL_EXTENSIONS, ParseKind.EXCEL_LOAD),
-        (_DOCLING_EXTENSIONS, ParseKind.DOCLING_DOCX),
-        (_CSV_EXTENSIONS, ParseKind.CSV),
-        (_TEXT_EXTENSIONS, ParseKind.TEXT),
-        (_CODE_EXTENSIONS, ParseKind.CODE),
-    ):
-        if ext in names:
-            return kind
-    return _MIME_KINDS.get((mime_type or "").lower(), ParseKind.UNKNOWN)
+    kind = file_types.kind(extension, mime_type)
+    return ParseKind(kind) if kind else ParseKind.UNKNOWN
+
+
+def parse_format_kind(format_key: str | None, extension: str | None, mime_type: str | None) -> ParseKind:
+    """The kind of a parse the parsing service runs as *format_key* (``file_types.parse_format``): that format's kind,
+    ``UNKNOWN`` (the safe figures) for a format with none, such as an image, and the labels' kind when no format was
+    resolved."""
+    if not format_key:
+        return classify_kind(extension, mime_type)
+    kind = file_types.kind_of_format(format_key)
+    return ParseKind(kind) if kind else ParseKind.UNKNOWN
 
 
 def explicit_lane_working_set_bytes(environ: dict[str, str] | None = None) -> int | None:
@@ -150,7 +135,7 @@ def explicit_lane_working_set_bytes(environ: dict[str, str] | None = None) -> in
 
 
 def _upper_bound(size: int) -> int:
-    return max(int(FALLBACK_LANE_GB * GIB) + max(0, size), excel_load_max_bytes())
+    return max(int(max(FALLBACK_LANE_GB, PDF_LAYOUT_LANE_GB) * GIB) + max(0, size), excel_load_max_bytes())
 
 
 def lane_charge_bytes(
@@ -174,12 +159,17 @@ def lane_charge_bytes(
         raw = PDF_LAYOUT_LANE_GB * GIB + size
     elif kind is ParseKind.RENDER:
         raw = RENDER_LANE_GB * GIB
+    elif kind is ParseKind.OCR:
+        raw = (OCR_LANE_GB + OCR_RENDER_GB) * GIB
     elif kind in TEXT_SLOPES:
         raw = TEXT_BASE_GB * GIB + TEXT_SLOPES[kind] * size
         raw = min(max(raw * scale, TEXT_MIN_GB * GIB), TEXT_MAX_GB * GIB)
         return int(raw)
     elif kind is ParseKind.EXCEL_LOAD:
         return 0 if permit_covered else int(excel_load_max_bytes() * scale)
+    elif kind is ParseKind.DOCLING_DOCX:
+        # Under a heavy permit the conversion is already priced at ``parent_working_set_gb``.
+        return 0 if permit_covered else int((DOCLING_CONVERTER_GB * GIB + DOCLING_DOCX_GROWTH_LIMIT_BYTES) * scale)
     else:  # INSPECT, UNKNOWN and every kind that does not run in a lane
         raw = FALLBACK_LANE_GB * GIB
     return int(min(max(raw * scale, LANE_CHARGE_FLOOR_BYTES), _upper_bound(size) * max(1.0, scale)))
@@ -195,12 +185,14 @@ def window_charge_bytes(
 ) -> int:
     """Bytes a spawn adds to the domain's in-flight window.
 
-    The same as the worker's charge, except for an Excel load a permit covers: it is not resident
-    worker memory, but the permit's reservation is process-local, so the other processes see the
-    load in the window for the warm-up period.
+    The same as the worker's charge, except for an Excel load or a Docling conversion a permit covers:
+    it is not resident worker memory, but the permit's reservation is process-local, so the other
+    processes see the job in the window for the warm-up period.
     """
     if flat_bytes is None and permit_covered and kind is ParseKind.EXCEL_LOAD:
         return int(min(excel_load_max_bytes(), excel_document_memory_bytes()) * scale)
+    if flat_bytes is None and permit_covered and kind is ParseKind.DOCLING_DOCX:
+        return int(docling_working_set_gb() * GIB * scale)
     return lane_charge_bytes(kind, size, permit_covered, scale=scale, flat_bytes=flat_bytes)
 
 
@@ -215,7 +207,7 @@ def parent_working_set_gb(kind: ParseKind | None, size_bytes: int | None = None)
     if kind in TEXT_PARENT_SLOPES:
         size = max(0, int(size_bytes or 0))
         return TEXT_PARENT_BASE_GB + TEXT_PARENT_SLOPES[kind] * size / GIB
-    if kind in (ParseKind.PDF, ParseKind.PDF_LAYOUT, ParseKind.RENDER, ParseKind.INSPECT):
+    if kind in (ParseKind.PDF, ParseKind.PDF_LAYOUT, ParseKind.RENDER, ParseKind.OCR, ParseKind.INSPECT):
         return PDF_PERMIT_GB
     if kind is ParseKind.EXCEL_LOAD:
         return excel_document_memory_bytes() / GIB
@@ -300,6 +292,7 @@ __all__ = [
     "ChargeScales",
     "ParseKind",
     "classify_kind",
+    "parse_format_kind",
     "explicit_lane_working_set_bytes",
     "lane_charge_bytes",
     "TEXT_PARENT_SLOPES",

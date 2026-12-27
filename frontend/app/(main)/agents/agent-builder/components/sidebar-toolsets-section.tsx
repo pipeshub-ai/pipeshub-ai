@@ -2,8 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Text, TextField } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Text } from '@radix-ui/themes';
 import { isPersonalToolset, type BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import {
   buildToolDragPayload,
@@ -11,11 +10,13 @@ import {
   findMergeTargetToolsetNode,
   getToolsetSidebarStatus,
   groupToolsetsByType,
-  normalizeToolsetTypeKey,
+  isToolsetTypeConflict,
   type ToolsetTypeKeyFlowNode,
 } from '../sidebar-toolset-utils';
+import { selectInstanceToolIds, useToolIdentityStore } from '@/app/(main)/toolsets/api/tool-identity';
 import { normalizePaletteLabel } from '../display-utils';
 import { SidebarCategoryRow } from './sidebar-category-row';
+import { CapabilityBadge, type Grantable } from './capability-badge';
 import { SidebarToolDragRow } from './sidebar-draggable-row';
 import { UserToolsetConfigDialog } from './user-toolset-config-dialog';
 import { isToolsetOAuthSuccessMessageType } from '@/app/(main)/toolsets/oauth/toolset-oauth-window-messages';
@@ -24,12 +25,14 @@ import { AgentBuilderWebSearchSection } from './sidebar-web-search-section';
 import type { UseWebSearchConfigResult } from '../hooks/use-web-search-config';
 import { useSearchAwareExpanded } from '../sidebar-expand-utils';
 import { filterToolsetTools } from '../sidebar-utils';
+import { PaletteShowMore } from './palette-show-more';
+import type { BuilderCatalogPaging } from '../hooks/use-agent-builder-data';
 import { isApiToolsetRow } from '../api-toolset-attachments';
 import { usableByServiceAccount } from '../../../workspace/api-toolsets/toolset-form';
 import type { AgentWebSearchAttachment } from '../types';
 
 /** Toolset type row (e.g. Slack): expanded by default so instance rows are listed. */
-const DEFAULT_TOOLSET_TYPE_EXPANDED = true;
+const DEFAULT_TOOLSET_TYPE_EXPANDED = false;
 /** Toolset instance row: collapsed by default; user expands to see tools (Knowledge stops at instance rows). */
 const DEFAULT_TOOLSET_INSTANCE_EXPANDED = false;
 const TOOLSET_SHOW_MORE_LIMIT = 5;
@@ -52,12 +55,12 @@ function getToolsetPaletteRowState(
   isServiceAccount: boolean,
   onStructureDragBlocked: () => void,
   onDuplicate: () => void,
-  onUnconfigured: () => void
+  onUnconfigured: () => void,
+  instanceScoped: boolean
 ) {
   const needsConfiguration = !ts.isConfigured || !ts.isAuthenticated;
-  const normalizedType = normalizeToolsetTypeKey(ts.toolsetType || ts.name || '');
-  const dup = activeToolsetTypeKeys.has(normalizedType);
-  const dragPayload = buildToolsetDragPayload(ts);
+  const dup = isToolsetTypeConflict(activeToolsetTypeKeys, ts.toolsetType || ts.name || '', ts.instanceId, instanceScoped);
+  const dragPayload = buildToolsetDragPayload(ts, { serviceAccount: isServiceAccount });
   const dragBlocked = structureLocked || needsConfiguration || dup;
   const dragType = dragBlocked ? undefined : dragPayload['application/reactflow'];
   const showCfg = ui.forceShowConfigureIcon || (!isServiceAccount && needsConfiguration);
@@ -115,6 +118,8 @@ function ToolDragRow(props: {
 
 export function AgentBuilderToolsetsSection(props: {
   toolsets: BuilderSidebarToolset[];
+  /** The actions catalog's paging (R30-LAT-FU-1); absent: `toolsets` is all there is. */
+  paging?: BuilderCatalogPaging;
   /** Palette-wide search query, applied on top of this section's own server-side search. */
   search?: string;
   /** Web search config loaded by the sidebar, handed to the web search group. */
@@ -140,11 +145,14 @@ export function AgentBuilderToolsetsSection(props: {
   onPaletteStructureDragBlocked?: () => void;
   /** Web-search provider currently attached to the agent (null if none). */
   webSearchAttached: AgentWebSearchAttachment | null;
+  /** What a run of this (saved) agent could use, by installation id; null: no badges. */
+  grantable?: Grantable | null;
   /** Shared with the org or a service account: personal actions can't go on it. */
   agentShared?: boolean;
 }) {
   const {
     toolsets,
+    paging,
     search = '',
     loading,
     refreshToolsets,
@@ -158,34 +166,21 @@ export function AgentBuilderToolsetsSection(props: {
     orgCredentialUiLocked = false,
     onPaletteStructureDragBlocked,
     webSearchAttached,
+    grantable = null,
     agentShared = false,
   } = props;
 
   const { t } = useTranslation();
-  const [searchInput, setSearchInput] = useState('');
+  const instanceScoped = useToolIdentityStore(selectInstanceToolIds);
   const searching = search.trim() !== '';
   const { isOpen, toggle: onAppToggle } = useSearchAwareExpanded(searching);
   const [userConfigToolset, setUserConfigToolset] = useState<BuilderSidebarToolset | null>(null);
   const [showAllToolsetsState, setShowAllToolsets] = useState(false);
   const showAllToolsets = showAllToolsetsState || searching;
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  const handleSearchChange = useCallback(
-    (value: string) => {
-      if (orgCredentialUiLocked) return;
-      setSearchInput(value);
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-      debounceRef.current = setTimeout(() => {
-        void refreshToolsets(agentKey, isServiceAccount, value);
-      }, 400);
-    },
-    [agentKey, orgCredentialUiLocked, isServiceAccount, refreshToolsets]
-  );
 
   useEffect(
     () => () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
       if (pollRef.current) clearInterval(pollRef.current);
     },
     []
@@ -200,12 +195,12 @@ export function AgentBuilderToolsetsSection(props: {
         clearInterval(pollRef.current);
         pollRef.current = null;
       }
-      await refreshToolsets(agentKey, isServiceAccount, searchInput);
+      await refreshToolsets(agentKey, isServiceAccount, search);
       onNotify(t('agentBuilder.oauthSuccessNotify'));
     };
     window.addEventListener('message', onOAuthMessage);
     return () => window.removeEventListener('message', onOAuthMessage);
-  }, [agentKey, isServiceAccount, onNotify, refreshToolsets, searchInput, t]);
+  }, [agentKey, isServiceAccount, onNotify, refreshToolsets, search, t]);
 
   const buildUiState = useCallback(
     (ts: BuilderSidebarToolset) => {
@@ -235,7 +230,7 @@ export function AgentBuilderToolsetsSection(props: {
           isFromRegistry,
           forceShowConfigureIcon: true,
           configureUseKeyIcon: false,
-          configureIconColor: 'var(--slate-10)',
+          configureIconColor: 'var(--slate-11)',
           configureTooltip: t('agentBuilder.notConfiguredTooltip'),
         };
       }
@@ -285,15 +280,11 @@ export function AgentBuilderToolsetsSection(props: {
     [orgCredentialUiLocked, isServiceAccount, onManageAgentToolsetCredentials, onNotify, t]
   );
 
-  // API toolsets come from their own list, which the server-side search doesn't filter.
-  const visibleToolsets = useMemo(() => {
-    const query = searchInput.trim().toLowerCase();
-    return toolsets.filter(
-      (ts) =>
-        (!query || !isApiToolsetRow(ts) || ts.displayName.toLowerCase().includes(query)) &&
-        filterToolsetTools(ts, search) !== null
-    );
-  }, [toolsets, searchInput, search]);
+  // The palette's one search box filters here; the server-side search of the catalog runs from the palette too.
+  const visibleToolsets = useMemo(
+    () => toolsets.filter((ts) => filterToolsetTools(ts, search) !== null),
+    [toolsets, search]
+  );
 
   const toolsetsByType = useMemo(() => groupToolsetsByType(visibleToolsets), [visibleToolsets]);
 
@@ -351,23 +342,6 @@ export function AgentBuilderToolsetsSection(props: {
 
   return (
     <Box style={{ minWidth: 0 }}>
-      <Box pb="2" style={{ minWidth: 0 }}>
-        <TextField.Root
-          className="agent-builder-toolsets-search"
-          size="2"
-          variant="surface"
-          color="gray"
-          placeholder={t('agentBuilder.searchToolsets')}
-          value={searchInput}
-          onChange={(e) => handleSearchChange(e.target.value)}
-          disabled={loading || orgCredentialUiLocked}
-        >
-          <TextField.Slot side="left">
-            <MaterialIcon name="search" size={18} color="var(--slate-11)" />
-          </TextField.Slot>
-        </TextField.Root>
-      </Box>
-
       <AgentBuilderWebSearchSection
         attached={webSearchAttached}
         search={search}
@@ -376,15 +350,23 @@ export function AgentBuilderToolsetsSection(props: {
         structureLocked={structureLocked}
       />
 
+      {isServiceAccount ? (
+        <Box pl="3" pr="2" pb="2">
+          <Text as="p" size="1" style={{ color: 'var(--amber-11)' }}>
+            {t('agentBuilder.agentPeopleListsNotice')}
+          </Text>
+        </Box>
+      ) : null}
+
       {loading ? (
         <AgentBuilderPaletteSkeletonList count={6} />
       ) : null}
 
       {!loading && visibleToolsets.length === 0 ? (
         <Box pl="3" py="2">
-          <Text size="1" style={{ color: 'var(--slate-11)', fontStyle: 'italic' }}>
-            {searchInput.trim() || searching
-            ? t('agentBuilder.noToolsetsMatch', { query: searchInput.trim() || search.trim() })
+          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+            {searching
+            ? t('agentBuilder.noToolsetsMatch', { query: search.trim() })
             : t('agentBuilder.noToolsetsAvailable')}
           </Text>
         </Box>
@@ -410,21 +392,7 @@ export function AgentBuilderToolsetsSection(props: {
                 const typeKey = `toolset-type-${toolsetType}`;
                 const isTypeExpanded = isOpen(typeKey, DEFAULT_TOOLSET_TYPE_EXPANDED);
 
-                return (
-                  <Box key={toolsetType} mb="2">
-                    <SidebarCategoryRow
-                      groupLabel={
-                        isApiToolsetRow(first)
-                          ? t('agentBuilder.apiToolsets.section')
-                          : normalizePaletteLabel((first.toolsetType || toolsetType) as string)
-                      }
-                      groupConnectorType={(first.toolsetType || toolsetType) as string}
-                      groupIcon={first.iconPath}
-                      itemCount={typeToolsets.length}
-                      isExpanded={isTypeExpanded}
-                      onToggle={() => onAppToggle(typeKey, DEFAULT_TOOLSET_TYPE_EXPANDED)}
-                    >
-                      {typeToolsets.map((ts) => {
+                const renderInstance = (ts: BuilderSidebarToolset) => {
                         const instKey = `toolset-${ts.instanceId || ts.name.toLowerCase()}`;
                         const isInstanceExpanded = isOpen(instKey, DEFAULT_TOOLSET_INSTANCE_EXPANDED);
                         const shownTools = filterToolsetTools(ts, search) ?? ts.tools;
@@ -458,12 +426,16 @@ export function AgentBuilderToolsetsSection(props: {
                           isServiceAccount,
                           notifyRowLocked,
                           () => handleDuplicateDrag(ts),
-                          () => handleUnconfiguredDrag(ts, ui.isFromRegistry)
+                          () => handleUnconfiguredDrag(ts, ui.isFromRegistry),
+                          instanceScoped
                         );
 
                         const toolsetNameForMerge = ts.toolsetType || ts.name || '';
-                        const dupType = activeToolsetTypeKeys.has(
-                          normalizeToolsetTypeKey(toolsetNameForMerge)
+                        const dupType = isToolsetTypeConflict(
+                          activeToolsetTypeKeys,
+                          toolsetNameForMerge,
+                          ts.instanceId,
+                          instanceScoped
                         );
                         const mergeTarget = findMergeTargetToolsetNode(
                           toolsetMergeCheckNodes,
@@ -494,6 +466,11 @@ export function AgentBuilderToolsetsSection(props: {
                             configureUseKeyIcon={ui.configureUseKeyIcon}
                             configureIconColor={ui.configureIconColor}
                             toolsetStatus={getToolsetSidebarStatus(ts)}
+                            badge={
+                              grantable === null || !ts.instanceId ? null : (
+                                <CapabilityBadge item={grantable.get(ts.instanceId)} />
+                              )
+                            }
                           >
                             {shownTools.map((tool) => (
                               <ToolDragRow
@@ -512,41 +489,43 @@ export function AgentBuilderToolsetsSection(props: {
                             ))}
                           </SidebarCategoryRow>
                         );
-                      })}
+                };
+                // One instance of a type: its own row, not a group of one with the same name inside.
+                if (typeToolsets.length === 1 && !isApiToolsetRow(first)) {
+                  return (
+                    <Box key={toolsetType} mb="2">
+                      {renderInstance(first)}
+                    </Box>
+                  );
+                }
+
+                return (
+                  <Box key={toolsetType} mb="2">
+                    <SidebarCategoryRow
+                      groupLabel={
+                        isApiToolsetRow(first)
+                          ? t('agentBuilder.apiToolsets.section')
+                          : normalizePaletteLabel((first.toolsetType || toolsetType) as string)
+                      }
+                      groupConnectorType={(first.toolsetType || toolsetType) as string}
+                      groupIcon={first.iconPath}
+                      itemCount={typeToolsets.length}
+                      isExpanded={isTypeExpanded}
+                      onToggle={() => onAppToggle(typeKey, DEFAULT_TOOLSET_TYPE_EXPANDED)}
+                    >
+                      {typeToolsets.map(renderInstance)}
                     </SidebarCategoryRow>
                   </Box>
                 );
               })}
-              {!searching && typeEntries.length > TOOLSET_SHOW_MORE_LIMIT && (
-                <button
-                  type="button"
-                  aria-expanded={showAllToolsets}
-                  onClick={() => setShowAllToolsets((v) => !v)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    width: '100%',
-                    gap: 4,
-                    padding: '6px 8px',
-                    cursor: 'pointer',
-                    userSelect: 'none',
-                    borderRadius: 'var(--radius-1)',
-                    border: 'none',
-                    background: 'none',
-                    fontFamily: 'inherit',
-                  }}
-                  onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.backgroundColor = 'var(--olive-a3)'; }}
-                  onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.backgroundColor = 'transparent'; }}
-                >
-                  <MaterialIcon
-                    name={showAllToolsets ? 'expand_less' : 'expand_more'}
-                    size={16}
-                    color="var(--accent-9)"
-                  />
-                  <Text size="1" weight="medium" style={{ color: 'var(--accent-9)' }}>
-                    {showAllToolsets ? t('agentBuilder.showLess') : `${t('agentBuilder.showMore')} (${typeEntries.length - TOOLSET_SHOW_MORE_LIMIT})`}
-                  </Text>
-                </button>
+              {!searching && (
+                <PaletteShowMore
+                  expanded={showAllToolsets}
+                  read={typeEntries.length}
+                  visible={visibleEntries.length}
+                  paging={paging}
+                  onToggle={setShowAllToolsets}
+                />
               )}
               </>
             );
@@ -560,7 +539,7 @@ export function AgentBuilderToolsetsSection(props: {
           instanceId={userConfigToolset.instanceId}
           onClose={() => setUserConfigToolset(null)}
           onSuccess={async () => {
-            await refreshToolsets(agentKey, isServiceAccount, searchInput);
+            await refreshToolsets(agentKey, isServiceAccount, search);
           }}
           onNotify={onNotify}
         />

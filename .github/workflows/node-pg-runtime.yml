@@ -3,6 +3,8 @@ name: node-pg-runtime
 # Integration tests of the Node PostgreSQL runtime against real PostgreSQL 17 and 18 and PgBouncer, and the generated-types drift check.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    # Heavy: on a pull request its jobs run only with the ci:full or ci:db label (CONTRIBUTING.md).
     branches:
       - 'main'
     paths:
@@ -10,13 +12,26 @@ on:
       - 'backend/nodejs/apps/tests/libs/db/**'
       - 'backend/nodejs/apps/package.json'
       - 'backend/db/**'
+      - 'scripts/assert_no_skips.py'
       - '.github/workflows/node-pg-runtime.yml'
+  schedule:
+    - cron: '10 10 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: node-pg-runtime-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
+  cancel-in-progress: true
+
 jobs:
   pg-runtime:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -41,14 +56,14 @@ jobs:
           sudo install -d /usr/share/postgresql-common/pgdg
           sudo curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-17 postgresql-18 postgresql-17-pgvector postgresql-18-pgvector pgbouncer
+          sudo apt-get update -qq -o Acquire::Retries=5
+          sudo apt-get install -y -qq -o Acquire::Retries=5 postgresql-17 postgresql-18 postgresql-17-pgvector postgresql-18-pgvector pgbouncer
           python -m venv "$RUNNER_TEMP/migrate-venv"
-          "$RUNNER_TEMP/migrate-venv/bin/pip" install -r backend/db/requirements.txt
+          "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
 
       - name: Install dependencies
         working-directory: backend/nodejs/apps
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Integration tests (includes the generated-types drift check)
         working-directory: backend/nodejs/apps
@@ -57,4 +72,9 @@ jobs:
           PG_TEST_PGBOUNCER: /usr/sbin/pgbouncer
           PG_TEST_MIGRATE_PYTHON: ${{ runner.temp }}/migrate-venv/bin/python
           PG_TEST_WORK: ${{ runner.temp }}
-        run: npm run test:pg
+        run: npm run test:pg -- --reporter xunit --reporter-option output="$RUNNER_TEMP/node-pg-junit.xml"
+
+      # A suite without PostgreSQL, PgBouncer or the migration tool skips itself; here that means the workflow is broken.
+      - name: No unexpected skips
+        if: ${{ always() }}
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/node-pg-junit.xml"

@@ -4,8 +4,12 @@ import { screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 
 const toggleConnector = vi.fn();
+const getConnectorInstance = vi.fn();
 vi.mock('../../api', () => ({
-  ConnectorsApi: { toggleConnector: (...args: unknown[]) => toggleConnector(...args) },
+  ConnectorsApi: {
+    toggleConnector: (...args: unknown[]) => toggleConnector(...args),
+    getConnectorInstance: (...args: unknown[]) => getConnectorInstance(...args),
+  },
 }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 
@@ -23,6 +27,9 @@ function renderDialog(
   props: {
     connectorName?: string;
     disabledNoticeSource?: string;
+    forConfigSave?: boolean;
+    recordsWhenOff?: 'keep' | 'hide';
+    removes?: boolean;
     onProceed?: () => void | Promise<void>;
   } = {}
 ) {
@@ -34,8 +41,11 @@ function renderDialog(
       onOpenChange={onOpenChange}
       connectorId="conn-1"
       connectorName={'connectorName' in props ? props.connectorName : 'Jira (Engineering)'}
-      actionLabel="remove this connector instance"
+      actionLabel="save configuration changes"
+      removes={props.removes}
       disabledNoticeSource={props.disabledNoticeSource}
+      forConfigSave={props.forConfigSave}
+      recordsWhenOff={props.recordsWhenOff}
       onProceed={onProceed}
     />
   );
@@ -47,6 +57,7 @@ beforeEach(() => {
   useConnectorsStore.getState().reset();
   clearToasts();
   toggleConnector.mockReset().mockResolvedValue({});
+  getConnectorInstance.mockReset().mockResolvedValue(makeInstance({ isActive: true }));
 });
 afterEach(() => cleanup());
 
@@ -56,16 +67,27 @@ describe('DisableFirstDialog', () => {
     expect(screen.getByText('Connector is currently enabled')).toBeTruthy();
     expect(
       screen.getByText(
-        '"Jira (Engineering)" is currently enabled. To remove this connector instance, it will be automatically disabled first. Do you want to proceed?'
+        '"Jira (Engineering)" is currently enabled. To save configuration changes, it will be automatically disabled first. Do you want to proceed?'
       )
     ).toBeTruthy();
+  });
+
+  it('says that removing deletes the records for good, on a button that names it', async () => {
+    const { onProceed } = renderDialog({ removes: true });
+    expect(screen.getByRole('dialog', { name: 'Remove connector instance?' })).toBeTruthy();
+    expect(
+      screen.getByText('This turns off "Jira (Engineering)" and deletes it with all its records. This cannot be undone.')
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove connector' }));
+    await waitFor(() => expect(onProceed).toHaveBeenCalledOnce());
+    expect(toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false, undefined, { forConfigSave: false });
   });
 
   it('falls back to a generic sentence without a name', () => {
     renderDialog({ connectorName: undefined });
     expect(
       screen.getByText(
-        'This connector is currently enabled. To remove this connector instance, it will be automatically disabled first. Do you want to proceed?'
+        'This connector is currently enabled. To save configuration changes, it will be automatically disabled first. Do you want to proceed?'
       )
     ).toBeTruthy();
   });
@@ -73,6 +95,17 @@ describe('DisableFirstDialog', () => {
   it('says the records stay searchable when the connector stays disabled', () => {
     renderDialog({ disabledNoticeSource: 'Jira' });
     expect(screen.getByText("Records from this connector stay searchable, with the access they had when you disabled it. Changes to sharing in Jira won't reach PipesHub until you enable it again. To remove the records, delete the connector.")).toBeTruthy();
+  });
+
+  it('says a hide connector turned off to save is hidden after 30 minutes, not that it stays searchable', () => {
+    renderDialog({ disabledNoticeSource: 'Jira', forConfigSave: true, recordsWhenOff: 'hide' });
+    expect(screen.getByText(/stay searchable for 30 minutes while you save/)).toBeTruthy();
+    expect(screen.queryByText(/with the access they had when you disabled it/)).toBeNull();
+  });
+
+  it('keeps the searchable notice for a keep connector turned off to save', () => {
+    renderDialog({ disabledNoticeSource: 'Jira', forConfigSave: true, recordsWhenOff: 'keep' });
+    expect(screen.getByText(/with the access they had when you disabled it/)).toBeTruthy();
   });
 
   it('leaves the searchable-records notice out unless asked for', () => {
@@ -88,6 +121,15 @@ describe('DisableFirstDialog', () => {
     expect(onProceed).not.toHaveBeenCalled();
   });
 
+  it('marks an off made to save configuration, so the backend hides the records only after 30 minutes', async () => {
+    const { onProceed } = renderDialog({ forConfigSave: true });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disable & proceed' }));
+
+    await waitFor(() => expect(onProceed).toHaveBeenCalledTimes(1));
+    expect(toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false, undefined, { forConfigSave: true });
+  });
+
   it('disables sync, marks the instance disabled everywhere, then runs the action', async () => {
     const instance = makeInstance({ isActive: true });
     useConnectorsStore.setState({
@@ -101,7 +143,7 @@ describe('DisableFirstDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Disable & proceed' }));
 
     await waitFor(() => expect(onProceed).toHaveBeenCalledTimes(1));
-    expect(toggleConnector).toHaveBeenCalledWith('conn-1', 'sync');
+    expect(toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false, undefined, { forConfigSave: false });
     expect(onOpenChange).toHaveBeenCalledWith(false);
     const s = useConnectorsStore.getState();
     expect(s.panelConnector?.isActive).toBe(false);
@@ -137,6 +179,47 @@ describe('DisableFirstDialog', () => {
     expect(onProceed).not.toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
     expect(screen.getByRole('button', { name: 'Disable & proceed' }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('marks the instance disabled when a disable that timed out landed anyway', async () => {
+    const instance = makeInstance({ isActive: true });
+    useConnectorsStore.setState({ panelConnector: instance, instances: [instance], activeConnectors: [instance] });
+    toggleConnector.mockRejectedValue({ type: 'SERVER_ERROR', message: 'This took longer than expected to respond.', statusCode: 504 });
+    getConnectorInstance.mockResolvedValue({ ...instance, isActive: false });
+    const { onProceed } = renderDialog();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disable & proceed' }));
+
+    await waitFor(() => expect(useConnectorsStore.getState().instances[0].isActive).toBe(false));
+    expect(getConnectorInstance).toHaveBeenCalledWith('conn-1');
+    expect(useConnectorsStore.getState().panelConnector?.isActive).toBe(false);
+    expect(onProceed).not.toHaveBeenCalled();
+  });
+
+  it('keeps the dialog busy until the read after a failed disable returns', async () => {
+    let answer: (v: unknown) => void = () => {};
+    toggleConnector.mockRejectedValue({ type: 'SERVER_ERROR', message: 'slow', statusCode: 504 });
+    getConnectorInstance.mockReturnValue(new Promise((r) => (answer = r)));
+    renderDialog();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disable & proceed' }));
+
+    await waitFor(() => expect(getConnectorInstance).toHaveBeenCalledWith('conn-1'));
+    expect(screen.getByRole('button', { name: 'Cancel' }).hasAttribute('disabled')).toBe(true);
+    answer(makeInstance({ isActive: true }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' }).hasAttribute('disabled')).toBe(false));
+  });
+
+  it('leaves the instance as it is when the failed disable did not land', async () => {
+    const instance = makeInstance({ isActive: true });
+    useConnectorsStore.setState({ instances: [instance] });
+    toggleConnector.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down', statusCode: 504 });
+    renderDialog();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disable & proceed' }));
+
+    await waitFor(() => expect(getConnectorInstance).toHaveBeenCalledWith('conn-1'));
+    expect(useConnectorsStore.getState().instances[0].isActive).toBe(true);
   });
 
   it('leaves a server failure to the app-wide error toast instead of adding a second one', async () => {

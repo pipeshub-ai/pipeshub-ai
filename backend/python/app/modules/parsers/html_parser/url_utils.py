@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
-from urllib.parse import urljoin, urlparse
+from urllib.parse import ParseResult, urljoin, urlparse
 
 from bs4 import BeautifulSoup
+
+
+def _parse_url(url: str) -> ParseResult | None:
+    """``urlparse``, or None for text that is not a URL: a template placeholder such as ``http://[WEBSERVER]/x.gif``
+    raises ValueError (a bracketed host that is not an IP address)."""
+    try:
+        return urlparse(url)
+    except ValueError:
+        return None
 
 
 def get_base_url_from_html(soup: BeautifulSoup) -> str | None:
@@ -16,8 +25,9 @@ def get_base_url_from_html(soup: BeautifulSoup) -> str | None:
     canonical = soup.find("link", rel="canonical", href=True)
     if canonical:
         canonical_url = canonical["href"]
-        parsed = urlparse(canonical_url)
-        return f"{parsed.scheme}://{parsed.netloc}"
+        parsed = _parse_url(canonical_url)
+        if parsed is not None:
+            return f"{parsed.scheme}://{parsed.netloc}"
 
     for tag_name, attr in [
         ("link", "href"),
@@ -28,8 +38,8 @@ def get_base_url_from_html(soup: BeautifulSoup) -> str | None:
         for tag in soup.find_all(tag_name):
             if tag.get(attr):
                 url = tag[attr]
-                parsed = urlparse(url)
-                if parsed.scheme and parsed.netloc:
+                parsed = _parse_url(url)
+                if parsed is not None and parsed.scheme and parsed.netloc:
                     return f"{parsed.scheme}://{parsed.netloc}"
 
     return None
@@ -46,9 +56,9 @@ def replace_relative_image_urls(html_string: str) -> str:
     for img in soup.find_all("img"):
         if img.get("src"):
             original_url = img["src"]
-            parsed = urlparse(original_url)
+            parsed = _parse_url(original_url)
 
-            if not parsed.scheme:
+            if parsed is not None and not parsed.scheme:
                 img["src"] = urljoin(base_url, original_url)
 
     return str(soup)

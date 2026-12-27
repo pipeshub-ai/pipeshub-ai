@@ -110,8 +110,7 @@ class TestTogetherAEmbedDocumentsDictResponse:
     @pytest.mark.asyncio
     @patch.dict("os.environ", {"TOGETHER_API_KEY": "test-together-key"})
     async def test_aembed_documents_dict_response(self):
-        """When async response is already a dict, model_dump is NOT called
-        and embeddings list is NOT extended (dict path skips extend)."""
+        """A dict reply (what the response decoder returns) is read as it is, like a model reply."""
         from app.utils.custom_embeddings import TogetherEmbeddings
 
         mock_async_client = MagicMock()
@@ -125,8 +124,7 @@ class TestTogetherAEmbedDocumentsDictResponse:
         emb.async_client = mock_async_client
 
         result = await emb.aembed_documents(["text1"])
-        # Dict path doesn't extend embeddings
-        assert result == []
+        assert result == [[0.5, 0.6]]
 
     @pytest.mark.asyncio
     @patch.dict("os.environ", {"TOGETHER_API_KEY": "test-together-key"})

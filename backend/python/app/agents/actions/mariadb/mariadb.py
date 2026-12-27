@@ -10,6 +10,7 @@ from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType
 from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
@@ -29,6 +30,7 @@ from app.utils.sql_limits import (
 from app.agents.actions.util.read_only_sql import read_only_statement
 from app.connectors.core.constants import IconPaths
 from app.services.artifact_registry.models import artifact_owner_id
+from app.utils.error_class import error_text
 logger = logging.getLogger(__name__)
 
 
@@ -54,7 +56,7 @@ class GetTablesSchemaInput(BaseModel):
 
     tables: list[str] = Field(..., description="List of table names to fetch schema for")
 
-@ToolsetBuilder("MariaDB")\
+@ToolsetBuilder("MariaDB", provider=ToolProvider.CONNECTOR)\
     .in_group("Database")\
     .with_description("MariaDB toolset for schema introspection and SQL execution")\
     .with_category(ToolsetCategory.DATABASE)\
@@ -152,7 +154,7 @@ class MariaDB:
         short_description="List tables in the default MariaDB database",
         description="List tables in the default MariaDB database configured in connector auth.",
         parameters=[],
-        tags=[Tag(key="category", value="database"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="database"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def list_tables(
         self,
@@ -181,7 +183,7 @@ class MariaDB:
                 "tables": tables,
             })
         except Exception as e:
-            logger.error(f"list_tables failed: {e}")
+            logger.error(f"list_tables failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     @tool(
@@ -196,7 +198,7 @@ class MariaDB:
                 required=True,
             ),
         ],
-        tags=[Tag(key="category", value="database"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="database"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_table_ddl(
         self,
@@ -230,7 +232,7 @@ class MariaDB:
                 "data": resp.data or {},
             })
         except Exception as e:
-            logger.error(f"get_table_ddl failed: {e}")
+            logger.error(f"get_table_ddl failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     @tool(
@@ -245,7 +247,7 @@ class MariaDB:
                 required=True,
             ),
         ],
-        tags=[Tag(key="category", value="database"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="database"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_tables_schema(
         self,
@@ -301,7 +303,7 @@ class MariaDB:
                 "tables": table_payload,
             })
         except Exception as e:
-            logger.error(f"get_tables_schema failed: {e}")
+            logger.error(f"get_tables_schema failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     @tool(
@@ -316,7 +318,7 @@ class MariaDB:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="database"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="database"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def fetch_db_schema(
         self,
@@ -393,7 +395,7 @@ class MariaDB:
                 "databases": databases_payload,
             })
         except Exception as e:
-            logger.error(f"fetch_db_schema failed: {e}")
+            logger.error(f"fetch_db_schema failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     @tool(
@@ -413,7 +415,7 @@ class MariaDB:
                 required=True,
             ),
         ],
-        tags=[Tag(key="category", value="database"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="database"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def execute_query(
         self,
@@ -490,7 +492,7 @@ class MariaDB:
                 except Exception as e:
                     logger.warning(
                         "Could not initialize BlobStorage for MariaDB CSV export: %s",
-                        e,
+                        error_text(e),
                     )
             if (
                 rows
@@ -516,12 +518,13 @@ class MariaDB:
                     rows=raw_rows,
                     file_name=f"query_result_{int(time.time())}{f'_first_{SQL_MAX_ROWS}_rows' if rows_cut else ''}.csv",
                     source_tool="mariadb.execute_query",
+                    run_id=self.chat_state.get("run_id"),
                 ))
                 register_task(conversation_id, task)
 
             return self._result(True, result_payload)
         except Exception as e:
-            logger.error(f"execute_query failed: {e}")
+            logger.error(f"execute_query failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
 

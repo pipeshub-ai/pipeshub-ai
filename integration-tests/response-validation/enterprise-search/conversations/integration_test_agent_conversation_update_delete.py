@@ -40,6 +40,7 @@ from helper.clients.conversations_client import AgentConversationsClient
 from helper.conversation_seeds import seed_query
 from openapi_search_validator import assert_matches_component_schema
 from openapi_schema_validator import (
+    assert_error_response_matches_openapi_operation,
     assert_request_body_matches_openapi_operation,
     assert_response_matches_openapi_operation,
     assert_response_matches_openapi_ref,
@@ -69,6 +70,13 @@ def _response_json(resp: requests.Response) -> dict[str, Any]:
         ) from exc
     assert isinstance(data, dict), f"Expected dict JSON body, got: {data!r}"
     return data
+
+
+def _assert_not_found(resp: requests.Response, operation_id: str) -> None:
+    assert resp.status_code == 404, f"{resp.status_code}: {resp.text}"
+    body = _response_json(resp)
+    assert body["error"]["code"] == "CONVERSATION_NOT_FOUND", body
+    assert_error_response_matches_openapi_operation(body, operation_id, 404)
 
 
 class AgentConversationsTestBase:
@@ -462,29 +470,21 @@ class TestAgentConversationDelete(AgentConversationsTestBase):
     def _assert_delete_success(
         body: dict[str, Any],
         *,
-        expected_conversation_id: str | None = None,
-        expect_conversation: bool,
+        expected_conversation_id: str,
     ) -> None:
         assert body.get("message") == "Conversation deleted successfully", (
             f"Unexpected delete success message: {body!r}"
         )
-        assert "conversation" in body, f"Delete response missing conversation key: {body!r}"
         conversation = body.get("conversation")
-        if expect_conversation:
-            assert isinstance(conversation, dict), (
-                f"Expected deleted conversation object, got: {body!r}"
-            )
-            if expected_conversation_id is not None:
-                assert str(conversation.get("_id")) == expected_conversation_id, (
-                    f"Deleted conversation id mismatch: {conversation!r}"
-                )
-            assert conversation.get("isDeleted") is True, (
-                f"Expected soft-deleted conversation payload: {conversation!r}"
-            )
-        else:
-            assert conversation is None, (
-                f"Expected null conversation for no-op delete, got: {body!r}"
-            )
+        assert isinstance(conversation, dict), (
+            f"Expected deleted conversation object, got: {body!r}"
+        )
+        assert str(conversation.get("_id")) == expected_conversation_id, (
+            f"Deleted conversation id mismatch: {conversation!r}"
+        )
+        assert conversation.get("isDeleted") is True, (
+            f"Expected soft-deleted conversation payload: {conversation!r}"
+        )
 
     def test_delete_agent_conversation_updates_and_hides_conversation(
         self,
@@ -507,7 +507,6 @@ class TestAgentConversationDelete(AgentConversationsTestBase):
         self._assert_delete_success(
             body,
             expected_conversation_id=conversation_id,
-            expect_conversation=True,
         )
         assert_response_matches_openapi_operation(body, "deleteAgentConversationById", status_code="200")
 
@@ -559,7 +558,6 @@ class TestAgentConversationDelete(AgentConversationsTestBase):
         self._assert_delete_success(
             body,
             expected_conversation_id=conversation_id,
-            expect_conversation=True,
         )
 
     @pytest.mark.parametrize(
@@ -585,7 +583,7 @@ class TestAgentConversationDelete(AgentConversationsTestBase):
             f"[{label}] Expected validation details"
         )
 
-    def test_delete_agent_conversation_nonexistent_conversation_returns_success_with_null(
+    def test_delete_agent_conversation_nonexistent_conversation_returns_404(
         self,
     ) -> None:
         resp = self.conversations.delete_conversation(
@@ -593,17 +591,14 @@ class TestAgentConversationDelete(AgentConversationsTestBase):
             "0" * 24,
             timeout=self.timeout,
         )
-        assert resp.status_code == 200, f"{resp.status_code}: {resp.text}"
+        _assert_not_found(resp, "deleteAgentConversationById")
 
-        body = _response_json(resp)
-        self._assert_delete_success(body, expect_conversation=False)
-
-    def test_delete_agent_conversation_for_other_agent_key_is_a_no_op(
+    def test_delete_agent_conversation_for_other_agent_key_is_refused(
         self,
         readonly_agent_conversation: dict[str, str],
     ) -> None:
         """Doubles as the canary for the shared read-only conversation: if this delete
-        ever stops being a no-op, this fails before any other borrower sees it gone.
+        ever goes through, this fails before any other borrower sees it gone.
         """
         conversation_id = readonly_agent_conversation["conversation_id"]
         other_agent_key = self.secondary_agents[0]
@@ -613,10 +608,7 @@ class TestAgentConversationDelete(AgentConversationsTestBase):
             conversation_id,
             timeout=self.timeout,
         )
-        assert delete_resp.status_code == 200, f"{delete_resp.status_code}: {delete_resp.text}"
-
-        delete_body = _response_json(delete_resp)
-        self._assert_delete_success(delete_body, expect_conversation=False)
+        _assert_not_found(delete_resp, "deleteAgentConversationById")
 
         get_resp = self.conversations.get_conversation(
             self.agent_key,
@@ -625,7 +617,7 @@ class TestAgentConversationDelete(AgentConversationsTestBase):
         )
         assert get_resp.status_code == 200, f"{get_resp.status_code}: {get_resp.text}"
 
-    def test_delete_agent_conversation_second_delete_is_a_no_op(
+    def test_delete_agent_conversation_second_delete_returns_404(
         self,
         created_conversations: list[tuple[str, str]],
     ) -> None:
@@ -645,7 +637,6 @@ class TestAgentConversationDelete(AgentConversationsTestBase):
         self._assert_delete_success(
             first_body,
             expected_conversation_id=conversation_id,
-            expect_conversation=True,
         )
 
         second_delete = self.conversations.delete_conversation(
@@ -653,11 +644,7 @@ class TestAgentConversationDelete(AgentConversationsTestBase):
             conversation_id,
             timeout=self.timeout,
         )
-        assert second_delete.status_code == 200, (
-            f"{second_delete.status_code}: {second_delete.text}"
-        )
-        second_body = _response_json(second_delete)
-        self._assert_delete_success(second_body, expect_conversation=False)
+        _assert_not_found(second_delete, "deleteAgentConversationById")
 
     def test_delete_agent_conversation_without_auth_returns_401(self) -> None:
         resp = self.conversations.delete_conversation(
@@ -799,7 +786,7 @@ class TestAgentConversationArchive(AgentConversationsTestBase):
         )
         assert resp.status_code == 404, f"{resp.status_code}: {resp.text}"
 
-    def test_post_archive_agent_conversation_already_archived_returns_400(
+    def test_post_archive_agent_conversation_already_archived_returns_409(
         self,
         created_conversations: list[tuple[str, str]],
     ) -> None:
@@ -821,7 +808,7 @@ class TestAgentConversationArchive(AgentConversationsTestBase):
             conversation_id,
             timeout=self.timeout,
         )
-        assert second_resp.status_code == 400, (
+        assert second_resp.status_code == 409, (
             f"{second_resp.status_code}: {second_resp.text}"
         )
 
@@ -986,7 +973,7 @@ class TestAgentConversationUnarchive(AgentConversationsTestBase):
         )
         assert resp.status_code == 404, f"{resp.status_code}: {resp.text}"
 
-    def test_post_unarchive_agent_conversation_not_archived_returns_400(
+    def test_post_unarchive_agent_conversation_not_archived_returns_409(
         self,
         readonly_agent_conversation: dict[str, str],
     ) -> None:
@@ -996,7 +983,7 @@ class TestAgentConversationUnarchive(AgentConversationsTestBase):
             readonly_agent_conversation["conversation_id"],
             timeout=self.timeout,
         )
-        assert resp.status_code == 400, f"{resp.status_code}: {resp.text}"
+        assert resp.status_code == 409, f"{resp.status_code}: {resp.text}"
 
     def test_post_unarchive_agent_conversation_without_auth_returns_401(self) -> None:
         resp = self.conversations.unarchive_conversation(
@@ -1307,10 +1294,9 @@ class TestAgentConversationRegenerate(AgentConversationsTestBase):
         [
             ("missing chatMode", {}),
             ("empty chatMode", {"chatMode": ""}),
-            ("auto chatMode", {"chatMode": "auto"}),
-            ("deep chatMode", {"chatMode": "deep"}),
-            ("planExecute chatMode", {"chatMode": "planExecute"}),
-            ("verification chatMode", {"chatMode": "verification"}),
+            # Every agent mode is valid here; the assistant's own modes are not.
+            ("agent chatMode", {"chatMode": "agent"}),
+            ("internal_search chatMode", {"chatMode": "internal_search"}),
             ("empty modelKey", {"chatMode": "quick", "modelKey": ""}),
             ("empty modelName", {"chatMode": "quick", "modelName": ""}),
             (
@@ -1391,50 +1377,40 @@ class TestAgentConversationRegenerate(AgentConversationsTestBase):
             self.agent_key,
             readonly_agent_conversation["conversation_id"],
             readonly_agent_conversation["bot_message_id"],
-            json={"chatMode": "auto"},
+            json={"chatMode": "agent"},
             stream=False,
             timeout=self.timeout,
         )
         self._assert_validation_error(resp)
 
-    def test_post_agent_conversation_regenerate_nonexistent_conversation_emits_sse_error(
+    def test_post_agent_conversation_regenerate_nonexistent_conversation_returns_404(
         self,
     ) -> None:
-        status_code, content_type, envelopes = self._post_regenerate_stream(
+        resp = self.conversations.regenerate_message(
             self.agent_key,
             "0" * 24,
             "0" * 24,
-            payload={"chatMode": "quick"},
+            json={"chatMode": "quick"},
+            stream=False,
+            timeout=self.timeout,
         )
+        _assert_not_found(resp, "regenerateAgentConversationMessage")
 
-        self._assert_sse_error(
-            status_code,
-            content_type,
-            envelopes,
-            expected_substring="not found",
-        )
-
-    def test_post_agent_conversation_regenerate_for_other_agent_key_emits_sse_error(
+    def test_post_agent_conversation_regenerate_for_other_agent_key_returns_404(
         self,
         readonly_agent_conversation: dict[str, str],
     ) -> None:
-        # Errors on the agentKey filter before any write, so the shared conversation
+        # Refused on the agentKey before any write, so the shared conversation
         # keeps its [user_query, bot_response] shape.
-        other_agent_key = self.secondary_agents[0]
-
-        status_code, content_type, envelopes = self._post_regenerate_stream(
-            other_agent_key,
+        resp = self.conversations.regenerate_message(
+            self.secondary_agents[0],
             readonly_agent_conversation["conversation_id"],
             readonly_agent_conversation["bot_message_id"],
-            payload={"chatMode": "quick"},
+            json={"chatMode": "quick"},
+            stream=False,
+            timeout=self.timeout,
         )
-
-        self._assert_sse_error(
-            status_code,
-            content_type,
-            envelopes,
-            expected_substring="not found",
-        )
+        _assert_not_found(resp, "regenerateAgentConversationMessage")
 
     def test_post_agent_conversation_regenerate_non_last_message_id_emits_sse_error(
         self,
@@ -1461,13 +1437,14 @@ class TestAgentConversationRegenerate(AgentConversationsTestBase):
 class TestAgentConversationRegenerateOpenApiRequestContract:
     """Offline OpenAPI request-body checks not covered by live gateway negatives."""
 
-    def test_requires_quick_chat_mode(self) -> None:
-        assert_request_body_matches_openapi_operation(
-            {"chatMode": "quick"},
-            "regenerateAgentConversationMessage",
-        )
+    def test_requires_an_agent_chat_mode(self) -> None:
+        for mode in ("quick", "auto", "react", "deep", "planExecute", "verification"):
+            assert_request_body_matches_openapi_operation(
+                {"chatMode": mode},
+                "regenerateAgentConversationMessage",
+            )
 
-        for payload in ({}, {"chatMode": "auto"}):
+        for payload in ({}, {"chatMode": "agent"}, {"chatMode": "internal_search"}):
             with pytest.raises(AssertionError):
                 assert_request_body_matches_openapi_operation(
                     payload,

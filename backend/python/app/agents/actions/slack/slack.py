@@ -33,14 +33,26 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
 from app.connectors.core.registry.types import DocumentationLink
 from app.sources.client.slack.slack import SlackClient
 from app.sources.external.slack.slack import SlackDataSource
+from app.utils.oauth_errors import RATE_LIMITED_ERROR_CODES, TEMPORARY_ERROR_CODES
+from harness_core.effects.reconcile import current_effect_tag
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
+
+EFFECT_EVENT_TYPE = "pipeshub_effect"
+# Slack's conversations.history page cap is 1000; a reconcile reads from just before the post.
+EFFECT_HISTORY_LIMIT = 200
+
+
+def _effect_metadata(effect: str) -> dict[str, Any]:
+    return {"event_type": EFFECT_EVENT_TYPE, "event_payload": {"effect": effect}}
 
 # Constants
 MIN_SLACK_USER_ID_LENGTH = 9  # Minimum length for valid Slack user ID (starts with 'U' or 'W')
@@ -210,18 +222,17 @@ _SLACK_ERROR_EXPLANATIONS: Dict[str, str] = {
     "time_in_past": "The scheduled time is in the past. Pick a time in the future.",
     "time_too_far": "Slack can only schedule messages up to 120 days ahead. Pick an earlier time.",
 }
-_SLACK_TEMPORARY_ERRORS = {"fatal_error", "internal_error", "service_unavailable", "request_timeout"}
 _SLACK_ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 def _explain_slack_error(code: str, status_code: int | None, retry_after: str | None) -> str:
     """Plain-language failure with a next step, keyed on Slack's error code."""
-    if code in ("ratelimited", "rate_limited") or status_code == HTTPStatus.TOO_MANY_REQUESTS:
+    if code in RATE_LIMITED_ERROR_CODES or status_code == HTTPStatus.TOO_MANY_REQUESTS:
         wait = f"Wait {retry_after} seconds" if str(retry_after or "").isdigit() else "Wait a minute"
         return f"Slack is limiting how fast requests can be made. {wait} and try again."
     if code in _SLACK_ERROR_EXPLANATIONS:
         return _SLACK_ERROR_EXPLANATIONS[code]
-    if code in _SLACK_TEMPORARY_ERRORS or (status_code or 0) >= HTTPStatus.INTERNAL_SERVER_ERROR:
+    if code in TEMPORARY_ERROR_CODES or (status_code or 0) >= HTTPStatus.INTERNAL_SERVER_ERROR:
         return "Slack is having a temporary problem. Try again in a moment."
     return f"Slack refused the request (error code '{code}')."
 
@@ -702,7 +713,7 @@ class UploadFileToChannelInput(BaseModel):
     )
 
 # Register Slack toolset
-@ToolsetBuilder("Slack")\
+@ToolsetBuilder("Slack", provider=ToolProvider.CONNECTOR)\
     .in_group("Slack")\
     .with_description("Slack workspace integration for messaging, channels, file management, and collaboration")\
     .with_category(ToolsetCategory.APP)\
@@ -830,7 +841,7 @@ class Slack:
             # Fallback: wrap arbitrary payload
             return SlackResponse(success=True, data={"raw_response": str(response)})
         except Exception as e:
-            logger.error(f"Error handling Slack response: {e}")
+            logger.error(f"Error handling Slack response: {error_text(e)}")
             return SlackResponse(success=False, error=str(e))
 
     def _handle_slack_error(self, error: Exception) -> SlackResponse:
@@ -976,7 +987,7 @@ class Slack:
             logger.error("Could not retrieve authenticated user ID from auth.test")
             return None
         except Exception as e:
-            logger.error(f"Error getting authenticated user ID: {e}")
+            logger.error(f"Error getting authenticated user ID: {error_text(e)}")
             return None
 
     async def _collect_pages(
@@ -1004,7 +1015,7 @@ class Slack:
                 response = self._handle_slack_response(await fetch(cursor=cursor, limit=want))
             except Exception as e:
                 # Keep the pages already read; a raise is one more failed page, not a lost listing.
-                logger.warning(f"Slack page request failed: {e}")
+                logger.warning(f"Slack page request failed: {error_text(e)}")
                 code = str(e) if str(e) in _SLACK_ERROR_EXPLANATIONS else "slack_request_failed"
                 response = self._handle_slack_response(SlackResponse(success=False, error=code))
             if not response.success:
@@ -1040,7 +1051,7 @@ class Slack:
         try:
             data['resolved_members'] = await self._resolve_user_id_list(member_ids)
         except Exception as enrichment_err:
-            logger.debug(f"Member enrichment failed: {enrichment_err}")
+            logger.debug(f"Member enrichment failed: {error_text(enrichment_err)}")
         message = None if complete else _partial_list_message(failed)
         return (True, SlackResponse(success=True, data=data, message=message).to_json())
 
@@ -1180,18 +1191,37 @@ class Slack:
                 if isinstance(c, dict) and c.get('name') == name:
                     channel_id = c.get('id')
                     if channel_id:
-                        logger.info(f"✅ Resolved channel '{name}' → {channel_id}")
+                        logger.info(f"Resolved channel '{name}' → {channel_id}")
                         return channel_id
                     break
 
             logger.warning(f"Could not resolve channel name '{name}' - not found in {len(all_channels)} accessible conversations")
         except Exception as e:
             # Log but don't fail - return original channel value
-            logger.warning(f"Error resolving channel '{channel}': {e}")
+            logger.warning(f"Error resolving channel '{channel}': {error_text(e)}")
 
         # Return original value if resolution fails
         logger.debug(f"Returning original channel value: '{channel}'")
         return channel
+
+    async def find_effect_message(self, channel: str, effect: str, oldest: float) -> dict[str, str] | None:
+        """The message a post stamped with ``effect``; a read only (channel history is read-after-write)."""
+        chan = await self._resolve_channel(channel)
+        response = await self.client.conversations_history(
+            channel=chan,
+            oldest=f"{oldest:.6f}",
+            include_all_metadata=True,
+            limit=EFFECT_HISTORY_LIMIT,
+        )
+        slack_response = self._handle_slack_response(response)
+        if not slack_response.success:
+            raise RuntimeError(f"slack history failed: {slack_response.error}")
+        for message in (slack_response.data or {}).get("messages") or []:
+            metadata = message.get("metadata") or {}
+            payload = metadata.get("event_payload") or {}
+            if metadata.get("event_type") == EFFECT_EVENT_TYPE and payload.get("effect") == effect:
+                return {"channel": chan, "ts": str(message.get("ts", ""))}
+        return None
 
     @tool(
         path="/tools/slack/send_message",
@@ -1208,7 +1238,7 @@ class Slack:
             ToolParameter(name="message", type=ParameterType.STRING, description="The message to send. Must use Slack's mrkdwn format", required=True),
             attachment_record_ids_parameter(required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Sending Slack message to {channel}", "channel"),
         result_summary=confirmation("Message sent to {channel}", "channel"),
     )
@@ -1241,10 +1271,14 @@ class Slack:
             chan = await self._resolve_channel(channel)
             slack_message = self._convert_markdown_to_slack_mrkdwn(message)
 
+            effect = current_effect_tag()
+            # A reconcile finds the message by this metadata if the post's answer is lost (P2.9).
+            stamp = {} if effect is None else {"metadata": _effect_metadata(effect)}
             response = await self.client.chat_post_message(
                 channel=chan,
                 text=slack_message,
-                mrkdwn=True
+                mrkdwn=True,
+                **stamp,
             )
             slack_response = self._handle_slack_response(response)
             if not slack_response.success:
@@ -1263,7 +1297,7 @@ class Slack:
             if "not_in_channel" in str(e):
                 err = SlackResponse(success=False, error="not_in_channel")
                 return (err.success, err.to_json())
-            logger.error(f"Error in send_message: {e}")
+            logger.error(f"Error in send_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1286,7 +1320,7 @@ class Slack:
             ToolParameter(name="latest", type=ParameterType.STRING, description="End of time range as an ISO 8601 date or datetime string. Omit to fetch up to the current time.", required=False),
             ToolParameter(name="inclusive", type=ParameterType.BOOLEAN, description="Include messages with the exact 'oldest' or 'latest' timestamp", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching history for Slack channel {channel}", "channel"),
         result_summary=list_summary(("data", "messages"), _slack_message_label, "message"),
     )
@@ -1386,7 +1420,7 @@ class Slack:
             if "not_in_channel" in str(e):
                 err = SlackResponse(success=False, error="not_in_channel")
                 return (err.success, err.to_json())
-            logger.error(f"Error in get_channel_history: {e}")
+            logger.error(f"Error in get_channel_history: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1401,7 +1435,7 @@ class Slack:
         parameters=[
             ToolParameter(name="channel", type=ParameterType.STRING, description="The channel to get the info of", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching info for Slack channel {channel}", "channel"),
         result_summary=entity_summary(lambda c: f"Channel: {_slack_channel_label(c)}", path=("data", "channel")),
     )
@@ -1422,7 +1456,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_channel_info: {e}")
+            logger.error(f"Error in get_channel_info: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1437,7 +1471,7 @@ class Slack:
         parameters=[
             ToolParameter(name="user", type=ParameterType.STRING, description="Slack user identifier. Use email or Slack user ID (starts with 'U')", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_user_info(self, user: str) -> Tuple[bool, str]:
         """Get the info of a user with transformed response for easy field extraction"""
@@ -1496,7 +1530,7 @@ class Slack:
         except AmbiguousUserError:
             raise
         except Exception as e:
-            logger.error(f"Error in get_user_info: {e}")
+            logger.error(f"Error in get_user_info: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
     @tool(
@@ -1513,7 +1547,7 @@ class Slack:
             ToolParameter(name="types", type=ParameterType.STRING, description="Comma-separated list of conversation types. Defaults to ALL types: 'public_channel,private_channel,mpim,im'", required=False),
             ToolParameter(name="exclude_archived", type=ParameterType.BOOLEAN, description="Exclude archived conversations", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda _args: "Fetching Slack conversations",
         result_summary=list_summary(("data", "channels"), _slack_channel_label, "conversation"),
     )
@@ -1547,19 +1581,19 @@ class Slack:
             if failed is not None and not all_conversations:
                 return (failed.success, failed.to_json())
 
-            logger.info(f"✅ Fetched total {len(all_conversations)} conversations (all types)")
+            logger.info(f"Fetched total {len(all_conversations)} conversations (all types)")
 
             # IM entries carry only `id` + `user` (partner ID, no `name`); channels
             # carry `creator`. Resolve both so the LLM never sees a bare U…/W… ID.
             try:
                 all_conversations = await self._enrich_conversations(all_conversations)
             except Exception as enrichment_err:
-                logger.debug(f"fetch_channels enrichment failed: {enrichment_err}")
+                logger.debug(f"fetch_channels enrichment failed: {error_text(enrichment_err)}")
 
             return (True, _listing("channels", all_conversations, complete=complete, failed=failed))
 
         except Exception as e:
-            logger.error(f"Error in fetch_channels: {e}")
+            logger.error(f"Error in fetch_channels: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1575,7 +1609,7 @@ class Slack:
             ToolParameter(name="query", type=ParameterType.STRING, description="The search query to find messages, files, and channels", required=True),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of results to return", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
         args_summary=args_template('Searching Slack: "{query}"', "query"),
         result_summary=_search_all_result_summary,
     )
@@ -1606,7 +1640,7 @@ class Slack:
             try:
                 data = await self._enrich_search_response(data)
             except Exception as enrichment_err:
-                logger.debug(f"search_all enrichment failed: {enrichment_err}")
+                logger.debug(f"search_all enrichment failed: {error_text(enrichment_err)}")
 
             transformed_response = (
                 ResponseTransformer(data)
@@ -1624,7 +1658,7 @@ class Slack:
 
             return (True, SlackResponse(success=True, data=transformed_response).to_json())
         except Exception as e:
-            logger.error(f"Error in search_all: {e}")
+            logger.error(f"Error in search_all: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1639,7 +1673,7 @@ class Slack:
         parameters=[
             ToolParameter(name="channel", type=ParameterType.STRING, description="The channel to get the members of", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_channel_members(self, channel: str) -> Tuple[bool, str]:
         """Get the members of a channel"""
@@ -1658,7 +1692,7 @@ class Slack:
             if "not_in_channel" in str(e):
                 err = SlackResponse(success=False, error="not_in_channel")
                 return (err.success, err.to_json())
-            logger.error(f"Error in get_channel_members: {e}")
+            logger.error(f"Error in get_channel_members: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1673,7 +1707,7 @@ class Slack:
         parameters=[
             ToolParameter(name="channel_id", type=ParameterType.STRING, description="The channel ID to get the members of", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_channel_members_by_id(self, channel_id: str) -> Tuple[bool, str]:
         """Get the members of a channel by ID"""
@@ -1686,7 +1720,7 @@ class Slack:
         try:
             return await self._channel_members(channel_id)
         except Exception as e:
-            logger.error(f"Error in get_channel_members_by_id: {e}")
+            logger.error(f"Error in get_channel_members_by_id: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1701,7 +1735,7 @@ class Slack:
         parameters=[
             ToolParameter(name="user_id", type=ParameterType.STRING, description="The user ID to resolve", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def resolve_user(self, user_id: str) -> Tuple[bool, str]:
         """Resolve a Slack user ID to display name and email"""
@@ -1721,7 +1755,7 @@ class Slack:
             }
             return (True, SlackResponse(success=True, data=result).to_json())
         except Exception as e:
-            logger.error(f"Error in resolve_user: {e}")
+            logger.error(f"Error in resolve_user: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1739,7 +1773,7 @@ class Slack:
             ToolParameter(name="name", type=ParameterType.STRING, description="The name to search for (display name, real name, or username). Minimum 2 characters.", required=True),
             ToolParameter(name="include_bots", type=ParameterType.BOOLEAN, description="Include bot users in results. Defaults to false.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
         args_summary=args_template('Searching Slack users: "{name}"', "name"),
         result_summary=list_summary(
             ("data", "users"),
@@ -1811,7 +1845,7 @@ class Slack:
             ).to_json())
 
         except Exception as e:
-            logger.error(f"Error in search_users: {e}")
+            logger.error(f"Error in search_users: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1824,7 +1858,7 @@ class Slack:
             "Not for normal Slack operations."
         ),
         parameters=[],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="utility")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="utility"), Tag(key="effect", value="read")],
     )
     async def check_token_info(self) -> Tuple[bool, str]:
         """Check Slack token information and available scopes"""
@@ -1838,7 +1872,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in check_token_info: {e}")
+            logger.error(f"Error in check_token_info: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1856,7 +1890,7 @@ class Slack:
             ToolParameter(name="message", type=ParameterType.STRING, description="The message to send", required=True),
             attachment_record_ids_parameter(required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Sending Slack DM to {user}", "user"),
         result_summary=confirmation("Message sent to {user}", "user"),
     )
@@ -1924,7 +1958,7 @@ class Slack:
         except AmbiguousUserError:
             raise
         except Exception as e:
-            logger.error(f"Error in send_direct_message: {e}")
+            logger.error(f"Error in send_direct_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1948,7 +1982,7 @@ class Slack:
             ToolParameter(name="latest", type=ParameterType.STRING, description="End of time range as an ISO 8601 date or datetime string. Omit to fetch up to the current time.", required=False),
             ToolParameter(name="inclusive", type=ParameterType.BOOLEAN, description="Include messages with the exact 'oldest' or 'latest' timestamp", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="write")],
     )
     async def get_dm_history(
         self,
@@ -2025,7 +2059,7 @@ class Slack:
         except AmbiguousUserError:
             raise
         except Exception as e:
-            logger.error(f"Error in get_dm_history: {e}")
+            logger.error(f"Error in get_dm_history: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2046,7 +2080,7 @@ class Slack:
             ToolParameter(name="latest_message", type=ParameterType.BOOLEAN, description="Whether to reply to the latest message in the channel", required=False),
             attachment_record_ids_parameter(required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def reply_to_message(
         self,
@@ -2099,7 +2133,7 @@ class Slack:
             return (slack_response.success, slack_response.to_json())
 
         except Exception as e:
-            logger.error(f"Error in reply_to_message: {e}")
+            logger.error(f"Error in reply_to_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2115,7 +2149,7 @@ class Slack:
             ToolParameter(name="channels", type=ParameterType.ARRAY, description="List of channels to send the message to", required=True),
             ToolParameter(name="message", type=ParameterType.STRING, description="The message to send to all channels", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def send_message_to_multiple_channels(self, channels: List[str], message: str) -> Tuple[bool, str]:
         """Send a message to multiple channels. Message will be auto-converted from standard markdown to Slack mrkdwn."""
@@ -2170,7 +2204,7 @@ class Slack:
             return (all_success, SlackResponse(success=all_success, data={"results": results}).to_json())
 
         except Exception as e:
-            logger.error(f"Error in send_message_to_multiple_channels: {e}")
+            logger.error(f"Error in send_message_to_multiple_channels: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2188,7 +2222,7 @@ class Slack:
             ToolParameter(name="timestamp", type=ParameterType.STRING, description="Timestamp of the message to add reaction to", required=True),
             ToolParameter(name="name", type=ParameterType.STRING, description="Name of the emoji reaction (e.g., 'thumbsup', '+1')", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def add_reaction(self, channel: str, timestamp: str, name: str) -> Tuple[bool, str]:
         """Add a reaction to a message"""
@@ -2212,7 +2246,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in add_reaction: {e}")
+            logger.error(f"Error in add_reaction: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2239,7 +2273,7 @@ class Slack:
             ToolParameter(name="after", type=ParameterType.STRING, description="Restrict to messages after this date (YYYY-MM-DD). EXCLUSIVE — 'after:2025-01-15' matches from 2025-01-16 onward.", required=False),
             ToolParameter(name="before", type=ParameterType.STRING, description="Restrict to messages before this date (YYYY-MM-DD). EXCLUSIVE — 'before:2025-01-15' matches up to 2025-01-14.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
     )
     async def search_messages(
         self,
@@ -2333,13 +2367,13 @@ class Slack:
                 enriched = await self._enrich_search_response(slack_response.data)
                 return (True, SlackResponse(success=True, data=enriched).to_json())
             except Exception as enrichment_err:
-                logger.debug(f"search_messages enrichment failed: {enrichment_err}")
+                logger.debug(f"search_messages enrichment failed: {error_text(enrichment_err)}")
                 return (slack_response.success, slack_response.to_json())
 
         except AmbiguousUserError:
             raise
         except Exception as e:
-            logger.error(f"Error in search_messages: {e}")
+            logger.error(f"Error in search_messages: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2361,7 +2395,7 @@ class Slack:
             ToolParameter(name="status_emoji", type=ParameterType.STRING, description="OPTIONAL status emoji (e.g., ':calendar:', ':airplane:'). Pass empty string '' to clear. Omit if unsure.", required=False),
             ToolParameter(name="duration_seconds", type=ParameterType.INTEGER, description="Duration in seconds from NOW. Examples: 1 hour = 3600, 30 minutes = 1800. Do NOT pass a Unix timestamp.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def set_user_status(self, status_text: str, status_emoji: Optional[str] = None, duration_seconds: Optional[int] = None) -> Tuple[bool, str]:
         """Set user status in Slack.
@@ -2437,7 +2471,7 @@ class Slack:
             return (slack_response.success, slack_response.to_json())
 
         except Exception as e:
-            logger.error(f"Error in set_user_status: {e}")
+            logger.error(f"Error in set_user_status: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2453,7 +2487,7 @@ class Slack:
             ToolParameter(name="message", type=ParameterType.STRING, description="The message to send", required=True),
             ToolParameter(name="post_at", type=ParameterType.STRING, description="When to post the message, as an ISO 8601 datetime string. Examples: '2026-05-01T09:00:00Z' (UTC), '2026-05-01T14:30:00+05:30'. Naive datetimes are interpreted as UTC.", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def schedule_message(self, channel: str, message: str, post_at: str) -> Tuple[bool, str]:
         """Schedule a message to be sent at a specific time"""
@@ -2499,7 +2533,7 @@ class Slack:
             return (slack_response.success, slack_response.to_json())
 
         except Exception as e:
-            logger.error(f"Error in schedule_message: {e}")
+            logger.error(f"Error in schedule_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2514,7 +2548,7 @@ class Slack:
             ToolParameter(name="channel", type=ParameterType.STRING, description="The channel id containing the message e.g 'C1234567890','G1234567890', 'D1234567890'", required=True),
             ToolParameter(name="timestamp", type=ParameterType.STRING, description="Timestamp of the message to pin", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def pin_message(self, channel: str, timestamp: str) -> Tuple[bool, str]:
         """Pin a message to a channel"""
@@ -2536,7 +2570,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in pin_message: {e}")
+            logger.error(f"Error in pin_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2551,7 +2585,7 @@ class Slack:
         parameters=[
             ToolParameter(name="channel", type=ParameterType.STRING, description="The channel to check for unread messages", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_unread_messages(self, channel: str) -> Tuple[bool, str]:
         """Get unread messages from a channel"""
@@ -2618,7 +2652,7 @@ class Slack:
             return (True, SlackResponse(success=True, data=transformed_result).to_json())
 
         except Exception as e:
-            logger.error(f"Error in get_unread_messages: {e}")
+            logger.error(f"Error in get_unread_messages: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2633,7 +2667,7 @@ class Slack:
         parameters=[
             ToolParameter(name="channel", type=ParameterType.STRING, description="The channel to get scheduled messages for", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_scheduled_messages(self, channel: Optional[str] = None) -> Tuple[bool, str]:
         """Get scheduled messages"""
@@ -2672,10 +2706,10 @@ class Slack:
                     data['scheduled_messages'] = new_items
                 return (True, SlackResponse(success=True, data=data).to_json())
             except Exception as enrichment_err:
-                logger.debug(f"Scheduled-message enrichment failed: {enrichment_err}")
+                logger.debug(f"Scheduled-message enrichment failed: {error_text(enrichment_err)}")
                 return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_scheduled_messages: {e}")
+            logger.error(f"Error in get_scheduled_messages: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2692,7 +2726,7 @@ class Slack:
             ToolParameter(name="message", type=ParameterType.STRING, description="The message to send with mentions", required=True),
             ToolParameter(name="mentions", type=ParameterType.ARRAY, description="List of users to mention", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def send_message_with_mentions(self, channel: str, message: str, mentions: Optional[List[str]] = None) -> Tuple[bool, str]:
         """Send a message with user mentions"""
@@ -2723,7 +2757,7 @@ class Slack:
                         logger.warning(f"Ambiguous mention '{mention}': {len(e.matches)} matches found")
                         # For mentions, we'll skip ambiguous ones rather than failing the whole message
                     except SlackLookupError as e:
-                        logger.warning(f"Could not look up mention '{mention}': {e}")
+                        logger.warning(f"Could not look up mention '{mention}': {error_text(e)}")
 
             # Convert standard markdown to Slack mrkdwn format
             slack_message = self._convert_markdown_to_slack_mrkdwn(processed_message)
@@ -2738,7 +2772,7 @@ class Slack:
             return (slack_response.success, slack_response.to_json())
 
         except Exception as e:
-            logger.error(f"Error in send_message_with_mentions: {e}")
+            logger.error(f"Error in send_message_with_mentions: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2754,7 +2788,7 @@ class Slack:
             ToolParameter(name="include_deleted", type=ParameterType.BOOLEAN, description="Include deleted users in the list. Defaults to True.", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of users to return. If not specified, returns ALL users with pagination.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_users_list(self, include_deleted: Optional[bool] = None, limit: Optional[int] = None) -> Tuple[bool, str]:
         """Get list of all users in the organization with pagination"""
@@ -2778,11 +2812,11 @@ class Slack:
             if failed is not None and not all_users:
                 return (failed.success, failed.to_json())
 
-            logger.info(f"✅ Fetched total {len(all_users)} users")
+            logger.info(f"Fetched total {len(all_users)} users")
             return (True, _listing("members", all_users, complete=complete, failed=failed))
 
         except Exception as e:
-            logger.error(f"Error in get_users_list: {e}")
+            logger.error(f"Error in get_users_list: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2799,7 +2833,7 @@ class Slack:
             ToolParameter(name="exclude_archived", type=ParameterType.BOOLEAN, description="Exclude archived conversations", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of conversations to return. If not specified, returns ALL with pagination.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_user_conversations(self, types: Optional[str] = None, exclude_archived: Optional[bool] = None, limit: Optional[int] = None) -> Tuple[bool, str]:
         """
@@ -2830,18 +2864,18 @@ class Slack:
             if failed is not None and not all_conversations:
                 return (failed.success, failed.to_json())
 
-            logger.info(f"✅ Fetched total {len(all_conversations)} conversations for authenticated user")
+            logger.info(f"Fetched total {len(all_conversations)} conversations for authenticated user")
 
             # Resolve DM partner (`user`) and channel `creator` for every entry
             try:
                 all_conversations = await self._enrich_conversations(all_conversations)
             except Exception as enrichment_err:
-                logger.debug(f"users_conversations enrichment failed: {enrichment_err}")
+                logger.debug(f"users_conversations enrichment failed: {error_text(enrichment_err)}")
 
             return (True, _listing("channels", all_conversations, complete=complete, failed=failed))
 
         except Exception as e:
-            logger.error(f"Error in get_user_conversations: {e}")
+            logger.error(f"Error in get_user_conversations: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2856,7 +2890,7 @@ class Slack:
             ToolParameter(name="include_users", type=ParameterType.BOOLEAN, description="Include users in each user group", required=False),
             ToolParameter(name="include_disabled", type=ParameterType.BOOLEAN, description="Include disabled user groups", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_user_groups(self, include_users: Optional[bool] = None, include_disabled: Optional[bool] = None) -> Tuple[bool, str]:
         """Get list of user groups in the organization"""
@@ -2888,10 +2922,10 @@ class Slack:
                 enriched['usergroups'] = resolved_groups
                 return (True, SlackResponse(success=True, data=enriched).to_json())
             except Exception as enrichment_err:
-                logger.debug(f"Usergroup enrichment failed: {enrichment_err}")
+                logger.debug(f"Usergroup enrichment failed: {error_text(enrichment_err)}")
                 return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_user_groups: {e}")
+            logger.error(f"Error in get_user_groups: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2906,7 +2940,7 @@ class Slack:
             ToolParameter(name="usergroup", type=ParameterType.STRING, description="User group ID to get info for", required=True),
             ToolParameter(name="include_disabled", type=ParameterType.BOOLEAN, description="Include disabled user groups", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_user_group_info(self, usergroup: str, include_disabled: Optional[bool] = None) -> Tuple[bool, str]:
         """Get information about a specific user group"""
@@ -2945,10 +2979,10 @@ class Slack:
             try:
                 group = (await self._enrich_usergroups([group]) or [group])[0]
             except Exception as enrichment_err:
-                logger.debug(f"Usergroup-info enrichment failed: {enrichment_err}")
+                logger.debug(f"Usergroup-info enrichment failed: {error_text(enrichment_err)}")
             return (True, SlackResponse(success=True, data={"usergroup": group}).to_json())
         except Exception as e:
-            logger.error(f"Error in get_user_group_info: {e}")
+            logger.error(f"Error in get_user_group_info: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2964,7 +2998,7 @@ class Slack:
             ToolParameter(name="exclude_archived", type=ParameterType.BOOLEAN, description="Exclude archived channels", required=False),
             ToolParameter(name="types", type=ParameterType.STRING, description="Comma-separated list of conversation types. Defaults to ALL types: 'public_channel,private_channel,mpim,im'", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_user_channels(self, exclude_archived: Optional[bool] = None, types: Optional[str] = None) -> Tuple[bool, str]:
         """
@@ -2992,18 +3026,18 @@ class Slack:
             if failed is not None and not all_channels:
                 return (failed.success, failed.to_json())
 
-            logger.info(f"✅ Fetched total {len(all_channels)} channels for authenticated user")
+            logger.info(f"Fetched total {len(all_channels)} channels for authenticated user")
 
             # Resolve DM partner (`user`) on IM entries and `creator` on channels
             try:
                 all_channels = await self._enrich_conversations(all_channels)
             except Exception as enrichment_err:
-                logger.debug(f"get_user_channels enrichment failed: {enrichment_err}")
+                logger.debug(f"get_user_channels enrichment failed: {error_text(enrichment_err)}")
 
             return (True, _listing("channels", all_channels, complete=complete, failed=failed))
 
         except Exception as e:
-            logger.error(f"Error in get_user_channels: {e}")
+            logger.error(f"Error in get_user_channels: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3019,7 +3053,7 @@ class Slack:
             ToolParameter(name="timestamp", type=ParameterType.STRING, description="Timestamp of the message to delete", required=True),
             ToolParameter(name="as_user", type=ParameterType.BOOLEAN, description="Delete the message as the authenticated user", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="destructive")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="destructive"), Tag(key="effect", value="write")],
     )
     async def delete_message(self, channel: str, timestamp: str, as_user: Optional[bool] = None) -> Tuple[bool, str]:
         """Delete a message from a channel"""
@@ -3046,7 +3080,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in delete_message: {e}")
+            logger.error(f"Error in delete_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3064,7 +3098,7 @@ class Slack:
             ToolParameter(name="blocks", type=ParameterType.ARRAY, description="Rich message blocks for advanced formatting", required=False),
             ToolParameter(name="as_user", type=ParameterType.BOOLEAN, description="Update the message as the authenticated user", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def update_message(self, channel: str, timestamp: str, text: str, blocks: Optional[List[Dict]] = None, as_user: Optional[bool] = None) -> Tuple[bool, str]:
         """Update an existing message"""
@@ -3096,7 +3130,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in update_message: {e}")
+            logger.error(f"Error in update_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3111,7 +3145,7 @@ class Slack:
             ToolParameter(name="channel", type=ParameterType.STRING, description="The channel id containing the message e.g 'C1234567890','G1234567890', 'D1234567890'", required=True),
             ToolParameter(name="timestamp", type=ParameterType.STRING, description="Timestamp of the message to get permalink for", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_message_permalink(self, channel: str, timestamp: str) -> Tuple[bool, str]:
         """Get a permalink for a specific message"""
@@ -3130,7 +3164,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_message_permalink: {e}")
+            logger.error(f"Error in get_message_permalink: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3146,7 +3180,7 @@ class Slack:
             ToolParameter(name="timestamp", type=ParameterType.STRING, description="Timestamp of the message to get reactions for", required=True),
             ToolParameter(name="full", type=ParameterType.BOOLEAN, description="Return full reaction objects", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_reactions(self, channel: str, timestamp: str, full: Optional[bool] = None) -> Tuple[bool, str]:
         """Get reactions for a specific message"""
@@ -3200,10 +3234,10 @@ class Slack:
                         enriched['comment'] = new_comment
                 return (True, SlackResponse(success=True, data=enriched).to_json())
             except Exception as enrichment_err:
-                logger.debug(f"Reactions enrichment failed: {enrichment_err}")
+                logger.debug(f"Reactions enrichment failed: {error_text(enrichment_err)}")
                 return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_reactions: {e}")
+            logger.error(f"Error in get_reactions: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3219,7 +3253,7 @@ class Slack:
             ToolParameter(name="timestamp", type=ParameterType.STRING, description="Timestamp of the message to remove reaction from", required=True),
             ToolParameter(name="name", type=ParameterType.STRING, description="Name of the emoji reaction to remove", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="destructive")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="destructive"), Tag(key="effect", value="write")],
     )
     async def remove_reaction(self, channel: str, timestamp: str, name: str) -> Tuple[bool, str]:
         """Remove a reaction from a message"""
@@ -3240,7 +3274,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in remove_reaction: {e}")
+            logger.error(f"Error in remove_reaction: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3254,7 +3288,7 @@ class Slack:
         parameters=[
             ToolParameter(name="channel", type=ParameterType.STRING, description="The channel to get pinned messages from", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_pinned_messages(self, channel: str) -> Tuple[bool, str]:
         """Get pinned messages from a channel"""
@@ -3282,10 +3316,10 @@ class Slack:
                 enriched['items'] = resolved_items
                 return (True, SlackResponse(success=True, data=enriched).to_json())
             except Exception as enrichment_err:
-                logger.debug(f"Pinned-message enrichment failed: {enrichment_err}")
+                logger.debug(f"Pinned-message enrichment failed: {error_text(enrichment_err)}")
                 return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_pinned_messages: {e}")
+            logger.error(f"Error in get_pinned_messages: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3300,7 +3334,7 @@ class Slack:
             ToolParameter(name="channel", type=ParameterType.STRING, description="The channel id containing the message e.g 'C1234567890','G1234567890', 'D1234567890'", required=True),
             ToolParameter(name="timestamp", type=ParameterType.STRING, description="Timestamp of the message to unpin", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def unpin_message(self, channel: str, timestamp: str) -> Tuple[bool, str]:
         """Unpin a message from a channel"""
@@ -3319,7 +3353,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in unpin_message: {e}")
+            logger.error(f"Error in unpin_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3340,7 +3374,7 @@ class Slack:
             ToolParameter(name="latest", type=ParameterType.STRING, description="End of time range as an ISO 8601 date or datetime string", required=False),
             ToolParameter(name="inclusive", type=ParameterType.BOOLEAN, description="Include messages with the exact 'oldest' or 'latest' timestamp", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_thread_replies(
         self,
@@ -3403,10 +3437,10 @@ class Slack:
                 enriched['messages'] = resolved_messages
                 return (True, SlackResponse(success=True, data=enriched).to_json())
             except Exception as enrichment_err:
-                logger.debug(f"Thread reply enrichment failed: {enrichment_err}")
+                logger.debug(f"Thread reply enrichment failed: {error_text(enrichment_err)}")
                 return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_thread_replies: {e}")
+            logger.error(f"Error in get_thread_replies: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3429,7 +3463,7 @@ class Slack:
             ToolParameter(name="initial_comment", type=ParameterType.STRING, description="Message posted alongside the file in the channel", required=False),
             attachment_record_ids_parameter(required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def upload_file_to_channel(
         self,
@@ -3496,7 +3530,7 @@ class Slack:
             if "not_in_channel" in str(e):
                 err = SlackResponse(success=False, error="not_in_channel")
                 return (err.success, err.to_json())
-            logger.error(f"Error in upload_file_to_channel: {e}")
+            logger.error(f"Error in upload_file_to_channel: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3541,7 +3575,7 @@ class Slack:
                 except SlackLookupError:
                     raise
                 except Exception as e:
-                    logger.warning(f"Email lookup failed for '{user_identifier}': {e}")
+                    logger.warning(f"Email lookup failed for '{user_identifier}': {error_text(e)}")
                     raise SlackLookupError(SlackResponse(success=False, error="user_lookup_failed")) from e
                 # An address nobody in the workspace has must not fall through to name matching,
                 # where "sam@partner.test" would pick whoever is called "Sam".
@@ -3664,7 +3698,7 @@ class Slack:
         except (AmbiguousUserError, SlackLookupError):
             raise
         except Exception as e:
-            logger.error(f"Error resolving user identifier '{user_identifier}': {e}")
+            logger.error(f"Error resolving user identifier '{user_identifier}': {error_text(e)}")
             return None
 
     async def _resolve_user_ids(
@@ -3707,7 +3741,7 @@ class Slack:
                                 'email': profile.get('email'),
                             }
                     except Exception as e:
-                        logger.debug(f"users_info failed for {uid}: {e}")
+                        logger.debug(f"users_info failed for {uid}: {error_text(e)}")
 
                 return uid, None
 
@@ -3749,7 +3783,7 @@ class Slack:
                                 name = f"DM:{partner}" if partner else cid
                             return cid, name or cid
                     except Exception as e:
-                        logger.debug(f"conversations_info failed for {cid}: {e}")
+                        logger.debug(f"conversations_info failed for {cid}: {error_text(e)}")
                 return cid, None
 
             results = await asyncio.gather(*(_fetch_one(cid) for cid in missing))
@@ -4368,7 +4402,7 @@ class Slack:
                 if isinstance(handle, str) and handle:
                     return handle
         except Exception as e:
-            logger.debug(f"Failed to fetch handle for '{user_identifier}' (id={user_id}): {e}")
+            logger.debug(f"Failed to fetch handle for '{user_identifier}' (id={user_id}): {error_text(e)}")
         return None
 
 

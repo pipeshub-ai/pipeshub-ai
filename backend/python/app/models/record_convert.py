@@ -58,9 +58,11 @@ def convert_record_dict_to_record(record_dict: dict[str, Any]) -> Record:
         source_updated_at=record_dict.get("sourceLastModifiedTimestamp"),
         source_timestamp_origin=record_dict.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
         weburl=record_dict.get("webUrl"),
+        hide_weburl=bool(record_dict.get("hideWeburl")),
         mime_type=mime_type,
         external_revision_id=record_dict.get("externalRevisionId"),
         connector_name=connector_name,
+        stored_connector_name=conn_name_value,
         is_vlm_ocr_processed=record_dict.get("isVLMOcrProcessed", False),
         connector_id=cast(str, record_dict.get("connectorId")),
         md5_hash=record_dict.get("md5Checksum"),
@@ -71,3 +73,11 @@ def convert_record_dict_to_record(record_dict: dict[str, Any]) -> Record:
         virtual_record_id=record_dict.get("virtualRecordId"),
         push_origin=record_dict.get(PUSH_ORIGIN_FIELD) is True,
     )
+
+
+def stamp_parse_outcome(record: Any, *, whole_document_ocr: bool) -> None:  # noqa: ANN401
+    """Set the record's ``isVLMOcrProcessed`` from the parse being indexed: True only when OCR read the whole document.
+
+    The one place indexing assigns the flag on a record. The sink writes it with the rest of the record's status.
+    """
+    record.is_vlm_ocr_processed = bool(whole_document_ocr)

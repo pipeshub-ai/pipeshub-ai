@@ -5,6 +5,7 @@ import { Box, Button, Dialog, Flex, Progress, Text, VisuallyHidden } from '@radi
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { formatFileSize } from '@/app/components/file-preview/utils';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { AIModelsApi } from '../api';
 import type { DownloadProgressPayload, EmbeddingDownloadStatus } from '../types';
 
@@ -106,6 +107,13 @@ export function EmbeddingDownloadProgress({
         signal: controller.signal,
         onEvent: (event) => {
           const data = event.data as DownloadProgressPayload;
+          // The server no longer prepares this model (it restarted): the stream ends here, so offer a retry.
+          if (data.status === 'not_found') {
+            settled = true;
+            setStatus('failed');
+            setError(t('workspace.aiModels.downloadErrorFallback'));
+            return;
+          }
           setStatus(data.status);
           setProgress(data.progress ?? 0);
           setDownloadedBytes(data.downloaded_bytes ?? 0);
@@ -122,7 +130,7 @@ export function EmbeddingDownloadProgress({
         onError: (err) => {
           if (controller.signal.aborted || settled) return;
           setStatus('failed');
-          setError(err.message || t('workspace.aiModels.downloadErrorFallback'));
+          setError(getUserFacingErrorMessage(err, t('workspace.aiModels.downloadErrorFallback')));
         },
       });
     };
@@ -147,7 +155,7 @@ export function EmbeddingDownloadProgress({
             <MaterialIcon
               name={isFailed ? 'error' : 'downloading'}
               size={24}
-              color={isFailed ? 'var(--red-10)' : 'var(--jade-10)'}
+              color={isFailed ? 'var(--red-11)' : 'var(--jade-11)'}
             />
             <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
               <Text size="4" weight="bold">
@@ -185,7 +193,7 @@ export function EmbeddingDownloadProgress({
           )}
 
           {!isFailed && (
-            <Text size="1" style={{ color: 'var(--gray-10)' }}>
+            <Text size="1" style={{ color: 'var(--gray-11)' }}>
               {t('workspace.aiModels.downloadDialogHint')}
             </Text>
           )}

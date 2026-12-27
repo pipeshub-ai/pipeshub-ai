@@ -15,6 +15,7 @@ import {
   NotFoundError,
   ServiceUnavailableError,
 } from '../../../../src/libs/errors/http.errors'
+import { withTokenOrg } from '../../../helpers/request-org-context'
 
 type Row = Record<string, any>
 type Filter = Record<string, unknown>
@@ -162,7 +163,7 @@ describe('StorageController artifact sets', () => {
       }),
     }
     const logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }
-    controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, kv as any)
+    controller = withTokenOrg(new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, kv as any))
     adapter = {
       signObjectUrl: sinon.stub().callsFake(async (key: string, opts: { method: string }) => ({
         url: `https://signed.example/${key}?method=${opts.method}`,
@@ -181,11 +182,12 @@ describe('StorageController artifact sets', () => {
       rows.push(doc)
       return doc
     }) as never)
-    sinon.stub(DocumentModel, 'findOneAndUpdate').callsFake(((filter: Filter, update: { $set: Row; $unset?: Row }) =>
+    sinon.stub(DocumentModel, 'findOneAndUpdate').callsFake(((filter: Filter, update: { $set?: Row; $inc?: Row; $unset?: Row }) =>
       query(() => {
         const row = rows.find((r) => matches(r, filter))
         if (!row) return null
-        for (const [key, value] of Object.entries(update.$set)) setAt(row, key, value)
+        for (const [key, value] of Object.entries(update.$set ?? {})) setAt(row, key, value)
+        for (const [key, value] of Object.entries(update.$inc ?? {})) setAt(row, key, Number(row[key] ?? 0) + Number(value))
         for (const key of Object.keys(update.$unset ?? {})) {
           const parts = key.split('.')
           const last = parts.pop()!

@@ -22,6 +22,8 @@ export interface CompareTurn {
   phase: 'starting' | 'ready' | 'failed';
   choosing: boolean;
   chooseError: 'conflict' | 'failed' | null;
+  /** Why the last choice failed, in the server's words, when it gave readable ones. */
+  chooseReason?: string;
 }
 
 export type ColumnStatus = 'starting' | 'streaming' | 'waiting' | 'error' | 'empty' | 'done';

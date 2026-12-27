@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed
+
 from app.config.constants.ai_models import OCRProvider
 from app.config.constants.arangodb import (
     CollectionNames,
@@ -18,7 +20,9 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.events.processor import Processor, convert_record_dict_to_record
-from app.exceptions.indexing_exceptions import DocumentProcessingError, RecordDeletedError
+from app.exceptions.indexing_exceptions import AISettingsUnavailableError, DocumentProcessingError, RecordDeletedError
+from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
+from app.services.docling.client import DoclingParseError
 from app.models.entities import RecordType
 from app.services.messaging.config import IndexingEvent, PipelineEvent, PipelineEventData
 import logging
@@ -33,6 +37,8 @@ def _make_processor():
     """Create a Processor with mocked dependencies."""
     logger = MagicMock()
     config_service = MagicMock()
+    # Saved AI settings with no model: the vision check reads them.
+    config_service.get_config = AsyncMock(return_value={})
     indexing_pipeline = MagicMock()
     graph_provider = AsyncMock()
     parsers = {}
@@ -408,6 +414,92 @@ class TestProcessImage:
         fields = gp.update_node.await_args.args[2]
         assert fields["indexingStatus"] == ProgressStatus.ENABLE_MULTIMODAL_MODELS.value
 
+    @pytest.mark.asyncio
+    async def test_text_only_indexing_model_with_a_vision_model_configured_reads_the_image(self) -> None:
+        """A text-only indexing model does not leave an image unread when another configured model reads images."""
+        proc, _, gp, config_service = _make_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "mimeType": "image/png", "recordType": "FILE"}
+        config_service.get_config = AsyncMock(return_value={"llm": [
+            {"provider": "openAI", "isDefault": True, "configuration": {"model": "text"}},
+            {"provider": "anthropic", "isMultimodal": True, "configuration": {"model": "vision"}},
+        ]})
+        parser = MagicMock()
+        parser.parse_image.side_effect = RuntimeError("parsed")
+        proc.parsers = {"png": parser}
+
+        with patch("app.events.processor.get_llm_for_role", new_callable=AsyncMock) as mock_llm:
+            mock_llm.return_value = (MagicMock(), {"isMultimodal": False})
+            with patch("app.events.processor.get_embedding_model_config", new_callable=AsyncMock) as mock_emb:
+                mock_emb.return_value = {"isMultimodal": False}
+                with pytest.raises(Exception, match="parsed"):
+                    await _collect(proc.process_image("rec-1", b"img", "vr-1"))
+
+        parser.parse_image.assert_called_once()
+        gp.update_node.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_indexing_model_that_cannot_be_built_leaves_the_image_to_a_model_that_reads_images(self) -> None:
+        """A default model whose entry cannot be built (an empty model name) reads no images; it must not fail the
+        record when another configured model reads them."""
+        proc, _, gp, config_service = _make_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "mimeType": "image/png", "recordType": "FILE"}
+        config_service.get_config = AsyncMock(return_value={"llm": [
+            {"provider": "openAI", "isDefault": True, "configuration": {"model": ""}},
+            {"provider": "anthropic", "isMultimodal": True, "configuration": {"model": "vision"}},
+        ]})
+        parser = MagicMock()
+        parser.parse_image.side_effect = RuntimeError("parsed")
+        proc.parsers = {"png": parser}
+
+        with patch("app.events.processor.get_llm_for_role", new_callable=AsyncMock) as mock_llm:
+            mock_llm.side_effect = ValueError("model name is empty")
+            with patch("app.events.processor.get_embedding_model_config", new_callable=AsyncMock) as mock_emb:
+                mock_emb.return_value = {"isMultimodal": False}
+                with pytest.raises(Exception, match="parsed"):
+                    await _collect(proc.process_image("rec-1", b"img", "vr-1"))
+
+        parser.parse_image.assert_called_once()
+
+    @pytest.mark.parametrize("error", [
+        AISettingsUnavailableError("settings store down"), LLMNotConfiguredError(), LLMUnavailableError("down"),
+    ])
+    @pytest.mark.asyncio
+    async def test_an_outage_or_a_missing_model_still_fails_the_image(self, error: Exception) -> None:
+        """Only a model that cannot be built counts as one that reads no images; an outage is retried, and no model
+        at all keeps its own answer."""
+        proc, _, gp, _ = _make_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "mimeType": "image/png", "recordType": "FILE"}
+        parser = MagicMock()
+        proc.parsers = {"png": parser}
+
+        with patch("app.events.processor.get_llm_for_role", new_callable=AsyncMock, side_effect=error):
+            with pytest.raises(Exception) as err:
+                await _collect(proc.process_image("rec-1", b"img", "vr-1"))
+
+        # A provider outage reaches the retry as the cause of the processor's catch-all, as every outage does.
+        assert isinstance(err.value, type(error)) or isinstance(err.value.__cause__, type(error))
+        parser.parse_image.assert_not_called()
+
+    @pytest.mark.parametrize(("image_type", "mime"), [("bmp", "application/octet-stream"), ("tiff", None)])
+    @pytest.mark.asyncio
+    async def test_the_dispatched_type_picks_the_parser_when_the_stored_mime_names_none(self, image_type, mime) -> None:
+        """A source that stored a generic mime for a .bmp reaches the image route by its extension; the parse follows
+        the type the dispatch read, not the mime, which names no parser."""
+        proc, _, gp, _ = _make_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "mimeType": mime, "recordType": "FILE"}
+        parser = MagicMock()
+        parser.parse_image.side_effect = RuntimeError("parsed")
+        proc.parsers = {image_type: parser, "png": MagicMock()}
+
+        with patch("app.events.processor.get_llm_for_role", new_callable=AsyncMock) as mock_llm:
+            mock_llm.return_value = (MagicMock(), {"isMultimodal": True})
+            with patch("app.events.processor.get_embedding_model_config", new_callable=AsyncMock) as mock_emb:
+                mock_emb.return_value = {"isMultimodal": False}
+                with pytest.raises(Exception, match="parsed"):
+                    await _collect(proc.process_image("rec-1", b"img", "vr-1", image_type=image_type))
+
+        parser.parse_image.assert_called_once_with(b"img", image_type)
+
     @pytest.mark.parametrize(
         ("parsing_before", "parsing_written"),
         [
@@ -443,23 +535,21 @@ class TestProcessPdfWithDoclingEvents:
     """Tests for Processor.process_pdf_with_docling."""
 
     @pytest.mark.asyncio
-    async def test_docling_failure_yields_docling_failed(self):
-        """When Docling returns None, yields docling_failed event."""
+    async def test_docling_failure_reaches_the_caller(self):
+        """A Docling parse error propagates: the caller falls back and logs it."""
         proc, _, gp, _ = _make_processor()
         proc.docling_client = AsyncMock()
-        proc.docling_client.parse_pdf_batched.return_value = None
+        proc.docling_client.parse_pdf_batched.side_effect = DoclingParseError("Docling could not parse the document", status_code=422, reason="parse_failed")
 
-        events = await _collect(
-            proc.process_pdf_with_docling(
-                recordName="test.pdf",
-                recordId="rec-1",
-                pdf_binary=b"pdf-content",
-                virtual_record_id="vr-1",
+        with pytest.raises(DoclingParseError):
+            await _collect(
+                proc.process_pdf_with_docling(
+                    recordName="test.pdf",
+                    recordId="rec-1",
+                    pdf_binary=b"pdf-content",
+                    virtual_record_id="vr-1",
+                )
             )
-        )
-
-        assert len(events) == 1
-        assert events[0].event == "docling_failed"
 
     @pytest.mark.asyncio
     async def test_docling_success_yields_parsing_complete(self):
@@ -488,6 +578,56 @@ class TestProcessPdfWithDoclingEvents:
         assert events[0].event == "parsing_complete"
         assert events[1].event == "indexing_complete"
 
+    @pytest.mark.asyncio
+    async def test_a_non_retryable_error_while_building_blocks_passes_through_unchanged(self) -> None:
+        """A table model call refused for good is not a Docling failure: as DOCLING_FAILED after
+        PARSING_COMPLETE it became a retryable 'Docling failed after parsing completed'."""
+        from app.exceptions.non_retryable import NonRetryableError
+        from app.services.messaging.error_classifier import (
+            MessageErrorClassifier,
+            MessageErrorType,
+        )
+
+        stop = NonRetryableError("refused for good")
+        proc, _, _gp, _ = _make_processor()
+        proc.docling_client = AsyncMock()
+        proc.docling_client.parse_pdf_batched.return_value = MagicMock()
+        proc.docling_processor = AsyncMock()
+        proc.docling_processor.create_blocks.side_effect = stop
+
+        events = proc.process_pdf_with_docling(
+            recordName="test.pdf",
+            recordId="rec-1",
+            pdf_binary=b"pdf-content",
+            virtual_record_id="vr-1",
+        )
+        assert (await events.__anext__()).event == "parsing_complete"
+        with pytest.raises(NonRetryableError) as raised:
+            await events.__anext__()  # the stop itself, not a docling_failed event
+
+        assert raised.value is stop
+        assert MessageErrorClassifier.classify_by_exception(raised.value) == MessageErrorType.TERMINAL
+
+    @pytest.mark.asyncio
+    async def test_a_provider_that_cannot_serve_now_passes_through_with_its_wait(self) -> None:
+        """As DOCLING_FAILED it became 'Docling failed after parsing completed', which names no wait and spends an attempt."""
+        from app.modules.indexing.rate_limit_deferral import provider_rate_limit_wait
+        from app.services.llm_gateway.gateway import RateLimited
+
+        limited = RateLimited("slow down", provider="p", retry_after=120.0)
+        proc, _, _gp, _ = _make_processor()
+        proc.docling_client = AsyncMock()
+        proc.docling_client.parse_pdf_batched.return_value = MagicMock()
+        proc.docling_processor = AsyncMock()
+        proc.docling_processor.create_blocks.side_effect = limited
+
+        with pytest.raises(RateLimited) as raised:
+            await _collect(proc.process_pdf_with_docling(
+                recordName="test.pdf", recordId="rec-1", pdf_binary=b"pdf-content", virtual_record_id="vr-1",
+            ))
+
+        assert provider_rate_limit_wait(raised.value) == 120.0
+
 
 # ===========================================================================
 # Processor.process_pdf_with_pdf_plumber
@@ -505,7 +645,7 @@ class TestProcessPdfWithPyMuPDFEvents:
 
         with patch("app.events.processor.PDFPlumberOpenCVProcessor") as mock_pymupdf:
             mock_instance = AsyncMock()
-            mock_instance.parse_document.return_value = {"pages": []}
+            mock_instance.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
             mock_instance.create_blocks.return_value = []
             mock_pymupdf.return_value = mock_instance
 
@@ -529,7 +669,7 @@ class TestProcessPdfWithPyMuPDFEvents:
 
         with patch("app.events.processor.PDFPlumberOpenCVProcessor") as mock_pymupdf:
             mock_instance = AsyncMock()
-            mock_instance.parse_document.return_value = {"pages": []}
+            mock_instance.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
             mock_instance.create_blocks.return_value = []
             mock_pymupdf.return_value = mock_instance
 
@@ -546,7 +686,7 @@ class TestProcessPdfWithPyMuPDFEvents:
                 )
 
         # parse_document should receive "test.pdf"
-        call_args = mock_instance.parse_document.call_args[0]
+        call_args = mock_instance.parse_document_with_page_ocr.call_args[0]
         assert call_args[0] == "test.pdf"
 
 
@@ -850,6 +990,55 @@ class TestMarkRecordOutcomes:
         await proc._mark_record("rec-1", ProgressStatus.EMPTY)
 
         gp.update_node.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_extra_fields_land_in_the_one_status_write_and_win_over_derived_ones(self) -> None:
+        proc, _, gp, _ = _make_processor()
+        gp.get_document.return_value = {"_key": "rec-1"}
+        gp.update_node.return_value = True
+
+        await proc._mark_record(
+            "rec-1", ProgressStatus.FILE_TYPE_NOT_SUPPORTED, reason="why",
+            extra_fields={"contentRev": "x:abc", "hasIndexedCopy": False},
+        )
+
+        gp.update_node.assert_awaited_once()
+        written = self._written(gp)
+        assert written["indexingStatus"] == ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
+        assert written["reason"] == "why"
+        assert written["contentRev"] == "x:abc" and written["hasIndexedCopy"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_leaves_no_parse_in_progress_for_the_stale_scan(self) -> None:
+        """A refusal after the run marked the parse IN_PROGRESS is final: the parse status ends with the refusal, so the stale
+        scan (which requeues an IN_PROGRESS parse) does not take the record back."""
+        proc, _, gp, _ = _make_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "parsingStatus": ProgressStatus.IN_PROGRESS.value}
+        gp.update_node.return_value = True
+
+        await proc._mark_record("rec-1", ProgressStatus.FILE_TYPE_NOT_SUPPORTED, reason="why")
+
+        written = self._written(gp)
+        assert written["parsingStatus"] == ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
+        assert written["processingStartedAt"] is None
+
+    @pytest.mark.asyncio
+    async def test_no_extra_fields_is_the_write_without_them(self) -> None:
+        proc, _, gp, _ = _make_processor()
+        gp.get_document.return_value = {"_key": "rec-1"}
+        gp.update_node.return_value = True
+
+        await proc._mark_record("rec-1", ProgressStatus.FAILED)
+        plain = self._written(gp)
+        gp.update_node.reset_mock()
+        await proc._mark_record("rec-1", ProgressStatus.FAILED, extra_fields=None)
+
+        def stable(fields: dict) -> dict:  # the clock fields differ by a millisecond between two writes
+            return {k: v for k, v in fields.items() if "imestamp" not in k and not k.endswith("At")}
+
+        assert stable(self._written(gp)) == stable(plain)
+        assert set(self._written(gp)) == set(plain)
+        assert "contentRev" not in plain
 
 
 # ===========================================================================
@@ -1418,6 +1607,28 @@ class TestProcessImageSuccess:
         assert events[0].event == "parsing_complete"
         assert events[1].event == "indexing_complete"
 
+    @pytest.mark.asyncio
+    async def test_the_image_is_decoded_off_the_event_loop(self) -> None:
+        """Decoding a picture (every frame of a TIFF) is CPU-bound, so it runs in a worker thread."""
+        import threading
+
+        proc, _, gp, _ = _make_processor()
+        gp.get_document.return_value = _base_record_dict(mimeType="image/tiff", recordType="FILE")
+        threads: list[int] = []
+        mock_parser = MagicMock()
+        mock_parser.parse_image.side_effect = lambda *_: threads.append(threading.get_ident()) or MagicMock()
+        proc.parsers["tiff"] = mock_parser
+
+        with patch("app.events.processor.get_llm_for_role", new_callable=AsyncMock) as mock_llm:
+            mock_llm.return_value = (MagicMock(), {"isMultimodal": True})
+            with patch("app.events.processor.get_embedding_model_config", new_callable=AsyncMock) as mock_emb:
+                mock_emb.return_value = {"isMultimodal": True}
+                with patch("app.events.processor.IndexingPipeline") as mock_pipeline:
+                    mock_pipeline.return_value = AsyncMock()
+                    await _collect(proc.process_image("rec-1", b"imgdata", "vr-1"))
+
+        assert threads and threads[0] != threading.get_ident()
+
 
 # ===========================================================================
 # Processor.process_image - additional paths (lines 145, 154-157, 165, 170)
@@ -1538,9 +1749,10 @@ class TestProcessGmailMessage:
         assert events[1].event == "indexing_complete"
 
     @pytest.mark.asyncio
-    async def test_error_propagates(self):
-        """Errors from html processing should propagate."""
-        proc, logger, gp, config = _make_processor()
+    async def test_error_propagates(self, caplog):
+        """Errors from html processing propagate, unlogged: the consumer's index.end writes them once."""
+        proc, _, gp, config = _make_processor()
+        proc.logger = logging.getLogger("test.p6.processor")
 
         async def failing_html(*args, **kwargs):
             raise Exception("html failed")
@@ -1551,7 +1763,7 @@ class TestProcessGmailMessage:
             await _collect(proc.process_gmail_message(
                 "email.html", "rec-1", 1, "gmail", "org-1", b"<html>hi</html>", "vr-1"
             ))
-        logger.error.assert_called_once()
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
     @pytest.mark.asyncio
     async def test_a_deleted_record_propagates_without_an_error_log(self) -> None:
@@ -1627,14 +1839,14 @@ class TestProcessPdfWithDocling:
 
     @pytest.mark.asyncio
     async def test_docling_parse_fails(self):
-        """Should yield docling_failed when parse_pdf_batched returns None."""
+        """A parse error from parse_pdf_batched propagates."""
         proc, _, gp, config = _make_processor()
-        proc.docling_client.parse_pdf_batched = AsyncMock(return_value=None)
+        proc.docling_client.parse_pdf_batched = AsyncMock(side_effect=DoclingParseError("Docling could not parse the document", status_code=422, reason="parse_failed"))
 
-        events = await _collect(proc.process_pdf_with_docling(
-            "test.pdf", "rec-1", b"pdfdata", "vr-1"
-        ))
-        assert events[0].event == "docling_failed"
+        with pytest.raises(DoclingParseError):
+            await _collect(proc.process_pdf_with_docling(
+                "test.pdf", "rec-1", b"pdfdata", "vr-1"
+            ))
 
     @pytest.mark.asyncio
     async def test_block_creation_fails(self):
@@ -3445,12 +3657,12 @@ class TestProcessPdfWithDoclingCoverage:
     async def test_parse_failure(self):
         proc = _make_processor_cov()
         proc.docling_client = AsyncMock()
-        proc.docling_client.parse_pdf_batched = AsyncMock(return_value=None)
+        proc.docling_client.parse_pdf_batched = AsyncMock(side_effect=DoclingParseError("Docling could not parse the document", status_code=422, reason="parse_failed"))
 
-        events = await _collect_events(
-            proc.process_pdf_with_docling("test.pdf", "r1", b"pdf", "vr1")
-        )
-        assert any(e.event == "docling_failed" for e in events)
+        with pytest.raises(DoclingParseError):
+            await _collect_events(
+                proc.process_pdf_with_docling("test.pdf", "r1", b"pdf", "vr1")
+            )
 
     @pytest.mark.asyncio
     async def test_blocks_failure(self):

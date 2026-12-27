@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.filters import FilterCollection, SyncFilterKey
 from app.connectors.sources.bookstack.connector import BookStackConnector
 
@@ -110,16 +111,16 @@ class TestInitComprehensive:
     @pytest.mark.asyncio
     async def test_init_no_config(self, connector):
         connector.config_service.get_config = AsyncMock(return_value=None)
-        result = await connector.init()
-        assert result is False
+        with pytest.raises(ConnectorInitError, match="settings are incomplete"):
+            await connector.init()
 
     @pytest.mark.asyncio
     async def test_init_missing_base_url(self, connector):
         connector.config_service.get_config = AsyncMock(return_value={
             "auth": {"token_id": "t", "token_secret": "s"}
         })
-        result = await connector.init()
-        assert result is False
+        with pytest.raises(ConnectorInitError, match="settings are incomplete"):
+            await connector.init()
 
 
 # ===========================================================================
@@ -369,8 +370,9 @@ class TestMiscComprehensive:
         connector.run_sync.assert_awaited_once()
 
     def test_handle_webhook_notification(self, connector):
-        with patch("asyncio.create_task"):
-            connector.handle_webhook_notification({})
+        connector.request_sync = MagicMock()
+        connector.handle_webhook_notification({})
+        connector.request_sync.assert_called_once_with()
 
     @pytest.mark.asyncio
     async def test_reindex_records_empty(self, connector):

@@ -37,11 +37,18 @@ from tests.integration.test_agent_turn_limit_e2e import (
     _route_kwargs,
     _ScriptedChatModel,
 )
-from tests.integration.test_chat_stream_agent_loop_e2e import _drain, _events_by_name
+from tests.integration.test_chat_stream_agent_loop_e2e import (  # noqa: F401  (fixture)
+    _bound_as_auth,
+    _drain,
+    _events_by_name,
+)
+from tests.support.loop_caller import loop_caller_verified  # noqa: F401 - a fixture, used by name
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+# These call the route handlers directly, below the route guard.
+pytestmark = pytest.mark.usefixtures("loop_caller_verified")
 _A = "How do I set up automated appointment reminders by SMS and email, and can patients confirm or cancel?"
 _A_ANSWER = "Enable them under Practice Settings > Reminders; patients reply C to confirm or X to cancel."
 _B = "I have access to more than one practice. How do I pick which practice to log into and set a default?"
@@ -160,7 +167,7 @@ def _image_attachment() -> Iterator[None]:
     """The current turn's attachment, as blob storage resolves an uploaded PNG."""
     with (
         patch(
-            "app.agents.chat_modes.bridge.resolve_attachments",
+            "app.agents.chat_modes.setup.resolve_attachments",
             new=AsyncMock(return_value=ResolvedAttachments(has_image_attachments=True)),
         ),
         patch(
@@ -185,8 +192,16 @@ def _graph_granting_the_attachment() -> AsyncMock:
     return graph
 
 
+# What Node joins over A's answer, which read only public web pages: without it the history is unknown and the
+# flow guard refuses B's fetches (FG2).
+_PUBLIC_HISTORY = {"complete": True, "sources": []}
+
+
 def _body(query: str = _B, **extra: object) -> dict[str, Any]:
-    return {"query": query, "chatMode": "agent", "previousConversations": _previous_conversations(), **extra}
+    return {
+        "query": query, "chatMode": "agent", "previousConversations": _previous_conversations(),
+        "historyLabel": _PUBLIC_HISTORY, **extra,
+    }
 
 
 def _humans(call: list[BaseMessage]) -> list[BaseMessage]:

@@ -24,6 +24,7 @@ from app.connectors.core.base.token_service.toolset_token_refresh_service import
     ToolsetTokenRefreshService,
 )
 from tests.support import slack_oauth
+from tests.support.config_double import bridge_cas
 from tests.support.refusing_token_endpoint import (
     ENTRA_INVALID_CLIENT,
     RefusingTokenEndpoint,
@@ -44,12 +45,25 @@ SLACK_OAUTH_CONFIG = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _refresh_lock_stays_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The config mocks here keep no lock key, so the shared refresh lock would read as lost before every save. The lock
+    itself is tested in tests/unit/utils/test_cluster_refresh_lock.py and test_refresh_persist_guards.py."""
+    from app.utils.cluster_refresh_lock import HeldLock
+
+    async def held(_self: HeldLock) -> bool:
+        return True
+
+    monkeypatch.setattr(HeldLock, "held", held)
+
+
 @pytest.fixture
 def mock_config_service() -> MagicMock:
     """Mock ConfigurationService with async get_config/set_config."""
     svc = MagicMock()
     svc.get_config = AsyncMock(return_value={"isAuthenticated": True, "toolsetType": "confluence"})
     svc.set_config = AsyncMock(return_value=True)
+    bridge_cas(svc)
     return svc
 
 
@@ -110,6 +124,9 @@ def _service_over(
     config_service = MagicMock()
     config_service.get_config = AsyncMock(side_effect=get_config)
     config_service.set_config = AsyncMock(side_effect=set_config)
+    config_service.create_config_if_absent = AsyncMock(return_value=True)  # the shared refresh lock, free
+    config_service.delete_config = AsyncMock(return_value=True)
+    bridge_cas(config_service)
     service = ToolsetTokenRefreshService(config_service)
     monkeypatch.setattr(service, "_build_complete_oauth_config", AsyncMock(return_value=oauth_config))
     if stub_scheduling:
@@ -414,7 +431,7 @@ class _InstantProvider:
     def __call__(self, **_: object) -> "_InstantProvider":
         return self
 
-    async def refresh_access_token(self, refresh_token: str) -> OAuthToken:
+    async def refresh_access_token(self, refresh_token: str, **_: object) -> OAuthToken:
         self.refreshed_at.append(self.clock.elapsed)
         return OAuthToken(
             access_token=f"at-{len(self.refreshed_at)}",

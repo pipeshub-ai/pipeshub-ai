@@ -33,6 +33,7 @@ from app.agents.actions.util.attachment_delivery import (
     has_text,
 )
 from app.agents.actions.util.attachments import attachment_record_ids_parameter
+from app.agents.actions.util.error_log import log_upstream_error
 from app.agents.actions.util.tool_summaries import (
     args_template,
     entity_summary,
@@ -40,12 +41,17 @@ from app.agents.actions.util.tool_summaries import (
 )
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType
-from app.connectors.core.registry.tool_builder import ToolsetBuilder, ToolsetCategory
+from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
+    ToolsetBuilder,
+    ToolsetCategory,
+)
 from app.connectors.core.registry.types import AuthField, DocumentationLink
 from app.sources.client.confluence.confluence import ConfluenceClient
 from app.sources.client.http.exception.exception import HttpStatusCode
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from app.utils.error_class import error_text as _error_text
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -176,7 +182,7 @@ class SearchUsersInput(BaseModel):
     max_results: Optional[int] = Field(default=10, description="Max users to return (1-50). Default 10.")
 
 
-@ToolsetBuilder("Confluence Data Center")\
+@ToolsetBuilder("Confluence Data Center", provider=ToolProvider.CONNECTOR)\
     .in_group("Atlassian")\
     .with_description(
         "Confluence Data Center / Server integration for wiki pages, documentation, and knowledge management"
@@ -282,7 +288,7 @@ class ConfluenceDataCenter:
                 data = response.json() if response.status != HttpStatusCode.NO_CONTENT.value else {}
                 return True, json.dumps({"message": success_message, "data": data})
             except Exception as e:
-                logger.error(f"Error parsing response: {e}")
+                logger.error(f"Error parsing response: {_error_text(e)}")
                 return True, json.dumps({"message": success_message, "data": {}})
 
         error_text = ""
@@ -298,7 +304,7 @@ class ConfluenceDataCenter:
             else:
                 error_text = response.text() if hasattr(response, "text") else str(response)
         except Exception as e:
-            logger.debug(f"Error parsing error response: {e}")
+            logger.debug(f"Error parsing error response: {_error_text(e)}")
             error_text = response.text() if hasattr(response, "text") else str(response)
 
         error_response: dict[str, object] = {
@@ -311,7 +317,7 @@ class ConfluenceDataCenter:
             if guidance:
                 error_response["guidance"] = guidance
 
-        logger.error(f"HTTP error {response.status}: {error_text}")
+        log_upstream_error(logger, "confluence_data_center", response.status, error_text, getattr(response, "headers", None))
         return False, json.dumps(error_response)
 
     def _get_error_guidance(self, status_code: int) -> Optional[str]:
@@ -464,7 +470,7 @@ class ConfluenceDataCenter:
         short_description="Validate Confluence Data Center connection",
         description="Validate the Confluence Data Center connection and provide diagnostics.",
         parameters=[],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="utility")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="utility"), Tag(key="effect", value="read")],
     )
     async def validate_connection(self) -> tuple[bool, str]:
         try:
@@ -477,7 +483,7 @@ class ConfluenceDataCenter:
                 })
             return self._handle_response(response, "Connection validated", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error validating Confluence DC connection: {e}")
+            logger.error(f"Error validating Confluence DC connection: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -485,7 +491,7 @@ class ConfluenceDataCenter:
         short_description="Get the current authenticated Confluence Data Center user",
         description="Get the current authenticated Confluence Data Center user (username, userKey, displayName).",
         parameters=[],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_current_user(self) -> tuple[bool, str]:
         try:
@@ -498,7 +504,7 @@ class ConfluenceDataCenter:
                 })
             return self._handle_response(response, "Current user fetched", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting current user: {e}")
+            logger.error(f"Error getting current user: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -509,7 +515,7 @@ class ConfluenceDataCenter:
         short_description="List Confluence Data Center spaces",
         description="List Confluence Data Center spaces.",
         parameters=[],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda _args: "Fetching Confluence Data Center spaces",
         result_summary=list_summary("results", _confluence_dc_space_label, "space"),
     )
@@ -560,7 +566,7 @@ class ConfluenceDataCenter:
                 result["note"] = f"Listed the first {max_pages * page} spaces; more may exist."
             return True, json.dumps(result)
         except Exception as e:
-            logger.error(f"Error getting spaces: {e}")
+            logger.error(f"Error getting spaces: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     async def _resolve_space_key(self, space_key: str) -> Optional[str]:
@@ -594,7 +600,7 @@ class ConfluenceDataCenter:
         parameters=[
             ToolParameter(name="space_key", type=ParameterType.STRING, description="Space KEY (e.g. 'DS')", required=True),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_space(self, space_key: str) -> tuple[bool, str]:
         try:
@@ -664,7 +670,7 @@ class ConfluenceDataCenter:
                 entry["url"] = url
             return True, json.dumps({"message": "Space fetched successfully", "data": entry})
         except Exception as e:
-            logger.error(f"Error getting space: {e}")
+            logger.error(f"Error getting space: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -675,7 +681,7 @@ class ConfluenceDataCenter:
             ToolParameter(name="space_key", type=ParameterType.STRING, description="Space KEY (e.g. 'DS')", required=True),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Max pages to return", required=False),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Listing pages in Confluence space {space_key}", "space_key"),
         result_summary=list_summary("results", _confluence_dc_page_label, "page"),
     )
@@ -725,7 +731,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps(result)
             return self._handle_response(response, "Pages fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting pages in space: {e}")
+            logger.error(f"Error getting pages in space: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -738,7 +744,7 @@ class ConfluenceDataCenter:
         parameters=[
             ToolParameter(name="page_id", type=ParameterType.STRING, description="Page id", required=True),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching Confluence page {page_id}", "page_id"),
         result_summary=entity_summary(lambda e: f"Fetched page: {_confluence_dc_page_label(e)}"),
     )
@@ -755,7 +761,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps({"message": "Page fetched successfully", "data": entry})
             return self._handle_response(response, "Page fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting page content: {e}")
+            logger.error(f"Error getting page content: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     def _simplify_page(self, data: dict[str, Any], site_url: Optional[str]) -> dict[str, Any]:
@@ -795,7 +801,7 @@ class ConfluenceDataCenter:
             attachment_record_ids_parameter(required=False),
             attachment_display_parameter(inline_note=CONFLUENCE_INLINE_NOTE),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template('Creating Confluence page "{page_title}"', "page_title"),
         result_summary=entity_summary(lambda e: f"Created page: {_confluence_dc_page_label(e)}"),
     )
@@ -850,7 +856,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps({"message": "Page created successfully", "data": entry})
             return self._handle_response(response, "Page created successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error creating page: {e}")
+            logger.error(f"Error creating page: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -868,7 +874,7 @@ class ConfluenceDataCenter:
             attachment_record_ids_parameter(required=False),
             attachment_display_parameter(inline_note=CONFLUENCE_INLINE_NOTE),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Updating Confluence page {page_id}", "page_id"),
         result_summary=entity_summary(lambda e: f"Updated page: {_confluence_dc_page_label(e)}"),
     )
@@ -912,7 +918,7 @@ class ConfluenceDataCenter:
             attachment_record_ids_parameter(required=True),
             attachment_display_parameter(inline_note=CONFLUENCE_INLINE_NOTE),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Attaching files to Confluence page {page_id}", "page_id"),
     )
     async def add_attachments(
@@ -974,7 +980,7 @@ class ConfluenceDataCenter:
                     break  # non-conflict error — retrying won't help
             return self._handle_response(response, "Page updated successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error updating page: {e}")
+            logger.error(f"Error updating page: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -985,7 +991,7 @@ class ConfluenceDataCenter:
             ToolParameter(name="page_id", type=ParameterType.STRING, description="The parent page id", required=True),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Max child pages to return", required=False),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_child_pages(self, page_id: str, limit: Optional[int] = None) -> tuple[bool, str]:
         try:
@@ -1011,7 +1017,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps(result)
             return self._handle_response(response, "Child pages fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting child pages: {e}")
+            logger.error(f"Error getting child pages: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1021,7 +1027,7 @@ class ConfluenceDataCenter:
         parameters=[
             ToolParameter(name="page_id", type=ParameterType.STRING, description="Page id", required=True),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_page_versions(self, page_id: str) -> tuple[bool, str]:
         try:
@@ -1055,7 +1061,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps(result)
             return self._handle_response(response, "Page versions fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting page versions: {e}")
+            logger.error(f"Error getting page versions: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1075,7 +1081,7 @@ class ConfluenceDataCenter:
             attachment_record_ids_parameter(required=False),
             attachment_display_parameter(inline_note="In a comment, 'inline' lists the attached file names."),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def add_comment(
         self,
@@ -1119,7 +1125,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps({"message": "Comment added successfully", "data": entry})
             return self._handle_response(response, "Comment added successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error commenting on page: {e}")
+            logger.error(f"Error commenting on page: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1129,7 +1135,7 @@ class ConfluenceDataCenter:
         parameters=[
             ToolParameter(name="page_id", type=ParameterType.STRING, description="Page id", required=True),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_comments(self, page_id: str) -> tuple[bool, str]:
         try:
@@ -1170,7 +1176,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps(result)
             return self._handle_response(response, "Comments fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting comments: {e}")
+            logger.error(f"Error getting comments: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1248,7 +1254,7 @@ class ConfluenceDataCenter:
             ToolParameter(name="space_key", type=ParameterType.STRING, description="Space KEY to limit the search (optional)", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Max results", required=False),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template('Searching Confluence pages: "{title}"', "title"),
         result_summary=list_summary("results", _confluence_dc_page_label, "page"),
     )
@@ -1264,7 +1270,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps(payload)
             return self._handle_response(response, "Pages fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error searching pages: {e}")
+            logger.error(f"Error searching pages: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1279,7 +1285,7 @@ class ConfluenceDataCenter:
             ToolParameter(name="order_by", type=ParameterType.STRING, description="CQL ORDER BY clause, e.g. 'lastmodified desc' (optional)", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Max results (1-50). Default 25.", required=False),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda args: (
             f'Searching Confluence: "{args["query"]}"' if args.get("query") else "Searching Confluence content"
         ),
@@ -1322,7 +1328,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps(payload)
             return self._handle_response(response, "Content fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error searching content: {e}")
+            logger.error(f"Error searching content: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1333,7 +1339,7 @@ class ConfluenceDataCenter:
             ToolParameter(name="query", type=ParameterType.STRING, description="Display name, username, or userKey.", required=True),
             ToolParameter(name="max_results", type=ParameterType.INTEGER, description="Max users to return (1-50). Default 10.", required=False),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
         args_summary=args_template('Searching Confluence users: "{query}"', "query"),
         result_summary=list_summary("results", _confluence_dc_user_label, "user"),
     )
@@ -1345,6 +1351,13 @@ class ConfluenceDataCenter:
                     "guidance": "Provide a display name, username, or userKey.",
                 })
             query = query.strip()
+            # The search appends `*` to the term: a term of only wildcards becomes `user.fullname ~ "*"`, which
+            # matches every user, so this lookup would list the directory (as the Cloud action refuses too).
+            if not query.replace("*", "").replace("?", "").strip():
+                return False, json.dumps({
+                    "error": "Query must contain non-wildcard characters.",
+                    "guidance": "Pass a name fragment, username or userKey; the action adds its own wildcard.",
+                })
             exact = await self._resolve_user_exact(query)
             if exact is not None:
                 return exact
@@ -1378,5 +1391,5 @@ class ConfluenceDataCenter:
                 "data": {"results": users, "total": len(users)},
             })
         except Exception as e:
-            logger.error(f"Error searching users: {e}")
+            logger.error(f"Error searching users: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})

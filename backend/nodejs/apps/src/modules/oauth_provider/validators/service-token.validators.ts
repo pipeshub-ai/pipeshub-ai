@@ -18,6 +18,13 @@ export const createServiceTokenSchema = z.object({
       .min(1)
       .max(SERVICE_TOKEN_MAX_EXPIRY_DAYS)
       .optional(),
+    // Refused rather than dropped, so a caller never gets a wider token than it asked for.
+    knowledgeLimit: z
+      .undefined({
+        error:
+          'A service token sees everything its service account can; it cannot be limited to some of it.',
+      })
+      .optional(),
   }),
 });
 

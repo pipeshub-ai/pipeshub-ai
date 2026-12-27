@@ -15,7 +15,7 @@ BEGIN
   IF length(p_user_id) NOT BETWEEN 1 AND 200 THEN RAISE EXCEPTION 'user_by_user_id: p_user_id length must be 1..200' USING ERRCODE = '22023'; END IF;
   IF v_org IS NULL THEN RETURN; END IF;       -- no org (or someone else's): no rows, the same answer
   RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
-    WHERE n.org_id = v_org AND n.coll = 'users' AND n.doc->>'userId' = p_user_id
+    WHERE n.org_id = v_org AND n.coll = 'users' AND n.doc->>'userId' = p_user_id AND n.doc->>'orgId' = v_org
     LIMIT 1;
 END $fn$;
 REVOKE ALL ON FUNCTION graph.user_by_user_id(text) FROM PUBLIC;

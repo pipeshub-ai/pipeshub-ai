@@ -20,11 +20,13 @@ import type {
   IProjectAppliedFilters,
   IProjectKnowledgeScope,
 } from '../../../modules/projects/types/project.interfaces';
+import { assertExpected, sameSharing } from './expected';
 import type {
   NewProject,
   ProjectDto,
   ProjectListQuery,
   ProjectMemberInput,
+  ProjectMemberRole,
   ProjectPatch,
   ProjectRepository,
 } from './types';
@@ -53,6 +55,7 @@ interface Row {
   archived_by: string | null;
   is_deleted: boolean;
   deleted_by: string | null;
+  deleted_at: Date | null;
   last_activity_at: Date;
   metadata: Record<string, unknown> | null;
   version: number;
@@ -122,6 +125,7 @@ function dto(r: Row): ProjectDto {
     ['instructions', r.instructions],
     ['archivedBy', r.archived_by],
     ['deletedBy', r.deleted_by],
+    ['deletedAt', r.deleted_at ? r.deleted_at.getTime() : null],
     ['metadata', r.metadata],
   ];
   for (const [key, v] of optional) if (v !== null) o[key] = v;
@@ -277,11 +281,20 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     });
   }
 
-  async update(id: string, patch: ProjectPatch): Promise<ProjectDto | null> {
+  async update(
+    id: string,
+    patch: ProjectPatch,
+    expected?: ProjectPatch,
+  ): Promise<ProjectDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
     return inUnit(undefined, { write: true }, async (k) => {
       if (!(await lockLive(k, oid))) return null;
+      if (expected) {
+        // Read under the row lock, so nothing changes it before the write below.
+        const current = await load(k, oid);
+        if (current) assertExpected(current, expected);
+      }
       const p = new Params();
       const sets: string[] = [];
       for (const [key, v] of Object.entries(
@@ -359,10 +372,53 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     return inUnit(tx, { write: true }, async (k) => {
       if (!(await lockLive(k, oid))) return null;
       await k.query(
-        '/* pipeshub:content.project_mark_deleted */ UPDATE content.projects SET is_deleted = true, deleted_by = $3, updated_at = $4 WHERE org_id = $1 AND id = $2',
+        '/* pipeshub:content.project_mark_deleted */ UPDATE content.projects SET is_deleted = true, deleted_by = $3, updated_at = $4, deleted_at = $4 WHERE org_id = $1 AND id = $2',
         [k.orgId, oid, by, touchedAt()],
       );
       return load(k, oid);
+    });
+  }
+
+  async listPurgeable(
+    orgId: string,
+    deletedBefore: Date,
+    deletedSince: Date | null,
+    limit: number,
+    afterId?: string,
+  ): Promise<string[]> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ id: string }>(
+        `/* pipeshub:content.project_list_purgeable */ SELECT id FROM content.projects
+          WHERE org_id = $1 AND is_deleted AND deleted_at <= $2 AND ($3::timestamptz IS NULL OR deleted_at >= $3)
+          AND ($4::text IS NULL OR id::text > $4) ORDER BY id LIMIT $5`,
+        [k.orgId, deletedBefore, deletedSince, afterId ?? null, limit],
+      );
+      return rows.map((r) => r.id);
+    });
+  }
+
+  async dateUndatedDeletes(orgId: string, at: Date): Promise<number> {
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        '/* pipeshub:content.project_date_undated_deletes */ UPDATE content.projects SET deleted_at = $2 WHERE org_id = $1 AND is_deleted AND deleted_at IS NULL',
+        [k.orgId, at],
+      );
+      return rowCount ?? 0;
+    });
+  }
+
+  async purge(orgId: string, id: string): Promise<boolean> {
+    const oid = oidOf(id);
+    if (!oid) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        '/* pipeshub:content.project_purge */ DELETE FROM content.projects WHERE org_id = $1 AND id = $2 AND is_deleted',
+        [k.orgId, oid],
+      );
+      return (rowCount ?? 0) > 0;
     });
   }
 
@@ -370,12 +426,18 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     id: string,
     members: ProjectMemberInput[],
     addedBy: string,
+    opts: { onlyNew?: boolean; ownerUserId?: string; tx?: Tx } = {},
   ): Promise<ProjectDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
-    return inUnit(undefined, { write: true }, async (k) => {
+    return inUnit(opts.tx, { write: true }, async (k) => {
       const project = await lockLive(k, oid);
       if (!project) return null;
+      if (
+        opts.ownerUserId !== undefined &&
+        project.user_id !== oidOf(opts.ownerUserId)
+      )
+        return null;
       const by = oidOf(addedBy);
       let added = 0;
       for (const m of members) {
@@ -394,9 +456,18 @@ export class PgProjectRepository implements ProjectRepository, Importable {
         const { rows } = await k.query<{ inserted: boolean }>(
           `/* pipeshub:content.project_member_upsert */ INSERT INTO content.project_members (org_id, project_id, principal_type, principal_id, role, added_by, added_at, pos)
              VALUES ($1, $2::text, $3, $4::text, $5, $6::text, $7, (SELECT COALESCE(max(pos) + 1, 0) FROM content.project_members WHERE org_id = $1 AND project_id = $2::text))
-             ON CONFLICT (org_id, project_id, principal_type, principal_id) DO UPDATE SET role = EXCLUDED.role
+             ON CONFLICT (org_id, project_id, principal_type, principal_id) DO UPDATE SET role = EXCLUDED.role WHERE NOT $8::boolean
              RETURNING (xmax = 0) AS inserted`,
-          [k.orgId, oid, m.principalType, who, m.role, by, touchedAt()],
+          [
+            k.orgId,
+            oid,
+            m.principalType,
+            who,
+            m.role,
+            by,
+            touchedAt(),
+            opts.onlyNew ?? false,
+          ],
         );
         if (rows[0]?.inserted) added += 1;
       }
@@ -435,6 +506,25 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     });
   }
 
+  async listWithLinkedKb(
+    orgId: string,
+    onlyIds?: string[],
+  ): Promise<ProjectDto[]> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<Row>(
+        fill(
+          `/* pipeshub:content.project_linked */ SELECT @{COLUMNS} WHERE p.org_id = $1 AND NOT p.is_deleted AND p.linked_knowledge_base_id IS NOT NULL
+           AND ($2::text[] IS NULL OR p.id = ANY($2::text[]))
+           ORDER BY p.id`,
+          { COLUMNS },
+        ),
+        [k.orgId, onlyIds ?? null],
+      );
+      return rows.map(dto);
+    });
+  }
+
   async listWithLinkedKbForMember(
     orgId: string,
     userId: string,
@@ -456,16 +546,70 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     });
   }
 
-  async removeUserFromAll(orgId: string, userId: string): Promise<void> {
+  async removeUserFromAll(
+    orgId: string,
+    userId: string,
+    onRemoved?: (projectId: string) => void,
+    tx?: Tx,
+  ): Promise<string[]> {
     const me = oidOf(userId);
-    if (!me) return;
-    await inUnit(undefined, { write: true }, async (k) => {
+    if (!me) return [];
+    const ids = await inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
-      await k.query(
-        "/* pipeshub:content.project_remove_user */ DELETE FROM content.project_members WHERE org_id = $1 AND principal_type = 'user' AND principal_id = $2",
+      const { rows } = await k.query<{ project_id: string }>(
+        "/* pipeshub:content.project_remove_user */ DELETE FROM content.project_members WHERE org_id = $1 AND principal_type = 'user' AND principal_id = $2 RETURNING project_id",
         [k.orgId, me],
       );
+      return [...new Set(rows.map((r) => r.project_id))];
     });
+    for (const id of ids) onRemoved?.(id);
+    return ids;
+  }
+
+  readonly refusesAclVersions = true as const;
+
+  // This store keeps no access versions (only an extended access policy keeps them, and it runs on MongoDB). Refused,
+  // so a cached decision is never left keyed on a version that did not move.
+  bumpAclVersion(): Promise<void> {
+    return Promise.reject(
+      new Error('Access versions are not kept on this document store'),
+    );
+  }
+
+  async transferOwner(
+    orgId: string,
+    fromUserId: string,
+    toUserId: string,
+    onlyIds?: string[],
+    signal?: AbortSignal,
+    tx?: Tx,
+    onMemberDropped?: (projectId: string, role: ProjectMemberRole) => void,
+  ): Promise<string[]> {
+    const from = oidOf(fromUserId);
+    const to = oidOf(toUserId);
+    if (!from || !to) return [];
+    let dropped: { project_id: string; role: ProjectMemberRole }[] = [];
+    const moved = await inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      signal?.throwIfAborted();
+      const { rows } = await k.query<{ id: string }>(
+        '/* pipeshub:content.project_transfer_owner */ UPDATE content.projects SET user_id = $3, updated_at = $4 WHERE org_id = $1 AND user_id = $2 AND NOT is_deleted AND ($5::text[] IS NULL OR id = ANY($5::text[])) RETURNING id',
+        [k.orgId, from, to, new Date(), onlyIds ?? null],
+      );
+      const ids = rows.map((r) => r.id);
+      // Throwing here rolls the move back.
+      signal?.throwIfAborted();
+      if (ids.length > 0)
+        // The owner is implicit, never a member row.
+        ({ rows: dropped } = await k.query<(typeof dropped)[number]>(
+          "/* pipeshub:content.project_drop_new_owner_member */ DELETE FROM content.project_members WHERE org_id = $1 AND project_id = ANY($2::text[]) AND principal_type = 'user' AND principal_id = $3 RETURNING project_id, role",
+          [k.orgId, ids, to],
+        ));
+      return ids;
+    });
+    for (const { project_id, role } of dropped)
+      onMemberDropped?.(project_id, role);
+    return moved;
   }
 
   async listAccessibleIds(
@@ -554,10 +698,16 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     id: string,
     previousKbId: string | null,
     kbId: string,
+    sharedAs?: ProjectDto,
   ): Promise<ProjectDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
     return inUnit(undefined, { write: true }, async (k) => {
+      if (sharedAs) {
+        // Under the row lock a save and a member change take too.
+        const current = (await lockLive(k, oid)) ? await load(k, oid) : null;
+        if (!current || !sameSharing(current, sharedAs)) return null;
+      }
       const done = await k.query(
         `/* pipeshub:content.project_claim_kb */ UPDATE content.projects SET linked_knowledge_base_id = $4, updated_at = $5
           WHERE org_id = $1 AND id = $2 AND linked_knowledge_base_id IS NOT DISTINCT FROM $3::text`,
@@ -570,6 +720,61 @@ export class PgProjectRepository implements ProjectRepository, Importable {
         ],
       );
       return done.rowCount === 1 ? load(k, oid) : null;
+    });
+  }
+
+  async accessMark(id: string): Promise<string | null | undefined> {
+    const oid = oidOf(id);
+    if (!oid) return undefined;
+    return inUnit(undefined, { write: false }, async (k) => {
+      const { rows } = await k.query<{ access_mark: string | null }>(
+        '/* pipeshub:content.project_access_mark */ SELECT access_mark FROM content.projects WHERE org_id = $1 AND id = $2 AND NOT is_deleted',
+        [k.orgId, oid],
+      );
+      return rows[0]?.access_mark;
+    });
+  }
+
+  async moveAccessMark(
+    id: string,
+    from: string | null,
+    to: string,
+  ): Promise<boolean> {
+    const oid = oidOf(id);
+    if (!oid) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      const done = await k.query(
+        `/* pipeshub:content.project_move_access_mark */ UPDATE content.projects SET access_mark = $4
+          WHERE org_id = $1 AND id = $2 AND NOT is_deleted AND access_mark IS NOT DISTINCT FROM $3::text`,
+        [k.orgId, oid, from, to],
+      );
+      return done.rowCount === 1;
+    });
+  }
+
+  async listAccessToCheck(
+    orgId: string,
+    neverChecked: boolean,
+    limit: number,
+    afterId?: string,
+  ): Promise<Array<{ projectId: string; mark: string | null }>> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      const { rows } = await k.query<{
+        id: string;
+        access_mark: string | null;
+      }>(
+        `/* pipeshub:content.project_access_to_check */ SELECT id, access_mark FROM content.projects
+          WHERE org_id = $1 AND linked_knowledge_base_id IS NOT NULL AND NOT is_deleted AND access_mark IS DISTINCT FROM ''
+            AND (access_mark IS NULL) = $2::boolean AND (access_mark COLLATE "C" BETWEEN $5 AND 'wait;') IS NOT TRUE AND ($3::text IS NULL OR id > $3::text) ORDER BY id LIMIT $4`,
+        [
+          orgId,
+          neverChecked,
+          afterId ?? null,
+          limit,
+          `wait:${String(Date.now())}`,
+        ],
+      );
+      return rows.map((r) => ({ projectId: r.id, mark: r.access_mark }));
     });
   }
 }

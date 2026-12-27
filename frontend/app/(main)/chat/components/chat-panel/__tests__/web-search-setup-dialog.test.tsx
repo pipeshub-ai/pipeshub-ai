@@ -14,10 +14,10 @@ vi.mock('@/lib/store/user-store', () => ({
 
 import { WebSearchSetupDialog } from '../web-search-setup-dialog';
 
-function open(onOpenChange = vi.fn()) {
+function open(onOpenChange = vi.fn(), switchedOff = false) {
   render(
     <Theme>
-      <WebSearchSetupDialog open onOpenChange={onOpenChange} />
+      <WebSearchSetupDialog open onOpenChange={onOpenChange} switchedOff={switchedOff} />
     </Theme>,
   );
   return onOpenChange;
@@ -62,5 +62,28 @@ describe('WebSearchSetupDialog', () => {
 
     expect(router.push).not.toHaveBeenCalled();
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  describe('when an admin switched web search off', () => {
+    it('tells a member it is turned off, not that it was never set up', () => {
+      user.isAdmin = false;
+      open(vi.fn(), true);
+
+      expect(screen.getByText('Web search is turned off')).toBeTruthy();
+      expect(screen.queryByText(/hasn.t set up a web search provider/)).toBeNull();
+      expect(screen.queryByText(/Ask your admin to configure it/)).toBeNull();
+      expect(screen.getByRole('button', { name: 'Got it' })).toBeTruthy();
+    });
+
+    it('takes an admin to the web search settings to turn it back on', () => {
+      user.isAdmin = true;
+      const onOpenChange = open(vi.fn(), true);
+
+      expect(screen.queryByRole('button', { name: 'Set up web search' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Open web search settings' }));
+
+      expect(router.push).toHaveBeenCalledWith('/workspace/web-search');
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
   });
 });

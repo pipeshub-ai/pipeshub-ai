@@ -46,6 +46,7 @@ class FakeGraphProvider:
     """Implements only what the CodeGraph ops call."""
 
     def __init__(self, *, allow_user=USER, deny_records=(), file_roles=None, commits=None) -> None:
+        self.app_types = {CONN: "Local Repository", "conn-jira": "Jira"}
         self.allow_user = allow_user
         self.deny_records = set(deny_records)
         # `fileRole` per record, as `codeFiles` stores it; absent means source.
@@ -94,6 +95,23 @@ class FakeGraphProvider:
         self.record_groups = {"repo-1": {"_key": "repo-1", "orgId": ORG, "connectorId": CONN,
                                          "groupName": "acme/shop"}}
 
+    def add_text_file(self, record_id: str, path: str, *, virtual_record_id: str | None = None) -> None:
+        """A file the connector indexed as text: a record named by its path and no `codeFiles` node."""
+        self.records[record_id] = {
+            "_key": record_id, "orgId": ORG, "connectorId": CONN, "virtualRecordId": virtual_record_id or f"v-{record_id}",
+            "recordGroupId": "repo-1", "externalRecordId": path, "recordType": "FILE",
+            "connectorName": "LOCAL REPOSITORY", "indexingStatus": "COMPLETED",
+        }
+
+    async def get_record_by_external_id(self, connector_id, external_id, transaction=None, visibility=None, *, raise_on_error=False) -> object | None:
+        """As the providers do it: the connector's live record with this external id, or None."""
+        from types import SimpleNamespace
+
+        for doc in self.records.values():
+            if doc.get("connectorId") == connector_id and doc.get("externalRecordId") == external_id:
+                return SimpleNamespace(id=doc["_key"], org_id=doc["orgId"], record_type=SimpleNamespace(value=doc["recordType"]))
+        return None
+
     def commit_of(self, record_id: str) -> str | None:
         return self.commits.get(record_id, COMMIT)
 
@@ -104,6 +122,9 @@ class FakeGraphProvider:
              **({"fileRole": self.file_roles[record_id]} if record_id in self.file_roles else {})}
             for record_id, path in self.code_files.items()
         ]
+
+    async def get_sync_point(self, key, collection, transaction=None, *, raise_on_error=False) -> dict | None:
+        return None     # no scope marker: a path is looked up across the org
 
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None, raise_on_error=False) -> list[dict]:
         if collection == CODE_FILES:
@@ -142,16 +163,20 @@ class FakeGraphProvider:
                    and all(d.get(k) in vs for k, vs in (in_filters or {}).items()) for d in docs)
 
     async def get_document(self, document_key, collection, raise_on_error=False) -> dict | None:
+        if collection == "apps":            # the record's app, whose type the link rule reads
+            return {"_key": document_key, "type": self.app_types[document_key]} if document_key in self.app_types else None
         return self.records.get(document_key)
 
     async def get_documents_paginated(self, collection, skip=0, limit=50, filters=None,
                                       sort_field=None, transaction=None, *,
                                       raise_on_error=False, after_key=None,
                                       return_fields=None) -> list[dict]:
-        if collection != BLOCKS:
+        if collection not in (BLOCKS, RECORDS):
             return []
-        rows = sorted((d for d in self.blocks.values()
-                       if all(d.get(k) == v for k, v in (filters or {}).items())),
+        source = self.blocks if collection == BLOCKS else self.records
+        rows = sorted((d for d in source.values()
+                       if all(d.get(k) == v for k, v in (filters or {}).items())
+                       and (after_key is None or d["_key"] > after_key)),
                       key=lambda d: d["_key"])
         return rows[skip:skip + limit]
 

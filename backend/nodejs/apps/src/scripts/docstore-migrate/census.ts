@@ -67,6 +67,8 @@ export class Census {
 export interface Known {
   exact: Set<string>;
   prefixes: string[];
+  /** Paths around a mapped nested field (`policy` of `policy.mode`), known only while they hold an object. */
+  parents: Set<string>;
 }
 
 /** The paths a mapping accounts for. A `json` column covers everything beneath its path. */
@@ -79,15 +81,29 @@ export function knownPaths(m: CollectionMapping): Known {
     if (f.type === 'json') prefixes.push(p);
     if (f.type === 'text_array' || f.type === 'oid_array') exact.add(`${p}[]`);
   };
-  for (const f of m.fields) addField('', f);
+  for (const f of m.fields) {
+    if (f.spread && f.path === '') {
+      for (const k of f.spread) {
+        exact.add(k);
+        if (f.type === 'json') prefixes.push(k);
+      }
+      continue;
+    }
+    addField('', f);
+  }
   for (const c of m.children ?? []) {
     exact.add(c.path);
     exact.add(`${c.path}[]`);
     for (const f of c.fields) addField(`${c.path}[]`, f);
   }
   for (const d of m.dropped ?? []) prefixes.push(d.path);
+  for (const h of m.held ?? []) prefixes.push(h.path);
   for (const p of m.censusKnown ?? []) exact.add(p);
-  return { exact, prefixes };
+  const parents = new Set<string>();
+  for (const f of m.fields)
+    for (let at = f.path.indexOf('.'); at > 0; at = f.path.indexOf('.', at + 1))
+      parents.add(f.path.slice(0, at));
+  return { exact, prefixes, parents };
 }
 
 export const isKnown = (k: Known, path: string): boolean =>
@@ -109,7 +125,8 @@ export function judgeCensus(m: CollectionMapping, c: Census): CensusFinding[] {
   const known = knownPaths(m);
   const out: CensusFinding[] = [];
   for (const [path, st] of c.paths) {
-    if (!isKnown(known, path))
+    const onlyObjects = Object.keys(st.types).every((t) => t === 'object');
+    if (!isKnown(known, path) && !(known.parents.has(path) && onlyObjects))
       out.push({
         kind: 'unmapped_path',
         collection: m.collection,

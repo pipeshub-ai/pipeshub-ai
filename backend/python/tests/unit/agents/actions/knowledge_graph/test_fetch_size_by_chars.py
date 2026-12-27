@@ -35,16 +35,14 @@ from app.utils.render_budget import (
     fetch_size_by_chars_enabled,
     resolve_render_budget,
 )
+from tests.support.knowledge_fetch import fetch as _fetch
+from tests.support.knowledge_fetch import fetch_context as _context
+from tests.support.knowledge_fetch import outcome as _outcome
+from tests.support.knowledge_fetch import records_part as _records_part
+from tests.support.knowledge_fetch import shown as _shown
+from tests.support.knowledge_fetch import text_record as _text_record
 from tests.unit.agents.actions.knowledge_graph.fetch_scenarios import (
     fetch_scenarios_digest,
-)
-from tests.unit.agents.actions.knowledge_graph.test_fetch_sizing import (
-    _context,
-    _fetch,
-    _outcome,
-    _records_part,
-    _shown,
-    _text_record,
 )
 
 if TYPE_CHECKING:

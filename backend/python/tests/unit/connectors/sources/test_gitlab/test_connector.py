@@ -15,6 +15,7 @@ Covers:
 from __future__ import annotations
 
 from datetime import timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -117,9 +118,10 @@ class TestCreatorUserPermission:
         method = GitLabConnector.creator_user_permission
         fake_self = MagicMock()
         fake_self.creator_email = "creator@example.com"
+        fake_self._token_account_id = "42"
         result = method(fake_self)
         assert result is not None
-        assert result.email == "creator@example.com"
+        assert (result.email, result.external_id) == ("creator@example.com", "42")
 
     def test_returns_none_when_no_email(self) -> None:
         from app.connectors.sources.gitlab.connector import GitLabConnector
@@ -396,9 +398,8 @@ class TestResolveCreatorIdentity:
         c._is_auditor = False
         c._gitlab_user_id = None
 
-        creator_user = MagicMock()
-        creator_user.email = "creator@example.com"
-        c.data_entities_processor.get_user_by_user_id = AsyncMock(return_value=creator_user)
+        # The user whose credentials it runs with: authenticatedBy, else the creator.
+        c.authenticator_email = AsyncMock(return_value="creator@example.com")
 
         me = MagicMock()
         me.is_admin = True
@@ -411,6 +412,7 @@ class TestResolveCreatorIdentity:
         await GitLabConnector._resolve_creator_identity(c)
         assert c._is_admin is True
         assert c._gitlab_user_id == 42
+        assert c.creator_email == "creator@example.com"
 
     async def test_get_user_failure_logs_warning(self) -> None:
         """When get_user fails, warning is logged and flags remain False."""
@@ -422,7 +424,7 @@ class TestResolveCreatorIdentity:
         c._is_auditor = False
         c._gitlab_user_id = None
 
-        c.data_entities_processor.get_user_by_user_id = AsyncMock(return_value=None)
+        c.authenticator_email = AsyncMock(return_value=None)
 
         fail_res = MagicMock(success=False, data=None, error="forbidden")
         c.runtime.ds_call = AsyncMock(return_value=fail_res)
@@ -442,9 +444,52 @@ class TestResolveCreatorIdentity:
         c._is_auditor = False
         c._gitlab_user_id = None
 
-        c.data_entities_processor.get_user_by_user_id = AsyncMock(return_value=None)
+        c.authenticator_email = AsyncMock(return_value=None)
         c.runtime.ds_call = AsyncMock(side_effect=Exception("API error"))
 
         from app.connectors.sources.gitlab.connector import GitLabConnector
         await GitLabConnector._resolve_creator_identity(c)
         c.logger.warning.assert_called()
+
+
+class TestCreatorGrantFollowsTheAddressHolder:
+    async def test_after_a_handoff_the_creator_keeps_the_grant_made_to_the_tokens_account(self) -> None:
+        from app.connectors.sources.gitlab.connector import GitLabConnector
+        from tests.support.address_handoff import handed_over
+
+        fake_self = MagicMock(creator_email="creator@example.com", _token_account_id="42")
+        accounts = await handed_over("conn-gl", "creator@example.com", "41", "42")
+
+        grant = GitLabConnector.creator_user_permission(fake_self)
+
+        assert accounts.holds(grant.email, grant.external_id)
+
+    async def test_after_a_sign_in_as_another_account_the_grant_names_the_new_account(self) -> None:
+        """The connector stays cached across a sign-in: the creator grant and member stub follow the account this run's
+        token reads as, not the one read at init."""
+        from app.connectors.sources.gitlab.connector import GitLabConnector
+        from app.connectors.sources.gitlab.users import token_user_id_of
+
+        c = make_mock_connector()
+        c.creator_email = "creator@example.com"
+        c._gitlab_user_id = 41                       # read at init, for the earlier account
+        c.runtime.ds_call = AsyncMock(return_value=SimpleNamespace(
+            success=True, data=SimpleNamespace(email="creator@example.com", public_email=None, id=42)))
+
+        await GitLabConnector._read_token_account(c)
+
+        assert GitLabConnector.creator_user_permission(c).external_id == "42"
+        assert token_user_id_of(c) == 42
+        assert c._gitlab_user_id == 41  # the start-up id stays, so the token-id memory keeps it as a former one
+
+    async def test_an_unread_token_account_gives_a_creator_grant_naming_no_account(self) -> None:
+        from app.connectors.sources.gitlab.connector import GitLabConnector
+
+        c = make_mock_connector()
+        c.creator_email = "creator@example.com"
+        c._gitlab_user_id = 41
+        c.runtime.ds_call = AsyncMock(side_effect=RuntimeError("down"))
+
+        await GitLabConnector._read_token_account(c)
+
+        assert GitLabConnector.creator_user_permission(c).external_id is None

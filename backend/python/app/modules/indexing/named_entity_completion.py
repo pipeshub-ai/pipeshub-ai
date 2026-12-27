@@ -33,7 +33,7 @@ import os
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.core.org_context import for_org, system
 from app.modules.indexing.named_entity_persist_retry import (
     _BUSY,
@@ -58,6 +58,7 @@ from app.utils.concurrency import (
     MAX_CONCURRENT_INDEXING_LLM_CALLS,
     indexing_llm_slots_remaining,
 )
+from app.utils.error_class import log_failure
 from app.utils.worker_scaling import scaled
 
 if TYPE_CHECKING:
@@ -114,7 +115,7 @@ async def complete_named_entities(
         with for_org(str(org_id), job="named_entity_completion") if org_id else contextlib.nullcontext():
             attempts = int(row.get("attempts") or 0)
             if attempts > MAX_REEXTRACT_ATTEMPTS:
-                logger.error(
+                logger.warning(
                     "named_entity_completion: giving up on record %s after %d failures; "
                     "it is extracted again when next indexed", record_id, attempts,
                 )
@@ -138,8 +139,8 @@ async def complete_named_entities(
                 # Being indexed now (that write is newer), queued again by the sink, or
                 # already replaced by a newer write.
                 continue
-            if outcome == "extract_failed":
-                await _count_failure(graph_provider, logger, org_id, record_id, "extract_failed", attempts)
+            if outcome in ("extract_failed", "not_indexed"):
+                await _count_failure(graph_provider, logger, org_id, record_id, str(outcome), attempts)
                 continue
             if outcome == "written":
                 written += 1
@@ -169,6 +170,10 @@ async def _complete_one(
     record = await graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
     if not record or not is_live_record(record) or not record.get("virtualRecordId"):
         return "gone"
+    if record.get("indexingStatus") != ProgressStatus.COMPLETED.value:
+        # Replacing its copy (or failed doing so): its revision is the attempt's, not the served copy's. The job is counted as a failure, so
+        # it backs off and is given up after its attempts (the record is extracted when it is next indexed) instead of staying first in line.
+        return "not_indexed"
     try:
         blob = await sink.blob_storage.get_record_from_storage(record["virtualRecordId"], org_id or record.get("orgId"))
     except StorageDocumentNotFoundError:
@@ -284,8 +289,8 @@ async def run_named_entity_completion_loop(
                     logger.debug("named_entity_completion: another replica holds the lease")
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logger.exception("named_entity_completion: pass failed")
+            except Exception as e:
+                log_failure(logger, "named_entity_completion.pass_failed", e, include_error_text=False)
             await asyncio.sleep(interval)
     finally:
         if lock is not None:

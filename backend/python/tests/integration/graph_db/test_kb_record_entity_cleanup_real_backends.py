@@ -11,7 +11,7 @@ as reached:
 - a record in the trash, or a record of another org, does not;
 - the trash purge names the purged record's entities the same way.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_kb_record_entity_cleanup_real_backends.py -m integration
 
@@ -266,7 +266,8 @@ async def test_the_entity_points_of_the_unreached_go_and_the_rest_stay(env: _Env
 
 async def test_the_trash_purge_names_the_purged_records_entities(env: _Env) -> None:
     seeded = await _seed(env)
-    await env.graph.batch_upsert_nodes(
+    # a targeted update trashes the record: an upsert no longer changes a stored record's trash state
+    await env.graph.batch_update_nodes(
         [{"id": seeded.deleted, "isDeleted": True, "deletedAtTimestamp": 1}], collection=RECORDS,
     )
 

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.services.graph_db.postgres.kg import flush as flush_mod
+from app.services.graph_db.postgres.kg import model as model_mod
 from app.services.graph_db.postgres.kg import project as project_mod
 from app.services.graph_db.postgres.kg import restamp
 from app.services.graph_db.postgres.kg import stamp as stamp_mod
@@ -151,7 +152,7 @@ async def test_a_record_found_gone_after_the_locks_were_checked_is_taken_again_u
     """Between the check of the locks and the read of the graph the record can go, and another connector can write its key before its scope is deleted."""
     p, org = prov(pg_db), new_org()
     await world2(p, org)
-    real_lock, real_derive, wide, first = project_mod.lock_apps, project_mod.derive, [], [True]
+    real_lock, real_derive, wide, first = project_mod.lock_apps, model_mod.derive, [], [True]
 
     async def spying(tx: Tx, o: str, apps: set[str], *, org_wide: bool) -> None:
         wide.append(org_wide)
@@ -164,7 +165,7 @@ async def test_a_record_found_gone_after_the_locks_were_checked_is_taken_again_u
         return d
 
     monkeypatch.setattr(project_mod, "lock_apps", spying)
-    monkeypatch.setattr(project_mod, "derive", goes_once)
+    monkeypatch.setattr(model_mod, "derive", goes_once)                      # the projection derives through model.derive_off_loop
 
     async def unit(tx: Tx) -> None:
         await project_mod.project(tx, org, {("records", "x1")}, lock_for={"app2"}, expand_neighbours=False, stamps=False)

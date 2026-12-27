@@ -66,10 +66,33 @@ export function ThemeScript() {
   );
 }
 
+/**
+ * The open list of a native select (globals.css draws it as the house menu) is part of the page, so Escape or a press
+ * outside it would also reach the dialog it sits in and close that too. Both only close the list, as they do in Radix's
+ * own Select. An option has focus only while such a list is open.
+ */
+export function useSelectListKeepsDialogOpen() {
+  useEffect(() => {
+    const shield = (event: Event) => {
+      const option = document.activeElement;
+      if (!(option instanceof HTMLOptionElement)) return;
+      if (event instanceof KeyboardEvent ? event.key !== 'Escape' : option.closest('select')?.contains(event.target as Node)) return;
+      event.stopPropagation();
+    };
+    window.addEventListener('keydown', shield, true);
+    window.addEventListener('pointerdown', shield, true);
+    return () => {
+      window.removeEventListener('keydown', shield, true);
+      window.removeEventListener('pointerdown', shield, true);
+    };
+  }, []);
+}
+
 export function ThemeProvider({ children }: ThemeProviderProps) {
   const [mounted, setMounted] = useState(false);
   const [preference, setPreferenceState] = useState<ThemePreference>('system');
   const [appearance, setAppearance] = useState<Appearance>('light');
+  useSelectListKeepsDialogOpen();
 
   // After mount: read localStorage (blocking), resolve, and enable the real render.
   // This avoids hydration mismatch — SSG HTML always uses the safe defaults above,

@@ -15,22 +15,27 @@ from app.agents.actions.confluence.attachments import (
     CONFLUENCE_INLINE_NOTE,
     ConfluencePageAttachments,
 )
-from app.agents.actions.util.attachment_delivery import attachment_display_parameter, has_text
+from app.agents.actions.util.attachment_delivery import (
+    attachment_display_parameter,
+    has_text,
+)
 from app.agents.actions.util.attachments import attachment_record_ids_parameter
+from app.agents.actions.util.error_log import log_upstream_error
 from app.agents.actions.util.tool_summaries import (
     args_template,
     entity_summary,
     list_summary,
 )
 from app.config.constants.arangodb import Connectors
+from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
     OAuthScopeConfig,
 )
-from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
@@ -54,6 +59,7 @@ from app.sources.external.confluence.confluence import (
     ConfluenceDataSource,
     _escape_cql_literal,
 )
+from app.utils.error_class import error_text as _error_text
 
 logger = logging.getLogger(__name__)
 
@@ -415,7 +421,7 @@ def _confluence_user_label(user: dict[str, Any]) -> str:
 
 
 # Register Confluence toolset
-@ToolsetBuilder("Confluence")\
+@ToolsetBuilder("Confluence", provider=ToolProvider.CONNECTOR)\
     .in_group("Atlassian")\
     .with_description("Confluence integration for wiki pages, documentation, and knowledge management")\
     .with_category(ToolsetCategory.APP)\
@@ -548,7 +554,7 @@ class Confluence:
                     "data": data
                 })
             except Exception as e:
-                logger.error(f"Error parsing response: {e}")
+                logger.error(f"Error parsing response: {_error_text(e)}")
                 return True, json.dumps({
                     "message": success_message,
                     "data": {}
@@ -556,7 +562,7 @@ class Confluence:
         else:
             # Fix: response.text is a method, not a property - must call it
             error_text = response.text() if hasattr(response, 'text') else str(response)
-            logger.error(f"HTTP error {response.status}: {error_text}")
+            log_upstream_error(logger, "confluence", response.status, error_text, getattr(response, "headers", None))
             return False, json.dumps({
                 "error": f"HTTP {response.status}",
                 "details": error_text
@@ -618,7 +624,7 @@ class Confluence:
                     self._site_url = site_url
                     return self._site_url
         except Exception as e:
-            logger.warning("Could not get site URL: %s", e)
+            logger.warning("Could not get site URL: %s", _error_text(e))
 
         return None
 
@@ -673,7 +679,7 @@ class Confluence:
                             )
                             return str(numeric_id)
         except Exception as e:
-            logger.warning(f"Failed to resolve space identifier '{space_identifier}': {e}")
+            logger.warning(f"Failed to resolve space identifier '{space_identifier}': {_error_text(e)}")
 
         # Resolution failed — return original and let the API surface the error
         logger.warning(
@@ -792,7 +798,7 @@ class Confluence:
             attachment_record_ids_parameter(required=False),
             attachment_display_parameter(inline_note=CONFLUENCE_INLINE_NOTE),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template('Creating Confluence page "{page_title}"', "page_title"),
         result_summary=entity_summary(lambda e: f"Created page: {_confluence_page_label(e)}"),
     )
@@ -906,12 +912,12 @@ class Confluence:
                                 result_data["data"]["url"] = web_url
                             result = (result[0], json.dumps(result_data))
                 except Exception as e:
-                    logger.debug(f"Could not add URL to response: {e}")
+                    logger.debug(f"Could not add URL to response: {_error_text(e)}")
 
             return result
 
         except Exception as e:
-            logger.error(f"Error creating page: {e}")
+            logger.error(f"Error creating page: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @staticmethod
@@ -932,7 +938,7 @@ class Confluence:
                 if account_id and name:
                     mapping[account_id] = name
         except Exception as exc:
-            logger.debug("Mention harvest failed: %s", exc)
+            logger.debug("Mention harvest failed: %s", _error_text(exc))
         return mapping
 
     async def _bulk_resolve_users(self, account_ids: set[str]) -> dict[str, dict[str, str]]:
@@ -964,7 +970,7 @@ class Confluence:
                                 entry["email"] = email
                             resolved[aid] = entry
             except Exception as exc:
-                logger.warning("users-bulk chunk failed: %s", exc)
+                logger.warning("users-bulk chunk failed: %s", _error_text(exc))
         return resolved
 
     @tool(
@@ -1008,7 +1014,7 @@ class Confluence:
                 default=True,
             ),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching Confluence page {page_id}", "page_id"),
         result_summary=entity_summary(lambda e: f"Fetched page: {_confluence_page_label(e)}"),
     )
@@ -1199,7 +1205,7 @@ class Confluence:
             return True, json.dumps(response_body)
 
         except Exception as e:
-            logger.error("Error getting page content: %s", e)
+            logger.error("Error getting page content: %s", _error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1227,7 +1233,7 @@ class Confluence:
                 default=25,
             ),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Listing attachments on page {page_id}", "page_id"),
         result_summary=list_summary("results", lambda a: a.get("title") or a.get("id") or "?", "attachment"),
     )
@@ -1274,7 +1280,7 @@ class Confluence:
             })
 
         except Exception as e:
-            logger.error("Error listing page attachments: %s", e)
+            logger.error("Error listing page attachments: %s", _error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1294,7 +1300,7 @@ class Confluence:
                 required=True,
             ),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching attachment metadata {attachment_id}", "attachment_id"),
         result_summary=entity_summary(lambda e: f"Attachment: {e.get('title') or e.get('id') or '?'}"),
     )
@@ -1318,7 +1324,7 @@ class Confluence:
             })
 
         except Exception as e:
-            logger.error("Error fetching attachment metadata: %s", e)
+            logger.error("Error fetching attachment metadata: %s", _error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1335,7 +1341,7 @@ class Confluence:
             ToolParameter(name="page_id", type=ParameterType.STRING, description="Page ID that owns the attachment.", required=True),
             ToolParameter(name="attachment_id", type=ParameterType.STRING, description="Attachment ID (from list_page_attachments).", required=True),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="write")],
         args_summary=args_template("Downloading attachment {attachment_id}", "attachment_id"),
         result_summary=entity_summary(lambda e: f"Attachment artifact: {e.get('name') or e.get('artifact_id') or '?'}"),
     )
@@ -1384,7 +1390,7 @@ class Confluence:
                     })
                 chunks.append(chunk)
         except Exception as e:
-            logger.error("download_attachment: streaming failed: %s", e)
+            logger.error("download_attachment: streaming failed: %s", _error_text(e))
             return False, json.dumps({"error": f"Download failed: {e}"})
 
         content_bytes = b"".join(chunks)
@@ -1429,7 +1435,7 @@ class Confluence:
                 source_tool="confluence.download_attachment",
             )
         except Exception as e:
-            logger.error("download_attachment: registry.register failed: %s", e)
+            logger.error("download_attachment: registry.register failed: %s", _error_text(e))
             return False, json.dumps({"error": f"Failed to register artifact: {e}"})
 
         return True, json.dumps({
@@ -1461,7 +1467,7 @@ class Confluence:
             ToolParameter(name="sort_by", type=ParameterType.STRING, description="Optional v2-API sort. Allowed: 'id', 'title', 'created-date', 'modified-date'. Prefix with '-' for descending.", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Max pages per page of results (Confluence v2 caps at 250).", required=False),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Listing pages in Confluence space {space_id}", "space_id"),
         result_summary=list_summary("results", _confluence_page_label, "page"),
     )
@@ -1534,12 +1540,12 @@ class Confluence:
                                         page["url"] = f"{site_url}/wiki/spaces/{space_key}/pages/{page_id}"
                         result = (result[0], json.dumps(result_data))
                 except Exception as e:
-                    logger.debug(f"Could not add URLs to response: {e}")
+                    logger.debug(f"Could not add URLs to response: {_error_text(e)}")
 
             return result
 
         except Exception as e:
-            logger.error(f"Error getting pages: {e}")
+            logger.error(f"Error getting pages: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1554,7 +1560,7 @@ class Confluence:
             ToolParameter(name="page_id", type=ParameterType.STRING, description="Page ID", required=True),
             ToolParameter(name="new_title", type=ParameterType.STRING, description="New title", required=True),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def update_page_title(self, page_id: str, new_title: str) -> tuple[bool, str]:
         """Update the title of a page.
@@ -1580,7 +1586,7 @@ class Confluence:
             return self._handle_response(response, "Page title updated successfully")
 
         except Exception as e:
-            logger.error(f"Error updating page title: {e}")
+            logger.error(f"Error updating page title: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1599,7 +1605,7 @@ class Confluence:
             ToolParameter(name="sort_by", type=ParameterType.STRING, description="Optional v2-API sort. Allowed: 'id', 'title', 'created-date', 'modified-date'. Prefix with '-' for descending.", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Max child pages per page of results (Confluence v2 caps at 250).", required=False),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_child_pages(
         self,
@@ -1680,12 +1686,12 @@ class Confluence:
                                                 page["url"] = f"{site_url}/wiki/spaces/{space_key}/pages/{page_id}"
                                 result = (result[0], json.dumps(result_data))
                 except Exception as e:
-                    logger.debug(f"Could not add URLs to response: {e}")
+                    logger.debug(f"Could not add URLs to response: {_error_text(e)}")
 
             return result
 
         except Exception as e:
-            logger.error(f"Error getting child pages: {e}")
+            logger.error(f"Error getting child pages: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1715,7 +1721,7 @@ class Confluence:
             ToolParameter(name="labels", type=ParameterType.ARRAY, description="List of label names. Maps to CQL `label in (...)`.", required=False, items={"type": "string"}),
             ToolParameter(name="order_by", type=ParameterType.STRING, description="CQL ORDER BY clause, e.g. `'lastmodified desc'`. Set when the user asks for explicit ordering. Direction defaults to asc when omitted.", required=False),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template('Searching Confluence pages: "{title}"', "title"),
         result_summary=list_summary("results", _confluence_page_label, "page"),
     )
@@ -1846,7 +1852,7 @@ class Confluence:
                         if ft_response.status in (200, 201):
                             results = ft_response.json().get("results", [])
                     except Exception as _fe:
-                        logger.debug("Full-text fallback failed: %s", _fe)
+                        logger.debug("Full-text fallback failed: %s", _error_text(_fe))
 
             site_url = await self._get_site_url()
             base_url = f"{site_url}/wiki" if site_url else ""
@@ -1919,7 +1925,7 @@ class Confluence:
             return True, json.dumps(response_body)
 
         except Exception as e:
-            logger.error(f"Error searching pages: {e}")
+            logger.error(f"Error searching pages: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1955,7 +1961,7 @@ class Confluence:
             ToolParameter(name="labels", type=ParameterType.ARRAY, description="List of label names. Matches pages tagged with ANY of the given labels (CQL `label in (...)`).", required=False, items={"type": "string"}),
             ToolParameter(name="order_by", type=ParameterType.STRING, description="CQL ORDER BY clause. Examples: 'lastmodified desc', 'created desc', 'title asc'. Direction defaults to asc when omitted.", required=False),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda args: (
             f'Searching Confluence: "{args["query"]}"' if args.get("query") else "Searching Confluence content"
         ),
@@ -2161,7 +2167,7 @@ class Confluence:
             return True, json.dumps(response_body)
 
         except Exception as e:
-            logger.error(f"Error in search_content: {e}")
+            logger.error(f"Error in search_content: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -2190,7 +2196,7 @@ class Confluence:
             ToolParameter(name="query", type=ParameterType.STRING, description="Display name, email, or accountId.", required=True),
             ToolParameter(name="max_results", type=ParameterType.INTEGER, description="Max users to return (1-50). Default 10.", required=False, default=10),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
         args_summary=args_template('Searching Confluence users: "{query}"', "query"),
         result_summary=list_summary(("results",), _confluence_user_label, "user"),
     )
@@ -2378,7 +2384,7 @@ class Confluence:
             return True, json.dumps(body)
 
         except Exception as e:
-            logger.error(f"Error searching Confluence users: {e}")
+            logger.error(f"Error searching Confluence users: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -2394,7 +2400,7 @@ class Confluence:
             "known from conversation history."
         ),
         parameters=[],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda _args: "Fetching Confluence spaces",
         result_summary=list_summary("results", _confluence_space_label, "space"),
     )
@@ -2428,12 +2434,12 @@ class Confluence:
                                         space["url"] = f"{site_url}/wiki/spaces/{space_key}"
                         result = (result[0], json.dumps(result_data))
                 except Exception as e:
-                    logger.debug(f"Could not add URLs to response: {e}")
+                    logger.debug(f"Could not add URLs to response: {_error_text(e)}")
 
             return result
 
         except Exception as e:
-            logger.error(f"Error getting spaces: {e}")
+            logger.error(f"Error getting spaces: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -2447,7 +2453,7 @@ class Confluence:
         parameters=[
             ToolParameter(name="space_id", type=ParameterType.STRING, description="Space ID", required=True),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_space(self, space_id: str) -> tuple[bool, str]:
         """Get details of a specific space.
@@ -2482,12 +2488,12 @@ class Confluence:
                                 result_data["data"]["url"] = web_url
                             result = (result[0], json.dumps(result_data))
                 except Exception as e:
-                    logger.debug(f"Could not add URL to response: {e}")
+                    logger.debug(f"Could not add URL to response: {_error_text(e)}")
 
             return result
 
         except Exception as e:
-            logger.error(f"Error getting space: {e}")
+            logger.error(f"Error getting space: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -2508,7 +2514,7 @@ class Confluence:
             attachment_record_ids_parameter(required=False),
             attachment_display_parameter(inline_note=CONFLUENCE_INLINE_NOTE),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Updating Confluence page {page_id}", "page_id"),
         result_summary=entity_summary(lambda e: f"Updated page: {_confluence_page_label(e)}"),
     )
@@ -2555,7 +2561,7 @@ class Confluence:
             attachment_record_ids_parameter(required=True),
             attachment_display_parameter(inline_note=CONFLUENCE_INLINE_NOTE),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Attaching files to Confluence page {page_id}", "page_id"),
     )
     async def add_attachments(
@@ -2711,12 +2717,12 @@ class Confluence:
                                 result_data["data"]["url"] = web_url
                             result = (result[0], json.dumps(result_data))
                 except Exception as e:
-                    logger.debug(f"Could not add URL to response: {e}")
+                    logger.debug(f"Could not add URL to response: {_error_text(e)}")
 
             return result
 
         except Exception as e:
-            logger.error(f"Error updating page: {e}")
+            logger.error(f"Error updating page: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -2730,7 +2736,7 @@ class Confluence:
         parameters=[
             ToolParameter(name="page_id", type=ParameterType.STRING, description="The page ID", required=True),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_page_versions(self, page_id: str) -> tuple[bool, str]:
         """Get version history of a page.
@@ -2752,7 +2758,7 @@ class Confluence:
             return self._handle_response(response, "Page versions fetched successfully")
 
         except Exception as e:
-            logger.error(f"Error getting page versions: {e}")
+            logger.error(f"Error getting page versions: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -2776,7 +2782,7 @@ class Confluence:
             attachment_record_ids_parameter(required=False),
             attachment_display_parameter(inline_note="In a comment, 'inline' lists the attached file names."),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def comment_on_page(
         self,
@@ -2849,5 +2855,5 @@ class Confluence:
             return self._handle_response(response, "Comment added successfully")
 
         except Exception as e:
-            logger.error(f"Error adding comment: {e}")
+            logger.error(f"Error adding comment: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})

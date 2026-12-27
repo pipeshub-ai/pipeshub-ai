@@ -22,15 +22,17 @@ from app.api.routes.chatbot import (
 )
 from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes
 from app.models.entities import RecordType
+from app.modules.authz.chat_content_access import NoChatContentAccess
 from app.sandbox.artifact_upload import save_query_result_csv
 from app.services.artifact_registry import Actor, ArtifactRegistryService
 from app.services.artifact_registry.access import (
     AccessDeniedError,
     ArtifactNotFoundError,
 )
+from app.services.artifact_registry.models import ArtifactProvenance
 from app.services.artifact_registry.versioning import compute_content_hash
-from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.record_content import RecordAccessDeniedError, TieredRecordAuthorizer
+from tests.support.shared_chats import SharedChats
 
 from ..services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
@@ -39,6 +41,7 @@ OWNER = "user-owner"
 COLLEAGUE = "user-colleague"
 STRANGER = "user-stranger"
 CONVERSATION = "conv-1"
+RUN = "run-1"
 
 COLUMNS = ["id", "salary"]
 ROWS = [(1, 100), (2, 200)]
@@ -46,26 +49,27 @@ CSV = b"id,salary\r\n1,100\r\n2,200\r\n"
 
 
 class _Graph(FakeGraphProvider):
-    """The fake plus the full ACL query, which in production also covers KB/group
-    paths; here only direct user permission edges exist, which is what artifacts use."""
+    """The fake whose full ACL query follows the permission edges the code under test writes. In production that
+    query also covers KB/group paths; here only direct user permission edges exist, which is what artifacts use."""
 
-    async def check_record_access_with_details(self, user_id: str, org_id: str, record_id: str) -> dict | None:
-        user = await self.get_user_by_user_id(user_id)
-        if not user:
-            return None
-        record = await self.get_document(record_id, CollectionNames.RECORDS.value)
-        if record is not None and not is_live_record(record):
-            return None
-        edge = await self.get_edge(
-            from_id=user["_key"], from_collection=CollectionNames.USERS.value,
-            to_id=record_id, to_collection=CollectionNames.RECORDS.value,
-            collection=CollectionNames.PERMISSION.value,
-        )
-        return {"role": edge["role"]} if edge else None
+    def _user_with_key(self, key: str) -> str | None:
+        return next((user_id for user_id, user in self.users.items() if user["_key"] == key), None)
+
+    async def batch_create_edges(self, edges: list[dict], collection: str) -> bool:
+        await super().batch_create_edges(edges, collection)
+        if collection == CollectionNames.PERMISSION.value:
+            for edge in edges:
+                if (user_id := self._user_with_key(edge["from_id"])) is not None:
+                    self.access.grant(edge["to_id"], user=user_id, role=edge["role"])
+        return True
 
     async def batch_delete_edges(self, edges: list[dict], collection: str) -> bool:
         doomed = {(e["from_id"], e["to_id"]) for e in edges}
         self.edges[collection] = [e for e in self.edges[collection] if (e["from_id"], e["to_id"]) not in doomed]
+        if collection == CollectionNames.PERMISSION.value:
+            for key, record_id in doomed:
+                if (user_id := self._user_with_key(key)) is not None:
+                    self.access.revoke(record_id, user=user_id)
         return True
 
 
@@ -73,16 +77,21 @@ def _setup(*, signs_urls: bool = False) -> tuple[_Graph, FakeBlobStore, Artifact
     graph = _Graph()
     for user_id, key in ((OWNER, "ukey-owner"), (COLLEAGUE, "ukey-colleague"), (STRANGER, "ukey-stranger")):
         graph.add_user(user_id, key=key)
+        graph.access.user(user_id, ORG)
         graph.users[user_id]["orgId"] = ORG
     blob = FakeBlobStore(signs_urls=signs_urls)
-    return graph, blob, ArtifactRegistryService(graph, blob)
+    return graph, blob, ArtifactRegistryService(graph, blob, chat_access=NoChatContentAccess())
 
 
-async def _export(graph: _Graph, blob: FakeBlobStore, *, user_id: str | None = OWNER) -> dict[str, Any]:
+async def _export(
+    graph: _Graph, blob: FakeBlobStore, *, user_id: str | None = OWNER, run_id: str | None = RUN,
+    provenance: ArtifactProvenance | None = None,
+) -> dict[str, Any]:
     result = await save_query_result_csv(
         blob_store=blob, graph_provider=graph, org_id=ORG, user_id=user_id,
         conversation_id=CONVERSATION, columns=COLUMNS, rows=ROWS,
-        file_name="query_result_1.csv", source_tool="sql.execute_sql_query",
+        file_name="query_result_1.csv", source_tool="sql.execute_sql_query", run_id=run_id,
+        provenance=provenance,
     )
     assert result is not None and result["type"] == "artifacts"
     (entry,) = result["artifacts"]
@@ -113,6 +122,7 @@ class TestTheRecord:
         artifact = graph.nodes[CollectionNames.ARTIFACTS.value][record_id]
         assert (artifact["orgId"], artifact["conversationId"]) == (ORG, CONVERSATION)
         assert artifact["sourceTool"] == "sql.execute_sql_query"
+        assert artifact["runId"] == RUN
         assert artifact["contentHash"] == compute_content_hash(CSV)
 
         assert _permission_edges(graph, record_id) == {"ukey-owner": "OWNER"}
@@ -158,13 +168,23 @@ class TestWhoCanRead:
 
         assert url == f"https://app.example/api/v1/knowledgeBase/stream/record/{entry['recordId']}"
 
-    async def test_owner_on_cloud_storage_gets_a_signed_url(self) -> None:
+    async def test_the_only_version_opens_through_the_signed_in_link_on_cloud_storage_too(self) -> None:
         graph, blob, registry = _setup(signs_urls=True)
         entry = await _export(graph, blob)
 
         url = await registry.get_download_url(actor=Actor(org_id=ORG, user_id=OWNER), artifact_id=entry["recordId"])
 
-        assert url == f"https://blob.example/download/{entry['documentId']}"
+        assert url == f"https://app.example/api/v1/knowledgeBase/stream/record/{entry['recordId']}"
+
+    async def test_a_file_with_two_versions_opens_through_the_signed_in_link_on_cloud_storage_too(self) -> None:
+        graph, blob, registry = _setup(signs_urls=True)
+        entry = await _export(graph, blob)
+        owner = Actor(org_id=ORG, user_id=OWNER)
+        await registry.add_version(actor=owner, artifact_id=entry["recordId"], content=CSV + b"3,300\r\n")
+
+        url = await registry.get_download_url(actor=owner, artifact_id=entry["recordId"])
+
+        assert url == f"https://app.example/api/v1/knowledgeBase/stream/record/{entry['recordId']}"
 
     async def test_colleague_in_the_same_org_cannot_read_it(self) -> None:
         graph, blob, registry = _setup(signs_urls=True)
@@ -190,9 +210,11 @@ def _record_view(entry: dict[str, Any]) -> SimpleNamespace:
 
 
 class TestSharingTheConversation:
-    async def test_share_grants_reader_and_unshare_revokes_it(self) -> None:
+    async def test_share_grants_reader_and_unshare_revokes_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         graph, blob, registry = _setup()
-        entry = await _export(graph, blob)
+        chats = SharedChats(monkeypatch)
+        no_records = ArtifactProvenance(version=0, run_id=RUN, task_id="sql", source_record_ids=[])
+        entry = await _export(graph, blob, provenance=no_records)
         record_id = entry["recordId"]
         colleague = Actor(org_id=ORG, user_id=COLLEAGUE)
 
@@ -201,15 +223,33 @@ class TestSharingTheConversation:
 
         assert await _grant_reader_permissions(graph, ORG, OWNER, [COLLEAGUE], shared) == 1
         assert _permission_edges(graph, record_id) == {"ukey-owner": "OWNER", "ukey-colleague": "READER"}
+        chats.opens = {(ORG, COLLEAGUE, record_id)}
         await registry.get_download_url(actor=colleague, artifact_id=record_id)
-        await TieredRecordAuthorizer(graph).authorize(colleague, _record_view(entry))
+        await TieredRecordAuthorizer(graph, NoChatContentAccess()).authorize(colleague, _record_view(entry))
 
         with pytest.raises(AccessDeniedError):
             await registry.get_download_url(actor=Actor(org_id=ORG, user_id=STRANGER), artifact_id=record_id)
 
+        # Out of the chat, the grant it left opens nothing, before anything is revoked.
+        chats.opens = set()
+        with pytest.raises(AccessDeniedError):
+            await registry.get_download_url(actor=colleague, artifact_id=record_id)
+
         assert await _revoke_reader_permissions(graph, ORG, OWNER, [COLLEAGUE], shared) == 1
         with pytest.raises(AccessDeniedError):
             await registry.get_download_url(actor=colleague, artifact_id=record_id)
+
+    async def test_an_export_that_does_not_say_what_it_read_stays_with_its_owner(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        graph, blob, registry = _setup()
+        record_id = (await _export(graph, blob))["recordId"]
+        SharedChats(monkeypatch).opens = {(ORG, COLLEAGUE, record_id)}
+        assert await _grant_reader_permissions(graph, ORG, OWNER, [COLLEAGUE], [record_id]) == 1
+
+        with pytest.raises(AccessDeniedError):
+            await registry.get_download_url(actor=Actor(org_id=ORG, user_id=COLLEAGUE), artifact_id=record_id)
+        await registry.get_download_url(actor=Actor(org_id=ORG, user_id=OWNER), artifact_id=record_id)
 
     async def test_someone_who_does_not_own_it_cannot_share_it(self) -> None:
         graph, blob, _ = _setup()
@@ -253,9 +293,10 @@ class TestArtifactTools:
         assert (version.version, metadata.version) == (2, 2)
         assert blob.documents[entry["documentId"]]["content"] == revised
 
-    async def test_reader_cannot_add_a_version(self) -> None:
+    async def test_reader_cannot_add_a_version(self, monkeypatch: pytest.MonkeyPatch) -> None:
         graph, blob, registry = _setup()
         entry = await _export(graph, blob)
+        SharedChats(monkeypatch).opens = {(ORG, COLLEAGUE, entry["recordId"])}
         await _grant_reader_permissions(graph, ORG, OWNER, [COLLEAGUE], [entry["recordId"]])
 
         with pytest.raises(AccessDeniedError):

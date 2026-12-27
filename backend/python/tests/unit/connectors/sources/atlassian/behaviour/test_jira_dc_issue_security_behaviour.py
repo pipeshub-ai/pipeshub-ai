@@ -8,6 +8,7 @@ and every issue stored before levels were applied are read again from the checkp
 """
 
 import json
+from collections.abc import Iterator
 from typing import Any, Optional
 from unittest.mock import AsyncMock
 
@@ -21,15 +22,18 @@ from atlassian_behaviour_fakes import (
 from test_jira_dc_sync_behaviour import (
     API,
     EPIC_FIELD,
+    LICENSED,
     IssueSearch,
     JiraRecordsDb,
     attachment,
     make_connector,
     stub_site,
     ts,
+    user,
 )
 
 from app.config.constants.arangodb import AccessRule
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.sources.atlassian.jira_data_center.connector import (
     JiraDataCenterConnector,
 )
@@ -112,8 +116,11 @@ class SecuredSearch(IssueSearch):
 
 
 @pytest.fixture
-def jql_search() -> SecuredSearch:
-    return SecuredSearch()
+def jql_search() -> Iterator[SecuredSearch]:
+    search = SecuredSearch()
+    SEARCHES.append(search)
+    yield search
+    SEARCHES.remove(search)
 
 
 def sec_issue(
@@ -140,21 +147,127 @@ def sec_issue(
     return {"id": iid, "key": key, "fields": fields}
 
 
+# The people of the stub site: key -> (username, email). Jira lists only active users; "ghost" is none of them.
+PEOPLE = {"alice-key": ("alice", "alice@example.com"), "bob-key": ("bob", "bob@example.com"),
+          "carol-key": ("carol", "carol@example.com"), "dave-key": ("dave", None), "frank-key": ("frank", None)}
+SEARCHES: list["SecuredSearch"] = []  # the issue search of the running test, for the viewers route to read issues from
+
+
+def _answer(jira: AtlassianApiStub, path: str, **query: str) -> Any:  # noqa: ANN401
+    response = jira(httpx.Request("GET", f"https://jira.example.com{path}", params=query))
+    return response.json() if response.status_code == 200 else None
+
+
+def _group_keys(jira: AtlassianApiStub, name: str) -> set[str]:
+    keys: set[str] = set()
+    start = 0
+    while (page := _answer(jira, f"{API}/group/member", groupname=name, startAt=str(start))) is not None:
+        keys |= {m.get("key") for m in page.get("values") or []}
+        if page.get("isLast", True) or not page.get("values"):
+            break
+        start += len(page["values"])
+    return keys
+
+
+def _person(ref: object) -> str | None:
+    """The key of a person named by key or username."""
+    if not isinstance(ref, dict):
+        return None
+    key = ref.get("key") or next((k for k, (name, _) in PEOPLE.items() if name == ref.get("name")), None)
+    return key if key in PEOPLE else None
+
+
+def _issue_by_key(jira: AtlassianApiStub, key: str) -> dict[str, Any] | None:
+    for search in SEARCHES:
+        for issue in search.source.values():
+            if issue.get("key") == key:
+                return issue
+    for method, path, response in jira._routes:
+        if method == "GET" and path.startswith(f"{API}/issue/") and isinstance(response, dict) and response.get("key") == key:
+            return response
+    return None
+
+
+def _level_members(jira: AtlassianApiStub, holders: list[dict[str, Any]], fields: dict[str, Any]) -> set[str]:
+    """Who a level holds on an issue, as Jira expands its holders (users, groups, roles, the lead, issue roles)."""
+    keys: set[str] = set()
+    for h in holders:
+        kind, param = h.get("type"), h.get("parameter")
+        if kind == "user":
+            keys.add(_person({"key": param}) or _person({"name": param}) or "")
+        elif kind == "group":
+            keys |= _group_keys(jira, param)
+        elif kind == "projectRole":
+            for actor in (_answer(jira, f"{API}/project/ENG/role/{param}") or {}).get("actors") or []:
+                if actor.get("type") == "atlassian-group-role-actor":
+                    keys |= _group_keys(jira, actor.get("name"))
+                else:
+                    keys.add(_person(actor) or "")
+        elif kind == "projectLead":
+            keys.add(_person(((_answer(jira, f"{API}/project") or [{}])[0]).get("lead")) or "")
+        elif kind in ("reporter", "assignee"):
+            keys.add(_person(fields.get(kind)) or "")
+        elif kind == "applicationRole":
+            for role in _answer(jira, f"{API}/applicationrole") or []:
+                if not param or role.get("key") == param:
+                    for group in role.get("groups") or []:
+                        keys |= _group_keys(jira, group)
+        elif kind == "userCustomField":
+            value = fields.get(param)
+            keys |= {_person(v) or "" for v in (value if isinstance(value, list) else [value])}
+        elif kind == "groupCustomField":
+            value = fields.get(param)
+            for group in value if isinstance(value, list) else [value]:
+                if isinstance(group, dict):
+                    keys |= _group_keys(jira, group.get("name"))
+        elif kind == "anyone":
+            keys |= set(PEOPLE)
+    return keys & set(PEOPLE)
+
+
 def serve_scheme(
-    jira: AtlassianApiStub, levels: dict[str, list[dict[str, Any]]], scheme: str = SCHEME, *, members: object = None,
+    jira: AtlassianApiStub, levels: dict[str, list[dict[str, Any]]], scheme: str = SCHEME, *, viewers: object = None,
 ) -> None:
-    """The project's scheme and, unless ``members`` replaces it, the holders of each level."""
+    """The project's scheme and its levels, and, unless ``viewers`` replaces it, who may browse each issue
+    (``GET /user/permission/search``): the people its level holds, as Jira expands its holders (Data Center lists no
+    level's members). An issue with no level is not asked about."""
     jira.on("GET", f"{API}/project/ENG/issuesecuritylevelscheme", {
         "id": scheme, "name": "Scheme", "levels": [{"id": lid, "name": f"level {lid}"} for lid in levels],
     })
-    rows = [{"issueSecurityLevelId": lid, "holder": h} for lid, hs in levels.items() for h in hs]
-    jira.on("GET", f"{API}/issuesecurityschemes/{scheme}/members",
-            members if members is not None else {"values": rows, "isLast": True})
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        q = AtlassianApiStub.query(request)
+        issue = _issue_by_key(jira, q.get("issueKey", ""))
+        if issue is None or q.get("permissions") != "BROWSE_PROJECTS":
+            return json_response({"errorMessages": ["no such issue"]}, status=404)
+        fields = issue["fields"]
+        level = (fields.get("security") or {}).get("id")
+        keys = _level_members(jira, levels.get(level, []), fields) if level else set(PEOPLE)
+        wanted = (q.get("username") or "").lower()
+        rows = [{"key": k, "name": name, **({"emailAddress": email} if email else {}), "active": True}
+                for k, (name, email) in sorted(PEOPLE.items()) if k in keys and (not wanted or any(
+                    word.startswith(wanted) for word in [name, *(email or "").replace("@", " ").split()]))]
+        start, size = int(q.get("startAt", 0)), int(q.get("maxResults", 50))
+        return json_response(rows[start:min(start + size, 100)])
+
+    jira.on("GET", f"{API}/user/permission/search", viewers if viewers is not None else answer)
 
 
 def no_scheme(jira: AtlassianApiStub) -> None:
     jira.on("GET", f"{API}/project/ENG/issuesecuritylevelscheme",
             json_response({"errorMessages": ["The project has no issue security scheme."], "errors": {}}, status=404))
+
+
+def license_frank(jira: AtlassianApiStub) -> None:
+    """frank has Jira product access too: a member of jira-software-users like everyone on the stub site."""
+    real = next(r for m, path, r in jira._routes if (m, path) == ("GET", f"{API}/group/member"))
+
+    def members(request: httpx.Request) -> httpx.Response:
+        if AtlassianApiStub.query(request)["groupname"] == "jira-software-users":
+            return json_response({"values": [{"key": k} for k in (*LICENSED, "frank-key")], "isLast": True})
+        return real(request)
+
+    jira.on("GET", f"{API}/group/member", members)
 
 
 def readers(db: JiraRecordsDb, external_id: str) -> set[tuple[str, str]]:
@@ -166,7 +279,8 @@ def readers(db: JiraRecordsDb, external_id: str) -> set[tuple[str, str]]:
 
 
 def hidden_from_project(record: TicketRecord) -> bool:
-    return record.access_rule == AccessRule.RESTRICTED
+    """Closed, or read only by its own grants (a leveled issue granted to the users Jira lists, inheriting nothing)."""
+    return record.access_rule == AccessRule.RESTRICTED or record.inherit_permissions is False
 
 
 def store_open(connector: JiraDataCenterConnector, db: JiraRecordsDb, store: FakeCheckpointStore, *issues: dict) -> None:
@@ -218,15 +332,13 @@ class TestLevelHolders:
 
         assert not hidden_from_project(db.records["1"]) and readers(db, "1") == set()
         assert hidden_from_project(db.records["2"])
+        # Granted to exactly the people Jira lists as able to browse it, each by their own grant, inheriting nothing.
+        assert db.records["2"].inherit_permissions is False
         assert readers(db, "2") == {
-            ("USER", "alice@example.com"),            # a user holder by key, and the assignee
-            ("USER", "carol@example.com"),            # a user holder named by username only
-            ("GROUP", "devs"),
-            ("ROLE", "ENG_10002"),
-            ("ROLE", "ENG_projectLead"),
-            ("USER", "bob@example.com"),              # the reporter, and the user field
-            ("GROUP", "jira-software-users"),         # the application role, as its groups
-            ("GROUP", "ops"),                         # the group field
+            ("USER", "alice@example.com"),            # a user holder by key, the assignee, devs, the lead
+            ("USER", "carol@example.com"),            # a user holder named by username, devs, the role
+            ("USER", "bob@example.com"),              # the reporter, the user field, the application role
+            ("USER", "dave@example.com"),             # the application role's group
         }
 
     async def test_an_attachment_and_a_sub_task_of_a_secured_issue_follow_it(self, jira, db, store, jql_search) -> None:
@@ -245,10 +357,11 @@ class TestLevelHolders:
         assert file.parent_external_record_id == "2" and file.inherit_permissions
         assert db.record_permissions["attachment_200"] == []  # it takes its issue's readers, none of its own
         sub = db.records["3"]
-        assert sub.parent_external_record_id == "2" and hidden_from_project(sub)
+        # Its own viewers need not read its parent, so it is not filed under it.
+        assert sub.parent_external_record_id is None and hidden_from_project(sub)
         assert readers(db, "3") == {("USER", "alice@example.com")}
 
-    async def test_a_holder_who_cannot_browse_the_project_is_granted_but_the_project_still_gates_the_issue(
+    async def test_a_holder_outside_the_directory_is_not_granted_and_the_project_still_gates_the_issue(
         self, jira, db, store, jql_search,
     ) -> None:
         stub_site(jira, jql_search)
@@ -259,10 +372,10 @@ class TestLevelHolders:
 
         await connector.run_sync()
 
-        # The issue inherits the project, so a holder outside it reads nothing; the grant is still the holder's.
-        assert db.records["2"].inherit_permissions is True
+        # ghost is not an active user, so Jira lists no one: the issue is granted to no one and inherits nothing.
+        assert db.records["2"].inherit_permissions is False
         assert hidden_from_project(db.records["2"])
-        assert readers(db, "2") == {("USER", "ghost@example.com")}
+        assert readers(db, "2") == set()
 
 
 class TestUpgrade:
@@ -297,13 +410,14 @@ class TestUpgrade:
         assert readers(db, "2") == {("USER", "alice@example.com")}
         written = {r.external_record_id for batch in db.record_batches[batches_before:] for r in batch}
         assert written == {"2"}, "only the secured issue is written; the plain one is not touched"
-        assert set(json.loads(store.values_for("project_ENG")["security_levels"])) == {SECRET, TEAM}
+        assert json.loads(store.values_for("project_ENG")["security_levels"]) == {"*": "viewers"}
 
-        # It is a one-time read: the next sync with nothing changed writes nothing.
+        # Who may browse a leveled issue can change with no sign in Jira's API, so each sync reads the leveled issues
+        # again; the plain one is never touched.
         batches_after = len(db.record_batches)
         await sync(connector, jql_search, recent=[])
-        assert len(db.record_batches) == batches_after
-        assert not any("level" in q.lower() for q in jql_search.jql)
+        written = {r.external_record_id for batch in db.record_batches[batches_after:] for r in batch}
+        assert written == {"2"} and readers(db, "2") == {("USER", "alice@example.com")}
 
     async def test_a_project_with_no_scheme_is_not_read_again_on_upgrade(self, jira, db, store, jql_search) -> None:
         stub_site(jira, jql_search)  # the project has no scheme
@@ -339,14 +453,18 @@ class TestChangesAtSource:
         moved = sec_issue("2", "ENG-2", level=TEAM, updated=ts(3))
         jql_search.put(moved)
         await sync(connector, jql_search, recent=[moved])
-        assert readers(db, "2") == {("GROUP", "devs")}
+        assert readers(db, "2") == {("USER", "alice@example.com"), ("USER", "carol@example.com")}
 
         cleared = sec_issue("2", "ENG-2", updated=ts(4))
         jql_search.put(cleared)
         await sync(connector, jql_search, recent=[cleared])
         assert not hidden_from_project(db.records["2"]) and readers(db, "2") == set()
 
-    async def test_a_level_that_gains_a_holder_rereads_only_its_own_issues(self, jira, db, store, jql_search) -> None:
+    async def test_a_level_that_gains_a_holder_is_applied_by_the_next_sync_though_no_issue_changed(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """No documented route names a level's holders, so a holder added to a level shows nowhere: the next sync reads
+        every leveled issue's viewers again, and leaves the plain one alone."""
         stub_site(jira, jql_search)
         serve_scheme(jira, {SECRET: [ALICE], TEAM: [DEVS]})
         jql_search.put(
@@ -362,7 +480,7 @@ class TestChangesAtSource:
 
         assert readers(db, "2") == {("USER", "alice@example.com"), ("USER", "carol@example.com")}
         written = {r.external_record_id for batch in db.record_batches[batches_before:] for r in batch}
-        assert written == {"2"}
+        assert written == {"2", "3"}
 
     async def test_a_level_that_loses_its_last_holder_or_a_scheme_swap_reads_the_whole_project(
         self, jira, db, store, jql_search,
@@ -380,7 +498,7 @@ class TestChangesAtSource:
         jql_search.put(swapped)
         serve_scheme(jira, {"20001": [DEVS]}, scheme="20050")
         await sync(connector, jql_search, recent=[])
-        assert readers(db, "2") == {("GROUP", "devs")}
+        assert readers(db, "2") == {("USER", "alice@example.com"), ("USER", "carol@example.com")}
 
         # The scheme is taken off the project and the issue loses its level without a new `updated`.
         jql_search.put(sec_issue("2", "ENG-2"))
@@ -390,11 +508,14 @@ class TestChangesAtSource:
 
 
 class TestFailClosed:
-    async def test_a_server_that_does_not_list_level_holders_hides_secured_issues_and_says_so(
+    async def test_an_account_refused_the_viewers_hides_secured_issues_and_names_the_permission(
         self, jira, db, store, jql_search,
     ) -> None:
+        """GET /user/permission/search "can be accessed by users with ADMINISTER_PROJECT permission for the project or
+        global ADMIN or SYSADMIN rights" (403 otherwise): a leveled issue stays closed and the notice says what is missing.
+        The level-members route Data Center does not have is never asked."""
         stub_site(jira, jql_search)
-        serve_scheme(jira, {SECRET: [ALICE]}, members=json_response({"message": "Not Found"}, status=404))
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=json_response({"errorMessages": ["not admin"]}, status=403))
         jql_search.put(sec_issue("1", "ENG-1"), sec_issue("2", "ENG-2", level=SECRET))
         jql_search.recent = list(jql_search.source.values())
         connector, notes = await make_connector(db, store)
@@ -404,7 +525,183 @@ class TestFailClosed:
         assert hidden_from_project(db.records["2"]) and readers(db, "2") == set()
         assert not hidden_from_project(db.records["1"])
         warning = next(n for n in notes.sent if "issue security levels" in n["title"])
-        assert "does not list who holds" in warning["message"] and "ENG" in warning["message"]
+        assert "Administer Projects" in warning["message"] and "ENG" in warning["message"]
+        assert "does not list who holds" not in warning["message"]
+        assert not jira.calls("GET", f"{API}/issuesecurityschemes/{SCHEME}/members")
+
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_a_viewers_read_refused_closes_the_issue_until_one_passes(
+        self, jira, db, store, jql_search, status,
+    ) -> None:
+        """Who may browse the issue is not known and a retry will not tell: no one keeps it (fail closed), and the next
+        sync that reads it opens it to its viewers again, though the issue did not change."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [ALICE]})
+        secured = sec_issue("2", "ENG-2", level=SECRET)
+        jql_search.put(secured)
+        connector, notes = await make_connector(db, store)
+        await sync(connector, jql_search, recent=[secured])
+        assert readers(db, "2") == {("USER", "alice@example.com")}
+
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=json_response({"message": "no"}, status=status))
+        await sync(connector, jql_search, recent=[])
+        assert hidden_from_project(db.records["2"]) and readers(db, "2") == set()
+        assert db.records["2"].access_rule == AccessRule.RESTRICTED
+        notices = [n for n in notes.sent if "issue security levels" in n["title"]]
+        assert bool(notices) is (status == 403)
+
+        serve_scheme(jira, {SECRET: [ALICE]})
+        await sync(connector, jql_search, recent=[])
+        assert readers(db, "2") == {("USER", "alice@example.com")}
+
+    @pytest.mark.parametrize("failure", ["503", "429", "timeout"])
+    async def test_a_viewers_read_that_fails_for_now_keeps_an_unchanged_issue_as_stored(
+        self, jira, db, store, jql_search, failure,
+    ) -> None:
+        """A 5xx, a 429 after the retries, or no answer may pass on the next sync: a stored issue Jira did not change
+        keeps its stored rule and grants (a failed read keeps what is stored). An issue Jira changed may have a new
+        level, and a new one has nothing stored: both stay closed until a read passes."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [ALICE]})
+        secured, edited = sec_issue("2", "ENG-2", level=SECRET), sec_issue("3", "ENG-3", level=SECRET)
+        jql_search.put(secured, edited)
+        connector, notes = await make_connector(db, store)
+        await sync(connector, jql_search, recent=[secured, edited])
+        assert readers(db, "2") == readers(db, "3") == {("USER", "alice@example.com")}
+        stored_rule = db.records["2"].access_rule
+
+        def timeout(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        viewers = timeout if failure == "timeout" else json_response({"message": "busy"}, status=int(failure))
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=viewers)
+        edited, new = sec_issue("3", "ENG-3", level=SECRET, updated=ts(2)), sec_issue("4", "ENG-4", level=SECRET, updated=ts(2))
+        jql_search.put(edited, new)
+        await sync(connector, jql_search, recent=[edited, new])
+        assert db.records["2"].access_rule == stored_rule and readers(db, "2") == {("USER", "alice@example.com")}
+        for changed in ("3", "4"):
+            assert db.records[changed].access_rule == AccessRule.RESTRICTED and readers(db, changed) == set()
+        assert not [n for n in notes.sent if "issue security levels" in n["title"]]
+
+        serve_scheme(jira, {SECRET: [ALICE]})
+        await sync(connector, jql_search, recent=[])
+        assert all(readers(db, i) == {("USER", "alice@example.com")} for i in ("2", "3", "4"))
+
+    @pytest.mark.parametrize("signed_in", [False, True])
+    async def test_a_viewers_read_answered_401_stops_a_dead_sign_in_and_keeps_the_issue_as_stored(
+        self, jira, db, store, jql_search, signed_in,
+    ) -> None:
+        """Data Center answers 401 both for a dead sign-in and for a permission the account lacks. A sign-in revoked
+        mid-sync stops the run and keeps a stored, unchanged issue as stored; with the sign-in confirmed the 401 is a
+        permission: the issues close and the notice names it, as on a 403. The sign-in is not asked per issue."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [ALICE]})
+        secured, other = sec_issue("2", "ENG-2", level=SECRET), sec_issue("3", "ENG-3", level=SECRET)
+        jql_search.put(secured, other)
+        connector, notes = await make_connector(db, store)
+        await sync(connector, jql_search, recent=[secured, other])
+        assert readers(db, "2") == {("USER", "alice@example.com")}
+        stored_rule = db.records["2"].access_rule
+
+        revoked: list[bool] = []
+        checks_after: list[bool] = []
+
+        def viewers(request: httpx.Request) -> httpx.Response:
+            revoked.append(True)  # the token is revoked from this read on
+            return json_response({"errorMessages": ["denied"]}, status=401)
+
+        def myself(request: httpx.Request) -> httpx.Response:
+            if revoked:
+                checks_after.append(True)
+            if revoked and not signed_in:
+                return json_response({"errorMessages": ["expired"]}, status=401)
+            return json_response({"key": "carol-key", "name": "carol", "emailAddress": "carol@example.com"})
+
+        jira.on("GET", f"{API}/myself", myself)
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=viewers)
+        if signed_in:
+            await sync(connector, jql_search, recent=[])
+            for issue in ("2", "3"):
+                assert db.records[issue].access_rule == AccessRule.RESTRICTED and readers(db, issue) == set()
+            warning = next((n for n in notes.sent if "issue security levels" in n["title"]), None)
+            assert warning is not None and "Administer Projects" in warning["message"] and "ENG" in warning["message"]
+            # Asked at the first 401 and once more before the batch an issue closed on the kept answer is written.
+            assert len(revoked) == 2 and len(checks_after) == 2
+            return
+        with pytest.raises(ReconnectRequiredError):
+            await sync(connector, jql_search, recent=[])
+        assert db.records["2"].access_rule == stored_rule and readers(db, "2") == {("USER", "alice@example.com")}
+        assert any("reconnected" in n["title"] for n in notes.sent)
+
+    async def test_a_sign_in_check_that_cannot_tell_is_asked_again_at_the_next_401(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """Only a confirmed sign-in is kept for the run: one check that could not tell keeps that issue as stored, and the
+        next viewers 401 asks again; confirmed, that issue closes and the notice names the permission."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [ALICE]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET), sec_issue("3", "ENG-3", level=SECRET))
+        connector, notes = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+
+        checks: list[int] = []
+
+        def myself(request: httpx.Request) -> httpx.Response:
+            if not reads:
+                return json_response({"key": "carol-key", "name": "carol", "emailAddress": "carol@example.com"})
+            checks.append(1)  # the first check after a viewers 401 cannot tell; the next confirms
+            if len(checks) == 1:
+                return json_response({"errorMessages": ["busy"]}, status=503)
+            return json_response({"key": "carol-key", "name": "carol", "emailAddress": "carol@example.com"})
+
+        reads: list[int] = []
+
+        def viewers(request: httpx.Request) -> httpx.Response:
+            reads.append(1)
+            return json_response({"errorMessages": ["denied"]}, status=401)
+
+        jira.on("GET", f"{API}/myself", myself)
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=viewers)
+        await sync(connector, jql_search, recent=[])
+
+        assert len(reads) == 2 and len(checks) == 2
+        kept = [i for i in ("2", "3") if readers(db, i) == {("USER", "alice@example.com")}]
+        closed = [i for i in ("2", "3") if db.records[i].access_rule == AccessRule.RESTRICTED and readers(db, i) == set()]
+        assert len(kept) == 1 and len(closed) == 1
+        assert any("issue security levels" in n["title"] for n in notes.sent)
+
+    async def test_a_batch_closed_on_the_kept_sign_in_is_not_written_once_the_sign_in_dies(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """An issue closed on a 401 read with the kept, confirmed sign-in: before its batch is written the sign-in is asked
+        again, and a token revoked meanwhile stops the run with nothing of that batch written."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [ALICE]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET), sec_issue("3", "ENG-3", level=SECRET))
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+
+        checks: list[int] = []
+        reads: list[int] = []
+
+        def myself(request: httpx.Request) -> httpx.Response:
+            if reads:
+                checks.append(1)
+            if len(checks) > 1:  # confirmed at the first viewers 401, revoked right after
+                return json_response({"errorMessages": ["expired"]}, status=401)
+            return json_response({"key": "carol-key", "name": "carol", "emailAddress": "carol@example.com"})
+
+        def viewers(request: httpx.Request) -> httpx.Response:
+            reads.append(1)
+            return json_response({"errorMessages": ["denied"]}, status=401)
+
+        jira.on("GET", f"{API}/myself", myself)
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=viewers)
+        with pytest.raises(ReconnectRequiredError):
+            await sync(connector, jql_search, recent=[])
+
+        for issue in ("2", "3"):
+            assert readers(db, issue) == {("USER", "alice@example.com")}, f"ENG-{issue} keeps its stored readers"
 
     async def test_an_account_refused_the_scheme_hides_secured_issues_and_names_the_permission(
         self, jira, db, store, jql_search,
@@ -421,42 +718,6 @@ class TestFailClosed:
         assert hidden_from_project(db.records["2"]) and not hidden_from_project(db.records["1"])
         warning = next(n for n in notes.sent if "issue security levels" in n["title"])
         assert "Administer Jira" in warning["message"] and "hidden from everyone" in warning["message"]
-
-    async def test_an_issue_changed_while_its_level_cannot_be_read_is_closed_and_retried_from_a_marker_saved_first(
-        self, jira, db, store, jql_search,
-    ) -> None:
-        stub_site(jira, jql_search)
-        serve_scheme(jira, {SECRET: [ALICE]})
-        first = sec_issue("2", "ENG-2", level=SECRET, updated=ts(1))
-        jql_search.put(first)
-        connector, _ = await make_connector(db, store)
-        await sync(connector, jql_search, recent=[first])
-        assert readers(db, "2") == {("USER", "alice@example.com")}
-
-        seen_by_search: list[str] = []
-        jira.on("GET", f"{API}/issuesecurityschemes/{SCHEME}/members", json_response({"errorMessages": ["busy"]}, status=503))
-        changed = sec_issue("2", "ENG-2", level=SECRET, updated=ts(2))
-        jql_search.put(changed)
-        original = jql_search.__call__
-
-        def spy(request: httpx.Request) -> httpx.Response:
-            seen_by_search.append(store.values_for("project_ENG").get("security_levels", ""))
-            return original(request)
-
-        jira.on("POST", f"{API}/search", spy)
-        await sync(connector, jql_search, recent=[changed])
-
-        assert "retry" in seen_by_search[0], "the marker is saved before the first page is read"
-        # Jira changed the issue, so it may have another level now: the old level's holders must not keep it.
-        assert hidden_from_project(db.records["2"])
-        assert readers(db, "2") == set()
-
-        jira.on("POST", f"{API}/search", jql_search)
-        serve_scheme(jira, {SECRET: [ALICE, CAROL_BY_NAME]})
-        await sync(connector, jql_search, recent=[])
-        assert readers(db, "2") == {("USER", "alice@example.com"), ("USER", "carol@example.com")}
-        assert "*" not in json.loads(store.values_for("project_ENG")["security_levels"])
-
 
     async def test_issues_stored_open_are_closed_once_when_the_scheme_cannot_be_read(
         self, jira, db, store, jql_search,
@@ -499,74 +760,21 @@ class TestUpgradeWhileTheLevelsCannotBeRead:
         store_open(connector, db, store, plain, secured)
         return connector, notes
 
-    async def test_a_transient_failure_reading_the_holders_hides_the_stored_leveled_issues_until_it_passes(
+    async def test_a_transient_failure_reading_the_viewers_hides_the_stored_leveled_issues_until_it_passes(
         self, jira, db, store, jql_search,
     ) -> None:
         connector, notes = await self._stored(jira, db, store, jql_search)
-        serve_scheme(jira, {SECRET: [ALICE]}, members=json_response({"errorMessages": ["busy"]}, status=503))
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=json_response({"errorMessages": ["busy"]}, status=503))
 
         await sync(connector, jql_search, recent=[])
 
         assert hidden_from_project(db.records["2"]) and readers(db, "2") == set()
         assert not hidden_from_project(db.records["1"])
-        assert "hidden from everyone" in next(n for n in notes.sent if "issue security levels" in n["title"])["message"]
-        assert json.loads(store.values_for("project_ENG")["security_levels"]) == {"*": "held"}
-        batches = len(db.record_batches)
-        searches = len(jql_search.jql)
-        notices = len(notes.sent)
-        await sync(connector, jql_search, recent=[])
-        assert len(db.record_batches) == batches, "a read that keeps failing does not repeat the pass"
-        assert len(jql_search.jql) == 1 and searches > 1, "and does not walk the project again"
-        assert json.loads(store.values_for("project_ENG")["security_levels"]) == {"*": "held"}
-        again = [n for n in notes.sent[notices:] if "issue security levels" in n["title"]]
-        assert "hidden from everyone" in again[0]["message"] and "keep the access" not in again[0]["message"]
+        assert json.loads(store.values_for("project_ENG")["security_levels"]) == {"*": "viewers"}
 
         serve_scheme(jira, {SECRET: [ALICE]})
         await sync(connector, jql_search, recent=[])
         assert readers(db, "2") == {("USER", "alice@example.com")}
-        assert SECRET in json.loads(store.values_for("project_ENG")["security_levels"])
-
-    async def test_an_issue_that_fails_to_build_in_the_closing_pass_is_closed_by_the_next_sync(
-        self, jira, db, store, jql_search,
-    ) -> None:
-        connector, _ = await self._stored(jira, db, store, jql_search)
-        serve_scheme(jira, {SECRET: [ALICE]}, members=json_response({"errorMessages": ["busy"]}, status=503))
-        real = connector._extract_issue_data_with_parent
-        failing = {"on": True}
-
-        async def extract(issue: dict, users: dict) -> dict:
-            if failing["on"] and issue["id"] == "2":
-                raise RuntimeError("cannot build")
-            return await real(issue, users)
-
-        connector._extract_issue_data_with_parent = extract
-
-        await sync(connector, jql_search, recent=[])
-
-        assert not hidden_from_project(db.records["2"]), "it stayed open"
-        assert json.loads(store.values_for("project_ENG")["security_levels"]) == {"*": "retry"}, "not marked done"
-
-        failing["on"] = False
-        await sync(connector, jql_search, recent=[])
-        assert hidden_from_project(db.records["2"]) and readers(db, "2") == set()
-        assert json.loads(store.values_for("project_ENG")["security_levels"]) == {"*": "held"}
-
-    async def test_a_level_naming_application_roles_that_cannot_be_read_is_hidden_until_they_can(
-        self, jira, db, store, jql_search,
-    ) -> None:
-        connector, _ = await self._stored(jira, db, store, jql_search)
-        serve_scheme(jira, {SECRET: [holder("applicationRole", parameter="jira-software")]})
-        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["unauthorized"]}, status=401))
-
-        await sync(connector, jql_search, recent=[])
-
-        assert hidden_from_project(db.records["2"]) and readers(db, "2") == set()
-        assert not hidden_from_project(db.records["1"])
-
-        jira.on("GET", f"{API}/applicationrole", json_response([{"key": "jira-software", "groups": ["jira-software-users"]}]))
-        await sync(connector, jql_search, recent=[])
-        assert readers(db, "2") == {("GROUP", "jira-software-users")}
-
 
 class TestAnUnclearNotFoundOnTheSchemeRoute:
     """A 404 that does not say the project has no scheme (a proxy, a missing route, an HTML page) is unknown:
@@ -593,7 +801,7 @@ class TestAnUnclearNotFoundOnTheSchemeRoute:
         await sync(connector, jql_search, recent=[])
 
         assert readers(db, "2") == {("USER", "alice@example.com")} and hidden_from_project(db.records["2"])
-        assert json.loads(store.values_for("project_ENG")["security_levels"]) == {**json.loads(digests), "*": "retry"}
+        assert store.values_for("project_ENG")["security_levels"] == digests, "the viewer grants are kept"
         message = next(n for n in notes.sent if "issue security levels" in n["title"])["message"]
         assert "keep the access they had" in message and "not-found" in message
 
@@ -652,10 +860,10 @@ class TestHierarchy:
 
         await sync(connector, jql_search, recent=list(jql_search.source.values()))
 
-        # Everyone who reads the open story may not read the epic, so it hangs off the project; the
-        # story in the epic's level (one holder on every issue) stays under the epic.
+        # Everyone who reads the open story may not read the epic, so it hangs off the project; so does the story in
+        # the epic's level, whose viewers Jira lists one issue at a time and need not read the epic.
         assert db.records["6"].parent_external_record_id is None and not hidden_from_project(db.records["6"])
-        assert db.records["7"].parent_external_record_id == "5"
+        assert db.records["7"].parent_external_record_id is None and hidden_from_project(db.records["7"])
 
 
     async def test_stories_leave_an_epic_that_gains_a_level_and_return_when_it_loses_it(
@@ -682,9 +890,11 @@ class TestHierarchy:
         await sync(connector, jql_search, recent=[open_again])
         assert db.records["6"].parent_external_record_id == "5"
 
-    async def test_an_epic_changed_with_no_level_before_or_after_does_not_read_its_stories_again(
+    async def test_an_epic_changed_with_no_level_before_or_after_reads_its_stories_again_and_they_stay(
         self, jira, db, store, jql_search,
     ) -> None:
+        """A leveled issue granted to its viewers is stored OPEN, as one with no level is, so whether a changed epic had a
+        level is not known: its stories are read again, and stay filed under it."""
         stub_site(jira, jql_search)
         serve_scheme(jira, {SECRET: [ALICE]})
         jira.on("GET", f"{API}/issue/ENG-5", {"id": "5", "key": "ENG-5"})
@@ -699,8 +909,10 @@ class TestHierarchy:
         batches = len(db.record_batches)
         await sync(connector, jql_search, recent=[commented])
 
-        assert not any("parent in" in q or "cf[" in q for q in jql_search.jql)
-        assert {r.external_record_id for b in db.record_batches[batches:] for r in b} == {"5"}
+        assert any("cf[" in q for q in jql_search.jql)
+        written = {r.external_record_id for b in db.record_batches[batches:] for r in b}
+        assert "6" in written and written <= {"5", "6"}
+        assert db.records["6"].parent_external_record_id == "5" and not hidden_from_project(db.records["6"])
 
         leveled = sec_issue("5", "ENG-5", kind="Epic", level=SECRET, updated=ts(3))
         jql_search.put(leveled)
@@ -730,31 +942,6 @@ class TestHierarchy:
         jql_search.refuse_children, jql_search.fail_plain_from = False, None
         await sync(connector, jql_search, recent=[])
         assert hidden_from_project(db.records["3"]) and readers(db, "3") == {("USER", "alice@example.com")}
-        assert json.loads(store.values_for("project_ENG")["child_parents"]) == {}
-
-    async def test_a_refused_children_jql_in_a_levels_pass_reads_the_project_before_the_digests_are_saved(
-        self, jira, db, store, jql_search,
-    ) -> None:
-        stub_site(jira, jql_search)
-        serve_scheme(jira, {SECRET: [ALICE]})
-        epic, child = sec_issue("5", "ENG-5", kind="Epic", level=SECRET), sec_issue("6", "ENG-6", kind="Sub-task", parent="5", level=SECRET)
-        jql_search.put(epic, child)
-        connector, _ = await make_connector(db, store)
-        await sync(connector, jql_search, recent=[epic, child])
-        before = store.values_for("project_ENG")["security_levels"]
-
-        serve_scheme(jira, {SECRET: [ALICE, CAROL_BY_NAME]})  # no issue's `updated` moves
-        jql_search.refuse_children = True
-        jql_search.fail_plain_from = 2  # the levels pass is the first read of every stored issue; the fallback the second
-        await sync(connector, jql_search, recent=[])
-
-        assert store.values_for("project_ENG")["security_levels"] == before, "not saved before the fallback has read"
-        assert "5" in json.loads(store.values_for("project_ENG")["child_parents"])
-
-        jql_search.refuse_children, jql_search.fail_plain_from = False, None
-        await sync(connector, jql_search, recent=[])
-        assert store.values_for("project_ENG")["security_levels"] != before
-        assert readers(db, "6") == {("USER", "alice@example.com"), ("USER", "carol@example.com")}
         assert json.loads(store.values_for("project_ENG")["child_parents"]) == {}
 
     async def test_a_refused_children_jql_in_a_levels_pass_is_made_up_in_the_same_sync_when_it_can(
@@ -845,7 +1032,7 @@ class TestReindex:
         self, jira, db, store, jql_search,
     ) -> None:
         stub_site(jira, jql_search)
-        serve_scheme(jira, {SECRET: [ALICE]}, members=json_response({"errorMessages": ["busy"]}, status=503))
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=json_response({"errorMessages": ["busy"]}, status=503))
         connector, _ = await make_connector(db, store)
         record = self.stored(connector, db)
         jira.on("GET", f"{API}/issue/2", sec_issue("2", "ENG-2", level=SECRET, updated=ts(2)))
@@ -866,30 +1053,57 @@ class TestReindex:
         jql_search.put(plain)
         connector, _ = await make_connector(db, store)
         await sync(connector, jql_search, recent=[plain])
-        digests = json.loads(store.values_for("project_ENG")["security_levels"])
         assert not hidden_from_project(db.records["2"])
 
-        # Jira gives the issue a level; the reindex sees it while the holders cannot be read.
+        # Jira gives the issue a level; the reindex sees it while its viewers cannot be read.
         leveled = sec_issue("2", "ENG-2", level=SECRET, updated=ts(2))
         jql_search.put(leveled)
         jira.on("GET", f"{API}/issue/2", leveled)
-        serve_scheme(jira, {SECRET: [ALICE]}, members=json_response({"errorMessages": ["busy"]}, status=503))
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=json_response({"errorMessages": ["busy"]}, status=503))
         await connector.reindex_records([db.records["2"]])
         assert hidden_from_project(db.records["2"]) and readers(db, "2") == set()
-        marked = json.loads(store.values_for("project_ENG")["security_levels"])
-        assert marked == {**digests, "*": "retry"}
 
-        # The levels read again with the digests unchanged: only the marker brings the issue back.
+        # The next sync reads every leveled issue's viewers again, though the issue did not change since.
         serve_scheme(jira, {SECRET: [ALICE]})
         await sync(connector, jql_search, recent=[])
         assert readers(db, "2") == {("USER", "alice@example.com")}
-        assert "*" not in json.loads(store.values_for("project_ENG")["security_levels"])
 
-    async def test_a_retry_marker_that_cannot_be_saved_does_not_cost_the_close(
+    async def test_a_reindex_checks_the_sign_in_afresh_after_a_viewers_401(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """A sync that confirmed the sign-in after a viewers 401 does not answer for a later reindex: the token may have
+        been revoked since. The reindex asks Jira again, and a dead sign-in writes nothing."""
+        stub_site(jira, jql_search)
+        plain, leveled = sec_issue("2", "ENG-2", updated=ts(1)), sec_issue("3", "ENG-3", level=SECRET)
+        jql_search.put(plain, leveled)
+        revoked: list[bool] = []
+
+        def myself(request: httpx.Request) -> httpx.Response:
+            if revoked:
+                return json_response({"errorMessages": ["expired"]}, status=401)
+            return json_response({"key": "carol-key", "name": "carol", "emailAddress": "carol@example.com"})
+
+        jira.on("GET", f"{API}/myself", myself)
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=json_response({"errorMessages": ["denied"]}, status=401))
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=[plain, leveled])
+        assert not hidden_from_project(db.records["2"]) and hidden_from_project(db.records["3"])
+
+        # The token is revoked; the reindex finds ENG-2 given a level.
+        revoked.append(True)
+        now_leveled = sec_issue("2", "ENG-2", level=SECRET, updated=ts(2))
+        jql_search.put(now_leveled)
+        jira.on("GET", f"{API}/issue/2", now_leveled)
+        asked = len(jira.calls("GET", f"{API}/myself"))
+        await connector.reindex_records([db.records["2"]])
+        assert len(jira.calls("GET", f"{API}/myself")) > asked
+        assert not hidden_from_project(db.records["2"]), "a dead sign-in writes nothing"
+
+    async def test_a_checkpoint_store_that_fails_does_not_cost_the_close(
         self, jira, db, store, jql_search,
     ) -> None:
         stub_site(jira, jql_search)
-        serve_scheme(jira, {SECRET: [ALICE]}, members=json_response({"errorMessages": ["busy"]}, status=503))
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=json_response({"errorMessages": ["busy"]}, status=503))
         connector, _ = await make_connector(db, store)
         record = self.stored(connector, db)
         jira.on("GET", f"{API}/issue/2", sec_issue("2", "ENG-2", level=SECRET, updated=ts(2)))
@@ -900,26 +1114,26 @@ class TestReindex:
         written = {r.external_record_id: r for batch in db.record_batches for r in batch}["2"]
         assert hidden_from_project(written) and readers(db, "2") == set()
 
-    async def test_a_stored_leveled_issue_keeps_its_grants_when_the_level_cannot_be_read(
+    async def test_a_stored_leveled_issue_is_closed_when_its_viewers_cannot_be_read(
         self, jira, db, store, jql_search,
     ) -> None:
+        """Who may browse it now is not known: no stored grant is kept (it may name someone Jira took it from)."""
         stub_site(jira, jql_search)
-        serve_scheme(jira, {SECRET: [ALICE]}, members=json_response({"errorMessages": ["busy"]}, status=503))
+        serve_scheme(jira, {SECRET: [ALICE]}, viewers=json_response({"errorMessages": ["busy"]}, status=503))
         connector, _ = await make_connector(db, store)
         record = self.stored(connector, db, leveled=True)
         jira.on("GET", f"{API}/issue/2", sec_issue("2", "ENG-2", level=SECRET, updated=ts(2)))
 
         await connector.reindex_records([record])
 
-        assert db.record_batches == []  # nothing is written over the stored issue's grants
-        assert [r.id for r in db.reindexed] == ["t-2"]
-        assert store.values_for("project_ENG") is None  # and no retry is asked for
+        written = {r.external_record_id: r for batch in db.record_batches for r in batch}["2"]
+        assert hidden_from_project(written) and readers(db, "2") == set()
 
-    async def test_a_reindex_does_not_narrow_the_audience_for_a_holder_it_could_not_resolve(
+    async def test_a_reindex_grants_the_viewers_this_process_knows_and_no_one_else(
         self, jira, db, store, jql_search,
     ) -> None:
+        """Jira lists alice and carol; only alice is linked: the issue is granted to her alone, as a sync would."""
         stub_site(jira, jql_search)
-        # Carol is named by username only, and this process has not synced the users: nothing resolves her.
         serve_scheme(jira, {SECRET: [ALICE, CAROL_BY_NAME]})
         connector, _ = await make_connector(db, store)
         db.cached_app_users = [AppUser(
@@ -931,7 +1145,7 @@ class TestReindex:
 
         await connector.reindex_records([record])
 
-        assert db.record_batches == []  # not rewritten with alice alone
+        assert readers(db, "2") == {("USER", "alice@example.com")} and db.records["2"].inherit_permissions is False
 
     async def test_a_stored_open_issue_that_now_has_a_level_with_an_unresolved_holder_is_closed(
         self, jira, db, store, jql_search,
@@ -946,3 +1160,559 @@ class TestReindex:
 
         written = {r.external_record_id: r for batch in db.record_batches for r in batch}["2"]
         assert hidden_from_project(written) and readers(db, "2") == set()
+
+
+class TestProductAccessRegained:
+    async def test_an_account_that_gains_product_access_gets_its_level_grants_without_the_issue_changing(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """A level's user holder resolves only through the linked accounts, so the leveled issues are read again
+        for an account newly linked, though none changed."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [holder("user", parameter="carol-key", user={"key": "carol-key", "name": "carol"})]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET, reporter="alice"))
+
+        def product_group(*licensed: str) -> None:
+            def members(request: httpx.Request) -> httpx.Response:
+                name = AtlassianApiStub.query(request)["groupname"]
+                keys = licensed if name == "jira-software-users" else ("alice-key", "carol-key")
+                return json_response({"values": [{"key": k} for k in keys], "isLast": True})
+            jira.on("GET", f"{API}/group/member", members)
+
+        product_group("alice-key", "bob-key", "dave-key")
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+        assert ("USER", "carol@example.com") not in readers(db, "2")
+
+        db.cached_app_users = list(db.app_users)
+        product_group(*LICENSED)
+        batches_before = len(db.record_batches)
+        await sync(connector, jql_search, recent=[])
+        assert ("USER", "carol@example.com") in readers(db, "2")
+        assert "2" in {r.external_record_id for batch in db.record_batches[batches_before:] for r in batch}
+
+    async def test_a_project_a_key_filter_left_out_reads_its_levels_again_when_it_is_next_synced(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """Carol is linked by a sync whose project-key filter leaves ENG out. ENG's leveled issues are read again
+        when a later sync includes it, and only then: it still has the generation before carol's."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [holder("user", parameter="carol-key", user={"key": "carol-key", "name": "carol"})]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET, reporter="alice"))
+
+        def product_group(*licensed: str) -> None:
+            def members(request: httpx.Request) -> httpx.Response:
+                name = AtlassianApiStub.query(request)["groupname"]
+                keys = licensed if name == "jira-software-users" else ("alice-key", "carol-key")
+                return json_response({"values": [{"key": k} for k in keys], "isLast": True})
+            jira.on("GET", f"{API}/group/member", members)
+
+        product_group("alice-key", "bob-key", "dave-key")
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+        assert ("USER", "carol@example.com") not in readers(db, "2")
+
+        product_group(*LICENSED)
+        connector.config_service.config["filters"] = {
+            "sync": {"values": {"project_keys": {"operator": "not_in", "type": "list", "value": ["ENG"]}}}}
+        await sync(connector, jql_search, recent=[])
+        assert ("USER", "carol@example.com") not in readers(db, "2"), "ENG was not synced"
+
+        connector.config_service.config["filters"] = {}
+        await sync(connector, jql_search, recent=[])
+        assert ("USER", "carol@example.com") in readers(db, "2")
+
+        await sync(connector, jql_search, recent=[])
+        assert ("USER", "carol@example.com") in readers(db, "2"), (
+            "kept by the next sync"
+        )
+        assert store.values_for("project_ENG")["people_read"] == store.values_for("people_reread")["generation"], (
+            "ENG covered carol's generation, so a later listing is a new one"
+        )
+
+    async def test_an_account_withdrawn_and_linked_again_gets_its_level_grants_again(self, jira, db, store, jql_search) -> None:
+        """The first hand-out of carol ends once every project had her; linked again after a withdrawal, she starts
+        a new one, so her level grant, dropped meanwhile, comes back though the issue did not change."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [holder("user", parameter="carol-key", user={"key": "carol-key", "name": "carol"})]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET, reporter="alice"))
+
+        def product_group(*licensed: str) -> None:
+            def members(request: httpx.Request) -> httpx.Response:
+                name = AtlassianApiStub.query(request)["groupname"]
+                keys = licensed if name == "jira-software-users" else ("alice-key", "carol-key")
+                return json_response({"values": [{"key": k} for k in keys], "isLast": True})
+            jira.on("GET", f"{API}/group/member", members)
+
+        product_group("alice-key", "bob-key", "dave-key")
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+        product_group(*LICENSED)
+        await sync(connector, jql_search, recent=[])
+        assert ("USER", "carol@example.com") in readers(db, "2")
+
+        product_group("alice-key", "bob-key", "dave-key")
+        await sync(connector, jql_search, recent=[])
+        assert [u.source_user_id for u in db.withdrawn_users] == ["carol-key"]
+        db.record_permissions["2"] = [p for p in db.record_permissions["2"] if p.email != "carol@example.com"]
+
+        product_group(*LICENSED)
+        await sync(connector, jql_search, recent=[])
+        assert ("USER", "carol@example.com") in readers(db, "2")
+
+    async def test_a_project_whose_generation_could_not_be_saved_reads_its_levels_again(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """A failure saving the generation ENG covered leaves it owed: the next sync reads ENG's leveled issues again,
+        rather than count carol's generation as covered."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [holder("user", parameter="carol-key", user={"key": "carol-key", "name": "carol"})]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET, reporter="alice"))
+
+        def product_group(*licensed: str) -> None:
+            def members(request: httpx.Request) -> httpx.Response:
+                name = AtlassianApiStub.query(request)["groupname"]
+                keys = licensed if name == "jira-software-users" else ("alice-key", "carol-key")
+                return json_response({"values": [{"key": k} for k in keys], "isLast": True})
+            jira.on("GET", f"{API}/group/member", members)
+
+        product_group("alice-key", "bob-key", "dave-key")
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+
+        product_group(*LICENSED)
+        update = connector._update_project_sync_checkpoint
+
+        async def failing_save(project_key: str, *args: object, **kwargs: object) -> None:
+            if kwargs.get("people_read") is not None:
+                raise RuntimeError("checkpoint store unavailable")
+            await update(project_key, *args, **kwargs)
+
+        connector._update_project_sync_checkpoint = failing_save
+        with pytest.raises(RuntimeError, match="checkpoint store unavailable"):
+            await sync(connector, jql_search, recent=[])
+
+        connector._update_project_sync_checkpoint = update
+        batches_before = len(db.record_batches)
+        await sync(connector, jql_search, recent=[])
+        assert "2" in {r.external_record_id for batch in db.record_batches[batches_before:] for r in batch}
+        assert ("USER", "carol@example.com") in readers(db, "2")
+
+
+class TestWithdrawnAccounts:
+    async def test_a_deactivated_reporter_is_withdrawn_with_their_grants_and_regains_the_issue_when_listed_again(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """Their level grant on the issue goes with the link (the store drops it); listed again, the leveled
+        issues are read again, though none changed, so the grant comes back."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [holder("reporter")]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET, reporter="carol"))
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+        assert ("USER", "carol@example.com") in readers(db, "2")
+
+        everyone_but_carol = [user("alice-key", "alice", "alice@example.com"), user("bob-key", "bob", "bob@example.com"),
+                              user("dave-key", "dave", None)]
+        jira.on("GET", f"{API}/user/list", json_response({"values": everyone_but_carol, "isLast": True}))
+        await sync(connector, jql_search, recent=[])
+        assert [u.source_user_id for u in db.withdrawn_users] == ["carol-key"]
+        db.record_permissions["2"] = [p for p in db.record_permissions["2"] if p.email != "carol@example.com"]
+
+        jira.on("GET", f"{API}/user/list", json_response({
+            "values": [*everyone_but_carol, user("carol-key", "carol", "carol@example.com")], "isLast": True}))
+        batches_before = len(db.record_batches)
+        await sync(connector, jql_search, recent=[])
+        assert ("USER", "carol@example.com") in readers(db, "2")
+        assert "2" in {r.external_record_id for batch in db.record_batches[batches_before:] for r in batch}
+
+    async def test_a_level_holder_a_short_user_list_missed_keeps_their_grant_or_has_the_issue_read_again(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """carol is on the user list's second page, which fails. A level naming her by key alone still grants
+        her (she is linked); one naming her by username alone cannot be resolved, so its issues are read again
+        once the list is read in full, though neither issue changed."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [holder("user", parameter="carol-key", user={"key": "carol-key"})],
+                            TEAM: [CAROL_BY_NAME]})
+        by_key, by_name = sec_issue("2", "ENG-2", level=SECRET), sec_issue("3", "ENG-3", level=TEAM)
+        jql_search.put(by_key, by_name)
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=[by_key, by_name])
+        assert ("USER", "carol@example.com") in readers(db, "2") and ("USER", "carol@example.com") in readers(db, "3")
+
+        full_list = next(r for m, path, r in jira._routes if (m, path) == ("GET", f"{API}/user/list"))
+
+        def first_page_only(request: httpx.Request) -> httpx.Response:
+            if AtlassianApiStub.query(request).get("cursor") == "abc":
+                return json_response({"errorMessages": ["expired"]}, status=401)
+            return full_list(request)
+
+        jira.on("GET", f"{API}/user/list", first_page_only)
+        changed = [sec_issue("2", "ENG-2", level=SECRET, updated=ts(2)), sec_issue("3", "ENG-3", level=TEAM, updated=ts(2))]
+        jql_search.put(*changed)
+        await sync(connector, jql_search, recent=changed)
+        assert connector._user_read_unfinished is True and db.withdrawn_users == []
+        assert ("USER", "carol@example.com") in readers(db, "2")
+
+        jira.on("GET", f"{API}/user/list", full_list)
+        await sync(connector, jql_search, recent=[])
+        assert ("USER", "carol@example.com") in readers(db, "3")
+
+    async def test_an_account_listed_again_stays_owed_a_re_read_until_the_stub_sweep_has_run(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """carol is listed again and the leveled issues are read again, but the sweep that re-secures the project's
+        stubs is skipped (the synced users could not be read): she stays owed, so the next sync reads and sweeps."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [holder("reporter")]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET, reporter="carol"))
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+        everyone = next(r for m, path, r in jira._routes if (m, path) == ("GET", f"{API}/user/list"))
+        everyone_but_carol = [user("alice-key", "alice", "alice@example.com"), user("bob-key", "bob", "bob@example.com"),
+                              user("dave-key", "dave", None)]
+        jira.on("GET", f"{API}/user/list", json_response({"values": everyone_but_carol, "isLast": True}))
+        await sync(connector, jql_search, recent=[])
+        assert [u.source_user_id for u in db.withdrawn_users] == ["carol-key"]
+
+        jira.on("GET", f"{API}/user/list", everyone)
+        real_sweep = connector._sweep_placeholder_records
+        connector._sweep_placeholder_records = AsyncMock(return_value=None)
+        await sync(connector, jql_search, recent=[])
+        assert json.loads(store.values_for("people_reread")["accounts"]) == ["carol-key"]
+
+        connector._sweep_placeholder_records = AsyncMock(side_effect=real_sweep)
+        await sync(connector, jql_search, recent=[])
+        assert connector._sweep_placeholder_records.await_args.kwargs["full_sync_project_ids"] == {"10000"}
+        assert json.loads(store.values_for("people_reread")["accounts"]) == []
+
+    async def test_a_linked_account_with_a_hidden_email_reads_a_leveled_issue_synced_before_it_was_admitted(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """frank is listed with a hidden email and is named by a level, but not linked, so ENG-2 is written without him.
+        Once linked, the directory holds him by account, though ENG-2 has not changed: its level is read again, once,
+        and only after a re-read that went through is he no longer owed one."""
+        stub_site(jira, jql_search)
+        license_frank(jira)
+        everyone = [user("alice-key", "alice", "alice@example.com"), user("bob-key", "bob", "bob@example.com"),
+                    user("carol-key", "carol", "carol@example.com"), user("frank-key", "frank", None)]
+        jira.on("GET", f"{API}/user/list", json_response({"values": everyone, "isLast": True}))
+        serve_scheme(jira, {SECRET: [holder("user", parameter="frank-key", user={"key": "frank-key", "name": "frank"})]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET))
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+        assert ("USER", "frank-key") not in readers(db, "2")
+
+        db.cached_app_users.append(AppUser(app_name="JIRA DATA CENTER", connector_id="jira-dc-1", source_user_id="frank-key",
+                                           org_id="org-1", email="", full_name="Frank", is_active=True))
+        jql_search.fail_plain_from = 1
+        await sync(connector, jql_search, recent=[])
+        assert ("USER", "frank-key") not in readers(db, "2"), "a failed re-read grants nothing"
+        assert json.loads(store.values_for("people_reread")["accounts"]) == ["frank-key"]
+
+        jql_search.fail_plain_from = None
+        await sync(connector, jql_search, recent=[])
+        assert ("USER", "frank-key") in readers(db, "2")
+        assert json.loads(store.values_for("people_reread")["accounts"]) == []
+
+        await sync(connector, jql_search, recent=[])
+        assert jql_search.plain_calls == 1, "the per-sync read of the leveled issues, nothing more"
+
+    async def test_a_project_the_sync_did_not_read_while_an_account_was_admitted_reads_its_levels_again_when_back(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """frank is linked while ENG is missing from the project list (the sync account lost Browse, or it was
+        archived). The re-read he is owed is handed on by the projects that were read; ENG keeps its checkpoint, so
+        when it is listed again its leveled issues are read again for him."""
+        stub_site(jira, jql_search)
+        license_frank(jira)
+        everyone = [user("alice-key", "alice", "alice@example.com"), user("frank-key", "frank", None)]
+        jira.on("GET", f"{API}/user/list", json_response({"values": everyone, "isLast": True}))
+        serve_scheme(jira, {SECRET: [holder("user", parameter="frank-key", user={"key": "frank-key", "name": "frank"})]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET))
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+        assert ("USER", "frank-key") not in readers(db, "2")
+
+        projects = next(r for m, path, r in jira._routes if (m, path) == ("GET", f"{API}/project"))
+        jira.on("GET", f"{API}/project", json_response([]))
+        db.cached_app_users.append(AppUser(app_name="JIRA DATA CENTER", connector_id="jira-dc-1", source_user_id="frank-key",
+                                           org_id="org-1", email="", full_name="Frank", is_active=True))
+        await sync(connector, jql_search, recent=[])
+        assert json.loads(store.values_for("people_reread")["accounts"]) == []
+
+        jira.on("GET", f"{API}/project", projects)
+        await sync(connector, jql_search, recent=[])
+        assert ("USER", "frank-key") in readers(db, "2")
+
+    async def test_a_project_back_whose_stub_sweep_failed_is_read_and_swept_again(self, jira, db, store, jql_search) -> None:
+        """ENG comes back after frank was admitted and its leveled issues are read again, but the stub sweep is skipped:
+        nothing else owes ENG a re-read, so it keeps the older generation and is read and swept again next sync."""
+        stub_site(jira, jql_search)
+        license_frank(jira)
+        jira.on("GET", f"{API}/user/list", json_response({"values": [
+            user("alice-key", "alice", "alice@example.com"), user("frank-key", "frank", None)], "isLast": True}))
+        serve_scheme(jira, {SECRET: [holder("user", parameter="frank-key", user={"key": "frank-key", "name": "frank"})]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET))
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+        projects = next(r for m, path, r in jira._routes if (m, path) == ("GET", f"{API}/project"))
+        jira.on("GET", f"{API}/project", json_response([]))
+        db.cached_app_users.append(AppUser(app_name="JIRA DATA CENTER", connector_id="jira-dc-1", source_user_id="frank-key",
+                                           org_id="org-1", email="", full_name="Frank", is_active=True))
+        await sync(connector, jql_search, recent=[])
+
+        jira.on("GET", f"{API}/project", projects)
+        real_sweep = connector._sweep_placeholder_records
+        connector._sweep_placeholder_records = AsyncMock(return_value=None)
+        await sync(connector, jql_search, recent=[])
+        connector._sweep_placeholder_records = AsyncMock(side_effect=real_sweep)
+        await sync(connector, jql_search, recent=[])
+        assert connector._sweep_placeholder_records.await_args.kwargs["full_sync_project_ids"] == {"10000"}
+
+        await sync(connector, jql_search, recent=[])
+        assert connector._sweep_placeholder_records.await_args.kwargs["full_sync_project_ids"] == set()
+
+    async def test_an_issue_given_up_on_is_tried_again_once_for_a_newly_admitted_account(self, jira, db, store, jql_search) -> None:
+        """ENG-2 was given up on (it kept failing, say on its parent's read) and has not changed since. frank is admitted:
+        the walk for him tries it again rather than skipping it, so he reads it once it builds."""
+        stub_site(jira, jql_search)
+        license_frank(jira)
+        jira.on("GET", f"{API}/user/list", json_response({"values": [
+            user("alice-key", "alice", "alice@example.com"), user("frank-key", "frank", None)], "isLast": True}))
+        serve_scheme(jira, {SECRET: [holder("user", parameter="frank-key", user={"key": "frank-key", "name": "frank"})]})
+        leveled = sec_issue("2", "ENG-2", level=SECRET)
+        jql_search.put(leveled)
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=[leveled])
+        checkpoint = store.values_for("project_ENG")
+        checkpoint["given_up_issues"] = json.dumps({"2": leveled["fields"]["updated"]})
+
+        db.cached_app_users.append(AppUser(app_name="JIRA DATA CENTER", connector_id="jira-dc-1", source_user_id="frank-key",
+                                           org_id="org-1", email="", full_name="Frank", is_active=True))
+        await sync(connector, jql_search, recent=[])
+        assert ("USER", "frank-key") in readers(db, "2")
+
+    @staticmethod
+    async def _given_up_eng2_then_frank_listed(jira, db, store, jql_search) -> tuple[JiraDataCenterConnector, dict]:
+        """ENG-2 stored, then given up on and unchanged since; frank is listed with a hidden email but not linked yet."""
+        stub_site(jira, jql_search)
+        license_frank(jira)
+        jira.on("GET", f"{API}/user/list", json_response({"values": [
+            user("alice-key", "alice", "alice@example.com"), user("frank-key", "frank", None)], "isLast": True}))
+        serve_scheme(jira, {SECRET: [holder("user", parameter="frank-key", user={"key": "frank-key", "name": "frank"})]})
+        leveled = sec_issue("2", "ENG-2", level=SECRET)
+        jql_search.put(leveled)
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=[leveled])
+        store.values_for("project_ENG")["given_up_issues"] = json.dumps({"2": leveled["fields"]["updated"]})
+        db.cached_app_users.append(AppUser(app_name="JIRA DATA CENTER", connector_id="jira-dc-1", source_user_id="frank-key",
+                                           org_id="org-1", email="", full_name="Frank", is_active=True))
+        return connector, leveled
+
+    async def test_a_sync_that_cannot_walk_the_levels_leaves_the_given_up_retry_and_the_generation_owed(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """frank is admitted while the level holders cannot be read, so no walk runs: neither the retry of ENG-2 nor
+        the generation is spent. The next sync walks, tries ENG-2 again, and frank reads it."""
+        connector, _ = await self._given_up_eng2_then_frank_listed(jira, db, store, jql_search)
+        serve_scheme(jira, {SECRET: [holder("user", parameter="frank-key", user={"key": "frank-key", "name": "frank"})]},
+                     viewers=json_response({"errorMessages": ["busy"]}, status=503))
+        await sync(connector, jql_search, recent=[])
+        serve_scheme(jira, {SECRET: [holder("user", parameter="frank-key", user={"key": "frank-key", "name": "frank"})]})
+        await sync(connector, jql_search, recent=[])
+        assert ("USER", "frank-key") in readers(db, "2")
+
+    async def test_a_given_up_issue_that_fails_its_retry_once_is_tried_again_next_sync(self, jira, db, store, jql_search) -> None:
+        """The retry of ENG-2 fails once (its parent's read, say). Its held attempt and the end of its give-up are saved
+        with the retry, so the next walk tries it again rather than skipping it, and frank reads it."""
+        connector, _ = await self._given_up_eng2_then_frank_listed(jira, db, store, jql_search)
+        real = connector._extract_issue_data_with_parent
+        failures = []
+
+        async def fail_once(issue: dict[str, Any], users: dict[str, AppUser]) -> dict[str, Any]:
+            if issue.get("id") == "2" and not failures:
+                failures.append(1)
+                raise RuntimeError("parent read failed")
+            return await real(issue, users)
+
+        connector._extract_issue_data_with_parent = fail_once
+        await sync(connector, jql_search, recent=[])
+        assert failures and ("USER", "frank-key") not in readers(db, "2")
+        batches = len(db.record_batches)
+        await sync(connector, jql_search, recent=[])
+        assert "2" in {r.external_record_id for b in db.record_batches[batches:] for r in b}, "built by the next sync"
+        assert ("USER", "frank-key") in readers(db, "2")
+
+    async def test_an_issue_given_up_on_that_still_fails_does_not_hold_a_level_pass(self, jira, db, store, jql_search) -> None:
+        """ENG-2 was given up on and cannot be built. A level change reads it again (it may grant otherwise now), but its
+        failure leaves it given up and does not hold the pass: the digests are saved and the next sync walks nothing."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [ALICE]})
+        leveled = sec_issue("2", "ENG-2", level=SECRET)
+        jql_search.put(leveled)
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=[leveled])
+        store.values_for("project_ENG")["given_up_issues"] = json.dumps({"2": leveled["fields"]["updated"]})
+        real = connector._extract_issue_data_with_parent
+
+        async def broken(issue: dict[str, Any], users: dict[str, AppUser]) -> dict[str, Any]:
+            if issue.get("id") == "2":
+                raise RuntimeError("cannot be built")
+            return await real(issue, users)
+
+        connector._extract_issue_data_with_parent = broken
+        serve_scheme(jira, {SECRET: [ALICE, CAROL_BY_NAME]})
+        await sync(connector, jql_search, recent=[])
+        assert jql_search.plain_calls >= 1, "the level pass read it"
+        await sync(connector, jql_search, recent=[])
+        assert jql_search.plain_calls == 1, "only the per-sync read of the leveled issues"
+
+    async def test_an_issue_given_up_on_that_fails_a_pass_revoking_a_holder_is_closed(self, jira, db, store, jql_search) -> None:
+        """ENG-2's level moves from alice to carol, but ENG-2, given up on, cannot be built: rather than keep alice's grant
+        that Jira revoked, the stored issue is closed (no one reads it) until it can be built."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [ALICE]})
+        leveled = sec_issue("2", "ENG-2", level=SECRET)
+        jql_search.put(leveled)
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=[leveled])
+        assert readers(db, "2") == {("USER", "alice@example.com")}
+        store.values_for("project_ENG")["given_up_issues"] = json.dumps({"2": leveled["fields"]["updated"]})
+        real = connector._extract_issue_data_with_parent
+
+        async def broken(issue: dict[str, Any], users: dict[str, AppUser]) -> dict[str, Any]:
+            if issue.get("id") == "2":
+                raise RuntimeError("cannot be built")
+            return await real(issue, users)
+
+        connector._extract_issue_data_with_parent = broken
+        serve_scheme(jira, {SECRET: [CAROL_BY_NAME]})
+        await sync(connector, jql_search, recent=[])
+        assert readers(db, "2") == set() and hidden_from_project(db.records["2"])
+
+    async def test_a_given_up_issue_that_keeps_failing_ends_the_generation_walk_after_the_usual_attempts(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """ENG-2 was given up on and cannot be built. The walk for frank revives it with a fresh attempt budget; once it is
+        given up again, its failure no longer holds the walk, so the generation is covered and the walks stop."""
+        connector, _ = await self._given_up_eng2_then_frank_listed(jira, db, store, jql_search)
+        real = connector._extract_issue_data_with_parent
+
+        async def broken(issue: dict[str, Any], users: dict[str, AppUser]) -> dict[str, Any]:
+            if issue.get("id") == "2":
+                raise RuntimeError("cannot be built")
+            return await real(issue, users)
+
+        connector._extract_issue_data_with_parent = broken
+        for _ in range(8):
+            await sync(connector, jql_search, recent=[])
+            if store.values_for("project_ENG").get("people_read") == store.values_for("people_reread")["generation"]:
+                break
+        assert store.values_for("project_ENG")["people_read"] == store.values_for("people_reread")["generation"]
+        assert hidden_from_project(db.records["2"]) and readers(db, "2") == set(), "closed while it cannot be built"
+
+    async def test_a_short_user_list_that_shows_an_account_deactivated_withdraws_it(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """Absence from a list cut short says nothing, but a row marked inactive does: carol is withdrawn with her
+        grants, so neither the reindex nor the stub sweep, which read the linked accounts, can name her again."""
+        stub_site(jira, jql_search)
+        serve_scheme(jira, {SECRET: [holder("reporter")]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET, reporter="carol"))
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+        assert ("USER", "carol@example.com") in readers(db, "2")
+
+        carol_inactive = {**user("carol-key", "carol", "carol@example.com"), "active": False}
+
+        def short_list(request: httpx.Request) -> httpx.Response:
+            if AtlassianApiStub.query(request).get("cursor") == "abc":
+                return json_response({"errorMessages": ["expired"]}, status=401)
+            return json_response({"values": [user("alice-key", "alice", "alice@example.com"), carol_inactive],
+                                  "nextPage": f"{API}/user/list?cursor=abc", "isLast": False})
+
+        jira.on("GET", f"{API}/user/list", short_list)
+        await sync(connector, jql_search, recent=[])
+        assert connector._user_read_unfinished is True
+        assert [u.source_user_id for u in db.withdrawn_users] == ["carol-key"]
+        assert "carol-key" not in {u.source_user_id for u in await db.get_all_app_users("jira-dc-1")}
+
+
+def serve_version(jira: AtlassianApiStub, version: tuple[int, ...]) -> None:
+    """The server's version; before 10.3.13 and on 10.4 to 10.7 the users are listed by ``/user/search`` alone."""
+    jira.on("GET", f"{API}/serverInfo", {"version": ".".join(map(str, version)), "versionNumbers": list(version)})
+    everyone = [user(k, name, email) for k, (name, email) in PEOPLE.items() if k != "frank-key"]
+    jira.on("GET", f"{API}/user/search", lambda request: json_response(
+        everyone if AtlassianApiStub.query(request).get("username") == "." and AtlassianApiStub.query(request).get(
+            "startAt", "0") == "0" else []))
+
+
+def serve_devs(jira: AtlassianApiStub, members: list[str]) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if AtlassianApiStub.query(request)["groupname"] == "jira-software-users":
+            return json_response({"values": [{"key": k} for k in LICENSED], "isLast": True})
+        return json_response({"values": [{"key": k} for k in members], "isLast": True})
+
+    jira.on("GET", f"{API}/group/member", answer)
+
+
+class TestViewersPerVersion:
+    """Data Center 10.2 to 11.3 document no route that lists a level's members, and document GET /user/permission/search
+    (https://dac-static.atlassian.com/server/jira/platform/jira_software_dc_{10002,10007,11003}_swagger.v3.json): a leveled
+    issue is granted to the users it lists, on the oldest, a middle and the newest supported version; on a version not
+    supported it stays closed and the notice says why."""
+
+    @pytest.mark.parametrize("version", [(10, 2, 0), (10, 7, 4), (11, 3, 13)], ids=["10.2", "10.7", "11.3"])
+    async def test_a_leveled_issue_is_granted_to_its_viewers(self, jira, db, store, jql_search, version) -> None:
+        stub_site(jira, jql_search)
+        serve_version(jira, version)
+        serve_devs(jira, ["alice-key", "carol-key"])
+        serve_scheme(jira, {SECRET: [DEVS, holder("reporter")]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET, reporter="bob"), sec_issue("1", "ENG-1"))
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+        assert readers(db, "2") == {("USER", "alice@example.com"), ("USER", "bob@example.com"), ("USER", "carol@example.com")}
+        assert hidden_from_project(db.records["2"]) and not hidden_from_project(db.records["1"])
+        asked = jira.calls("GET", f"{API}/user/permission/search")
+        assert asked and {AtlassianApiStub.query(r)["permissions"] for r in asked} == {"BROWSE_PROJECTS"}
+
+    async def test_on_a_version_not_supported_a_leveled_issue_stays_closed_and_the_notice_says_why(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        stub_site(jira, jql_search)
+        serve_version(jira, (9, 12, 0))
+        serve_scheme(jira, {SECRET: [ALICE]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET))
+        connector, notes = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+        assert hidden_from_project(db.records["2"]) and readers(db, "2") == set()
+        assert not jira.calls("GET", f"{API}/user/permission/search")
+        warning = next(n for n in notes.sent if "issue security levels" in n["title"])
+        assert "version" in warning["message"] and "ENG" in warning["message"]
+
+    async def test_a_reporter_a_reindex_found_among_the_viewers_who_leaves_before_the_next_sync_loses_it(
+        self, jira, db, store, jql_search,
+    ) -> None:
+        """The sync reads devs without carol; the reindex finds carol among the viewers; Jira takes her out again
+        before the next sync. Nothing about the issue or the groups the sync saw changed, but the next sync reads every
+        leveled issue's viewers, so carol loses it."""
+        stub_site(jira, jql_search)
+        serve_devs(jira, ["alice-key"])
+        serve_scheme(jira, {SECRET: [DEVS]})
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET, reporter="carol"))
+        connector, _ = await make_connector(db, store)
+        await sync(connector, jql_search, recent=list(jql_search.source.values()))
+        assert readers(db, "2") == {("USER", "alice@example.com")}
+
+        serve_devs(jira, ["alice-key", "carol-key"])
+        jira.on("GET", f"{API}/issue/2", sec_issue("2", "ENG-2", level=SECRET, reporter="carol", updated=ts(2)))
+        await connector.reindex_records([db.records["2"]])
+        assert readers(db, "2") == {("USER", "alice@example.com"), ("USER", "carol@example.com")}
+
+        serve_devs(jira, ["alice-key"])
+        jql_search.put(sec_issue("2", "ENG-2", level=SECRET, reporter="carol", updated=ts(2)))
+        await sync(connector, jql_search, recent=[])
+        assert readers(db, "2") == {("USER", "alice@example.com")}
+

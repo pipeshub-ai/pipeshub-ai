@@ -12,10 +12,11 @@ import asyncio
 import logging
 import re
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import ProgressStatus, RecordTypes
+from app.agents.agent_loop.public_error import public_error
+from app.config.constants.arangodb import Connectors
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.code_graph.version import EMBED_UNITS_VERSION
 from app.modules.indexing.class_units_backfill import FLAG_PREFIX
@@ -34,9 +35,11 @@ from .ops import (
     SymbolRef,
     _readable_only,
     _repo_matches,
+    _text_records_for_path,
     _unwrap,
     attach_file_paths,
     get_record_roles,
+    indexing_behind,
     name_repos_of_shared_paths,
     repo_names,
 )
@@ -45,10 +48,9 @@ from .read import _outer_spans
 from .repos import repo_not_found_message
 from .results import saw_commit
 from .semantic import _repo_groups
+from .text_lines import text_lines_of
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.utils.exact_text_index import LexicalSearcher
@@ -90,15 +92,11 @@ _MAX_LINE = 1000
 # catastrophic-backtracking shape.
 _NESTED_QUANTIFIER = re.compile(r"\([^()]*[+*][^()]*\)\s*[+*{]")
 _RECORD_FIELDS = ["_key", "orgId", "connectorId", "recordGroupId", "virtualRecordId",
-                  "updatedAtTimestamp", "indexingStatus"]
+                  "updatedAtTimestamp", "indexingStatus", "connectorName", "externalRecordId", "recordType"]
 _NEEDS_PATH = ("Text and regex search without `path` need the keyword index, which is not "
                "available here. Give `path`: a directory ('src/'), a file or a glob ('src/**/*.py').")
 _READ_IN_FULL = "Give `path` to read a directory in full."
-# Statuses whose record's text is meant for the index but may not be in it: on its way, or failed (its blob can be
-# stored without its chunks). Terminal ones that store no text to search (AUTO_INDEX_OFF on test and oversize
-# files, FILE_TYPE_NOT_SUPPORTED, SKIPPED, PASSWORD_PROTECTED, EMPTY) hide nothing any search mode could find.
-_NOT_INDEXED = sorted(s.value for s in (ProgressStatus.NOT_STARTED, ProgressStatus.QUEUED, ProgressStatus.IN_PROGRESS,
-                                        ProgressStatus.PAUSED, ProgressStatus.FAILED))
+_REPO_CONNECTOR = Connectors.LOCAL_REPO.value
 _UNINDEXED_FILLER = ("Short spans outside function bodies (imports, short assignments and comments, class "
                      "header lines) of files indexed before they were added to the keyword index aren't in "
                      "it yet.")
@@ -126,22 +124,37 @@ async def search_code_impl(
     ``mode="external"`` to one name of the module ``pattern`` names."""
     pattern = (pattern or "").strip()
     if not pattern:
-        return {"error": "pattern is required"}
+        return public_error("pattern is required")
     if mode not in SEARCH_MODES:
-        return {"error": f"mode must be one of {', '.join(SEARCH_MODES)}"}
+        return public_error(f"mode must be one of {', '.join(SEARCH_MODES)}")
     limit = max(1, min(int(limit or DEFAULT_SEARCH_LIMIT), max_limit))
     access = RecordAccess(graph_provider, org_id, user_id)
     if mode == "identifier":
-        return await _by_identifier(graph_provider, org_id, connector_id, pattern, path, repo,
-                                    limit, include_tests=include_tests, access=access)
+        out = await _by_identifier(graph_provider, org_id, connector_id, pattern, path, repo,
+                                   limit, include_tests=include_tests, access=access)
+        if out["matches"] or blob_store is None or len(pattern) > _MAX_PATTERN:
+            return out
+        # Models send grep lines (`foo(x)`, `self.foo = 1`) as names; their text matches beat an empty answer.
+        matcher = re.compile(re.escape(pattern))
+        if path:
+            text = await _by_text(graph_provider, blob_store, org_id, connector_id, matcher, "text", path,
+                                  repo, limit, include_tests=include_tests, access=access)
+        else:
+            text = await _by_index(graph_provider, retrieval_service, blob_store, org_id, user_id, connector_id,
+                                   matcher, "text", repo, limit, include_tests=include_tests, access=access)
+        if not text.get("matches"):
+            return out
+        text["note"] = " ".join(filter(None, (
+            "No definition has that name; these are text matches for the pattern.", text.get("note"))))
+        return text
     if mode == "external":
         return await _by_external(graph_provider, org_id, connector_id, pattern, (name or "").strip() or None,
                                   path, repo, limit, include_tests=include_tests, access=access)
     if len(pattern) > _MAX_PATTERN:
-        return {"error": f"pattern is longer than {_MAX_PATTERN} characters"}
+        return public_error(f"pattern is longer than {_MAX_PATTERN} characters")
     if mode == "regex":
         if _NESTED_QUANTIFIER.search(pattern):
-            return {"error": "nested quantifiers like (a+)+ are not allowed; simplify the regex"}
+            return public_error("nested quantifiers like (a+)+ are not allowed; simplify the regex")
         try:
             matcher = re.compile(pattern)
         except re.error as exc:
@@ -162,20 +175,32 @@ async def _by_identifier(
     repo: str | None, limit: int, *, include_tests: bool, access: RecordAccess,
 ) -> dict[str, Any]:
     """Every definition named ``name`` (case-insensitive), exactly, from the index."""
-    bare = name.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+    bare = _identifier_name(name)
+    folded = {"orgId": org_id, "connectorId": connector_id, "nameFolded": bare.lower()}
+    # The name as typed is read on its own first: the case-insensitive read stops at _IDENTIFIER_ROWS, and
+    # ``Disposable`` must not be lost past hundreds of ``disposable`` fields. Same index, one more filter.
+    exact = await graph_provider.get_documents_paginated(
+        collection=_BLOCKS, limit=_IDENTIFIER_ROWS, filters={**folded, "name": bare}, sort_field="_key",
+        raise_on_error=True,
+    )
     rows = await graph_provider.get_documents_paginated(
         collection=_BLOCKS,
         limit=_IDENTIFIER_ROWS,
-        filters={"orgId": org_id, "connectorId": connector_id, "nameFolded": bare.lower()},
+        filters=folded,
         sort_field="_key",
         raise_on_error=True,
     )
-    blocks = [r for r in rows or [] if r.get("orgId") == org_id]
+    seen = {r.get("_key") for r in exact or []}
+    blocks = [r for r in [*(exact or []), *(r for r in rows or [] if r.get("_key") not in seen)]
+              if r.get("orgId") == org_id]
     if repo:
         names = await repo_names(graph_provider, org_id, (b.get("recordGroupId") for b in blocks))
         blocks = [b for b in blocks if _repo_matches(repo, b.get("recordGroupId"), names)]
     blocks, hidden = await _in_scope(graph_provider, org_id, blocks, path,
                                      include_tests=include_tests, access=access)
+    # The name as typed before its other cases, so a page of ``limit`` keeps the exact one (``Disposable`` among
+    # hundreds of ``disposable`` fields); file order holds within each, the sort being stable.
+    blocks.sort(key=lambda b: b.get("name") != bare)
     out: dict[str, Any] = {
         "mode": "identifier",
         "connector_id": connector_id,
@@ -189,6 +214,18 @@ async def _by_identifier(
         out["hint"] = ("No definition has that name. For text inside bodies (a string, a "
                        "call site), use mode='text'.")
     return out
+
+
+_GREP_KEYWORD = re.compile(r"^(?:async\s+def|def|class)\s+")
+# Up to the call's ``(``; C++ ``operator()`` keeps its own parentheses, being stored under that name.
+_UP_TO_CALL = re.compile(r"(?:operator\(\)|[^(])*")
+
+
+def _identifier_name(pattern: str) -> str:
+    """The name in a grep-style pattern: ``def foo(x):``, ``class Foo:``, ``self.foo(``, ``mod:Foo``, ``a.b.foo``."""
+    name = _UP_TO_CALL.match(_GREP_KEYWORD.sub("", pattern)).group().strip().rstrip(":").strip()
+    # The last dotted part, so ``self.`` / ``cls.`` and module prefixes go too.
+    return name.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
 
 
 async def _in_scope(
@@ -291,8 +328,8 @@ async def _by_text(
     await grep.note_shown(graph_provider, org_id, limit, commits)
     out = grep.result(mode, connector_id, limit, capped=scan_capped)
     if grep.files_capped or scan_capped:
-        out["note"] = (f"Only the first {_TEXT_SEARCH_FILES} files under {path!r} were read, so "
-                       "a match may be missing; narrow `path` to search the rest.")
+        out["note"] = " ".join(filter(None, (f"Only the first {_TEXT_SEARCH_FILES} files under {path!r} were read, so "
+                                             "a match may be missing; narrow `path` to search the rest.", out.get("note"))))
     if path != asked:
         out["path"] = path
     return out
@@ -305,11 +342,11 @@ async def _by_index(
 ) -> dict[str, Any]:
     """Lines matching ``matcher`` in the files the lexical index proposes, with whether any can be missing."""
     if retrieval_service is None:
-        return {"error": _NEEDS_PATH}
+        return public_error(_NEEDS_PATH)
     lookup = _lookup_word(matcher.pattern)
     if lookup is None:
-        return {"error": ("The pattern has no whole word to look up in the keyword index, so it "
-                          "needs `path`: a directory ('src/'), a file or a glob ('src/**/*.py').")}
+        return public_error("The pattern has no whole word to look up in the keyword index, so it "
+                            "needs `path`: a directory ('src/'), a file or a glob ('src/**/*.py').")
     word, whole = lookup
     groups = None
     if repo:
@@ -319,7 +356,7 @@ async def _by_index(
     try:
         vrids, partial = await _lexical_candidates(retrieval_service, word, user_id, org_id, connector_id)
     except LexicalSearchUnavailableError:
-        return {"error": _NEEDS_PATH}
+        return public_error(_NEEDS_PATH)
     paths, records, commits = await _records_holding(graph_provider, org_id, connector_id, vrids, groups, access)
     grep = await _grep(graph_provider, blob_store, org_id, matcher, paths, records, include_tests=include_tests)
     await grep.note_shown(graph_provider, org_id, limit, commits)
@@ -327,7 +364,7 @@ async def _by_index(
     # Residue units put every line holding a word in the index, but files indexed before them gain theirs
     # only from the backfill: until it is done, a missing line in such a file proves nothing.
     reasons = [] if await _residue_backfilled(retrieval_service) else [_UNINDEXED_FILLER]
-    if await _indexing_behind(graph_provider, org_id, connector_id, groups):
+    if await indexing_behind(graph_provider, org_id, connector_id, groups):
         reasons.append("Some files here are synced but not indexed yet (or failed to index), so the keyword "
                        "index doesn't hold them.")
     if partial:
@@ -341,24 +378,8 @@ async def _by_index(
     out["candidates"] = len(records)
     out["complete"] = not reasons
     if reasons:
-        out["note"] = " ".join([*reasons, "A match may be missing.", _READ_IN_FULL])
+        out["note"] = " ".join(filter(None, [*reasons, "A match may be missing.", _READ_IN_FULL, out.get("note")]))
     return out
-
-
-async def _indexing_behind(
-    graph_provider: IGraphDBProvider, org_id: str, connector_id: str, groups: set[str] | None,
-) -> bool:
-    """Whether a code record in scope (the connector, or ``repo``'s groups) is not indexed yet: one indexed
-    existence query. Its text is in no unit, so a miss proves nothing; any doubt is a yes."""
-    try:
-        return await graph_provider.has_nodes_by_filters(
-            collection=_RECORDS,
-            filters={"orgId": org_id, "connectorId": connector_id, "recordType": RecordTypes.CODE_FILE.value},
-            in_filters={"indexingStatus": _NOT_INDEXED, **({"recordGroupId": sorted(groups)} if groups else {})},
-        )
-    except Exception:
-        logger.warning("search_code: the indexing status check failed", exc_info=True)
-        return True
 
 
 async def _residue_backfilled(retrieval_service: Any) -> bool:  # noqa: ANN401 - RetrievalService
@@ -432,7 +453,25 @@ async def _records_holding(
     info = await graph_provider.get_file_paths_for_records(
         org_id=org_id, record_ids=sorted(readable), raise_on_error=True)
     paths = {key: found.file_path for key in readable if (found := info.get(key)) and found.file_path}
-    return paths, {k: records[k] for k in paths}, {k: info[k].commit_sha for k in paths}
+    commits = {k: info[k].commit_sha for k in paths}
+    # A file the code graph has no node for (indexed as text) is named by its path in the repository connector's own records.
+    for key in readable:
+        if key not in paths and (path := _text_path(records[key])):
+            paths[key], commits[key] = path, None
+    return paths, {k: records[k] for k in paths}, commits
+
+
+def _text_path(record: dict[str, Any]) -> str | None:
+    """The repo-relative path of a file record of the Local Repository connector, the one that names each file by its path.
+
+    GitHub and GitLab name a file by an id or a web path, but each of their files has a ``codeFiles`` node (written at
+    sync with its path), so the code-file lookup finds them and this one is not needed.
+    """
+    path = record.get("externalRecordId")
+    if (record.get("connectorName") == _REPO_CONNECTOR and record.get("recordType") in ("FILE", "CODE_FILE")
+            and isinstance(path, str) and path):
+        return path
+    return None
 
 
 def _in_connector(rows: list[dict[str, Any]] | None, org_id: str, connector_id: str) -> dict[str, dict[str, Any]]:
@@ -440,6 +479,25 @@ def _in_connector(rows: list[dict[str, Any]] | None, org_id: str, connector_id: 
         (r.get("_key") or r.get("id")): r for r in map(_unwrap, rows or [])
         if r.get("orgId") == org_id and r.get("connectorId") == connector_id
     }
+
+
+class _Lines(list):
+    """A file's ``(line number, text)`` pairs; ``source`` says when they come from indexed text, and how exact their numbers are."""
+
+    source: str | None = None
+
+
+_TEXT_EXACT = "indexed_text"
+_TEXT_APPROXIMATE = "indexed_text_approximate"
+_TEXT_SOURCE_NOTES = {
+    _TEXT_EXACT: "Some matches are in files with no code index, read from their indexed text (`source`): the lines are the file's own.",
+    _TEXT_APPROXIMATE: ("Some matches are in files read from text indexed by an earlier reader that rewrites a file: those lines "
+                        "(`source: indexed_text_approximate`) are a rendering, their numbers may not be the file's, and a re-index fixes it."),
+}
+
+
+def _worst(sources: set[str]) -> str:
+    return _TEXT_APPROXIMATE if _TEXT_APPROXIMATE in sources else _TEXT_EXACT
 
 
 @dataclass
@@ -450,6 +508,7 @@ class _Grep:
     files_capped: bool
     hidden: int
     unreadable: int
+    text_sources: set[str] = field(default_factory=set)
 
     async def note_shown(
         self, graph_provider: IGraphDBProvider, org_id: str, limit: int, commits: dict[str, str | None],
@@ -475,6 +534,8 @@ class _Grep:
             out["hidden_tests"] = self.hidden
         if self.unreadable:
             out["files_unreadable"] = self.unreadable
+        if self.text_sources:
+            out["note"] = " ".join(filter(None, (out.get("note"), _TEXT_SOURCE_NOTES[_worst(self.text_sources)])))
         return out
 
 
@@ -497,7 +558,7 @@ async def _grep(
     semaphore = asyncio.Semaphore(_BLOB_CONCURRENCY)
     reader = record_artifact_reader(blob_store)
 
-    async def load(key: str) -> tuple[str, list[tuple[int, str]] | None]:
+    async def load(key: str) -> tuple[str, _Lines | None]:
         record = records[key]
         cache_key = (record.get("virtualRecordId"), record.get("updatedAtTimestamp"))
         if (lines := _LINE_CACHE.get(cache_key)) is not None:
@@ -511,13 +572,14 @@ async def _grep(
                 return key, None
         if blob is None:
             return key, None
-        lines = list(_source_lines(blob))
+        lines = _loaded_lines(blob)
         if record.get("indexingStatus") == "COMPLETED":
             _remember(cache_key, lines)
         return key, lines
 
     loaded = await asyncio.gather(*(load(k) for k in ordered))
     found: list[tuple[str, dict[str, Any]]] = []  # (record id, match)
+    sources: set[str | None] = set()
     unreadable = 0
     for key, lines in sorted(loaded, key=lambda kv: paths[kv[0]]):
         if lines is None:
@@ -525,9 +587,13 @@ async def _grep(
             continue
         for line_no, text in lines:
             if matcher.search(text[:_MAX_LINE]):
-                found.append((key, {"file_path": paths[key], "line": line_no, "text": text.strip()[:200]}))
+                match = {"file_path": paths[key], "line": line_no, "text": text.strip()[:200]}
+                if getattr(lines, "source", None):
+                    match["source"] = lines.source
+                found.append((key, match))
+                sources.add(getattr(lines, "source", None))
     return _Grep([match for _, match in found], [key for key, _ in found], len(loaded) - unreadable,
-                 files_capped, hidden, unreadable)
+                 files_capped, hidden, unreadable, sources - {None})
 
 
 async def _scoped_files(
@@ -557,8 +623,27 @@ async def _scoped_files(
         records = await _in_repo(graph_provider, org_id, connector_id, repo, await access.readable(paths))
         if records:
             return candidate, paths, records, capped, commits
+    # No code file: a literal file path may name a file indexed as text, which the connector holds by that path.
+    if "*" not in path and "?" not in path:
+        found = await _text_file_at(graph_provider, org_id, connector_id, path, repo, access)
+        if found:
+            return found
     # A capped scan that matched nothing may have stopped short of the files asked for.
     return path, {}, {}, any_capped, {}
+
+
+async def _text_file_at(
+    graph_provider: IGraphDBProvider, org_id: str, connector_id: str, path: str, repo: str | None, access: RecordAccess,
+) -> tuple[str, dict[str, str], dict[str, dict[str, Any]], bool, dict[str, str | None]] | None:
+    """The one file indexed as text at ``path`` (or its longest indexed suffix), in the shape ``_scoped_files`` returns."""
+    async def choose(ids: list[str]) -> list[str]:
+        return sorted(await _in_repo(graph_provider, org_id, connector_id, repo, await access.readable(ids)))
+
+    keys, found = await _text_records_for_path(graph_provider, org_id, path, choose, connector_id=connector_id)
+    if not keys:
+        return None
+    records = await _in_repo(graph_provider, org_id, connector_id, repo, set(keys))
+    return found, dict.fromkeys(records, found), records, False, dict.fromkeys(records)
 
 
 async def _in_repo(
@@ -571,7 +656,7 @@ async def _in_repo(
     ) if ids else []
     records = _in_connector(rows, org_id, connector_id)
     if repo:
-        names = await repo_names(graph_provider, org_id, (r.get("recordGroupId") for r in records.values()))
+        names = await repo_names(graph_provider, org_id, {repo, *(r.get("recordGroupId") for r in records.values())})
         records = {k: r for k, r in records.items() if _repo_matches(repo, r.get("recordGroupId"), names)}
     return records
 
@@ -614,8 +699,14 @@ def _remember(key: tuple[str, Any], lines: list[tuple[int, str]]) -> None:
         _line_cache_size -= sum(len(t) + 50 for _, t in old)
 
 
-def _source_lines(record: dict[str, Any]) -> Iterator[tuple[int, str]]:
-    """``(line number, text)`` over a stored file, rebuilt from its outermost spans."""
-    for span in _outer_spans(record):
+def _loaded_lines(record: dict[str, Any]) -> _Lines:
+    """The lines of a stored file: its code spans', or, for a file indexed as text (no spans), its text blocks'."""
+    lines = _Lines()
+    spans = _outer_spans(record)
+    for span in spans:
         for offset, text in enumerate(span["code"].split("\n")):
-            yield span["start_line"] + offset, text
+            lines.append((span["start_line"] + offset, text))
+    if not spans and (found := text_lines_of(record)) is not None:
+        lines.extend(found.numbered())
+        lines.source = _TEXT_EXACT if found.exact else _TEXT_APPROXIMATE
+    return lines

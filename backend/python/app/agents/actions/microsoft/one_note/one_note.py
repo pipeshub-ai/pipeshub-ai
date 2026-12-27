@@ -8,6 +8,7 @@ from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.external.microsoft.one_note.one_note import OneNoteDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,7 @@ class OneNote:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_notebooks(self, top: Optional[int] = None) -> Tuple[bool, str]:
         """Get OneNote notebooks"""
@@ -60,7 +61,7 @@ class OneNote:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error in get_notebooks: {e}")
+            logger.error(f"Error in get_notebooks: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -75,7 +76,7 @@ class OneNote:
                 required=True
             )
         ],
-        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_notebook(self, notebook_id: str) -> Tuple[bool, str]:
         """Get a specific OneNote notebook"""
@@ -95,7 +96,7 @@ class OneNote:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error in get_notebook: {e}")
+            logger.error(f"Error in get_notebook: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -110,7 +111,7 @@ class OneNote:
                 required=True
             )
         ],
-        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_sections(self, notebook_id: str) -> Tuple[bool, str]:
         """Get sections from a OneNote notebook"""
@@ -135,7 +136,7 @@ class OneNote:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error in get_sections: {e}")
+            logger.error(f"Error in get_sections: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -156,7 +157,7 @@ class OneNote:
                 required=True
             )
         ],
-        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_pages(self, notebook_id: str, section_id: str) -> Tuple[bool, str]:
         """Get pages from a OneNote section"""
@@ -183,7 +184,7 @@ class OneNote:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error in get_pages: {e}")
+            logger.error(f"Error in get_pages: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -198,7 +199,7 @@ class OneNote:
                 required=True
             )
         ],
-        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_page(self, page_id: str) -> Tuple[bool, str]:
         """Get a specific OneNote page"""
@@ -217,7 +218,7 @@ class OneNote:
                 "details": "Add me_onenote_pages_get(page_id) to OneNoteDataSource and call it here",
             })
         except Exception as e:
-            logger.error(f"Error in get_page: {e}")
+            logger.error(f"Error in get_page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -250,7 +251,7 @@ class OneNote:
                 required=True
             )
         ],
-        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     def create_page(
         self,
@@ -287,7 +288,7 @@ class OneNote:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error in create_page: {e}")
+            logger.error(f"Error in create_page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -308,7 +309,7 @@ class OneNote:
                 required=True
             )
         ],
-        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     def update_page(
         self,
@@ -331,7 +332,7 @@ class OneNote:
                 "details": "Use me_onenote_pages_onenote_page_onenote_patch_content with proper IDs",
             })
         except Exception as e:
-            logger.error(f"Error in update_page: {e}")
+            logger.error(f"Error in update_page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -358,7 +359,7 @@ class OneNote:
                 required=True
             )
         ],
-        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="documentation"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def delete_page(self, notebook_id: str, section_id: str, page_id: str) -> Tuple[bool, str]:
         """Delete a OneNote page"""
@@ -383,5 +384,5 @@ class OneNote:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error in delete_page: {e}")
+            logger.error(f"Error in delete_page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

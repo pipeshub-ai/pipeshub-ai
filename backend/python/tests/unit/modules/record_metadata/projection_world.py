@@ -51,6 +51,10 @@ class FakeConfig:
         self.store[key] = copy.deepcopy(value)
         return True
 
+    async def update_config(self, key: str, mutate: Any, **_: Any) -> bool:  # noqa: ANN401
+        """As ConfigurationService.update_config: the current value is read first (a failed read raises)."""
+        return await self.set_config(key, mutate(await self.get_config(key)))
+
 
 class FakeGraph:
     """Records and tickets documents; ``set_record_properties`` is the engines' statement, in Python.
@@ -165,9 +169,10 @@ def registry(config: FakeConfig | None = None) -> tuple[MetadataSchemaRegistry, 
 
 async def project(graph: FakeGraph, reg: MetadataSchemaRegistry, cache: ScopeUnionCache, record_id: str, *,
                    record_doc: dict[str, Any] | None = None, record: Record | None = None,
-                   provided: object = projection_module.NOT_PROVIDED) -> projection_module.Projection:
+                   provided: object = projection_module.NOT_PROVIDED,
+                   revision_id: str | None = None) -> projection_module.Projection:
     doc = record_doc if record_doc is not None else copy.deepcopy(graph.records[record_id])
     return await projection_module.project_properties(
         graph=graph, registry=reg, cache=cache, record=record or snapshot(doc), record_doc=doc,
-        provided=provided, logger=logging.getLogger("t"), enabled=lambda: True,
+        provided=provided, revision_id=revision_id, logger=logging.getLogger("t"), enabled=lambda: True,
     )

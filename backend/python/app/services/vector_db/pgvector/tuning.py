@@ -15,6 +15,10 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# How long a search leg waits for a pooled connection, apart from its statement budget: a busy process queues for its own pool while the
+# database is idle, and charging that wait to the 150-300 ms budgets sent the leg to its fallback, which needs a connection too.
+POOL_WAIT_MS = 5_000
+
 # name: (default, minimum, maximum). The type is the default's.
 _KNOBS: dict[str, tuple[float, float, float]] = {
     "n_e0": (40_000, 10, 5_000_000),                 # exact-scan ceiling: candidates an exact scan reads inside its budget
@@ -41,11 +45,11 @@ _KNOBS: dict[str, tuple[float, float, float]] = {
     "tombstone_hash_max": (50_000, 0, 5_000_000),       # up to this many tombstones they are tested as one hashed set (work_mem raised); above, by anti-join
     "verdict_ttl_s": (60.0, 0.0, 86_400.0),             # how often a process re-reads the stored quantisation verdict of a space it serves
     "check_slots": (2, 1, 64),                          # the sampler and the quantisation check share this small pool, apart from live searches
-    "check_backoff_s": (3_600.0, 1.0, 604_800.0),       # wait after a quantisation check that could not finish
+    "check_backoff_s": (3_600.0, 1.0, 604_800.0),       # a claimed quantisation check holds off others this long times its attempts
     "check_recheck_s": (604_800.0, 60.0, 31_536_000.0), # a finished check is repeated after this long
     "connector_ttl_s": (10.0, 0.0, 3_600.0),            # how long the org's connector set (for dropping the arms of an all-connectors user) is reused
     "connector_fail_ttl_s": (300.0, 0.0, 86_400.0),     # after a check that could not finish, the arms stay applied this long without trying again
-    "connector_check_ms": (150, 10, 10_000),            # budget of that lookup; over it, the arms are applied
+    "connector_check_ms": (1_000, 10, 10_000),          # statement budget of that lookup, which no search waits for; over it, the arms are applied
     "lexical_overfetch": (4, 1, 100),                   # lexical rows asked for, per row wanted, when a post-filter on entity or block columns applies
     "estimate_ttl_s": (60.0, 0.0, 86_400.0),            # how long a candidate count is reused
     "leaf_ttl_s": (300.0, 0.0, 86_400.0),               # how long a leaf's size is reused
@@ -105,7 +109,7 @@ class Tuning:
     check_recheck_s: float = 604_800.0
     connector_ttl_s: float = 10.0
     connector_fail_ttl_s: float = 300.0
-    connector_check_ms: int = 150
+    connector_check_ms: int = 1_000
     lexical_overfetch: int = 4
     estimate_ttl_s: float = 60.0
     leaf_ttl_s: float = 300.0

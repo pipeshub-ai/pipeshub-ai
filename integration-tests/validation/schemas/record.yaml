@@ -8,6 +8,9 @@ fields:
       - OPEN
       - STRICT
       - RESTRICTED
+  adds_permissions:
+    required: false
+    type: boolean
   authored_by:
     required: false
     type: object
@@ -22,6 +25,9 @@ fields:
         required: false
         type: string
       is_service_account:
+        required: false
+        type: boolean
+      is_account_id:
         required: false
         type: boolean
   created_by:
@@ -40,6 +46,9 @@ fields:
       is_service_account:
         required: false
         type: boolean
+      is_account_id:
+        required: false
+        type: boolean
   last_modified_by:
     required: false
     type: object
@@ -56,7 +65,16 @@ fields:
       is_service_account:
         required: false
         type: boolean
+      is_account_id:
+        required: false
+        type: boolean
   owners:
+    required: false
+    type: array
+  shared_with:
+    required: false
+    type: array
+  people_unknown:
     required: false
     type: array
   block_containers:
@@ -84,6 +102,9 @@ fields:
   created_at:
     required: false
     type: integer
+  edition_fields:
+    required: false
+    type: object
   external_record_group_id:
     required: false
     type: string
@@ -102,16 +123,49 @@ fields:
   id:
     required: false
     type: string
+  incarnation_id:
+    required: false
+    type: string
   indexing_status:
     required: false
     type: string
   parsing_status:
     required: false
     type: string
+  source_version:
+    required: false
+    type: integer
+  source_version_at:
+    required: false
+    type: integer
+  source_version_pending_at:
+    required: false
+    type: integer
+  source_version_revision:
+    required: false
+    type: string
+  stated_document_at:
+    required: false
+    type: integer
+  stated_document_date_by:
+    required: false
+    type: string
+  stated_document_date_via:
+    required: false
+    type: string
+  strand_republish:
+    required: false
+    type: boolean
   processing_started_at:
     required: false
     type: integer
   queued_at:
+    required: false
+    type: integer
+  first_queued_at:
+    required: false
+    type: integer
+  indexing_attempts:
     required: false
     type: integer
   inherit_permissions:
@@ -122,6 +176,11 @@ fields:
   inherit_permissions_from_group:
     required: false
     type: boolean
+  # Write-time: the record group the record takes its access from (a Jira issue's security level); empty when it has none, absent when the
+  # writer names none. Never stored on the record (the processor writes it as edges).
+  access_group_external_id:
+    required: false
+    type: string
   rewrite_permissions:
     required: false
     type: boolean
@@ -167,6 +226,16 @@ fields:
     required: false
     type: integer
   purge_last_error:
+    required: false
+    type: string
+  purge_last_failed_at:
+    required: false
+    type: integer
+  # Digests of where the record lives and what it refers to; internal, present only once a save wrote them.
+  link_keys_digest:
+    required: false
+    type: string
+  link_refs_digest:
     required: false
     type: string
   md5_hash:
@@ -238,6 +307,9 @@ fields:
   size_in_bytes:
     required: false
     type: integer
+  source_attributes:
+    required: false
+    type: object
   source_created_at:
     required: false
     type: integer
@@ -245,6 +317,9 @@ fields:
     required: false
     type: string
   source_updated_at:
+    required: false
+    type: integer
+  source_version:
     required: false
     type: integer
   summary_document_id:

@@ -1,0 +1,9 @@
+# Retired. docker-compose.yml now signs the Node API in to MongoDB as a user of its own once MONGO_APP_USERNAME and
+# MONGO_APP_PASSWORD are in .env (./install.sh --upgrade --store-users), its mongodb-users service creates that user, and
+# scripts/docstore-migrate.sh hands the migration tool the administrator's login for each run. This file put the administrator's
+# login in the app's container (MIGRATE_MONGO_URI), so listing it now stops Compose with the message below: remove it from
+# PIPESHUB_COMPOSE_OVERRIDES.
+services:
+  pipeshub-ai:
+    environment:
+      - MIGRATE_MONGO_URI=${PIPESHUB_RETIRED_MONGO_APP_USER_FILE:?docker-compose.mongo-app-user.yml is retired, as docker-compose.yml now does what it did - remove it from PIPESHUB_COMPOSE_OVERRIDES}

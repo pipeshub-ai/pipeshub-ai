@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.modules.named_entities.domain.kinds import EntityKind
+from app.modules.named_entities.normalizers.names import canonical_name
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -71,6 +72,15 @@ def link_short_forms(entities: list[NamedEntity]) -> list[NamedEntity]:
                 target.mentions.sort(key=lambda m: (m.block_index, m.char_start))
                 folded.add(id(entity))
     return [e for e in entities if id(e) not in folded]
+
+
+def names_one_organization(name: str, other: str) -> bool:
+    """Whether two organisation names are one name, or one is the other's short form
+    followed only by designators ("Lumora" and "Lumora Systems Inc"), as the in-record
+    linking above folds them. Legal forms and case do not count."""
+    first, second = (canonical_name(n, EntityKind.ORGANIZATION).casefold().split() for n in (name, other))
+    short, full = sorted((first, second), key=len)
+    return bool(short) and full[: len(short)] == short and all(w in _ORGANIZATION_DESIGNATORS for w in full[len(short):])
 
 
 def _first(entity: NamedEntity) -> tuple[int, int]:

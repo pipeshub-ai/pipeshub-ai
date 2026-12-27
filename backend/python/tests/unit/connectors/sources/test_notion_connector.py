@@ -1,6 +1,7 @@
 """Tests for the Notion connector and block parser."""
 
 import asyncio
+import logging
 from typing import Any, Dict
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -41,8 +42,10 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.sources.client.notion.notion import NotionRESTClientViaOAuth
+from app.utils.logger import log_record_fields
 from app.utils.public_http import PublicFetchResponse
 from tests.support.data_store import runs_in_its_transaction
+from tests.support.log_capture import logged_line, warnings_of
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -3070,14 +3073,14 @@ class TestReindexRecords:
     async def test_empty_list_returns_early(self):
         conn = _make_connector_fullcov()
         await conn.reindex_records([])
-        conn.logger.info.assert_any_call("No records to reindex")
+        conn.logger.debug.assert_any_call("No records to reindex")
 
     @pytest.mark.asyncio
     async def test_non_empty_list(self):
         conn = _make_connector_fullcov()
         record = _make_webpage_record()
         await conn.reindex_records([record])
-        conn.logger.info.assert_any_call("Starting reindex for 1 Notion records")
+        conn.logger.debug.assert_any_call("Starting reindex for 1 Notion records")
         conn.data_entities_processor.reindex_existing_records.assert_awaited_once_with(
             [record]
         )
@@ -3121,7 +3124,7 @@ class TestReindexRecords:
     @pytest.mark.asyncio
     async def test_exception_is_raised(self):
         conn = _make_connector_fullcov()
-        conn.logger.info = MagicMock(side_effect=Exception("boom"))
+        conn.logger.debug = MagicMock(side_effect=Exception("boom"))
         with pytest.raises(Exception):
             await conn.reindex_records([_make_webpage_record()])
 
@@ -3920,7 +3923,7 @@ class TestConvertImageBlocksToBase64Conversion:
     async def test_image_svg_conversion(self, mock_parser_cls):
         conn = _make_connector_fullcov()
         mock_parser_instance = MagicMock()
-        mock_parser_instance.svg_base64_to_png_base64.return_value = "cG5nZGF0YQ=="
+        mock_parser_instance.svg_base64_to_png_base64_async = AsyncMock(return_value="cG5nZGF0YQ==")
         mock_parser_cls.return_value = mock_parser_instance
 
         conn._fetch_image = AsyncMock(return_value=PublicFetchResponse(
@@ -6035,7 +6038,8 @@ class TestCreatePageLevelCommentGroups:
             ({"id": "c2", "discussion_id": "t1"}, "page-1"),
         ]
         await conn._create_page_level_comment_groups(groups, blocks, page_comments, "page-1", parser)
-        conn.logger.error.assert_called()
+        assert warnings_of(conn.logger)
+        conn.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_attachment_without_matching_file_record_skipped(self):
@@ -6367,8 +6371,10 @@ class TestSyncObjectsByTypeExtended:
         conn.data_entities_processor.on_new_records.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_page_attachment_fetch_error_continues(self):
+    async def test_page_attachment_fetch_error_continues(self, caplog):
         conn = _make_connector_fullcov()
+        conn.logger = logging.getLogger("test.notion.page_attachments")
+        caplog.set_level(logging.DEBUG, logger=conn.logger.name)
         conn.indexing_filters = MagicMock()
         conn.indexing_filters.is_enabled = MagicMock(side_effect=lambda _k: _k != "files")
         conn.pages_sync_point = MagicMock()
@@ -6391,7 +6397,9 @@ class TestSyncObjectsByTypeExtended:
         conn.data_entities_processor.on_new_records = AsyncMock()
 
         await conn._sync_objects_by_type("page")
-        conn.logger.warning.assert_called()
+        # The sync goes on; the one line names the failure, a WARNING since the page is read again next sync.
+        assert [r.getMessage() for r in caplog.records].count("notion.page_files_failed") == 1
+        assert log_record_fields(logged_line(caplog.records, logging.WARNING, "notion.page_files_failed"))["page_id"] == "p1"
 
 
 class TestResolveUserAndPage:
@@ -6821,6 +6829,7 @@ class TestNotionConnectorResilience:
 from app.config.constants.arangodb import CollectionNames, RecordRelations  # noqa: E402
 from app.connectors.sources.notion.connector import (  # noqa: E402
     RECORD_GONE,
+    _DatabaseArchived,
     _DatabaseUnavailable,
 )
 
@@ -7165,6 +7174,9 @@ class TestSweepIsWiredIntoSync:
         ):
             await conn.run_sync()  # must not raise
         conn._retire_leftover_database_records.assert_awaited_once()
+        assert any("sweep boom" in str(call) for call in warnings_of(conn.logger))
+        conn.logger.error.assert_not_called()
+        assert conn.full_sync_coverage().complete is False  # nothing is unlinked after a sweep that failed
 
     @pytest.mark.asyncio
     async def test_leftover_pass_failure_does_not_fail_the_sync(self):
@@ -7182,6 +7194,7 @@ class TestSweepIsWiredIntoSync:
             new=AsyncMock(return_value=(MagicMock(), MagicMock())),
         ):
             await conn.run_sync()
+        assert conn.full_sync_coverage().complete is False
 
 
 class TestRetireDatabaseContainer:
@@ -7362,6 +7375,31 @@ class TestRetireLeftoverDatabaseRecords:
         await conn._retire_leftover_database_records()
 
         conn._retire_database_container_record.assert_awaited_once_with(leftover)
+        conn.data_entities_processor.note_kept_records.assert_not_called()
+        assert conn._sync_incomplete is False
+
+    @pytest.mark.asyncio
+    async def test_no_leftovers_keeps_the_run_complete(self) -> None:
+        conn = _make_connector_fullcov()
+        conn._retire_database_container_record = AsyncMock()
+
+        await conn._retire_leftover_database_records()
+
+        conn._retire_database_container_record.assert_not_awaited()
+        assert conn._sync_incomplete is False
+
+    @pytest.mark.asyncio
+    async def test_listing_failure_marks_the_run_incomplete(self) -> None:
+        conn = _make_connector_fullcov()
+        conn.data_entities_processor.get_records_by_record_type = AsyncMock(
+            side_effect=RuntimeError("store down")
+        )
+        conn._retire_database_container_record = AsyncMock()
+
+        await conn._retire_leftover_database_records()
+
+        conn._retire_database_container_record.assert_not_awaited()
+        assert conn._sync_incomplete is True
 
     @pytest.mark.asyncio
     async def test_per_record_failure_continues(self):
@@ -7382,6 +7420,10 @@ class TestRetireLeftoverDatabaseRecords:
         await conn._retire_leftover_database_records()
 
         assert conn._retire_database_container_record.await_count == 2
+        conn.data_entities_processor.note_kept_records.assert_called_once_with(
+            "notion-conn-1", [first.id], access_read=True
+        )
+        assert conn._sync_incomplete is False
 
 
 class TestDatabaseParentLookupFailures:
@@ -7500,6 +7542,100 @@ class TestDatabaseParentLookupFailures:
         assert len(result) == 1
         spec = conn._batch_get_or_create_child_records.await_args[0][0]["ds-1"]
         assert spec[2] is None and spec[3] is None
+
+
+class TestDataSourceWhoseDatabaseIsGone:
+    """A listed data source whose database answers 404 keeps its stored record through a full
+    sync; one whose database is archived does not."""
+
+    _DATA_SOURCE = {
+        "id": "ds-1",
+        "object": "data_source",
+        "parent": {"type": "database_id", "database_id": "db-1"},
+    }
+
+    @staticmethod
+    def _conn(*, full_sync: bool = True, stored: bool = True, lookup_error: Exception) -> NotionConnector:
+        conn = _make_connector_fullcov()
+        dep = conn.data_entities_processor
+        dep.full_sync_running = MagicMock(return_value=full_sync)
+        dep.note_kept_records = MagicMock()
+        dep.get_record_by_external_id = AsyncMock(
+            return_value=_make_webpage_record(
+                id="r-ds", record_type=RecordType.DATASOURCE, external_record_id="ds-1",
+            ) if stored else None
+        )
+        conn._get_database_parent_ref = AsyncMock(side_effect=lookup_error)
+        conn._sync_incomplete = False
+        conn._failed_pages = set()
+        return conn
+
+    @pytest.mark.asyncio
+    async def test_a_404_database_notes_the_stored_data_source_kept(self) -> None:
+        conn = self._conn(lookup_error=_DatabaseGone("database db-1 not found"))
+
+        assert await conn._records_for_search_object(dict(self._DATA_SOURCE), "data_source") is None
+
+        conn.data_entities_processor.note_kept_records.assert_called_once_with(
+            "notion-conn-1", ["r-ds"], access_read=True
+        )
+        assert conn._sync_incomplete is False
+        assert "ds-1" not in conn._failed_pages
+
+    @pytest.mark.asyncio
+    async def test_a_data_source_never_stored_notes_nothing(self) -> None:
+        conn = self._conn(stored=False, lookup_error=_DatabaseGone("database db-1 not found"))
+
+        assert await conn._records_for_search_object(dict(self._DATA_SOURCE), "data_source") is None
+
+        conn.data_entities_processor.note_kept_records.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_outside_a_full_sync_nothing_is_looked_up(self) -> None:
+        conn = self._conn(full_sync=False, lookup_error=_DatabaseGone("database db-1 not found"))
+
+        assert await conn._records_for_search_object(dict(self._DATA_SOURCE), "data_source") is None
+
+        conn.data_entities_processor.get_record_by_external_id.assert_not_awaited()
+        conn.data_entities_processor.note_kept_records.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_archived_database_does_not_keep_the_data_source(self) -> None:
+        conn = self._conn(lookup_error=_DatabaseArchived("database db-1 is archived"))
+
+        assert await conn._records_for_search_object(dict(self._DATA_SOURCE), "data_source") is None
+
+        conn.data_entities_processor.note_kept_records.assert_not_called()
+        assert conn._sync_incomplete is False
+
+    @pytest.mark.asyncio
+    async def test_a_transient_database_failure_fails_the_data_source(self) -> None:
+        conn = self._conn(lookup_error=RuntimeError("503"))
+
+        assert await conn._records_for_search_object(dict(self._DATA_SOURCE), "data_source") == []
+
+        assert "ds-1" in conn._failed_pages
+        conn.data_entities_processor.note_kept_records.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_archived_or_trashed_database_payload_is_archived(self) -> None:
+        for flag in ("archived", "in_trash"):
+            conn = _make_connector_fullcov()
+            conn._get_fresh_datasource = AsyncMock(return_value=MagicMock(
+                retrieve_database=AsyncMock(return_value=_api_resp(True, {"id": "db-1", flag: True}))
+            ))
+            with pytest.raises(_DatabaseArchived):
+                await conn._retrieve_database_payload("db-1")
+
+    @pytest.mark.asyncio
+    async def test_a_404_database_is_gone_but_not_archived(self) -> None:
+        conn = _make_connector_fullcov()
+        conn._get_fresh_datasource = AsyncMock(return_value=MagicMock(
+            retrieve_database=AsyncMock(return_value=_api_resp(False, status=404))
+        ))
+        with pytest.raises(_DatabaseGone) as raised:
+            await conn._retrieve_database_payload("db-1")
+        assert not isinstance(raised.value, _DatabaseArchived)
 
 
 import re  # noqa: E402

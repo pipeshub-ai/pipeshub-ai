@@ -70,8 +70,8 @@ class TestPriorityAcquire:
         await _settle()
         gate.release()  # the first waiter is woken but has not run
 
-        assert await gate.acquire(priority=True, timeout=0.05) is False
-        assert await asyncio.wait_for(first, timeout=5) is True
+        assert await gate.acquire(priority=True, timeout=0.05) is None
+        assert await asyncio.wait_for(first, timeout=5) is not None
 
     async def test_never_goes_over_the_limit(self) -> None:
         # P2: the lane is ahead of the queue, not above the gate.
@@ -79,7 +79,7 @@ class TestPriorityAcquire:
         await gate.acquire()
         await gate.acquire()
 
-        assert await gate.acquire(priority=True, timeout=0.05) is False
+        assert await gate.acquire(priority=True, timeout=0.05) is None
         assert gate.in_use == 2
 
     async def test_takes_room_that_is_free_while_a_normal_waiter_is_still_waking(self) -> None:
@@ -89,9 +89,9 @@ class TestPriorityAcquire:
         await _settle()
         gate.release()  # the normal waiter is woken but has not run
 
-        assert await gate.acquire(priority=True) is True
+        assert await gate.acquire(priority=True) is not None
         assert gate.in_use == 1
-        assert await normal is False  # it waited out its timeout: the priority acquire holds the permit
+        assert await normal is None  # it waited out its timeout: the priority acquire holds the permit
 
     async def test_a_priority_acquire_that_gives_up_leaves_the_queue_as_it_was(self) -> None:
         gate = _gate(1)
@@ -99,10 +99,10 @@ class TestPriorityAcquire:
         normal = asyncio.create_task(gate.acquire())
         await _settle()
 
-        assert await gate.acquire(priority=True, timeout=0.05) is False
+        assert await gate.acquire(priority=True, timeout=0.05) is None
         gate.release()
 
-        assert await asyncio.wait_for(normal, timeout=5) is True
+        assert await asyncio.wait_for(normal, timeout=5) is not None
         assert gate.in_use == 1
 
     async def test_a_normal_acquire_is_unchanged(self) -> None:

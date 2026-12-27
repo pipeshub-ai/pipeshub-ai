@@ -1,0 +1,105 @@
+"""The ``api`` backend: Azure AI Document Intelligence (``ocr`` entry with provider ``azureDI``).
+
+Its words and lines come with polygons in the page's own unit (inches for a PDF), so they map straight onto the
+contract's normalised boxes. Only the pages asked for are sent.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from app.config.constants.ai_models import AzureDocIntelligenceModel
+from app.modules.ocr.provider import OcrBackendError
+from app.modules.ocr.result import (
+    OcrIdentity,
+    OcrLine,
+    OcrPage,
+    OcrResult,
+    OcrWord,
+    normalized_box,
+)
+
+
+def _box(polygon: Sequence[Any], width: float, height: float) -> tuple[float, float, float, float]:
+    xs = [float(p.x) for p in polygon]
+    ys = [float(p.y) for p in polygon]
+    return normalized_box(min(xs) / width, min(ys) / height, max(xs) / width, max(ys) / height)
+
+
+def page_from_analysis(page: Any) -> OcrPage:  # noqa: ANN401 - the SDK's DocumentPage, read by attribute
+    """One analysed page (``DocumentPage``) as an ``OcrPage``: each word goes to the line whose span holds it."""
+    width, height = float(page.width or 0), float(page.height or 0)
+    if width <= 0 or height <= 0:
+        return OcrPage(int(page.page_number), ())
+    spans = [
+        (span.offset, span.offset + span.length, index)
+        for index, line in enumerate(page.lines or [])
+        for span in line.spans or []
+    ]
+    grouped: dict[int, list[OcrWord]] = {}
+    for word in page.words or []:
+        if not word.polygon or not (word.content or "").strip():
+            continue
+        start = word.span.offset if word.span is not None else -1
+        owner = next((index for lo, hi, index in spans if lo <= start < hi), None)
+        grouped.setdefault(owner if owner is not None else -1 - len(grouped), []).append(
+            OcrWord(word.content, _box(word.polygon, width, height), word.confidence, None)
+        )
+    lines = []
+    for index in sorted(grouped, key=lambda i: (i < 0, abs(i))):
+        words = grouped[index]
+        source = page.lines[index] if index >= 0 else None
+        if source is not None and source.polygon:
+            bbox = _box(source.polygon, width, height)
+        else:
+            bbox = (
+                min(w.bbox[0] for w in words), min(w.bbox[1] for w in words),
+                max(w.bbox[2] for w in words), max(w.bbox[3] for w in words),
+            )
+        lines.append(OcrLine(tuple(words), bbox))
+    return OcrPage(int(page.page_number), tuple(lines))
+
+
+def _client(endpoint: str, api_key: str) -> Any:  # noqa: ANN401 - the SDK's async DocumentAnalysisClient
+    from azure.ai.formrecognizer.aio import DocumentAnalysisClient
+    from azure.core.credentials import AzureKeyCredential
+
+    return DocumentAnalysisClient(endpoint=endpoint, credential=AzureKeyCredential(api_key))
+
+
+class AzureDocumentIntelligenceProvider:
+    MODEL = AzureDocIntelligenceModel.PREBUILT_DOCUMENT.value
+
+    def __init__(self, entry: Mapping[str, Any], client_factory: Callable[[str, str], Any] = _client) -> None:
+        configuration = entry.get("configuration") if isinstance(entry.get("configuration"), Mapping) else {}
+        self._endpoint = str(configuration.get("endpoint") or "")
+        self._api_key = str(configuration.get("apiKey") or "")
+        self._client_factory = client_factory
+
+    @property
+    def identity(self) -> OcrIdentity:
+        return OcrIdentity.of("api", "azure-document-intelligence", self.MODEL)
+
+    async def recognize(
+        self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float, script: str | None = None
+    ) -> OcrResult:
+        import asyncio
+
+        if not self._endpoint or not self._api_key:
+            raise OcrBackendError("The Azure Document Intelligence entry has no endpoint or key")
+        wanted = sorted(set(page_numbers))
+        client = self._client_factory(self._endpoint, self._api_key)
+        try:
+            async with client:
+                poller = await client.begin_analyze_document(
+                    self.MODEL, document=pdf, pages=",".join(str(n) for n in wanted)
+                )
+                analysis = await asyncio.wait_for(poller.result(), timeout=timeout_s)
+        except asyncio.TimeoutError as exc:
+            raise OcrBackendError("Azure Document Intelligence did not answer in time") from exc
+        except Exception as exc:
+            raise OcrBackendError("Azure Document Intelligence could not read the document") from exc
+        pages = [page_from_analysis(p) for p in analysis.pages or [] if int(p.page_number) in wanted]
+        read = {p.page_number for p in pages}
+        return OcrResult(self.identity, tuple(pages), tuple(n for n in wanted if n not in read))

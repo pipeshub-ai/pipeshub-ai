@@ -7,8 +7,9 @@ import { KnowledgeTreeRoot } from '@/chat/components/chat-panel/expansion-panels
 import { ChatApi, type KnowledgeBaseForChat } from '@/chat/api';
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters } from '@/chat/types';
-import type { ProjectKnowledgeScope } from '@/chat/project-types';
+import { HIDDEN_NODE_TYPE, type ProjectKnowledgeScope } from '@/chat/project-types';
 import { CONNECTOR_ICONS } from '@/app/components/ui/ConnectorIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 const CONNECTORS_PAGE_LIMIT = 100;
 const CONNECTORS_MAX_PAGES = 10;
@@ -51,6 +52,23 @@ export function connectorRowDisplay(item: Pick<KnowledgeBaseForChat, 'name' | 'c
 }
 
 const BELOW_APPS = { recordGroups: 'recordGroup', records: 'folder' } as const;
+
+/**
+ * The name a saved source shows here. The server sends a name only for a source the person can open; one it says
+ * they can't open is listed (so an editor can still remove it) under the shared label, and one it could not check
+ * shows as loading, as in the composer: never an id or a blank.
+ */
+function useShownName(): (saved: AppliedFilterNode | undefined) => string {
+  const { t } = useTranslation();
+  return useCallback(
+    (saved) =>
+      saved?.name ||
+      (saved?.unavailable
+        ? t('chat.sourceUnavailable', { defaultValue: "A source you can't open" })
+        : t('chat.sourceLoading', { defaultValue: 'Loading…' })),
+    [t],
+  );
+}
 
 interface ConnectorsCardProps {
   knowledgeScope: ProjectKnowledgeScope | undefined;
@@ -118,40 +136,55 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
   }, []);
 
   const metaCache = useChatStore((s) => s.collectionMetaCache);
+  const shownName = useShownName();
   const catalogById = useMemo(() => new Map(connectors.map((c) => [c.id, c])), [connectors]);
 
   // Collections are not picked here; the project's own are kept as they are.
+  // Record groups and records belonging to collections (connector === 'KB') are excluded.
   const selection = useMemo<ChatKnowledgeFilters>(
     () => ({
       apps: knowledgeScope?.apps ?? [],
       kb: [],
-      recordGroups: knowledgeScope?.recordGroups ?? [],
-      records: knowledgeScope?.records ?? [],
+      recordGroups: (knowledgeScope?.recordGroups ?? []).filter((id) => {
+        const node = appliedFilters?.recordGroups?.find((n) => n.id === id);
+        return node?.connector !== 'KB';
+      }),
+      records: (knowledgeScope?.records ?? []).filter((id) => {
+        const node = appliedFilters?.records?.find((n) => n.id === id);
+        return node?.connector !== 'KB';
+      }),
     }),
-    [knowledgeScope],
+    [knowledgeScope, appliedFilters],
   );
 
   /**
    * What the project already lists below app level and this session has not
    * placed in a connector's tree yet: shown as rows of their own, so a saved
    * limit is visible without opening every connector.
+   * Nodes belonging to collections (connector === 'KB') are excluded so they do
+   * not appear in the Connectors card. The project's sources the person can't open, of either kind, are
+   * listed here too, so an editor can see and remove them.
    */
   const savedNodes = useMemo(
     () =>
       (['recordGroups', 'records'] as const).flatMap((key) =>
         (knowledgeScope?.[key] ?? [])
-          .filter((id) => !metaCache[id]?.ancestorIds)
           .map((id) => {
             const saved = appliedFilters?.[key]?.find((node) => node.id === id);
-            return {
-              id,
-              name: saved?.name ?? id,
-              nodeType: saved?.nodeType || BELOW_APPS[key],
-              connector: saved?.connector ?? '',
-            };
-          }),
+            return { id, saved };
+          })
+          // A source the person can't open has no place in a tree, whatever a lookup of it left behind.
+          .filter(({ id, saved }) => saved?.nodeType === HIDDEN_NODE_TYPE || !metaCache[id]?.ancestorIds)
+          .filter(({ saved }) => saved?.connector !== 'KB')
+          .map(({ id, saved }) => ({
+            id,
+            name: saved?.name ?? '',
+            label: shownName(saved),
+            nodeType: saved?.nodeType || BELOW_APPS[key],
+            connector: saved?.connector ?? '',
+          })),
       ),
-    [knowledgeScope, appliedFilters, metaCache],
+    [knowledgeScope, appliedFilters, metaCache, shownName],
   );
 
   const persist = useCallback(
@@ -167,31 +200,57 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
         if (row) return { id, name: row.name, nodeType: row.nodeType, connector: row.connector };
         return saved.get(id) ?? { id, name: id, nodeType: fallbackType, connector: '' };
       };
-      const recordGroups = next.recordGroups ?? [];
-      const records = next.records ?? [];
+
+      // Preserve every collection-owned ID (connector === 'KB')
+      const isCollectionNode = (node: AppliedFilterNode | undefined) => node?.connector === 'KB';
+
+      const preservedRecordGroups = (knowledgeScope?.recordGroups ?? []).filter((id) => {
+        const node = appliedFilters?.recordGroups?.find((n) => n.id === id);
+        return isCollectionNode(node);
+      });
+      const preservedRecords = (knowledgeScope?.records ?? []).filter((id) => {
+        const node = appliedFilters?.records?.find((n) => n.id === id);
+        return isCollectionNode(node);
+      });
+
+      const preservedFilterRecordGroups = (appliedFilters?.recordGroups ?? []).filter(
+        (node) => isCollectionNode(node),
+      );
+      const preservedFilterRecords = (appliedFilters?.records ?? []).filter(
+        (node) => isCollectionNode(node),
+      );
+
+      const connectorRecordGroups = next.recordGroups ?? [];
+      const connectorRecords = next.records ?? [];
+
+      const mergedRecordGroups = Array.from(new Set([...connectorRecordGroups, ...preservedRecordGroups]));
+      const mergedRecords = Array.from(new Set([...connectorRecords, ...preservedRecords]));
+
+      const connectorFilterRecordGroups = connectorRecordGroups.map((id) => nodeOf(id, BELOW_APPS.recordGroups));
+      const connectorFilterRecords = connectorRecords.map((id) => nodeOf(id, BELOW_APPS.records));
+
       onChange({
-        knowledgeScope: { apps: next.apps, kb: knowledgeScope?.kb ?? [], recordGroups, records },
+        knowledgeScope: {
+          apps: next.apps,
+          kb: knowledgeScope?.kb ?? [],
+          recordGroups: mergedRecordGroups,
+          records: mergedRecords,
+        },
         appliedFilters: {
           apps: next.apps.map((id) => nodeOf(id, 'app')),
           kb: appliedFilters?.kb ?? [],
-          recordGroups: recordGroups.map((id) => nodeOf(id, BELOW_APPS.recordGroups)),
-          records: records.map((id) => nodeOf(id, BELOW_APPS.records)),
+          recordGroups: [...preservedFilterRecordGroups, ...connectorFilterRecordGroups],
+          records: [...preservedFilterRecords, ...connectorFilterRecords],
         },
       });
     },
     [appliedFilters, catalogById, knowledgeScope, onChange],
   );
 
-  if (isLoading) {
-    return (
-      <Text size="2" style={{ color: 'var(--slate-10)' }}>
-        {t('common.loading', { defaultValue: 'Loading…' })}
-      </Text>
-    );
-  }
+  if (isLoading) return <ListSkeleton variant="menu-row" count={3} />;
   if (loadError) {
     return (
-      <Text size="2" style={{ color: '#ef4444' }}>
+      <Text size="2" style={{ color: 'var(--red-11)' }}>
         {t('chat.projects.workspace.failedToLoadConnectors', {
           defaultValue: 'Failed to load connectors',
         })}
@@ -200,7 +259,7 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
   }
   if (connectors.length === 0 && savedNodes.length === 0) {
     return (
-      <Text size="2" style={{ color: 'var(--slate-10)' }}>
+      <Text size="2" style={{ color: 'var(--slate-11)' }}>
         {t('chat.projects.workspace.noConnectorsAvailable', {
           defaultValue: 'No connectors to add yet.',
         })}
@@ -210,7 +269,7 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
 
   return (
     <Flex direction="column" gap="1">
-      <Text size="1" style={{ color: 'var(--slate-10)', marginBottom: 'var(--space-1)' }}>
+      <Text size="1" style={{ color: 'var(--slate-11)', marginBottom: 'var(--space-1)' }}>
         {t('chat.projects.workspace.connectorsSubtitle', {
           defaultValue: 'Chats in this project search only these connectors.',
         })}
@@ -230,7 +289,7 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
         {savedNodes.map((node) => (
           <KnowledgeTreeRoot
             key={node.id}
-            node={{ ...node, hasChildren: true, ancestorIds: [] }}
+            node={{ ...node, hasChildren: node.nodeType !== HIDDEN_NODE_TYPE, ancestorIds: [] }}
             filters={selection}
             onSelectionChange={persist}
             readOnly={!canEdit}

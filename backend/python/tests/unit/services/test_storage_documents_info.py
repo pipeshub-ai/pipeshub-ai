@@ -52,6 +52,14 @@ def test_p1_full_parse_of_a_verified_answer() -> None:
     )
 
 
+def test_object_missing_is_read_from_a_current_fingerprint_only() -> None:
+    """The download link's 404 for a file gone from disk rests on this mapping of storage's ``objectMissing``."""
+    gone = fingerprint(object=None, objectMissing=True)
+    assert parse_document_info(body(fp=gone), verify=True).object_missing is True
+    assert parse_document_info(body(fp=fingerprint()), verify=True).object_missing is False
+    assert parse_document_info(body(fp={**gone, "version": 2}), verify=True).object_missing is False
+
+
 S3_DOC = {**DOC, "initiatorUserId": "u1", "mimeType": "image/png", "retiredAt": "2026-01-01", "s3": {"url": "https://b.s3.eu-west-1.amazonaws.com/k"}}
 
 

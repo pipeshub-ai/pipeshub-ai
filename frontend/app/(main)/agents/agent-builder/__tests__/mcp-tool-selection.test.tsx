@@ -10,6 +10,9 @@ import type { McpMyServerEntry } from '../../../workspace/mcp-servers/types';
 
 const reactFlow = vi.hoisted(() => ({ setNodes: vi.fn() }));
 // These tests cover the default notices, whatever the build's config provides.
+// The Enterprise notices these screens show are for admins; render them as an admin would see them.
+vi.mock('@/lib/hooks/use-enterprise-prompt', () => ({ useEnterprisePrompt: () => true }));
+
 vi.mock('@/config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/config')>()),
   EnterpriseFeatureNotice: (await import('@/app/components/ui/enterprise-badge')).EnterpriseFeatureNotice,
@@ -24,6 +27,7 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 vi.mock('../components/node-handles', () => ({ NodeHandles: () => null }));
 
 import { handleFlowCanvasDrop } from '../components/canvas-drop-handler';
+import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { McpFlowNode } from '../components/mcp-flow-node';
 import { McpLiveServersContext } from '../mcp-live-servers';
 import { AgentBuilderMcpSection } from '../components/sidebar-mcp-section';
@@ -254,6 +258,14 @@ describe('McpFlowNode with the live server', () => {
     expect(screen.getByText(/isn't among your MCP servers/)).toBeTruthy();
   });
 
+  it('with MCP off, says that instead of "deleted or not shared"', () => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_MCP: false } });
+    renderLive({ allTools: true, tools: [LIST] }, []);
+    expect(screen.getByText('MCP is turned off for your organization')).toBeTruthy();
+    expect(screen.queryByText(/isn't among your MCP servers/)).toBeNull();
+    useFeatureFlagsStore.setState({ flags: null });
+  });
+
   it("shows a server's state when it isn't ready, and keeps the saved tools", () => {
     renderLive({ allTools: false, tools: [LIST] }, [entry({ authMode: 'oauth', isAuthenticated: false, tools: [] })]);
     expect(screen.getByText('Not connected')).toBeTruthy();
@@ -292,7 +304,7 @@ describe('McpFlowNode tool approvals', () => {
 
     const ee = screen.getByTestId('mcp-agent-approvals-ee');
     expect(ee.textContent).toContain('Tool approvals per agent');
-    expect(ee.textContent).toContain('Available in EE');
+    expect(ee.textContent).toContain('Available in Enterprise');
     expect(screen.queryByRole('button', { name: 'Tool approvals' })).toBeNull();
   });
 });

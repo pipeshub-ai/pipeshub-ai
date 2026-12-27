@@ -1,4 +1,6 @@
+import { keepLinkSignIn, takeLinkSignIn } from './link-sign-in';
 import { apiClient } from '@/lib/api';
+import { publicAuthClient } from '@/lib/api/public-auth-client';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { REVEAL_PARAMS } from '@/lib/hooks/use-secret-reveal-available';
 import { desktopAuthorizeParams } from '@/lib/electron';
@@ -14,9 +16,18 @@ import type {
   ConnectorStatsResponse,
   ConnectionCheckResponse,
   PermissionStatus,
+  ConnectorDeletionStatus,
+  PermissionFilter,
+  PermissionFilterMode,
   ReindexStage,
   CodeGraphRepo,
   AccessExplanation,
+  UserAccessConnection,
+  UserAccessConnector,
+  UserAccessRoster,
+  UserAccessInviteResult,
+  UserAccessLinkInfo,
+  RecordsWhenOff,
 } from './types';
 import { CONNECTOR_INSTANCE_STATUS } from './constants';
 import { trimConnectorConfig } from './utils/trim-config';
@@ -24,6 +35,7 @@ import { expandRelativeDatetimeFiltersForSave } from './utils/expand-relative-da
 import { pruneInactiveFilterValues } from './utils/prune-inactive-filter-values';
 import { isDesktopOfflineError } from './utils/local-fs-helpers';
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
+import type { ConnectorProgress } from './utils/connector-progress';
 const BASE_URL = '/api/v1/connectors';
 
 /** Normalized DELETE /connectors/:id body for optimistic UI merge. */
@@ -168,6 +180,8 @@ export const ConnectorsApi = {
     authType: string;
     config: { auth: Record<string, unknown> };
     baseUrl?: string;
+    /** Explicit replacement of stored settings that cannot be read; the server accepts it only from an admin session. */
+    replaceUnreadable?: boolean;
   }) {
     const { data } = await apiClient.post(BASE_URL, payload);
     revalidateSwrNamespace(SWR_NS.teamConnectorLists);
@@ -184,11 +198,24 @@ export const ConnectorsApi = {
     return parseDeleteConnectorInstanceBody(data ?? null, connectorId);
   },
 
-  /** Update connector instance name */
+  /** Update connector instance name. The inline rename words a refusal beside the field, so it raises no toast. */
   async updateConnectorInstanceName(connectorId: string, instanceName: string) {
-    const { data } = await apiClient.put(`${BASE_URL}/${connectorId}/name`, {
-      instanceName,
-    });
+    const { data } = await apiClient.put(
+      `${BASE_URL}/${connectorId}/name`,
+      { instanceName },
+      { suppressErrorToast: true }
+    );
+    revalidateSwrNamespace(SWR_NS.teamConnectorLists);
+    return data;
+  },
+
+  /** What the connector's records do while it is off. The settings tab words a refusal itself, so no toast. */
+  async updateRecordsWhenOff(connectorId: string, recordsWhenOff: RecordsWhenOff) {
+    const { data } = await apiClient.put<{ success: boolean; connector: { _key: string; recordsWhenOff: RecordsWhenOff } }>(
+      `${BASE_URL}/${connectorId}/records-when-off`,
+      { recordsWhenOff },
+      { suppressErrorToast: true }
+    );
     revalidateSwrNamespace(SWR_NS.teamConnectorLists);
     return data;
   },
@@ -209,6 +236,8 @@ export const ConnectorsApi = {
     payload: {
       auth: Record<string, unknown>;
       baseUrl: string;
+      /** Explicit replacement of stored settings that cannot be read; the server accepts it only from an admin session. */
+      replaceUnreadable?: boolean;
     }
   ) {
     const { data } = await apiClient.put(
@@ -217,6 +246,8 @@ export const ConnectorsApi = {
     );
     // The panel saves auth without bumping the catalog, so the cards' configs are refreshed here.
     revalidateSwrNamespace(SWR_NS.connectorConfigs);
+    // Signing an app in changes what the list says about it.
+    revalidateSwrNamespace(SWR_NS.teamConnectorLists);
     return data;
   },
 
@@ -346,6 +377,8 @@ export const ConnectorsApi = {
       contextGroupPath?: string[];
       /** Exclude repository options under these parent containers */
       excludeContextGroupPath?: string[];
+      /** Saved values to look up instead of listing options (their labels, and `missing`) */
+      ids?: string[];
     }
   ): Promise<FilterOptionsResponse> {
     // Filter-option lookups can hit very large upstreams (e.g. GitLab orgs
@@ -364,20 +397,25 @@ export const ConnectorsApi = {
   // ── Toggle ──
 
   /**
-   * Toggle sync or agent for a connector instance. Only the Local FS
+   * Turn sync or agent on (`enabled: true`) or off for a connector instance.
+   * Naming the state, rather than flipping, makes a resent request harmless:
+   * the backend changes nothing when the connector is already there. Only the Local FS
    * desktop-offline refusal is suppressed, because callers render that as an
    * info toast; every other failure keeps the generic error toast and its
    * backend message. `device` is the desktop enabling a Local FS connector;
    * the backend claims it as owner on first enable and refuses any other.
+   * `forConfigSave` marks an off made only to save a configuration change: it hides the records only after 30 minutes.
    */
   async toggleConnector(
     connectorId: string,
     type: 'sync' | 'agent',
-    device?: { deviceId: string; deviceName: string }
+    enabled: boolean,
+    device?: { deviceId: string; deviceName: string },
+    options?: { forConfigSave?: boolean }
   ) {
     const { data } = await apiClient.post(
       `${BASE_URL}/${connectorId}/toggle`,
-      { type, ...device },
+      { type, enabled, ...device, ...(options?.forConfigSave ? { forConfigSave: true } : {}) },
       { suppressErrorToast: isDesktopOfflineError }
     );
     revalidateSwrNamespace(SWR_NS.teamConnectorLists);
@@ -473,13 +511,17 @@ export const ConnectorsApi = {
     if (params.oauthError) {
       query.error = params.oauthError;
     }
-    const { data } = await apiClient.get<ConnectorOAuthCallbackRaw>('/api/v1/connectors/oauth/callback', {
-      params: query,
-      suppressErrorToast: true,
-    });
-    // The desktop app completes OAuth here even when the instance panel was closed meanwhile.
-    revalidateSwrNamespace(SWR_NS.connectorConfigs);
-    return data ?? {};
+    try {
+      const { data } = await apiClient.get<ConnectorOAuthCallbackRaw>('/api/v1/connectors/oauth/callback', {
+        params: query,
+        suppressErrorToast: true,
+      });
+      return data ?? {};
+    } finally {
+      // The desktop app completes OAuth here even when the instance panel was closed meanwhile.
+      // After a failure too: a failed sign-in can mark the connector signed out.
+      revalidateSwrNamespace(SWR_NS.connectorConfigs);
+    }
   },
 
   // ── Vector store (admin) ──
@@ -514,12 +556,27 @@ export const ConnectorsApi = {
 
   /** Fetch indexing stats for a connector instance */
   async getConnectorStats(
-    connectorId: string
+    connectorId: string,
+    options?: { suppressErrorToast?: boolean }
   ): Promise<ConnectorStatsResponse> {
     const { data } = await apiClient.get<ConnectorStatsResponse>(
-      `${BASE_URL}/${connectorId}/stats`
+      `${BASE_URL}/${connectorId}/stats`,
+      { suppressErrorToast: options?.suppressErrorToast }
     );
     return data;
+  },
+
+  /** What a connector (or collection) is doing now; `full` adds recent runs and stats by reason. */
+  async getConnectorProgress(
+    connectorId: string,
+    detail: 'summary' | 'full' = 'summary',
+    options?: { suppressErrorToast?: boolean }
+  ): Promise<ConnectorProgress> {
+    const { data } = await apiClient.get<{ data: ConnectorProgress }>(
+      `${BASE_URL}/${connectorId}/progress`,
+      { params: { detail }, ...options }
+    );
+    return data.data;
   },
 
   /** Why a person can or cannot read a record. Org admins only. The caller words every failure. */
@@ -535,10 +592,27 @@ export const ConnectorsApi = {
     return data;
   },
 
+  /** How far a removal has got; a 404 means the connector is gone, or the caller may not remove it. */
+  async getDeletionStatus(connectorId: string): Promise<ConnectorDeletionStatus> {
+    const { data } = await apiClient.get<ConnectorDeletionStatus>(`${BASE_URL}/${connectorId}/deletion`, {
+      suppressErrorToast: true,
+    });
+    return data;
+  },
+
   /** Admin only: how fresh a connector's permissions are. */
   async getPermissionStatus(connectorId: string): Promise<PermissionStatus> {
     const { data } = await apiClient.get<PermissionStatus>(
       `${BASE_URL}/${connectorId}/permissions/status`,
+      { suppressErrorToast: true }
+    );
+    return data;
+  },
+
+  async setPermissionFilter(connectorId: string, mode: PermissionFilterMode): Promise<PermissionFilter> {
+    const { data } = await apiClient.patch<PermissionFilter>(
+      `${BASE_URL}/${connectorId}/permissions/filter`,
+      { mode },
       { suppressErrorToast: true }
     );
     return data;
@@ -551,5 +625,133 @@ export const ConnectorsApi = {
       { suppressErrorToast: true }
     );
     return data.repos ?? [];
+  },
+
+  // ── Per-user access ──
+
+  /** Team connectors in per-user mode, each with the caller's own connection. */
+  async getMyUserAccessConnectors({ silent = false }: { silent?: boolean } = {}): Promise<UserAccessConnector[]> {
+    const { data } = await apiClient.get<{ connectors?: UserAccessConnector[] }>(
+      `${BASE_URL}/user-access/mine`,
+      // A server without per-user access answers 404; the section just stays hidden.
+      { suppressErrorToast: silent ? true : (e) => e.statusCode === 404 }
+    );
+    return data.connectors ?? [];
+  },
+
+  /** Connect the caller's own source account. The caller shows every failure itself. */
+  async connectUserAccess(connectorId: string, token: string): Promise<UserAccessConnection | null> {
+    const { data } = await apiClient.post<{ connection: UserAccessConnection | null }>(
+      `${BASE_URL}/${encodeURIComponent(connectorId)}/user-access`,
+      { token },
+      { suppressErrorToast: true }
+    );
+    return data.connection;
+  },
+
+  /** The source's sign-in URL for the caller; it returns to the connector OAuth callback page. */
+  async startUserAccessSignIn(connectorId: string): Promise<string> {
+    const { data } = await apiClient.get<{ authorizationUrl: string }>(
+      `${BASE_URL}/${encodeURIComponent(connectorId)}/user-access/oauth/authorize`,
+      { suppressErrorToast: true }
+    );
+    return data.authorizationUrl;
+  },
+
+  /** The caller's own connection to one per-user connector. */
+  async getUserAccess(connectorId: string): Promise<UserAccessConnection | null> {
+    const { data } = await apiClient.get<{ connection: UserAccessConnection | null }>(
+      `${BASE_URL}/${encodeURIComponent(connectorId)}/user-access`
+    );
+    return data.connection;
+  },
+
+  async disconnectUserAccess(connectorId: string): Promise<void> {
+    await apiClient.delete(`${BASE_URL}/${encodeURIComponent(connectorId)}/user-access`);
+  },
+
+  /** Admin only. 404 when the connector is not in per-user mode. */
+  async listUserAccessConnections(connectorId: string): Promise<UserAccessConnection[]> {
+    const { data } = await apiClient.get<{ connections?: UserAccessConnection[] }>(
+      `${BASE_URL}/${encodeURIComponent(connectorId)}/user-access/users`,
+      { suppressErrorToast: (e) => e.statusCode === 404 }
+    );
+    return data.connections ?? [];
+  },
+
+  /** Admin only: remove another person's connection. */
+  async removeUserAccessConnection(connectorId: string, userId: string): Promise<void> {
+    await apiClient.delete(
+      `${BASE_URL}/${encodeURIComponent(connectorId)}/user-access/users/${encodeURIComponent(userId)}`
+    );
+  },
+
+  /**
+   * Admin only: one page of everyone who could connect (not the caller), optionally only those whose
+   * name or email contains `q`. 404 when not in per-user mode.
+   */
+  async getUserAccessRoster(
+    connectorId: string,
+    page: { q?: string; offset?: number; limit?: number } = {}
+  ): Promise<UserAccessRoster> {
+    const { data } = await apiClient.get<UserAccessRoster>(
+      `${BASE_URL}/${encodeURIComponent(connectorId)}/user-access/roster`,
+      { params: page, suppressErrorToast: (e) => e.statusCode === 404 }
+    );
+    return data;
+  },
+
+  /** Admin only: notify and email people asking them to connect. */
+  async inviteUserAccess(
+    connectorId: string,
+    target: { all: true } | { userIds: string[] }
+  ): Promise<UserAccessInviteResult> {
+    const { data } = await apiClient.post<UserAccessInviteResult>(
+      `${BASE_URL}/${encodeURIComponent(connectorId)}/user-access/invites`,
+      target
+    );
+    return data;
+  },
+
+  /** The caller's own "don't remind me". */
+  async setUserAccessReminders(connectorId: string, optedOut: boolean): Promise<boolean> {
+    const { data } = await apiClient.post<{ optedOut: boolean }>(
+      `${BASE_URL}/${encodeURIComponent(connectorId)}/user-access/reminders`,
+      { optedOut }
+    );
+    return data.optedOut;
+  },
+
+  // Emailed connect links: no login, so the public client (no bearer, no refresh, no /login redirect).
+
+  async getUserAccessLinkInfo(token: string): Promise<UserAccessLinkInfo> {
+    const { data } = await publicAuthClient.post<UserAccessLinkInfo>(`${BASE_URL}/user-access/link/info`, { token });
+    return data;
+  },
+
+  /** Where to sign in with the source. This browser keeps what lets it, and no other, finish. */
+  async authorizeUserAccessLink(token: string): Promise<string> {
+    const { data } = await publicAuthClient.post<{ authorizationUrl: string; browserKey: string }>(
+      `${BASE_URL}/user-access/link/authorize`,
+      { token }
+    );
+    keepLinkSignIn(data.authorizationUrl, data.browserKey);
+    return data.authorizationUrl;
+  },
+
+  async optOutUserAccessLink(token: string): Promise<void> {
+    await publicAuthClient.post(`${BASE_URL}/user-access/link/opt-out`, { token });
+  },
+
+  /** Finishes a sign-in started from an emailed link. Always 200; `success` says how it went. */
+  async completeUserAccessLink(
+    code: string,
+    state: string
+  ): Promise<{ success: boolean; connectorName?: string; error_message?: string }> {
+    const { data } = await publicAuthClient.post<{ success: boolean; connectorName?: string; error_message?: string }>(
+      `${BASE_URL}/user-access/link/complete`,
+      { code, state, browserKey: takeLinkSignIn(state) }
+    );
+    return data;
   },
 };

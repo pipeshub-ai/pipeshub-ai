@@ -150,6 +150,8 @@ class FakeConnectorGraph:
         virtual_record_id: str | None = None,
         transaction: str | None = None,
         reason: str | None = None,
+        entities_owed: bool = False,
+        promoted_ids: list[str] | None = None,
     ) -> int:
         """Promote the QUEUED records with the same md5 in the same org."""
         self.calls["update_queued_duplicates_status"] += 1
@@ -168,6 +170,8 @@ class FakeConnectorGraph:
                 if virtual_record_id:
                     doc["virtualRecordId"] = virtual_record_id
                 promoted += 1
+                if promoted_ids is not None:
+                    promoted_ids.append(key)
         return promoted
 
     async def update_nodes_fields_if_match(

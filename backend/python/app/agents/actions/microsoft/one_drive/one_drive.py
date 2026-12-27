@@ -6,6 +6,12 @@ from typing import Any, Dict, List, Optional
 
 from docx import Document  # type: ignore
 
+from app.agents.actions.util.live_record import (
+    LiveCitations,
+    live_file_record,
+    revision_if_unchanged,
+    toolset_instance_of,
+)
 from app.agents.actions.util.parse_file import (
     FileContentParser,
 )
@@ -18,8 +24,7 @@ from app.connectors.core.registry.types import AuthField, DocumentationLink
 from msgraph.generated.drives.item.items.item.invite.invite_post_request_body import InvitePostRequestBody  # type: ignore
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.config.constants.arangodb import Connectors, OriginTypes
-from app.models.entities import FileRecord, RecordType
+from app.config.constants.arangodb import Connectors
 
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
@@ -31,11 +36,13 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
 from app.sources.client.microsoft.microsoft import MSGraphClient
-from app.sources.external.microsoft.one_drive.one_drive import OneDriveDataSource
+from app.sources.external.microsoft.one_drive.one_drive import OneDriveDataSource, OneDriveResponse
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -495,7 +502,7 @@ class _SharedItemFetchResult(BaseModel):
 # ToolsetBuilder registration
 # ---------------------------------------------------------------------------
 
-@ToolsetBuilder("OneDrive")\
+@ToolsetBuilder("OneDrive", provider=ToolProvider.CONNECTOR)\
     .in_group("Microsoft 365")\
     .with_description("OneDrive integration for file storage, search, and collaboration")\
     .with_category(ToolsetCategory.APP)\
@@ -830,7 +837,7 @@ class OneDrive:
             return True, json.dumps({"value": enriched}, default=str), ordered_drive_ids
 
         except Exception as e:
-            logger.error("Failed to get shared-with-me items: %s", e)
+            logger.error("Failed to get shared-with-me items: %s", error_text(e))
             return False, json.dumps({"error": str(e)}), []
 
     async def _search_drive(self, drive_id: str, query: str, per_drive_top: Optional[int] = None, select: Optional[str] = None) -> _DriveSearchResult:
@@ -852,7 +859,7 @@ class OneDrive:
         except Exception as drive_err:
             logger.warning(
                 "Failed to search drive %s for query '%s': %s",
-                drive_id, query, drive_err,
+                drive_id, query, error_text(drive_err),
             )
             return _DriveSearchResult(
                 drive_id=drive_id,
@@ -880,7 +887,7 @@ class OneDrive:
             ToolParameter(name="top", type=ParameterType.INTEGER, description="Maximum number of drives to return", required=False),
             ToolParameter(name="skip", type=ParameterType.INTEGER, description="Number of drives to skip for pagination", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_drives(
         self,
@@ -905,7 +912,7 @@ class OneDrive:
             return False, _response_json(response)
 
         except Exception as e:
-            logger.error("Failed to get drives: %s", e)
+            logger.error("Failed to get drives: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -920,7 +927,7 @@ class OneDrive:
             ToolParameter(name="select", type=ParameterType.STRING, description="Comma-separated list of fields to return", required=False),
             ToolParameter(name="expand", type=ParameterType.STRING, description="Related entities to expand", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_drive(
         self,
@@ -947,7 +954,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get drive %s: %s", drive_id, e)
+            logger.error("Failed to get drive %s: %s", drive_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -971,7 +978,7 @@ class OneDrive:
             ToolParameter(name="select", type=ParameterType.STRING, description="Comma-separated list of fields to return", required=False),
             ToolParameter(name="top", type=ParameterType.INTEGER, description="Maximum number of items to return", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_files(
         self,
@@ -1011,7 +1018,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get files for drive %s: %s", drive_id, e)
+            logger.error("Failed to get files for drive %s: %s", drive_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1029,7 +1036,7 @@ class OneDrive:
             ToolParameter(name="select", type=ParameterType.STRING, description="Comma-separated list of fields to return", required=False),
             ToolParameter(name="top", type=ParameterType.INTEGER, description="Maximum number of items to return", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_folder_children(
         self,
@@ -1065,7 +1072,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get children of folder %s: %s", folder_id, e)
+            logger.error("Failed to get children of folder %s: %s", folder_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1081,7 +1088,7 @@ class OneDrive:
             ToolParameter(name="select", type=ParameterType.STRING, description="Comma-separated list of fields to return", required=False),
             ToolParameter(name="expand", type=ParameterType.STRING, description="Related entities to expand (e.g. 'thumbnails', 'children')", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_file(
         self,
@@ -1111,7 +1118,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get file %s: %s", item_id, e)
+            logger.error("Failed to get file %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1132,7 +1139,7 @@ class OneDrive:
             ToolParameter(name="top", type=ParameterType.INTEGER, description="Maximum number of results to return", required=False),
             ToolParameter(name="select", type=ParameterType.STRING, description="Comma-separated list of fields to return", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def search_files(
         self,
@@ -1162,7 +1169,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to search files with query '%s': %s", query, e)
+            logger.error("Failed to search files with query '%s': %s", query, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1180,7 +1187,7 @@ class OneDrive:
         parameters=[
             ToolParameter(name="top", type=ParameterType.INTEGER, description="Maximum number of items to return (default 10)", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_shared_with_me(
         self,
@@ -1191,7 +1198,7 @@ class OneDrive:
             return success, data
 
         except Exception as e:
-            logger.error("Failed to get shared-with-me items: %s", e)
+            logger.error("Failed to get shared-with-me items: %s", error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1208,7 +1215,7 @@ class OneDrive:
             ToolParameter(name="per_drive_top", type=ParameterType.INTEGER, description="Maximum number of search hits to return per drive", required=False),
             ToolParameter(name="select", type=ParameterType.STRING, description="Comma-separated list of fields to return for each hit", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def search_shared_with_me(
         self,
@@ -1271,7 +1278,7 @@ class OneDrive:
             )
 
         except Exception as e:
-            logger.error("Failed to search shared-with-me items for '%s': %s", query, e)
+            logger.error("Failed to search shared-with-me items for '%s': %s", query, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1290,7 +1297,7 @@ class OneDrive:
             ToolParameter(name="folder_name", type=ParameterType.STRING, description="Name of the new folder to create", required=True),
             ToolParameter(name="parent_folder_id", type=ParameterType.STRING, description="ID of the parent folder (defaults to root)", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_folder(
         self,
@@ -1324,7 +1331,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to create folder '%s': %s", folder_name, e)
+            logger.error("Failed to create folder '%s': %s", folder_name, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1340,7 +1347,7 @@ class OneDrive:
             ToolParameter(name="item_id", type=ParameterType.STRING, description="The ID of the file or folder to rename", required=True),
             ToolParameter(name="new_name", type=ParameterType.STRING, description="The new name for the item", required=True),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def rename_item(
         self,
@@ -1384,7 +1391,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to rename item %s: %s", item_id, e)
+            logger.error("Failed to rename item %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1400,7 +1407,7 @@ class OneDrive:
             ToolParameter(name="new_parent_id", type=ParameterType.STRING, description="The ID of the destination folder", required=True),
             ToolParameter(name="new_name", type=ParameterType.STRING, description="Optional new name after moving", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def move_item(
         self,
@@ -1436,7 +1443,7 @@ class OneDrive:
                 return True, result
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to move item %s: %s", item_id, e)
+            logger.error("Failed to move item %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1455,7 +1462,7 @@ class OneDrive:
             ToolParameter(name="select", type=ParameterType.STRING, description="Comma-separated list of fields to return", required=False),
             ToolParameter(name="expand", type=ParameterType.STRING, description="Related entities to expand", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_root_folder(
         self,
@@ -1482,7 +1489,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get root folder for drive %s: %s", drive_id, e)
+            logger.error("Failed to get root folder for drive %s: %s", drive_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1504,7 +1511,7 @@ class OneDrive:
             ToolParameter(name="destination_drive_id", type=ParameterType.STRING, description="The ID of the destination drive (defaults to same drive)", required=False),
             ToolParameter(name="new_name", type=ParameterType.STRING, description="Optional new name for the copied item", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def copy_item(
         self,
@@ -1549,7 +1556,7 @@ class OneDrive:
                 })
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to copy item %s: %s", item_id, e)
+            logger.error("Failed to copy item %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1573,7 +1580,7 @@ class OneDrive:
             ToolParameter(name="require_sign_in", type=ParameterType.BOOLEAN, description="Whether recipients must sign in to access the item", required=False),
             ToolParameter(name="send_invitation", type=ParameterType.BOOLEAN, description="Whether to send an email invitation to recipients", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def share_item(
         self,
@@ -1634,7 +1641,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to share item %s: %s", item_id, e)
+            logger.error("Failed to share item %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1652,7 +1659,7 @@ class OneDrive:
             ToolParameter(name="drive_id", type=ParameterType.STRING, description="The ID of the drive", required=True),
             ToolParameter(name="item_id", type=ParameterType.STRING, description="The ID of the file", required=True),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_download_url(
         self,
@@ -1689,7 +1696,7 @@ class OneDrive:
                 return True, _response_json(response)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get download URL for item %s: %s", item_id, e)
+            logger.error("Failed to get download URL for item %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1708,7 +1715,7 @@ class OneDrive:
             ToolParameter(name="drive_id", type=ParameterType.STRING, description="The ID of the drive", required=True),
             ToolParameter(name="item_id", type=ParameterType.STRING, description="The ID of the text-based file (e.g. .txt, .md, .csv, .json, .html)", required=True),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_file_content(
         self,
@@ -1716,11 +1723,18 @@ class OneDrive:
         item_id: str,
     ) -> tuple[bool, str]:
         try:
-            file_info = await self.client.drives_get_items(
-                drive_id=drive_id,
-                driveItem_id=item_id,
-                select="id,name,size,file",
-            )
+            async def read_info() -> OneDriveResponse:
+                return await self.client.drives_get_items(
+                    drive_id=drive_id,
+                    driveItem_id=item_id,
+                    select="id,name,size,file,eTag",
+                )
+
+            async def etag_now() -> object:
+                info = await read_info()
+                return json.loads(_response_json(info)).get("data", {}).get("eTag") if info.success else None
+
+            file_info = await read_info()
             if not file_info.success:
                 return False, _response_json(file_info)
 
@@ -1751,18 +1765,17 @@ class OneDrive:
                 ext = (file_extension or "").strip().lower().lstrip(".")
 
                 record_name = data_dict.get("data", {}).get("name", f"document.{ext}")
-                file_record = FileRecord(
-                    org_id="",  # not used for tenancy gating in the parser; "" is the Record sentinel
-                    record_name=record_name,
-                    record_type=RecordType.FILE,
+                file_record = live_file_record(
+                    self.state,
+                    tool="onedrive.get_file_content",
+                    instance_id=toolset_instance_of(self),
+                    connector=Connectors.ONEDRIVE,
                     external_record_id=item_id,
-                    version=1,
-                    origin=OriginTypes.CONNECTOR,
-                    connector_name=Connectors.ONEDRIVE,
-                    connector_id=drive_id or "onedrive",
-                    mime_type=mime_type or "application/octet-stream",
+                    record_name=record_name,
+                    mime_type=mime_type,
                     extension=ext,
-                    is_file=True,
+                    # What the OneDrive connector stores as the record's revision.
+                    revision=await revision_if_unchanged(data_dict.get("data", {}).get("eTag"), etag_now),
                 )
 
                 parser = FileContentParser(logger=logger, config_service=configuration_service)
@@ -1772,6 +1785,7 @@ class OneDrive:
                     model_name,
                     model_key,
                     configuration_service,
+                    citations=LiveCitations(self.state),
                 )
                 serialized = [item.model_dump() for item in payload]
                 if status:
@@ -1779,7 +1793,7 @@ class OneDrive:
                 return False, json.dumps(serialized)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get content for item %s: %s", item_id, e)
+            logger.error("Failed to get content for item %s: %s", item_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1800,7 +1814,7 @@ class OneDrive:
             ToolParameter(name="parent_folder_id", type=ParameterType.STRING, description="ID of the parent folder (defaults to root)", required=False),
             ToolParameter(name="content", type=ParameterType.STRING, description="Content of the file", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_word_file(
         self,
@@ -1874,7 +1888,7 @@ class OneDrive:
                 return True, json.dumps(result)
             return False, _response_json(response)
         except Exception as e:
-            logger.error("Failed to create Office file '%s': %s", file_name, e)
+            logger.error("Failed to create Office file '%s': %s", file_name, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     async def create_office_file(
@@ -1905,7 +1919,7 @@ class OneDrive:
         parameters=[
             ToolParameter(name="notebook_name", type=ParameterType.STRING, description="Display name for the new OneNote notebook", required=True),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write"), Tag(key="effect", value="write"), Tag(key="sink", value="self")],
     )
     async def create_onenote_notebook(
         self,
@@ -1926,7 +1940,7 @@ class OneDrive:
                 return False, _response_json(nb_response)
             return True, _response_json(nb_response)
         except Exception as e:
-            logger.error("Failed to create OneNote notebook '%s': %s", notebook_name, e)
+            logger.error("Failed to create OneNote notebook '%s': %s", notebook_name, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1944,7 +1958,7 @@ class OneDrive:
             ToolParameter(name="web_url", type=ParameterType.STRING, description="The webUrl of the OneNote notebook to create the section in", required=True),
             ToolParameter(name="section_name", type=ParameterType.STRING, description="Display name for the new section", required=True),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_onenote_section(
         self,
@@ -1978,7 +1992,7 @@ class OneDrive:
 
             return True, _response_json(sec_response)
         except Exception as e:
-            logger.error("Failed to create OneNote section '%s': %s", section_name, e)
+            logger.error("Failed to create OneNote section '%s': %s", section_name, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1998,7 +2012,7 @@ class OneDrive:
             ToolParameter(name="page_title", type=ParameterType.STRING, description="Title for the new page", required=True),
             ToolParameter(name="page_body_html", type=ParameterType.STRING, description="Optional HTML body content for the page", required=False),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_onenote_page(
         self,
@@ -2026,7 +2040,7 @@ class OneDrive:
 
             return True, _response_json(page_response)
         except Exception as e:
-            logger.error("Failed to create OneNote page '%s': %s", page_title, e)
+            logger.error("Failed to create OneNote page '%s': %s", page_title, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -2043,7 +2057,7 @@ class OneDrive:
         parameters=[
             ToolParameter(name="web_url", type=ParameterType.STRING, description="The webUrl of the OneNote notebook to list sections from", required=True),
         ],
-        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="file_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_onenote_sections(
         self,
@@ -2080,7 +2094,7 @@ class OneDrive:
                 return False, _response_json(response)
             return True, _response_json(response)
         except Exception as e:
-            logger.error("Failed to get sections for webUrl %s: %s", web_url, e)
+            logger.error("Failed to get sections for webUrl %s: %s", web_url, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------

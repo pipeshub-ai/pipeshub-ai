@@ -13,11 +13,13 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
     ToolDefinition,
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
 from app.sources.client.freshdesk.freshdesk import FreshDeskClient, FreshDeskResponse
 from app.sources.external.freshdesk.freshdesk import FreshdeskDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +96,7 @@ tools: List[ToolDefinition] = [
 
 
 # Register Freshdesk toolset
-@ToolsetBuilder("Freshdesk")\
+@ToolsetBuilder("Freshdesk", provider=ToolProvider.CONNECTOR)\
     .in_group("Customer Support")\
     .with_description("Freshdesk integration for customer support ticket management")\
     .with_category(ToolsetCategory.APP)\
@@ -143,7 +145,7 @@ class FreshDesk:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"FreshDesk shutdown encountered an issue: {exc}")
+            logger.warning(f"FreshDesk shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(
         self,
@@ -235,7 +237,7 @@ class FreshDesk:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     def create_ticket(
         self,
@@ -273,7 +275,7 @@ class FreshDesk:
             response = self._run_async(self.client.create_ticket(**ticket_data))
             return self._handle_response(response, "Ticket created successfully")
         except Exception as e:
-            logger.error(f"Error creating ticket: {e}")
+            logger.error(f"Error creating ticket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -287,14 +289,14 @@ class FreshDesk:
                 description="The ID of the ticket to retrieve (required)"
             )
         ],
-        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_ticket(self, ticket_id: int, include: Optional[str] = None) -> Tuple[bool, str]:
         try:
             response = self._run_async(self.client.get_ticket(id=ticket_id, include=include))
             return self._handle_response(response, "Ticket retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting ticket: {e}")
+            logger.error(f"Error getting ticket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -344,7 +346,7 @@ class FreshDesk:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="update")],
+        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="update"), Tag(key="effect", value="write")],
     )
     def update_ticket(
         self,
@@ -373,7 +375,7 @@ class FreshDesk:
             )
             return self._handle_response(response, "Ticket updated successfully")
         except Exception as e:
-            logger.error(f"Error updating ticket: {e}")
+            logger.error(f"Error updating ticket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -387,14 +389,14 @@ class FreshDesk:
                 description="The ID of the ticket to delete (required)"
             )
         ],
-        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_ticket(self, ticket_id: int) -> Tuple[bool, str]:
         try:
             response = self._run_async(self.client.delete_ticket(id=ticket_id))
             return self._handle_response(response, "Ticket deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting ticket: {e}")
+            logger.error(f"Error deleting ticket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -425,7 +427,7 @@ class FreshDesk:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     def create_note(
         self,
@@ -448,7 +450,7 @@ class FreshDesk:
             )
             return self._handle_response(response, "Note created successfully")
         except Exception as e:
-            logger.error(f"Error creating note: {e}")
+            logger.error(f"Error creating note: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -479,7 +481,7 @@ class FreshDesk:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     def create_reply(
         self,
@@ -502,7 +504,7 @@ class FreshDesk:
             )
             return self._handle_response(response, "Reply created successfully")
         except Exception as e:
-            logger.error(f"Error creating reply: {e}")
+            logger.error(f"Error creating reply: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -545,7 +547,7 @@ class FreshDesk:
             ToolParameter(name="custom_fields", type=ParameterType.OBJECT, description="Custom field values", required=False),
             ToolParameter(name="workspace_ids", type=ParameterType.ARRAY, description="Workspace IDs (array of numbers)", required=False)
         ],
-        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     def create_agent(
         self,
@@ -601,7 +603,7 @@ class FreshDesk:
             response = self._run_async(self.client.create_agent(**agent_data))
             return self._handle_response(response, "Agent created successfully")
         except Exception as e:
-            logger.error(f"Error creating agent: {e}")
+            logger.error(f"Error creating agent: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -627,7 +629,7 @@ class FreshDesk:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
     )
     def search_tickets(
         self,
@@ -646,5 +648,5 @@ class FreshDesk:
             response = self._run_async(self.client.filter_tickets(**search_params))
             return self._handle_response(response, "Ticket search completed successfully")
         except Exception as e:
-            logger.error(f"Error searching tickets: {e}")
+            logger.error(f"Error searching tickets: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

@@ -7,6 +7,7 @@ from app.config.configuration_service import ConfigurationService
 import logging
 
 from app.config.providers.etcd.etcd3_encrypted_store import Etcd3EncryptedKeyValueStore
+from app.utils.error_class import error_text
 
 async def main() -> None:
     # Set up logging
@@ -27,7 +28,7 @@ async def main() -> None:
         )
         print(f"GitHub client created successfully: {github_client}")
     except Exception as e:
-        logger.error(f"Failed to create GitHub client: {e}")
+        logger.error(f"Failed to create GitHub client: {error_text(e)}")
         print(f"❌ Error creating GitHub client: {e}")
         return
     

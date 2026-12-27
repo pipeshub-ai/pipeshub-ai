@@ -23,7 +23,9 @@ from app.config.constants.arangodb import Connectors, OriginTypes
 from app.connectors.sources.localKB.api.knowledge_hub_models import BreadcrumbItem
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import RecordType, Status, TicketRecord
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.record_access import InMemoryRecordAccess
 
 
 def _short_id_for(state: dict, full_id: str) -> str:
@@ -83,6 +85,8 @@ def _make_knowledge_hub_response(items=None, page=1, total=0):
     pag.totalItems = total
     pag.hasNext = False
     pag.hasPrev = False
+    pag.totalCapped = False
+    pag.nextCursor = None
     resp.pagination = pag
     return resp
 
@@ -212,6 +216,38 @@ class TestNavigateRoot:
 
         assert success
         assert "app1" in text or "Jira" in text
+
+
+class TestTheRootInATurnOthersRead:
+    """Listing the root names only the sources the run's prompts name; the rest are counted."""
+
+    @pytest.mark.asyncio
+    async def test_a_source_it_may_not_name_is_left_out_and_counted(self) -> None:
+        from app.modules.agents.context.named_sources import (
+            NAMED_SOURCES_KEY,
+            NamedSources,
+        )
+
+        state = _make_state(**{NAMED_SOURCES_KEY: NamedSources(knowledge=({"connectorId": "app-board"},), limited=True)})
+        graph_provider = state["graph_provider"]
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
+        graph_provider.get_knowledge_hub_breadcrumbs = AsyncMock(return_value=[])
+        graph_provider.get_knowledge_hub_node_access = AsyncMock(return_value=None)
+        items = [
+            _make_node_item("app-board", "Bluebird board", node_type="app"),
+            _make_node_item("app-private", "Dana private notes", node_type="app"),
+        ]
+
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes",
+            new=AsyncMock(return_value=_make_knowledge_hub_response(items=items, total=2)),
+        ):
+            success, text = await KnowledgeGraph(state=state).navigate()
+
+        assert success
+        assert "Bluebird board" in text
+        assert "Dana private notes" not in text and "app-private" not in text
+        assert "1 other source not listed" in text
 
 
 class TestNavigateIssueKeyUnderASelection:
@@ -748,6 +784,41 @@ class TestNavigateRecordWithChildren:
         assert "Related:" not in text
 
 
+class TestPlaceholdersInAView:
+    @pytest.mark.asyncio
+    async def test_a_placeholder_is_shown_without_its_name_and_is_not_among_what_was_read(self) -> None:
+        """Nobody can open it, so counting it would hide the answer from every reader. It can still be browsed through."""
+        state = _make_state(enable_record_id_shortening=False)
+        gp = state["graph_provider"]
+        gp.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
+        gp.get_knowledge_hub_node_access = AsyncMock(return_value={
+            "id": "rec1", "name": "Open page", "nodeType": "record", "subType": "TICKET", "connector": "JIRA",
+        })
+        gp.get_linked_records = AsyncMock(return_value=[
+            {"id": "stub-link", "name": "Secret link", "recordType": "TICKET", "webUrl": "https://x.test/secret-link"},
+        ])
+        stubs = frozenset({"stub-dir", "stub-link", "stub-row"})
+        gp.check_access = AsyncMock(side_effect=lambda _k, _o, node_ids=(), **_: AccessCheck(
+            node_ids=frozenset(node_ids), node_ids_in_scope=frozenset(node_ids), placeholder_ids=stubs & set(node_ids),
+        ))
+        stub_row = _make_node_item("stub-row", "Secret row", has_children=True)
+        stub_row.isPlaceholder = True
+        stub_row.webUrl = "https://x.test/secret-row"
+        resp = _make_knowledge_hub_response(items=[_make_node_item("child1", "Child"), stub_row], total=2)
+        resp.typed_records = None
+        resp.breadcrumbs = [BreadcrumbItem(id="stub-dir", name="Secret folder", nodeType="record", subType=None)]
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes", new=AsyncMock(return_value=resp),
+        ):
+            success, text = await KnowledgeGraph(state=state).navigate(node_id="rec1")
+
+        assert success
+        assert "secret" not in text.lower()
+        assert text.count("(not synced)") == 3 and "record_id=stub-row" in text
+        assert state["known_record_ids"] == {"rec1", "child1"}
+        assert not stubs & set(sources_read_of_state(state)["recordIds"])
+
+
 class TestNavigateExposesRecordMetadata:
     """`get_knowledge_hub_node_access` returns identity and indexing state
     only, so opening a ticket used to show no status, assignee or priority —
@@ -909,13 +980,9 @@ class TestNavigateRemembersRecordIds:
         assert state["known_record_ids"] == {"rec1", "child1"}
 
     @pytest.mark.asyncio
-    async def test_rows_cut_by_the_byte_cap_never_reach_a_recovery_reply(self) -> None:
-        """The fetch reply for an unknown id lists remembered records; a row the
-        25KB cap cut was never shown, so it must not be listed there."""
-        from types import SimpleNamespace
-
-        from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
-
+    async def test_every_row_of_a_long_page_is_shown_and_remembered(self) -> None:
+        """A page longer than 25KB is shortened, not cut: each record it counts
+        is in the text and may be read."""
         state = _make_state(enable_record_id_shortening=False)
         gp = state["graph_provider"]
         gp.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
@@ -926,14 +993,6 @@ class TestNavigateRemembersRecordIds:
         gp.get_knowledge_hub_breadcrumbs = AsyncMock(return_value=[])
         gp.get_linked_records = AsyncMock(return_value=[])
         gp.get_record_by_id = AsyncMock(return_value=None)
-        gp.check_record_access_with_details = AsyncMock(return_value=None)
-        unknown = "deadbeef-0000-4000-8000-000000000000"
-
-        def check_access(_user_key, _org_id, node_ids=(), **_kwargs) -> AccessCheck:
-            ids = frozenset(node_id for node_id in (node_ids or ()) if node_id != unknown)
-            return AccessCheck(node_ids=ids, node_ids_in_scope=ids)
-
-        gp.check_access = AsyncMock(side_effect=check_access)
         children = []
         for i in range(200):
             item = _make_node_item(f"{i:08x}-1111-4222-8333-944445555666", f"Story {i}")
@@ -946,21 +1005,9 @@ class TestNavigateRemembersRecordIds:
         ):
             ok, text = await KnowledgeGraph(state=state).navigate(node_id="rec1", limit=200)
 
-        cut = [c.id for c in children if c.id not in text]
-        assert ok is True and cut, "the listing must be long enough to be cut"
-        assert not set(cut) & state["known_record_ids"]
-
-        context = SimpleNamespace(
-            org_id="org-1", user_id="user-1", graph_provider=gp, full_records_fetched=set(),
-            tool_state=state, is_multimodal_llm=False, context_length=128_000, query="",
-            retrieval_service=None,
-        )
-        output, _ = await execute_fetch_record(
-            context=context, virtual_records={}, citation_ref_mapper=None,
-            record_ids=[unknown],
-        )
-        assert "Records returned earlier in this conversation:" in output.error
-        assert not [rid for rid in cut if rid in output.error]
+        assert ok is True
+        assert [c.id for c in children if c.id not in text] == []
+        assert {c.id for c in children} <= state["known_record_ids"]
 
     @pytest.mark.asyncio
     async def test_the_viewed_record_stays_listed_on_a_full_page(self) -> None:
@@ -984,7 +1031,7 @@ class TestNavigateRemembersRecordIds:
             {"id": f"{i:08x}-2222-4222-8333-944445555666", "name": f"Linked {i}"} for i in range(5)
         ])
         gp.get_record_by_id = AsyncMock(return_value=None)
-        gp.check_record_access_with_details = AsyncMock(return_value=None)
+        InMemoryRecordAccess().serve(gp)
         unknown = "8a2cfb7d-04fc-4647-8d43-5d0527800009"
 
         def check_access(_user_key, _org_id, node_ids=(), **_kwargs) -> AccessCheck:
@@ -1502,6 +1549,28 @@ class TestDepth2ContextEnrichment:
         assert "Assignee: Dana" in text
 
 
+    @pytest.mark.asyncio
+    async def test_a_hidden_link_is_not_filled_in_from_the_typed_record(self) -> None:
+        state = self._state_on_folder()
+        gp = state["graph_provider"]
+        record = MagicMock(weburl="https://console.example.com/bucket/item.pdf", hide_weburl=True)
+        record.to_llm_context.return_value = "Record ID: f1\nName: item.pdf"
+        item = _make_node_item("f1", "item.pdf", "record", "FILE")
+        mock_resp = _make_knowledge_hub_response(items=[item], total=1)
+        mock_resp.typed_records = {"f1": record}
+        gp.get_node_depths_batch = AsyncMock(return_value={"f1": 1})
+        gp.get_record_by_id = AsyncMock(return_value=None)
+
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes",
+            new=AsyncMock(return_value=mock_resp),
+        ):
+            success, text = await KnowledgeGraph(state=state).navigate(node_id="folder1", depth=2)
+
+        assert success
+        assert "console.example.com" not in text
+
+
 class TestNavigateNameFilter:
     @pytest.mark.asyncio
     async def test_navigate_without_name_filter(self):
@@ -1749,8 +1818,9 @@ class TestNavigateTimeFilters:
             new=AsyncMock(side_effect=AssertionError("get_nodes must not be called on bad input")),
         ):
             tool = KnowledgeGraph(state=state)
-            success, text = await tool.navigate(created_after="not-a-date")
-        assert not success
+            out = await tool.navigate(created_after="not-a-date")
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "not a valid ISO 8601 date" in text
 
     @pytest.mark.asyncio
@@ -1761,26 +1831,29 @@ class TestNavigateTimeFilters:
         still accepted and interpreted as UTC — see test_created_after_only."""
         state = self._state()
         tool = KnowledgeGraph(state=state)
-        success, text = await tool.navigate(created_after="2026-07-01T00:00:00")
-        assert not success
+        out = await tool.navigate(created_after="2026-07-01T00:00:00")
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "timezone" in text.lower()
 
     @pytest.mark.asyncio
     async def test_inverted_range_returns_error(self):
         state = self._state()
         tool = KnowledgeGraph(state=state)
-        success, text = await tool.navigate(
+        out = await tool.navigate(
             created_after="2026-07-31", created_before="2026-07-01"
         )
-        assert not success
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "on or before" in text.lower() or "inverted" in text.lower()
 
     @pytest.mark.asyncio
     async def test_future_created_after_returns_error(self):
         state = self._state()
         tool = KnowledgeGraph(state=state)
-        success, text = await tool.navigate(created_after="2099-01-01")
-        assert not success
+        out = await tool.navigate(created_after="2099-01-01")
+        assert not out.success and out.error_code == "invalid_call"
+        text = out.error or ""
         assert "future" in text.lower()
 
 
@@ -1913,10 +1986,22 @@ class TestNavigateFailedListing:
             success, text = await KnowledgeGraph(state=state).navigate(page=51)
 
         assert not success
-        assert text.startswith("Listing failed: Page 51 is past the last page a listing reaches (50).")
+        assert text.startswith("Listing failed: Page 51 is past the last page reached by number (50).")
+        assert "Pass the cursor printed with a previous page" in text
         assert "larger limit" in text
-        assert "cursor" not in text
         listing.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_page_past_the_walk_is_reached_by_cursor(self) -> None:
+        state = _make_state(config_service=AsyncMock())
+        state["graph_provider"].get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
+        listing = AsyncMock(return_value=_make_knowledge_hub_response(items=[_make_node_item("r51", "Fifty-one")]))
+        with patch("app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes", new=listing):
+            success, text = await KnowledgeGraph(state=state).navigate(page=51, cursor="tok-51")
+
+        assert success, text
+        assert listing.await_args.kwargs["cursor"] == "tok-51"
+        assert "Fifty-one" in text
 
     @pytest.mark.asyncio
     async def test_only_a_listing_too_large_to_read_points_to_a_name_query(self) -> None:

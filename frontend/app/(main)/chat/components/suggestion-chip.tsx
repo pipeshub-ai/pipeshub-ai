@@ -74,14 +74,11 @@ interface SuggestionChipProps {
 export function SuggestionChip({ text, icons, onClick, fullWidth, locked }: SuggestionChipProps) {
   return (
     <Button
-      variant="soft"
+      variant="surface"
       size="2"
       color="gray"
       onClick={onClick}
       style={{
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-1)',
-        background: 'var(--olive-2)',
         width: fullWidth ? '100%' : undefined,
         justifyContent: fullWidth ? 'space-between' : undefined,
         textAlign: fullWidth ? 'left' : undefined,
@@ -92,7 +89,7 @@ export function SuggestionChip({ text, icons, onClick, fullWidth, locked }: Sugg
     >
       <Flex align="center" gap="2" style={{ flex: fullWidth ? 1 : undefined, minWidth: 0 }}>
         <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
-          {locked && <MaterialIcon name="lock" size={14} color="var(--slate-10)" />}
+          {locked && <MaterialIcon name="lock" size={14} color="var(--slate-11)" />}
           {icons.map((icon, idx) => {
             const IconComponent = iconMap[icon];
             return <IconComponent key={idx} />;
@@ -114,7 +111,7 @@ export function SuggestionChip({ text, icons, onClick, fullWidth, locked }: Sugg
         <MaterialIcon
           name="north_east"
           size={14}
-          color="var(--slate-9)"
+          color="var(--slate-11)"
           style={{ flexShrink: 0, marginLeft: 'var(--space-2)' }}
         />
       )}

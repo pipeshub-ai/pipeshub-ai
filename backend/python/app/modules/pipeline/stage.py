@@ -72,6 +72,24 @@ class StageStateStore(Protocol):
         """States in ``statuses`` untouched since ``updated_before_ms``, oldest first."""
         ...
 
+    async def followers_cas(
+        self,
+        key: str,
+        *,
+        expected_attempt: int,
+        expected_after_key: str | None,
+        after_key: str | None,
+        clear_due: bool,
+    ) -> bool:
+        """Follower progress, fenced on the run's ``attempt`` and on the ``followers_after_key`` the caller
+        read. Writes ``followers_after_key = after_key``; with ``clear_due``, clears ``followers_due`` and
+        the key. False when the fence fails."""
+        ...
+
+    async def followers_due(self, *, updated_before_ms: int, limit: int) -> list[StageState]:
+        """Terminal states whose follower chain has not finished, untouched since ``updated_before_ms``."""
+        ...
+
 
 class HeadlineStatusWriter(Protocol):
     """Record-node status writes. Held by the worker host, never by a stage."""
@@ -122,3 +140,13 @@ class Stage(Protocol[IOT_contra]):
     async def fingerprint(self, job: StageJob, io: IOT_contra) -> StageFingerprint: ...
 
     async def run(self, job: StageJob, io: IOT_contra) -> StageResult: ...
+
+
+class ResumesPaused(Protocol[IOT_contra]):
+    """A stage whose PAUSED outcome can carry ``output``: the part of its work that already succeeded before a later step
+    paused. The worker keeps that output with the pause budget and, on a later wake with the same fingerprint, calls
+    ``resume_paused`` instead of ``run``, so the work is not paid for twice (a model call before a store outage)."""
+
+    async def resume_paused(self, job: StageJob, io: IOT_contra, output: str) -> StageResult | None:
+        """Finish the run from ``output``; None when it cannot be used, and the worker runs the stage from the start."""
+        ...

@@ -21,6 +21,8 @@ export interface KnowledgeLimitChoiceProps {
   idPrefix: string;
   /** An OAuth app's creator picks for every user who connects it, not for themselves. */
   forApp?: boolean;
+  /** The i18n key prefix of the wording, for a caller with its own (default: by `forApp`). */
+  copy?: string;
 }
 
 /**
@@ -28,16 +30,14 @@ export interface KnowledgeLimitChoiceProps {
  * only the sources, spaces, folders and files they pick. On an OAuth app the
  * creator decides for every user who connects it.
  */
-export function KnowledgeLimitChoice({ appName, value, onChange, idPrefix, forApp = false }: KnowledgeLimitChoiceProps) {
+export function KnowledgeLimitChoice({ appName, value, onChange, idPrefix, forApp = false, copy: copyPrefix }: KnowledgeLimitChoiceProps) {
   const { t } = useTranslation();
   const size = value === null ? 0 : limitSize(limitFromSelection(value));
-  const copy = forApp ? 'knowledgeLimit.app' : 'knowledgeLimit';
-  // Switching to "everything" and back must not lose what was picked.
+  const copy = copyPrefix ?? (forApp ? 'knowledgeLimit.app' : 'knowledgeLimit');
+  // Switching to "everything" and back must not lose what was picked, nor a
+  // selection the parent filled in after mounting (a saved limit loading in).
   const [lastPick, setLastPick] = useState(value ?? EMPTY_SELECTION);
-  const pick = (next: KnowledgeLimitValue) => {
-    if (next !== null) setLastPick(next);
-    onChange(next);
-  };
+  if (value !== null && value !== lastPick) setLastPick(value);
   const options = [
     { key: 'everything', checked: value === null, select: () => onChange(null), label: t(`${copy}.everything`), hint: t(`${copy}.everythingHint`) },
     { key: 'only', checked: value !== null, select: () => value === null && onChange(lastPick), label: t('knowledgeLimit.only'), hint: t('knowledgeLimit.onlyHint') },
@@ -84,7 +84,7 @@ export function KnowledgeLimitChoice({ appName, value, onChange, idPrefix, forAp
               padding: 'var(--space-2)',
             }}
           >
-            <CollectionsTab selection={value} onSelectionChange={pick} />
+            <CollectionsTab selection={value} onSelectionChange={onChange} />
           </Box>
           <Text
             size="1"

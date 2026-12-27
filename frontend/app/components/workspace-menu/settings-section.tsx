@@ -7,6 +7,7 @@ import { useThemeAppearance, type ThemePreference } from '@/app/components/theme
 import { useTranslation } from 'react-i18next';
 import { useLanguageStore } from '@/lib/store/language-store';
 import { SUPPORTED_LANGUAGES } from '@/lib/i18n/supported-languages';
+import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { MenuItem } from './menu-item';
 
 interface SettingsSectionProps {
@@ -38,7 +39,7 @@ function AppearanceIcon({ color }: { color: string }) {
 
 /**
  * Top section of the workspace menu:
- *   Appearance, Workspace Settings, Language, Log Out
+ *   Appearance, Language, Personal settings, Workspace settings (admins), Log Out
  */
 export function SettingsSection({
   onWorkspaceSettings,
@@ -51,6 +52,7 @@ export function SettingsSection({
   const { t } = useTranslation();
   const { preference } = useThemeAppearance();
   const { language } = useLanguageStore();
+  const isAdmin = useUserStore(selectIsAdmin);
 
   // Match the option checked in the Appearance panel ("System" stays "System").
   const appearanceLabel = t(APPEARANCE_LABEL_KEYS[preference]);
@@ -61,22 +63,24 @@ export function SettingsSection({
       <MenuItem
         icon={
           <AppearanceIcon
-            color={isAppearanceActive ? 'var(--slate-12)' : 'var(--slate-11)'}
+            color={isAppearanceActive ? 'var(--text-primary)' : 'var(--text-secondary)'}
           />
         }
         label={
-          <Flex align="center" gap="2">
+          <Flex as="span" align="center" gap="1">
             {t('workspaceMenu.appearance')}
-            <Text size="2" style={{ color: 'var(--slate-8)' }}>•</Text>
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-10)' }}>{appearanceLabel}</Text>
+            <Text style={{ color: 'var(--border-strong)' }}>•</Text>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-secondary)' }}>{appearanceLabel}</Text>
           </Flex>
         }
         isActive={isAppearanceActive}
+        expanded={isAppearanceActive}
+        opensPanel={t('workspaceMenu.appearance')}
         rightSlot={
           <MaterialIcon
             name="chevron_right"
             size={ICON_SIZE_DEFAULT}
-            color={isAppearanceActive ? 'var(--slate-12)' : 'var(--slate-11)'}
+            color={isAppearanceActive ? 'var(--text-primary)' : 'var(--text-secondary)'}
           />
         }
         onClick={onAppearanceToggle}
@@ -87,22 +91,24 @@ export function SettingsSection({
           <MaterialIcon
             name="language"
             size={ICON_SIZE_DEFAULT}
-            color={isLanguageActive ? 'var(--slate-12)' : 'var(--slate-11)'}
+            color={isLanguageActive ? 'var(--text-primary)' : 'var(--text-secondary)'}
           />
         }
         label={
-          <Flex align="center" gap="2">
+          <Flex as="span" align="center" gap="1">
             {t('workspaceMenu.language')}
-            <Text size="2" style={{ color: 'var(--slate-8)' }}>•</Text>
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-10)' }}>{languageLabel}</Text>
+            <Text style={{ color: 'var(--border-strong)' }}>•</Text>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-secondary)' }}>{languageLabel}</Text>
           </Flex>
         }
         isActive={isLanguageActive}
+        expanded={isLanguageActive}
+        opensPanel={t('workspaceMenu.language')}
         rightSlot={
           <MaterialIcon
             name="chevron_right"
             size={ICON_SIZE_DEFAULT}
-            color={isLanguageActive ? 'var(--slate-12)' : 'var(--slate-11)'}
+            color={isLanguageActive ? 'var(--text-primary)' : 'var(--text-secondary)'}
           />
         }
         onClick={onLanguageToggle}
@@ -111,15 +117,30 @@ export function SettingsSection({
       <MenuItem
         icon={
           <MaterialIcon
-            name="settings"
+            name="person"
             size={ICON_SIZE_DEFAULT}
-            color="var(--slate-11)"
+            color="var(--text-secondary)"
           />
         }
-        label={t('workspaceMenu.workspaceSettings')}
-        href="/workspace/"
+        label={t('workspaceMenu.personalSettings')}
+        href="/workspace/profile/"
         onClick={onWorkspaceSettings}
       />
+
+      {isAdmin && (
+        <MenuItem
+          icon={
+            <MaterialIcon
+              name="settings"
+              size={ICON_SIZE_DEFAULT}
+              color="var(--slate-11)"
+            />
+          }
+          label={t('workspaceMenu.workspaceSettings')}
+          href="/workspace/"
+          onClick={onWorkspaceSettings}
+        />
+      )}
 
       <MenuItem
         icon={
@@ -130,7 +151,7 @@ export function SettingsSection({
           />
         }
         label={t('workspaceMenu.logOut')}
-        textColor="var(--red-11)"
+        destructive
         onClick={onLogout}
       />
     </Flex>

@@ -9,8 +9,11 @@ import logging
 import sys
 from typing import TYPE_CHECKING
 
+import aiokafka.errors as aiokafka_errors
+import asyncpg.exceptions as asyncpg_exceptions
 import httpx
 import pytest
+import redis.exceptions as redis_exceptions
 
 from app.agent_loop_lib.core.exceptions import RunCancelled, TransportError
 from app.agents.mcp.errors import MCPHttpStatusError
@@ -96,6 +99,36 @@ class TestChain:
         assert EC.classify_error(_chained(HTTPException(500), KeyError("k"), explicit=False)) == "internal"
         assert EC.classify_error(_chained(HTTPException(500), _http_status_error(502))) == "upstream_5xx"
         assert EC.classify_error(HTTPException(404)) == "not_found"
+
+
+class TestErrorText:
+    def test_a_blank_message_gives_the_type(self) -> None:
+        assert EC.error_text(TimeoutError()) == "TimeoutError"
+
+    def test_type_and_message_without_the_cause(self) -> None:
+        assert EC.error_text(_chained(RuntimeError("sync failed"), ValueError("driver said x"))) == "RuntimeError: sync failed"
+
+    def test_secrets_and_urls_are_masked_and_the_text_capped(self) -> None:
+        text = EC.error_text(RuntimeError("GET https://h.example/x?key=abc failed " + "x" * 400))
+        assert "h.example" not in text and "key=abc" not in text
+        assert len(text) == 300
+
+    def test_an_error_stamped_hide_text_gives_its_type_only(self) -> None:
+        exc = ValueError("MATCH (n {email: 'a@b.c'})")
+        EC.mark_error(exc, hide_text=True)
+        assert EC.error_text(exc) == "ValueError"
+
+    def test_an_exception_whose_str_raises(self) -> None:
+        class Broken(Exception):
+            def __str__(self) -> str:
+                raise RuntimeError("no")
+
+        assert EC.error_text(Broken()) == "Broken"
+
+    def test_log_failure_names_a_blank_link_by_its_type(self, capture) -> None:
+        logger, records = capture
+        EC.log_failure(logger, "x.end", _chained(RuntimeError("sync failed"), TimeoutError()))
+        assert log_record_fields(records[0])["error_message"] == "RuntimeError: sync failed; caused by TimeoutError"
 
 
 class TestTypes:
@@ -584,3 +617,290 @@ class TestChainHas:
         assert EC.chain_has(outer, OSError) is True
         assert EC.chain_has(outer, KeyError, ValueError) is True
         assert EC.chain_has(outer, KeyError) is False
+
+    def test_chain_or_members_have_reads_through_groups(self) -> None:
+        group = ExceptionGroup("g", [ConnectionError("a"), _chained(RuntimeError("member"), OSError("inner"))])
+        outer = _chained(RuntimeError("outer"), group)
+        assert EC.chain_has(outer, OSError) is False
+        assert EC.chain_or_members_have(outer, OSError) is True
+        assert EC.chain_or_members_have(outer, KeyError) is False
+
+    def test_chain_link_is_the_first_match(self) -> None:
+        inner = OSError("inner")
+        middle = _chained(ValueError("middle"), inner)
+        outer = _chained(RuntimeError("outer"), middle)
+        assert EC.chain_link(outer, OSError) is inner
+        assert EC.chain_link(outer, OSError, ValueError) is middle
+        assert EC.chain_link(outer, KeyError) is None
+
+
+class TestChainHelpers:
+    def test_has_chain(self) -> None:
+        assert EC.has_chain(_chained(RuntimeError("outer"), KeyError("k")))
+        assert EC.has_chain(_chained(RuntimeError("outer"), KeyError("k"), explicit=False))
+        assert not EC.has_chain(_raised(RuntimeError("alone")))
+        suppressed = RuntimeError("from None")
+        suppressed.__context__, suppressed.__suppress_context__ = KeyError("k"), True
+        assert not EC.has_chain(suppressed)
+
+    def test_quotes_content_reads_every_link(self) -> None:
+        deep = _chained(RuntimeError("outer"), _chained(DocumentProcessingError("Failed: report.docx"), KeyError("k")))
+        assert EC.quotes_content(deep)
+        assert EC.quotes_content(DocumentProcessingError("x"))
+        assert not EC.quotes_content(_chained(RuntimeError("outer"), ConnectionError("down")))
+
+    def test_a_group_whose_member_points_back_at_it_is_walked_once(self) -> None:
+        member = ConnectionError("down")
+        group = ExceptionGroup("batch", [member])
+        member.__cause__ = group  # a cycle through the member edge
+        assert EC.quotes_content(group) is False
+        assert EC._hides_text(group) is False
+        member.log_hide_text = True
+        assert EC._hides_text(member) is True
+        content = DocumentProcessingError("a.docx")
+        content.__cause__ = ExceptionGroup("g", [content])
+        assert EC.quotes_content(content) is True
+
+    def test_a_parsing_service_error_quotes_content(self) -> None:
+        from app.services.parsing.client import ParsingClientError
+        from app.services.parsing.interface import ParseErrorCode
+
+        assert EC.quotes_content(ParsingClientError(ParseErrorCode.PARSE_FAILED, "Docling service failed to parse 'a.pdf'"))
+
+    def test_quotes_content_reads_exception_group_members(self) -> None:
+        group = ExceptionGroup("pages", [ConnectionError("down"), DocumentProcessingError("Failed: report.docx")])
+        assert EC.quotes_content(_chained(RuntimeError("outer"), group))
+        assert not EC.quotes_content(ExceptionGroup("pages", [ConnectionError("down")]))
+
+    def test_a_validation_error_quotes_the_message(self) -> None:
+        from pydantic import BaseModel, ValidationError
+
+        class _M(BaseModel):
+            payload: dict
+
+        with pytest.raises(ValidationError) as caught:
+            _M(payload="Quarterly-Secret-Plan.docx")
+        assert EC.quotes_content(_chained(RuntimeError("outer"), caught.value))
+
+
+class TestLogUnitEnd:
+    def test_no_exception_writes_the_event_at_the_level(self, capture) -> None:
+        logger, records = capture
+        EC.log_unit_end(logger, "unit.end", None, level=logging.INFO, outcome="success", n=3)
+        (record,) = records
+        assert (record.levelno, record.getMessage(), record.outcome, record.n) == (logging.INFO, "unit.end", "success", 3)
+        assert not hasattr(record, "error_class")
+
+    def test_no_exception_with_a_class_writes_the_class(self, capture) -> None:
+        logger, records = capture
+        EC.log_unit_end(logger, "unit.end", None, level=logging.WARNING, error_class="timeout", outcome="failure")
+        (record,) = records
+        assert (record.levelno, record.error_class, record.outcome) == (logging.WARNING, "timeout", "failure")
+        assert record.exc_info is None and not hasattr(record, "error_type")
+
+    def test_a_fresh_exception_is_one_failure_line_with_the_stack_once(self, capture) -> None:
+        logger, records = capture
+        exc = _raised(KeyError("k"))
+        EC.log_unit_end(logger, "unit.end", exc, level=logging.ERROR, include_error_text=False, outcome="failure")
+        (record,) = records
+        assert (record.levelno, record.error_class, record.error_type) == (logging.ERROR, "internal", "KeyError")
+        assert not hasattr(record, "error_message") and "KeyError: <message omitted>" in record.exc_text
+        assert EC.logged_level(exc) == logging.ERROR
+
+    def test_an_exception_already_logged_as_high_adds_no_text_and_no_stack(self, capture) -> None:
+        logger, records = capture
+        exc = _raised(KeyError("secret-arg"))
+        EC.log_failure(logger, "inner.failed", exc)  # ERROR, with the stack
+        EC.log_unit_end(logger, "unit.end", exc, level=logging.ERROR, outcome="failure")
+        end = records[-1]
+        assert (end.levelno, end.getMessage(), end.error_class, end.error_type) == (logging.ERROR, "unit.end", "internal", "KeyError")
+        assert end.exc_info is None and getattr(end, "exc_text", None) is None and not hasattr(end, "error_message")
+
+    def test_an_exception_logged_lower_is_written_again_at_the_higher_level(self, capture) -> None:
+        logger, records = capture
+        exc = _raised(KeyError("k"))
+        EC.log_failure(logger, "inner.failed", exc, level=logging.WARNING)
+        EC.log_unit_end(logger, "unit.end", exc, level=logging.ERROR, outcome="failure")
+        end = records[-1]
+        assert end.levelno == logging.ERROR and "KeyError" in end.exc_text and hasattr(end, "error_message")
+
+
+class TestRetryLater:
+    """``retry_later``: a store that could not answer just now (worth asking again), never a bug of ours."""
+
+    def test_an_outage_or_a_timeout_however_wrapped(self) -> None:
+        from app.core.db.errors import CommitOutcomeUnknown, ConnectionLost, PoolTimeout
+
+        for exc in (ConnectionRefusedError("down"), TimeoutError(), ConnectionLost("lost", retry_safe=True), CommitOutcomeUnknown("commit"), PoolTimeout("pool"),
+                    _http_status_error(503), _chained(RuntimeError("Neo4j reconnection failed"), ConnectionError("down"))):
+            assert EC.retry_later(exc) is True, type(exc).__name__
+
+    def test_the_neo4j_driver_losing_the_server(self) -> None:
+        neo4j_exceptions = pytest.importorskip("neo4j.exceptions")
+        assert EC.retry_later(neo4j_exceptions.ServiceUnavailable("gone")) is True
+        assert EC.retry_later(neo4j_exceptions.SessionExpired("gone")) is True
+
+    def test_a_group_counts_only_when_every_member_is_retry_later(self) -> None:
+        assert EC.retry_later(ExceptionGroup("g", [ConnectionError("a"), TimeoutError()])) is True
+        assert EC.retry_later(_chained(RuntimeError("check"), ExceptionGroup("g", [ConnectionError("a")]))) is True
+        assert EC.retry_later(ExceptionGroup("g", [ConnectionError("a"), TypeError("bug")])) is False
+        assert EC.retry_later(ExceptionGroup("g", [ConnectionError("a"), ValueError("other")])) is False
+
+    def test_a_bug_or_a_refusal_is_not(self) -> None:
+        for exc in (TypeError("x"), KeyError("k"), ValueError("v"), _http_status_error(404), _http_status_error(500),
+                    _chained(TypeError("bug"), ConnectionError("down"), explicit=False), asyncio.CancelledError()):
+            assert EC.retry_later(exc) is False, type(exc).__name__
+
+    def test_a_member_met_twice_is_judged_each_time_not_taken_for_a_loop(self) -> None:
+        lost = ConnectionError("down")
+        assert EC.retry_later(ExceptionGroup("reads", [lost, lost])) is True
+        assert EC.retry_later(ExceptionGroup("reads", [_chained(RuntimeError("a"), lost), _chained(RuntimeError("b"), lost)])) is True
+
+    def test_a_group_whose_member_loops_back_ends(self) -> None:
+        member = ValueError("not decisive")
+        group = ExceptionGroup("g", [member])
+        member.__cause__ = group
+        assert EC.retry_later(group) is False
+
+
+class TestStoreDrivers:
+    """The broker's and the stores' own driver errors (aiokafka, redis-py, asyncpg): none derives from the builtin
+    ``ConnectionError`` or ``TimeoutError``, so each is named."""
+
+    @pytest.mark.parametrize(("exc", "cls"), [
+        (aiokafka_errors.KafkaConnectionError("broker down"), "unavailable"),
+        (aiokafka_errors.NodeNotReadyError("node 1"), "unavailable"),
+        (aiokafka_errors.KafkaTimeoutError(), "timeout"),
+        (aiokafka_errors.RequestTimedOutError(), "timeout"),
+        (redis_exceptions.ConnectionError("refused"), "unavailable"),
+        (redis_exceptions.BusyLoadingError("loading"), "unavailable"),
+        (redis_exceptions.TimeoutError("timed out"), "timeout"),
+        (asyncpg_exceptions.PostgresConnectionError("lost"), "unavailable"),
+        (asyncpg_exceptions.ConnectionDoesNotExistError("closed"), "unavailable"),
+        (asyncpg_exceptions.ConnectionFailureError("failed"), "unavailable"),
+        (asyncpg_exceptions.TooManyConnectionsError("full"), "unavailable"),
+        # a PostgreSQL restart (57P01-57P03), as core/db/pool.lost_state counts it
+        (asyncpg_exceptions.AdminShutdownError("terminating connection"), "unavailable"),
+        (asyncpg_exceptions.CrashShutdownError("crash"), "unavailable"),
+        (asyncpg_exceptions.CannotConnectNowError("starting up"), "unavailable"),
+    ], ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else v)
+    def test_an_outage_or_a_timeout_is_retry_later(self, exc: BaseException, cls: str) -> None:
+        assert EC.classify_error(exc) == cls
+        assert EC.retry_later(exc) is True
+        assert EC.retry_later(_chained(RuntimeError("publish failed"), exc)) is True
+
+    @pytest.mark.parametrize("exc", [
+        # redis-py derives a refused password from its ConnectionError: our configuration, not an outage
+        redis_exceptions.AuthenticationError("invalid password"),
+        redis_exceptions.AuthorizationError("NOPERM"),
+        redis_exceptions.NoPermissionError("NOPERM"),
+        redis_exceptions.ResponseError("WRONGTYPE"),
+        aiokafka_errors.KafkaError("x"),
+        aiokafka_errors.UnknownTopicOrPartitionError(),
+        asyncpg_exceptions.UniqueViolationError("duplicate"),
+        asyncpg_exceptions.PostgresError("x"),
+    ], ids=lambda v: type(v).__name__)
+    def test_a_refusal_or_an_answer_is_not(self, exc: BaseException) -> None:
+        assert EC.classify_error(exc) == "internal"
+        assert EC.retry_later(exc) is False
+
+    @pytest.mark.parametrize("refusal", [
+        redis_exceptions.AuthenticationError("WRONGPASS"), redis_exceptions.AuthorizationError("NOPERM"),
+        redis_exceptions.NoPermissionError("NOPERM"),  # an ACL refusal: a ResponseError, not a ConnectionError
+    ], ids=lambda v: type(v).__name__)
+    def test_a_redis_refusal_raised_while_reconnecting_is_still_not_an_outage(self, refusal: BaseException) -> None:
+        refusal.__context__ = redis_exceptions.ConnectionError("connection reset")
+        assert EC.classify_error(refusal) == "internal"
+        assert EC.retry_later(refusal) is False
+
+    def test_a_bug_raised_from_a_driver_outage_is_still_a_bug(self) -> None:
+        assert EC.retry_later(_chained(KeyError("k"), redis_exceptions.ConnectionError("down"))) is False
+
+    def test_an_unloaded_driver_is_not_imported(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for module in ("aiokafka.errors", "redis.exceptions", "asyncpg.exceptions"):
+            monkeypatch.delitem(sys.modules, module)
+        assert EC.classify_error(RuntimeError("x")) == "internal"
+        assert not {"aiokafka.errors", "redis.exceptions", "asyncpg.exceptions"} & set(sys.modules)
+
+
+class TestAttemptEach:
+    @staticmethod
+    def _failing(errors: dict[str, Exception], tried: list[str]):  # noqa: ANN205
+        async def run(item: str) -> None:
+            tried.append(item)
+            if item in errors:
+                raise errors[item]
+        return run
+
+    async def test_every_item_is_tried_and_nothing_raises_when_all_succeed(self) -> None:
+        tried: list[str] = []
+        await EC.attempt_each(["a", "b"], self._failing({}, tried), "keys")
+        assert tried == ["a", "b"]
+
+    async def test_an_outage_on_the_first_item_does_not_stop_the_rest(self) -> None:
+        tried: list[str] = []
+        down = ConnectionError("down")
+        with pytest.raises(ConnectionError) as caught:
+            await EC.attempt_each(["a", "b", "c"], self._failing({"a": down}, tried), "keys")
+        assert tried == ["a", "b", "c"]
+        assert caught.value is down
+        assert caught.value.__notes__ == ["1 of 3 keys failed"]
+
+    async def test_the_first_of_several_outages_is_raised(self) -> None:
+        first, second = ConnectionError("first"), TimeoutError("second")
+        with pytest.raises(ConnectionError) as caught:
+            await EC.attempt_each(["a", "b"], self._failing({"a": first, "b": second}, []), "keys")
+        assert caught.value is first
+        assert caught.value.__notes__ == ["2 of 2 keys failed"]
+
+    async def test_a_bug_is_raised_over_an_outage_whichever_came_first(self) -> None:
+        bug = ValueError("bug")
+        for errors in ({"a": bug, "b": ConnectionError("down")}, {"a": ConnectionError("down"), "b": bug}):
+            with pytest.raises(ValueError) as caught:
+                await EC.attempt_each(["a", "b"], self._failing(errors, []), "keys")
+            assert caught.value is bug
+
+
+
+class TestGrpcStatus:
+    """Qdrant's default transport is gRPC: a status is classed as the HTTP status it stands for, so a store's outage is
+    classed as it would be over HTTP."""
+
+    @pytest.mark.parametrize(
+        ("code", "cls"),
+        [
+            ("UNAVAILABLE", "unavailable"),
+            ("DEADLINE_EXCEEDED", "timeout"),
+            ("RESOURCE_EXHAUSTED", "rate_limited"),
+            ("NOT_FOUND", "not_found"),
+            ("PERMISSION_DENIED", "internal"),
+            ("UNAUTHENTICATED", "internal"),
+            ("INVALID_ARGUMENT", "bad_request"),
+            ("INTERNAL", "upstream_5xx"),
+            ("CANCELLED", "unavailable"),
+        ],
+    )
+    def test_a_status_is_classed_as_its_http_status(self, code: str, cls: str) -> None:
+        grpc = pytest.importorskip("grpc")
+        assert EC.classify_error(grpc.aio.AioRpcError(getattr(grpc.StatusCode, code), details="10.0.0.9")) == cls
+
+    def test_a_status_with_no_http_meaning_is_left_to_the_chain(self) -> None:
+        grpc = pytest.importorskip("grpc")
+        unknown = grpc.aio.AioRpcError(grpc.StatusCode.UNKNOWN, details="?")
+        assert EC.classify_error(unknown) == EC.classify_error(RuntimeError("?"))
+        try:
+            raise RuntimeError("wrapped") from grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, details="down")
+        except RuntimeError as e:
+            assert EC.classify_error(e) == "unavailable"
+
+    def test_a_cancel_from_the_other_side_is_not_one_of_ours(self) -> None:
+        """grpc.aio raises our own cancellation as asyncio.CancelledError; a CANCELLED status is the store or a proxy
+        resetting the call, so a record lost to it is still a failure someone sees, not a quiet cancellation."""
+        grpc = pytest.importorskip("grpc")
+        reset = grpc.aio.AioRpcError(grpc.StatusCode.CANCELLED, details="Received RST_STREAM with error code 8")
+        assert EC.classify_error(reset) == "unavailable"
+        assert EC.classify_error(asyncio.CancelledError()) == "cancelled"
+
+    def test_an_outage_over_grpc_is_one_to_retry_later(self) -> None:
+        grpc = pytest.importorskip("grpc")
+        assert EC.retry_later(grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, details="down")) is True

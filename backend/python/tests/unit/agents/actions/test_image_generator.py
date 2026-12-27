@@ -10,6 +10,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tests.support.log_capture import assert_text_free, failure_line
+from tests.support.provider_errors import SENTINELS, openai_error
+
 
 def _make_state(**overrides):
     """Return a minimal ChatState-like dict for toolset tests."""
@@ -23,6 +26,11 @@ def _make_state(**overrides):
     }
     state.update(overrides)
     return state
+
+
+def _stored_image(artifact_id: str = "artifact-abc", name: str | None = "cat.png") -> SimpleNamespace:
+    """The image an edit starts from, as the registry resolves it."""
+    return SimpleNamespace(artifact_id=artifact_id, name=name, version=3)
 
 
 class TestImageGeneratorImport:
@@ -221,6 +229,7 @@ class TestGenerateImageEdit:
         }
 
         mock_registry = MagicMock()
+        mock_registry.resolve = AsyncMock(return_value=_stored_image())
         mock_registry.get_content = AsyncMock(return_value=source_bytes)
         mock_registry_cls = MagicMock(return_value=mock_registry)
 
@@ -257,10 +266,9 @@ class TestGenerateImageEdit:
         )
         mock_adapter.generate.assert_not_awaited()
         mock_registry.get_content.assert_awaited_once()
-        assert (
-            mock_registry.get_content.await_args.kwargs["artifact_id"]
-            == "artifact-abc"
-        )
+        read = mock_registry.get_content.await_args.kwargs
+        # The version the edited one is said to come from.
+        assert (read["artifact_id"], read["version"]) == ("artifact-abc", 3)
 
     @pytest.mark.asyncio
     async def test_record_id_absent_uses_generate(self):
@@ -317,7 +325,7 @@ class TestGenerateImageEdit:
             "isDefault": True,
         }
         mock_registry = MagicMock()
-        mock_registry.get_content = AsyncMock(
+        mock_registry.resolve = AsyncMock(
             side_effect=ArtifactNotFoundError("nope"),
         )
 
@@ -358,7 +366,7 @@ class TestGenerateImageEdit:
             "isDefault": True,
         }
         mock_registry = MagicMock()
-        mock_registry.get_content = AsyncMock(
+        mock_registry.resolve = AsyncMock(
             side_effect=AccessDeniedError("denied"),
         )
 
@@ -435,6 +443,7 @@ class TestGenerateImageEdit:
             "isDefault": True,
         }
         mock_registry = MagicMock()
+        mock_registry.resolve = AsyncMock(return_value=_stored_image("artifact-1"))
         mock_registry.get_content = AsyncMock(return_value=b"source-bytes")
 
         with patch.object(
@@ -472,6 +481,7 @@ class TestGenerateImageEdit:
             "isDefault": True,
         }
         mock_registry = MagicMock()
+        mock_registry.resolve = AsyncMock(return_value=_stored_image("empty-artifact"))
         mock_registry.get_content = AsyncMock(return_value=b"")
 
         with patch.object(
@@ -520,12 +530,7 @@ class TestEditFailureRetryGuidance:
         }
         mock_registry = MagicMock()
         mock_registry.get_content = AsyncMock(return_value=b"source-bytes")
-        if source_name is None:
-            mock_registry.resolve = AsyncMock(side_effect=Exception("boom"))
-        else:
-            mock_registry.resolve = AsyncMock(
-                return_value=SimpleNamespace(name=source_name),
-            )
+        mock_registry.resolve = AsyncMock(return_value=_stored_image(name=source_name))
         return mod, mock_adapter, fake_config, mock_registry
 
     @pytest.mark.asyncio
@@ -559,7 +564,7 @@ class TestEditFailureRetryGuidance:
         assert ".png" not in data["retry_guidance"]
 
     @pytest.mark.asyncio
-    async def test_guidance_is_generic_when_source_name_unresolvable(self):
+    async def test_guidance_is_generic_when_the_source_has_no_name(self) -> None:
         mod, mock_adapter, fake_config, mock_registry = self._safety_rejection_setup(None)
         tool = mod.ImageGenerator(_make_state())
 
@@ -641,8 +646,11 @@ class TestScheduleArtifactUploadEdit:
     @pytest.mark.asyncio
     async def test_first_image_bumps_existing_artifact_version(self):
         from app.agents.actions.image_generator import image_generator as mod
-        from app.services.artifact_registry.models import ArtifactMetadata, ArtifactVersion
         from app.models.entities import ArtifactType
+        from app.services.artifact_registry.models import (
+            ArtifactMetadata,
+            ArtifactVersion,
+        )
 
         state = _make_state()
         tool = mod.ImageGenerator(state)
@@ -1374,3 +1382,31 @@ class TestGenerateImageInputSchema:
         assert "mona_lisa" in desc
 
 
+
+
+class TestProviderFailure:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("record_id", [None, "rec-src"])
+    async def test_a_refused_image_call_is_one_text_free_line(self, caplog, record_id) -> None:
+        """The provider's refusal can quote the user's prompt; the line keeps the provider, model and mode."""
+        from app.agents.actions.image_generator import image_generator as mod
+
+        caplog.set_level(logging.DEBUG)
+        tool = mod.ImageGenerator(_make_state())
+        error = openai_error(400)
+        adapter = SimpleNamespace(provider="openAI", model="gpt-image-1",
+                                  generate=AsyncMock(side_effect=error), edit=AsyncMock(side_effect=error))
+        source = AsyncMock(return_value=(b"\x89PNG", "src.png", None))  # (bytes, name, error)
+        with patch.object(mod, "get_image_generation_config", AsyncMock(return_value={
+            "provider": "openAI", "configuration": {"apiKey": "sk", "model": "gpt-image-1"}, "isDefault": True,
+        })), patch("app.utils.aimodels.get_image_generation_model", return_value=adapter), patch.object(
+            mod.ImageGenerator, "_fetch_edit_source_image", source,
+        ):
+            ok, _ = await tool.generate_image(prompt="a fox", record_id=record_id)
+
+        assert ok is False
+        fields = failure_line(caplog.records, "image_generation.failed", "bad_request", logging.WARNING, *SENTINELS)
+        assert (fields["provider"], fields["model"], fields["mode"]) == (
+            "openAI", "gpt-image-1", "edit" if record_id else "generate",
+        )
+        assert_text_free(caplog.records, *SENTINELS)

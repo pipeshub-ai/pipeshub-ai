@@ -9,7 +9,8 @@ Covers:
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import asyncio
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -19,11 +20,15 @@ from fastapi import HTTPException
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import Filter, FilterCollection, SyncFilterKey
 from app.connectors.sources.github_teams.comments import CommentsHelper
-from app.connectors.sources.github_teams.common.utils import epoch_ms_or_now
+from app.connectors.sources.github_teams.common.utils import (
+    epoch_ms_or_now,
+    resume_fields_to_clear,
+)
 from app.connectors.sources.github_teams.pull_requests import PullRequestsSync
 from app.models.blocks import BlocksContainer
 from app.models.entities import PullRequestRecord
-
+from app.models.work_state import StateCategory
+from tests.support.log_capture import assert_not_logged_mock
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -107,6 +112,65 @@ class TestFetchPrsBatched:
         c.comments.clean_github_content = AsyncMock(return_value=("", []))
         return sync
 
+    async def test_pull_requests_turned_off_hide_every_record_without_failing(self) -> None:
+        """GitHub answers 404 for the listing of a repository with pull requests turned off."""
+        c = make_mock_connector()
+        c.issue_reconciler.remove_all = AsyncMock()
+        sync = self._sync(c)
+        c.issues._read_checkpoint = AsyncMock(return_value={"last_sync_time": 5})
+        repo = make_repo(repo_id=10)
+        repo.has_pull_requests = False
+
+        assert await sync.fetch_prs_batched(repo) is True
+
+        c.issue_reconciler.remove_all.assert_awaited_once_with(repo, "10-pull-requests", "pull")
+        c.runtime.ds_call.assert_not_called()
+        # The watermark and any saved place go, so turning pull requests back on reads them all again.
+        c.issues._write_checkpoint.assert_awaited_once_with(
+            "10-pull-requests", {"last_sync_time": None, **resume_fields_to_clear(None)},
+        )
+
+    async def test_off_drops_the_watermark_even_when_the_removal_fails(self) -> None:
+        """Turning pull requests back on before a good retry must still list every removed PR."""
+        c = make_mock_connector()
+        c.issue_reconciler.remove_all = AsyncMock(side_effect=RuntimeError("delete refused"))
+        sync = self._sync(c)
+        repo = make_repo(repo_id=10)
+        repo.has_pull_requests = False
+
+        with pytest.raises(RuntimeError):
+            await sync.fetch_prs_batched(repo)
+
+        c.issues._write_checkpoint.assert_awaited_once_with(
+            "10-pull-requests", {"last_sync_time": None, **resume_fields_to_clear(None)},
+        )
+
+    async def test_off_drops_the_watermark_even_when_the_checkpoint_read_returned_nothing(self) -> None:
+        """``_read_checkpoint`` turns a store error into ``{}``; the write must not depend on it,
+        and sync-point writes merge, so every saved-place field is nulled too."""
+        c = make_mock_connector()
+        c.issue_reconciler.remove_all = AsyncMock()
+        sync = self._sync(c)
+        c.issues._read_checkpoint = AsyncMock(return_value={})
+        repo = make_repo(repo_id=10)
+        repo.has_pull_requests = False
+
+        assert await sync.fetch_prs_batched(repo) is True
+
+        written = c.issues._write_checkpoint.await_args.args[1]
+        assert written["last_sync_time"] is None
+        assert written.keys() > {"last_sync_time"}
+        assert all(v is None for v in written.values())
+
+    async def test_a_listing_404_with_pull_requests_on_still_fails(self) -> None:
+        c = make_mock_connector()
+        c.runtime.ds_call = AsyncMock(return_value=failed_response("Not Found", status_code=404))
+        sync = self._sync(c)
+        repo = make_repo(repo_id=10)
+        repo.has_pull_requests = True
+
+        assert await sync.fetch_prs_batched(repo) is False
+
     async def test_a_failure_past_the_first_page_saves_where_it_stopped(self) -> None:
         c = make_mock_connector()
         c.runtime.ds_call = AsyncMock(side_effect=[
@@ -117,7 +181,24 @@ class TestFetchPrsBatched:
 
         assert await sync.fetch_prs_batched(make_repo(repo_id=10)) is False
 
-        c.issues._write_checkpoint.assert_awaited_once()
+        group, written = c.issues._write_checkpoint.await_args.args
+        assert group == "10-pull-requests"
+        assert written["listing_resume_page"] == 2
+        assert written["listing_resume_watermark"] > 0
+        c.issues._update_sync_checkpoint.assert_not_awaited()
+
+    async def test_a_sync_stopped_between_pages_keeps_its_place(self) -> None:
+        """A restart while the next page waits out a rate limit reads on from that page."""
+        c = make_mock_connector()
+        c.runtime.ds_call = AsyncMock(side_effect=[
+            ok_response([_pr(number=n) for n in range(100)]),
+            asyncio.CancelledError(),
+        ])
+        sync = self._sync(c)
+
+        with pytest.raises(asyncio.CancelledError):
+            await sync.fetch_prs_batched(make_repo(repo_id=10))
+
         group, written = c.issues._write_checkpoint.await_args.args
         assert group == "10-pull-requests"
         assert written["listing_resume_page"] == 2
@@ -214,7 +295,8 @@ class TestFetchPrsBatched:
         fresh.updated_at = datetime(2024, 6, 1, tzinfo=timezone.utc)
         stale = _pr(number=1)
         stale.updated_at = datetime(2020, 1, 1, tzinfo=timezone.utc)
-        c.runtime.ds_call = AsyncMock(return_value=ok_response([fresh, stale]))
+        # The second call is the one `/issues` page that looks for comment-only changes.
+        c.runtime.ds_call = AsyncMock(side_effect=[ok_response([fresh, stale]), ok_response([])])
         sync = self._sync(c)
         c.issues._get_sync_checkpoint = AsyncMock(
             return_value=int(datetime(2024, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
@@ -222,7 +304,8 @@ class TestFetchPrsBatched:
 
         await sync.fetch_prs_batched(repo)
 
-        assert c.runtime.ds_call.await_count == 1  # stopped, did not page on
+        assert c.runtime.ds_call.await_count == 2  # stopped, did not page on
+        assert c.runtime.ds_call.await_args_list[0].args[0] is c.data_source.list_pulls
         persisted = c.issues.process_new_records.call_args.args[0]
         assert [ru.record.external_record_id for ru in persisted] == ["10/pull/2"]
 
@@ -335,6 +418,21 @@ class TestProcessPullRequest:
         # and reading it would fire a per-PR fetch.
         assert merged.record.status == "DONE"
         assert abandoned.record.status == "CANCELLED"
+
+    @pytest.mark.parametrize(("state", "merged", "draft", "category"), [
+        ("open", False, False, StateCategory.OPEN),
+        ("open", False, True, StateCategory.OPEN),
+        ("closed", True, False, StateCategory.DONE),
+        ("closed", False, False, StateCategory.CANCELLED),
+    ])
+    async def test_the_state_category_is_set_from_the_merge_and_state(
+        self, state: str, merged: bool, draft: bool, category: StateCategory,
+    ) -> None:
+        pr = _pr(number=5, state=state, merged=merged)
+        pr.draft = draft
+        ru = await PullRequestsSync(make_mock_connector()).process_pull_request(make_repo(repo_id=10), pr)
+        assert ru.record.state_category == category
+        assert ru.record.to_arango_record()["stateCategory"] == category.value
 
     async def test_merge_and_close_dates_come_from_the_listing(self) -> None:
         """Asked when a PR merged, the model had only "Merged". Both dates are on
@@ -606,3 +704,286 @@ def _dispatch(c: object, mapping: dict[str, object]) -> object:
         raise AssertionError(f"unmocked ds_call for {method!r}")
 
     return _fn
+
+
+_T0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+
+
+class _FakeGitHub:
+    """`/pulls`, `/issues` and `/pulls/{n}` over a set of pull requests, the way GitHub orders them.
+
+    A comment moves ``updated_at`` but not the position in the ``/pulls`` order (``key``): live, 8 of 8
+    out-of-order pull requests were commented ones (deep audit D5-2). ``/issues`` is filtered and
+    ordered by ``updated_at`` and lists pull requests as stubs, next to plain issues.
+    """
+
+    def __init__(self, count: int, *, issues: int = 0) -> None:
+        self.clock = 1000
+        self.prs: dict[int, dict] = {}
+        for n in range(1, count + 1):
+            self.clock += 10
+            self.prs[n] = {"updated": self.clock, "key": self.clock}
+        self.issue_updates = {10_000 + i: 1000 + i for i in range(issues)}
+        self.calls: list[str] = []
+        self.on_get_pull = None  # hook(number) run before get_pull answers
+
+    def comment(self, number: int) -> None:
+        self.clock += 10
+        self.prs[number]["updated"] = self.clock  # position unchanged
+
+    def change(self, number: int) -> None:
+        self.clock += 10
+        self.prs[number]["updated"] = self.prs[number]["key"] = self.clock
+
+    def _pr(self, number: int) -> SimpleNamespace:
+        pr = _pr(number=number)
+        pr.updated_at = _T0 + timedelta(seconds=self.prs[number]["updated"])
+        return pr
+
+    def dispatch(self, c: object):  # noqa: ANN202
+        async def ds_call(fn, *args, **kw):  # noqa: ANN202
+            name = fn._mock_name or "?"
+            if fn is c.data_source.list_pulls:
+                self.calls.append("list_pulls")
+                rows = sorted(self.prs, key=lambda n: -self.prs[n]["key"])
+                page = kw["page"]
+                return ok_response([self._pr(n) for n in rows[(page - 1) * 100:page * 100]])
+            if fn is c.data_source.list_issues:
+                self.calls.append("list_issues")
+                since = kw["since"]
+                items = [(n, v["updated"], True) for n, v in self.prs.items()]
+                items += [(n, u, False) for n, u in self.issue_updates.items()]
+                items = sorted((i for i in items if _T0 + timedelta(seconds=i[1]) >= since), key=lambda i: -i[1])
+                out = []
+                for number, updated, is_pr in items:
+                    kind = "pull" if is_pr else "issues"
+                    out.append(SimpleNamespace(
+                        number=number, updated_at=_T0 + timedelta(seconds=updated),
+                        html_url=f"https://github.com/acme/widgets/{kind}/{number}",
+                    ))
+                return ok_response(out[(kw["page"] - 1) * 100:kw["page"] * 100])
+            if fn is c.data_source.get_pull:
+                self.calls.append("get_pull")
+                if self.on_get_pull:
+                    self.on_get_pull(args[2])
+                return ok_response(self._pr(args[2]))
+            raise AssertionError(f"unexpected call {name}")
+        return ds_call
+
+
+class TestCommentOnlyChanges:
+    """A new comment moves a pull request's ``updated_at`` but not its place in ``/pulls``, so the early
+    stop at the checkpoint skips it and the checkpoint then passes it (deep audit D5-2)."""
+
+    def _setup(self, gh: _FakeGitHub):  # noqa: ANN202
+        c = make_mock_connector()
+        state = {"checkpoint": None, "stored": {}}
+        c.runtime.ds_call = AsyncMock(side_effect=gh.dispatch(c))
+
+        async def process(updates, _marks) -> bool:
+            for ru in updates:
+                state["stored"][ru.record.external_record_id] = ru.record.external_revision_id
+            return True
+
+        async def stored(_connector_id, ids):  # noqa: ANN202
+            return {i: SimpleNamespace(external_revision_id=state["stored"][i]) for i in ids if i in state["stored"]}
+
+        c.issues.process_new_records = AsyncMock(side_effect=process)
+        c.data_entities_processor.get_records_by_external_ids = AsyncMock(side_effect=stored)
+        c.issues._get_sync_checkpoint = AsyncMock(side_effect=lambda _g: state["checkpoint"])
+        c.issues._update_sync_checkpoint = AsyncMock(side_effect=lambda _g, ms: state.update(checkpoint=ms))
+        c.issues._read_checkpoint = AsyncMock(return_value={})
+        c.issues._write_checkpoint = AsyncMock()
+        c.comments.clean_github_content = AsyncMock(return_value=("", []))
+        return c, PullRequestsSync(c), state
+
+    @staticmethod
+    def _truth(gh: _FakeGitHub) -> dict[str, str]:
+        return {
+            f"10/pull/{n}": str(int((_T0 + timedelta(seconds=v["updated"])).timestamp() * 1000))
+            for n, v in gh.prs.items()
+        }
+
+    async def test_a_comment_beyond_the_stop_page_is_read_again(self) -> None:
+        gh = _FakeGitHub(250)
+        c, sync, state = self._setup(gh)
+        repo = make_repo(repo_id=10)
+        assert await sync.fetch_prs_batched(repo) is True
+        gh.comment(5)  # sits on page 3 of /pulls, far past the stop
+        gh.calls.clear()
+
+        assert await sync.fetch_prs_batched(repo) is True
+
+        assert state["stored"] == self._truth(gh)
+        assert gh.calls.count("get_pull") == 1
+        assert state["checkpoint"] == int((_T0 + timedelta(seconds=gh.prs[5]["updated"])).timestamp() * 1000)
+
+    async def test_the_reread_stores_no_pull_request_before_the_window_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The re-read lists from a second before the start; a sub-second window start leaves a pull
+        request updated in that second outside the window, and the ``/pulls`` walk skips it too."""
+        gh = _FakeGitHub(5)  # pull request 1 updated at _T0 + 1010 s
+        c, sync, state = self._setup(gh)
+        window = _T0 + timedelta(seconds=1010.5)
+        monkeypatch.setattr("app.connectors.sources.github_teams.pull_requests.sync_window_start", lambda _f: window)
+
+        assert await sync.fetch_prs_batched(make_repo(repo_id=10)) is True
+
+        assert "10/pull/1" not in state["stored"]
+        assert set(state["stored"]) == {f"10/pull/{n}" for n in range(2, 6)}
+
+    async def test_a_quiet_run_costs_one_extra_call_and_no_get_pull(self) -> None:
+        gh = _FakeGitHub(250, issues=3)
+        c, sync, state = self._setup(gh)
+        repo = make_repo(repo_id=10)
+        await sync.fetch_prs_batched(repo)
+        gh.calls.clear()
+
+        await sync.fetch_prs_batched(repo)
+
+        assert gh.calls == ["list_pulls", "list_issues"]
+
+    async def test_a_change_the_walk_read_is_not_fetched_again(self) -> None:
+        gh = _FakeGitHub(250)
+        c, sync, state = self._setup(gh)
+        repo = make_repo(repo_id=10)
+        await sync.fetch_prs_batched(repo)
+        gh.change(250)
+        gh.calls.clear()
+
+        await sync.fetch_prs_batched(repo)
+
+        assert "get_pull" not in gh.calls
+        assert state["stored"] == self._truth(gh)
+
+    async def test_a_busy_run_costs_one_listing_page_per_hundred_changes_and_one_get_pull_per_missed_pr(self) -> None:
+        gh = _FakeGitHub(900)
+        c, sync, state = self._setup(gh)
+        repo = make_repo(repo_id=10)
+        await sync.fetch_prs_batched(repo)
+        for n in range(1, 301):  # 300 pull requests changed, the walk reads them
+            gh.change(n)
+        for n in (401, 402, 403):  # and 3 only commented, far past the stop
+            gh.comment(n)
+        gh.calls.clear()
+
+        await sync.fetch_prs_batched(repo)
+
+        assert (gh.calls.count("list_pulls"), gh.calls.count("list_issues"), gh.calls.count("get_pull")) == (4, 4, 3)
+        assert state["stored"] == self._truth(gh)
+
+    async def test_the_first_sync_and_a_repo_without_issues_do_not_list_issues(self) -> None:
+        gh = _FakeGitHub(120)
+        c, sync, state = self._setup(gh)
+        await sync.fetch_prs_batched(make_repo(repo_id=10))
+        assert "list_issues" not in gh.calls
+        gh.comment(3)
+        repo = make_repo(repo_id=10)
+        repo.has_issues = False
+        gh.calls.clear()
+        await sync.fetch_prs_batched(repo)
+        assert "list_issues" not in gh.calls
+
+    async def test_a_failed_listing_or_get_pull_keeps_the_checkpoint(self) -> None:
+        gh = _FakeGitHub(250)
+        c, sync, state = self._setup(gh)
+        repo = make_repo(repo_id=10)
+        await sync.fetch_prs_batched(repo)
+        before = state["checkpoint"]
+        gh.comment(5)
+        real = c.runtime.ds_call.side_effect
+
+        async def failing(fn, *a, **kw):  # noqa: ANN202
+            if fn is c.data_source.get_pull:
+                return failed_response("boom", status_code=502)
+            return await real(fn, *a, **kw)
+
+        c.runtime.ds_call.side_effect = failing
+        assert await sync.fetch_prs_batched(repo) is False
+        assert state["checkpoint"] == before
+
+        async def failing_listing(fn, *a, **kw):  # noqa: ANN202
+            if fn is c.data_source.list_issues:
+                return failed_response("boom", status_code=502)
+            return await real(fn, *a, **kw)
+
+        c.runtime.ds_call.side_effect = failing_listing
+        assert await sync.fetch_prs_batched(repo) is False
+        assert state["checkpoint"] == before
+
+        c.runtime.ds_call.side_effect = real  # the next sync still finds it
+        assert await sync.fetch_prs_batched(repo) is True
+        assert state["stored"] == self._truth(gh)
+
+    async def test_a_failure_line_carries_no_response_text(self) -> None:
+        gh = _FakeGitHub(250)
+        c, sync, state = self._setup(gh)
+        repo = make_repo(repo_id=10)
+        await sync.fetch_prs_batched(repo)
+        gh.comment(5)
+        real = c.runtime.ds_call.side_effect
+        secret = "SECRET-BODY-TEXT"
+
+        async def failing(fn, *a, **kw):  # noqa: ANN202
+            if fn in (c.data_source.get_pull, c.data_source.list_issues):
+                return failed_response(f"GitHub said: {secret}", status_code=502)
+            return await real(fn, *a, **kw)
+
+        c.runtime.ds_call.side_effect = failing
+        assert await sync.fetch_prs_batched(repo) is False
+        assert_not_logged_mock(sync.logger, secret)
+
+    async def test_a_pull_request_that_maps_to_no_record_keeps_the_checkpoint(self) -> None:
+        """A mapping error yields no record and an empty batch is stored fine: the checkpoint must
+        still not pass the commented pull request, or its change is never stored."""
+        gh = _FakeGitHub(250)
+        c, sync, state = self._setup(gh)
+        repo = make_repo(repo_id=10)
+        await sync.fetch_prs_batched(repo)
+        before = state["checkpoint"]
+        gh.comment(5)
+        real_build = sync._build_pr_records
+        sync._build_pr_records = AsyncMock(return_value=[])
+
+        assert await sync.fetch_prs_batched(repo) is False
+        assert state["checkpoint"] == before
+
+        sync._build_pr_records = real_build  # the next sync still finds it
+        assert await sync.fetch_prs_batched(repo) is True
+        assert state["stored"] == self._truth(gh)
+
+    @pytest.mark.parametrize("seed", [11, 4242, 20261206, 7, 90210])
+    async def test_no_pull_request_is_skipped_across_three_runs_of_random_activity(self, seed: int) -> None:
+        import random
+
+        rng = random.Random(seed)
+        gh = _FakeGitHub(rng.randint(150, 350), issues=rng.randint(0, 5))
+        c, sync, state = self._setup(gh)
+        repo = make_repo(repo_id=10)
+        assert await sync.fetch_prs_batched(repo) is True
+        for run in range(3):
+            for _ in range(rng.randint(1, 12)):
+                number = rng.randint(1, len(gh.prs))
+                (gh.comment if rng.random() < 0.7 else gh.change)(number)
+            assert await sync.fetch_prs_batched(repo) is True
+            assert state["stored"] == self._truth(gh), f"seed {seed} run {run}"
+
+    async def test_a_change_between_the_listing_and_get_pull_is_not_passed_by_the_checkpoint(self) -> None:
+        """PR 5 needs a re-read. While it is fetched, PR 7 gets a comment and PR 5 changes again: get_pull's
+        newer updated_at must not become the checkpoint, or PR 7's comment is lost."""
+        gh = _FakeGitHub(250)
+        c, sync, state = self._setup(gh)
+        repo = make_repo(repo_id=10)
+        assert await sync.fetch_prs_batched(repo) is True
+        gh.comment(5)
+        fired = []
+
+        def race(number: int) -> None:
+            if number == 5 and not fired:
+                fired.append(1)
+                gh.comment(7)
+                gh.comment(5)
+        gh.on_get_pull = race
+        assert await sync.fetch_prs_batched(repo) is True
+        gh.on_get_pull = None
+        assert await sync.fetch_prs_batched(repo) is True
+        assert state["stored"] == self._truth(gh)

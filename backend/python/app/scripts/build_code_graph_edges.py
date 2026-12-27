@@ -37,18 +37,19 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from app.config.configuration_service import ConfigurationService  # noqa: E402
+from app.config.configuration_service import ConfigurationService  # noqa: E402, I001
 from app.config.providers.encrypted_store import EncryptedKeyValueStore  # noqa: E402
+from app.core.org_context import for_org  # noqa: E402
+from app.core.org_jobs import for_each_org  # noqa: E402
 from app.modules.code_graph import deleted_files, edge_build_trigger  # noqa: E402
 from app.modules.code_graph.build_state import (  # noqa: E402
     BuildStateStore,
+    PendingBuild,
     graph_status,
     needs_full_build,
 )
-from app.modules.code_graph.edge_builder import (  # noqa: E402
-    EdgeBuildResult,
-    build_code_graph_edges,
-)
+from app.modules.code_graph.bounded_build import build_repo_edges  # noqa: E402
+from app.modules.code_graph.edge_builder import EdgeBuildResult  # noqa: E402, TC001
 from app.modules.code_graph.facts_source import BlobCodeFactsSource  # noqa: E402
 from app.modules.transformers.blob_storage import BlobStorage  # noqa: E402
 from app.services.graph_db.graph_db_provider_factory import (  # noqa: E402
@@ -60,6 +61,7 @@ from app.services.vector_db.rebuild_state import (  # noqa: E402
 from app.utils.logger import create_logger  # noqa: E402
 
 logger = create_logger("build_code_graph_edges")
+_JOB = "build_code_graph_edges"
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -71,6 +73,12 @@ async def run(args: argparse.Namespace) -> int:
         return await _list(provider, args.org_id)
     if args.explain:
         return await _explain(provider, args.org_id, args.record_group_id)
+    # One repo's build reads and writes only its org's data; the graph runs every statement under one org.
+    with for_org(args.org_id, job=_JOB):
+        return await _build(args, config_service, provider)
+
+
+async def _build(args: argparse.Namespace, config_service: ConfigurationService, provider: object) -> int:
     facts_source = BlobCodeFactsSource(
         BlobStorage(logger, config_service, provider), provider, logger
     )
@@ -126,7 +134,7 @@ async def run(args: argparse.Namespace) -> int:
                 touched = await edge_build_trigger.records_updated_since(
                     provider, args.org_id, args.record_group_id, last_build
                 )
-                if not touched and not deleted.keys:
+                if not touched and not deleted.keys and not start_state.skipped:
                     logger.info("No file changed since the last edge build; nothing to do.")
                     if not args.dry_run:
                         await store.settle_built(
@@ -140,7 +148,7 @@ async def run(args: argparse.Namespace) -> int:
             else:
                 logger.info("Full build: owed, never built, or built by another code graph version")
 
-        result = await build_code_graph_edges(
+        result = await build_repo_edges(
             graph_provider=provider,
             org_id=args.org_id,
             record_group_id=args.record_group_id,
@@ -150,6 +158,13 @@ async def run(args: argparse.Namespace) -> int:
             dry_run=args.dry_run,
             log=logger,
             fence=(lambda: edge_build_trigger.assert_lease_held(redis, *lock)) if lock else None,
+            # The generation this run was begun at, and the selection kept under its lease, as the automatic build does: without
+            # the first, the edges are numbered from 0 and cannot replace those of an automatic build.
+            state=start_state,
+            persist_selection=(
+                (lambda records: store.persist_selection(
+                    args.org_id, args.connector_id, args.record_group_id, records, lease_token=lock[1]))
+                if lock else None),
         )
 
         logger.info("code_graph_edge_build %s", json.dumps(result.as_log_fields()))
@@ -166,7 +181,7 @@ async def run(args: argparse.Namespace) -> int:
             settled = await store.settle_built(
                 args.org_id, args.record_group_id, lease_token=lock[1], start=start_state,
                 started_at_ms=started_at_ms, advance_watermark=not result.facts_missing,
-                full=touched is None, result=result,
+                full=touched is None or result.full, result=result, skipped=result.skipped_files,
             )
             if settled and not result.facts_missing:
                 await deleted_files.forget(provider, deleted.keys, logger)
@@ -205,20 +220,36 @@ def _print_summary(result: EdgeBuildResult, *, dry_run: bool) -> None:
 
 
 async def _list(provider: object, org_id: str | None) -> int:
-    """Every repo's graph state, one line each: what is built, owed, failing."""
-    builds = await BuildStateStore(provider).all()
-    rows = [b for b in builds if not org_id or b.org_id == org_id]
+    """Every repo's graph state (of ``org_id``, or of every org), one line each: what is built, owed, failing."""
+    rows: list[PendingBuild] = []
+
+    async def read(org: str) -> None:
+        rows.extend(await BuildStateStore(provider).all(org))
+    if org_id:
+        with for_org(org_id, job=_JOB):
+            await read(org_id)
+        failed: list[str] = []
+    else:
+        failed = await for_each_org(provider, _JOB, read, logger, raise_on_error=True)
     print(f"{'record group':40} {'org':24} {'status':20} {'last build':>14} {'tries':>5}  error")
     for b in sorted(rows, key=lambda b: (b.org_id, b.record_group_id)):
         s = b.state
         print(f"{b.record_group_id:40} {b.org_id:24} {graph_status(s).value:20} "
               f"{s.last_build or '-':>14} {s.attempts:>5}  {s.last_error or ''}")
     print(f"\n{len(rows)} repo(s)")
+    if failed:
+        print(f"Could not read the repos of {len(failed)} org(s): {', '.join(failed)}", file=sys.stderr)
+        return 1
     return 0
 
 
 async def _explain(provider: object, org_id: str, record_group_id: str) -> int:
     """Why one repo's graph is in the state it is in, and what a build would do now."""
+    with for_org(org_id, job=_JOB):
+        return await _explain_in_org(provider, org_id, record_group_id)
+
+
+async def _explain_in_org(provider: object, org_id: str, record_group_id: str) -> int:
     state = await BuildStateStore(provider).read(org_id, record_group_id)
     if state is None:
         print("No build was ever asked for this repo.")

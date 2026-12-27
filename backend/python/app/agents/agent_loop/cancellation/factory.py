@@ -14,15 +14,20 @@ from typing import TYPE_CHECKING
 from app.agents.agent_loop.cancellation.in_process import (
     InProcessRunCancellationRegistry,
 )
-from app.agents.agent_loop.cancellation.kv_backed import KVBackedRunCancellationRegistry
+from app.agents.agent_loop.cancellation.kv_backed import (
+    KVBackedRunCancellationRegistry,
+    allow_runs_of_user,
+    stop_runs_of_user,
+)
 from app.config.constants.store_type import StoreType
 from app.config.key_value_store_factory import KeyValueStoreFactory, StoreConfig
+from app.config.providers.etcd.etcd_env import etcd_store_config
 
 if TYPE_CHECKING:
     from app.agents.agent_loop.cancellation.registry import RunCancellationRegistry
     from app.config.key_value_store import KeyValueStore
 
-__all__ = ["build_run_cancellation_registry"]
+__all__ = ["allow_user_runs", "build_run_cancellation_registry", "stop_user_runs"]
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +53,8 @@ def _build_kv_store() -> "KeyValueStore[str] | None":
     is actually running. `None` when etcd is selected but `ETCD_URL` is
     unset (matches `EncryptedKeyValueStore`'s own hard requirement there,
     except this falls back to in-process instead of raising)."""
-    store_type_str = os.getenv("KV_STORE_TYPE", "redis").strip().lower()
+    # as the configuration store reads it (encrypted_store.py), so that both pick the same backend
+    store_type_str = (os.getenv("KV_STORE_TYPE") or "redis").lower()
 
     if store_type_str == "postgres":
         return KeyValueStoreFactory.create_store(
@@ -68,22 +74,35 @@ def _build_kv_store() -> "KeyValueStore[str] | None":
             store_type=StoreType.REDIS, serializer=_serialize, deserializer=_deserialize, config=config,
         )
 
-    etcd_url = os.getenv("ETCD_URL")
-    if not etcd_url:
+    config = etcd_store_config()
+    if config is None:
         return None
-    if "://" in etcd_url:
-        etcd_url = etcd_url.split("://")[1]
-    parts = etcd_url.split(":")
-    config = StoreConfig(
-        host=parts[0],
-        port=int(parts[1]) if len(parts) > 1 else 2379,
-        timeout=float(os.getenv("ETCD_TIMEOUT", "5000")) / 1000,
-        username=os.getenv("ETCD_USERNAME", None),
-        password=os.getenv("ETCD_PASSWORD", None),
-    )
     return KeyValueStoreFactory.create_store(
         store_type=StoreType.ETCD3, serializer=_serialize, deserializer=_deserialize, config=config,
     )
+
+
+async def stop_user_runs(org_id: str, user_id: str) -> None:
+    """Stop every running answer of this person. For a service that runs none itself: the workers that do read the
+    same store. Raises when the store cannot be written."""
+    store = _build_kv_store()
+    if store is None:
+        return
+    try:
+        await stop_runs_of_user(store, org_id, user_id)
+    finally:
+        await store.close()
+
+
+async def allow_user_runs(org_id: str, user_id: str) -> None:
+    """Take back ``stop_user_runs`` for a person whose account is on again. Raises when the store cannot be written."""
+    store = _build_kv_store()
+    if store is None:
+        return
+    try:
+        await allow_runs_of_user(store, org_id, user_id)
+    finally:
+        await store.close()
 
 
 def build_run_cancellation_registry() -> "RunCancellationRegistry":

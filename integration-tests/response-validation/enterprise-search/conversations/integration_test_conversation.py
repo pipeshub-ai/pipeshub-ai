@@ -103,20 +103,15 @@ class TestConversationStreamOpenApiRequestContract:
         )
 
     @pytest.mark.parametrize("operation_id", ["streamChat", "addMessageStream"])
-    @pytest.mark.parametrize(
-        "payload",
-        [
-            {"query": "missing mode"},
-            {"query": "unsupported mode", "chatMode": "quick"},
-        ],
-    )
-    def test_rejects_missing_or_unsupported_chat_mode(
-        self,
-        operation_id: str,
-        payload: dict[str, str],
-    ) -> None:
+    def test_chat_mode_may_be_left_out(self, operation_id: str) -> None:
+        assert_request_body_matches_openapi_operation({"query": "hello"}, operation_id)
+
+    @pytest.mark.parametrize("operation_id", ["streamChat", "addMessageStream"])
+    def test_rejects_an_unsupported_chat_mode(self, operation_id: str) -> None:
         with pytest.raises(AssertionError):
-            assert_request_body_matches_openapi_operation(payload, operation_id)
+            assert_request_body_matches_openapi_operation(
+                {"query": "unsupported mode", "chatMode": "quick"}, operation_id
+            )
 
 
 @pytest.mark.integration
@@ -364,7 +359,6 @@ class TestConversations(_BaseEnterpriseConversationIntegration):
         "payload",
         [
             {},
-            {"query": "missing chat mode"},
             {"query": "", "chatMode": "internal_search"},
             {"query": "unsupported chat mode", "chatMode": "quick"},
         ],
@@ -562,8 +556,8 @@ class TestConversations(_BaseEnterpriseConversationIntegration):
             conversation_id,
             timeout=self.timeout,
         )
-        assert second_archive.status_code == 400, (
-            f"second archive should be 400, got "
+        assert second_archive.status_code == 409, (
+            f"second archive should be 409, got "
             f"{second_archive.status_code}: {second_archive.text}"
         )
 
@@ -605,8 +599,8 @@ class TestConversations(_BaseEnterpriseConversationIntegration):
             conversation_id,
             timeout=self.timeout,
         )
-        assert second_unarchive.status_code == 400, (
-            f"second unarchive should be 400, got "
+        assert second_unarchive.status_code == 409, (
+            f"second unarchive should be 409, got "
             f"{second_unarchive.status_code}: {second_unarchive.text}"
         )
 
@@ -847,7 +841,7 @@ class TestConversations(_BaseEnterpriseConversationIntegration):
         )
         assert resp.status_code == 404, f"{resp.status_code}: {resp.text}"
 
-    def test_patch_unarchive_conversation_not_archived_returns_400(
+    def test_patch_unarchive_conversation_not_archived_returns_409(
         self, readonly_conversation: dict[str, str],
     ) -> None:
         # Borrows the shared conversation precisely because nothing ever archives it.
@@ -855,7 +849,7 @@ class TestConversations(_BaseEnterpriseConversationIntegration):
             readonly_conversation["conversation_id"],
             timeout=self.timeout,
         )
-        assert resp.status_code == 400, f"{resp.status_code}: {resp.text}"
+        assert resp.status_code == 409, f"{resp.status_code}: {resp.text}"
 
     def test_patch_conversation_title_response_matches_spec(self) -> None:
         conversation_id = self._stream_create_conversation_id(
@@ -1160,7 +1154,6 @@ class TestConversations(_BaseEnterpriseConversationIntegration):
         "payload",
         [
             {},
-            {"query": "missing chat mode"},
             {"query": "", "chatMode": "internal_search"},
             {"query": "unsupported chat mode", "chatMode": "quick"},
         ],
@@ -1174,6 +1167,14 @@ class TestConversations(_BaseEnterpriseConversationIntegration):
             timeout=self.timeout,
         )
         assert resp.status_code == 400, f"{resp.status_code}: {resp.text}"
+
+    def test_stream_add_message_without_chat_mode_passes_validation(self) -> None:
+        # chatMode is optional: the request gets past the body checks to the lookup.
+        resp = self.conversations.stream_message(
+            "0" * 24, json={"query": "hello"}, stream=False, timeout=self.timeout
+        )
+        assert resp.status_code == 404, f"{resp.status_code}: {resp.text}"
+        assert resp.json()["error"]["code"] == "CONVERSATION_NOT_FOUND", resp.text
 
     def test_stream_add_message_invalid_conversation_id_returns_400(self) -> None:
         resp = self.conversations.stream_message(

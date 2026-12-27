@@ -13,11 +13,13 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
     ToolDefinition,
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
 from app.sources.client.s3.s3 import S3Client
 from app.sources.external.s3.s3 import S3DataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +100,7 @@ tools: List[ToolDefinition] = [
 
 
 # Register S3 toolset
-@ToolsetBuilder("AWS S3")\
+@ToolsetBuilder("AWS S3", provider=ToolProvider.CONNECTOR)\
     .in_group("Storage")\
     .with_description("AWS S3 integration for object storage and bucket management")\
     .with_category(ToolsetCategory.APP)\
@@ -130,7 +132,7 @@ class S3:
         short_description="List all S3 buckets",
         description="List all S3 buckets accessible with the configured credentials.",
         parameters=[],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def list_buckets(self) -> Tuple[bool, str]:
         """List S3 buckets"""
@@ -147,7 +149,7 @@ class S3:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error listing buckets: {e}")
+            logger.error(f"Error listing buckets: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -168,7 +170,7 @@ class S3:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     async def create_bucket(
         self,
@@ -195,7 +197,7 @@ class S3:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error creating bucket: {e}")
+            logger.error(f"Error creating bucket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -210,7 +212,7 @@ class S3:
                 required=True
             )
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_bucket(self, bucket_name: str) -> Tuple[bool, str]:
         """Delete an S3 bucket"""
@@ -229,7 +231,7 @@ class S3:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error deleting bucket: {e}")
+            logger.error(f"Error deleting bucket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -268,7 +270,7 @@ class S3:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def list_objects(
         self,
@@ -333,7 +335,7 @@ class S3:
                                             logger.warning(f"Skipping object {obj.get('Key', 'unknown')} due to invalid LastModified type: {type(last_modified)}")
                                     except (ValueError, AttributeError, TypeError) as e:
                                         # Skip objects with invalid LastModified timestamps or comparison errors
-                                        logger.warning(f"Skipping object {obj.get('Key', 'unknown')} due to invalid LastModified: {e}")
+                                        logger.warning(f"Skipping object {obj.get('Key', 'unknown')} due to invalid LastModified: {error_text(e)}")
                                         continue
 
                             # Update the response data with filtered contents
@@ -348,14 +350,14 @@ class S3:
                             # No Contents in response, return as is
                             return True, response.to_json()
                     except ValueError as e:
-                        logger.error(f"Error parsing timestamp: {e}")
+                        logger.error(f"Error parsing timestamp: {error_text(e)}")
                         return False, json.dumps({"error": f"Invalid timestamp format: {str(e)}"})
 
                 return True, response.to_json()
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error listing objects: {e}")
+            logger.error(f"Error listing objects: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -376,7 +378,7 @@ class S3:
                 required=True
             )
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_object(
         self,
@@ -403,7 +405,7 @@ class S3:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error getting object: {e}")
+            logger.error(f"Error getting object: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -436,7 +438,7 @@ class S3:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def put_object(
         self,
@@ -473,7 +475,7 @@ class S3:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error putting object: {e}")
+            logger.error(f"Error putting object: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -494,7 +496,7 @@ class S3:
                 required=True
             )
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_object(
         self,
@@ -521,7 +523,7 @@ class S3:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error deleting object: {e}")
+            logger.error(f"Error deleting object: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -554,7 +556,7 @@ class S3:
                 required=True
             )
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def copy_object(
         self,
@@ -586,5 +588,5 @@ class S3:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error copying object: {e}")
+            logger.error(f"Error copying object: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

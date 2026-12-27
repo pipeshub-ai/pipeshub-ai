@@ -1,0 +1,136 @@
+name: Graph Call Metrics Overhead
+
+# Weekly: the CPU the graph call metrics cost per call on a real Neo4j and a real ArangoDB, with 32 records at once
+# (backend/python/tests/perf/bench_graph_call_metrics_overhead.py). The verdict is on the median of every block over all attempts:
+# at most 25 % of the graph call's own CPU and at most 75 microseconds per call. Each run appends a line to a history file kept as
+# an artifact. The per-PR guard (150 microseconds, one attempt) is tests/integration/graph_db/test_graph_call_metrics_real_backends.py
+# in backend-matrix. Never runs on pull requests.
+on:
+  schedule:
+    - cron: '0 23 * * 0'   # Sunday 23:00 UTC, after the other weekly benchmarks
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-graph-call-metrics
+  cancel-in-progress: false
+
+jobs:
+  overhead:
+    name: ${{ matrix.store }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [neo4j, arango]
+    env:
+      NEO4J_IT_URI: bolt://localhost:17687
+      NEO4J_IT_PASSWORD: ensure-it-pass
+      ARANGO_IT_URL: http://localhost:18529
+      ARANGO_IT_PASSWORD: ensure-it-pass
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+
+      - name: Install dependencies
+        working-directory: backend/python
+        run: requirements/install.sh dev --project . --editable
+
+      - name: Start ${{ matrix.store }}
+        working-directory: deployment/docker-compose
+        run: |
+          service=neo4j-graph-it
+          [ "${{ matrix.store }}" = arango ] && service=arango-graph-it
+          docker compose -f integration/docker-compose.integration.graph-db.yml up -d --wait --wait-timeout 300 "$service"
+
+      - name: Measure the overhead
+        working-directory: backend/python
+        run: python tests/perf/bench_graph_call_metrics_overhead.py "${{ matrix.store }}" --attempts 3 --pairs 8 --history "$RUNNER_TEMP/overhead-history.jsonl"
+
+      - name: Upload the history
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: graph-call-metrics-overhead-${{ matrix.store }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/overhead-history.jsonl
+          if-no-files-found: ignore
+
+      - name: Tear down
+        if: always()
+        working-directory: deployment/docker-compose
+        run: docker compose -f integration/docker-compose.integration.graph-db.yml down -v
+
+  # A weekly run nobody reads is not a guard: one issue is kept open and updated, rather than a new one every week.
+  notify:
+    name: Open or update the failure issue
+    needs: overhead
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open or update the issue
+        continue-on-error: true      # the run is already red (the job it reports on failed); a refused issue call must not be a second failure
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const title = 'Graph call metrics overhead over budget';
+            const label = 'graph-call-metrics-overhead';
+            const body = [
+              'The weekly graph call metrics overhead run failed (over budget, or the job itself broke).',
+              '',
+              `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              '',
+              'The per-store history is attached to the run as `graph-call-metrics-overhead-<store>-<run id>`.',
+              'This issue is updated by the workflow rather than duplicated.',
+            ].join('\n');
+
+            const { owner, repo } = context.repo;
+
+            // The label may not exist yet: create it, and if that is refused, file the issue without it (a missing label must not stop the
+            // report, and the label is how the next run finds this issue, so it is best-effort).
+            let labelled = true;
+            try {
+              await github.rest.issues.getLabel({ owner, repo, name: label });
+            } catch (error) {
+              if (error.status !== 404) {
+                // not "missing": a failed lookup says nothing about the label, so file without it rather than guess
+                labelled = false;
+                core.warning(`could not look up the label ${label}: ${error.message}`);
+              } else {
+                try {
+                  await github.rest.issues.createLabel({ owner, repo, name: label, color: 'b60205' });
+                } catch (createError) {
+                  // 422 already_exists: another run made it between the lookup and here, so it exists
+                  if (createError.status !== 422) {
+                    labelled = false;
+                    core.warning(`could not create the label ${label}: ${createError.message}`);
+                  }
+                }
+              }
+            }
+
+            const existing = labelled
+              ? await github.rest.issues.listForRepo({ owner, repo, state: 'open', labels: label })
+              : { data: [] };
+
+            if (existing.data.length) {
+              await github.rest.issues.createComment({ owner, repo, issue_number: existing.data[0].number, body });
+            } else {
+              await github.rest.issues.create({ owner, repo, title, body, ...(labelled ? { labels: [label] } : {}) });
+            }

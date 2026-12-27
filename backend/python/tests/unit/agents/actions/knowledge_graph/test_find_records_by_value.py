@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import re
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
@@ -13,14 +15,19 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import values
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.named_entities.linking.candidates import Candidate, CandidateSource
 from app.modules.named_entities.linking.service import Linking, LinkResult, LinkStatus
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.selection_scope import SelectionScope
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.log_capture import assert_text_free
+from tests.support.provider_errors import SENTINELS, openai_error, with_cause
+from tests.support.record_access import InMemoryRecordAccess
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from app.modules.named_entities.graph_ops import NamedEntityQuery
 
@@ -39,7 +46,7 @@ def _context(**extra: object) -> EntityAccessContext:
 
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    monkeypatch.setattr(values, "_named_entities_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(values, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
     monkeypatch.setattr(values, "resolve_frontend_url", AsyncMock(return_value=None))
     context = AsyncMock(return_value=_context())
     monkeypatch.setattr(values, "load_entity_access_context", context)
@@ -50,16 +57,49 @@ def env(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 _WINDOW = (1_772_323_200_000, 1_772_409_600_000)
 
 
-def _graph(rows: list[dict[str, Any]], readable: set[str] | None = None) -> AsyncMock:
-    """``rows``: hits ``{recordId, recordType, sortTs}``; every hit is readable unless ``readable`` says."""
+@dataclass
+class _Readable(InMemoryRecordAccess):
+    """The shared fake, keeping each batch of ids it was asked to filter (what a test asserts of the walk)."""
+
+    batches: list[list[str]] = field(default_factory=list[list[str]])
+    #: called once per batch before it is answered (a test that charges each check time on a fake clock)
+    on_batch: Callable[[], None] | None = None
+
+    async def filter_accessible_record_ids(
+        self, record_ids: list[str], user_id: str, org_id: str, *, transaction: str | None = None,
+    ) -> set[str]:
+        self.batches.append(list(record_ids))
+        if self.on_batch is not None:
+            self.on_batch()
+        return await super().filter_accessible_record_ids(record_ids, user_id, org_id, transaction=transaction)
+
+
+def _graph(
+    rows: list[dict[str, Any]], readable: set[str] | None = None, *, seed: Sequence[str] = (),
+) -> AsyncMock:
+    """``rows``: hits ``{recordId, recordType, sortTs}``; every hit (and each id in ``seed``, for a test that
+    swaps the hits) is a record u1 reads unless ``readable`` says. ``graph.access`` is the shared fake. A lookup
+    ``within`` record ids keeps only those, as the store's does; the readable set is the records u1 reads, each
+    copy kept (``get_accessible_virtual_record_copies``)."""
     graph = AsyncMock()
-    graph.get_records_for_named_entities = AsyncMock(return_value={
-        "hits": [{"virtualRecordId": f"v-{r['recordId']}", "connectorId": APP, **r} for r in rows],
-        "truncated": False,
+    hits = [{"virtualRecordId": f"v-{r['recordId']}", "connectorId": APP, **r} for r in rows]
+    graph.get_records_for_named_entities = AsyncMock(side_effect=lambda *_, within=None, **__: {
+        "hits": [hit for hit in hits if within is None or hit["recordId"] in within], "truncated": False,
     })
-    graph.filter_accessible_record_ids = AsyncMock(
-        side_effect=lambda ids, *_: set(ids) if readable is None else set(ids) & readable,
-    )
+    graph.get_accessible_virtual_record_copies = AsyncMock(side_effect=lambda *_, **__: {
+        f"v-{record_id}": (record_id,)
+        for record_id in (r["recordId"] for r in rows) if readable is None or record_id in readable
+    })
+    graph.get_accessible_virtual_record_ids = AsyncMock(side_effect=lambda *_, **__: {
+        virtual: ids[0] for virtual, ids in graph.get_accessible_virtual_record_copies.side_effect().items()
+    })
+    access = _Readable().user("u1", "org")
+    for record_id in [*(r["recordId"] for r in rows), *seed]:
+        access.record(record_id, "org", connectorId=APP)
+        if readable is None or record_id in readable:
+            access.grant(record_id, user="u1")
+    access.serve(graph)
+    graph.access = access
     graph.get_records_by_record_ids = AsyncMock(side_effect=lambda ids, *_: [
         {"_key": i, "recordName": f"doc-{i}", "recordType": "FILE", "connectorId": APP} for i in ids
     ])
@@ -74,8 +114,15 @@ def _rows(count: int, record_type: str = "FILE") -> list[dict[str, Any]]:
     return [{"recordId": f"r{i:03}", "recordType": record_type, "sortTs": 10_000 - i} for i in range(count)]
 
 
+class _Config:
+    """The configuration a run's state carries: only the secret a continuation is sealed under is read here."""
+
+    async def get_config(self, key: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN401
+        return {"scopedJwtSecret": "test-scoped-secret"} if key.endswith("secretKeys") else None
+
+
 def _state(graph: AsyncMock) -> dict[str, Any]:
-    return {"graph_provider": graph, "org_id": "org", "user_id": "u1", "config_service": object()}
+    return {"graph_provider": graph, "org_id": "org", "user_id": "u1", "config_service": _Config()}
 
 
 def _listed(body: str) -> list[str]:
@@ -134,8 +181,21 @@ async def test_the_cursor_is_a_position_and_later_pages_check_only_their_own_win
 
     assert ok and _listed(body) == [f"r{i:03}" for i in range(2400, 2440, 2)]
     assert _cursor(body) == "7562:r2438"
-    checked = graph.filter_accessible_record_ids.await_args_list[0].args[0]
-    assert checked[0] == "r2400" and len(graph.filter_accessible_record_ids.await_args_list) == 1
+    checked = graph.access.batches[0]
+    assert checked[0] == "r2400" and len(graph.access.batches) == 1
+
+
+async def test_a_record_the_user_can_no_longer_open_is_not_in_the_next_call(env: AsyncMock) -> None:
+    graph = _graph(_rows(2))
+    state = _state(graph)
+    _, before = await values.execute_find_records_by_value(state, kinds=["date"])
+    assert _listed(before) == ["r000", "r001"]
+
+    graph.access.revoke("r000", user="u1")
+    ok, after = await values.execute_find_records_by_value(state, kinds=["date"])
+
+    assert ok and _listed(after) == ["r001"] and "doc-r000" not in after
+    assert len(graph.access.batches) == 2
 
 
 async def test_unreadable_records_are_never_named(env: AsyncMock) -> None:
@@ -151,7 +211,7 @@ async def test_record_types_are_kept_before_any_permission_check(env: AsyncMock)
     graph = _graph([*_rows(2, "MAIL"), {"recordId": "f1", "recordType": "FILE", "sortTs": 1}])
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"], record_types=["file"])
     assert ok and _listed(body) == ["f1"]
-    assert graph.filter_accessible_record_ids.await_args.args[0] == ["f1"]
+    assert graph.access.batches[-1] == ["f1"]
     assert 'record_types=["FILE"]' in body
 
 
@@ -207,12 +267,13 @@ async def test_an_unknown_kind_points_to_record_types(env: AsyncMock) -> None:
 
 
 async def test_a_too_broad_filter_counted_over_readable_records_lists_up_to_the_scan_limit(env: AsyncMock) -> None:
-    graph = _graph([])
+    graph = _graph([], seed=["r1"])
     graph.get_records_for_named_entities = AsyncMock(side_effect=[
         {"hits": [], "truncated": True},
         {"hits": [], "truncated": True},
         {"hits": [{"recordId": "r1", "virtualRecordId": "v1", "connectorId": APP}], "truncated": False},
     ])
+    graph.get_accessible_virtual_record_copies = AsyncMock(return_value={"v1": ("r1",)})
     graph.get_accessible_virtual_record_ids = AsyncMock(return_value={"v1": "r1"})
 
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"])
@@ -295,7 +356,8 @@ async def test_a_page_stops_at_the_scan_budget_past_its_first_readable_record(
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"])
 
     assert ok and _listed(body) == ["r050"] and "More records may match: " in body
-    assert _cursor(body) == "9931:r069" and graph.filter_accessible_record_ids.await_count == 7
+    # Seven batches checked (to r069), and the cursor follows r050, the last listed: r069 is a record u1 cannot read.
+    assert _cursor(body) == "9950:r050" and len(graph.access.batches) == 7
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"], cursor=_cursor(body))
     assert (ok, body) == (True, values.NO_FURTHER_RECORDS_MSG)
 
@@ -317,7 +379,7 @@ async def test_an_unknown_record_type_lists_the_valid_ones(env: AsyncMock) -> No
 
 async def test_source_ids_keep_one_source_and_are_repeated_in_the_continue_call(env: AsyncMock) -> None:
     env.return_value = _context(app_level_app_ids=frozenset({APP, "kb-other"}))
-    graph = _graph([])
+    graph = _graph([], seed=[*(f"r{i:03}" for i in range(25)), "other"])
     graph.get_records_for_named_entities = AsyncMock(return_value={"hits": [
         *({"recordId": f"r{i:03}", "virtualRecordId": "v", "connectorId": APP, "sortTs": 100 - i} for i in range(25)),
         {"recordId": "other", "virtualRecordId": "v", "connectorId": "kb-other", "sortTs": 999},
@@ -331,7 +393,7 @@ async def test_a_source_outside_the_conversation_says_so(env: AsyncMock) -> None
     graph = _graph(_rows(3))
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"], source_ids=["kb-hidden"])
     assert (ok, body) == (True, values.NO_SOURCE_MSG)
-    graph.filter_accessible_record_ids.assert_not_called()
+    assert graph.access.batches == []
 
 
 async def test_percent_bounds_written_as_whole_numbers_get_a_hint(env: AsyncMock) -> None:
@@ -509,7 +571,9 @@ async def test_an_ambiguous_name_lists_who_it_may_be_and_lists_no_records(
 ) -> None:
     _linker(monkeypatch, "ambiguous", namesakes=[_candidate("p-1", "Sam Lee", "person"), _candidate("p-2", "Sam Ito", "person")])
     graph = _graph(_rows(3))
-    ok, body = await values.execute_find_records_by_value(_state(graph), name="Sam", amount_min=1)
+    state = _state(graph)
+    ok, body = await values.execute_find_records_by_value(state, name="Sam", amount_min=1)
+    assert sources_read_of_state(state) == {"recordIds": [], "complete": False}
     assert not ok and "Sam Lee" in body and "Sam Ito" in body
     assert 'pass its id as entity_ids: Sam Lee: "p-1"; Sam Ito: "p-2"' in body
     graph.get_records_for_named_entities.assert_not_called()
@@ -967,3 +1031,23 @@ async def test_a_blank_currency_is_no_currency(env: AsyncMock) -> None:
     graph = _graph(_rows(1))
     ok, body = await values.execute_find_records_by_value(_state(graph), amount_min=50_000, currency="   ")
     assert ok and values.UNCONVERTED_NOTE in body and 'currency="' not in body
+
+
+async def test_a_failed_name_link_is_logged_by_type_without_the_provider_text(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    from app.modules.retrieval.entity_permissions import EntityAccessError
+
+    caplog.set_level(logging.DEBUG)
+    linker = AsyncMock()
+    linker.link = AsyncMock(side_effect=with_cause(EntityAccessError("Entity vector search failed"), openai_error(429)))
+    monkeypatch.setattr(values, "build_linker", lambda *_, **__: linker)
+
+    ok, body = await values.execute_find_records_by_value(_state(_graph(_rows(1))), name="Pinecrest")
+
+    assert (ok, body) == (False, LOOKUP_FAILED_MSG)
+    (line,) = [r for r in caplog.records if r.getMessage() == "find_records_by_value failed"]
+    assert (line.levelno, line.error_type, line.cause_type, line.exc_info) == (
+        logging.WARNING, "EntityAccessError", "RateLimitError", None,
+    )
+    assert_text_free(caplog.records, *SENTINELS)

@@ -45,6 +45,11 @@ describe('KafkaAdminService', () => {
       expect(topicNames).to.include('health-check');
     });
 
+    it('creates the memory projector wake-up topic Python consumes (Topic.MEMORY_INDEX_EVENTS)', () => {
+      const topicNames = REQUIRED_KAFKA_TOPICS.map((t) => t.topic);
+      expect(topicNames).to.include('memory-index-events');
+    });
+
     it('should have partition and replication config', () => {
       for (const topic of REQUIRED_KAFKA_TOPICS) {
         expect(topic.numPartitions).to.equal(
@@ -250,6 +255,50 @@ describe('KafkaAdminService', () => {
       expect(createCall.topics[1].replicationFactor).to.equal(1);
     });
 
+    it("creates topics that carry the broker's own time on each message", async () => {
+      const service = new KafkaAdminService({ brokers: ['localhost:9092'] }, mockLogger);
+      await service.ensureTopicsExist();
+      expect(mockAdmin.createTopics.calledOnce).to.be.true;
+      const { topics } = mockAdmin.createTopics.firstCall.args[0];
+      expect(topics).to.have.lengthOf(REQUIRED_KAFKA_TOPICS.length);
+      for (const topic of topics) {
+        expect(topic.configEntries, topic.topic).to.deep.equal([
+          { name: 'message.timestamp.type', value: 'LogAppendTime' },
+        ]);
+      }
+    });
+
+    for (const type of ['INVALID_CONFIG', 'POLICY_VIOLATION']) {
+      it(`creates the topics without that setting where the broker answers ${type}`, async () => {
+        const refused = Object.assign(new Error('Topic creation errors'), {
+          errors: [Object.assign(new Error('refused'), { type, topic: 'record-events' })],
+        });
+        mockAdmin.createTopics.onFirstCall().rejects(refused);
+        mockAdmin.createTopics.onSecondCall().resolves(true);
+        const service = new KafkaAdminService({ brokers: ['localhost:9092'] }, mockLogger);
+        await service.ensureTopicsExist([{ topic: 'record-events', numPartitions: 4 }]);
+        expect(mockAdmin.createTopics.calledTwice).to.be.true;
+        expect(mockAdmin.createTopics.secondCall.args[0].topics).to.deep.equal([
+          { topic: 'record-events', numPartitions: 4, replicationFactor: 1 },
+        ]);
+        expect(mockLogger.warn.calledOnce).to.be.true;
+      });
+    }
+
+    it('does not try again without the setting after any other error', async () => {
+      mockAdmin.createTopics.rejects(
+        Object.assign(new Error('too few brokers'), { type: 'INVALID_REPLICATION_FACTOR' }),
+      );
+      const service = new KafkaAdminService({ brokers: ['localhost:9092'] }, mockLogger);
+      try {
+        await service.ensureTopicsExist([{ topic: 'record-events' }]);
+        expect.fail('Should have thrown');
+      } catch (error: any) {
+        expect(error.message).to.equal('too few brokers');
+      }
+      expect(mockAdmin.createTopics.calledOnce).to.be.true;
+    });
+
     it('should use explicit numPartitions and replicationFactor when provided', async () => {
       mockAdmin.listTopics.resolves([]);
       const config = { brokers: ['localhost:9092'] };
@@ -273,6 +322,14 @@ describe('KafkaAdminService', () => {
       expect(topics).to.deep.equal(['topic1', 'topic2']);
       expect(mockAdmin.connect.calledOnce).to.be.true;
       expect(mockAdmin.disconnect.calledOnce).to.be.true;
+    });
+  });
+
+  describe('removeIdleGroups', () => {
+    it('OPS1-4-8: removes nothing and asks the broker nothing (Kafka expires an empty group itself)', async () => {
+      const service = new KafkaAdminService({ brokers: ['localhost:9092'] } as never, mockLogger);
+      expect(await service.removeIdleGroups()).to.deep.equal({ removed: [], left: [] });
+      expect(mockAdmin.connect.called).to.be.false;
     });
   });
 

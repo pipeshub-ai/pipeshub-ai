@@ -85,6 +85,14 @@ class TestNeo4jListAccessibleArtifactsQueryShape:
 
 class TestNeo4jGalleryOwnership:
     @pytest.mark.asyncio
+    async def test_without_counts_it_asks_only_for_the_page(self, provider) -> None:
+        rows, counts = await provider.list_accessible_artifacts(
+            "user-key", "org-1", 0, 50, None, None, None, None, None, "createdAtTimestamp", "desc", with_counts=False,
+        )
+        assert ([row["id"] for row in rows], counts) == (["a1"], {})
+        assert provider.client.execute_query.await_count == 1
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("ownership", "clause"),
         [("mine", 'AND perm.role = "OWNER"'), ("shared", 'AND coalesce(perm.role, "") <> "OWNER"')],
@@ -242,7 +250,7 @@ class TestNeo4jAllRecordsExcludesArtifacts:
             "app-1", "org-1", ["user-key"], ["app-1"], ["rec-1", "art-1"],
         )
         listing = _queries(provider)[-1]
-        assert listing.lstrip().startswith("MATCH (app:App {id: $app_id})")
+        assert listing.lstrip().removeprefix("CYPHER replan=skip ").startswith("MATCH (app:App {id: $app_id})")
         # The two arms that read the grant list rather than walk from the App (and the row's child test).
         assert re.search(r"MATCH \(sd:Record\|RecordGroup\)\s+WHERE sd\.connectorId = app\.id", listing)
         assert re.search(r"MATCH \(dg:RecordGroup\)\s+WHERE dg\.connectorId = app\.id", listing)

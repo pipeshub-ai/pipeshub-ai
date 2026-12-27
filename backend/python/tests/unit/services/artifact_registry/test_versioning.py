@@ -38,6 +38,37 @@ def _make_manager() -> tuple[VersionManager, FakeGraphProvider, FakeBlobStore]:
     return manager, graph, blob
 
 
+class TestStorageFileName:
+    """SEC-FS-02 SFN-10: an artifact's bytes are stored under a plain file name whatever name it was given; the
+    artifact keeps its own name."""
+
+    @pytest.mark.parametrize(
+        ("name", "stored"),
+        [
+            ("report.pdf", "report.pdf"),
+            ("Q3 report (final).xlsx", "Q3 report (final).xlsx"),
+            ("charts/q3.png", "q3.png"),
+            ("..", "input"),
+            ("../../etc/passwd", "passwd"),
+            ("..\\..\\x.csv", "x.csv"),
+            ("CON.txt", "file_CON.txt"),
+            ("a%2f..%2fb.txt", "a_2f.._2fb.txt"),
+        ],
+    )
+    async def test_sfn_10_the_storage_name_is_one_plain_file(self, name: str, stored: str) -> None:
+        manager, _, blob = _make_manager()
+        metadata = await manager.create(
+            actor=Actor(org_id=ORG, user_id=USER), name=name, artifact_type=ArtifactType.OTHER,
+            mime_type="text/plain", content=b"x", conversation_id="conv-1",
+        )
+        assert metadata.name == name
+        (document,) = blob.documents.values()
+        assert document["file_name"] == stored
+        _ = await manager.add_version(
+            actor=Actor(org_id=ORG, user_id=USER), artifact_id=metadata.artifact_id, content=b"y",
+        )
+
+
 class TestCreate:
     async def test_creates_record_artifact_and_owner_edge(self) -> None:
         manager, graph, blob = _make_manager()
@@ -102,8 +133,14 @@ class TestResolveStorageVersion:
     def test_accepts_the_native_list_form(self) -> None:
         assert resolve_storage_version(3, self._VERSIONS, 1) == 0
 
-    def test_current_version_needs_no_mapping(self) -> None:
-        assert resolve_storage_version(2, serialize_artifact_versions(self._VERSIONS), 2) is None
+    def test_the_current_version_is_read_by_its_own_index(self) -> None:
+        assert resolve_storage_version(2, serialize_artifact_versions(self._VERSIONS), 2) == 1
+
+    def test_the_only_version_of_a_file_needs_no_mapping(self) -> None:
+        assert resolve_storage_version(1, None, 1) is None
+
+    def test_no_version_named_is_whatever_is_current(self) -> None:
+        assert resolve_storage_version(2, self._VERSIONS, None) is None
 
     def test_unmapped_version_raises(self) -> None:
         with pytest.raises(VersionMappingNotFoundError):
@@ -130,6 +167,20 @@ class TestAddVersion:
         assert blob.documents[created.document_id]["content"] == b"v2-bytes-longer"
         record = graph.nodes[CollectionNames.RECORDS.value][created.artifact_id]
         assert record["version"] == 2
+
+    async def test_new_bytes_clear_the_old_checksum(self) -> None:
+        manager, graph, _ = _make_manager()
+        actor = Actor(org_id=ORG, user_id=USER)
+        created = await manager.create(
+            actor=actor, name="report.pdf", artifact_type=ArtifactType.OTHER,
+            mime_type="application/pdf", content=b"v1-bytes", conversation_id="conv-1",
+        )
+        record = graph.nodes[CollectionNames.RECORDS.value][created.artifact_id]
+        record["md5Checksum"] = "of-the-old-bytes"  # as indexing leaves it
+
+        await manager.add_version(actor=actor, artifact_id=created.artifact_id, content=b"v2-bytes-longer")
+
+        assert graph.nodes[CollectionNames.RECORDS.value][created.artifact_id].get("md5Checksum") is None
 
     async def test_identical_content_deduplicates_without_bumping_version(self) -> None:
         manager, graph, blob = _make_manager()

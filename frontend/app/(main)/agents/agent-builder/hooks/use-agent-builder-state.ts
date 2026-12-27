@@ -2,7 +2,7 @@ import { useState } from 'react';
 
 export function useAgentBuilderState(initialName = '', initialSidebarOpen = true) {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [nodeToDelete, setNodeToDelete] = useState<string | null>(null);
+  const [nodesToDelete, setNodesToDelete] = useState<string[]>([]);
   const [edgeDeleteDialogOpen, setEdgeDeleteDialogOpen] = useState(false);
   const [edgeToDelete, setEdgeToDelete] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(initialSidebarOpen);
@@ -14,8 +14,8 @@ export function useAgentBuilderState(initialName = '', initialSidebarOpen = true
   return {
     deleteDialogOpen,
     setDeleteDialogOpen,
-    nodeToDelete,
-    setNodeToDelete,
+    nodesToDelete,
+    setNodesToDelete,
     edgeDeleteDialogOpen,
     setEdgeDeleteDialogOpen,
     edgeToDelete,

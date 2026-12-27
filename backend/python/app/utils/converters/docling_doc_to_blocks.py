@@ -8,6 +8,7 @@ from app.models.blocks import (
     BlockGroup,
     BlockGroupChildren,
     BlocksContainer,
+    BlockSubType,
     BlockType,
     CitationMetadata,
     DataFormat,
@@ -17,14 +18,21 @@ from app.models.blocks import (
     TableMetadata,
     summary_with_captions,
 )
+from app.modules.parsers.pptx.chat_presentation import SPEAKER_NOTES_PREFIX
+from app.services.paid_calls.accessors import tables_allowed
+from app.utils.error_class import error_text
 from app.utils.indexing_metrics import track_indexing_enrichment
+from app.utils.register_diagram import apply_register_pairs, register_pairs
 from app.utils.table_enrichment import (
     TableEnrichmentResult,
     enrich_table_grid,
     enrich_tables,
+    header_first_table_enrichment,
     indexing_llm_or_none,
+    normalize_grid,
     simple_table_enrichment,
 )
+from app.utils.table_row_memory import with_row_digest
 from app.utils.transformation.bbox import (
     normalize_corner_coordinates,
     transform_bbox_to_corners,
@@ -92,6 +100,70 @@ def collect_reachable_table_refs(doc_dict: dict[str, Any]) -> list[str]:
         walk(child)
     return table_refs
 
+
+
+
+def _is_speaker_notes(item: dict[str, Any], doc_dict: dict[str, Any]) -> bool:
+    """Docling keeps a slide's notes and its comments in one layer, and Word comments too."""
+    if item.get("content_layer") != "notes" or "presentation" not in ((doc_dict.get("origin") or {}).get("mimetype") or ""):
+        return False
+    parent = _resolve_ref(doc_dict, (item.get("parent") or {}).get(DOCLING_REF_NODE, "")) or {}
+    return parent.get("label") != "comment_section"
+
+
+def table_row_citation(
+    table_citation: CitationMetadata | None,
+    grid_row: list[dict[str, Any]] | None,
+    page_width: float,
+    page_height: float,
+) -> CitationMetadata | None:
+    """The citation for one table row: the table's page with a box around this row's cells.
+
+    A row given the table's own box highlights the whole table when cited. The row box is the
+    union of the row's cells that span this row only (a cell merged down several rows would
+    stretch it); without such a cell, or without a page size, the table's citation stands.
+    """
+    if table_citation is None or not table_citation.page_number or page_width <= 0 or page_height <= 0:
+        return table_citation
+    cells = [c for c in (grid_row or []) if isinstance(c, dict) and isinstance(c.get("bbox"), dict)]
+    single = [c for c in cells if (c.get("row_span") or 1) == 1]
+    if not single:
+        return table_citation
+    boxes = [c["bbox"] for c in single]
+    origin = boxes[0].get("coord_origin")
+    if any(b.get("coord_origin") != origin for b in boxes):
+        return table_citation
+    try:
+        left, right = min(b["l"] for b in boxes), max(b["r"] for b in boxes)
+        if origin == "BOTTOMLEFT":
+            top, bottom = max(b["t"] for b in boxes), min(b["b"] for b in boxes)
+        else:
+            top, bottom = min(b["t"] for b in boxes), max(b["b"] for b in boxes)
+        corners = normalize_corner_coordinates(
+            transform_bbox_to_corners({"l": left, "t": top, "r": right, "b": bottom, "coord_origin": origin}),
+            page_width, page_height, origin,
+        )
+    except (KeyError, TypeError, ValueError):
+        return table_citation
+    table_box = table_citation.bounding_boxes or []
+    if table_box:
+        # Cell boxes from table-structure models are not clamped to the table; a row reaching past it cites the table.
+        tx = [p.x for p in table_box]
+        ty = [p.y for p in table_box]
+        slack = 0.005
+        if any(c[0] < min(tx) - slack or c[0] > max(tx) + slack or c[1] < min(ty) - slack or c[1] > max(ty) + slack for c in corners):
+            return table_citation
+    return table_citation.model_copy(update={"bounding_boxes": [Point(x=c[0], y=c[1]) for c in corners]})
+
+def heading_level_of(item: dict[str, Any]) -> int | None:
+    """A Docling text item's heading level: a section header's own (1 when it has none), 0 for the title, else None."""
+    label = item.get("label")
+    if label == "title":
+        return 0
+    if label == "section_header":
+        level = item.get("level")
+        return level if isinstance(level, int) and not isinstance(level, bool) and level > 0 else 1
+    return None
 
 
 class DoclingDocToBlocksConverter():
@@ -189,7 +261,7 @@ class DoclingDocToBlocksConverter():
                                 bounding_boxes = [Point(x=corner[0], y=corner[1]) for corner in normalized_corners]
                                 block.citation_metadata.bounding_boxes = bounding_boxes
                             except Exception as e:
-                                self.logger.warning(f"Failed to process bounding boxes: {e}")
+                                self.logger.warning(f"Failed to process bounding boxes: {error_text(e)}")
                                 # Don't set bounding_boxes if processing fails
                 elif isinstance(prov, dict) and DOCLING_REF_NODE in prov:
                     # Handle legacy reference format if needed
@@ -210,13 +282,19 @@ class DoclingDocToBlocksConverter():
 
         async def _handle_text_block(item: dict[str, Any], doc_dict: dict[str, Any], parent_index: int | None, ref_path: str,level: int,doc: DoclingDocument) -> Block | None:
             block = None
+            text = item.get("text", "")
+            if text and _is_speaker_notes(item, doc_dict):
+                text = f"{SPEAKER_NOTES_PREFIX}{text}"
             if item.get("text") != "":
+                heading_level = heading_level_of(item)
                 block = Block(
                         id=str(uuid.uuid4()),
                         index=len(blocks),
                         type=BlockType.TEXT,
+                        # Marked as every other parser marks a heading, so readers need not know Docling's labels.
+                        sub_type=BlockSubType.HEADING if heading_level is not None else None,
                         format=DataFormat.TXT,
-                        data=item.get("text", ""),
+                        data=text,
                         comments=[],
                         source_creation_date=None,
                         source_update_date=None,
@@ -224,6 +302,7 @@ class DoclingDocToBlocksConverter():
                         source_name=None,
                         source_type=None,
                         parent_index=parent_index,
+                        heading_level=heading_level,
                     )
                 _enrich_metadata(block, item, doc_dict, default_page_number=page_number)
                 blocks.append(block)
@@ -380,6 +459,7 @@ class DoclingDocToBlocksConverter():
 
             column_headers = enrichment.headers
             table_rows_text = enrichment.descriptions
+            row_digests = enrichment.row_digests
 
             # Convert caption and footnote references to text strings
             _captions = item.get("captions", [])
@@ -414,8 +494,29 @@ class DoclingDocToBlocksConverter():
             )
             _enrich_metadata(block_group, item, doc_dict, default_page_number=page_number)
 
+            # The table's own provenance page: the citation's page number may be a caller's override.
+            prov = item.get("prov") if isinstance(item.get("prov"), list) else []
+            prov_page = prov[0].get("page_no") if prov and isinstance(prov[0], dict) else None
+            size_page = prov_page or (block_group.citation_metadata or CitationMetadata()).page_number
+            page_size = (doc_dict.get("pages", {}).get(str(size_page), {}) or {}).get("size", {})
+            header_row_count = enrichment.header_row_count or 0
+            pairs = register_pairs(normalize_grid(table_grid))
+            table_rows_text = apply_register_pairs(table_rows_text, header_row_count, pairs)
+            label_rows = {label for label, _ in pairs.values()}
             table_row_block_indices = []
             for i, row_text in enumerate(table_rows_text):
+                grid_index = header_row_count + i
+                if grid_index in label_rows:
+                    continue
+                cited_cells = table_grid[grid_index] if grid_index < len(table_grid) else None
+                if grid_index in pairs:
+                    cited_cells = [*table_grid[pairs[grid_index][0]], *cited_cells]
+                row_citation = table_row_citation(
+                    block_group.citation_metadata,
+                    cited_cells,
+                    page_size.get("width", 0),
+                    page_size.get("height", 0),
+                )
                 index = len(blocks)
                 block = Block(
                     id=str(uuid.uuid4()),
@@ -429,13 +530,12 @@ class DoclingDocToBlocksConverter():
                     source_name=None,
                     source_type=None,
                     parent_index=block_group.index,
-                    data={
+                    data=with_row_digest({
                         "row_natural_language_text": row_text,
                         "row_number": i+1
-                    },
-                    citation_metadata=block_group.citation_metadata
+                    }, row_digests, i),
+                    citation_metadata=row_citation,
                 )
-                # _enrich_metadata(block, row, doc_dict)
                 blocks.append(block)
                 table_row_block_indices.append(index)
 
@@ -501,7 +601,7 @@ class DoclingDocToBlocksConverter():
             elif item_type == DOCLING_TABLE_BLOCK_TYPE:
                 result = await _handle_table_block(item, doc_dict, parent_index, ref_path,level,doc)
             else:
-                self.logger.error(f"❌ Unknown item type: {item_type} {item}")
+                self.logger.error(f"Unknown item type: {item_type} {item}")
                 return None
 
             return result
@@ -531,7 +631,10 @@ class DoclingDocToBlocksConverter():
                 valid_refs.append(ref_path)
 
             if grids:
-                if skip_table_enrichment:
+                if not await tables_allowed():
+                    # The org's AI mode turns table summaries off: no model will say which row is the header.
+                    results = [header_first_table_enrichment(grid) for grid in grids]
+                elif skip_table_enrichment:
                     results = [simple_table_enrichment(grid) for grid in grids]
                 else:
                     llm = await indexing_llm_or_none(self.config, self.logger)

@@ -11,7 +11,7 @@ import { nonObjectIdSample } from '../../../src/scripts/docstore-migrate/preflig
 const rtWith = (rows: unknown[], options: Record<string, unknown> = {}, mongoUri = 'mongodb://localhost:27017/es') => {
   const admin = { aggregate: () => ({ toArray: async () => rows }) }
   return {
-    cfg: { mongoUri },
+    cfg: { mongoUri, appMongoUri: mongoUri },
     mongo: { db: () => admin },
     db: () => ({ client: { options, db: () => admin } }),
   } as never
@@ -29,15 +29,15 @@ describe('docstore-migrate fence helpers', () => {
     // this tool's client does not retry writes and waits 8 s for a server; the application retries and waits 5 s
     const tool = { connectTimeoutMS: 10000, serverSelectionTimeoutMS: 8000, retryWrites: false, waitQueueTimeoutMS: 0 }
     const o = fenceTuning.clientOptions(rtWith([], tool))
-    expect(o).to.deep.equal({ waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS, connectTimeoutMS: 30000, serverSelectionTimeoutMS: 5000, retryWrites: true })
-    // 2.5 s for every writer to see the fence, then twice (a retry) the 30 s queue, 30 s connect and 5 s selection
-    expect(fenceCutoverWaitMs(o)).to.equal(132_500)
+    expect(o).to.deep.equal({ waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS, serverSelectionTimeoutMS: 5000, socketTimeoutMS: 45000, retryWrites: true, maxAdaptiveRetries: 0 })
+    // 2.5 s for every writer to see the fence, then twice (a retry) the 5 s selection and 10 s queue, and the 45 s socket timeout between
+    expect(fenceCutoverWaitMs(o)).to.equal(77_500)
   })
 
-  it('options in the URI that the application would also read count: a URI without write retries halves the send bound', () => {
-    const o = fenceTuning.clientOptions(rtWith([], {}, 'mongodb://localhost:27017/es?retryWrites=false&connectTimeoutMS=10000'))
-    expect(o).to.include({ retryWrites: false, connectTimeoutMS: 10000, serverSelectionTimeoutMS: 5000 })
-    expect(fenceCutoverWaitMs(o)).to.equal(2500 + 30000 + 10000 + 5000)
+  it('options in the URI that the application would also read count: a URI without write retries leaves one attempt', () => {
+    const o = fenceTuning.clientOptions(rtWith([], {}, 'mongodb://localhost:27017/es?retryWrites=false'))
+    expect(o).to.include({ retryWrites: false, serverSelectionTimeoutMS: 5000 })
+    expect(fenceCutoverWaitMs(o)).to.equal(2500 + 5000 + 10000)
   })
 
   it('test hooks shorten the client options only when both variables are set', () => {
@@ -103,7 +103,7 @@ describe('docstore-migrate fence helpers', () => {
     const saved = process.env.DOC_STORE_FENCE
     try {
       process.env.DOC_STORE_FENCE = 'on'
-      expect(fenceClientOptions()).to.deep.equal({ waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS, appName: FENCED_APP_NAME })
+      expect(fenceClientOptions()).to.deep.equal({ waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS, maxAdaptiveRetries: 0, appName: FENCED_APP_NAME })
       delete process.env.DOC_STORE_FENCE
       expect(fenceClientOptions()).to.deep.equal({})
     } finally {

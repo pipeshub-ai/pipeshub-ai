@@ -13,11 +13,11 @@ class TestFieldRegistry:
         assert len(LIVE_SYSTEM_FIELDS) == len(set(LIVE_SYSTEM_FIELDS))
 
     def test_excluded_fields_not_in_search_list(self):
-        fields = build_search_field_list({"sprint": "customfield_10110"})
+        fields = build_search_field_list({"sprint": ["customfield_10110"]})
         assert EXCLUDED_SYSTEM_FIELDS.isdisjoint(set(fields))
 
     def test_build_search_field_list_includes_discovered_custom_ids(self):
-        fields = build_search_field_list({"sprint": "customfield_10110", "story_points": "customfield_10016"})
+        fields = build_search_field_list({"sprint": ["customfield_10110"], "story_points": ["customfield_10016"]})
         assert "customfield_10110" in fields
         assert "customfield_10016" in fields
         assert "labels" in fields
@@ -35,9 +35,9 @@ class TestFieldRegistry:
 
     def test_build_search_field_list_skips_excluded_and_duplicate_keys(self):
         fields = build_search_field_list({
-            "sprint": "customfield_10110",
-            "story_points": "customfield_10110",
-            "comment": "comment",
+            "sprint": ["customfield_10110"],
+            "story_points": ["customfield_10110"],
+            "comment": ["comment"],
         })
         assert fields.count("customfield_10110") == 1
         assert "comment" not in fields

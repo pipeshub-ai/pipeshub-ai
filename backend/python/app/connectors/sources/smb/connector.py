@@ -19,7 +19,10 @@ from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectionCheckResult,
+    ConnectorInitError,
+    replace_action_item,
 )
+from app.connectors.core.base.error.stream_errors import is_source_outage
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
@@ -39,6 +42,9 @@ from app.connectors.core.registry.filters import (
     FilterOptionsResponse,
     load_connector_filters,
 )
+from app.connectors.core.registry.folder_filter_action_item import (
+    FOLDER_FILTER_UNMATCHED_CODE,
+)
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.network_share.entities_processor import (
     NetworkShareEntitiesProcessor,
@@ -53,9 +59,11 @@ from app.connectors.sources.network_share.operations import (
     ShareWalkReport,
     create_share_groups,
     reindex_records,
+    requeue_parked_records,
     stream_file,
     walk_shares,
 )
+from app.connectors.sources.network_share.permissions import share_permissions
 from app.connectors.sources.network_share.record_mapper import RecordMapper
 from app.connectors.sources.smb.auth import STANDARD_PORTS, auth_problems, port_of
 from app.connectors.sources.smb.common.apps import SmbApp
@@ -64,6 +72,7 @@ from app.services.notification.types import NotificationSeverity, NotificationTy
 from app.sources.client.smb.errors import describe
 from app.sources.client.smb.smb import SmbClient
 from app.sources.external.smb.smb import SmbDataSource
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -151,7 +160,7 @@ if TYPE_CHECKING:
             "https://docs.pipeshub.com/connectors/smb/smb",
             "pipeshub",
         ))
-        .add_filter_field(CommonFields.folder_paths_filter("share"))
+        .add_filter_field(CommonFields.folder_paths_filter("share", path_style="windows", wildcards=True))
         .add_filter_field(CommonFields.file_extension_filter())
         .add_filter_field(CommonFields.modified_date_filter("Filter files by modification date."))
         .add_filter_field(CommonFields.created_date_filter("Filter files by creation date. Uses last-write time when the server omits created time."))
@@ -163,6 +172,7 @@ if TYPE_CHECKING:
     )\
     .build_decorator()
 class SmbConnector(BaseConnector):
+    REQUEUE_PARKED = True
     # An edition swaps these two by subclassing instead of copying init / create_connector.
     # ConnectorFactory builds the processor from processor_cls.
     processor_cls: type[NetworkShareEntitiesProcessor] = NetworkShareEntitiesProcessor
@@ -226,16 +236,13 @@ class SmbConnector(BaseConnector):
                 ConfigPaths.CONNECTOR_CONFIG_PATH.format(connector_id=self.connector_id)
             )
             if not config:
-                await self._auth_error("Configuration not found", "SMB configuration not found.")
-                return False
+                raise await self._init_error("Configuration not found", "SMB configuration not found.")
             auth = config.get("auth") or {}
             if not auth.get("password"):
-                await self._auth_error("Credentials missing", "SMB password is required.")
-                return False
+                raise await self._init_error("Credentials missing", "SMB password is required.")
             port = port_of(auth)
             if self.scope != ConnectorScope.TEAM.value and port not in STANDARD_PORTS:
-                await self._auth_error("Port not allowed", _personal_port_message(port))
-                return False
+                raise await self._init_error("Port not allowed", _personal_port_message(port))
             self.configured_share = (auth.get("share") or "").strip() or None
             await self._load_creator_email()
             self.data_source = await self._build_data_source()
@@ -244,12 +251,17 @@ class SmbConnector(BaseConnector):
             )
             return True
         except NetworkShareAuthError as exc:
-            await self._auth_error("Authentication failed", str(exc))
-            return False
+            raise await self._init_error("Authentication failed", str(exc)) from exc
+        except (SecretUnavailable, ConnectorInitError):
+            raise
         except Exception as exc:
             self.logger.exception("SMB init failed")
-            await self._auth_error("Connection failed", await self._describe(exc))
-            return False
+            raise await self._init_error("Connection failed", await self._describe(exc)) from exc
+
+    async def _init_error(self, title: str, message: str) -> ConnectorInitError:
+        """Notifies of a failed ``init`` and gives the error that shows the same words where it was started."""
+        await self._auth_error(title, message)
+        return ConnectorInitError(message)
 
     async def _describe(self, exc: BaseException) -> str:
         """``exc`` as one sentence a user can act on; the raw error is in the logs."""
@@ -285,10 +297,12 @@ class SmbConnector(BaseConnector):
         except (DirectoryListingError, ShareListingError, OSError, FileNotFoundError) as exc:
             self.logger.warning("SMB connection test failed: %r", exc)
             await self._auth_error("Connection test failed", await self._describe(exc))
+            if is_source_outage(exc):
+                raise
             return False
 
     @classmethod
-    def auth_config_problems(cls, auth_config: dict[str, Any]) -> list[str]:
+    def auth_config_problems(cls, auth_config: dict[str, Any], *, public_only: bool = True) -> list[str]:
         return auth_problems(auth_config)
 
     @classmethod
@@ -345,6 +359,7 @@ class SmbConnector(BaseConnector):
             data_source=self.data_source,
             record=record,
             display_name=self.display_name,
+            logger=self.logger,
         )
 
     async def run_sync(self) -> None:
@@ -367,6 +382,8 @@ class SmbConnector(BaseConnector):
                 payload={"connectorId": self.connector_id, "connectorName": Connectors.SMB.value},
             )
             raise
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """Only a walk that read everything may let a full sync unlink what it did not see."""
@@ -394,9 +411,7 @@ class SmbConnector(BaseConnector):
             processor=self.data_entities_processor,
             connector_name=self.connector_name,
             connector_id=self.connector_id,
-            scope=self.scope,
-            created_by=self.created_by,
-            creator_email=self.creator_email,
+            permissions=await share_permissions(self),
             description_prefix="SMB share",
         )
         report = await walk_shares(
@@ -417,6 +432,9 @@ class SmbConnector(BaseConnector):
             prune=prune,
         )
         self._last_walk = report
+        if report.complete:
+            # Only a walk that read everything knows a pattern matched nothing.
+            replace_action_item(self, FOLDER_FILTER_UNMATCHED_CODE, report.unmatched_patterns_item())
         if report.unreadable:
             raise ShareWalkIncompleteError(
                 f"Nothing could be listed in {', '.join(report.unreadable)}. "
@@ -437,6 +455,17 @@ class SmbConnector(BaseConnector):
             await self.data_source.close()
         self.data_source = None
         await self._release_thread_lease()
+
+    async def requeue_records(self, records: list[Record]) -> None:
+        if not self.data_source:
+            raise ConnectionError("SMB connector is not initialized.")
+        await requeue_parked_records(
+            data_source=self.data_source,
+            processor=self.data_entities_processor,
+            records=records,
+            indexing_filters=self.indexing_filters,
+            logger=self.logger,
+        )
 
     async def reindex_records(self, record_results: list[Record]) -> None:
         if not self.data_source:
@@ -471,7 +500,7 @@ class SmbConnector(BaseConnector):
             return
         if not self.created_by:
             return
-        creator = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+        creator = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
         if creator and getattr(creator, "email", None):
             await self.data_entities_processor.on_new_app_users(self.get_app_users([creator]))
 

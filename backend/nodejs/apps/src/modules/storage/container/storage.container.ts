@@ -7,7 +7,13 @@ import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { DefaultStorageConfig } from '../../tokens_manager/services/cm.service';
 import { StorageController } from '../controllers/storage.controller';
-import { configuredLocalStorageReplicaProblem } from '../utils/replicas';
+import { localStorageIsShared, storageReplicaProblem } from '../utils/replicas';
+
+/** Builds the controller the storage routes serve, for the given configuration. */
+export type StorageControllerFactory = (
+  storageConfig: DefaultStorageConfig,
+  appConfig: AppConfig,
+) => StorageController;
 
 const loggerConfig = {
   service: 'Storage service',
@@ -33,7 +39,7 @@ export class StorageContainer {
     return container;
   }
 
-  private static async initializeServices(
+  protected static async initializeServices(
     container: Container,
     appConfig: AppConfig,
   ): Promise<void> {
@@ -66,16 +72,22 @@ export class StorageContainer {
         .toDynamicValue(() => storageConfig) // Always fetch latest reference
         .inTransientScope();
 
+      const controllerFactory: StorageControllerFactory = (
+        config,
+        latestAppConfig,
+      ) =>
+        this.createStorageController(
+          container,
+          config,
+          keyValueStoreService,
+          latestAppConfig,
+        );
+      container
+        .bind<StorageControllerFactory>('StorageControllerFactory')
+        .toConstantValue(controllerFactory);
       container
         .bind<StorageController>('StorageController')
-        .toDynamicValue(() => {
-          return new StorageController(
-            storageConfig,
-            Logger.getInstance(loggerConfig),
-            keyValueStoreService,
-            appConfig.scopedJwtSecret,
-          );
-        });
+        .toDynamicValue(() => controllerFactory(storageConfig, appConfig));
     } catch (error) {
       this.logger.error('Failed to initialize storage services', {
         error: error instanceof Error ? error.message : 'Unknown error',
@@ -84,14 +96,36 @@ export class StorageContainer {
     }
   }
 
-  /** Logged at every start while the deployment is in that state (see /health warnings too). */
+  /**
+   * Extension point: a subclass returns its own StorageController (a subclass
+   * of it) here, and may bind what that controller needs on the container.
+   */
+  protected static createStorageController(
+    _container: Container,
+    storageConfig: DefaultStorageConfig,
+    keyValueStoreService: KeyValueStoreService,
+    appConfig: AppConfig,
+  ): StorageController {
+    return new StorageController(
+      storageConfig,
+      Logger.getInstance(loggerConfig),
+      keyValueStoreService,
+      appConfig.scopedJwtSecret,
+    );
+  }
+
+  /**
+   * Logged at every start while the deployment is in that state (see /health warnings too): an error while the
+   * replicas keep separate files, a warning while they share one folder (allowed; only folder moves are uncoordinated).
+   */
   static async warnIfLocalStorageIsSplitAcrossReplicas(
     keyValueStoreService: KeyValueStoreService,
   ): Promise<void> {
     try {
-      const problem =
-        await configuredLocalStorageReplicaProblem(keyValueStoreService);
-      if (problem) this.logger.error(problem);
+      const problem = await storageReplicaProblem(keyValueStoreService);
+      if (!problem) return;
+      if (localStorageIsShared()) this.logger.warn(problem);
+      else this.logger.error(problem);
     } catch (error) {
       this.logger.warn(
         'Could not read the storage configuration for the replica check',

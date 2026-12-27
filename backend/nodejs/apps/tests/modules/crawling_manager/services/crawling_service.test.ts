@@ -2,8 +2,12 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { CrawlingSchedulerService } from '../../../../src/modules/crawling_manager/services/crawling_service'
+import {
+  getAllCrawlingJobStatus,
+  getQueueStats,
+} from '../../../../src/modules/crawling_manager/controller/cm_controller'
 import { CrawlingScheduleType } from '../../../../src/modules/crawling_manager/schema/enums'
-import { BadRequestError } from '../../../../src/libs/errors/http.errors'
+import { BadRequestError, ConflictError, NotFoundError } from '../../../../src/libs/errors/http.errors'
 
 describe('CrawlingSchedulerService', () => {
   let mockRedisConfig: any
@@ -21,6 +25,7 @@ describe('CrawlingSchedulerService', () => {
     // but for unit tests we stub the queue methods
     try {
       service = new CrawlingSchedulerService(mockRedisConfig)
+      ;(service as any).pausedJobs = new Map()
     } catch {
       // If Redis isn't available, we still test what we can
     }
@@ -28,6 +33,10 @@ describe('CrawlingSchedulerService', () => {
 
   afterEach(() => {
     sinon.restore()
+  })
+
+  it('listens for the errors of its queue, which BullMQ else prints at every reconnect', () => {
+    expect((service as any).queue.listenerCount('error')).to.equal(1)
   })
 
   // -------------------------------------------------------------------------
@@ -245,9 +254,9 @@ describe('CrawlingSchedulerService', () => {
   // getPausedJobs
   // -------------------------------------------------------------------------
   describe('getPausedJobs', () => {
-    it('should return a copy of the paused jobs map', () => {
+    it('should return a copy of the paused jobs map', async () => {
       if (!service) return
-      const paused = service.getPausedJobs()
+      const paused = await service.getPausedJobs()
       expect(paused).to.be.instanceOf(Map)
       expect(paused.size).to.equal(0)
     })
@@ -257,21 +266,18 @@ describe('CrawlingSchedulerService', () => {
   // scheduleJob
   // -------------------------------------------------------------------------
   describe('scheduleJob', () => {
-    it('should throw BadRequestError when schedule is disabled', async () => {
+    it('removes the schedule and returns null when it is sent disabled', async () => {
       if (!service) return
-      // Stub removeJobInternal to avoid queue operations
-      sinon.stub(service as any, 'removeJobInternal').resolves()
+      const removed = sinon.stub(service as any, 'removeJobInternal').resolves()
 
-      try {
-        await service.scheduleJob('google', 'conn-1', {
-          scheduleType: CrawlingScheduleType.DAILY,
-          isEnabled: false,
-          scheduleConfig: { hour: 2, minute: 0 },
-        } as any, 'org-1', 'user-1')
-        expect.fail('Should have thrown')
-      } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
-      }
+      const job = await service.scheduleJob('google', 'conn-1', {
+        scheduleType: CrawlingScheduleType.DAILY,
+        isEnabled: false,
+        scheduleConfig: { hour: 2, minute: 0 },
+      } as any, 'org-1', 'user-1')
+
+      expect(job).to.equal(null)
+      expect(removed.calledOnceWith('google', 'conn-1', 'org-1')).to.equal(true)
     })
 
     it('should throw BadRequestError when ONCE schedule time is in the past', async () => {
@@ -297,13 +303,13 @@ describe('CrawlingSchedulerService', () => {
   // resumeJob
   // -------------------------------------------------------------------------
   describe('resumeJob', () => {
-    it('should throw BadRequestError when no paused job found', async () => {
+    it('should throw ConflictError when no paused job found', async () => {
       if (!service) return
       try {
         await service.resumeJob('google', 'conn-1', 'org-1')
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
       }
     })
   })
@@ -334,7 +340,7 @@ describe('CrawlingSchedulerService', () => {
         minute: 0,
       } as any, 'org-1', 'user-1')
 
-      expect(job.id).to.equal('job-abc')
+      expect(job?.id).to.equal('job-abc')
       expect(queueStub.add.calledOnce).to.be.true
       const addArgs = queueStub.add.firstCall.args
       expect(addArgs[1].connector).to.equal('google')
@@ -354,7 +360,7 @@ describe('CrawlingSchedulerService', () => {
         scheduleConfig: { scheduledTime: futureTime },
       } as any, 'org-1', 'user-1')
 
-      expect(job.id).to.equal('job-abc')
+      expect(job?.id).to.equal('job-abc')
       const opts = queueStub.add.firstCall.args[2]
       expect(opts.delay).to.be.greaterThan(0)
       expect(opts.jobId).to.include('crawl-slack')
@@ -464,7 +470,7 @@ describe('CrawlingSchedulerService', () => {
     it('should return most recent job status', async () => {
       if (!service) return
       const mockJob = {
-        data: { connector: 'google', connectorId: 'conn-1', orgId: 'org-1' },
+        data: { connector: 'google', connectorId: 'conn-1', orgId: 'org-1', requestId: 'web-sched' },
         id: 'job-1',
         name: 'crawl-google-conn-1',
         progress: 50,
@@ -483,6 +489,8 @@ describe('CrawlingSchedulerService', () => {
       expect(status).to.not.be.null
       expect(status!.state).to.equal('active')
       expect(status!.id).to.equal('job-1')
+      // The scheduling request's id is for logs, not the status response.
+      expect(status!.data).to.not.have.property('requestId')
     })
 
     it('should throw when queue.getJobs fails', async () => {
@@ -615,7 +623,7 @@ describe('CrawlingSchedulerService', () => {
   // pauseJob
   // -------------------------------------------------------------------------
   describe('pauseJob', () => {
-    it('should throw BadRequestError when no active job found', async () => {
+    it('should throw NotFoundError when no active job found', async () => {
       if (!service) return
       sinon.stub(service, 'getJobStatus').resolves(null)
 
@@ -623,11 +631,11 @@ describe('CrawlingSchedulerService', () => {
         await service.pauseJob('google', 'conn-1', 'org-1')
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(NotFoundError)
       }
     })
 
-    it('should throw BadRequestError when job is already paused', async () => {
+    it('should throw ConflictError when job is already paused', async () => {
       if (!service) return
       sinon.stub(service, 'getJobStatus').resolves({ state: 'paused' } as any)
 
@@ -635,7 +643,7 @@ describe('CrawlingSchedulerService', () => {
         await service.pauseJob('google', 'conn-1', 'org-1')
         expect.fail('Should have thrown')
       } catch (error) {
-        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error).to.be.instanceOf(ConflictError)
       }
     })
 
@@ -656,7 +664,7 @@ describe('CrawlingSchedulerService', () => {
 
       await service.pauseJob('google', 'conn-1', 'org-1')
 
-      const pausedJobs = service.getPausedJobs()
+      const pausedJobs = await service.getPausedJobs()
       expect(pausedJobs.has('crawl-google-conn-1-org-1')).to.be.true
       ;(service as any).pausedJobs.delete('crawl-google-conn-1-org-1')
     })
@@ -849,12 +857,10 @@ describe('CrawlingSchedulerService', () => {
       if (!service) return
       sinon.stub((service as any).queue, 'close').resolves()
       ;(service as any).repeatableJobMap.set('k', 'v')
-      ;(service as any).pausedJobs.set('k', { orgId: 'o' })
 
       await service.close()
 
       expect((service as any).repeatableJobMap.size).to.equal(0)
-      expect((service as any).pausedJobs.size).to.equal(0)
     })
 
     it('should throw when queue.close fails', async () => {
@@ -924,6 +930,7 @@ describe('CrawlingSchedulerService - additional coverage', () => {
     }
     try {
       service = new CrawlingSchedulerService(mockRedisConfig)
+      ;(service as any).pausedJobs = new Map()
     } catch {
       // Redis might not be available
     }
@@ -1166,6 +1173,70 @@ describe('CrawlingSchedulerService - additional coverage', () => {
       const result = await service.getAllJobs('org-1')
       // Should only return 10 (limited per connector)
       expect(result.length).to.equal(10)
+    })
+  })
+
+  // Through the controllers, on the real service: only the queue is a stand-in.
+  describe('a token with a knowledge limit', () => {
+    const daily = { pattern: '0 2 * * *', tz: 'UTC' }
+    const job = (n: number, orgId = 'org-1') => ({
+      data: { connector: 'google', connectorId: `c-${n}`, orgId },
+      id: `job-${n}`,
+      name: `crawl-google-c-${n}`,
+      timestamp: n,
+      opts: { repeat: daily },
+      getState: sinon.stub().resolves('waiting'),
+    })
+    // c-1 is the oldest of 15 connectors of one type; another organization has a job under the same id.
+    const jobs = [...Array.from({ length: 15 }, (_, i) => job(i + 1)), job(1, 'org-2')]
+
+    const answer = async (handler: any, user: object): Promise<any> => {
+      const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+      const next = sinon.stub()
+      await handler(service)({ user: { userId: 'u', orgId: 'org-1', ...user } }, res, next)
+      expect(next.called).to.equal(false)
+      return res.json.firstCall.args[0].data
+    }
+
+    beforeEach(() => {
+      const queue = (service as any).queue
+      for (const read of ['getJobs', 'getWaiting', 'getActive', 'getCompleted', 'getFailed', 'getDelayed']) {
+        sinon.stub(queue, read).resolves(jobs)
+      }
+      sinon.stub(queue, 'getRepeatableJobs').resolves(
+        jobs.slice(0, 15).map(({ name }) => ({ key: name, name, ...daily })),
+      )
+      for (const [connectorId, orgId] of [['c-1', 'org-1'], ['c-2', 'org-1'], ['c-1', 'org-2']] as const) {
+        ;(service as any).pausedJobs.set(`${connectorId}-${orgId}`, {
+          connector: 'google', connectorId, orgId, userId: 'u', scheduleConfig: {}, options: {}, pausedAt: new Date(0),
+        })
+      }
+    })
+
+    for (const [name, user, listed, counted] of [
+      ['a personal access token', { knowledgeLimit: { apps: ['c-1'] } }, ['c-1', 'c-1'], 1],
+      ['an OAuth app token', { oauthAppKnowledgeLimit: { apps: ['c-1'] } }, ['c-1', 'c-1'], 1],
+      ['a limit that names only folders', { knowledgeLimit: { records: ['f-1'] } }, [], 0],
+    ] as const) {
+      it(`lists the jobs of the connectors it names, however many others are newer (${name})`, async () => {
+        const shown = await answer(getAllCrawlingJobStatus, user)
+        expect(shown.map((j: any) => j.data.connectorId)).to.deep.equal(listed)
+        expect(shown.every((j: any) => j.data.orgId === 'org-1')).to.equal(true)
+      })
+
+      it(`counts the jobs of the connectors it names (${name})`, async () => {
+        expect(await answer(getQueueStats, user)).to.deep.equal({
+          waiting: counted, active: counted, completed: counted, failed: counted, delayed: counted,
+          paused: counted, repeatable: counted, total: 6 * counted,
+        })
+      })
+    }
+
+    it('changes nothing for a token without a limit', async () => {
+      const user = { knowledgeLimit: null }
+      expect(await answer(getAllCrawlingJobStatus, user)).to.have.length(10 + 2)
+      const stats = await answer(getQueueStats, user)
+      expect([stats.waiting, stats.paused, stats.repeatable]).to.deep.equal([15, 2, 15])
     })
   })
 
@@ -1450,13 +1521,11 @@ describe('CrawlingSchedulerService - additional coverage', () => {
       if (!service) return
 
       ;(service as any).repeatableJobMap.set('key1', 'val1')
-      ;(service as any).pausedJobs.set('key2', { orgId: 'org-1' })
 
       sinon.stub((service as any).queue, 'close').resolves()
 
       await service.close()
       expect((service as any).repeatableJobMap.size).to.equal(0)
-      expect((service as any).pausedJobs.size).to.equal(0)
     })
 
     it('should throw when queue.close fails', async () => {
@@ -1488,11 +1557,11 @@ describe('CrawlingSchedulerService - additional coverage', () => {
   })
 
   describe('getPausedJobs', () => {
-    it('should return a copy of paused jobs', () => {
+    it('should return a copy of paused jobs', async () => {
       if (!service) return
 
       ;(service as any).pausedJobs.set('k1', { orgId: 'org-1' })
-      const copy = service.getPausedJobs()
+      const copy = await service.getPausedJobs()
       expect(copy.has('k1')).to.be.true
       ;(service as any).pausedJobs.delete('k1')
     })
@@ -1516,7 +1585,7 @@ describe('CrawlingSchedulerService - additional coverage', () => {
 
       const result = await service.getAllJobs('org-1')
       expect(result.length).to.equal(1)
-      expect(result[0].state).to.equal('paused')
+      expect(result[0]!.state).to.equal('paused')
 
       ;(service as any).pausedJobs.delete('crawl-google-conn-1-org-1')
     })

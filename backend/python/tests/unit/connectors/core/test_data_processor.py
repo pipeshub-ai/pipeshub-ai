@@ -26,6 +26,10 @@ from app.models.entities import (
     TicketRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.modules.indexing.connector_off_events import indexing_stopped
+from app.utils.user_errors import INDEXING_STOPPED
+
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
 
 
 # ---------------------------------------------------------------------------
@@ -38,6 +42,7 @@ def _make_processor():
     logger = MagicMock()
     data_store_provider = MagicMock()
     config_service = AsyncMock()
+    config_service.get_config.return_value = None    # no saved connector state
     proc = DataSourceEntitiesProcessor(logger, data_store_provider, config_service)
     proc.org_id = "org-1"
     proc.messaging_producer = AsyncMock()
@@ -85,6 +90,8 @@ def _make_record(**overrides):
 def _make_tx_store():
     """Create a fully mocked transaction store."""
     tx_store = AsyncMock()
+    tx_store.replace_record_refs = AsyncMock(return_value=[])
+    tx_store.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
     tx_store.get_record_by_external_id = AsyncMock(return_value=None)
     tx_store.batch_upsert_records = AsyncMock()
     tx_store.batch_create_edges = AsyncMock()
@@ -340,6 +347,35 @@ class TestHandleRecordGroup:
 
         tx_store.batch_upsert_record_groups.assert_awaited_once()
         assert record.record_group_id is not None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stored", ["absent", "kept_for_trash"])
+    async def test_a_group_of_unknown_type_is_not_minted(self, stored: str) -> None:
+        """A record with no record_group_type whose group is not stored (BookStack
+        pages, Slack messages, Linear issues) goes in without a group: a stub with
+        no type cannot be stored, and every store serialises it the same way."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        record = _make_record()
+        record.external_record_group_id = "book/20"
+        record.record_group_type = None
+        if stored == "absent":
+            tx_store.get_record_group_by_external_id.return_value = None
+        else:
+            tx_store.get_record_group_by_external_id.return_value = MagicMock(id="rg-1", is_deleted_at_source=True)
+            tx_store.take_back_kept_record_group = AsyncMock(return_value=False)
+
+        async def _serialise(groups: list) -> None:
+            for g in groups:
+                g.to_arango_base_record_group()
+
+        tx_store.batch_upsert_record_groups = AsyncMock(side_effect=_serialise)
+
+        result = await proc._handle_record_group(record, tx_store)
+
+        assert result is None
+        assert record.record_group_id is None
+        tx_store.batch_upsert_record_groups.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_uses_existing_group(self):
@@ -736,6 +772,51 @@ class TestUnchangedRecordsAreNotRepublished:
         assert record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("revision", "status"), [("rev-1", ProgressStatus.AUTO_INDEX_OFF.value), ("rev-2", None)])
+    async def test_a_sync_starts_a_record_stopped_by_hand_again_only_when_its_content_changed(self, revision, status) -> None:
+        existing = self._existing("rev-1", ProgressStatus.AUTO_INDEX_OFF.value)
+        existing.reason = INDEXING_STOPPED
+        proc, _ = self._proc_with_existing(existing)
+        record = _make_record()
+        record.external_revision_id = revision
+
+        await proc.on_new_records([(record, [])])
+
+        assert proc.messaging_producer.send_messages.await_count == (0 if status else 1)
+        if status:
+            assert (record.indexing_status, record.reason) == (status, INDEXING_STOPPED)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("content_changed", "sent"), [(True, 1), (False, 0)])
+    async def test_a_known_content_change_starts_a_record_stopped_by_hand_at_the_same_revision(self, content_changed, sent) -> None:
+        existing = self._existing("rev-1", ProgressStatus.AUTO_INDEX_OFF.value)
+        existing.reason = INDEXING_STOPPED
+        proc, _ = self._proc_with_existing(existing)
+        record = _make_record()
+        record.external_revision_id = "rev-1"
+
+        await proc.on_record_content_update(record, content_changed=content_changed)
+
+        assert proc.messaging_producer.send_message.await_count == sent
+
+    @pytest.mark.asyncio
+    async def test_an_unchanged_upload_save_keeps_a_record_stopped_by_hand(self) -> None:
+        existing = self._existing("rev-1", ProgressStatus.AUTO_INDEX_OFF.value)
+        existing.origin = OriginTypes.UPLOAD
+        existing.reason = INDEXING_STOPPED
+        proc, tx_store = self._proc_with_existing(existing)
+        record = _make_record(origin=OriginTypes.UPLOAD, external_revision_id="rev-1")
+
+        await proc.on_new_records([(record, [])])
+
+        proc.messaging_producer.send_messages.assert_not_awaited()
+        # The row every graph store is given; a None in it deletes the stored reason on Neo4j and PostgreSQL.
+        (saved,) = tx_store.batch_upsert_records.await_args.args[0]
+        row = saved.to_arango_base_record()
+        assert (row["indexingStatus"], row["reason"]) == (ProgressStatus.AUTO_INDEX_OFF.value, INDEXING_STOPPED)
+        assert indexing_stopped({"forceReindex": True}, row)
+
+    @pytest.mark.asyncio
     async def test_turning_indexing_on_still_backfills_auto_index_off_records(self):
         """A record stored AUTO_INDEX_OFF whose connector filter is later enabled
         arrives with a normal status and must still be published for indexing."""
@@ -806,13 +887,16 @@ class TestOnRecordContentUpdate:
         ctx.__aexit__ = AsyncMock(return_value=False)
         proc.data_store_provider.transaction.return_value = ctx
 
-        record = _make_record()
+        record = _make_record(external_revision_id="r2")
         record.id = "rec-1"
         record.indexing_status = ProgressStatus.COMPLETED.value
 
         mock_db_record = MagicMock()
         mock_db_record.indexing_status = ProgressStatus.COMPLETED.value
         tx_store.get_record_by_key.return_value = mock_db_record
+        # An indexed record whose content changed (a new revision): the save re-queues it.
+        tx_store.get_record_by_external_id.return_value = _make_record(
+            id="rec-1", external_revision_id="r1", indexing_status=ProgressStatus.COMPLETED.value)
 
         await proc.on_record_content_update(record)
 
@@ -968,7 +1052,11 @@ class TestOnRecordDeleted:
         ctx = AsyncMock()
         ctx.__aenter__ = AsyncMock(return_value=tx_store)
         ctx.__aexit__ = AsyncMock(return_value=False)
-        proc.data_store_provider.transaction.return_value = ctx
+        # its own reads and its write take a connection, so they come before the delete's transaction opens
+        proc.data_store_provider.transaction.side_effect = lambda **_: order.append("transaction") or ctx
+        proc.data_store_provider.graph_provider.get_nodes_by_field_in = AsyncMock(
+            return_value=[existing, {**existing, "_key": "rec-2", "orgId": "org-of-someone-else"}],
+        )
 
         with patch(
             "app.connectors.core.base.data_processor.data_source_entities_processor.deleted_files.remember",
@@ -976,7 +1064,7 @@ class TestOnRecordDeleted:
         ):
             await proc.on_record_deleted("rec-1")
 
-        assert order == [("remember", [existing]), "delete"]
+        assert order == [("remember", [existing]), "transaction", "delete"]
 
     @pytest.mark.asyncio
     async def test_a_cascade_reads_its_roots_and_keeps_their_names_first(self) -> None:
@@ -2447,6 +2535,29 @@ class TestMigrateGroupPermissionsToUser:
 
         await proc.migrate_group_permissions_to_user("g1", "user@test.com", "conn-1")
         tx_store.batch_create_edges.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_grant_read_is_not_an_empty_group(self) -> None:
+        """The providers answer a failed read with [] unless asked to raise; that must not report every grant moved."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        mock_user = MagicMock()
+        mock_user.id = "u1"
+        tx_store.get_user_by_email.return_value = mock_user
+
+        async def read(*, from_node_id: str, edge_collection: str, raise_on_error: bool = False) -> list[dict]:
+            if raise_on_error:
+                raise ConnectionError("graph read failed")
+            return []
+        tx_store.get_edges_from_node = AsyncMock(side_effect=read)
+
+        with pytest.raises(ConnectionError):
+            await proc.migrate_group_permissions_to_user("g1", "user@test.com", "conn-1", tx_store)
+        tx_store.batch_create_edges.assert_not_awaited()
+        tx_store.get_user_by_email.assert_awaited_once_with("user@test.com", org_id="org-1")
+        tx_store.get_edges_from_node.assert_awaited_once_with(
+            from_node_id=f"{CollectionNames.GROUPS.value}/g1", edge_collection=CollectionNames.PERMISSION.value, raise_on_error=True,
+        )
 
     @pytest.mark.asyncio
     async def test_creates_new_permission_edges(self):

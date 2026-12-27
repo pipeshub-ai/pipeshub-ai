@@ -17,7 +17,12 @@ content into one collection at once.
 import pytest
 
 from app.config.constants.arangodb import ProgressStatus
-from app.events.dedup import DedupDecision, DuplicateMatch, select_duplicate
+from app.events.dedup import (
+    DedupDecision,
+    DuplicateMatch,
+    select_duplicate,
+    will_promote_queued_copies,
+)
 
 DRIVE = "drive_records"
 SLACK = "slack_records"
@@ -180,23 +185,61 @@ class TestDedupDecisionDefaults:
             match.same_collection = False
 
 
-class TestATwinStillEnriching:
-    """indexingStatus turns COMPLETED before enrichment runs; that twin is not done yet."""
+QUEUED = ProgressStatus.QUEUED.value
+PAUSED = ProgressStatus.PAUSED.value
+PENDING_EXTRACTION = (QUEUED, IN_PROGRESS, PAUSED)
+
+
+class TestSearchabilityDoesNotWaitOnEnrichment:
+    """A same-collection copy follows its twin's indexing: an indexed twin is finished whatever its enrichment."""
 
     @staticmethod
-    def _enriching(indexed_at: int) -> dict:
-        return {**_rec("twin", COMPLETED, DRIVE), "extractionStatus": IN_PROGRESS, "processingStartedAt": indexed_at}
+    def _twin(extraction: str, collection: str = DRIVE, **extra) -> dict:
+        return {**_rec("twin", COMPLETED, collection), "extractionStatus": extraction, **extra}
 
-    def test_is_waited_on_not_reused(self) -> None:
-        match = select_duplicate([self._enriching(5_000)], DRIVE, _resolver, enrichment_live_after_ms=1_000)
+    @pytest.mark.parametrize("extraction", PENDING_EXTRACTION)
+    def test_an_indexed_same_collection_twin_is_finished_whatever_its_enrichment(self, extraction: str) -> None:
+        # No enrichment window either: the twin's age and start time do not matter.
+        match = select_duplicate(
+            [self._twin(extraction, processingStartedAt=1)], DRIVE, _resolver, enrichment_live_after_ms=1_000
+        )
+        assert match == DuplicateMatch(record=match.record, same_collection=True, is_processed=True)
+
+    def test_a_twin_still_indexing_is_waited_on(self) -> None:
+        match = select_duplicate([_rec("twin", IN_PROGRESS, DRIVE)], DRIVE, _resolver)
         assert match == DuplicateMatch(record=match.record, same_collection=True, is_processed=False)
 
-    def test_an_abandoned_one_is_ignored(self) -> None:
-        assert select_duplicate([self._enriching(500)], DRIVE, _resolver, enrichment_live_after_ms=1_000) is None
+    def test_a_completed_twin_without_a_vrid_is_not_finished(self) -> None:
+        assert select_duplicate([_rec("twin", COMPLETED, DRIVE, vrid=None)], DRIVE, _resolver) is None
+
+    def test_only_indexing_ahead_promotes_copies(self) -> None:
+        for extraction in PENDING_EXTRACTION:
+            assert not will_promote_queued_copies(self._twin(extraction), 1_000)
+        assert will_promote_queued_copies(_rec("t", QUEUED, DRIVE), 1_000)
+        assert will_promote_queued_copies(_rec("t", IN_PROGRESS, DRIVE), None)
+        assert not will_promote_queued_copies(_rec("t", COMPLETED, DRIVE), None)
+
+
+class TestOtherCollectionPoolUnchanged:
+    """Another collection's twin that is still enriching lends no vrid: its copy proceeds with its own."""
+
+    @pytest.mark.parametrize("extraction", (QUEUED, IN_PROGRESS))
+    def test_a_classifying_twin_elsewhere_is_in_flight_not_reused(self, extraction: str) -> None:
+        twin = {**_rec("twin", COMPLETED, SLACK), "extractionStatus": extraction, "processingStartedAt": 5_000}
+        match = select_duplicate([twin], DRIVE, _resolver, enrichment_live_after_ms=1_000)
+        assert match == DuplicateMatch(record=twin, same_collection=False, is_processed=False)
+
+    def test_an_abandoned_one_elsewhere_is_ignored(self) -> None:
+        twin = {**_rec("twin", COMPLETED, SLACK), "extractionStatus": IN_PROGRESS, "processingStartedAt": 500}
+        assert select_duplicate([twin], DRIVE, _resolver, enrichment_live_after_ms=1_000) is None
+
+    def test_a_finished_twin_elsewhere_lends_its_vrid(self) -> None:
+        twin = {**_rec("twin", COMPLETED, SLACK), "extractionStatus": FAILED}
+        match = select_duplicate([twin], DRIVE, _resolver, enrichment_live_after_ms=1_000)
+        assert match == DuplicateMatch(record=twin, same_collection=False, is_processed=True)
 
     def test_a_finished_twin_is_preferred(self) -> None:
-        done = {**_rec("done", COMPLETED, DRIVE), "extractionStatus": FAILED}
-        match = select_duplicate(
-            [self._enriching(5_000), done], DRIVE, _resolver, enrichment_live_after_ms=1_000
-        )
+        done = {**_rec("done", COMPLETED, SLACK), "extractionStatus": FAILED}
+        enriching = {**_rec("e", COMPLETED, SLACK), "extractionStatus": IN_PROGRESS, "processingStartedAt": 5_000}
+        match = select_duplicate([enriching, done], DRIVE, _resolver, enrichment_live_after_ms=1_000)
         assert match.record["_key"] == "done" and match.is_processed

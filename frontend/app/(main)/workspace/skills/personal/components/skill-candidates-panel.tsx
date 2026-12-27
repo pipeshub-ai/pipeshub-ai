@@ -4,11 +4,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Flex, ScrollArea, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { Fold } from '@/app/components/ui/fold';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { WorkspaceRightPanel } from '../../../components';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { useSkillsStore } from '../store';
-import { SkillsApi } from '../api';
+import { SkillsApi, isCandidateGoneError } from '../api';
 import type { SkillCandidate } from '../types';
 
 // ========================================
@@ -38,8 +41,8 @@ export function SkillCandidatesPanel() {
     setLoading(true);
     try {
       setCandidates(await SkillsApi.getPendingCandidates());
-    } catch {
-      toast.error(t('workspace.skills.toasts.loadError'));
+    } catch (error) {
+      toastApiFailure(error, t('workspace.skills.toasts.loadError'));
     } finally {
       setLoading(false);
     }
@@ -56,8 +59,13 @@ export function SkillCandidatesPanel() {
       toast.success(t('workspace.skills.toasts.candidateApproved', { name: candidate.name }));
       await refresh();
       setSkills(await SkillsApi.listSkills());
-    } catch {
-      toast.error(t('workspace.skills.toasts.candidateActionError'));
+    } catch (error) {
+      if (isCandidateGoneError(error)) {
+        toast.info(t('workspace.skills.toasts.candidateGone'));
+        await refresh();
+      } else {
+        toastApiFailure(error, t('workspace.skills.toasts.candidateActionError'));
+      }
     } finally {
       setBusyId(null);
     }
@@ -69,8 +77,13 @@ export function SkillCandidatesPanel() {
       await SkillsApi.rejectCandidate(candidate.candidate_id);
       toast.success(t('workspace.skills.toasts.candidateRejected', { name: candidate.name }));
       await refresh();
-    } catch {
-      toast.error(t('workspace.skills.toasts.candidateActionError'));
+    } catch (error) {
+      if (isCandidateGoneError(error)) {
+        toast.info(t('workspace.skills.toasts.candidateGone'));
+        await refresh();
+      } else {
+        toastApiFailure(error, t('workspace.skills.toasts.candidateActionError'));
+      }
     } finally {
       setBusyId(null);
     }
@@ -102,15 +115,15 @@ export function SkillCandidatesPanel() {
       hideFooter
     >
       {loading ? (
-        <Text size="2" style={{ color: 'var(--gray-10)' }}>{t('workspace.skills.loading')}</Text>
+        <ListSkeleton variant="two-line" count={4} statusLabel={t('workspace.skills.loading')} />
       ) : candidates.length === 0 ? (
         <Flex direction="column" align="center" justify="center" gap="2" style={{ paddingTop: 60 }}>
-          <MaterialIcon name="check_circle" size={32} color="var(--gray-8)" />
-          <Text size="2" style={{ color: 'var(--gray-10)' }}>{t('workspace.skills.candidates.empty')}</Text>
+          <MaterialIcon name="check_circle" size={32} color="var(--gray-11)" />
+          <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.candidates.empty')}</Text>
         </Flex>
       ) : (
         <Flex direction="column" gap="3">
-          <Text size="1" style={{ color: 'var(--gray-10)' }}>{t('workspace.skills.candidates.subtitle')}</Text>
+          <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.candidates.subtitle')}</Text>
           {candidates.map((candidate) => {
             const isExpanded = expandedId === candidate.candidate_id;
             return (
@@ -126,7 +139,7 @@ export function SkillCandidatesPanel() {
                 }}
               >
                 <Flex align="center" gap="2">
-                  <MaterialIcon name="auto_awesome" size={16} color="var(--amber-9)" />
+                  <MaterialIcon name="auto_awesome" size={16} color="var(--amber-11)" />
                   <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', flex: 1 }}>{candidate.name}</Text>
                   {candidate.category && (
                     <Badge size="1" variant="soft" color="gray">{candidate.category}</Badge>
@@ -137,7 +150,7 @@ export function SkillCandidatesPanel() {
                 )}
 
                 {/* Expanded body view */}
-                {isExpanded && candidate.body && (
+                <Fold open={isExpanded && !!candidate.body}>
                   <ScrollArea
                     style={{
                       maxHeight: 240,
@@ -152,7 +165,7 @@ export function SkillCandidatesPanel() {
                       as="div"
                       size="1"
                       style={{
-                        fontFamily: 'var(--font-mono, monospace)',
+                        fontFamily: 'monospace',
                         whiteSpace: 'pre-wrap',
                         wordBreak: 'break-word',
                         color: 'var(--slate-11)',
@@ -161,19 +174,19 @@ export function SkillCandidatesPanel() {
                       {candidate.body}
                     </Text>
                   </ScrollArea>
-                )}
+                </Fold>
 
                 {/* Source trajectory summary if present */}
-                {isExpanded && candidate.source_trajectory_summary && (
+                <Fold open={isExpanded && !!candidate.source_trajectory_summary}>
                   <Flex direction="column" gap="1" style={{ marginTop: 4 }}>
-                    <Text size="1" weight="medium" style={{ color: 'var(--gray-10)' }}>
+                    <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
                       How it was learned:
                     </Text>
-                    <Text size="1" style={{ color: 'var(--gray-9)', fontStyle: 'italic' }}>
+                    <Text size="1" style={{ color: 'var(--gray-11)' }}>
                       {candidate.source_trajectory_summary}
                     </Text>
                   </Flex>
-                )}
+                </Fold>
 
                 <Flex gap="2" align="center" style={{ marginTop: 4 }}>
                   <Button

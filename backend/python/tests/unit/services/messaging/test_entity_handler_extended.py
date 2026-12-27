@@ -50,6 +50,7 @@ class TestHandleUserAddedExtended:
     @pytest.mark.asyncio
     async def test_user_added_exception_raises(self):
         svc = _make_entity_service()
+        svc.graph_provider.get_user_by_user_id = AsyncMock(return_value=None)
         svc.graph_provider.get_user_by_email = AsyncMock(
             side_effect=Exception("DB error")
         )
@@ -214,7 +215,7 @@ class TestCreateKbConnectorAppInstance:
 
         mock_connector = MagicMock()
         with patch(
-            "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+            "app.connectors.core.factory.connector_factory.ConnectorFactory"
         ) as mock_factory:
             mock_factory.create_and_start_sync = AsyncMock(
                 return_value=mock_connector
@@ -359,7 +360,7 @@ class TestGetOrCreateKbAppForOrg:
             ):
                 mock_connector = MagicMock()
                 with patch(
-                    "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+                    "app.connectors.core.factory.connector_factory.ConnectorFactory"
                 ) as mock_factory:
                     mock_factory.create_and_start_sync = AsyncMock(
                         return_value=mock_connector

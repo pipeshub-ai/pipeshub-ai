@@ -22,14 +22,18 @@ Async test execution:
 from __future__ import annotations
 
 import base64
-from typing import Any
-from unittest.mock import AsyncMock, MagicMock, call
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.connectors.core.registry.filters import FilterCollection, SyncFilterKey
 from app.connectors.sources.gitlab.constants import GITLAB_COMPARE_DIFF_LIMIT
-from app.connectors.sources.gitlab.repos import ReposSync, _classify_compare_diffs
+from app.connectors.sources.gitlab.repos import (
+    ReposSync,
+    WalkOutcome,
+    _classify_compare_diffs,
+)
 
 from .conftest import (
     branch_res,
@@ -51,6 +55,9 @@ _PROJECT_ID = 42
 _PROJECT_PATH = "my-group/my-project"
 _FROM_SHA = "oldsha01"
 _TO_SHA = "newsha99"
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 
 # ---------------------------------------------------------------------------
@@ -82,7 +89,7 @@ def _make_incremental_connector() -> tuple[MagicMock, ReposSync]:
     repos._apply_code_renames = AsyncMock(return_value=True)
     repos._upsert_code_files_by_paths = AsyncMock(return_value=True)
     repos._cleanup_emptied_folders = AsyncMock()
-    repos._sync_repo_full = AsyncMock(return_value=True)
+    repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.COMPLETE)
     repos._get_code_repo_checkpoint = AsyncMock(return_value=(None, None, None))
     repos._update_code_repo_checkpoint = AsyncMock()
     repos.build_code_file_records = AsyncMock()
@@ -159,6 +166,23 @@ class TestClassifyCompareDiffs:
         diffs = [diff_entry(old_path=".eslintrc", new_path=".eslintrc", deleted_file=True)]
         deletes, adds, modifies, renames = _classify_compare_diffs(diffs)
         assert deletes == [] and adds == [] and modifies == [] and renames == []
+
+    def test_a_credential_file_leaves_the_index_when_deleted_changed_or_renamed_away(self) -> None:
+        """Its record may predate the rule that now excludes the path, so the change must reach it."""
+        diffs = [
+            diff_entry(old_path=".kube/config", new_path=".kube/config", deleted_file=True),
+            diff_entry(old_path="gcp/service-account.json", new_path="gcp/service-account.json"),
+            diff_entry(old_path="keys/github_rsa", new_path="keys/github_rsa.md", renamed_file=True),
+        ]
+        deletes, adds, modifies, renames = _classify_compare_diffs(diffs)
+        assert deletes == [".kube/config", "gcp/service-account.json", "keys/github_rsa"]
+        assert adds == ["keys/github_rsa.md"]
+        assert modifies == [] and renames == []
+
+    def test_a_non_credential_excluded_delete_is_still_dropped(self) -> None:
+        diffs = [diff_entry(old_path="node_modules/x/index.js", new_path="node_modules/x/index.js", deleted_file=True)]
+        deletes, _, _, _ = _classify_compare_diffs(diffs)
+        assert deletes == []
 
     def test_dotfile_in_subdirectory_dropped(self) -> None:
         diffs = [diff_entry(old_path="src/.cache", new_path="src/.cache", new_file=True)]
@@ -239,6 +263,10 @@ class TestClassifyCompareDiffs:
 # ===========================================================================
 
 
+def _old_id(path: str) -> str:
+    return f"/{_PROJECT_PATH}/-/blob/HEAD/{path}"
+
+
 class TestReconcileShaMoves:
     """Tests for SHA-based delete+add promotion to rename."""
 
@@ -249,7 +277,7 @@ class TestReconcileShaMoves:
         # Existing record for old_path has SHA "sha-xyz"
         old_record = MagicMock()
         old_record.external_revision_id = "sha-xyz"
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=old_record)
+        c.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={_old_id("old.py"): old_record})
         # New path "new.py" has same SHA in the tree
         c.runtime.paged_list = AsyncMock(
             return_value=paged_res([tree_entry("new.py", sha="sha-xyz")])
@@ -268,7 +296,7 @@ class TestReconcileShaMoves:
 
         old_record = MagicMock()
         old_record.external_revision_id = "sha-aaa"
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=old_record)
+        c.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={_old_id("old.py"): old_record})
         c.runtime.paged_list = AsyncMock(
             return_value=paged_res([tree_entry("new.py", sha="sha-bbb")])
         )
@@ -306,7 +334,7 @@ class TestReconcileShaMoves:
         c, _ = _make_incremental_connector()
         repos = ReposSync(c)
 
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        c.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={})
         c.runtime.paged_list = AsyncMock(
             return_value=paged_res([tree_entry("new.py", sha="sha-xyz")])
         )
@@ -323,7 +351,7 @@ class TestReconcileShaMoves:
 
         old_record = MagicMock()
         old_record.external_revision_id = ""  # empty — no stored SHA
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=old_record)
+        c.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={_old_id("old.py"): old_record})
         c.runtime.paged_list = AsyncMock(
             return_value=paged_res([tree_entry("new.py", sha="sha-xyz")])
         )
@@ -341,8 +369,8 @@ class TestReconcileShaMoves:
             f"/my-group/my-project/-/blob/HEAD/old_{i}.py": MagicMock(external_revision_id=f"sha-{i}")
             for i in range(3)
         }
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(
-            side_effect=lambda conn_id, eid: records.get(eid)
+        c.data_entities_processor.get_records_by_external_ids = AsyncMock(
+            side_effect=lambda conn_id, ids: {i: records[i] for i in ids if i in records}
         )
 
         tree_entries = [tree_entry(f"new_{i}.py", sha=f"sha-{i}") for i in range(3)]
@@ -624,108 +652,117 @@ class TestApplyCodeRenames:
 # ===========================================================================
 
 
+def _tree(path: str) -> str:
+    return f"/{_PROJECT_PATH}/-/tree/HEAD/{path}"
+
+
+def _wire_cleanup(c: MagicMock, folders: dict[str, str], children: list[dict]) -> MagicMock:
+    """Stored folders ({path: record id}) and the live records hanging under them; returns the transaction's store."""
+    from contextlib import asynccontextmanager
+
+    c.data_entities_processor.get_records_by_external_ids = AsyncMock(
+        side_effect=lambda conn_id, ids: {i: MagicMock(id=folders[p]) for p in folders for i in ids if i == _tree(p)}
+    )
+    rows = [{"connectorId": c.connector_id, "isDeleted": False, **row} for row in children]
+    tx = MagicMock(get_nodes_by_field_in=AsyncMock(
+        side_effect=lambda coll, field, values, **_: [r for r in rows if r["externalParentId"] in values]
+    ))
+
+    @asynccontextmanager
+    async def transaction(*_: object, **__: object) -> AsyncIterator[MagicMock]:
+        yield tx
+
+    c.data_store_provider = MagicMock(transaction=transaction)
+    return tx
+
+
+def _deleted(c: MagicMock) -> list[str]:
+    return [i for call_ in c.data_entities_processor.on_records_deleted_cascade.await_args_list for i in call_.args[0]]
+
+
 class TestCleanupEmptiedFolders:
-    """Tests for cascading empty folder deletion."""
+    """Folders that lost their last file are removed, deepest first, in batches."""
 
     async def test_empty_removed_paths_is_noop(self) -> None:
-        c, repos = _make_incremental_connector()
+        c = make_mock_connector()
         repos = ReposSync(c)
-
         await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, [])
-        c.data_entities_processor.get_records_by_parent.assert_not_called()
-        c.data_entities_processor.on_record_deleted.assert_not_called()
+        c.data_entities_processor.get_records_by_external_ids.assert_not_called()
+        c.data_entities_processor.on_records_deleted_cascade.assert_not_called()
 
     async def test_root_file_deletion_no_parent_dirs(self) -> None:
-        c, repos = _make_incremental_connector()
+        c = make_mock_connector()
         repos = ReposSync(c)
-
         await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["root.py"])
-        # root.py has no parent directories, so no folder candidates
-        c.data_entities_processor.on_record_deleted.assert_not_called()
+        c.data_entities_processor.on_records_deleted_cascade.assert_not_called()
 
     async def test_emptied_folder_deleted(self) -> None:
-        c, repos = _make_incremental_connector()
+        c = make_mock_connector()
         repos = ReposSync(c)
-
-        folder_record = MagicMock()
-        folder_record.id = "folder-id-1"
-        folder_record.external_record_id = f"/{_PROJECT_PATH}/-/tree/HEAD/src"
-
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=folder_record)
-        c.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
-
+        _wire_cleanup(c, {"src": "src-id"}, [])
         await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/file.py"])
-        c.data_entities_processor.on_record_deleted.assert_called()
+        assert _deleted(c) == ["src-id"]
 
     async def test_folder_with_remaining_children_kept(self) -> None:
-        c, repos = _make_incremental_connector()
+        c = make_mock_connector()
         repos = ReposSync(c)
-
-        folder_record = MagicMock()
-        folder_record.id = "folder-id-1"
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=folder_record)
-        # Still has children
-        c.data_entities_processor.get_records_by_parent = AsyncMock(
-            return_value=[MagicMock()]
-        )
-
+        _wire_cleanup(c, {"src": "src-id"}, [{"externalParentId": _tree("src"), "externalRecordId": "x"}])
         await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/file.py"])
-        c.data_entities_processor.on_record_deleted.assert_not_called()
+        assert _deleted(c) == []
+
+    async def test_a_child_in_the_trash_does_not_hold_the_folder(self) -> None:
+        c = make_mock_connector()
+        repos = ReposSync(c)
+        _wire_cleanup(c, {"src": "src-id"}, [{"externalParentId": _tree("src"), "externalRecordId": "x", "isDeleted": True}])
+        await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/file.py"])
+        assert _deleted(c) == ["src-id"]
 
     async def test_folder_never_stored_skipped(self) -> None:
-        c, repos = _make_incremental_connector()
+        c = make_mock_connector()
         repos = ReposSync(c)
-
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
-
+        _wire_cleanup(c, {}, [])
         await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/file.py"])
-        c.data_entities_processor.on_record_deleted.assert_not_called()
+        c.data_entities_processor.on_records_deleted_cascade.assert_not_called()
 
     async def test_nested_cascade_deepest_first(self) -> None:
-        """Delete src/a/b/file.py → should try to clean b, then a, then src."""
-        c, repos = _make_incremental_connector()
+        """Delete src/a/b/file.py: b, then a, then src go, in that order, in one delete."""
+        c = make_mock_connector()
         repos = ReposSync(c)
-
-        deleted_ids: list[str] = []
-        folder_records = {
-            f"/{_PROJECT_PATH}/-/tree/HEAD/src/a/b": MagicMock(id="b-id"),
-            f"/{_PROJECT_PATH}/-/tree/HEAD/src/a": MagicMock(id="a-id"),
-            f"/{_PROJECT_PATH}/-/tree/HEAD/src": MagicMock(id="src-id"),
-        }
-        for rec in folder_records.values():
-            rec.external_record_id = None
-
-        async def _get_record(conn_id: str, eid: str) -> Any:
-            return folder_records.get(eid)
-
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(side_effect=_get_record)
-        c.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
-
-        async def _folder_deleted(folder_id: str) -> None:
-            deleted_ids.append(folder_id)
-
-        c.data_entities_processor.on_record_deleted = AsyncMock(side_effect=_folder_deleted)
-
-        await repos._cleanup_emptied_folders(
-            _PROJECT_ID, _PROJECT_PATH, ["src/a/b/file.py"]
+        _wire_cleanup(
+            c, {"src/a/b": "b-id", "src/a": "a-id", "src": "src-id"},
+            [{"externalParentId": _tree("src"), "externalRecordId": _tree("src/a")},
+             {"externalParentId": _tree("src/a"), "externalRecordId": _tree("src/a/b")}],
         )
-        if len(deleted_ids) >= 2:
-            assert deleted_ids.index("b-id") < deleted_ids.index("src-id")
+        await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/a/b/file.py"])
+        assert _deleted(c) == ["b-id", "a-id", "src-id"]
+        assert c.data_entities_processor.on_records_deleted_cascade.await_count == 1
 
     async def test_partial_dir_move_keeps_folder(self) -> None:
-        c, repos = _make_incremental_connector()
+        c = make_mock_connector()
         repos = ReposSync(c)
-
-        folder_record = MagicMock()
-        folder_record.id = "folder-id-1"
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=folder_record)
-        # Still has one child remaining
-        c.data_entities_processor.get_records_by_parent = AsyncMock(
-            return_value=[MagicMock()]
-        )
-
+        _wire_cleanup(c, {"src": "src-id"}, [{"externalParentId": _tree("src"), "externalRecordId": "other.py"}])
         await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/moved.py"])
-        c.data_entities_processor.on_record_deleted.assert_not_called()
+        assert _deleted(c) == []
+
+    async def test_a_big_clean_up_reads_and_deletes_in_chunks(self) -> None:
+        """1,200 emptied folders: the store is read and written once per chunk of 500, not once per folder."""
+        c = make_mock_connector()
+        repos = ReposSync(c)
+        paths = [f"d{i}/f.py" for i in range(1_200)]
+        tx = _wire_cleanup(c, {f"d{i}": f"id-{i}" for i in range(1_200)}, [])
+        await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, paths)
+        assert len(_deleted(c)) == 1_200
+        assert c.data_entities_processor.get_records_by_external_ids.await_count == 3
+        assert tx.get_nodes_by_field_in.await_count == 3
+        assert c.data_entities_processor.on_records_deleted_cascade.await_count == 3
+
+    async def test_a_failed_delete_raises(self) -> None:
+        c = make_mock_connector()
+        repos = ReposSync(c)
+        _wire_cleanup(c, {"src": "src-id"}, [])
+        c.data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value={"success": False, "reason": "boom"})
+        with pytest.raises(RuntimeError):
+            await repos._cleanup_emptied_folders(_PROJECT_ID, _PROJECT_PATH, ["src/file.py"])
 
 
 # ===========================================================================
@@ -756,11 +793,11 @@ class TestSyncRepoMainRouting:
         c, repos = _make_incremental_connector()
         c.runtime.ds_call = AsyncMock(return_value=branch_res("sha-new"))
         repos._get_code_repo_checkpoint = AsyncMock(return_value=(None, None, None))
-        repos._sync_repo_full = AsyncMock(return_value=True)
+        repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.COMPLETE)
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD")
-        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "sha-new", _PROJECT_PATH, "main")
+        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "sha-new")
+        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "sha-new", _PROJECT_PATH, "main", stamp=True)
 
     async def test_a_project_path_change_walks_the_whole_tree(self) -> None:
         """Code records are keyed by the path: after a rename only a walk re-keys them."""
@@ -769,8 +806,8 @@ class TestSyncRepoMainRouting:
         repos._get_code_repo_checkpoint = AsyncMock(return_value=("same-sha", "acme/old-name", "main"))
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD")
-        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "same-sha", _PROJECT_PATH, "main")
+        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "same-sha")
+        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "same-sha", _PROJECT_PATH, "main", stamp=True)
 
     async def test_unchanged_head_skips_all_sync(self) -> None:
         c, repos = _make_incremental_connector()
@@ -788,7 +825,7 @@ class TestSyncRepoMainRouting:
         repos._sync_repo_incremental = AsyncMock(return_value=True)
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "new-sha", _PROJECT_PATH, "main")
+        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "new-sha", _PROJECT_PATH, "main", stamp=True)
         repos._sync_repo_full.assert_not_called()
 
     async def test_incremental_failure_falls_back_to_full_sync(self) -> None:
@@ -796,20 +833,20 @@ class TestSyncRepoMainRouting:
         c.runtime.ds_call = AsyncMock(return_value=branch_res("new-sha"))
         repos._get_code_repo_checkpoint = AsyncMock(return_value=("old-sha", _PROJECT_PATH, "main"))
         repos._sync_repo_incremental = AsyncMock(return_value=False)
-        repos._sync_repo_full = AsyncMock(return_value=True)
+        repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.COMPLETE)
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD")
+        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "new-sha")
 
     async def test_incremental_raise_falls_back_to_full_sync(self) -> None:
         c, repos = _make_incremental_connector()
         c.runtime.ds_call = AsyncMock(return_value=branch_res("new-sha"))
         repos._get_code_repo_checkpoint = AsyncMock(return_value=("old-sha", _PROJECT_PATH, "main"))
         repos._sync_repo_incremental = AsyncMock(side_effect=RuntimeError("graph fail"))
-        repos._sync_repo_full = AsyncMock(return_value=True)
+        repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.COMPLETE)
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD")
+        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "new-sha")
         # The interrupted pass may have left folders it owed a cleanup; a compare from
         # last_sha next run names them again, so the checkpoint stays.
         repos._update_code_repo_checkpoint.assert_not_called()
@@ -819,10 +856,62 @@ class TestSyncRepoMainRouting:
         c.runtime.ds_call = AsyncMock(return_value=branch_res("new-sha"))
         repos._get_code_repo_checkpoint = AsyncMock(return_value=("old-sha", _PROJECT_PATH, "main"))
         repos._sync_repo_incremental = AsyncMock(return_value=False)
-        repos._sync_repo_full = AsyncMock(return_value=True)
+        repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.COMPLETE)
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "new-sha", _PROJECT_PATH, "main")
+        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "new-sha", _PROJECT_PATH, "main", stamp=True)
+
+    async def test_an_unreadable_applying_marker_is_not_read_as_a_clean_checkpoint(self) -> None:
+        """The commit read once and the marker read failing: a clean checkpoint would let the unchanged-commit path rewrite it
+        with ``applying`` off and the records of the interrupted sync never reconciled."""
+        from app.connectors.sources.gitlab.repos import _code_sync_point_key
+
+        c, repos = _make_incremental_connector()
+        del repos._get_code_repo_checkpoint  # the real reads
+        c.runtime.ds_call = AsyncMock(return_value=branch_res("sha-a"))
+        stored = {"last_commit_sha": "sha-a", "project_path": _PROJECT_PATH, "branch": "old", "applying": True}
+        reads: list[str] = []
+
+        async def read_sync_point(key: str) -> dict | None:
+            if key != _code_sync_point_key(_PROJECT_ID):
+                return None
+            reads.append(key)
+            if len(reads) > 1:
+                raise RuntimeError("store down")
+            return dict(stored)
+
+        c.record_sync_point.read_sync_point = AsyncMock(side_effect=read_sync_point)
+        repos._keep_stored_code = AsyncMock()
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._update_code_repo_checkpoint.assert_not_called()
+        repos._sync_repo_full.assert_not_called()
+        repos._keep_stored_code.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH)
+        assert any("checkpoint could not be read" in str(call.args[0]) for call in c.note_sync_problem.call_args_list)
+
+    async def test_an_unreadable_checkpoint_does_not_let_git_list_on_the_keep_point_stamp(self) -> None:
+        """The stamp is valid with no checkpoint; a checkpoint that could not be read is not "no checkpoint"."""
+        from app.connectors.sources.gitlab.code_scheme import code_scheme_key
+        from app.connectors.sources.gitlab.git_sync import STAMP_VERSION, GitApi
+
+        c, repos = _make_incremental_connector()
+        scheme = {"stampV": STAMP_VERSION, "stampNonce": "n1", "stampSha": "sha-a"}
+
+        async def read_sync_point(key: str) -> dict | None:
+            if key == code_scheme_key(_PROJECT_ID):
+                return scheme
+            raise RuntimeError("store down")
+
+        c.record_sync_point.read_sync_point = AsyncMock(side_effect=read_sync_point)
+        repos.git.mode = "git"
+        repos.git.open = AsyncMock(return_value=GitApi("unused"))
+        repos._stored_code_has_encoded_ids = AsyncMock(return_value=True)
+
+        opened = await repos._open_git(_PROJECT_ID, _PROJECT_PATH, "sha-b")
+
+        assert opened == GitApi("state_unreadable")
+        repos.git.open.assert_not_awaited()
 
 
 # ===========================================================================
@@ -991,8 +1080,306 @@ class TestPathPolicy:
 
     async def test_an_unreadable_gitattributes_excludes_nothing_extra(self) -> None:
         c, repos = _make_incremental_connector()
-        c.runtime.ds_call = AsyncMock(side_effect=RuntimeError("404"))
+        c.runtime.ds_call = AsyncMock(side_effect=RuntimeError("boom"))
 
-        rules = await repos._load_linguist_exclusions(_PROJECT_ID, "sha")
+        read = await repos._load_linguist_exclusions(_PROJECT_ID, "sha")
 
-        assert not rules
+        assert read.state == "failed"
+        assert not read.rules.rules
+
+    @pytest.mark.parametrize(("answer", "state"), [
+        (MagicMock(success=False, status_code=404, error="404 File Not Found"), "absent"),
+        (MagicMock(success=False, status_code=404, error="404 Commit Not Found"), "failed"),
+        (MagicMock(success=False, status_code=404, error="404 Project Not Found"), "failed"),
+        (MagicMock(success=False, status_code=404, error=None), "failed"),
+        (MagicMock(success=True, data=MagicMock(content="")), "absent"),
+        (MagicMock(success=True, data=MagicMock(content=base64.b64encode(b"gen/** linguist-generated\n").decode())), "rules"),
+        (MagicMock(success=False, status_code=500, error="oops"), "failed"),
+        (MagicMock(success=False, status_code=401, error="no"), "failed"),
+        (MagicMock(success=True, data=MagicMock(content="@@not base64@@")), "failed"),
+    ])
+    async def test_the_read_tells_absent_rules_and_failed_apart(self, answer: MagicMock, state: str) -> None:
+        c, repos = _make_incremental_connector()
+        c.runtime.ds_call = AsyncMock(return_value=answer)
+
+        read = await repos._load_linguist_exclusions(_PROJECT_ID, "sha")
+
+        assert read.state == state
+        assert bool(read.rules.rules) is (state == "rules")
+
+
+_GITATTRIBUTES_FORCING_IN = b"vendor/ours/** -linguist-vendored -linguist-generated\n"
+
+
+def _policy_world(
+    *, scheme: dict | None, gitattributes: object, stored_folders: list[str],
+) -> tuple[MagicMock, ReposSync]:
+    """A project whose code was synced at ``old-sha`` (head is now ``new-sha``) holding the given folder records."""
+    from app.connectors.sources.gitlab.code_scheme import code_scheme_key
+
+    c, repos = _make_incremental_connector()
+    prefix = f"/{_PROJECT_PATH}/-/tree/HEAD/"
+
+    async def ds_call(method: object, **kwargs: object) -> object:
+        if kwargs.get("file_path") == ".gitattributes":
+            if isinstance(gitattributes, Exception):
+                raise gitattributes
+            return gitattributes
+        return branch_res("new-sha")
+
+    c.runtime.ds_call = AsyncMock(side_effect=ds_call)
+    c.runtime.paged_list = AsyncMock()
+    c.data_source = MagicMock()
+    nodes = [{"_key": f"key:{p}", "externalRecordId": prefix + p, "isDeleted": False} for p in stored_folders]
+    nodes.append({"_key": "key:file", "externalRecordId": f"/{_PROJECT_PATH}/-/blob/HEAD/vendor/x.py", "isDeleted": False})
+    async def read_nodes(*, collection: str, **_: object) -> list[dict]:
+        if collection == "codeFiles":  # the exact scan of stored ids: the stored file's path rebuilds its id
+            return [{"_key": "key:file", "filePath": "vendor/x.py"}]
+        return nodes
+
+    stored = MagicMock(
+        get_nodes_by_filters=AsyncMock(side_effect=read_nodes),
+        get_record_group_by_external_id=AsyncMock(return_value=MagicMock(id="group")),
+    )
+
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def transaction(*_: object, **__: object) -> AsyncIterator[MagicMock]:
+        yield stored
+
+    c.data_store_provider = MagicMock(transaction=transaction)
+
+    async def read_sync_point(key: str) -> dict | None:
+        return scheme if key == code_scheme_key(_PROJECT_ID) else None
+
+    c.record_sync_point.read_sync_point = AsyncMock(side_effect=read_sync_point)
+    repos._get_code_repo_checkpoint = AsyncMock(return_value=("old-sha", _PROJECT_PATH, "main"))
+    repos._sync_repo_incremental = AsyncMock(return_value=True)
+    return c, repos
+
+
+def _scheme_writes(c: MagicMock) -> list[dict]:
+    from app.connectors.sources.gitlab.code_scheme import code_scheme_key
+
+    return [
+        w.args[1] for w in c.record_sync_point.update_sync_point.await_args_list
+        if w.args[0] == code_scheme_key(_PROJECT_ID)
+    ]
+
+
+class TestPolicyCleanupWithoutWalk:
+    FOLDERS = ["vendor", "vendor/ours", "a/b/node_modules", "src", "src/lib"]
+
+    async def test_policy_cleanup_without_walk(self) -> None:
+        gitattributes = MagicMock(success=True, data=MagicMock(
+            content=base64.b64encode(_GITATTRIBUTES_FORCING_IN).decode()))
+        c, repos = _policy_world(scheme=None, gitattributes=gitattributes, stored_folders=self.FOLDERS)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        removed = sorted(w.args[0] for w in c.data_entities_processor.on_record_deleted.await_args_list)
+        # vendor/ours is forced in by .gitattributes, which keeps its parent vendor too.
+        assert removed == ["key:a/b/node_modules"]
+        # Nothing but the branch lookup and the .gitattributes read the run already makes.
+        assert [w.kwargs.get("file_path") for w in c.runtime.ds_call.await_args_list] == [None, ".gitattributes"]
+        c.runtime.paged_list.assert_not_awaited()
+        repos._sync_repo_full.assert_not_awaited()
+        repos._sync_repo_incremental.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, "old-sha", "new-sha")
+        assert _scheme_writes(c) == [{"folderPolicy": 1, "builtinRules": 1, "keepOnFullSync": True}]
+
+    async def test_a_vendor_folder_nothing_forces_in_is_removed_and_the_version_written(self) -> None:
+        absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
+        c, repos = _policy_world(scheme=None, gitattributes=absent, stored_folders=self.FOLDERS)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        removed = sorted(w.args[0] for w in c.data_entities_processor.on_record_deleted.await_args_list)
+        assert removed == ["key:a/b/node_modules", "key:vendor", "key:vendor/ours"]
+        assert len(_scheme_writes(c)) == 1
+        repos._sync_repo_incremental.assert_awaited_once()
+
+    @pytest.mark.parametrize("stored", [
+        {"folderPolicy": 1, "builtinRules": 1}, ])
+    async def test_a_current_version_reads_no_records(self, stored: dict) -> None:
+        absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
+        c, repos = _policy_world(scheme=stored, gitattributes=absent, stored_folders=self.FOLDERS)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        c.data_entities_processor.on_record_deleted.assert_not_awaited()
+        assert _scheme_writes(c) == []
+
+    @pytest.mark.parametrize("stored", [
+        {"folderPolicy": 0, "builtinRules": 1}, {"folderPolicy": 1, "builtinRules": 0},
+        {"folderPolicy": 2, "builtinRules": 1}, {"folderPolicy": "1", "builtinRules": 1}, {"folderPolicy": True, "builtinRules": 1},
+    ])
+    async def test_any_other_version_is_cleaned_up(self, stored: dict) -> None:
+        absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
+        c, repos = _policy_world(scheme=stored, gitattributes=absent, stored_folders=["vendor"])
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        assert [w.args[0] for w in c.data_entities_processor.on_record_deleted.await_args_list] == ["key:vendor"]
+
+    async def test_policy_cleanup_waits_without_gitattributes(self) -> None:
+        for unreadable in (
+            RuntimeError("boom"), MagicMock(success=False, status_code=500, error="oops"),
+            MagicMock(success=False, status_code=404, error="404 Commit Not Found"),
+            MagicMock(success=False, status_code=404, error="404 Project Not Found"),
+        ):
+            c, repos = _policy_world(scheme=None, gitattributes=unreadable, stored_folders=self.FOLDERS)
+
+            await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+            c.data_entities_processor.on_record_deleted.assert_not_awaited()
+            assert _scheme_writes(c) == []
+            assert repos._rules_known is False  # a walk in this run keeps every folder as stored
+            repos._sync_repo_incremental.assert_awaited_once()  # the run itself goes on
+
+    @pytest.mark.parametrize(("gitattributes", "written"), [
+        (MagicMock(success=False, status_code=404, error="404 File Not Found"), True),
+        (MagicMock(success=False, status_code=500, error="oops"), False),
+    ])
+    async def test_a_first_walk_writes_the_version_only_when_the_rules_were_known(
+        self, gitattributes: MagicMock, written: bool,
+    ) -> None:
+        """A complete first walk removed every folder the rules refuse, so the version is current: unless the rules were not
+        known, when it may have kept (or dropped) the wrong ones and the clean-up must still run later."""
+        c, repos = _policy_world(scheme=None, gitattributes=gitattributes, stored_folders=[])
+        repos._get_code_repo_checkpoint = AsyncMock(return_value=(None, None, None))
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        repos._sync_repo_full.assert_awaited_once()
+        assert bool(_scheme_writes(c)) is written
+
+    async def test_a_trashed_folder_is_not_removed_again(self) -> None:
+        """A folder already in the trash is left alone: removing it again would run the purge cascade."""
+        absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
+        c, repos = _policy_world(scheme=None, gitattributes=absent, stored_folders=["vendor", "node_modules"])
+        nodes = await c.data_store_provider.transaction().__aenter__()
+        rows = await nodes.get_nodes_by_filters(collection="records")
+        rows[0]["isDeleted"] = True  # vendor is in the trash
+        nodes.get_nodes_by_filters = AsyncMock(return_value=rows)
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        assert [w.args[0] for w in c.data_entities_processor.on_record_deleted.await_args_list] == ["key:node_modules"]
+
+    async def test_a_failed_removal_does_not_write_the_version(self) -> None:
+        absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
+        c, repos = _policy_world(scheme=None, gitattributes=absent, stored_folders=["vendor"])
+        c.data_entities_processor.on_record_deleted = AsyncMock(side_effect=RuntimeError("graph down"))
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        assert _scheme_writes(c) == []
+        repos._sync_repo_incremental.assert_awaited_once()
+
+    async def test_an_unreadable_keep_point_waits(self) -> None:
+        absent = MagicMock(success=False, status_code=404, error="404 File Not Found")
+        c, repos = _policy_world(scheme=None, gitattributes=absent, stored_folders=["vendor"])
+        c.record_sync_point.read_sync_point = AsyncMock(side_effect=RuntimeError("store down"))
+
+        await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
+
+        c.data_entities_processor.on_record_deleted.assert_not_awaited()
+        assert _scheme_writes(c) == []
+
+
+# ===========================================================================
+# Code ids hold the raw path; links encode it
+# ===========================================================================
+
+# GitLab's escape_path keeps the RFC 3986 path characters (live: "C++.yml" and "R&D (FP).md" unchanged).
+_GITLAB_SAFE = "/-._~!$&'()*+,;=:@"
+
+
+@pytest.mark.parametrize("path", [
+    "User Guide.md", "a#b.md", "100%.md", "q?.md", "emoji \U0001f680.md", "日本語.md",
+    "é.md", "é.md",  # the same name in NFC and NFD: two git paths, two ids
+    "my docs/sub dir/x.md", "é/x.md", "%C3%A9/x.md", "C++.yml", "a+b.md", "plain/x.md",
+])
+@pytest.mark.parametrize("kind", ["blob", "tree"])
+async def test_walk_and_compare_build_the_same_id(path: str, kind: str) -> None:
+    from urllib.parse import quote
+
+    from app.connectors.sources.gitlab.repos import (
+        _code_blob_web_path,
+        _code_tree_web_path,
+    )
+
+    encoded = quote(path, safe=_GITLAB_SAFE)
+    node = {"path": path, "name": path.rsplit("/", 1)[-1], "type": kind,
+            "webPath": f"/{_PROJECT_PATH}/-/{kind}/{_TO_SHA}/{encoded}"}
+
+    entry = ReposSync(make_mock_connector())._rekey_entry(node, _PROJECT_PATH, _TO_SHA, kind)
+
+    build = _code_blob_web_path if kind == "blob" else _code_tree_web_path
+    assert entry["webPath"] == build(_PROJECT_PATH, path)  # what the compare path builds
+    stored_by_older_build = f"/{_PROJECT_PATH}/-/{kind}/HEAD/{encoded}"
+    assert entry["movedFrom"] == (None if encoded == path else stored_by_older_build)
+
+
+async def test_code_paths_are_not_decoded_twice() -> None:
+    from app.models.entities import CodeFileRecord
+
+    c = make_mock_connector()
+    repos = ReposSync(c)
+    # A file literally named "a%20b.md", with the raw link an older incremental wrote: its stored git
+    # path is used as it is; decoding that link would ask for "a b.md".
+    record = CodeFileRecord(
+        record_name="a%20b.md", record_type="CODE_FILE", external_record_id=f"/{_PROJECT_PATH}/-/blob/HEAD/a%20b.md",
+        version=0, origin="CONNECTOR", connector_name="GITLAB", connector_id="gitlab-conn-1",
+        external_record_group_id=f"{_PROJECT_ID}-code-repository", file_path="a%20b.md", commit_sha=_TO_SHA,
+        weburl=f"https://gitlab.com/{_PROJECT_PATH}/-/blob/{_TO_SHA}/a%20b.md",
+    )
+    c.runtime.ds_call_async = AsyncMock(return_value=MagicMock(success=True, status_code=200, data=b"x"))
+    assert [chunk async for chunk in repos._fetch_code_file_content(record)] == [b"x"]
+    assert c.runtime.ds_call_async.await_args.kwargs["file_path"] == "a%20b.md"
+
+    # The incremental's links are URLs: the path is encoded there, while the id keeps it raw.
+    c.runtime.paged_list = AsyncMock(return_value=paged_res([tree_entry("docs/User Guide.md")]))
+    repos.build_code_file_records = AsyncMock(return_value=True)
+    await repos._upsert_code_files_by_paths(_PROJECT_ID, _PROJECT_PATH, ["docs/User Guide.md"], ref=_TO_SHA)
+    [node] = repos.build_code_file_records.await_args.args[0]
+    assert node["webPath"] == f"/{_PROJECT_PATH}/-/blob/HEAD/docs/User Guide.md"
+    assert node["webUrl"] == f"https://gitlab.com/{_PROJECT_PATH}/-/blob/HEAD/docs/User%20Guide.md"
+
+
+async def _backfill_paths(nodes: list[dict]) -> set[str]:
+    """The repository paths the timestamp backfill asks GitLab about for these stored nodes."""
+    from contextlib import asynccontextmanager
+
+    c = make_mock_connector()
+    # no stored paths (records of an older build): the path is read from the id or the link
+    tx = MagicMock(get_nodes_by_filters=AsyncMock(return_value=nodes), get_record_group_by_external_id=AsyncMock(return_value=None))
+
+    @asynccontextmanager
+    async def transaction(*_: object, **__: object) -> AsyncIterator[MagicMock]:
+        yield tx
+
+    c.data_store_provider = MagicMock(transaction=transaction)
+    repos = ReposSync(c)
+    repos._fetch_code_file_timestamps_batch = AsyncMock(return_value={})
+    await repos._run_code_file_timestamp_backfill(_PROJECT_ID)
+    return {p for call_ in repos._fetch_code_file_timestamps_batch.await_args_list for p in call_.args[1]}
+
+
+async def test_backfill_reads_a_raw_id_without_unquote() -> None:
+    base = f"/{_PROJECT_PATH}/-/blob"
+    paths = await _backfill_paths([
+        # Written by an older incremental: raw id and a raw, unencoded link.
+        {"id": "r1", "externalRecordId": f"{base}/HEAD/x%20y.md", "recordName": "x%20y.md",
+         "webUrl": f"https://gitlab.com{base}/{_TO_SHA}/x%20y.md"},
+        # Written by an older walk: GitLab's encoded id and link (a literal "%" is "%25").
+        {"id": "r2", "externalRecordId": f"{base}/HEAD/a%2520b.md", "recordName": "a%20b.md",
+         "webUrl": f"https://gitlab.com{base}/{_TO_SHA}/a%2520b.md"},
+        {"id": "r3", "externalRecordId": f"{base}/HEAD/User%20Guide.md", "recordName": "User Guide.md",
+         "webUrl": f"https://gitlab.com{base}/{_TO_SHA}/User%20Guide.md"},
+        # Written by this build: raw id.
+        {"id": "r4", "externalRecordId": f"{base}/HEAD/docs/My Notes.md", "recordName": "My Notes.md",
+         "webUrl": f"https://gitlab.com{base}/{_TO_SHA}/docs/My%20Notes.md"},
+    ])
+    assert paths == {"x%20y.md", "a%20b.md", "User Guide.md", "docs/My Notes.md"}

@@ -9,13 +9,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.arangodb import Connectors, PermissionModel
+from app.config.constants.arangodb import Connectors
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.services.graph_db.common.utils import (
     CONTAINER_INHERIT_MAX_DEPTH,
     ENTITY_CANDIDATE_SCAN_CAP,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.neo4j_walk_fake import WalkClient
 
 
 def _provider(rows: list[dict] | Exception | None = None) -> Neo4jProvider:
@@ -53,10 +54,8 @@ class TestGetEntityAccessContext:
         assert call.kwargs["parameters"] == {
             "user_id": "u1",
             "org_id": "org1",
-            "source_ids": [],
-            "exclude_app_ids": [],
+            p._KH_LISTS: {"source_ids": [], "exclude_app_ids": []},
             "kb_type": Connectors.KNOWLEDGE_BASE.value,
-            "app_level": PermissionModel.APP_LEVEL.value,
         }
         assert call.kwargs["txn_id"] == "txn-1"
 
@@ -64,14 +63,14 @@ class TestGetEntityAccessContext:
     async def test_excluded_apps_are_bound_and_filtered(self) -> None:
         p = _provider([])
         await p.get_entity_access_context("u1", "org1", exclude_app_ids=frozenset({"demo-1"}))
-        assert p.client.execute_query.call_args.kwargs["parameters"]["exclude_app_ids"] == ["demo-1"]
-        assert "NOT app.id IN $exclude_app_ids" in _queries(p)[0]
+        assert p.client.execute_query.call_args.kwargs["parameters"][p._KH_LISTS]["exclude_app_ids"] == ["demo-1"]
+        assert f"NOT app.id IN ${p._KH_LISTS}.exclude_app_ids" in _queries(p)[0]
 
     @pytest.mark.asyncio
     async def test_source_ids_are_bound(self) -> None:
         p = _provider([])
         await p.get_entity_access_context("u1", "org1", ["a1", "kb1"])
-        assert p.client.execute_query.call_args.kwargs["parameters"]["source_ids"] == ["a1", "kb1"]
+        assert p.client.execute_query.call_args.kwargs["parameters"][p._KH_LISTS]["source_ids"] == ["a1", "kb1"]
 
     @pytest.mark.asyncio
     async def test_query_applies_record_group_scoping(self) -> None:
@@ -85,7 +84,7 @@ class TestGetEntityAccessContext:
             f"INHERIT_PERMISSIONS*1..{CONTAINER_INHERIT_MAX_DEPTH}",
             # Records inherit too; the walk must not expand through them.
             # Whole path, not a slice: only this form prunes the expand.
-            "all(n IN nodes(p) WHERE n:RecordGroup)",
+            "all(n IN nodes(p) WHERE n:RecordGroup AND n.connectorId = seed.connectorId)",
             "{type: 'TEAM'}",
             "{type: 'ORG'}",
             "USER_APP_RELATION",
@@ -93,6 +92,8 @@ class TestGetEntityAccessContext:
             "child.orgId = $org_id",
             # A hidden KB is reachable only when source_ids names it.
             "coalesce(app.isHidden, false) = false",
+            "NOT (coalesce(a.permissionModel, '') = 'APP_LEVEL' AND coalesce(a.accessLimit, '') <> 'CREATOR')",
+            ".accessLimit}",
         ):
             assert fragment in query, fragment
 
@@ -101,7 +102,7 @@ class TestGetEntityAccessContext:
         p = _provider([])
         await p.get_entity_access_context("u1", "org1")
         query = _queries(p)[0]
-        assert "OPTIONAL MATCH (u)-[linked:AUTHENTICATED_AS]->(source_account:User)" in query
+        assert "OPTIONAL MATCH (u)-[linked:AUTHENTICATED_AS]->(source_account:User|SourceAccount)" in query
         assert "MATCH (app:App {id: principal.connectorId})" in query
         # USER, group/role and team seeds run per principal, pinned to its connector.
         assert query.count("WITH principal.user AS pu, principal.connectorId AS linked_connector") == 3
@@ -388,8 +389,11 @@ class TestMetadataFilterLabels:
     )
     async def test_filters_use_real_taxonomy_labels(self, method, args) -> None:
         p = _provider([])
+        if method == "_get_virtual_ids_for_connector":  # the filters sit in the statements that read each level
+            walk = WalkClient()
+            p.client.execute_query = walk.execute_query
         await getattr(p, method)(*args, _ALL_METADATA_FILTERS)
-        query = _queries(p)[0]
+        query = "\n".join(walk.queries) if method == "_get_virtual_ids_for_connector" else _queries(p)[0]
         for label in (
             ":Departments)",
             ":Categories)",
@@ -417,11 +421,12 @@ class TestFilterNodesWithPermissionRole:
         """The batch access check behind it raises one error for every failure,
         carrying the cause, so a caller can tell it from "no access"."""
         p = _provider(RuntimeError("neo4j down"))
-        with pytest.raises(PermissionVerificationUnavailableError, match="neo4j down") as raised:
+        with pytest.raises(PermissionVerificationUnavailableError) as raised:
             await p.filter_nodes_with_permission_role(
                 self._NODES, "uk1", "org1", raise_on_error=True
             )
         assert isinstance(raised.value.__cause__, RuntimeError)
+        assert str(raised.value.__cause__) == "neo4j down" and "neo4j down" not in str(raised.value)
 
     @pytest.mark.asyncio
     async def test_missing_client_raises_only_when_requested(self) -> None:

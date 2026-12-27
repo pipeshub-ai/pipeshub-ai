@@ -99,7 +99,7 @@ class TestArangoGetKnowledgeHubNodeAccess:
         arango.get_user_kb_permission = AsyncMock(return_value="WRITER")
         result = await arango.get_knowledge_hub_node_access("rec1", "user1", "org1", [])
         assert result["userRole"] == "WRITER"
-        arango.get_user_kb_permission.assert_awaited_once_with("kb1", "user1", transaction=None)
+        arango.get_user_kb_permission.assert_awaited_once_with("kb1", "user1", transaction=None, org_id="org1")
 
     @pytest.mark.asyncio
     async def test_denied_is_none_and_the_node_is_never_read(self, arango) -> None:

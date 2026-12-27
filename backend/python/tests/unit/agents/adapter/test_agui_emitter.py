@@ -207,6 +207,33 @@ class TestToolCallTranslation:
         assert starts[0]["approved"] is True
         assert "approved" not in starts[1]
 
+    async def test_a_call_allowed_after_its_start_is_named_by_its_own_event(self) -> None:
+        emitter, sink = _make_emitter()
+
+        await emitter.emit(_event(EventType.TOOL_CALL_ALLOWED, {"tool": "x", "tool_call_id": "call-1"}, run_context=_CHILD_CTX))
+
+        (call,) = sink.write.await_args_list
+        assert call.args[0]["event"] == "CUSTOM"
+        assert call.args[0]["data"] == {
+            "type": "CUSTOM", "name": "tool_call_allowed", "runId": _CHILD_CTX.run_id,
+            "value": {"toolCallId": "call-1", "toolCallName": "x"},
+        }
+
+    async def test_a_call_refused_for_lost_access_says_why_on_its_start(self) -> None:
+        """So the asker's card can say why the call they approved didn't run."""
+        emitter, sink = _make_emitter()
+
+        await emitter.emit(_event(EventType.TOOL_CALL_START, {
+            "tool": "x", "args": {}, "tool_call_id": "c1", "approval_answer": "allowed", "approval_reason": "access_lost",
+        }))
+        await emitter.emit(_event(EventType.TOOL_CALL_START, {
+            "tool": "y", "args": {}, "tool_call_id": "c2", "approval_reason": "made_up",
+        }))
+
+        starts = [c.args[0]["data"] for c in sink.write.await_args_list if c.args[0]["event"] == "TOOL_CALL_START"]
+        assert starts[0]["approvalReason"] == "access_lost"
+        assert "approvalReason" not in starts[1]
+
     async def test_tool_call_start_forwards_args_summary(self) -> None:
         emitter, sink = _make_emitter()
 
@@ -343,6 +370,34 @@ class TestTextMessageTranslation:
         await emitter.emit(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "late"}))
         sink.write.assert_not_awaited()
 
+    async def test_a_reply_discarded_after_it_ended_is_taken_back(self) -> None:
+        """A hook overruled the reply (`ask_in_text_recovery`): the message already ended, so only
+        the take-back frame goes out, once."""
+        emitter, sink = _make_emitter()
+
+        await emitter.emit(_event(EventType.TEXT_MESSAGE_START, {}))
+        message_id = sink.write.await_args.args[0]["data"]["messageId"]
+        await emitter.emit(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "Which report do you mean?"}))
+        await emitter.emit(_event(EventType.TEXT_MESSAGE_END, {"turn_index": 0}))
+        sink.write.reset_mock()
+        await emitter.emit(_event(EventType.TEXT_MESSAGE_END, {"turn_index": 0, "discarded": True}))
+        await emitter.emit(_event(EventType.TEXT_MESSAGE_END, {"turn_index": 0, "discarded": True}))
+
+        frames = [call.args[0]["data"] for call in sink.write.await_args_list]
+        assert [(f["type"], f["name"], f["value"]) for f in frames] == [
+            ("CUSTOM", MESSAGE_DISCARDED_EVENT_NAME, {"messageId": message_id}),
+        ]
+
+    async def test_an_end_with_no_open_message_and_no_discard_sends_nothing(self) -> None:
+        emitter, sink = _make_emitter()
+
+        await emitter.emit(_event(EventType.TEXT_MESSAGE_START, {}))
+        await emitter.emit(_event(EventType.TEXT_MESSAGE_END, {}))
+        sink.write.reset_mock()
+        await emitter.emit(_event(EventType.TEXT_MESSAGE_END, {}))
+
+        sink.write.assert_not_awaited()
+
 
 class TestReasoningTranslation:
     async def test_reasoning_lifecycle_wraps_with_start_and_end_markers(self) -> None:
@@ -362,6 +417,31 @@ class TestReasoningTranslation:
             "REASONING_END",
         ]
         assert frames[2]["data"]["delta"] == "thinking..."
+
+
+class TestSourcesReadSoFar:
+    """A run cut off before its answer: Node saves what it had read by then."""
+
+    async def _frames(self, read: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+        sink = MagicMock()
+        sink.write = AsyncMock(return_value=True)
+        emitter = AGUIEventEmitter(sink, thread_id="thread-1", read_so_far=lambda: read)
+        await emitter.emit(_event(EventType.TEXT_MESSAGE_START, {}))
+        await emitter.emit(_event(
+            EventType.TOOL_CALL_END, {"tool_call_id": "c1", "content": "cut short"}, run_context=_CHILD_CTX,
+        ))
+        return {call.args[0]["event"]: call.args[0]["data"] for call in sink.write.await_args_list}
+
+    async def test_a_service_agents_run_says_what_it_has_read(self) -> None:
+        read = {"recordIds": ["rec-d"], "complete": True, "asAgent": True}
+        frames = await self._frames(read)
+        assert frames["TEXT_MESSAGE_START"]["sourcesRead"] == read
+        assert frames["TOOL_CALL_RESULT"]["sourcesRead"] == read
+
+    async def test_any_other_run_says_nothing(self) -> None:
+        for read in (None, {"recordIds": ["rec-d"], "complete": True}):
+            frames = await self._frames(read)
+            assert all("sourcesRead" not in data for data in frames.values())
 
 
 class TestUnmappedEvents:

@@ -17,7 +17,7 @@ import {
   type WebSearchProviderMeta,
 } from '../../../workspace/web-search/types';
 import { SidebarCategoryRow } from './sidebar-category-row';
-import { TapAddButton, usePaletteTapAdd } from './sidebar-draggable-row';
+import { PALETTE_ROW_DISABLED_OPACITY, TapAddButton, usePaletteTapAdd } from './sidebar-draggable-row';
 import type { UseWebSearchConfigResult } from '../hooks/use-web-search-config';
 import type { AgentWebSearchAttachment } from '../types';
 import { filterPaletteGroup } from '../sidebar-utils';
@@ -69,14 +69,14 @@ export function AgentBuilderWebSearchSection({
 }: AgentBuilderWebSearchSectionProps) {
   const { t } = useTranslation();
   const { isOpen, toggle } = useSearchAwareExpanded(search.trim() !== '');
-  const expanded = isOpen('web-search', true);
+  const expanded = isOpen('web-search', false);
   const [configurePanel, setConfigurePanel] = useState<{
     provider: ConfigurableProvider;
     meta: WebSearchProviderMeta;
   } | null>(null);
 
   const isAdmin = useUserStore(selectIsAdmin);
-  const { configuredProviders, loading, reload } = config;
+  const { configuredProviders, loading, error, reload } = config;
 
   const providerMap = useMemo(() => {
     const map = new Map<string, ConfiguredWebSearchProvider>();
@@ -92,10 +92,10 @@ export function AgentBuilderWebSearchSection({
   const groupLabel = t('agentBuilder.webSearch');
   const shownProviders = filterPaletteGroup(search, [groupLabel], visibleProviders, (meta) => [
     meta.label,
-    meta.description,
+    t(meta.descriptionKey),
   ]);
 
-  const handleToggle = useCallback(() => toggle('web-search', true), [toggle]);
+  const handleToggle = useCallback(() => toggle('web-search', false), [toggle]);
 
   const handleConfigureClick = useCallback(
     (meta: WebSearchProviderMeta) => {
@@ -138,22 +138,27 @@ export function AgentBuilderWebSearchSection({
       <SidebarCategoryRow
         groupLabel={groupLabel}
         groupMaterialIcon="public"
-        groupMaterialIconColor="var(--blue-9)"
+        groupMaterialIconColor="var(--blue-11)"
         itemCount={shownProviders.length}
         isExpanded={expanded}
         onToggle={handleToggle}
         toolsetStatus={parentStatus}
       >
-        {loading ? (
+        {loading || shownProviders.length === 0 ? (
+          // A member sees only providers an admin has set up: say why the list is empty.
           <Text
+            as="p"
             size="1"
             style={{
               color: 'var(--slate-11)',
               padding: '4px 8px',
-              fontStyle: 'italic',
             }}
           >
-            {t('agentBuilder.webSearchLoading')}
+            {loading
+              ? t('agentBuilder.webSearchLoading')
+              : error
+                ? t('agentBuilder.webSearchLoadFailed')
+                : t('agentBuilder.webSearchNotSetUp')}
           </Text>
         ) : (
           shownProviders.map((meta) => {
@@ -258,16 +263,17 @@ function ProviderRow({
             e.dataTransfer.setData(k, v);
           });
         }}
+        // Height from `.agent-builder-draggable-row` (36px, 44px on phones), as every other palette row: an inline
+        // 32px here made these rows shorter and, on phones, smaller than a touch target.
         style={{
-          minHeight: 32,
-          borderRadius: 'var(--radius-1)',
+          borderRadius: 'var(--radius-2)',
           userSelect: 'none',
           cursor: dragBlocked
             ? isAttached
               ? 'default'
               : 'not-allowed'
             : 'grab',
-          opacity: dimmed ? 0.55 : 1,
+          opacity: dimmed ? PALETTE_ROW_DISABLED_OPACITY : 1,
         }}
         className={
           dragBlocked
@@ -332,7 +338,7 @@ function ProviderRow({
               <MaterialIcon
                 name="check_circle"
                 size={16}
-                color="var(--green-9)"
+                color="var(--green-11)"
               />
             </span>
           </Tooltip>
@@ -358,6 +364,7 @@ function ProviderRow({
               }
             >
               <IconButton
+                aria-label={isConfigured ? t('action.edit') : t('agentBuilder.configureShort')}
                 type="button"
                 size="1"
                 variant="ghost"

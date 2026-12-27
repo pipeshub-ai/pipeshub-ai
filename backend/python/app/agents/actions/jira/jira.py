@@ -9,26 +9,32 @@ from typing import TYPE_CHECKING, Any, Optional
 import httpx
 from pydantic import BaseModel, Field, model_validator
 
-from app.agents.actions.jira.attachments import JiraIssueAttachments
-from app.agents.actions.response_transformer import ResponseTransformer
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
-from app.agents.actions.util.attachment_delivery import attachment_display_parameter, has_text
+from app.agents.actions.jira.attachments import JiraIssueAttachments
+from app.agents.actions.response_transformer import ResponseTransformer
+from app.agents.actions.util.attachment_delivery import (
+    attachment_display_parameter,
+    has_text,
+)
 from app.agents.actions.util.attachments import attachment_record_ids_parameter
+from app.agents.actions.util.error_log import log_upstream_error
+from app.agents.actions.util.sign_in_rejected import note_sign_in_rejected
 from app.agents.actions.util.tool_summaries import (
     args_template,
     confirmation,
     entity_summary,
     list_summary,
 )
+from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
     OAuthScopeConfig,
 )
-from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
@@ -38,6 +44,9 @@ from app.sources.client.http.exception.exception import HttpStatusCode
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.jira.jira import JiraClient
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils import error_class
+from app.utils.error_class import error_text as _error_text
+from harness_core.effects.reconcile import current_effect_tag
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -150,7 +159,7 @@ class GetIssueInput(BaseModel):
 
 class SearchIssuesInput(BaseModel):
     """Schema for searching issues using JQL"""
-    jql: str = Field(description="JQL query with time filter")
+    jql: str = Field(description="JQL query")
     maxResults: Optional[int] = Field(default=50, description="Max results")
 
 
@@ -390,6 +399,7 @@ def _jira_error_message(status: int, reason: object, headers: dict[str, str]) ->
         wait = f"Wait {retry_after} seconds" if retry_after.isdigit() else "Wait a minute"
         return f"Jira is receiving too many requests right now. {wait} and try again."
     if status == HTTPStatus.UNAUTHORIZED:
+        note_sign_in_rejected()
         return f"Jira did not accept the saved sign-in.{said} {_RECONNECT_STEP}"
     if status == HTTPStatus.FORBIDDEN:
         return f"The signed-in Jira account is not allowed to do that.{said} Ask a Jira admin for access."
@@ -405,9 +415,15 @@ def _jira_error_message(status: int, reason: object, headers: dict[str, str]) ->
     return f"Jira rejected the request.{said} Correct it and try again."
 
 
-def _jira_failure(doing: str, error: Exception) -> tuple[bool, str]:
-    """A request that raised instead of answering: say so plainly, never relay the exception text."""
-    logger.error("Error %s: %s", doing, error)
+def _jira_failure(doing: str, error: Exception, /, **fields: object) -> tuple[bool, str]:
+    """A request that raised instead of answering: say so plainly, never relay the exception text.
+
+    Logged once, as ``jira.request_failed`` with ``operation=doing`` and the error class, and without the exception
+    text: a client error can quote the request it sent (a JQL, a user lookup, an issue's fields).
+    """
+    error_class.log_failure(
+        logger, "jira.request_failed", error, include_error_text=False, operation=doing, **fields,
+    )
     if isinstance(error, httpx.TransportError):
         message = f"Jira could not be reached while {doing}. Try again in a moment."
     else:
@@ -474,7 +490,7 @@ def _jira_comment_label(comment: dict[str, Any]) -> str:
 
 
 # Register JIRA toolset
-@ToolsetBuilder("Jira")\
+@ToolsetBuilder("Jira", provider=ToolProvider.CONNECTOR)\
     .in_group("Atlassian")\
     .with_description("JIRA integration for issue tracking, project management, and team collaboration")\
     .with_category(ToolsetCategory.APP)\
@@ -589,7 +605,7 @@ class Jira:
                     "data": data
                 })
             except Exception as e:
-                logger.error(f"Error parsing response: {e}")
+                logger.error(f"Error parsing response: {_error_text(e)}")
                 return True, json.dumps({
                     "message": success_message,
                     "data": {}
@@ -632,7 +648,7 @@ class Jira:
                     error_text = response.text() if hasattr(response, 'text') else str(response)
             except Exception as e:
                 # If parsing fails, fall back to text extraction
-                logger.debug(f"Error parsing error response: {e}")
+                logger.debug(f"Error parsing error response: {_error_text(e)}")
                 error_text = response.text() if hasattr(response, 'text') else str(response)
 
             headers = response.headers if isinstance(getattr(response, "headers", None), dict) else {}
@@ -647,7 +663,7 @@ class Jira:
             if guidance:
                 error_response["guidance"] = guidance
 
-            logger.error(f"HTTP error {response.status}: {error_text}")
+            log_upstream_error(logger, "jira", response.status, error_text, getattr(response, "headers", None))
             return False, json.dumps(error_response)
 
     def _get_error_guidance(self, status_code: int) -> Optional[str]:
@@ -805,11 +821,13 @@ class Jira:
                 maxResults=_USER_LOOKUP_LIMIT,
             )
             if response.status != HttpStatusCode.SUCCESS.value:
-                logger.warning("Jira user lookup for %r failed: HTTP %s", query, response.status)
+                # The query is what the agent asked for: a name or an email. Its length, never its text.
+                logger.warning("Jira user lookup failed: HTTP %s, query of %d characters", response.status, len(query))
                 return None, not_looked_up
             candidates = [u for u in (response.json() or []) if isinstance(u, dict) and u.get("accountId")]
         except Exception as e:
-            logger.warning("Jira user lookup for %r failed: %s", query, e)
+            # The class alone: a transport error's text can carry the request URL, query included.
+            logger.warning("Jira user lookup failed: %s, query of %d characters", type(e).__name__, len(query))
             return None, not_looked_up
 
         wanted = query.strip().casefold()
@@ -900,7 +918,7 @@ class Jira:
                     self._site_url = base_url.rstrip('/')
                     return self._site_url
         except Exception as e:
-            logger.warning("Could not get site URL: %s", e)
+            logger.warning("Could not get site URL: %s", _error_text(e))
 
         return None
 
@@ -968,7 +986,7 @@ class Jira:
                 return self._field_schema_cache
 
         except Exception as e:
-            logger.error(f"Error fetching field schema: {e}")
+            logger.error(f"Error fetching field schema: {_error_text(e)}")
             self._field_schema_cache = {}
             return self._field_schema_cache
 
@@ -1038,7 +1056,7 @@ class Jira:
                 if name.lower() == issue_type_name.lower():
                     issue_type_id = it.get("id")
         except Exception as e:
-            logger.warning(f"Error fetching issue types for {project_key}: {e}")
+            logger.warning(f"Error fetching issue types for {project_key}: {_error_text(e)}")
             return [], types_unreadable
 
         # Fuzzy fallback: LLM may pass an approximate name (e.g. "story" for "User Story").
@@ -1087,7 +1105,7 @@ class Jira:
                     maxResults=page_size,
                 )
             except Exception as e:
-                logger.error(f"createmeta fields error for {project_key}/{issue_type_name}: {e}")
+                logger.error(f"createmeta fields error for {project_key}/{issue_type_name}: {_error_text(e)}")
                 return [], fields_unreadable
 
             if response.status != HttpStatusCode.SUCCESS.value:
@@ -1440,7 +1458,7 @@ class Jira:
                     break
                 payload = page.json()
             except Exception as e:
-                logger.warning("Reading the next page of Jira issues failed: %s", e)
+                logger.warning("Reading the next page of Jira issues failed: %s", _error_text(e))
                 failure = "Jira could not be reached"
                 break
             page_issues = payload.get("issues") if isinstance(payload, dict) else None
@@ -1545,7 +1563,8 @@ class Jira:
         warning_msg = "; ".join(warnings) if warnings else None
 
         if fixed_jql != original_jql:
-            logger.info(f"JQL auto-fixed: '{original_jql}' -> '{fixed_jql}'")
+            # JQL is request text (names, emails, search terms): the number of fixes and the lengths, never the query.
+            logger.info("JQL auto-fixed: %d fix(es), %d -> %d characters", len(warnings), len(original_jql), len(fixed_jql))
 
         return fixed_jql, warning_msg
 
@@ -1554,7 +1573,7 @@ class Jira:
         short_description="Validate JIRA connection and provide diagnostics",
         description="Validate the JIRA connection by checking authentication status and returning diagnostics.",
         parameters=[],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="utility")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="utility"), Tag(key="effect", value="read")],
     )
     async def validate_connection(self) -> tuple[bool, str]:
         """Validate JIRA connection and provide diagnostics"""
@@ -1600,7 +1619,7 @@ class Jira:
             "Returns the accountId, displayName, and emailAddress of the user making the request."
         ),
         parameters=[],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_current_user(self) -> tuple[bool, str]:
         """Get the current authenticated JIRA user's details"""
@@ -1641,7 +1660,7 @@ class Jira:
         short_description="Convert plain text to Atlassian Document Format (ADF)",
         description="Convert plain text to Atlassian Document Format (ADF).",
         parameters=[ToolParameter(name="text", type=ParameterType.STRING, description="The text to convert to ADF", required=True)],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="utility")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="utility"), Tag(key="effect", value="read")],
     )
     async def convert_text_to_adf(self, text: str) -> tuple[bool, str]:
         """Convert plain text to Atlassian Document Format"""
@@ -1679,7 +1698,7 @@ class Jira:
             ToolParameter(name="project_key", type=ParameterType.STRING, description="The key of the Jira project", required=True),
             ToolParameter(name="issue_type_name", type=ParameterType.STRING, description="The name of the Jira issue type", required=True),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_create_issue_fields(
         self, project_key: str, issue_type_name: str
@@ -1798,6 +1817,19 @@ class Jira:
         except Exception as e:
             return _jira_failure("getting create issue fields", e)
 
+    async def find_effect_issue(self, effect: str) -> dict[str, str] | None:
+        """The issue a create labelled with ``effect``; a read only (JQL search, eventually consistent)."""
+        response = await self.client.search_and_reconsile_issues_using_jql_post(
+            jql=f'labels = "{effect}"', fields=["key"], maxResults=2
+        )
+        if response.status != HttpStatusCode.SUCCESS.value:
+            raise RuntimeError(f"jira search failed: HTTP {response.status}")
+        issues = (response.json() or {}).get("issues") or []
+        if not issues:
+            return None
+        found = issues[0]
+        return {"key": str(found.get("key", "")), "id": str(found.get("id", ""))}
+
     @tool(
         path="/tools/jira/create_issue",
         short_description="Create a new issue in JIRA.",
@@ -1835,7 +1867,7 @@ class Jira:
             attachment_record_ids_parameter(required=False),
             attachment_display_parameter(inline_note=_CLOUD_INLINE_NOTE),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template('Creating Jira issue in {project_key}: "{summary}"', "project_key", "summary"),
         result_summary=entity_summary(lambda e: f"Created {e.get('key', '?')}"),
     )
@@ -1911,6 +1943,11 @@ class Jira:
 
             if labels:
                 fields["labels"] = labels
+
+            effect = current_effect_tag()
+            if effect is not None:
+                # A reconcile finds the issue by this label if the create's answer is lost (P2.9).
+                fields["labels"] = [*(labels or []), effect]
 
             if components:
                 fields["components"] = [{"name": comp} for comp in components]
@@ -2058,7 +2095,7 @@ class Jira:
             attachment_record_ids_parameter(required=False),
             attachment_display_parameter(inline_note=_CLOUD_INLINE_NOTE),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Updating Jira issue {issue_key}", "issue_key"),
         result_summary=entity_summary(lambda e: f"Updated {e.get('key', '?')}"),
     )
@@ -2133,7 +2170,7 @@ class Jira:
                         existing.json().get("fields", {}).get("project", {}).get("key", "")
                     )
             except Exception as e:
-                logger.warning(f"Could not fetch issue {issue_key} for project key: {e}")
+                logger.warning(f"Could not fetch issue {issue_key} for project key: {_error_text(e)}")
 
             fields: dict[str, object] = {}
 
@@ -2188,7 +2225,7 @@ class Jira:
                                             break
                     except Exception as e:
                         logger.warning(
-                            f"Could not resolve issue type for update on {issue_key}: {e}"
+                            f"Could not resolve issue type for update on {issue_key}: {_error_text(e)}"
                         )
                 fields["issuetype"] = {"name": resolved_type}
 
@@ -2258,7 +2295,7 @@ class Jira:
                             )
                             logger.warning(f"Status transition '{status}' not found for {issue_key}: {reachable}")
                 except Exception as e:
-                    logger.warning(f"Could not get transitions for {issue_key}: {e}")
+                    logger.warning(f"Could not get transitions for {issue_key}: {_error_text(e)}")
 
             notes: list[str] = [status_problem] if status_problem else []
             if status_problem and not fields:
@@ -2368,7 +2405,7 @@ class Jira:
                 except Exception as e:
                     transition_success = False
                     transition_error = "Jira could not be reached; try the status change again in a moment"
-                    logger.warning(f"Exception during transition to '{status}' for {issue_key}: {e}")
+                    logger.warning(f"Exception during transition to '{status}' for {issue_key}: {_error_text(e)}")
             if transition and not transition_success and not fields:
                 return False, json.dumps({
                     "error": f"Nothing was changed: {issue_key} could not move to '{status}': {transition_error}.",
@@ -2418,7 +2455,7 @@ class Jira:
         short_description="Get all JIRA projects",
         description="Get all JIRA projects accessible by the current user.",
         parameters=[],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda args: "Fetching JIRA projects",
         result_summary=list_summary(("data",), _jira_project_label, "project"),
     )
@@ -2471,7 +2508,7 @@ class Jira:
         parameters=[
             ToolParameter(name="project_key", type=ParameterType.STRING, description="Project key (e.g., 'PA')", required=True),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching Jira project {project_key}", "project_key"),
         result_summary=entity_summary(_jira_project_label),
     )
@@ -2518,10 +2555,10 @@ class Jira:
         ),
         parameters=[
             ToolParameter(name="project_key", type=ParameterType.STRING, description="Project key (e.g., 'PA')", required=True),
-            ToolParameter(name="days", type=ParameterType.INTEGER, description="Days to look back (default 30)", required=False),
+            ToolParameter(name="days", type=ParameterType.INTEGER, description="Only issues updated in the last N days (default: no date limit)", required=False),
             ToolParameter(name="max_results", type=ParameterType.INTEGER, description="Max results to return (default 50)", required=False),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching issues from {project_key}", "project_key"),
         result_summary=list_summary("issues", _jira_issue_label, "issue"),
     )
@@ -2532,11 +2569,16 @@ class Jira:
         max_results: Optional[int] = None
     ) -> tuple[bool, str]:
         """Get issues from a project with configurable time range"""
+        if days is not None and days < 1:
+            return False, json.dumps({"error": (
+                f"days must be 1 or more (got {days}). Leave it out to get issues of any age."
+            )})
         try:
-            # Escape project key and add time filter to avoid unbounded query errors
+            # The project clause bounds the query; a date limit applies only when asked for,
+            # so older issues stay reachable.
             escaped_project_key = project_key.replace('"', '\\"')
-            time_filter = days or 30  # Default to 30 days if not specified
-            jql = f'project = "{escaped_project_key}" AND updated >= -{time_filter}d ORDER BY updated DESC'
+            time_clause = f" AND updated >= -{days}d" if days is not None else ""
+            jql = f'project = "{escaped_project_key}"{time_clause} ORDER BY updated DESC'
 
             # Use enhanced search endpoint (standard search has been removed - 410 Gone)
             response = await self.client.search_and_reconsile_issues_using_jql_post(
@@ -2613,7 +2655,7 @@ class Jira:
         parameters=[
             ToolParameter(name="issue_key", type=ParameterType.STRING, description="Issue key (e.g., 'PA-123')", required=True),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching Jira issue {issue_key}", "issue_key"),
         result_summary=entity_summary(lambda e: f"Fetched {_jira_issue_label(e)}"),
     )
@@ -2689,8 +2731,10 @@ class Jira:
             "- Use `assignee = currentUser()` for 'my tickets' or 'assigned to me'\n"
             "- Do NOT call search_users first - currentUser() auto-resolves\n"
             "\n"
-            "REQUIRED TIME FILTER (prevents unbounded query errors):\n"
-            "- Always include: `AND updated >= -30d` or `AND created >= -7d`\n"
+            "BOUNDED QUERY (prevents unbounded query errors):\n"
+            "- Always include at least one restriction, e.g. `project = \"PA\"`, `assignee = currentUser()` or a date\n"
+            "- Add a date filter (`updated >= -30d`) only when the user asks about a time span; "
+            "leave it out when searching past issues or history\n"
             "\n"
             "JQL SYNTAX RULES:\n"
             "- Unresolved issues: `resolution IS EMPTY` (not `resolution = Unresolved`)\n"
@@ -2698,15 +2742,15 @@ class Jira:
             "- Status values: `status = \"Open\"` with quotes\n"
             "\n"
             "EXAMPLES:\n"
-            "- `project = \"PA\" AND assignee = currentUser() AND resolution IS EMPTY AND updated >= -30d`\n"
+            "- `project = \"PA\" AND assignee = currentUser() AND resolution IS EMPTY`\n"
             "- `project = \"PA\" AND status = \"In Progress\" AND updated >= -7d`\n"
-            "- `reporter = currentUser() AND created >= -30d ORDER BY created DESC`"
+            "- `project = \"PA\" AND summary ~ \"timeout\" ORDER BY created DESC`"
         ),
         parameters=[
-            ToolParameter(name="jql", type=ParameterType.STRING, description="JQL query string with time filter", required=True),
+            ToolParameter(name="jql", type=ParameterType.STRING, description="JQL query string", required=True),
             ToolParameter(name="maxResults", type=ParameterType.INTEGER, description="Max results to return (default 50)", required=False),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template('Searching Jira issues: "{jql}"', "jql"),
         result_summary=list_summary("issues", _jira_issue_label, "issue"),
     )
@@ -2716,9 +2760,6 @@ class Jira:
             # Validate and fix JQL query
             fixed_jql, jql_warning = self._validate_and_fix_jql(jql)
 
-            if fixed_jql != jql:
-                logger.info(f"JQL query auto-corrected: '{jql}' -> '{fixed_jql}'")
-
             # Note: currentUser() is a native JQL function that Jira handles correctly.
             # We do NOT replace it with accountId as that can cause JQL syntax errors.
             # The enhanced search API properly recognizes currentUser() as a restriction.
@@ -2726,7 +2767,7 @@ class Jira:
             # Use the enhanced search endpoint (POST /rest/api/3/search/jql)
             # The standard search endpoint (/rest/api/3/search) has been removed (410 Gone)
             # Pass ["*all"] to get all fields; passing [] returns only IDs
-            logger.info(f"Calling Jira search API with JQL: {fixed_jql}")
+            logger.info("Calling Jira search API: JQL of %d characters", len(fixed_jql))
             response = await self.client.search_and_reconsile_issues_using_jql_post(
                 jql=fixed_jql,
                 maxResults=maxResults or 50,
@@ -2739,11 +2780,12 @@ class Jira:
                     data = response.json()
                     logger.info(f"Jira search API response data keys: {list(data.keys()) if isinstance(data, dict) else 'Not a dict'}")
                     logger.info(f"Jira search API response - total issues: {data.get('total', 'N/A') if isinstance(data, dict) else 'N/A'}")
-                    logger.debug(f"Jira search API full response: {json.dumps(data, indent=2)[:2000]}")  # First 2000 chars
                 except Exception as e:
+                    # Status and error class only: the response text is upstream content.
                     logger.error(
-                        f"Failed to parse successful response as JSON - Status: {response.status}, "
-                        f"Error: {e}, Response text: {response.text()[:500]}"
+                        "Failed to parse successful Jira search response as JSON - Status: %s, Error: %s",
+                        response.status,
+                        type(e).__name__,
                     )
                     return False, json.dumps({
                         "error": f"Failed to parse response: {str(e)}",
@@ -2798,7 +2840,7 @@ class Jira:
                     logger.info(f"Response cleaned successfully - issues count: {len(cleaned_data.get('issues', [])) if isinstance(cleaned_data, dict) else 'N/A'}")
                 except Exception as e:
                     logger.error(
-                        f"Failed to clean response data - Error: {e}, "
+                        f"Failed to clean response data - Error: {_error_text(e)}, "
                         f"Traceback: {traceback.format_exc()}, "
                         f"Raw data keys: {list(data.keys()) if isinstance(data, dict) else 'Not a dict'}"
                     )
@@ -2822,16 +2864,7 @@ class Jira:
                 logger.info(f"Returning success result - JSON length: {len(result_json)} chars")
                 return True, result_json
             else:
-                # Log detailed error information before handling
-                try:
-                    error_text = response.text()
-                except Exception:
-                    error_text = "Unable to extract error text"
-                logger.error(
-                    f"JIRA search_issues failed - Status: {response.status}, "
-                    f"JQL: {fixed_jql}, "
-                    f"Response: {error_text}"
-                )
+                # _handle_response logs the failure once, as atlassian.http_error.
                 # Include JQL information in error response
                 error_result = self._handle_response(
                     response,
@@ -2852,12 +2885,8 @@ class Jira:
                     # If parsing fails, return original error
                     return error_result
         except Exception as e:
-            logger.error(
-                f"Error searching issues - JQL: {jql}, "
-                f"Exception: {type(e).__name__}: {e}, "
-                f"Traceback: {traceback.format_exc()}"
-            )
-            error_response = json.loads(_jira_failure("searching issues", e)[1])
+            # Logged once by _jira_failure, without the JQL or the exception text; the JQL's length only.
+            error_response = json.loads(_jira_failure("searching issues", e, jql_chars=len(jql))[1])
             error_response["jql_query"] = jql
             return False, json.dumps(error_response)
 
@@ -2875,7 +2904,7 @@ class Jira:
             attachment_record_ids_parameter(required=False),
             attachment_display_parameter(inline_note=_CLOUD_INLINE_NOTE),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Adding comment to {issue_key}", "issue_key"),
         result_summary=confirmation("Comment added to {issue_key}", "issue_key"),
     )
@@ -2910,7 +2939,7 @@ class Jira:
             attachment_record_ids_parameter(required=True),
             attachment_display_parameter(inline_note=_CLOUD_INLINE_NOTE),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
         args_summary=args_template("Attaching files to {issue_key}", "issue_key"),
         result_summary=confirmation("Files attached to {issue_key}", "issue_key"),
     )
@@ -2983,7 +3012,7 @@ class Jira:
         parameters=[
             ToolParameter(name="issue_key", type=ParameterType.STRING, description="Issue key (e.g., 'PA-123')", required=True),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=args_template("Fetching comments for {issue_key}", "issue_key"),
         result_summary=list_summary("comments", _jira_comment_label, "comment"),
     )
@@ -3026,7 +3055,7 @@ class Jira:
             ToolParameter(name="query", type=ParameterType.STRING, description="Search query (name or email)", required=True),
             ToolParameter(name="max_results", type=ParameterType.INTEGER, description="Max results (default 20)", required=False),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
         args_summary=args_template('Searching Jira users: "{query}"', "query"),
         result_summary=list_summary(("data", "results"), _jira_user_label, "user"),
     )
@@ -3113,7 +3142,7 @@ class Jira:
         parameters=[
             ToolParameter(name="project_key", type=ParameterType.STRING, description="Project key (e.g., 'PA')", required=True),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_project_metadata(self, project_key: str) -> tuple[bool, str]:
         """Get project metadata"""

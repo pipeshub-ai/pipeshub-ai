@@ -9,7 +9,6 @@ import React, {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex } from '@radix-ui/themes';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { CONFIG_SECRET_PLACEHOLDER } from '@/lib/constants/config-secret-placeholder';
 import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
@@ -22,6 +21,8 @@ import { InputField } from './input-field';
 import { PasswordInputField } from './password-input-field';
 import { TextareaField } from './textarea-field';
 import { JitField } from './jit-field';
+import { XmlUploadField } from '../../../../../../ee/app/(main)/workspace/authentication/components/forms/xml-upload-field';
+import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
 
 // ============================================================
 // Public ref type
@@ -100,11 +101,14 @@ const ProviderConfigForm = forwardRef<ProviderConfigFormRef, ProviderConfigFormP
     useEffect(() => {
       setRevealed(false);
     }, [method]);
+    // The SAML settings hold no secret, so there is nothing to reveal.
     const canReveal =
       revealAvailable &&
+      method !== 'samlSso' &&
       Object.values(values).some((value) => value === CONFIG_SECRET_PLACEHOLDER);
 
     const handleReveal = async () => {
+      if (method === 'samlSso') return;
       const stillCurrent = beginReveal();
       setIsRevealing(true);
       try {
@@ -146,9 +150,7 @@ const ProviderConfigForm = forwardRef<ProviderConfigFormRef, ProviderConfigFormP
     // ── Loading state ─────────────────────────────────────
     if (isLoading) {
       return (
-        <Flex align="center" justify="center" style={{ padding: '32px 0' }}>
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.authentication.loadingConfig')} />
-        </Flex>
+        <FormFieldsSkeleton fields={4} label={t('workspace.authentication.loadingConfig')} />
       );
     }
 
@@ -214,6 +216,18 @@ const ProviderConfigForm = forwardRef<ProviderConfigFormRef, ProviderConfigFormP
                 providerName={field.providerName}
                 checked={Boolean(values.enableJit)}
                 onCheckedChange={(val) => setBool('enableJit', val)}
+              />
+            );
+          }
+
+          if (field.type === 'xml-upload') {
+            return (
+              <XmlUploadField
+                key={field.key}
+                field={field}
+                onPopulate={(parsed) => {
+                  setValues((prev) => ({ ...prev, ...parsed }));
+                }}
               />
             );
           }

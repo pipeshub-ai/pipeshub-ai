@@ -21,12 +21,14 @@ from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
     ToolDefinition,
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
 from app.sources.client.dropbox.dropbox_ import DropboxClient, to_plain
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.external.dropbox.dropbox_ import DropboxDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +135,7 @@ tools: List[ToolDefinition] = [
 
 
 # Register Dropbox toolset
-@ToolsetBuilder("Dropbox")\
+@ToolsetBuilder("Dropbox", provider=ToolProvider.CONNECTOR)\
     .in_group("Storage")\
     .with_description("Dropbox integration for file storage and management")\
     .with_category(ToolsetCategory.APP)\
@@ -206,14 +208,14 @@ class Dropbox:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"Dropbox shutdown encountered an issue: {exc}")
+            logger.warning(f"Dropbox shutdown encountered an issue: {error_text(exc)}")
 
     @tool(
         path="/tools/dropbox/get_account_info",
         short_description="Get current Dropbox account information",
         description="Get the current authenticated Dropbox account information.",
         parameters=[],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_account_info(self) -> Tuple[bool, str]:
         """Get current account information"""
@@ -230,7 +232,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error getting account info: {e}")
+            logger.error(f"Error getting account info: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -262,7 +264,7 @@ class Dropbox:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def list_folder(
         self,
@@ -295,7 +297,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error listing folder: {e}")
+            logger.error(f"Error listing folder: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -321,7 +323,7 @@ class Dropbox:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_metadata(
         self,
@@ -351,7 +353,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error getting metadata: {e}")
+            logger.error(f"Error getting metadata: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -365,7 +367,7 @@ class Dropbox:
                 description="Path of the file to download",
             ),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def download_file(self, path: str) -> Tuple[bool, str]:
         """Download a file from Dropbox"""
@@ -389,7 +391,7 @@ class Dropbox:
                 "truncated": truncated,
             })
         except Exception as e:
-            logger.error(f"Error downloading file: {e}")
+            logger.error(f"Error downloading file: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -414,7 +416,7 @@ class Dropbox:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     async def upload_file(
         self,
@@ -447,7 +449,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error uploading file: {e}")
+            logger.error(f"Error uploading file: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -461,7 +463,7 @@ class Dropbox:
                 description="Path of the file or folder to delete",
             ),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_file(self, path: str) -> Tuple[bool, str]:
         """Delete a file or folder from Dropbox"""
@@ -480,7 +482,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error deleting file: {e}")
+            logger.error(f"Error deleting file: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -494,7 +496,7 @@ class Dropbox:
                 description="Path where to create the folder",
             ),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     async def create_folder(self, path: str) -> Tuple[bool, str]:
         """Create a folder in Dropbox"""
@@ -513,7 +515,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error creating folder: {e}")
+            logger.error(f"Error creating folder: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -539,7 +541,7 @@ class Dropbox:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def search(
         self,
@@ -570,7 +572,7 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error searching: {e}")
+            logger.error(f"Error searching: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -586,7 +588,7 @@ class Dropbox:
                 description="Path of the file or folder",
             ),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def get_shared_link(
         self,
@@ -615,5 +617,5 @@ class Dropbox:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error getting shared link: {e}")
+            logger.error(f"Error getting shared link: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

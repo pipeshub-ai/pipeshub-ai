@@ -2,7 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { requestContextMiddleware } from '../../../src/libs/middlewares/request.context'
-import { injectRequestHeaders } from '../../../src/libs/context/request-context'
+import { currentChannel, getRequestContext, injectRequestHeaders } from '../../../src/libs/context/request-context'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -89,6 +89,26 @@ describe('Request Context Middleware', () => {
       expect(req.context.requestId).to.match(/^anon-[a-f0-9]{32}$/)
     })
 
+    it('sends the request id back in the X-Request-Id response header', () => {
+      const req = createMockRequest()
+      const res = createMockResponse()
+
+      requestContextMiddleware(req, res, createMockNext())
+
+      expect(res.setHeader.calledOnceWith('X-Request-Id', req.context.requestId)).to.be.true
+    })
+
+    it('sends back the id the caller chose, sanitised', () => {
+      const getStub = sinon.stub()
+      getStub.withArgs('X-Request-ID').returns('my-trace-42')
+      const req = createMockRequest({ get: getStub })
+      const res = createMockResponse()
+
+      requestContextMiddleware(req, res, createMockNext())
+
+      expect(res.setHeader.calledOnceWith('X-Request-Id', 'my-trace-42')).to.be.true
+    })
+
     it('should use existing X-Request-ID header if provided', () => {
       const getStub = sinon.stub()
       getStub.withArgs('user-agent').returns('test-agent')
@@ -105,6 +125,18 @@ describe('Request Context Middleware', () => {
       requestContextMiddleware(req, res, next)
 
       expect(req.context.requestId).to.equal('custom-request-id')
+    })
+
+    it('drops the user id from a hashed legacy id whole, before the length cap', () => {
+      const nano = 'V1StGXR8_Z5jdHi6B-myT'
+      const hashed = `sha256:${'a'.repeat(64)}-${nano}`
+      const getStub = createMockRequest().get
+      getStub.withArgs('X-Request-ID').returns(hashed)
+      const req = createMockRequest({ get: getStub })
+
+      requestContextMiddleware(req, createMockResponse(), createMockNext())
+
+      expect(req.context.requestId).to.equal(`web-${nano}`)
     })
 
     it('should sanitize a forged X-Request-ID before it reaches the context', () => {
@@ -298,6 +330,31 @@ describe('Request Context Middleware', () => {
       expect(req.context.meta.method).to.equal('POST')
       expect(req.context.meta.protocol).to.equal('https')
       expect(req.context.meta.originalUrl).to.equal('/api/v1/users?active=true')
+    })
+  })
+
+  describe('channels', () => {
+    const bound = (headers: Record<string, string>) => {
+      const get = sinon.stub()
+      for (const [k, v] of Object.entries(headers)) get.withArgs(k).returns(v)
+      const req = createMockRequest({ headers, get })
+      let seen: { client?: unknown; channel?: unknown } = {}
+      requestContextMiddleware(req, createMockResponse(), () => {
+        seen = { client: getRequestContext()?.client, channel: currentChannel() }
+      })
+      return seen
+    }
+
+    it('a passed-on channel (a Python callback during an SDK request) is logged, not counted as an SDK request', () => {
+      const seen = bound({ 'user-agent': 'python-httpx/0.27.0', 'x-pipeshub-origin-channel': 'sdk' })
+      expect(seen.client).to.deep.equal({ channel: 'api' })
+      expect(seen.channel).to.equal('sdk')
+    })
+
+    it('a caller cannot claim system, on either header', () => {
+      const seen = bound({ 'user-agent': 'curl/8', 'x-pipeshub-channel': 'system', 'x-pipeshub-origin-channel': 'system' })
+      expect(seen.client).to.deep.equal({ channel: 'api' })
+      expect(seen.channel).to.equal('api')
     })
   })
 

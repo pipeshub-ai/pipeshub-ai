@@ -30,7 +30,7 @@ MODIFIED_ALLOWED = {
     "import:from typing import TYPE_CHECKING, Dict, List, Optional, Tuple",  # TypeVar joined it
 }
 ADDED_ALLOWED = {
-    "T", "LANE_WORKER_ENV", "LANE_RASTER_INPROC_ENV", "_inproc_lock", "_raster_jobs", "_raster_jobs_lock",
+    "T", "LANE_WORKER_ENV", "LANE_RASTER_INPROC_ENV", "_raster_jobs", "_raster_jobs_lock",
     "_cancel_event", "cancel_on", "raster_jobs", "_lanes_active", "_lane_route", "_run_on_route",
 }
 

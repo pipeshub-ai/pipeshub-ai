@@ -1,6 +1,11 @@
 import { Kafka, Admin, ITopicConfig, ITopicMetadata } from 'kafkajs';
 import { KafkaConfig } from '../types/kafka.types';
-import { BrokerTopic, IMessageAdmin, TopicDefinition } from '../types/messaging.types';
+import {
+  BrokerTopic,
+  IdleGroupSweepResult,
+  IMessageAdmin,
+  TopicDefinition,
+} from '../types/messaging.types';
 import {
   ENV_KAFKA_TOPIC_PARTITIONS,
   KAFKA_ADMIN_CLIENT_ID,
@@ -27,6 +32,31 @@ import { parsePositiveIntSafe } from '../utils/env.utils';
  * partitions once, which is an operator's decision, not an upgrade's.
  */
 const DEFAULT_NEW_TOPIC_PARTITIONS = 32;
+
+/**
+ * New topics carry the broker's own time on each message. The indexing
+ * consumers read it to tell a message that only waited in the topic from a
+ * stale one. Kafka's default is the producer's time, which the writer chooses.
+ *
+ * A topic that exists keeps its setting: changing one is an operator's
+ * decision (docs/org-context.md, "Signature age").
+ */
+const NEW_TOPIC_CONFIG = [
+  { name: 'message.timestamp.type', value: 'LogAppendTime' },
+];
+
+/** What a managed broker answers when it does not let a client set a topic config. */
+const CONFIG_REFUSED = new Set(['INVALID_CONFIG', 'POLICY_VIOLATION']);
+
+/** Whether a caught value is that answer, alone or inside the aggregate error kafkajs throws for several topics. */
+function refusesTopicConfig(error: unknown): boolean {
+  const causes = (error as { errors?: unknown } | null | undefined)?.errors;
+  const errors: unknown[] = Array.isArray(causes) ? causes : [error];
+  return errors.some((e) => {
+    const type = (e as { type?: unknown } | null | undefined)?.type;
+    return typeof type === 'string' && CONFIG_REFUSED.has(type);
+  });
+}
 
 /** Message from a caught value, which is not necessarily an Error. */
 function errorMessage(error: unknown): string {
@@ -201,11 +231,28 @@ export class KafkaAdminService implements IMessageAdmin {
         replicationFactor: t.replicationFactor ?? 1,
       }));
 
-      const result = await this.admin.createTopics({
-        topics: topicConfigs,
-        waitForLeaders: true,
-        timeout: 30000,
-      });
+      const create = (
+        configEntries?: typeof NEW_TOPIC_CONFIG,
+      ): Promise<boolean> =>
+        this.admin.createTopics({
+          topics: topicConfigs.map((t) =>
+            configEntries ? { ...t, configEntries } : t,
+          ),
+          waitForLeaders: true,
+          timeout: 30000,
+        });
+
+      let result: boolean;
+      try {
+        result = await create(NEW_TOPIC_CONFIG);
+      } catch (error: unknown) {
+        if (!refusesTopicConfig(error)) throw error;
+        this.logger.warn(
+          'Kafka does not allow message.timestamp.type=LogAppendTime on new topics; creating them without it',
+          { topics: topicsToCreate.map((t) => t.topic) },
+        );
+        result = await create();
+      }
 
       if (result) {
         this.logger.info(
@@ -247,6 +294,11 @@ export class KafkaAdminService implements IMessageAdmin {
     } finally {
       await this.admin.disconnect();
     }
+  }
+
+  /** The broker removes a group itself once it is empty and its offsets expire (`offsets.retention.minutes`). */
+  removeIdleGroups(): Promise<IdleGroupSweepResult> {
+    return Promise.resolve({ removed: [], left: [] });
   }
 
   /**

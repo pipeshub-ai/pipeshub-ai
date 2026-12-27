@@ -14,17 +14,60 @@ import {
   ServiceUnavailableError,
 } from '../errors/http.errors';
 import type { ErrorMetadata } from '../errors/base.error';
+import { LockNotAvailable } from '../db/errors';
 
-export {
-  UniqueConstraintError,
-  ForeignKeyError,
-} from '../errors/database.errors';
+import { UniqueConstraintError } from '../errors/database.errors';
+
+export { UniqueConstraintError };
+export { ForeignKeyError } from '../errors/database.errors';
 export { ConflictError, NotFoundError } from '../errors/http.errors';
+
+/** Whether a unit of work ended because a row it needed stayed locked past the lock timeout; nothing of it was written. */
+export const isLockTimeout = (error: unknown): boolean =>
+  (error as { cause?: unknown } | null | undefined)?.cause instanceof
+  LockNotAvailable;
+
+/**
+ * A unique-key violation on an index that holds `field`: the MongoDB driver's own error, or the typed one a unit of
+ * work maps it to (`UniqueConstraintError`, whose metadata names the index's keys).
+ */
+export const isDuplicateKeyOn = (error: unknown, field: string): boolean => {
+  if (error instanceof UniqueConstraintError) {
+    const key = (error.metadata as { key?: unknown } | undefined)?.key;
+    return typeof key === 'string' && key.split(',').includes(field);
+  }
+  const e = error as {
+    code?: unknown;
+    keyPattern?: Record<string, unknown>;
+    message?: unknown;
+  } | null;
+  return (
+    e?.code === 11000 &&
+    (e.keyPattern?.[field] !== undefined || String(e.message).includes(field))
+  );
+};
 
 /** A guarded update found the row changed since it was read. */
 export class VersionConflictError extends DatabaseError {
   constructor(message: string, metadata?: ErrorMetadata) {
     super('VERSION_CONFLICT', message, 500, metadata);
+  }
+}
+
+/**
+ * A store filter named an identifier with something other than a string (or a
+ * `$in` of strings). A 400 that names the field only, never the value.
+ */
+export class InvalidIdFilterError extends DatabaseError {
+  constructor(field: string) {
+    super(
+      'INVALID_ID_FILTER',
+      `The ${field} given is not a valid identifier`,
+      400,
+      {
+        field,
+      },
+    );
   }
 }
 

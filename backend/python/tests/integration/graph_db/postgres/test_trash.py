@@ -5,6 +5,7 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_P
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 
 import pytest
@@ -13,6 +14,7 @@ from app.core import org_context
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed
 from app.services.graph_db.postgres.trash import TrashMixin
 from app.services.graph_db.push_claim import PushClaim, PushExpect, PushSet
+from tests.support import plan_gate
 
 from .pg_support import OrgBound, StandInProvider, new_org
 
@@ -135,6 +137,67 @@ async def test_the_trash_lists_one_row_per_batch_newest_first_and_counts_batches
     assert (await bound(pg_db).list_trashed_records("c1", p.org))["total"] == 0                                  # another org sees none of it
 
 
+async def test_the_trash_pages_by_keyset_through_tied_delete_times_and_its_count_stops_at_the_cap(pg_db) -> None:
+    p = bound(pg_db)
+    await p.batch_upsert_nodes([rec(p.org, f"k{i}") for i in range(7)], "records")
+    for i in range(7):
+        await trash(p, [f"k{i}"], f"bt{i}")
+    at = 1_790_000_000_000
+    await p.batch_update_nodes([{"id": f"k{i}", "deletedAtTimestamp": at if i < 3 else at - 1} for i in range(7)], "records")
+    whole = (await p.list_trashed_records("c1", p.org, limit=100))["items"]
+    keys = [(i["batchDeletedAt"], i["batchId"]) for i in whole]
+    assert keys == sorted(keys, reverse=True) and len(set(keys)) == 7 and keys[0] == (at, "bt2")
+
+    seen, after = [], None
+    while True:
+        page = await p.list_trashed_records("c1", p.org, limit=2, after=after)
+        seen += [i["record"]["id"] for i in page["items"]]
+        if len(page["items"]) < 2:
+            break
+        after = (page["items"][-1]["batchDeletedAt"], page["items"][-1]["batchId"])
+    assert seen == [i["record"]["id"] for i in whole]                                                            # no gap, no repeat at a tie
+    assert (await p.list_trashed_records("c1", p.org, after=(at - 1, "bt3")))["items"] == []
+    assert [i["record"]["id"] for i in (await p.list_trashed_records("c1", p.org, after=(at, "bt0"), skip=1, limit=1))["items"]] == ["k5"]
+    assert [(await p.list_trashed_records("c1", p.org, count_cap=cap))["total"] for cap in (0, 3, 6, 7, None)] == [1, 4, 7, 7, 7]
+    assert (await bound(pg_db).list_trashed_records("c1", p.org, after=(at + 1, "z")))["total"] == 0              # another org: none, cursor or not
+
+
+async def test_a_single_file_listing_reads_each_batch_size_once_not_once_per_trashed_record(pg_db, monkeypatch) -> None:
+    """40 single-file batches and one two-file batch: the single-file listing shows the 40. Each statement reads the org's trash (``tr``) a bounded number of times;
+    a batch's size looked up per trashed record read the whole trash again for each one (52 s for 11,000 one-file batches)."""
+    from app.core.db import uow
+    p = bound(pg_db)
+    ids = [f"s{i:02d}" for i in range(40)] + ["pa", "pb"]
+    await p.batch_upsert_nodes([rec(p.org, r) for r in ids], "records")
+    await p.batch_upsert_nodes([{"_key": f"f-{r}", "isFile": True, "mimeType": "text/plain", "orgId": p.org} for r in ids], "files")
+    await p.batch_create_edges([{"from_id": r, "from_collection": "records", "to_id": f"f-{r}", "to_collection": "files"} for r in ids], "isOfType")
+    for r in ids[:40]:
+        await trash(p, [r], f"bt-{r}")
+    await trash(p, ["pa", "pb"], "bt-pair")
+    loops: list[int] = []
+    real_fetch, real_fetchval = uow.Tx.fetch, uow.Tx.fetchval
+
+    async def explained(self: object, sql: str, args: tuple) -> None:
+        ran = await real_fetchval(self, "EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args)
+        plan = json.loads(ran) if isinstance(ran, str) else ran
+        loops.extend(n["Actual Loops"] for n in plan_gate.nodes(plan) if n["Node Type"] == "CTE Scan" and n.get("CTE Name") == "tr")
+
+    async def fetch(self: object, sql: str, *args: object) -> object:
+        if "pipeshub:graph.list_trashed_records */" in sql:
+            await explained(self, sql, args)
+        return await real_fetch(self, sql, *args)
+
+    async def fetchval(self: object, sql: str, *args: object) -> object:
+        if "pipeshub:graph.list_trashed_records_total */" in sql:
+            await explained(self, sql, args)
+        return await real_fetchval(self, sql, *args)
+    monkeypatch.setattr(uow.Tx, "fetch", fetch)
+    monkeypatch.setattr(uow.Tx, "fetchval", fetchval)
+    page = await p.list_trashed_records("c1", p.org, limit=3, single_file_batches_only=True)
+    assert page["total"] == 40 and len(page["items"]) == 3 and all(i["batchId"].startswith("bt-s") for i in page["items"])
+    assert loops and max(loops) <= 3, loops                 # at most once per row of the page (its batch size), never once per trashed record
+
+
 async def test_the_purge_takes_what_is_due_keeps_what_has_a_child_and_counts_failures(pg_db) -> None:
     p = bound(pg_db)
     await tree(p)
@@ -247,14 +310,18 @@ async def test_a_push_update_moves_a_record_only_while_it_holds_the_expected_rev
     assert await p.retag_push_record(key="k1", kb_id="kb1", org_id="other", expected_revision="r2", new_revision="r3") is False
 
 
+def not_found(record_id: str) -> dict:
+    """The one answer for an id that does not exist and for a record the person cannot reach."""
+    return {"success": False, "code": 404, "reason": f"Record not found: {record_id}"}
+
+
 async def test_reindex_refuses_a_missing_trashed_or_code_record_and_an_unknown_user(pg_db) -> None:
     p = bound(pg_db)
     await p.batch_upsert_nodes([rec(p.org, "gone", isDeleted=True), rec(p.org, "code", connectorName="GITHUB", recordType="CODE_FILE"),
                                 rec(p.org, "plain", origin="WEIRD")], "records")
-    assert (await p.reindex_single_record("nope", "u", p.org))["code"] == 404
-    assert (await p.reindex_single_record("gone", "u", p.org))["code"] == 400
-    assert (await p.reindex_single_record("code", "u", p.org))["code"] == 400
-    assert (await p.reindex_single_record("plain", "u", p.org))["code"] == 404                                   # no such user
+    assert (await p.reindex_single_record("nope", "u", p.org)) == not_found("nope")
+    for rid in ("gone", "code", "plain"):                                                                       # no such user: as for a missing record
+        assert await p.reindex_single_record(rid, "u", p.org) == not_found(rid)
 
 
 async def test_reindex_of_a_collection_record_needs_a_role_and_publishes_by_depth(pg_db) -> None:
@@ -264,10 +331,11 @@ async def test_reindex_of_a_collection_record_needs_a_role_and_publishes_by_dept
     await p.batch_create_edges([{"from_id": "k1", "from_collection": "records", "to_id": "kb1", "to_collection": "apps"}], "belongsTo")
     await p.batch_upsert_nodes([{"_key": "me", "userId": "ext-me", "orgId": p.org, "email": "me@x.io"}, {"_key": "other", "userId": "ext-other", "orgId": p.org}], "users")
     await p.batch_create_edges([{"from_id": "me", "from_collection": "users", "to_id": "kb1", "to_collection": "apps", "type": "USER", "role": "WRITER"}], "permission")
-    assert (await p.reindex_single_record("k1", "ext-other", p.org))["code"] == 403                              # a user with no role on the collection
+    assert (await p.reindex_single_record("k1", "ext-other", p.org)) == not_found("k1")                              # a user with no role on the collection
     one = await p.reindex_single_record("k1", "ext-me", p.org)
     assert one["success"] and one["userRole"] == "WRITER" and one["eventData"]["topic"] == "record-events" and one["eventData"]["eventType"] == "newRecord"
-    assert (await p.get_document("k1", "records"))["indexingStatus"] == "NOT_STARTED"                           # the terminal status is cleared for the consumer
+    # the provider leaves the status as it was: the route clears it once its own checks admit the reindex (test_reindex_admission.py)
+    assert (await p.get_document("k1", "records"))["indexingStatus"] == "COMPLETED"
     deep = await p.reindex_single_record("k1", "ext-me", p.org, depth=-1, status_filters=["FAILED"])
     assert deep["eventData"]["topic"] == "sync-events" and deep["eventData"]["payload"]["depth"] == 100 and deep["eventData"]["payload"]["statusFilters"] == ["FAILED"]
 
@@ -276,10 +344,8 @@ async def test_reindex_of_a_record_group_checks_the_group_the_connector_and_the_
     p = bound(pg_db)
     await p.batch_upsert_nodes([{"_key": "g1", "orgId": p.org, "connectorId": "c1", "connectorName": "GITHUB"}, {"_key": "g2", "orgId": p.org}], "recordGroups")
     await p.batch_upsert_nodes([{"_key": "me", "userId": "ext-me", "orgId": p.org}], "users")
-    assert (await p.reindex_record_group_records("nope", 0, "ext-me", p.org))["code"] == 404
-    assert (await p.reindex_record_group_records("g2", 0, "ext-me", p.org))["code"] == 400                       # no connector on the group
-    assert (await p.reindex_record_group_records("g1", 0, "ext-nobody", p.org))["code"] == 404
-    assert (await p.reindex_record_group_records("g1", 0, "ext-me", p.org))["code"] == 403                       # the user cannot reach the group
+    for gid, user in (("nope", "ext-me"), ("g1", "ext-me"), ("g2", "ext-me"), ("g1", "ext-nobody")):             # missing, out of reach (g2: without a connector), no such user
+        assert await p.reindex_record_group_records(gid, 0, user, p.org) == {"success": False, "code": 404, "reason": f"Record group not found: {gid}"}
 
 
 async def test_reindex_of_a_connector_record_goes_through_the_access_check_and_the_connector_state(pg_db) -> None:
@@ -293,8 +359,8 @@ async def test_reindex_of_a_connector_record_goes_through_the_access_check_and_t
     assert ok["success"] and ok["connector"] == "GITHUB" and ok["useBatchReindex"] is True and ok["userRole"] is None
     assert ok["eventData"]["topic"] == "sync-events" and ok["eventData"]["eventType"] == "github.reindex"
     assert ok["eventData"]["payload"] == {"orgId": p.org, "recordId": "open", "depth": 3, "connectorId": "c1", "connector": "github", "userKey": "me", "statusFilters": ["FAILED"]}
-    assert (await p.reindex_single_record("shut", "ext-me", p.org))["code"] == 403                                 # no grant on the record
-    assert (await p.reindex_single_record("open", "ext-nobody", p.org))["code"] == 403                             # a user with no path to it
+    assert (await p.reindex_single_record("shut", "ext-me", p.org)) == not_found("shut")                                 # no grant on the record
+    assert (await p.reindex_single_record("open", "ext-nobody", p.org)) == not_found("open")                             # a user with no path to it
     await p.batch_update_nodes([{"id": "c1", "isActive": False}], "apps")
     off = await p.reindex_single_record("open", "ext-me", p.org)
     assert off["code"] == 409 and "Git" in off["reason"]                                                          # the connector is disabled
@@ -304,7 +370,7 @@ async def test_a_purge_page_of_no_rows_is_empty_and_a_restore_of_the_wrong_batch
     p = bound(pg_db)
     await tree(p)
     await trash(p, ["m"], "bt1")
-    assert await p.get_purgeable_trashed_records(p.org, 10**12, limit=0) == {"records": [], "held": 0, "next": None}
+    assert await p.get_purgeable_trashed_records(p.org, 10**12, limit=0) == {"records": [], "held": 0, "liveHeld": [], "next": None}
     assert await p.restore_records([{"id": "m"}], None) == []                                   # the batch must match: None means a record with no batch
     assert await p.restore_records([{"id": "m"}, {"id": "m"}], "bt1") == ["m"]                  # an id named twice is restored once
 
@@ -333,6 +399,30 @@ async def test_reindex_of_a_record_group_returns_the_connector_for_the_caller_to
     assert (await p.reindex_record_group_records("g1", -5, "ext-me", p.org))["depth"] == 0                       # any other negative depth is direct records only
     await p.batch_update_nodes([{"id": "c1", "isActive": False}], "apps")
     assert (await p.reindex_record_group_records("g1", 0, "ext-me", p.org))["code"] == 409
+
+
+async def test_reindex_tells_the_state_of_a_record_only_to_a_user_who_may_open_it(pg_db) -> None:
+    p = bound(pg_db)
+    await kb(p)
+    await p.batch_upsert_nodes([{"_key": "c1", "orgId": p.org, "type": "CONNECTOR", "isActive": True, "name": "Git"}], "apps")
+    await p.batch_upsert_nodes([{"_key": "me", "userId": "ext-me", "orgId": p.org}, {"_key": "other", "userId": "ext-other", "orgId": p.org}], "users")
+    await p.batch_update_nodes([{"id": "k1", "origin": "UPLOAD", "connectorName": "KB", "isDeleted": True}], "records")
+    await p.batch_upsert_nodes([rec(p.org, "code", recordType="CODE_FILE"), rec(p.org, "odd", origin="WEIRD"), rec(p.org, "gone", isDeleted=True), rec(p.org, "live")], "records")
+    await p.batch_create_edges([{"from_id": "k1", "from_collection": "records", "to_id": "kb1", "to_collection": "apps"}], "belongsTo")
+    grants = [("kb1", "apps"), ("c1", "apps"), *((rid, "records") for rid in ("code", "odd", "gone", "live"))]
+    await p.batch_create_edges([{"from_id": "me", "from_collection": "users", "to_id": to, "to_collection": coll, "type": "USER", "role": "READER"}
+                                for to, coll in grants], "permission")
+
+    async def answer(rid: str, user: str) -> tuple[int, str]:
+        got = await p.reindex_single_record(rid, user, p.org)
+        return got["code"], got["reason"].replace(rid, "<id>")
+
+    assert await answer("k1", "ext-me") == (400, "Cannot reindex deleted record")
+    assert (await answer("code", "ext-me"))[0] == 400
+    assert await answer("odd", "ext-me") == (400, "Unsupported record origin: WEIRD")
+    assert await answer("odd", "ext-other") == await answer("nope", "ext-other")
+    assert await answer("code", "ext-other") == await answer("live", "ext-other")
+    assert await answer("gone", "ext-me") == await answer("live", "ext-other")                                   # nobody reaches a synced record in the trash
 
 
 async def test_moving_a_record_to_the_trash_changes_only_the_trash_fields(pg_db) -> None:

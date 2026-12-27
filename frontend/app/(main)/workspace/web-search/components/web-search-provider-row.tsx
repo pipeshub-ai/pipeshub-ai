@@ -49,7 +49,7 @@ export function WebSearchProviderRow({
   const renderBadge = () => {
     if (isDefault) {
       return (
-        <Badge color="blue" variant="soft" size="1">
+        <Badge color="gray" variant="soft" size="1">
           {t('workspace.webSearch.badges.default')}
         </Badge>
       );
@@ -62,7 +62,7 @@ export function WebSearchProviderRow({
       );
     }
     return (
-      <Badge color={isConfigured ? 'green' : 'orange'} variant="soft" size="1">
+      <Badge color={isConfigured ? 'green' : 'gray'} variant="soft" size="1">
         {isConfigured ? t('workspace.webSearch.badges.configured') : t('workspace.webSearch.badges.notConfigured')}
       </Badge>
     );
@@ -91,8 +91,8 @@ export function WebSearchProviderRow({
         align="center"
         justify="center"
         style={{
-          width: 'var(--space-9)',
-          height: 'var(--space-9)',
+          width: 36,
+          height: 36,
           borderRadius: 'var(--radius-2)',
           backgroundColor: 'var(--slate-3)',
           flexShrink: 0,
@@ -118,7 +118,7 @@ export function WebSearchProviderRow({
         <Text
           size="1"
           style={{
-            color: 'var(--slate-10)',
+            color: 'var(--slate-11)',
             display: 'block',
             marginTop: 2,
             fontWeight: 300,
@@ -127,7 +127,7 @@ export function WebSearchProviderRow({
             whiteSpace: 'nowrap',
           }}
         >
-          {meta.description}
+          {t(meta.descriptionKey)}
         </Text>
         {meta.warningKey && (
           <Flex align="start" gap="1" style={{ marginTop: 4 }}>
@@ -155,7 +155,7 @@ export function WebSearchProviderRow({
             disabled={setDefaultDisabled}
             style={{ cursor: setDefaultDisabled ? 'not-allowed' : 'pointer', gap: 4 }}
           >
-            <MaterialIcon name="star" size={14} color="var(--slate-10)" />
+            <MaterialIcon name="star" size={14} color="var(--slate-11)" />
             {isSettingDefault
               ? t('workspace.webSearch.actions.settingDefault')
               : t('workspace.webSearch.actions.setDefault')}
@@ -178,7 +178,7 @@ export function WebSearchProviderRow({
               <MaterialIcon
                 name={isConfigured ? 'edit' : 'settings'}
                 size={16}
-                color="var(--slate-10)"
+                color="var(--slate-11)"
               />
             </IconButton>
           </Tooltip>
@@ -197,7 +197,7 @@ export function WebSearchProviderRow({
               disabled={anyActionInProgress}
               style={{ cursor: anyActionInProgress ? 'not-allowed' : 'pointer' }}
             >
-              <MaterialIcon name="delete" size={16} color="var(--red-10)" />
+              <MaterialIcon name="delete" size={16} color="var(--red-11)" />
             </IconButton>
           </Tooltip>
         )}

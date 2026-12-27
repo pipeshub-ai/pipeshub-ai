@@ -82,7 +82,7 @@ async def test_editing_lays_the_form_over_the_saved_settings(checking_connector)
         await run_test_connection("PostgreSQL", request)
 
     validate.assert_awaited_once_with("c1", request)
-    config_service.get_config.assert_awaited_once_with("/services/connectors/c1/config")
+    config_service.get_config.assert_awaited_once_with("/services/connectors/c1/config", raise_on_error=True)
     auth, _logger = checking_connector.check_connection.await_args.args
     assert auth == {"host": "new.example.com", "password": "saved-pw", "database": "shop"}
 

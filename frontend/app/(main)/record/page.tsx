@@ -21,7 +21,8 @@ import { RecordViewShell } from './components/record-view-shell';
  *
  * Deep-link sub-paths such as `/record/<recordId>/preview` are treated as
  * aliases: the component redirects to the canonical form so the URL bar
- * always shows `/record/<recordId>`.
+ * always shows `/record/<recordId>`, keeping the query and the fragment
+ * (a citation link's `#blockIndex=N`, which opens the preview at that block).
  */
 function extractRecordIdFromPath(pathname: string | null): string {
   if (!pathname) return '';
@@ -45,7 +46,8 @@ function RecordPageContent() {
     if (/^\/record\/[^/?#]+\/.+/.test(pathname)) {
       const id = extractRecordIdFromPath(pathname);
       if (id) {
-        router.replace(`/record/${id}/`);
+        // The fragment is where a citation link says which block it cites (#blockIndex=N): keep it.
+        router.replace(`/record/${encodeURIComponent(id)}/${window.location.search}${window.location.hash}`);
       }
     }
   }, [pathname, router]);

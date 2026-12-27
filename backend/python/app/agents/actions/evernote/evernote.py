@@ -14,9 +14,14 @@ from app.connectors.core.registry.auth_builder import (
     OAuthScopeConfig,
 )
 from app.connectors.core.registry.connector_builder import CommonFields
-from app.connectors.core.registry.tool_builder import ToolsetBuilder, ToolsetCategory
+from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
+    ToolsetBuilder,
+    ToolsetCategory,
+)
 from app.sources.client.evernote.evernote import EvernoteClient, EvernoteResponse
 from app.sources.external.evernote.evernote import EvernoteDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +63,7 @@ def _thrift_types() -> tuple[Any, Any, Any, Any]:
 
 
 # Register Evernote toolset
-@ToolsetBuilder("Evernote")\
+@ToolsetBuilder("Evernote", provider=ToolProvider.CONNECTOR)\
     .in_group("Productivity")\
     .with_description("Evernote integration for note-taking and organization")\
     .with_category(ToolsetCategory.APP)\
@@ -124,7 +129,7 @@ class Evernote:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"Evernote shutdown encountered an issue: {exc}")
+            logger.warning(f"Evernote shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(self, response: EvernoteResponse, success_message: str) -> tuple[bool, str]:
         if response.success:
@@ -137,7 +142,7 @@ class Evernote:
         try:
             return self._handle_response(await self._call(coro), success_message)
         except Exception as e:
-            logger.error(f"Error {action}: {e}")
+            logger.error(f"Error {action}: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     async def _current(self, fetch: Coroutine[Any, Any, EvernoteResponse], field: str) -> str | None:
@@ -171,7 +176,7 @@ class Evernote:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     async def create_note(
         self,
@@ -205,7 +210,7 @@ class Evernote:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_note(
         self,
@@ -242,7 +247,7 @@ class Evernote:
             ToolParameter(name="notebook_guid", type=ParameterType.STRING, description="Move the note to this notebook", required=False),
             ToolParameter(name="tag_guids", type=ParameterType.ARRAY, description="Replace the note's tags with these", required=False),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="update")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="update"), Tag(key="effect", value="write")],
     )
     async def update_note(
         self,
@@ -259,7 +264,7 @@ class Evernote:
                     self.client.get_note(self._token(), note_guid, False, False, False, False), "title"
                 )
         except Exception as e:
-            logger.error(f"Error updating note: {e}")
+            logger.error(f"Error updating note: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
         Note, _, _, _ = _thrift_types()
         note = Note(
@@ -280,7 +285,7 @@ class Evernote:
         parameters=[
             ToolParameter(name="note_guid", type=ParameterType.STRING, description="The GUID of the note to delete (required)"),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_note(self, note_guid: str) -> tuple[bool, str]:
         return await self._run(
@@ -301,7 +306,7 @@ class Evernote:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     async def create_notebook(
         self,
@@ -324,7 +329,7 @@ class Evernote:
         parameters=[
             ToolParameter(name="notebook_guid", type=ParameterType.STRING, description="The GUID of the notebook (required)"),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_notebook(self, notebook_guid: str) -> tuple[bool, str]:
         return await self._run(
@@ -348,7 +353,7 @@ class Evernote:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="update")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="update"), Tag(key="effect", value="write")],
     )
     async def update_notebook(
         self,
@@ -362,7 +367,7 @@ class Evernote:
                 # updateNotebook requires the name, even when it is not changing.
                 name = await self._current(self.client.get_notebook(self._token(), notebook_guid), "name")
         except Exception as e:
-            logger.error(f"Error updating notebook: {e}")
+            logger.error(f"Error updating notebook: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
         _, Notebook, _, _ = _thrift_types()
         notebook = Notebook(guid=notebook_guid, name=name, stack=stack, defaultNotebook=default_notebook)
@@ -377,7 +382,7 @@ class Evernote:
         short_description="Get the default notebook",
         description="Get the Evernote notebook new notes go to by default.",
         parameters=[],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_default_notebook(self) -> tuple[bool, str]:
         return await self._run(
@@ -411,7 +416,7 @@ class Evernote:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="search"), Tag(key="effect", value="write")],
     )
     async def search_notes(
         self,
@@ -441,7 +446,7 @@ class Evernote:
         short_description="Get information about the authenticated user",
         description="Get information about the authenticated Evernote user.",
         parameters=[],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="write")],
     )
     async def get_user_info(self) -> tuple[bool, str]:
         return await self._run(

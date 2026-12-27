@@ -29,6 +29,7 @@ from typing import Optional
 from app.services.featureflag.interfaces.config import IConfigProvider
 from app.services.featureflag.provider.env import EnvFileProvider
 from app.services.featureflag.provider.etcd import EtcdProvider
+from app.utils.error_class import error_text
 
 DEFAULT_ENV_PATH = '../../../.env'
 
@@ -106,24 +107,39 @@ class FeatureFlagService:
             try:
                 await provider.refresh()
             except Exception as e:
-                logger.debug(f"Feature flag provider refresh failed: {e}")
+                logger.debug(f"Feature flag provider refresh failed: {error_text(e)}")
                 pass
             cls._instance = cls(provider)
             return cls._instance
 
-    def is_feature_enabled(self, flag_name: str, default: bool = False) -> bool:
+    def is_feature_enabled(self, flag_name: str, default: bool | None = None) -> bool:
         """
         Check if a feature flag is enabled
 
         Args:
             flag_name: Name of the feature flag (e.g., 'ENABLE_WORKFLOW_BUILDER')
-            default: Default value if flag is not found
+            default: Value when the flag is not stored; omitted, a Labs flag reads its release
+                default from ``platform_flag_default`` (the shared tables, then the flags this build
+                adds; Labs stores only what an admin changed, UX1) and a flag no table lists reads off
 
         Returns:
             bool: True if feature is enabled, False otherwise
         """
         value = self._provider.get_flag_value(flag_name)
-        return value if value is not None else default
+        if value is not None:
+            return value
+        if default is not None:
+            return default
+        from app.services.featureflag.platform_settings import platform_flag_default
+
+        try:
+            return platform_flag_default(flag_name)
+        except KeyError:
+            return False
+
+    def flags_known(self) -> bool:
+        """Whether the provider has read the flags from their source at least once."""
+        return self._provider.flags_known()
 
     async def refresh(self) -> None:
         """Refresh feature flags from the provider"""

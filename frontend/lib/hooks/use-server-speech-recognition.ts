@@ -3,11 +3,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { apiClient } from '@/lib/api';
+import { isRequestCancelledError, refusalMessage } from '@/lib/api/api-error';
 
 interface UseServerSpeechRecognitionOptions {
   /** Optional BCP-47 language tag, forwarded to the STT provider. */
   lang?: string;
-  onError?: (error: string) => void;
+  /**
+   * `error` is a short code (`'transcription-failed'`, `'audio-too-large'`, `'not-allowed'`, …).
+   * `refusal` is the server's words when the call met a refusal only an admin can lift.
+   * `cause` is what the failed request threw, for the caller to read the server's reason from.
+   */
+  onError?: (error: string, refusal?: string, cause?: unknown) => void;
 }
 
 interface UseServerSpeechRecognitionReturn {
@@ -273,9 +279,10 @@ export function useServerSpeechRecognition(
         }
       } catch (err) {
         setInterimTranscript('');
-        const message =
-          err instanceof Error ? err.message : 'Transcription failed';
-        onErrorRef.current?.(message);
+        // A request the client cancelled (sign-out, account switch) is not a failure to report.
+        if (isRequestCancelledError(err)) return;
+        // What the request threw goes along, so the caller can say the server's reason.
+        onErrorRef.current?.('transcription-failed', refusalMessage(err), err);
       }
     },
     [buildForm]

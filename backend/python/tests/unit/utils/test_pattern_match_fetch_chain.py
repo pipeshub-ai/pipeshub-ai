@@ -20,6 +20,7 @@ from app.utils.pattern_match import (
     render_pattern_match_hint,
     split_hint_entries,
 )
+from tests.support.record_access import InMemoryRecordAccess
 
 ORG, USER, RECORD_ID, VRID = "org-1", "user-1", "rec-bob", "vrid-shared"
 
@@ -40,18 +41,18 @@ def _graph_record(id_field: str, *, name: str = "Doc1") -> dict:
     }
 
 
-def _graph_provider(graph_record: dict) -> MagicMock:
+def _graph_provider(graph_record: dict, app_type: str = "Drive") -> MagicMock:
     graph = MagicMock()
     graph.config_service = MagicMock()
     graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers())
     # The shared VRID resolves to the record this user can read.
     graph.filter_accessible_virtual_record_ids = AsyncMock(return_value={VRID: RECORD_ID})
     graph.get_records_by_record_ids = AsyncMock(return_value=[graph_record])
-    graph.check_record_access_with_details = AsyncMock(return_value={"record": {"_key": RECORD_ID}})
-    graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key"})
-    graph.check_access = AsyncMock(return_value=AccessCheck(node_ids=frozenset({RECORD_ID})))
-    graph.get_document = AsyncMock(return_value=graph_record)
-    return graph
+    # The record, and its app (the link rule reads the app's type from the store).
+    graph.get_document = AsyncMock(side_effect=lambda *a, **k: {"type": app_type}
+                                   if k.get("collection", a[1] if len(a) > 1 else None) == "apps" else graph_record)
+    graph.access = InMemoryRecordAccess().readable(USER, ORG, RECORD_ID)
+    return graph.access.serve(graph)
 
 
 async def _merge(graph: MagicMock, **raw_fields) -> tuple[list[dict], dict]:
@@ -132,6 +133,7 @@ async def test_a_hit_named_on_one_line_fetches_by_the_id_it_shows(id_field: str)
 async def test_neo4j_shaped_hit_is_served_from_the_map_after_the_one_batch_access_check() -> None:
     graph = _graph_provider(_graph_record("id"))
     _entries, vr_map = await _merge(graph)
+    graph.access.asked_about.clear()
 
     blob_store = MagicMock()
     blob_store.config_service.get_config = AsyncMock(return_value={})
@@ -141,10 +143,10 @@ async def test_neo4j_shaped_hit_is_served_from_the_map_after_the_one_batch_acces
         )
 
     assert result["ok"] is True
-    graph.check_access.assert_awaited_once_with("user-key", ORG, node_ids={RECORD_ID})
-    graph.check_record_access_with_details.assert_not_awaited()
-    # The record is not read again; only its connector's name is looked up.
-    assert [c.args for c in graph.get_document.await_args_list] == [("conn-1", "apps")]
+    # One access check for the fetch (the map entry is checked too); its content still comes from the map.
+    assert graph.access.asked_about == [(USER, ORG, RECORD_ID)]
+    # The record is not read again; only its connector is looked up (its name, and its type for the link rule).
+    assert {c.args for c in graph.get_document.await_args_list} == {("conn-1", "apps")}
 
 
 async def test_a_hit_in_the_map_is_not_served_once_the_batch_check_refuses_it() -> None:
@@ -193,20 +195,25 @@ async def test_grep_hit_on_shared_mail_shows_the_viewers_gmail_link() -> None:
         **_graph_record("id", name="Hi"),
         "recordType": "MAIL",
         "connectorName": "GMAIL WORKSPACE",
+        "connectorId": "conn-mail",
         "webUrl": "https://mail.google.com/mail?authuser={user.email}#all/m1",
     }
-    graph = _graph_provider(mail)
+    graph = _graph_provider(mail, app_type="Gmail Workspace")
     graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key", "email": "viewer@acme.com"})
 
-    _entries, vr_map = await _merge(graph)
+    entries, vr_map = await _merge(graph)
 
     assert vr_map[VRID]["webUrl"] == "https://mail.google.com/mail?authuser=viewer@acme.com#all/m1"
+    assert "https://mail.google.com/mail?authuser=viewer@acme.com#all/m1" in render_pattern_match_hint(entries, vr_map), \
+        "the hint gives the viewer's own link, not the record page"
     assert mail["webUrl"].endswith("{user.email}#all/m1"), "the graph's own record must stay a template"
 
 
-async def test_grep_hits_without_a_placeholder_skip_the_user_lookup() -> None:
+async def test_grep_hits_without_a_placeholder_add_no_user_lookup_of_their_own() -> None:
     graph = _graph_provider(_graph_record("id"))
+    graph.get_user_by_user_id = AsyncMock(side_effect=graph.get_user_by_user_id)
 
     await _merge(graph)
 
-    graph.get_user_by_user_id.assert_not_awaited()
+    # The caller is resolved once for the access check; filling links needs no second lookup.
+    assert graph.get_user_by_user_id.await_count <= 1

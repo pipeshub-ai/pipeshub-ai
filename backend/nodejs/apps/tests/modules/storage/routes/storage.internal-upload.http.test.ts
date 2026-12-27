@@ -11,6 +11,7 @@ import { Container } from 'inversify'
 import { createStorageRouter } from '../../../../src/modules/storage/routes/storage.routes'
 import { StorageController } from '../../../../src/modules/storage/controllers/storage.controller'
 import { DocumentModel } from '../../../../src/modules/storage/schema/document.schema'
+import { recordOrgHarnessReader } from '../../../../src/modules/agent-harness/config'
 import {
   endpoint as ENDPOINTS_KEY,
   STORAGE_WRITE_FAILED_MESSAGE,
@@ -26,6 +27,7 @@ import { DefaultStorageConfig } from '../../../../src/modules/tokens_manager/ser
 import { FakeBackend } from '../../tokens_manager/routes/connectors-http-harness'
 import { FakeKeyValueStore } from '../../knowledge_base/routes/kb-http-harness'
 import { useInertWriteState } from '../../../support/inert-write-state'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 
 const JWT_SECRET = 'storage-http-test-jwt-secret'
 const SCOPED_JWT_SECRET = 'storage-http-test-scoped-secret'
@@ -46,13 +48,14 @@ describe('Storage internal upload over HTTP: the local disk path', () => {
   const upload = async (
     name = 'report.pdf',
     userId: string = USER_ID,
+    route = '/internal/upload',
   ): Promise<{ status: number; body: Record<string, unknown> }> => {
     const form = new FormData()
     form.append('file', new Blob(['%PDF-1.4 tiny'], { type: 'application/pdf' }), name)
     form.append('documentPath', `PipesHub/KnowledgeBase/private/${USER_ID}`)
     form.append('isVersionedFile', 'true')
     form.append('documentName', path.parse(name).name)
-    const res = await fetch(`${baseUrl}/internal/upload`, {
+    const res = await fetch(`${baseUrl}${route}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${scopedStorageServiceJwtGenerator(ORG_ID, SCOPED_JWT_SECRET, userId)}` },
       body: form,
@@ -88,6 +91,7 @@ describe('Storage internal upload over HTTP: the local disk path', () => {
     // so a test can tell which one a URL was built from.
     defaultEndpoint = backend.url
     const byName = backend.url.replace('127.0.0.1', 'localhost')
+    registerUpstreams({ nodejs: [defaultEndpoint, byName] })
 
     kv = new FakeKeyValueStore()
     kv.values.set(storageEtcdPaths, JSON.stringify({ storageType: 'local' }))
@@ -136,6 +140,7 @@ describe('Storage internal upload over HTTP: the local disk path', () => {
     // Other suites in this worker expect the controller's cache to start empty.
     kv.changed(storageEtcdPaths)
     sinon.restore()
+    registerUpstreams({})
     await new Promise<void>((resolve) => server.close(() => resolve()))
     await backend.stop()
     fs.rmSync(home, { recursive: true, force: true })
@@ -149,6 +154,21 @@ describe('Storage internal upload over HTTP: the local disk path', () => {
     expect((r.body.local as { url: string }).url).to.equal(`${backend.url.replace('127.0.0.1', 'localhost')}/api/v1/document/${id}/download`)
     expect(filesOnDisk().every((f) => f.includes(id))).to.equal(true)
     expect(filesOnDisk()).to.have.length(2)
+  })
+
+  it("holds a person's upload to the admin's limit, and PipesHub's own content and versions to a fixed one", async () => {
+    // Without the agent harness, whose own input cap would lift the route's. The file is 13 bytes.
+    recordOrgHarnessReader(null)
+    sinon.stub(StorageController.prototype, 'uploadSizeLimitBytes').resolves(10)
+
+    expect((await upload()).status).to.equal(413)
+    expect((await upload('report.pdf', USER_ID, '/internal/upload?content=other')).status).to.equal(413)
+    expect(documents.size).to.equal(0)
+
+    const own = await upload('report.pdf', USER_ID, '/internal/upload?content=own')
+    expect(own.status).to.equal(200)
+    const next = await upload('report.pdf', USER_ID, `/internal/${String(own.body._id)}/uploadNextVersion`)
+    expect(next.status).to.equal(200)
   })
 
   it('builds the download link from the configured default when the endpoints have no storage entry', async () => {
@@ -231,4 +251,58 @@ describe('Storage internal upload over HTTP: the local disk path', () => {
     expect(filesOnDisk()).to.have.length(4)
   })
 
+  // J26-N1, J26-N2 (WP-69): with the harness on, the worker stores a run's inputs here as workspace objects, so the
+  // route takes the larger of the platform's upload cap and the deployment's HARNESS_INPUT_MAX_MB (100 MiB by default).
+  // With it off the route keeps the platform's cap alone.
+  const harnessObject = async (bytes: number): Promise<number> => {
+    const form = new FormData()
+    form.append('file', new Blob([Buffer.alloc(bytes, 0x30)], { type: 'application/octet-stream' }), 'object.bin')
+    form.append('documentPath', 'attachments/agent-harness-object-0')
+    form.append('isVersionedFile', 'false')
+    form.append('documentName', 'object')
+    form.append('extension', 'bin')
+    const res = await fetch(`${baseUrl}/internal/upload`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${scopedStorageServiceJwtGenerator(ORG_ID, SCOPED_JWT_SECRET, USER_ID)}` },
+      body: form,
+    })
+    await res.text()
+    return res.status
+  }
+
+  const withEnv = async (vars: Record<string, string | undefined>, body: () => Promise<void>): Promise<void> => {
+    const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]))
+    const put = (values: Record<string, string | undefined>): void => {
+      for (const [k, v] of Object.entries(values)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+    }
+    put(vars)
+    try {
+      await body()
+    } finally {
+      put(saved)
+    }
+  }
+
+  it("J26-N1: a 40 MB run input is stored past the platform's 30 MB upload cap", async () => {
+    await withEnv({ AGENT_HARNESS_WORKER_ENABLED: 'true', HARNESS_INPUT_MAX_MB: undefined }, async () => {
+      expect(await harnessObject(40 * 1000 * 1000)).to.equal(200)
+    })
+  })
+
+  it('J26-N2: past both caps an upload is still refused, and nothing is stored', async () => {
+    await withEnv({ AGENT_HARNESS_WORKER_ENABLED: 'true', HARNESS_INPUT_MAX_MB: '20' }, async () => {
+      expect(await harnessObject(40 * 1000 * 1000)).to.not.equal(200)
+      expect(filesOnDisk()).to.have.length(0)
+    })
+  })
+
+  it("J26-N4: with the harness off the platform's 30 MB cap holds, and nothing is stored", async () => {
+    await withEnv({ AGENT_HARNESS_WORKER_ENABLED: 'false', HARNESS_INPUT_MAX_MB: undefined }, async () => {
+      expect(await harnessObject(40 * 1000 * 1000)).to.equal(413)
+      expect(filesOnDisk()).to.have.length(0)
+    })
+  })
 })

@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from app.agents.agent_loop.context import AgentContext
     from app.services.artifact_registry import ArtifactMetadata
 
+from app.agents.agent_loop.artifact_provenance import note_listed_files
 from app.models.entities import ArtifactVisibility
 from app.utils.citations import rewrite_request_refs
 
@@ -83,9 +84,11 @@ def artifact_context_reminder(context: "AgentContext") -> "Middleware[TurnContex
             # standalone `code_*.py` list entry it can't show the user
             # anyway. `list_artifacts()` (the tool) is unaffected — it
             # still returns everything, unfiltered.
+            # In a run others read, only the files every member may open and those the request picked
+            # (`told_files`): a file the reminder names is a parent of the answer.
             artifacts = await registry.list_for_conversation(
                 actor=actor, conversation_id=context.conversation_id, limit=_MAX_ARTIFACTS_IN_REMINDER,
-                visibility_filter=ArtifactVisibility.VISIBLE,
+                visibility_filter=ArtifactVisibility.VISIBLE, told=context.told_files,
             )
         except Exception:
             logger.warning(
@@ -97,6 +100,7 @@ def artifact_context_reminder(context: "AgentContext") -> "Middleware[TurnContex
         if artifacts:
             conv_meta = _extract_conversation_metadata(context.previous_conversations)
             ctx.scope.run.goal.constraints.append(_build_reminder(artifacts, conv_meta))
+            note_listed_files(context.tool_state, artifacts)
 
         await next_fn()
 

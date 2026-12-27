@@ -10,6 +10,9 @@ import {
 } from '../../../libs/errors/reader-friendly';
 import { generateFetchConfigAuthToken } from '../utils/generateAuthToken';
 
+/** A read that is never answered must end: callers can be holding the turn of a sign-in change. */
+export const CONFIG_READ_TIMEOUT_MS = 10_000;
+
 interface ConfigManagerResponse {
   statusCode: number;
   data: any;
@@ -19,6 +22,8 @@ export const GOOGLE_AUTH_CONFIG_PATH =
   'api/v1/configurationManager/internal/authConfig/google';
 export const MICROSOFT_AUTH_CONFIG_PATH =
   'api/v1/configurationManager/internal/authConfig/microsoft';
+export const SSO_AUTH_CONFIG_PATH =
+  'api/v1/configurationManager/internal/authConfig/sso';
 
 @injectable()
 export class ConfigurationManagerService {
@@ -38,6 +43,7 @@ export class ConfigurationManagerService {
           Authorization: `Bearer ${await generateFetchConfigAuthToken(user, scopedJwtSecret)}`,
           'Content-Type': 'application/json',
         },
+        timeout: CONFIG_READ_TIMEOUT_MS,
       };
 
       const response = await axios(config);

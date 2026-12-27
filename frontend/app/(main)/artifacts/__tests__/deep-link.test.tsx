@@ -99,12 +99,45 @@ describe('notification deep link', () => {
     expect(router.replace).not.toHaveBeenCalledWith('/artifacts/?tab=mine', { scroll: false });
   });
 
-  it('says so when the artifact is no longer shared', async () => {
+  it("a failure of our own is not 'no longer available': it could not open it, in generic words", async () => {
     api.get.mockRejectedValue(new Error('404'));
+    search.params = new URLSearchParams('tab=shared&artifactId=a9');
+    render(<ArtifactsPage />);
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Couldn't open this artifact", expect.objectContaining({ showCloseButton: true })),
+    );
+    expect(toastError).not.toHaveBeenCalledWith('This artifact is no longer available');
+    expect(toastError.mock.calls[0][1].description).not.toMatch(/404/);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([404, 410])('a %i from the server reads as gone', async (statusCode) => {
+    api.get.mockRejectedValue({ type: 'NOT_FOUND', statusCode, message: 'Artifact not found' });
     search.params = new URLSearchParams('tab=shared&artifactId=gone');
     render(<ArtifactsPage />);
 
     await waitFor(() => expect(toastError).toHaveBeenCalledWith('This artifact is no longer available'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it("a refusal is not 'no longer available': it says it could not open it and why", async () => {
+    api.get.mockRejectedValue({
+      type: 'AUTHORIZATION_ERROR',
+      statusCode: 403,
+      message: 'Your role cannot open artifacts shared from another team',
+      requestId: 'req-5',
+    });
+    search.params = new URLSearchParams('tab=shared&artifactId=a9');
+    render(<ArtifactsPage />);
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Couldn't open this artifact", {
+        description: 'Your role cannot open artifacts shared from another team. Reference: req-5',
+        showCloseButton: true,
+      }),
+    );
+    expect(toastError).not.toHaveBeenCalledWith('This artifact is no longer available');
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

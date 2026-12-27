@@ -2,7 +2,8 @@
 
 import React, { createContext, useContext, useId } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text } from '@radix-ui/themes';
+import { Flex, Select, Text, TextArea, TextField } from '@radix-ui/themes';
+import { SecretTextField, type SecretTextFieldProps } from '@/app/components/ui/secret-text-field';
 
 // ========================================
 // Types
@@ -19,14 +20,17 @@ interface FormFieldProps {
   description?: string;
   /** Error message displayed below the field */
   error?: string;
-  /** Field content */
-  children: React.ReactNode;
+  /** Field content; a function gets the control ids, for a control that is not one of the FormField* wrappers */
+  children: React.ReactNode | ((control: FormFieldControlIds) => React.ReactNode);
 }
 
 /** Ids a control inside {@link FormField} sets so the label, help and error describe it. */
 export interface FormFieldControlIds {
   id: string;
   'aria-describedby'?: string;
+  /** Set while the field shows an error, so assistive tech announces it with the control. */
+  'aria-invalid'?: true;
+  'aria-required'?: true;
 }
 
 const FormFieldControlContext = createContext<FormFieldControlIds | null>(null);
@@ -34,6 +38,24 @@ const FormFieldControlContext = createContext<FormFieldControlIds | null>(null);
 /** Spread on the input (or Select trigger) inside a FormField; empty outside one. */
 export function useFormFieldControl(): FormFieldControlIds | Record<string, never> {
   return useContext(FormFieldControlContext) ?? {};
+}
+
+/** A text field inside a FormField, labelled by it and described by its help and error. */
+export function FormFieldTextField(props: React.ComponentProps<typeof TextField.Root>) {
+  const control = useFormFieldControl();
+  return <TextField.Root {...control} {...props} />;
+}
+
+/** A text area inside a FormField, labelled by it and described by its help and error. */
+export function FormFieldTextArea(props: React.ComponentProps<typeof TextArea>) {
+  const control = useFormFieldControl();
+  return <TextArea {...control} {...props} />;
+}
+
+/** A Select trigger inside a FormField, labelled by it and described by its help and error. */
+export function FormFieldSelectTrigger(props: React.ComponentProps<typeof Select.Trigger>) {
+  const control = useFormFieldControl();
+  return <Select.Trigger {...control} {...props} />;
 }
 
 /** True when a label (often a backend display name) already says "(optional)", in English or `suffix`. */
@@ -59,7 +81,12 @@ export function FormField({
   const helpId = `${id}-help`;
   const errorId = `${id}-error`;
   const describedBy = [description ? helpId : null, error ? errorId : null].filter(Boolean).join(' ');
-  const control: FormFieldControlIds = { id, 'aria-describedby': describedBy || undefined };
+  const control: FormFieldControlIds = {
+    id,
+    'aria-describedby': describedBy || undefined,
+    ...(error ? { 'aria-invalid': true as const } : {}),
+    ...(required && !optional ? { 'aria-required': true as const } : {}),
+  };
 
   return (
     <Flex direction="column" gap="1">
@@ -79,16 +106,18 @@ export function FormField({
           <Text
             size="1"
             weight="regular"
-            style={{ color: 'var(--slate-9)', marginLeft: 'var(--space-1)' }}
+            style={{ color: 'var(--slate-11)', marginLeft: 'var(--space-1)' }}
             as="span"
           >
             {t('form.optional')}
           </Text>
         )}
       </Text>
-      <FormFieldControlContext.Provider value={control}>{children}</FormFieldControlContext.Provider>
+      <FormFieldControlContext.Provider value={control}>
+        {typeof children === 'function' ? children(control) : children}
+      </FormFieldControlContext.Provider>
       {description && (
-        <Text id={helpId} size="1" style={{ color: 'var(--gray-10)', marginTop: 2 }}>
+        <Text id={helpId} size="1" style={{ color: 'var(--gray-11)', marginTop: 2 }}>
           {description}
         </Text>
       )}
@@ -99,6 +128,27 @@ export function FormField({
       )}
     </Flex>
   );
+}
+
+/**
+ * Radix inputs that take their id, description and invalid state from the
+ * surrounding `FormField`: its label names the control, its error line
+ * describes it, and the field turns red while there is an error.
+ */
+export function LabeledTextField(props: React.ComponentProps<typeof TextField.Root>) {
+  const control = useFormFieldControl();
+  return <TextField.Root color={control['aria-invalid'] ? 'red' : undefined} {...control} {...props} />;
+}
+
+export function LabeledTextArea(props: React.ComponentProps<typeof TextArea>) {
+  const control = useFormFieldControl();
+  return <TextArea color={control['aria-invalid'] ? 'red' : undefined} {...control} {...props} />;
+}
+
+/** A secret (an API key, a client secret) that browsers and password managers leave alone: see `SecretTextField`. */
+export function LabeledSecretTextField(props: SecretTextFieldProps) {
+  const control = useFormFieldControl();
+  return <SecretTextField color={control['aria-invalid'] ? 'red' : undefined} {...control} {...props} />;
 }
 
 export type { FormFieldProps };

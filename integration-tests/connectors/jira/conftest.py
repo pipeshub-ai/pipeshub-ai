@@ -54,6 +54,12 @@ from connectors.jira.jira_test_utils import (  # type: ignore[import-not-found]
     sweep_stale_jira_artifacts,
 )
 
+from connectors.jira.jira_sim_world import (  # noqa: F401 - fixtures of the jira_sim suite
+    jira_sim,
+    jira_sim_people,
+    jira_sim_world,
+)
+
 logger = logging.getLogger("jira-conftest")
 
 

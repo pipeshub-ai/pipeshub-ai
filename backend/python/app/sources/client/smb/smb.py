@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import ipaddress
 import stat
 import threading
@@ -23,6 +24,7 @@ from app.sources.client.smb.errors import describe, is_sign_in_refusal, nt_statu
 from app.sources.client.smb.share_enum import enumerate_shares
 from app.utils.url_fetcher import (
     HostCheckError,
+    announce_refused,
     check_addresses,
     literal_ip,
     public_address_refusal,
@@ -130,7 +132,9 @@ def dial_address(server: str, *, public_only: bool = False) -> str:
         a.ipv4_mapped if isinstance(a, ipaddress.IPv6Address) and a.ipv4_mapped is not None else a
         for a in addresses
     ]
-    if any(a.is_loopback or a.is_unspecified or a.is_multicast for a in plain):
+    refused = next((a for a in plain if a.is_loopback or a.is_unspecified or a.is_multicast), None)
+    if refused is not None:
+        announce_refused(refused)
         raise NetworkShareAuthError(refusal or (
             f"The SMB server address {server} is not allowed: loopback, link-local and multicast "
             "addresses cannot be used."
@@ -311,6 +315,8 @@ class SmbClient(IClient):
         except Exception as exc:
             if is_sign_in_refusal(exc):
                 raise NetworkShareAuthError(self._describe(exc)) from exc
+            if nt_status(exc) == STATUS_ACCESS_DENIED:
+                raise AccessDeniedError(share, path, str(exc)) from exc
             message = str(exc).lower()
             if "not found" in message or "no such" in message:
                 return None
@@ -335,11 +341,23 @@ class SmbClient(IClient):
             self.register()
             smbclient = self._smbclient()
             target = unc(self.host, share, path)
-            # The default share mode for "rb" is read-only, so two overlapping
-            # previews of one file fail with STATUS_SHARING_VIOLATION.
-            return smbclient.open_file(
-                target, mode="rb", buffering=0, share_access="rwd", **self._kwargs()
-            )
+            try:
+                # The default share mode for "rb" is read-only, so two overlapping
+                # previews of one file fail with STATUS_SHARING_VIOLATION.
+                return smbclient.open_file(
+                    target, mode="rb", buffering=0, share_access="rwd", **self._kwargs()
+                )
+            except Exception as exc:
+                # Listing a folder takes less than reading its files, so a file the walk found
+                # may still be refused here. smbclient also reconnects a dropped session here.
+                if is_sign_in_refusal(exc):
+                    raise NetworkShareAuthError(self._describe(exc)) from exc
+                if nt_status(exc) == STATUS_ACCESS_DENIED:
+                    raise AccessDeniedError(share, path, str(exc)) from exc
+                # errno, not the message: the message names the file.
+                if getattr(exc, "errno", None) == errno.ENOENT:
+                    raise FileNotFoundError(target) from exc
+                raise
 
     def list_shares(self) -> list[ShareInfo]:
         with self._io_lock:

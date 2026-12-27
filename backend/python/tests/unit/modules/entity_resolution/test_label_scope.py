@@ -118,7 +118,7 @@ class ScopedGraph(FakeGraph):
             )
         return out
 
-    async def get_knowledge_hub_access_v3(self, user_key, org_id) -> dict:
+    async def get_knowledge_hub_access_v3(self, user_key, org_id, *, transaction=None, timeout=None) -> dict:
         return {"grantee_ids": [user_key], "gated_app_ids": [CONNECTOR], "by_connector": {CONNECTOR: []}}
 
     async def check_access(self, user_key, org_id, *, node_ids=(), access=None, **_kwargs) -> AccessCheck:

@@ -1,8 +1,10 @@
 """Tests for app.connectors.core.registry.connector_registry."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
 
 import pytest
+from fastapi import HTTPException
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.connectors.core.registry.connector_builder import ConnectorScope
@@ -14,7 +16,6 @@ from app.connectors.core.registry.connector_registry import (
 )
 from app.models.entities import RecordType
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -24,6 +25,8 @@ def _make_container():
     """Build a minimal mock ConnectorAppContainer."""
     container = MagicMock()
     container.logger.return_value = MagicMock()
+    # A licence is in force.
+    container.config_service.return_value.get_config = AsyncMock(return_value={"allowed": True})
     return container
 
 
@@ -55,8 +58,10 @@ def _make_connector_class(
 
 
 def _make_graph_provider():
-    """Create an AsyncMock graph provider."""
-    return AsyncMock()
+    """Create an AsyncMock graph provider with one org."""
+    gp = AsyncMock()
+    gp.get_all_orgs.return_value = [{"_key": "org-1"}]
+    return gp
 
 
 # ===========================================================================
@@ -707,8 +712,8 @@ class TestGetConnectorInstanceFromDb:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_exception_returns_none(self):
-        """Returns None on DB error."""
+    async def test_a_failed_read_is_a_503(self):
+        """A failed read is not a missing connector."""
         registry, container = _make_registry()
         gp = _make_graph_provider()
         gp.get_document.side_effect = RuntimeError("db down")
@@ -717,9 +722,11 @@ class TestGetConnectorInstanceFromDb:
         mock_data_store.graph_provider = gp
         container.data_store = AsyncMock(return_value=mock_data_store)
 
-        result = await registry._get_connector_instance_from_db("c1")
+        with pytest.raises(HTTPException) as caught:
+            await registry._get_connector_instance_from_db("c1")
 
-        assert result is None
+        assert caught.value.status_code == 503
+        gp.get_document.assert_awaited_once_with("c1", registry._collection_name, raise_on_error=True)
 
 
 # ===========================================================================
@@ -1176,6 +1183,25 @@ class TestGetAllConnectorInstances:
         assert result["pagination"]["totalCount"] == 1
 
     @pytest.mark.asyncio
+    async def test_a_page_or_search_the_database_cannot_take(self) -> None:
+        """A huge page number is a page past the end; the zero character is left out of the search."""
+        registry, container = _make_registry()
+        gp = _make_graph_provider()
+        gp.get_filtered_connector_instances.return_value = ([], 0)
+        mock_data_store = MagicMock()
+        mock_data_store.graph_provider = gp
+        container.data_store = AsyncMock(return_value=mock_data_store)
+
+        result = await registry.get_all_connector_instances(
+            "user-1", "org-1", is_admin=False, page=99999999999999999999, limit=200, search="ji\x00ra",
+        )
+
+        assert result["connectors"] == []
+        sent = gp.get_filtered_connector_instances.await_args.kwargs
+        assert sent["search"] == "jira"
+        assert sent["skip"] < 2**31
+
+    @pytest.mark.asyncio
     async def test_skips_unregistered_types(self):
         """Instances with types not in registry are skipped."""
         registry, container = _make_registry()
@@ -1349,8 +1375,7 @@ class TestGetConnectorInstance:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_exception_returns_none(self):
-        """Returns None on error."""
+    async def test_a_failed_read_is_a_503_not_a_missing_connector(self):
         registry, container = _make_registry()
         gp = _make_graph_provider()
         gp.get_document.side_effect = RuntimeError("boom")
@@ -1359,11 +1384,10 @@ class TestGetConnectorInstance:
         mock_data_store.graph_provider = gp
         container.data_store = AsyncMock(return_value=mock_data_store)
 
-        result = await registry.get_connector_instance(
-            "c1", "user-1", "org-1", is_admin=False
-        )
+        with pytest.raises(HTTPException) as caught:
+            await registry.get_connector_instance("c1", "user-1", "org-1", is_admin=False)
 
-        assert result is None
+        assert caught.value.status_code == 503
 
 
 # ===========================================================================
@@ -1857,6 +1881,15 @@ class TestCreateConnectorInstanceGivesItAQueueLane:
         data_store.graph_provider = gp
         container.data_store = AsyncMock(return_value=data_store)
         return registry
+
+    @pytest.mark.asyncio
+    async def test_the_id_it_mints_is_a_uuid(self):
+        """Person source keys start with a connector id, and ``~`` is kept for the internal ones (``identity.py``)."""
+        registry = self._created()
+        made = await registry._create_connector_instance(
+            "Gmail", "My Gmail", registry._connectors["Gmail"], "personal", "user-1", "org-1", selected_auth_type="OAUTH",
+        )
+        assert str(UUID(made["_key"])) == made["_key"]
 
     @pytest.mark.asyncio
     async def test_the_new_connector_is_placed_with_its_type_scope_and_org(self) -> None:

@@ -33,7 +33,8 @@ class _Recorder:
         self.queries: list[str] = []
 
     async def __call__(self, query: str, *args: object, **kwargs: object) -> list:
-        self.queries.append(query)
+        if "EXPLAIN " not in query and "queryJmx" not in query:  # planning, and the server's start time, read no graph
+            self.queries.append(query)
         return []
 
 
@@ -64,12 +65,28 @@ _HIERARCHY_WALK = {
 
 
 async def _map_query(backend: str) -> str:
+    """The statement that finds the seeds (Neo4j reads the walk below them in further statements)."""
     recorder = _Recorder()
     await _MAKE[backend](recorder)._get_virtual_ids_for_connector(
         "user-1", "org-1", "conn-1", raise_on_error=True,
     )
     (query,) = recorder.queries
     return query
+
+
+async def _neo4j_walk_depth(monkeypatch: pytest.MonkeyPatch) -> int:
+    """The depth the Neo4j enumeration walks below the seeds."""
+    from app.services.graph_db.neo4j import neo4j_provider
+
+    seen: list[int] = []
+
+    async def walk(seeds, read_nodes, read_children, *, depth, bounds):  # noqa: ANN202
+        seen.append(depth)
+        return []
+
+    monkeypatch.setattr(neo4j_provider, "walk_inheritance", walk)
+    await _map_query("neo4j")
+    return seen[0]
 
 
 async def _check_text(backend: str) -> str:
@@ -83,12 +100,14 @@ async def _check_text(backend: str) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["neo4j", "arango"])
-async def test_inheritance_is_followed_as_deep_as_the_access_check_walks(backend: str) -> None:
+async def test_inheritance_is_followed_as_deep_as_the_access_check_walks(backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
     check_depth = max(int(d) for d in _HIERARCHY_WALK[backend].findall(await _check_text(backend)))
 
-    walks = _INHERIT_WALK[backend].findall(await _map_query(backend))
-
-    assert walks == [("0", str(ACCESS_WALK_MAX_DEPTH))], walks
+    if backend == "neo4j":
+        assert await _neo4j_walk_depth(monkeypatch) == ACCESS_WALK_MAX_DEPTH
+    else:
+        walks = _INHERIT_WALK[backend].findall(await _map_query(backend))
+        assert walks == [("0", str(ACCESS_WALK_MAX_DEPTH))], walks
     assert ACCESS_WALK_MAX_DEPTH >= check_depth
 
 
@@ -99,9 +118,10 @@ async def test_every_grant_seeds_the_walk_whether_on_a_record_or_a_record_group(
 
     if backend == "neo4j":
         grants = re.findall(r"-\[\w*:PERMISSION\]->\((\w+)(:\w+)?\)\s+(?:WHERE|RETURN)", query)
+        grants = [g for g in grants if g[0] != "gatedApp"]  # the connector gate's reads of App grants seed nothing
         assert grants == [("granted", "")] * 4, grants
         assert "(granted:Record OR granted:RecordGroup) AND granted.connectorId = $connectorId" in query
-        assert "MATCH (seed)<-[:INHERIT_PERMISSIONS*" in query
+        assert "collect(DISTINCT elementId(seed)) AS seeds" in query  # the walk below the seeds is read a level at a time
     else:
         grants = re.findall(rf"FOR (\w+)(?:, \w+)? IN 1\.\.1 ANY \w+(?:\._id)? {_PERMISSION}\s+(?:FILTER|RETURN)", query)
         assert grants.count("granted") == 4, grants
@@ -110,7 +130,9 @@ async def test_every_grant_seeds_the_walk_whether_on_a_record_or_a_record_group(
             " AND granted.connectorId == @connectorId"
         )
         assert query.count(seed_filter) == 4
-        assert re.search(rf"FOR record IN 0\.\.\d+ INBOUND seed {_INHERIT}\b", query)
+        assert re.search(rf"FOR record, kh_we IN 0\.\.\d+ INBOUND seed {_INHERIT}\b", query)
+        # the walk stops where the check could not climb back up, and returns only nodes under a hierarchy parent
+        assert "PRUNE " in query and "kh_we != null AND (" in query and "FILTER kh_we == null OR" in query
 
 
 @pytest.mark.asyncio
@@ -119,7 +141,8 @@ async def test_a_team_grant_counts_as_in_the_access_check(backend: str) -> None:
     query = await _map_query(backend)
 
     if backend == "neo4j":
-        assert "WHERE (g:Group OR g:Role OR g:Teams)" in query
+        from app.services.graph_db.common.org_scope import cypher_team_of_org
+        assert f"(g:Teams AND {cypher_team_of_org('g', '$orgId')})" in query
     else:
         assert f'IS_SAME_COLLECTION("{CollectionNames.TEAMS.value}", group)' in query
 
@@ -140,3 +163,40 @@ async def test_the_app_seeds_the_walk_only_for_a_user_who_passes_its_gate(backen
         assert provider._kh_gate_aql(org="@orgId") in query
         apps = CollectionNames.APPS.value
         assert f'@connectorId IN kh_gated_apps ? [CONCAT("{apps}/", @connectorId)] : []' in query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["neo4j", "arango"])
+async def test_a_pinned_read_climbs_by_the_hops_the_walk_takes_down(backend: str) -> None:
+    """A read pinned to some records climbs from them to a seed. A hop the walk would not take down (a restricted or deleted child, or an
+    inheritance edge without the hierarchy) is not taken up either; a record that is a seed itself is kept whatever its rule."""
+    if backend == "neo4j":
+        from app.services.graph_db.neo4j.neo4j_provider import (
+            _CYPHER_WALK_UP_HOP,
+            _VRID_COPIES_HINT,
+        )
+
+        class Seeded(_Recorder):
+            async def __call__(self, query: str, *args: object, **kwargs: object) -> list:
+                await super().__call__(query)
+                return [{"seeds": ["s"], "appWide": False, "userKey": "u", "declaredHere": False}] if len(self.queries) == 1 else []
+        recorder = Seeded()
+    else:
+        from app.services.graph_db.arango.arango_http_provider import (
+            _AQL_CLIMB_STOP,
+            _AQL_WALK_HOP,
+        )
+        recorder = _Recorder()
+    await _MAKE[backend](recorder)._get_virtual_ids_for_connector(
+        "user-1", "org-1", "conn-1", raise_on_error=True, virtual_record_ids=["v-1"],
+    )
+    query = next(q for q in recorder.queries if "$vrids" in q or "@vrids" in q)
+
+    if backend == "neo4j":
+        assert "INHERIT_PERMISSIONS*" not in query
+        assert query.count(f"MATCH (r) {_CYPHER_WALK_UP_HOP}{{0,{ACCESS_WALK_MAX_DEPTH}}} (a)") == 1
+        assert _VRID_COPIES_HINT in query
+    else:
+        climb = re.search(rf"IN 0\.\.{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {_INHERIT}\s+PRUNE (.+)", query)
+        assert climb and climb[1] == f"kh_pe != null AND ({_AQL_CLIMB_STOP})"
+        assert f"FILTER kh_pe == null OR ({_AQL_WALK_HOP})" in query

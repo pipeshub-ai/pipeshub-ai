@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.agent_loop_lib.core.finish_moves import TASK_COMPLETE
+from app.modules.agents.chat_extension import get_chat_extension
 from app.utils.time_conversion import build_llm_time_context
 
 if TYPE_CHECKING:
@@ -51,6 +52,8 @@ SUB_AGENT_EXECUTION_RULES = """\
   not summaries or excerpts. The calling agent cannot see the tool results you
   received; your response text is the ONLY thing it gets.
 - **Include ALL fields**: IDs, keys, URLs, names, dates, statuses, priorities.
+- **Keep every differing value**: when sources give different values for the same item,
+  report each with its source and Citation ID; never pick one.
 - **Date formatting**: render dates in human-readable form using the time zone from
   the Time context below (e.g. "April 28, 2026 at 3:45 PM IST"). Never output raw
   epoch numbers or ISO strings.
@@ -112,6 +115,7 @@ def build_sub_agent_prompt(
         time_block = build_llm_time_context(
             current_time=context.current_time,
             time_zone=context.timezone,
+            today=context.admitted_on,
         )
         if time_block:
             parts.append(time_block)
@@ -125,7 +129,10 @@ def build_user_context_block(context: "AgentContext") -> str:
     if not context.send_user_info:
         return ""
     user_info = context.user_info or {}
-    email = context.user_email or user_info.get("userEmail") or user_info.get("email") or ""
+    email = (
+        context.user_email or user_info.get("userEmail") or user_info.get("email") or ""
+        if get_chat_extension().shows_sender_email(context) else ""
+    )
     name = (
         user_info.get("fullName")
         or user_info.get("name")

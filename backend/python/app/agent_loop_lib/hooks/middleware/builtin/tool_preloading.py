@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING
 
+from app.agent_loop_lib.core.scope import StateSlot
 from app.agent_loop_lib.hooks.middleware.context import AgentLifecycleContext
 from app.agent_loop_lib.tools.budget import MAX_TOOLS_PER_REQUEST
 from app.agent_loop_lib.tools.index import KeywordToolIndex, ToolIndex
 
 if TYPE_CHECKING:
+    from app.agent_loop_lib.core.scope import RunScope
     from app.agent_loop_lib.tools.index import ToolMatch
     from app.agent_loop_lib.tools.registry import ToolRegistry
 
@@ -33,6 +36,25 @@ tool_disclosure` — so there is nothing for preloading to usefully unlock).
 """
 
 logger = logging.getLogger(__name__)
+
+_SECTION = "preloaded_tools"
+
+# Read it through `rendered_pointers`. On the run's scope, not in a ContextVar, because a ContextVar belongs to the
+# task: a child run awaited inline or a resumed run (which skips PRE_AGENT and builds its prompt from a fresh scope
+# with no preload section) would read what another run rendered.
+_RENDERED_POINTERS: StateSlot[str | None] = StateSlot(key="tool_preloading.rendered_pointers", default_factory=lambda: None)
+
+
+def rendered_pointers(scope: RunScope) -> str | None:
+    """The pointer part ("may also be relevant") this run's preloading rendered, as it stands in the run's
+    `preloaded_tools` prompt section now, or None: a model-call interceptor uses it to tell those bytes apart from the
+    rest of the prompt (`rendered_pointers(ctx.scope.run)`).
+
+    Preloading runs once, before the first turn, and `Agent.set_prompt_section` can remove or replace the section
+    between turns, so the text is checked against the section on every read. A spec whose own `system_prompt_builder`
+    leaves the extra sections out has a prompt without this text; no scope can tell that."""
+    pointers = scope.get(_RENDERED_POINTERS)
+    return pointers if pointers and pointers in scope.extra_prompt_sections.get(_SECTION, "") else None
 
 
 def tool_preloading(
@@ -93,7 +115,7 @@ def tool_preloading(
         unlocked, pointers, unlock_names = _select_toolsets(
             registry, matches, grant=grant,
             preload_threshold=preload_threshold, mention_threshold=mention_threshold,
-            visible=scope.visible_tools,
+            visible=scope.visible_tools, cued=_cued(registry, ctx.goal.description),
         )
 
         if unlock_names:
@@ -101,10 +123,11 @@ def tool_preloading(
             scope.visible_tools = scope.visible_tools | set(unlock_names)
 
         section = _render_preload_section(unlocked, pointers)
+        scope.set(_RENDERED_POINTERS, _render_pointers(pointers) or None)
         if section:
-            scope.extra_prompt_sections["preloaded_tools"] = section
+            scope.extra_prompt_sections[_SECTION] = section
         else:
-            scope.extra_prompt_sections.pop("preloaded_tools", None)
+            scope.extra_prompt_sections.pop(_SECTION, None)
 
         await next_fn()
 
@@ -127,6 +150,24 @@ def _best_match_per_toolset(matches: "list[ToolMatch]") -> dict[str, "ToolMatch"
     return best
 
 
+# What a group's own patterns score (`ToolsetGroup.cues` / `hints`): a cue clears any preload threshold, a hint only
+# the pointer band's default.
+_CUE_RELEVANCE = 1.0
+_HINT_RELEVANCE = 0.5
+
+
+def _cued(registry: "ToolRegistry", goal: str) -> dict[str, float]:
+    """Each group whose own patterns the goal matches, with the relevance they give it. A request's words for "later"
+    or "every Monday" are rarely in any tool's name or description, so the keyword index cannot find them."""
+    cued: dict[str, float] = {}
+    for group in registry.toolsets():
+        if any(re.search(p, goal, re.IGNORECASE) for p in group.cues):
+            cued[group.name] = _CUE_RELEVANCE
+        elif any(re.search(p, goal, re.IGNORECASE) for p in group.hints):
+            cued[group.name] = _HINT_RELEVANCE
+    return cued
+
+
 def _select_toolsets(
     registry: "ToolRegistry",
     matches: "list[ToolMatch]",
@@ -135,6 +176,7 @@ def _select_toolsets(
     preload_threshold: float,
     mention_threshold: float,
     visible: set[str] | None = None,
+    cued: dict[str, float] | None = None,
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[str]]:
     """Returns `(unlocked, pointers, unlock_names)`:
     - `unlocked` / `pointers`: `(toolset_name, toolset_description)` pairs
@@ -149,7 +191,11 @@ def _select_toolsets(
     unlock_names: list[str] = []
     groups_by_name = {g.name: g for g in registry.toolsets()}
 
-    for toolset_name, best in _best_match_per_toolset(matches).items():
+    relevance = {name: match.relevance for name, match in _best_match_per_toolset(matches).items()}
+    for name, score in (cued or {}).items():
+        relevance[name] = max(score, relevance.get(name, 0.0))
+
+    for toolset_name, best in sorted(relevance.items(), key=lambda pair: pair[1], reverse=True):
         group = groups_by_name.get(toolset_name)
         if group is None:
             continue
@@ -161,10 +207,10 @@ def _select_toolsets(
         # Best match first; a toolset that would take the request past the tool limit is only
         # pointed at (the provider refuses a request with more).
         fits = len((visible or set()) | set(unlock_names) | set(names)) <= MAX_TOOLS_PER_REQUEST
-        if best.relevance >= preload_threshold and fits:
+        if best >= preload_threshold and fits:
             unlocked.append((group.name, group.description))
             unlock_names.extend(names)
-        elif best.relevance >= mention_threshold:
+        elif best >= mention_threshold:
             pointers.append((group.name, group.description))
 
     return unlocked, pointers, unlock_names
@@ -182,12 +228,18 @@ def _render_preload_section(
             "fetch_tools for them:\n" + lines
         )
     if pointers:
-        lines = "\n".join(f"- {name}: {description}" for name, description in pointers)
-        parts.append(
-            "The following toolset(s) may also be relevant — call fetch_tools(toolset) "
-            "if one turns out to apply:\n" + lines
-        )
+        parts.append(_render_pointers(pointers))
     return "\n\n".join(parts)
 
 
-__all__ = ["tool_preloading"]
+def _render_pointers(pointers: list[tuple[str, str]]) -> str:
+    if not pointers:
+        return ""
+    lines = "\n".join(f"- {name}: {description}" for name, description in pointers)
+    return (
+        "The following toolset(s) may also be relevant — call fetch_tools(toolset) "
+        "if one turns out to apply:\n" + lines
+    )
+
+
+__all__ = ["rendered_pointers", "tool_preloading"]

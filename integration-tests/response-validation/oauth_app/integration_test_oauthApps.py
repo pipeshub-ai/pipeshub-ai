@@ -281,7 +281,8 @@ class TestCreateOAuthApp(OAuthAppsTestBase):
         """A knowledgeLimit is stored and echoed in full; one naming over 50 ids is a 400."""
         source = str(uuid.uuid4())
         resp = self.oauth.create_app(
-            **_make_app_body(grant_types=["client_credentials"]),
+            **_make_app_body(grant_types=["authorization_code"]),
+            redirectUris=["http://localhost:3000/callback"],
             knowledgeLimit={"apps": [source.upper()]},
         )
         assert resp.status_code == 201, resp.text
@@ -300,7 +301,8 @@ class TestCreateOAuthApp(OAuthAppsTestBase):
             _delete_app(self.oauth, payload["app"]["id"])
 
         resp = self.oauth.create_app(
-            **_make_app_body(grant_types=["client_credentials"]),
+            **_make_app_body(grant_types=["authorization_code"]),
+            redirectUris=["http://localhost:3000/callback"],
             knowledgeLimit={"records": [str(uuid.uuid4()) for _ in range(51)]},
         )
         assert resp.status_code == 400, resp.text
@@ -537,10 +539,10 @@ class TestRegenerateOAuthAppSecret(OAuthAppsTestBase):
 @pytest.mark.integration
 @pytest.mark.oauth_clients
 class TestSuspendActivateOAuthApp(OAuthAppsTestBase):
-    """Suspend → double-suspend (400) → activate → double-activate (400)."""
+    """Suspend → double-suspend (409) → activate → double-activate (409)."""
 
     def test_suspend_flow(self) -> None:
-        """Suspend → 200, double-suspend → 400, activate → 200, double-activate → 400."""
+        """Suspend → 200, double-suspend → 409, activate → 200, double-activate → 409."""
         app_data = _create_app(self.oauth)
         app_id = app_data["app"]["id"]
         try:
@@ -551,8 +553,8 @@ class TestSuspendActivateOAuthApp(OAuthAppsTestBase):
             assert_response_matches_openapi_operation(resp.json(), "suspendOAuthApp")
 
             resp = self.oauth.suspend_app(app_id)
-            assert resp.status_code == 400, (
-                f"Expected 400, got {resp.status_code}: {resp.text}"
+            assert resp.status_code == 409, (
+                f"Expected 409, got {resp.status_code}: {resp.text}"
             )
             assert_response_matches_openapi_ref(
                 resp.json(), "#/components/schemas/ErrorResponse"
@@ -569,8 +571,8 @@ class TestSuspendActivateOAuthApp(OAuthAppsTestBase):
             assert_response_matches_openapi_operation(resp.json(), "activateOAuthApp")
 
             resp = self.oauth.activate_app(app_id)
-            assert resp.status_code == 400, (
-                f"Expected 400, got {resp.status_code}: {resp.text}"
+            assert resp.status_code == 409, (
+                f"Expected 409, got {resp.status_code}: {resp.text}"
             )
             assert_response_matches_openapi_ref(
                 resp.json(), "#/components/schemas/ErrorResponse"
@@ -843,7 +845,7 @@ class TestOAuthAppRateLimiting(OAuthAppsTestBase):
     """Rate-limited routes return 429 with the proper error shape when burst-exceeded."""
 
     def test_rate_limit_error_schema(self) -> None:
-        """Sequential requests — any 429 must match OAuthClientManagementRateLimitError."""
+        """Sequential requests — any 429 must match RateLimitErrorResponse."""
         TOTAL = 1010
 
         rate_limited: list[requests.Response] = []

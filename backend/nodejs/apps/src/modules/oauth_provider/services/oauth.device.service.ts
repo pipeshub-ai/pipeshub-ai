@@ -7,6 +7,7 @@ import {
   InvalidClientError,
   InvalidGrantError,
   UnsupportedGrantTypeError,
+  UnauthorizedClientError,
 } from '../../../libs/errors/oauth.errors'
 import { NotFoundError, BadRequestError } from '../../../libs/errors/http.errors'
 import {
@@ -14,6 +15,7 @@ import {
   OAuthDeviceCodeStatus,
 } from '../../../libs/repositories/oauth-token'
 import { OAuthGrantType, type OAuthAppDto } from '../../../libs/repositories/oauth-app'
+import { getIdentityLookup } from '../../../libs/repositories/identity-lookup';
 import type { DeviceCodeDto } from '../../../libs/repositories/oauth-token';
 
 type ClaimedApproval = DeviceCodeDto & { userId: string; orgId: string };
@@ -37,6 +39,22 @@ const USER_CODE_LENGTH = 8
 const DEVICE_TTL_SECONDS = 600
 const POLL_INTERVAL_SECONDS = 5
 const USER_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789'
+
+/** The stored form of a normalized user code: a copy of the store must not hand out codes someone could approve. */
+export const hashDeviceUserCode = (userCode: string): string =>
+  crypto.createHash('sha256').update(userCode).digest('hex');
+
+/** The device login a normalized user code names. */
+export async function findDeviceByUserCode(
+  userCode: string,
+): Promise<DeviceCodeDto | null> {
+  const repo = getOAuthTokenRepository();
+  // A code issued before user codes were hashed is stored in plain text, until it expires DEVICE_TTL_SECONDS after issue.
+  return (
+    (await repo.findDeviceByUserCode(hashDeviceUserCode(userCode))) ??
+    (await repo.findDeviceByUserCode(userCode))
+  );
+}
 
 export interface DeviceAuthorizationResponse {
   device_code: string
@@ -77,17 +95,18 @@ export class OAuthDeviceService {
 
     const app = await this.oauthAppService.getAppByClientId(clientId)
     if (!this.oauthAppService.isGrantTypeAllowed(app, OAuthGrantType.DEVICE_CODE)) {
-      throw new UnsupportedGrantTypeError(
+      throw new UnauthorizedClientError(
         'device_code grant not allowed for this app',
       )
     }
 
+    const allowedScopes = this.allowedScopesOf(app);
     const requested = scope
       ? this.scopeValidatorService.parseScopes(scope)
-      : app.allowedScopes
+      : allowedScopes
     const { granted } = this.scopeValidatorService.resolveGrantedScopes(
       requested,
-      app.allowedScopes,
+      allowedScopes,
     )
 
     const deviceCode = crypto.randomBytes(DEVICE_CODE_BYTES).toString('hex')
@@ -96,7 +115,7 @@ export class OAuthDeviceService {
     const userCode = this.generateUserCode()
     await getOAuthTokenRepository().createDevice({
       deviceCodeHash: this.hashDeviceCode(deviceCode),
-      userCode,
+      userCode: hashDeviceUserCode(userCode),
       clientId,
       scopes: granted,
       knowledgeLimit: toKnowledgeLimit(app.knowledgeLimit),
@@ -107,7 +126,7 @@ export class OAuthDeviceService {
     const verificationUri = new URL('/oauth/device', frontendUrl).toString()
     const displayCode = `${userCode.slice(0, 4)}-${userCode.slice(4)}`
 
-    this.logger.info('Device authorization created', { clientId })
+    this.logger.info('Device authorization created', { client_id: clientId })
 
     return {
       device_code: deviceCode,
@@ -154,8 +173,8 @@ export class OAuthDeviceService {
         status: OAuthDeviceCodeStatus.DENIED,
       })
       this.logger.info('Device authorization denied', {
-        clientId: record.clientId,
-        userId,
+        client_id: record.clientId,
+        user_id: userId,
       })
       return
     }
@@ -173,9 +192,9 @@ export class OAuthDeviceService {
       orgId,
     })
     this.logger.info('Device authorization approved', {
-      clientId: record.clientId,
-      userId,
-      orgId,
+      client_id: record.clientId,
+      user_id: userId,
+      org_id: orgId,
     })
   }
 
@@ -190,7 +209,7 @@ export class OAuthDeviceService {
 
     const app = await this.oauthAppService.getAppByClientId(clientId)
     if (!this.oauthAppService.isGrantTypeAllowed(app, OAuthGrantType.DEVICE_CODE)) {
-      throw new UnsupportedGrantTypeError(
+      throw new UnauthorizedClientError(
         'device_code grant not allowed for this app',
       )
     }
@@ -282,7 +301,7 @@ export class OAuthDeviceService {
       orgId,
       this.scopeValidatorService.getGrantedScopes(
         claimed.scopes,
-        app.allowedScopes,
+        this.allowedScopesOf(app),
       ),
       true,
       fullName,
@@ -302,12 +321,19 @@ export class OAuthDeviceService {
     }
   }
 
+  /** The scopes a grant of this app may carry now, both when a code is created and when its tokens are minted (`capScopes`). */
+  allowedScopesOf(app: OAuthAppDto): string[] {
+    return this.firstPartyDeviceAppService.capScopes(app);
+  }
+
   private async findPendingByUserCode(userCodeRaw: string) {
     const userCode = this.normalizeUserCode(userCodeRaw)
     if (!userCode) {
       throw new BadRequestError('user_code is required')
     }
-    const record = await getOAuthTokenRepository().findDeviceByUserCode(userCode)
+    // Runs in the signed-in person's org: a login stored in another org is brought into it first.
+    await getIdentityLookup().adoptDevice(hashDeviceUserCode(userCode));
+    const record = await findDeviceByUserCode(userCode);
     if (!record) {
       throw new NotFoundError('Unknown user_code')
     }

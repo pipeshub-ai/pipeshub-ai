@@ -39,6 +39,7 @@ from app.agents.actions.knowledge_graph.ops.timeline import (
 )
 from app.models.blocks import BlockType
 from app.models.source_dates import DATED_ONLY_TIME_RANGE_KEY
+from app.modules.retrieval import degraded_notice
 
 _BUILDER = "app.modules.retrieval.context.builder"
 
@@ -301,6 +302,29 @@ class TestShowsEveryPeriodInDateOrder:
         april = text.split("### April 2026", 1)[1].split("###", 1)[0]
         assert "This period's own search failed. Search it again" in april
         assert "mar yyy" in text and "may yyy" in text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("some_read", [False, True])
+    async def test_a_period_storage_failed_for_while_its_records_were_read_says_so(self, some_read: bool) -> None:
+        """The searches were complete; reading April's records for the model was not. April must not read as empty, nor as whole."""
+        corpus = _Corpus({**_THREE_MONTHS, "apr2": "2026-04-20"})
+        every_unit = corpus.units
+
+        def units(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            unread = {"apr"} if some_read else {"apr", "apr2"}
+            if any(r["virtual_record_id"] in unread for r in results):
+                degraded_notice.note(degraded_notice.STORAGE_UNAVAILABLE)
+            return every_unit([r for r in results if r["virtual_record_id"] not in unread])
+
+        corpus.units = units  # type: ignore[method-assign]
+        text = await _run(corpus, start="2026-03-01", end="2026-05-31")
+
+        march, april, may = (part.split("###", 1)[0] for part in (text.split(f"### {m} 2026", 1)[1] for m in ("March", "April", "May")))
+        assert degraded_notice.STORAGE_INCOMPLETE_MESSAGE in april
+        assert "No matching records." not in april
+        assert ("Search it again before drawing conclusions" in april) is not some_read
+        assert ("apr2 yyy" in april) is some_read
+        assert degraded_notice.STORAGE_INCOMPLETE_MESSAGE not in march + may
 
     @pytest.mark.asyncio
     async def test_every_period_keeps_a_share_when_one_period_is_crowded(self) -> None:
@@ -902,3 +926,33 @@ class TestKnowledgeBaseUploads:
         header = text.split("\n", 1)[0]
         assert "placed by a date its content states" in header
         assert "one dated only by its upload time has no source date" in header
+
+
+class TestCodeVectorScope:
+    """The timeline search is the semantic search of a period-summary turn (it replaces the prefetch), so it keeps the turn's ``codeVectorScope``."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("scope", "expected"), [("summary", {"code_vector_scope": "summary"}), (None, {})])
+    async def test_every_search_of_a_timeline_carries_the_flag_only_when_set(self, scope, expected) -> None:
+        corpus = _Corpus(_THREE_MONTHS)
+        state = _state(corpus, **({"code_vector_scope": scope} if scope else {}))
+        await _run(corpus, state, start="2026-03-01", end="2026-05-31")
+        assert len(corpus.calls) > 1
+        for call in corpus.calls:
+            assert {k: v for k, v in call.items() if k == "code_vector_scope"} == expected
+
+
+class TestThePeopleScopeReachesTheContext:
+    @pytest.mark.asyncio
+    async def test_the_builder_gets_a_check_over_the_turns_state(self) -> None:
+        from app.agents.actions.knowledge_graph.ops import timeline
+
+        state = _state(_Corpus(_THREE_MONTHS))
+        with patch("app.modules.retrieval.context.builder.KnowledgeContextBuilder.__init__", return_value=None) as init, \
+                patch("app.modules.transformers.blob_storage.BlobStorage"), \
+                patch.object(timeline, "ids_by_turn_filters", new_callable=AsyncMock, return_value={"r1"}) as gate:
+            await timeline._build_contexts(state, [])
+            admit = init.call_args.kwargs["admit_ids"]
+            assert await admit({"r1", "r2"}) == {"r1"}
+
+        gate.assert_awaited_once_with(state, state["graph_provider"], "o1", {"r1", "r2"})

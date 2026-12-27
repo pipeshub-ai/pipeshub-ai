@@ -8,15 +8,17 @@ Pure functions -- the caller fetches the file.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from app.utils.path_glob import glob_regex
+
+if TYPE_CHECKING:
+    import re
 
 __all__ = ["LinguistExclusions", "glob_regex", "parse_linguist_exclusions"]
 
 _ATTRS = ("linguist-generated", "linguist-vendored")
-# `**/` segments still backtrack over the path depth, so a rule may hold a few.
-_MAX_DOUBLE_STARS = 3
-_NEVER = re.compile(r"(?!)")
 
 
 def _attr_state(token: str) -> tuple[str, bool] | None:
@@ -31,64 +33,39 @@ def _attr_state(token: str) -> tuple[str, bool] | None:
     return (name, value) if name in _ATTRS else None
 
 
-def glob_regex(pattern: str) -> re.Pattern[str]:
-    """gitattributes glob -> regex over a repo-relative path.
+_REGEX_META = frozenset("([.*?+{|$)")
 
-    A pattern without a slash matches the basename at any depth; one with a
-    slash is anchored at the repo root.
-    """
-    anchored = "/" in pattern.rstrip("/")
-    pattern = pattern.lstrip("/")
-    out: list[str] = []
-    stars = 0
-    i = 0
+
+def _literal_folders(pattern: str) -> list[str] | None:
+    """The complete leading folder names a ``glob_regex`` pattern spells out literally (``^vendor/[^/]*/src/.*$`` gives
+    ``["vendor"]``), or None when the text is not of the shape this reads: the caller then keeps the folder."""
+    if not pattern.startswith("^"):
+        return None
+    literal: list[str] = []
+    i = 1
     while i < len(pattern):
-        whole = i == 0 or pattern[i - 1] == "/"
-        if whole and pattern.startswith("**/", i):
-            out.append("(?:.*/)?")
-            stars += 1
-            i += 3
-        elif pattern.startswith("/**", i) and i + 3 == len(pattern):
-            out.append("/.*")
-            i += 3
-        elif whole and pattern.startswith("**", i) and i + 2 == len(pattern):
-            out.append(".*")
+        ch = pattern[i]
+        if ch == "\\":
+            if i + 1 >= len(pattern):
+                return None
+            literal.append(pattern[i + 1])
             i += 2
-        elif pattern[i] == "*":
-            # As in git, any other run of `*` is one `*`. Each `*` takes the
-            # earliest match of what follows it up to the next `*` (atomic, as
-            # fnmatch does), which is enough within one segment and keeps the
-            # match linear instead of backtracking over every split.
-            while i < len(pattern) and pattern[i] == "*":
-                i += 1
-            out.append("\0")
-        elif pattern[i] == "?":
-            out.append("[^/]")
-            i += 1
-        elif pattern[i] == "[":
-            end = pattern.find("]", i + 1)
-            if end == -1:
-                out.append(re.escape(pattern[i]))
-                i += 1
-            else:
-                body = pattern[i + 1:end].replace("\\", "\\\\")
-                if body.startswith("!"):
-                    body = "^/" + body[1:]  # as in git, a class never matches `/`
-                out.append(f"[{body}]")
-                i = end + 1
+        elif ch in _REGEX_META:
+            break
         else:
-            out.append(re.escape(pattern[i]))
+            literal.append(ch)
             i += 1
-    if stars > _MAX_DOUBLE_STARS:
-        return _NEVER
-    chunks = "".join(out).split("\0")
-    # Every `*` but the last is atomic and lazy; the last is anchored by `$`.
-    # A chunk holding `**/` has no single earliest match, so it backtracks.
-    middle = "".join(f"[^/]*{c}" if "(?:.*/)?" in c else f"(?>[^/]*?{c})" for c in chunks[1:-1])
-    tail = f"[^/]*{chunks[-1]}" if len(chunks) > 1 else ""
-    joined = chunks[0] + middle + tail
-    prefix = "" if anchored else "(?:.*/)?"
-    return re.compile(f"^{prefix}{joined}$")
+    text = "".join(literal)
+    return text.split("/")[:-1]  # the last piece is a partial name (or the file name): a wildcard may follow it
+
+
+def _may_match_below(pattern: str, folder_parts: list[str]) -> bool:
+    """Whether a path under the folder could match ``pattern``: the folders agree with its literal leading folders as far
+    as both go."""
+    leading = _literal_folders(pattern)
+    if leading is None:
+        return True
+    return all(a == b for a, b in zip(leading, folder_parts))
 
 
 @dataclass(frozen=True)
@@ -118,17 +95,20 @@ class LinguistExclusions:
 
     def may_force_in_under(self, folder_path: str) -> bool:
         """Whether some file under ``folder_path`` could be forced in, so the
-        folder must be walked even if the path heuristics would prune it."""
-        folder = folder_path.strip("/")
-        inside = f"^{re.escape(folder + '/')}"
-        probe = f"{folder}/__probe__"
+        folder must be walked (and keep its record) even if the path heuristics
+        would prune it.
+
+        Errs towards yes: a folder kept for nothing costs a record, a folder
+        dropped above a kept file loses data. A rule that never forces in (any
+        attribute true) is skipped; for the others only the literal leading
+        folders of the pattern can rule a folder out, whatever wildcard follows.
+        """
+        folder_parts = folder_path.strip("/").split("/")
+        probe = f"{folder_path.strip('/')}/__probe__"
         for regex, attrs in self.rules:
             if any(v for _a, v in attrs):
                 continue
-            # Unanchored (`*.js`, `**/x`), rooted at or below this folder, or
-            # matching something directly in it.
-            if (regex.pattern.startswith("^(?:.*/)?") or regex.pattern.startswith(inside)
-                    or regex.match(probe)):
+            if regex.match(probe) or _may_match_below(regex.pattern, folder_parts):
                 return True
         return False
 

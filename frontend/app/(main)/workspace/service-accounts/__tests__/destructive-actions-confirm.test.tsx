@@ -17,18 +17,22 @@ async function clickDisable() {
   fireEvent.click(await screen.findByText(en.workspace.serviceAccounts.disable));
 }
 
+const { state, router } = vi.hoisted(() => ({
+  state: { profile: { isAdmin: true } },
+  router: { push: vi.fn(), replace: vi.fn() },
+}));
+
 vi.mock('next/navigation', () => ({
   usePathname: () => '/workspace/service-accounts',
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => router,
   useSearchParams: () => new URLSearchParams(),
 }));
 
 vi.mock('@/lib/store/user-store', () => {
-  const state = { profile: { isAdmin: true } };
   return {
     useUserStore: (selector: (s: typeof state) => unknown) => selector(state),
     selectIsProfileInitialized: () => true,
-    selectIsAdmin: () => true,
+    selectIsAdmin: (s: typeof state) => s.profile.isAdmin,
   };
 });
 
@@ -142,6 +146,20 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe('a member who opens the page', () => {
+  it('goes to General, and nothing is asked of the server', () => {
+    state.profile.isAdmin = false;
+    try {
+      const { container } = render(<ServiceAccountsPage />);
+      expect(router.replace).toHaveBeenCalledWith('/workspace/general');
+      expect(listAccounts).not.toHaveBeenCalled();
+      expect(container.textContent).toBe('');
+    } finally {
+      state.profile.isAdmin = true;
+    }
+  });
+});
+
 describe('disabling a service account', () => {
   it('asks before it stops every token the account holds', async () => {
     render(
@@ -175,6 +193,38 @@ describe('disabling a service account', () => {
 
     await waitFor(() => expect(updateAccount).toHaveBeenCalledTimes(1));
     expect(updateAccount.mock.calls[0][1]).toEqual({ isDisabled: true });
+  });
+});
+
+describe('deleting a service account whose shared chats nobody can take over', () => {
+  it('says in plain words why, and what to do, instead of the server sentence', async () => {
+    const { useToastStore } = await import('@/lib/store/toast-store');
+    const addToast = useToastStore((s: { addToast: unknown }) => s.addToast) as ReturnType<typeof vi.fn>;
+    const refused = Object.assign(new Error('The account owns conversations shared with others'), {
+      originalError: {
+        response: { status: 400, data: { error: { code: 'BAD_REQUEST', reasonCode: 'owner_handover_no_admin' } } },
+      },
+    });
+    removeAccount.mockRejectedValue(refused);
+    render(
+      <Theme>
+        <ServiceAccountsPage />
+      </Theme>
+    );
+
+    // Delete lives in the row's actions menu (main's EntityRowActionMenu), then the dialog confirms it.
+    fireEvent.click(await screen.findByRole('button', { name: en.common.moreOptions }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: en.workspace.serviceAccounts.delete }));
+    fireEvent.click(await screen.findByRole('button', { name: en.workspace.serviceAccounts.delete }));
+
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variant: 'error',
+          description: en.workspace.serviceAccounts.deleteNoAdminForHandover,
+        })
+      )
+    );
   });
 });
 

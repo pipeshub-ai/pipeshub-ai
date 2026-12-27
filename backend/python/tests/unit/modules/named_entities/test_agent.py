@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from app.agent_loop_lib.core.messages import (
@@ -28,6 +29,8 @@ from tests.unit.agents.adapter.support.scripted_transport import (
 )
 
 if TYPE_CHECKING:
+    import pytest
+
     from app.agent_loop_lib.core.responses import ModelResponse
     from app.modules.named_entities.strategies.agent.tools import ExtractionSession
 
@@ -218,17 +221,29 @@ async def test_token_budget_keeps_accepted_items() -> None:
     assert {mention.surface for mention in result.mentions} == {"Acme"}
 
 
-async def test_timeout_keeps_accepted_items() -> None:
+async def test_timeout_keeps_accepted_items(monkeypatch: pytest.MonkeyPatch) -> None:
+    budget_s = 30.0
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+
+    class BudgetRunsOutInTheSecondTurn(ScriptedTransport):
+        async def complete(self, *args, **kwargs) -> ModelResponse:
+            if self._index == 1:
+                # The loop's clock jumps past the budget once the submit was handled, so the timeout lands in this
+                # turn on a runner of any speed, never in the first one.
+                monkeypatch.setattr(loop, "time", lambda: real_time() + budget_s)
+            return await super().complete(*args, **kwargs)
+
     slow = _call("read_blocks", {"start": 5}, "2")
-    slow.delay = 1.0
-    transport = ScriptedTransport([
+    slow.delay = 2 * budget_s
+    transport = BudgetRunsOutInTheSecondTurn([
         _call("submit_entities", {
             "entities": [{"text": "Acme", "block": 0, "kind": "organization", "normalized": ""}],
         }, "1"),
         slow,
     ])
     ctx = _ctx(transport)
-    ctx.budgets = NamedEntityBudgets(max_turns=4, wall_clock_seconds=0.2)
+    ctx.budgets = NamedEntityBudgets(max_turns=4, wall_clock_seconds=budget_s)
     result = await AgenticExtractionStrategy().extract(_long_doc(15), [], ctx)
     assert result.termination_reason == "timeout"
     assert {mention.surface for mention in result.mentions} == {"Acme"}
@@ -455,3 +470,29 @@ async def test_a_rejected_last_submit_gets_a_turn_to_fix_it() -> None:
     result = await AgenticExtractionStrategy().extract(doc, [], _ctx(transport))
     assert (result.termination_reason, result.turns) == ("finish_ok", 2)
     assert [mention.surface for mention in result.mentions] == ["Acme"]
+
+
+async def test_agent_turns_are_sized_by_their_input_for_the_breaker(monkeypatch) -> None:
+    """The size class of a call is its input's: a big agent turn is not "small"."""
+    from app.services.llm_gateway import gateway as gateway_module
+    from app.services.llm_gateway.fleet_breaker import LARGE, SMALL, size_class
+
+    seen: list[int] = []
+
+    class Spy:
+        async def call(self, call, **kwargs):  # noqa: ANN202
+            seen.append(kwargs["est_tokens"])
+            return await call()
+
+    class Probe:
+        provider, model_name = "p", "m"
+
+        async def complete(self, messages, **kwargs):  # noqa: ANN202
+            return "ok"
+
+    monkeypatch.setattr("app.modules.named_entities.strategies.agent.transport.get_llm_gateway", lambda: Spy())
+    transport = SlottedTransport(Probe())
+    await transport.complete([UserMessage(content="hi")])
+    await transport.complete([UserMessage(content="x" * 40_000)], system="s" * 100)
+    assert [size_class(n) for n in seen] == [SMALL, LARGE]
+    assert gateway_module.estimate_tokens({"type": "object", "properties": {"a": {"type": "string"}} }) > 0

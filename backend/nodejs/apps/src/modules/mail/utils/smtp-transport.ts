@@ -1,7 +1,9 @@
+import { isIP } from 'node:net';
 import nodemailer from 'nodemailer';
 import type SMTPTransport from 'nodemailer/lib/smtp-transport';
 import { SmtpConfig } from '../middlewares/types';
 import { SmtpProblem, smtpProblemOf } from '../types/mail-event.types';
+import { smtpHostForConnecting } from './smtp-host';
 
 const SMTP_DNS_TIMEOUT_MS = 30_000;
 const SMTP_CONNECTION_TIMEOUT_MS = 30_000;
@@ -15,8 +17,12 @@ export function smtpTransportOptions(
   smtpConfig: SmtpConfig,
 ): SMTPTransport.Options {
   const port = smtpConfig.port || 587;
+  const host = smtpHostForConnecting(smtpConfig.host, port);
+  const { connectAddress } = smtpConfig;
   return {
-    host: smtpConfig.host,
+    host: connectAddress ?? host,
+    // Connected by address, the certificate still has to name the host.
+    ...(connectAddress && isIP(host) === 0 && { tls: { servername: host } }),
     port,
     // 465 is TLS from the first byte; the others upgrade with STARTTLS when offered.
     secure: port === 465,
@@ -58,6 +64,8 @@ export async function smtpSettingsProblem(
   smtpConfig: SmtpConfig,
   onError?: (error: unknown) => void,
 ): Promise<SmtpSettingsProblem | null> {
+  // The host may not be reached: refused as sending refuses it, without connecting by name.
+  if (smtpConfig.connectAddress === null) return 'unreachable';
   const transporter = nodemailer.createTransport({
     ...smtpTransportOptions(smtpConfig),
     dnsTimeout: SMTP_CHECK_TIMEOUT_MS,

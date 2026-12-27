@@ -7,6 +7,7 @@ import * as yaml from 'js-yaml';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Logger } from '../../libs/services/logger.service';
+import { withSpecFragments } from './spec-fragments';
 
 /**
  * Module metadata for documentation
@@ -95,10 +96,10 @@ const slug = (name: string): string =>
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
 
-/** `{instance_url}/api/v1` -> `/api/v1`; an absolute URL is kept whole. */
+/** `https://{instance_url}/api/v1` or `{instance_url}/api/v1` -> `/api/v1`; an absolute URL is kept whole. */
 const serverBasePath = (servers: unknown): string => {
   const url = Array.isArray(servers) ? (servers[0] as { url?: unknown } | undefined)?.url : undefined;
-  return typeof url === 'string' ? url.replace(/^\{[^}]+\}/, '').replace(/\/$/, '') : '';
+  return typeof url === 'string' ? url.replace(/^(?:https?:\/\/)?\{[^}]+\}/, '').replace(/\/$/, '') : '';
 };
 
 type SpecNode = Record<string, unknown>;
@@ -144,11 +145,18 @@ export class ApiDocsService {
     }
   }
 
+  /** Drops an overlay registered earlier, for a part of the build that brings its own in its place. */
+  static unregisterSpecOverlay(filePath: string): void {
+    const at = specOverlays.indexOf(filePath);
+    if (at !== -1) specOverlays.splice(at, 1);
+  }
+
   static clearSpecOverlays(): void {
     specOverlays.length = 0;
   }
 
   private mergedSpec: Record<string, any> | null = null;
+  private specYaml: string | null = null;
   private endpoints: EndpointInfo[] = [];
   private categories: CategoryInfo[] = [];
   private modules: ModuleInfo[] = [];
@@ -196,13 +204,14 @@ export class ApiDocsService {
     ];
     const specPath = paths.find((p) => fs.existsSync(p));
     if (!specPath) {
-      this.logger.warn(`PipesHub OpenAPI spec not found in any of: ${paths.join(', ')}`);
+      this.logger.warn('PipesHub OpenAPI spec not found', {
+        path_count: paths.length,
+      });
       return;
     }
 
     try {
       const spec = yaml.load(fs.readFileSync(specPath, 'utf8')) as SpecNode;
-      this.mergedSpec = spec;
       for (const overlayPath of specOverlays) {
         try {
           mergeSpec(
@@ -216,6 +225,17 @@ export class ApiDocsService {
           });
         }
       }
+      const merged = withSpecFragments(spec);
+      // The docs are public; service-to-service routes are not part of the API.
+      // Last, because the spec fragments add some of them.
+      this.mergedSpec = {
+        ...merged,
+        paths: Object.fromEntries(
+          Object.entries((merged.paths ?? {}) as SpecNode).filter(
+            ([p]) => !p.split('/').includes('internal'),
+          ),
+        ),
+      };
       this.logger.info('Merged OpenAPI spec loaded successfully');
     } catch (error) {
       this.logger.warn('Failed to load merged OpenAPI spec', {
@@ -223,6 +243,19 @@ export class ApiDocsService {
       });
       return;
     }
+  }
+
+  /**
+   * The loaded spec with its overlays merged in, as YAML; null when no spec loaded.
+   * Its servers use the `{instance_url}` variable, so the file names no deployment.
+   */
+  getSpecYaml(): string | null {
+    if (!this.mergedSpec) return null;
+    this.specYaml ??= yaml.dump(this.mergedSpec, {
+      noRefs: true,
+      lineWidth: -1,
+    });
+    return this.specYaml;
   }
 
   /**
@@ -390,7 +423,7 @@ export class ApiDocsService {
    * Get a specific module's OpenAPI spec (filtered from merged spec)
    */
   getModuleSpec(moduleId: string): any | null {
-    const module = this.modules.find(m => m.id === moduleId);
+    const module = this.modules.find((m) => m.id === moduleId);
     if (!module) {
       return null;
     }

@@ -20,13 +20,15 @@ try:
     from kiota_authentication_azure.azure_identity_authentication_provider import (  #type: ignore
         AzureIdentityAuthenticationProvider,
     )
-    from kiota_http.httpx_request_adapter import HttpxRequestAdapter  #type: ignore
     from msgraph import GraphServiceClient  #type: ignore
     from msgraph_core import GraphClientFactory  # type: ignore
 except ImportError:
     raise ImportError("azure-identity is not installed. Please install it with `pip install azure-identity`")
 
 from app.sources.client.iclient import IClient
+from app.sources.client.microsoft.send_safe_middleware import send_safe_graph_adapter
+from app.sources.client.resilience import ResiliencePolicy
+from app.utils.error_class import error_text
 
 
 class GraphMode(str, Enum):
@@ -101,8 +103,10 @@ class MSGraphClientWithClientIdSecret:
         client_secret: str,
         tenant_id: str,
         scopes: list[str] | None = None,
-        mode: GraphMode = GraphMode.APP
+        mode: GraphMode = GraphMode.APP,
+        resilience: ResiliencePolicy | None = None,
     ) -> None:
+        """``resilience``: a syncing connector's policy, which paces every request (G-31)."""
         if scopes is None:
             scopes = ["https://graph.microsoft.com/.default"]
         self.mode = mode
@@ -114,7 +118,7 @@ class MSGraphClientWithClientIdSecret:
             # Requires Application permissions + Admin consent.
             self.credential = ClientSecretCredential(tenant_id=tenant_id, client_id=client_id, client_secret=client_secret)
             auth_provider = AzureIdentityAuthenticationProvider(_KeepOpenCredential(self.credential), scopes=scopes)
-            adapter = HttpxRequestAdapter(auth_provider)
+            adapter = send_safe_graph_adapter(auth_provider, resilience=resilience)
             self.client = GraphServiceClient(request_adapter=adapter)
         else:
             raise ValueError(f"Invalid mode: {mode}")
@@ -147,8 +151,10 @@ class MSGraphClientWithDelegatedAuth:
         self,
         access_token: str,
         tenant_id: str,
-        logger: logging.Logger
+        logger: logging.Logger,
+        resilience: ResiliencePolicy | None = None,
     ) -> None:
+        """``resilience``: a syncing connector's policy, which paces every request (G-31)."""
         self.mode = GraphMode.DELEGATED
         self.logger = logger
         self._user_oid: str | None = None
@@ -157,7 +163,7 @@ class MSGraphClientWithDelegatedAuth:
         # _StaticTokenProvider needed: BaseBearerTokenAuthenticationProvider requires AccessTokenProvider interface, can't accept raw token string
         token_provider = self._StaticTokenProvider(access_token)
         auth_provider = BaseBearerTokenAuthenticationProvider(token_provider)
-        adapter = HttpxRequestAdapter(authentication_provider=auth_provider)
+        adapter = send_safe_graph_adapter(auth_provider, resilience=resilience)
         self.client = GraphServiceClient(request_adapter=adapter)
 
         # Extract user OID from JWT for /me endpoint resolution
@@ -260,8 +266,12 @@ class MSGraphClientWithClientIdSecretConfig:
     client_secret: str
     tenant_id: str
 
-    def create_client(self, mode: GraphMode = GraphMode.APP) -> MSGraphClientWithClientIdSecret:
-        return MSGraphClientWithClientIdSecret(self.client_id, self.client_secret, self.tenant_id, mode=mode)
+    def create_client(
+        self, mode: GraphMode = GraphMode.APP, resilience: ResiliencePolicy | None = None
+    ) -> MSGraphClientWithClientIdSecret:
+        return MSGraphClientWithClientIdSecret(
+            self.client_id, self.client_secret, self.tenant_id, mode=mode, resilience=resilience
+        )
 
     def to_dict(self) -> dict:
         """Convert the configuration to a dictionary"""
@@ -324,14 +334,19 @@ class MSGraphClient(IClient):
     def build_with_config(
         cls,
         config: MSGraphUsernamePasswordConfig | MSGraphClientWithClientIdSecretConfig | MSGraphClientWithCertificatePathConfig, #type:ignore
-        mode: GraphMode = GraphMode.APP) -> 'MSGraphClient':
+        mode: GraphMode = GraphMode.APP,
+        resilience: ResiliencePolicy | None = None) -> 'MSGraphClient':
         """
         Build MSGraphClient with configuration (placeholder for future OAuth2/enterprise support)
         Args:
             config: MSGraphConfigBase instance
+            resilience: A syncing connector's policy, pacing every request (G-31); the client id and
+                secret client is the only one that sends any
         Returns:
             MSGraphClient instance with placeholder implementation
         """
+        if isinstance(config, MSGraphClientWithClientIdSecretConfig):
+            return cls(config.create_client(mode, resilience=resilience))
         return cls(config.create_client(mode))
 
     @classmethod
@@ -406,7 +421,7 @@ class MSGraphClient(IClient):
             return cls(client, mode)
 
         except Exception as e:
-            logger.error(f"Failed to build Microsoft Graph client from services: {str(e)}")
+            logger.error(f"Failed to build Microsoft Graph client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -418,7 +433,7 @@ class MSGraphClient(IClient):
                 raise ValueError(f"Failed to get Microsoft Graph connector configuration for instance {service_name} {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get Microsoft Graph connector config: {e}")
+            logger.error(f"Failed to get Microsoft Graph connector config: {error_text(e)}")
             raise ValueError(f"Failed to get Microsoft Graph connector configuration for instance {service_name} {connector_instance_id}")
 
     # =========================================================================
@@ -512,7 +527,7 @@ class MSGraphClient(IClient):
         # Basic JWT token validation (JWT tokens have 3 parts separated by dots)
         if "." not in access_token_str or len(access_token_str.split(".")) != 3:
             logger.warning(
-                f"⚠️ Access token for Microsoft {service_name} does not appear to be a valid JWT token. "
+                f"Access token for Microsoft {service_name} does not appear to be a valid JWT token. "
                 f"This may cause authentication failures."
             )
 
@@ -547,12 +562,12 @@ class MSGraphClient(IClient):
                 )
 
             logger.debug(
-                f"✅ Fetched OAuth credentials for Microsoft {service_name} from centralized config. "
+                f"Fetched OAuth credentials for Microsoft {service_name} from centralized config. "
                 f"Fields: {list(oauth_config.keys())}"
             )
 
         except Exception as e:
-            logger.error(f"Failed to fetch OAuth configuration for Microsoft {service_name}: {e}")
+            logger.error(f"Failed to fetch OAuth configuration for Microsoft {service_name}: {error_text(e)}")
             raise ValueError(
                 f"Failed to retrieve OAuth configuration: {str(e)}. "
                 f"Please ensure the toolset instance has a valid OAuth configuration."
@@ -560,7 +575,7 @@ class MSGraphClient(IClient):
 
         if not refresh_token:
             logger.warning(
-                f"⚠️ Refresh token missing for Microsoft {service_name} toolset. "
+                f"Refresh token missing for Microsoft {service_name} toolset. "
                 "Token refresh will fail when access token expires."
             )
 
@@ -569,7 +584,7 @@ class MSGraphClient(IClient):
 
         if not refresh_token:
             logger.warning(
-                f"⚠️ Refresh token missing for Microsoft {service_name} toolset. "
+                f"Refresh token missing for Microsoft {service_name} toolset. "
                 "Token refresh will fail when access token expires."
             )
 
@@ -642,23 +657,23 @@ class MSGraphClient(IClient):
                         ]:
                             final_access_token = refreshed_token
                             logger.info(
-                                f"✅ MSAL token refresh succeeded for Microsoft {service_name}"
+                                f"MSAL token refresh succeeded for Microsoft {service_name}"
                             )
                         else:
                             logger.error(
-                                "❌ MSAL token refresh returned invalid placeholder token. "
+                                "MSAL token refresh returned invalid placeholder token. "
                                 "Falling back to stored access token."
                             )
                     else:
                         error = result.get("error", "unknown")
                         error_desc = result.get("error_description", "")
                         logger.warning(
-                            f"⚠️ MSAL token refresh failed ({error}): {error_desc[:200]}. "
+                            f"MSAL token refresh failed ({error}): {error_desc[:200]}. "
                             f"Falling back to stored access token."
                         )
                 except Exception as msal_err:
                     logger.warning(
-                        f"⚠️ MSAL refresh call failed: {msal_err}. "
+                        f"MSAL refresh call failed: {error_text(msal_err)}. "
                         f"Falling back to stored access token."
                     )
 
@@ -672,7 +687,7 @@ class MSGraphClient(IClient):
                 "access_token",
             ]:
                 logger.error(
-                    f"❌ Invalid access token detected for Microsoft {service_name}. "
+                    f"Invalid access token detected for Microsoft {service_name}. "
                     f"Token value (first 50 chars): '{final_token_str[:50]}'"
                 )
                 raise ValueError(
@@ -785,7 +800,7 @@ class MSGraphClient(IClient):
                                 f"MSAL token refresh failed ({error}): {error_desc[:200]}"
                             )
                     except Exception as refresh_err:
-                        self._logger.error(f"MSAL token refresh request failed: {refresh_err}")
+                        self._logger.error(f"MSAL token refresh request failed: {error_text(refresh_err)}")
 
                 async def get_authorization_token(
                     self,
@@ -840,9 +855,7 @@ class MSGraphClient(IClient):
             #   adapter = HttpxRequestAdapter(auth_provider, base_url=GRAPH_BASE_URL)
             # This caused 'me-token-to-replace' because path_parameters were
             # out of sync with the adapter's base_url.
-            adapter = HttpxRequestAdapter(
-                authentication_provider=auth_provider,
-            )
+            adapter = send_safe_graph_adapter(auth_provider)
 
             # GraphServiceClient's constructor will:
             # 1. Set adapter.base_url = "https://graph.microsoft.com/v1.0"
@@ -887,7 +900,7 @@ class MSGraphClient(IClient):
             except Exception as jwt_err:
                 logger.warning(
                     "Could not decode JWT for user OID, falling back to 'me': %s",
-                    jwt_err,
+                    error_text(jwt_err),
                 )
 
             # Set the user ID in path_parameters so all /me/* URL templates
@@ -945,7 +958,7 @@ class MSGraphClient(IClient):
 
             shim = _DelegatedGraphClient(graph_client, user_id_for_graph)
             logger.info(
-                f"✅ Created Microsoft {service_name} delegated Graph client from toolset config "
+                f"Created Microsoft {service_name} delegated Graph client from toolset config "
                 f"(tenant={effective_tenant}, access_token=present, "
                 f"refresh_token={'present' if refresh_token else 'missing'}, "
                 f"expires_at={stored_expires_at})"
@@ -953,11 +966,11 @@ class MSGraphClient(IClient):
             return cls(shim, GraphMode.DELEGATED)
 
         except ImportError as ie:
-            logger.error(f"Missing dependency for Microsoft Graph toolset: {ie}")
+            logger.error(f"Missing dependency for Microsoft Graph toolset: {error_text(ie)}")
             raise ValueError(
                 f"Missing required package for Microsoft {service_name} client. "
                 f"Please install msal: pip install msal"
             ) from ie
         except Exception as e:
-            logger.error(f"Failed to build Microsoft Graph client from toolset: {e}")
+            logger.error(f"Failed to build Microsoft Graph client from toolset: {error_text(e)}")
             raise ValueError(f"Failed to create Microsoft {service_name} client: {str(e)}") from e

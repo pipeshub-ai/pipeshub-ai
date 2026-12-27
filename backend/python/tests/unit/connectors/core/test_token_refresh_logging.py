@@ -26,6 +26,7 @@ from app.core import org_context as oc
 from app.utils import credential_refresh_log as CR
 from app.utils import logging_fields
 from app.utils import request_context as rc
+from app.utils.logger import JsonFormatter, TextFormatter
 from app.utils.structured_logging import DefaultLoggingProvider
 from tests.support.refresh_log_fakes import (
     INVALID_GRANT,
@@ -72,8 +73,6 @@ def _raw_identity_and_fresh_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.utils.logger.get_provider", lambda: DefaultLoggingProvider())
     monkeypatch.setattr(logging_fields, "_log_once_last", {})
     monkeypatch.setattr(trs, "CREDENTIAL_SAVE_RETRY_DELAY_SECONDS", 0)
-    # Importing any *_main module sets a process-wide suffix on request_id (not on scheduled_by, a bare root).
-    monkeypatch.setattr(rc, "_service_suffix", "")
 
 
 @pytest.fixture
@@ -92,7 +91,10 @@ def config() -> FakeConfigStore:
 def graph() -> MagicMock:
     g = MagicMock()
     g.update_node = AsyncMock(return_value=True)
-    g.get_document = AsyncMock(return_value=None)
+    # The switch-off: the revoked mark, then the switch-off while the mark is stored
+    g.update_node_fields_if_match = AsyncMock(return_value=True)
+    g.update_node_fields_if = AsyncMock(return_value=True)
+    g.get_document = AsyncMock(return_value={"isActive": True})
     g.get_edges_to_node = AsyncMock(return_value=[])
     g.get_all_orgs = AsyncMock(return_value=[])
     g.get_nodes_by_filters = AsyncMock(return_value=[])
@@ -264,7 +266,7 @@ class TestFailedRefresh:
         _assert_no_secrets(caplog)
 
     @pytest.mark.parametrize(("break_it", "event", "cls"), [
-        (lambda svc, graph: setattr(graph, "update_node", AsyncMock(side_effect=RuntimeError("graph down"))),
+        (lambda svc, graph: setattr(graph, "update_node_fields_if", AsyncMock(side_effect=RuntimeError("graph down"))),
          CR.EVENT_DEAUTHENTICATE_FAILED, "internal"),
         (lambda svc, graph: svc.set_messaging_producer(MagicMock(send_message=AsyncMock(side_effect=TypeError("bad message")))),
          CR.EVENT_APP_DISABLED_EVENT_FAILED, "internal"),
@@ -323,7 +325,7 @@ class TestFailedRefresh:
         endpoint.answers = [INVALID_GRANT] * 3
         config.store[_key("c1")] = _expired()
         _connectors(graph, _doc("c1", "o1"))
-        graph.update_node = update_node
+        graph.update_node_fields_if = update_node
 
         for _ in range(trs.MAX_REFRESH_TOKEN_INVALID_FAILURES):
             await service._refresh_all_tokens()
@@ -511,7 +513,7 @@ class TestDeauthentication:
     async def test_failed_state_write_is_an_error_with_a_stack(
         self, service: trs.TokenRefreshService, graph: MagicMock, caplog: pytest.LogCaptureFixture,
     ) -> None:
-        graph.update_node = AsyncMock(side_effect=RuntimeError("graph down"))
+        graph.update_node_fields_if = AsyncMock(side_effect=RuntimeError("graph down"))
 
         await service._mark_connector_unauthenticated("c1")
 
@@ -522,17 +524,32 @@ class TestDeauthentication:
     async def test_state_write_that_changed_nothing_is_an_error(
         self, service: trs.TokenRefreshService, graph: MagicMock, caplog: pytest.LogCaptureFixture,
     ) -> None:
-        graph.update_node = AsyncMock(return_value=False)
+        graph.update_node_fields_if = AsyncMock(return_value=False)
+        graph.get_document = AsyncMock(return_value={"isActive": True, "credentialsRevokedAt": 1})    # the mark is there
 
         await service._mark_connector_unauthenticated("c1")
 
         [line] = _events(caplog, CR.EVENT_DEAUTHENTICATE_FAILED)
         assert (line.levelno, _fields(line)["outcome"], _fields(line)["reason"]) == (logging.ERROR, "failure", "not_updated")
 
+    @pytest.mark.parametrize("cleared", [{}, {"credentialsRevokedAt": None}])      # removed (Neo4j, PostgreSQL), stored null (ArangoDB)
+    async def test_a_switch_off_refused_because_the_mark_was_removed_is_a_warning(
+        self, service: trs.TokenRefreshService, graph: MagicMock, caplog: pytest.LogCaptureFixture, cleared: dict,
+    ) -> None:
+        """A sign-in or a take-back removed the mark: the refusal is right, and an alert on deauthentication errors must not fire."""
+        graph.update_node_fields_if = AsyncMock(return_value=False)
+        graph.get_document = AsyncMock(return_value={"isActive": True, "isAuthenticated": True, **cleared})
+
+        await service._mark_connector_unauthenticated("c1")
+
+        [line] = _events(caplog, CR.EVENT_DEAUTHENTICATE_FAILED)
+        assert (line.levelno, _fields(line)["outcome"], _fields(line)["reason"]) == (logging.WARNING, "skipped", "mark_removed")
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
     @pytest.mark.parametrize(("send", "sent", "failure_level"), [
         (AsyncMock(), "sent", None),
-        (AsyncMock(side_effect=ConnectionError("broker down")), "direct_write", logging.WARNING),
-        (AsyncMock(side_effect=TypeError("bad message")), "direct_write", logging.ERROR),
+        (AsyncMock(side_effect=ConnectionError("broker down")), "not_sent", logging.WARNING),
+        (AsyncMock(side_effect=TypeError("bad message")), "not_sent", logging.ERROR),
     ])
     async def test_app_disabled_event_outcome_is_on_the_deauthenticated_line(
         self, service: trs.TokenRefreshService, graph: MagicMock, caplog: pytest.LogCaptureFixture,
@@ -550,3 +567,105 @@ class TestDeauthentication:
         )
         if failure_level is None:
             assert send.await_args.kwargs["message"]["payload"]["orgId"] == "o1"
+
+
+MARKER = "FIELD-MARKER-31"
+
+
+def _answer(**fields: object) -> tuple[int, str]:
+    return 200, json.dumps({"access_token": "at-new", "refresh_token": "rt-new", "expires_in": 3600, **fields})
+
+
+def _assert_no_marker(caplog: pytest.LogCaptureFixture) -> None:
+    for record in caplog.records:
+        rendered = TextFormatter().format(record) + JsonFormatter().format(record) + repr(_fields(record)) + (record.exc_text or "")
+        assert MARKER not in rendered, record.getMessage()
+
+
+class TestMalformedTokenField:
+    """F26c: a token field that cannot be parsed is named, never quoted, and is never saved over the connector's token."""
+
+    @pytest.mark.parametrize("answer", [_answer(created_at=MARKER), _answer(expires_in=MARKER), _answer(expires_in=float("nan"))],
+                             ids=["created_at", "expires_in", "expires_in_nan"])
+    async def test_a_malformed_answer_is_misconfigured_once_and_keeps_the_saved_token(
+        self, service: trs.TokenRefreshService, config: FakeConfigStore, graph: MagicMock, endpoint: FakeTokenEndpoint,
+        caplog: pytest.LogCaptureFixture, answer: tuple[int, str],
+    ) -> None:
+        endpoint.answers = [answer, answer]
+        config.store[_key("c1")] = _expired()
+        saved = config.store[_key("c1")]["credentials"]
+        _connectors(graph, _doc("c1", "o1"))
+
+        await service._refresh_all_tokens()
+        await service._refresh_all_tokens()
+
+        ends = _events(caplog, CR.EVENT_END)
+        assert [(_fields(r)["error_class"], _fields(r)["reason"], _fields(r)["error_type"]) for r in ends] == [
+            ("misconfigured", "malformed_token", "MalformedTokenError")] * 2
+        assert [r.levelno for r in ends] == [logging.ERROR, logging.DEBUG]
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == [ends[0]]
+        assert config.store[_key("c1")]["credentials"] == saved
+        _assert_no_marker(caplog)
+        _assert_no_secrets(caplog)
+
+    async def test_a_numeric_text_lifetime_is_saved_as_a_number_and_scheduled(
+        self, service: trs.TokenRefreshService, config: FakeConfigStore, graph: MagicMock, endpoint: FakeTokenEndpoint,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        endpoint.answers = [_answer(expires_in="3599")]
+        config.store[_key("c1")] = _expired()
+        _connectors(graph, _doc("c1", "o1"))
+
+        await service._refresh_all_tokens()
+        await service._refresh_all_tokens()  # main: TypeError on the saved string, every scan
+
+        assert config.store[_key("c1")]["credentials"]["expires_in"] == 3599
+        assert [_fields(r)["outcome"] for r in _events(caplog, CR.EVENT_END)] == ["success"]
+        assert _events(caplog, CR.EVENT_CHECK_FAILED) == []
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    async def test_a_saved_numeric_text_lifetime_schedules_a_refresh(
+        self, service: trs.TokenRefreshService, config: FakeConfigStore, graph: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        config.store[_key("c1")] = _config()
+        config.store[_key("c1")]["credentials"]["expires_in"] = "3599"  # written before F26c
+        _connectors(graph, _doc("c1", "o1"))
+
+        await service._refresh_all_tokens()
+
+        [line] = _events(caplog, CR.EVENT_SCHEDULED)
+        assert (line.levelno, _fields(line)["connector_id"]) == (logging.INFO, "c1")
+        assert _events(caplog, CR.EVENT_CHECK_FAILED) == []
+
+    async def test_a_saved_malformed_lifetime_is_misconfigured_without_its_value_and_the_scan_goes_on(
+        self, service: trs.TokenRefreshService, config: FakeConfigStore, graph: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        config.store[_key("c1")] = _config()
+        config.store[_key("c1")]["credentials"]["expires_in"] = MARKER  # written before F26c
+        config.store[_key("c2")] = _config()
+        _connectors(graph, _doc("c1", "o1"), _doc("c2", "o1"))
+
+        await service._refresh_all_tokens()
+
+        [failed] = _events(caplog, CR.EVENT_CHECK_FAILED)
+        assert (failed.levelno, _fields(failed)["error_class"], _fields(failed)["reason"], _fields(failed)["connector_id"]) == (
+            logging.ERROR, "misconfigured", "malformed_token", "c1")
+        assert [_fields(r)["connector_id"] for r in _events(caplog, CR.EVENT_SCHEDULED)] == ["c2"]
+        _assert_no_marker(caplog)
+
+    async def test_a_bad_refresh_token_lifetime_is_dropped_and_the_refresh_succeeds(
+        self, service: trs.TokenRefreshService, config: FakeConfigStore, graph: MagicMock, endpoint: FakeTokenEndpoint,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        endpoint.answers = [_answer(refresh_token_expires_in=MARKER)]
+        config.store[_key("c1")] = _expired()
+        _connectors(graph, _doc("c1", "o1"))
+
+        await service._refresh_all_tokens()
+
+        assert [_fields(r)["outcome"] for r in _events(caplog, CR.EVENT_END)] == ["success"]
+        saved = config.store[_key("c1")]["credentials"]
+        assert (saved["access_token"], saved["refresh_token_expires_in"]) == ("at-new", None)
+        _assert_no_marker(caplog)

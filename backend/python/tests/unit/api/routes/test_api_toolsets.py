@@ -12,6 +12,7 @@ import importlib.util
 import logging
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +30,7 @@ from app.agents.openapi import executor as executor_module
 from app.agents.openapi import service as service_module
 from app.agents.openapi.models import ApiToolsetCredentials
 from app.agents.openapi.store import ApiToolsetStore
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.middlewares.request_log import install_request_logging
 from app.api.routes import api_toolsets as routes
 from app.utils.desktop_state import DESKTOP_STATE_PREFIX
@@ -84,10 +86,11 @@ class Harness:
             request.state.user = {"userId": request.headers.get("x-test-user", MEMBER), "orgId": request.headers.get("x-test-org", ORG)}
             return await call_next(request)
 
-        async def caller_role(request: Request, _config: Any) -> SimpleNamespace:  # noqa: ANN401
-            return SimpleNamespace(is_admin=request.state.user["userId"] in self.admins)
+        async def caller_role(request: Request, _config: Any) -> CallerRole:  # noqa: ANN401
+            role = "admin" if request.state.user["userId"] in self.admins else "member"
+            return CallerRole(CallerRoleStatus.VALID, role)
 
-        async def enabled(_config: Any) -> bool:  # noqa: ANN401
+        async def enabled(_config: Any, **_kwargs: Any) -> bool:  # noqa: ANN401
             return self.enabled
 
         monkeypatch.setattr(routes, "fetch_caller_role", caller_role)
@@ -247,6 +250,26 @@ class TestInstances:
             "authSchemeName": "bearerAuth", "operations": ["get_ticket"]})
         assert api.call("GET", "/instances").json()["instances"][0]["isConnected"] is False
 
+    def test_a_refused_edit_leaves_the_credentials_alone(self, api: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The guarded save comes first: an edit refused because the record changed meanwhile (409) drops nothing."""
+        created = api.create()
+        api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k"})
+        real = routes._instance_or_404
+
+        async def changed_after_it_was_read(store: Any, org_id: str, instance_id: str) -> Any:  # noqa: ANN401
+            found = await real(store, org_id, instance_id)
+            key = next(k for k in api.config.values if k.endswith(f"/instances/{instance_id}"))
+            api.config.values[key] = {**api.config.values[key], "description": "someone else"}
+            return found
+
+        monkeypatch.setattr(routes, "_instance_or_404", changed_after_it_was_read)
+        resp = api.call("PUT", f"/instances/{created['id']}", user=ADMIN, json={
+            "name": "Acme", "spec": ACME_SPEC, "baseUrl": "https://helpdesk.acme.test",
+            "authSchemeName": "bearerAuth", "operations": ["get_ticket"]})
+        assert resp.status_code == 409
+        monkeypatch.setattr(routes, "_instance_or_404", real)
+        assert api.call("GET", "/instances").json()["instances"][0]["isConnected"] is True
+
     @pytest.mark.parametrize(
         ("base_url", "still_connected"),
         [
@@ -265,6 +288,21 @@ class TestInstances:
         api.call("PUT", f"/instances/{created['id']}", user=ADMIN, json={
             "name": "Acme", "baseUrl": base_url, "operations": ["get_ticket"]})
         assert api.call("GET", "/instances").json()["instances"][0]["isConnected"] is still_connected
+
+    def test_credentials_stored_for_the_old_host_after_a_move_are_not_sent_to_the_new_one(self, api: Harness) -> None:
+        """The store has no compare-and-set, so a member's save can land just after the move deleted the old ones."""
+        created = api.create()
+        api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k"})
+        key = f"/services/api-toolsets/credentials/{created['id']}/{MEMBER}"
+        saved_before_the_move = api.config.values[key]
+        api.call("PUT", f"/instances/{created['id']}", user=ADMIN, json={
+            "name": "Acme", "baseUrl": "https://other.acme.test", "operations": ["get_ticket"]})
+        api.config.values[key] = saved_before_the_move
+
+        resp = api.call("POST", f"/instances/{created['id']}/test", json={"toolName": "get_ticket", "arguments": {"ticketId": "1"}})
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "Acme changed since its credentials were saved. Enter them again."
 
     def test_a_toolset_an_agent_uses_is_not_deleted(self, api: Harness) -> None:
         created = api.create()
@@ -311,7 +349,10 @@ class TestCredentials:
         created = api.create()
         resp = api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": " s3cret ", "token": "ignored"})
         assert resp.status_code == 200
-        assert api.config.values[f"/services/api-toolsets/credentials/{created['id']}/{MEMBER}"] == {"apiKey": "s3cret"}
+        stored = api.config.values[f"/services/api-toolsets/credentials/{created['id']}/{MEMBER}"]
+        assert {k: v for k, v in stored.items() if k not in ("targetFingerprint", "connectedAt")} == {
+            "apiKey": "s3cret", "target": ["apiKeyAuth", "https", "helpdesk.acme.test", 443, "https", "helpdesk.acme.test", 443]}
+        assert stored["targetFingerprint"] and stored["connectedAt"]
         assert api.call("GET", "/instances").json()["instances"][0]["isConnected"] is True
         assert api.call("GET", "/instances", user="member-2").json()["instances"][0]["isConnected"] is False
         assert all("s3cret" not in text for text in _stored_secrets(api.config, created["id"]))
@@ -360,6 +401,101 @@ def _create_sign_in_toolset(api: Harness) -> dict[str, Any]:
     """An authorization-code toolset with its OAuth app, as an admin adds it."""
     return api.create(spec=AUTH_CODE_SPEC, authSchemeName="sso", operations=["list_pages"], scopes=["pages.read"],
                       oauthClientId="wiki-app", oauthClientSecret="app-secret")
+
+
+class TestCredentialTarget:
+    """A stored credential is used only for the target it was given for, however the edit that moved the target ended."""
+
+    def _move_host(self, api: Harness, created: dict[str, Any], host: str = "https://other.acme.test") -> httpx.Response:
+        return api.call("PUT", f"/instances/{created['id']}", user=ADMIN, json={
+            "name": "Acme", "baseUrl": host, "operations": ["get_ticket"]})
+
+    def _connected(self, api: Harness) -> bool:
+        return api.call("GET", "/instances").json()["instances"][0]["isConnected"]
+
+    def test_a_normal_use_is_unchanged(self, api: Harness) -> None:
+        created = api.create()
+        api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k"})
+        assert self._connected(api) is True
+        api.call("PUT", f"/instances/{created['id']}", user=ADMIN, json={"name": "Renamed", "baseUrl": "https://helpdesk.acme.test", "operations": ["get_ticket"]})
+        assert self._connected(api) is True
+
+    def _crash_on_purge(self, api: Harness, created: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+        async def crash(self: Any, instance_id: str) -> None:  # noqa: ANN401
+            raise RuntimeError("crash")
+
+        with monkeypatch.context() as crashing:
+            crashing.setattr(ApiToolsetStore, "delete_instance_credentials", crash)
+            with pytest.raises(RuntimeError):
+                self._move_host(api, created)
+
+    def _land_move_without_purge(self, api: Harness, created: dict[str, Any]) -> None:
+        """The new target stored while the old credential stayed (a store that lost the purge, an older build)."""
+        store = ApiToolsetStore(api.config)
+        instance = asyncio.run(store.get_instance(ORG, created["id"]))
+        moved = instance.model_copy(update={"base_url": "https://other.acme.test", "target_changed_at": int(time.time() * 1000) + 1})
+        asyncio.run(store.save_instance(moved))
+
+    def test_a_failed_purge_saves_nothing_and_the_credential_still_works(
+        self, api: Harness, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The stale credentials are deleted before the new target is saved: a failed delete leaves the old target."""
+        created = api.create()
+        api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k"})
+        self._crash_on_purge(api, created, monkeypatch)
+        stored = asyncio.run(ApiToolsetStore(api.config).get_instance(ORG, created["id"]))
+        assert stored is not None and stored.base_url == "https://helpdesk.acme.test"
+        assert self._connected(api) is True
+
+    def test_a_target_saved_without_the_purge_never_uses_the_old_credential(self, api: Harness) -> None:
+        created = api.create()
+        api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k"})
+        self._land_move_without_purge(api, created)
+        key = f"/services/api-toolsets/credentials/{created['id']}/{MEMBER}"
+        assert key in api.config.values                       # the purge never ran
+        assert self._connected(api) is False                  # and the credential is not used
+        assert key not in api.config.values                   # cleaned up lazily
+
+    def test_an_executor_is_never_built_with_the_old_credential(self, api: Harness) -> None:
+        created = api.create()
+        api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k"})
+        store = ApiToolsetStore(api.config)
+        self._land_move_without_purge(api, created)
+        instance = asyncio.run(store.get_instance(ORG, created["id"]))
+        with pytest.raises(service_module.ApiToolsetAuthError):
+            asyncio.run(service_module.build_executor(store, instance, MEMBER))
+
+    def test_a_credential_entered_after_the_edit_is_used(self, api: Harness) -> None:
+        created = api.create()
+        api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k"})
+        self._move_host(api, created)
+        api.call("PUT", f"/instances/{created['id']}/credentials", json={"apiKey": "k2"})
+        assert self._connected(api) is True
+
+    def test_a_legacy_credential_is_adopted_while_the_target_is_unchanged(self, api: Harness) -> None:
+        created = api.create()
+        key = f"/services/api-toolsets/credentials/{created['id']}/{MEMBER}"
+        api.config.values[key] = {"apiKey": "k"}               # saved before credentials carried a stamp
+        assert self._connected(api) is True
+        assert api.config.values[key]["targetFingerprint"]     # stamped on first use
+
+    def test_a_legacy_credential_is_refused_after_the_target_changed(self, api: Harness) -> None:
+        created = api.create()
+        key = f"/services/api-toolsets/credentials/{created['id']}/{MEMBER}"
+        api.config.values[key] = {"apiKey": "k"}
+        self._move_host(api, created)                           # the purge runs here; put the legacy credential back
+        api.config.values[key] = {"apiKey": "k"}
+        assert self._connected(api) is False
+
+    def test_another_oauth_app_refuses_the_sign_in(self, api: Harness) -> None:
+        created = _create_sign_in_toolset(api)
+        key = f"/services/api-toolsets/credentials/{created['id']}/{MEMBER}"
+        store = ApiToolsetStore(api.config)
+        asyncio.run(store.save_credentials(created["id"], MEMBER, ApiToolsetCredentials(oauth=OAuthTokens(access_token="a", refresh_token="r"))))
+        assert self._connected(api) is True
+        asyncio.run(store.save_oauth_client(created["id"], service_module.OAuthClient(client_id="other-app", client_secret="s")))
+        assert self._connected(api) is False
+        assert key not in api.config.values
 
 
 class TestOAuthSignIn:
@@ -426,6 +562,28 @@ class TestOAuthSignIn:
         assert state.startswith(DESKTOP_STATE_PREFIX)
         done = api.call("GET", "/oauth/callback", params={"code": "the-code", "state": state})
         assert done.status_code == 200 and done.json()["instanceId"] == created["id"]
+
+    def test_a_sign_in_finished_after_an_edit_to_another_host_is_a_400(self, api: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+        created = _create_sign_in_toolset(api)
+        exchanged: list[str] = []
+
+        async def exchange(token_url: str, *_a: Any, **_kw: Any) -> OAuthTokens:  # noqa: ANN401
+            exchanged.append(token_url)
+            return OAuthTokens(access_token="at", refresh_token="rt", expires_in=3600)
+
+        monkeypatch.setattr(service_module, "exchange_code_for_token", exchange)
+        url = api.call("GET", f"/instances/{created['id']}/oauth/authorize").json()["authorizationUrl"]
+        state = parse_qs(urlsplit(url).query)["state"][0]
+        edited = api.call("PUT", f"/instances/{created['id']}", user=ADMIN, json={
+            "name": "Wiki", "spec": AUTH_CODE_SPEC, "baseUrl": "https://wiki.other.test", "authSchemeName": "sso",
+            "operations": ["list_pages"], "scopes": ["pages.read"], "oauthClientId": "wiki-app"})
+        assert edited.status_code == 200, edited.text
+
+        done = api.call("GET", "/oauth/callback", params={"code": "the-code", "state": state})
+
+        assert done.status_code == 400 and "changed or removed during sign-in" in done.json()["detail"]
+        assert exchanged == []
+        assert not any(key.startswith(f"/services/api-toolsets/credentials/{created['id']}/") for key in api.config.values)
 
 
 def _load_acme_server() -> Any:  # noqa: ANN401

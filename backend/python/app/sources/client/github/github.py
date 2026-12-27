@@ -5,16 +5,17 @@ from typing import Any, cast
 
 from github import Auth, Github
 from pydantic import BaseModel, Field  # type: ignore
-from urllib3.util.retry import Retry
 
 from app.config.constants.http_status_code import HttpStatusCode
+from app.sources.client.http.send_safe_urllib3 import SendSafeRetry
 
 # PyGithub's default retry (GithubRetry) silently sleeps INSIDE the SDK until
 # the rate-limit window resets — observed parking worker threads for 30+ min.
 # Rate limits are handled explicitly by the connector (probe + pause + backfill
 # floor), so the SDK should only retry transient server errors, briefly, and
-# let 403s surface immediately as failures.
-_TRANSIENT_RETRY = Retry(
+# let 403s surface immediately as failures. A write is never re-sent once it
+# may have reached GitHub.
+_TRANSIENT_RETRY = SendSafeRetry(
     total=3,
     backoff_factor=1.0,
     status_forcelist=(500, 502, 503, 504),
@@ -26,6 +27,7 @@ _TRANSIENT_RETRY = Retry(
 
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text  # noqa: E402
 
 
 def _lowered_headers(headers: object) -> dict[str, str]:
@@ -231,7 +233,7 @@ class GitHubClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build GitHub client from toolset config: {str(e)}")
+            logger.error(f"Failed to build GitHub client from toolset config: {error_text(e)}")
             raise
 
     @classmethod
@@ -284,7 +286,7 @@ class GitHubClient(IClient):
                 raise ValueError(f"Invalid auth type: {auth_type}")
             return cls(client)
         except Exception as e:
-            logger.error(f"Failed to build Github client from services: {str(e)}")
+            logger.error(f"Failed to build Github client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -296,5 +298,5 @@ class GitHubClient(IClient):
                 raise ValueError(f"Failed to get GitHub connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get GitHub connector config: {e}")
+            logger.error(f"Failed to get GitHub connector config: {error_text(e)}")
             raise ValueError(f"Failed to get GitHub connector configuration for instance {connector_instance_id}") from e

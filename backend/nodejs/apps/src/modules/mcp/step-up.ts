@@ -4,6 +4,13 @@
  * it can ask the person for just those scopes and retry.
  */
 
+/**
+ * The package mounts `pipeshub_agents` only for a token that can chat, though its own table lists
+ * agent:read alone. A call without chat would otherwise answer "Tool not found" with no challenge.
+ */
+export const AGENTS_TOOL = 'pipeshub_agents';
+export const AGENTS_TOOL_SCOPES = ['agent:read', 'conversation:chat'] as const;
+
 type ToolScopes = (toolName: string) => readonly string[] | undefined;
 
 /** The names of the tools a JSON-RPC message or batch calls. */

@@ -1,6 +1,8 @@
 """`ShadowComparator`: the scope filter, run beside the real search, never in its place.
 
-The real search and its post-check answer as before. For a sampled fraction of searches, once per search, when its attempts are done and
+The real search and its post-check answer as before, except for a connector an admin switched to `scopes`, whose search the serving plan
+already filters: such a search is not compared (its result went through the filter, so a record a stamp hides could not show as recall loss)
+and is counted as skipped (``served``). For a sampled fraction of the other searches, once per search, when its attempts are done and
 it has settled on the attempt it keeps (the caller formats the response while the comparison runs), in a detached task (a search never
 waits for it), the comparator runs the same queries again with the viewer's scope filter, and asks the post-check about
 every record the filtered search returned that the real search did not return. Then it counts, by record:
@@ -25,11 +27,11 @@ import random
 import time
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.core.org_context import for_org, spawn_detached
 from app.services.vector_db.filters import ScopeFilter, ScopeFilterTooLarge
 
 from .currency import StampCurrency
-from .metrics import SHADOW_COMPARED, SHADOW_SECONDS, SHADOW_SKIPPED
 from .mode import AclFilterMode, scopes_or_legacy
 from .serving import stamp_filter
 
@@ -71,20 +73,26 @@ class ShadowComparator:
     def submit(
         self, org_id: str, user_key: str, returned: Collection[str], admitted: Collection[str],
         run_scoped: Callable[[ScopeFilter], Awaitable[list[Any]]], check: Callable[[set[str]], Awaitable[Collection[str]]],
+        *, served: bool = False,
     ) -> None:
         """Compare in the background. ``returned``: the virtual records the real search found; ``admitted``: those the post-check allowed;
         ``run_scoped(filter)``: the same search with the filter, as result dicts; ``check(vrids)``: the post-check, the admitted ones.
-        Never raises and never waits."""
+        ``served``: the real search already carried the scope filter (a connector switched to `scopes`), so it is not compared. Never raises
+        and never waits."""
         if not returned:
             return
         if not user_key:
-            SHADOW_SKIPPED.inc("no_user")           # the viewer "" is nobody: resolving it would compare against a made-up user
+            platform_events.emit("permission.shadow.skipped", reason="no_user")           # the viewer "" is nobody: resolving it would compare against a made-up user
             return
         if self._rate < 1.0 and self._rng.random() >= self._rate:
-            SHADOW_SKIPPED.inc("sampled_out")
+            platform_events.emit("permission.shadow.skipped", reason="sampled_out")
+            return
+        if served:
+            # the real result already went through the filter: a record a stamp hides is in neither side, so the loss would read as zero
+            platform_events.emit("permission.shadow.skipped", reason="served")
             return
         if len(self._inflight) >= self._max_inflight:
-            SHADOW_SKIPPED.inc("busy")
+            platform_events.emit("permission.shadow.skipped", reason="busy")
             return
         try:
             task = spawn_detached(self.compare(org_id, user_key, set(returned), set(admitted), run_scoped, check), name="acl-shadow")
@@ -109,14 +117,14 @@ class ShadowComparator:
             with for_org(org_id, job="acl-shadow"):
                 scopes = await scopes_or_legacy(AclFilterMode.SHADOW, self._scopes, org_id, user_key)
                 if scopes is None:
-                    SHADOW_SKIPPED.inc("scopes_unavailable")
+                    platform_events.emit("permission.shadow.skipped", reason="scopes_unavailable")
                     return {}
                 if len(scopes.gated_apps) > self._max_apps:      # one batched read, but a filter over this many connectors is not what serving sends
-                    SHADOW_SKIPPED.inc("no_current_connector")
+                    platform_events.emit("permission.shadow.skipped", reason="no_current_connector")
                     return {}
                 served = await asyncio.wait_for(self._currency.served(scopes.gated_apps), self._timeout)
                 if not served:
-                    SHADOW_SKIPPED.inc("no_current_connector")
+                    platform_events.emit("permission.shadow.skipped", reason="no_current_connector")
                     return {}
                 flt = stamp_filter(scopes, served, defer=False)      # only what the stamps of the served connectors admit; the rest is left out, as recall loss
                 found = await asyncio.wait_for(run_scoped(flt), self._timeout)
@@ -127,27 +135,27 @@ class ShadowComparator:
                     ok |= unjudged & set(await asyncio.wait_for(check(unjudged), self._timeout))
             result = "done"
         except asyncio.CancelledError:
-            SHADOW_SKIPPED.inc("cancelled")
+            platform_events.emit("permission.shadow.skipped", reason="cancelled")
             raise
         except NotImplementedError:
-            SHADOW_SKIPPED.inc("unsupported")
+            platform_events.emit("permission.shadow.skipped", reason="unsupported")
             return {}
         except ScopeFilterTooLarge:
-            SHADOW_SKIPPED.inc("too_large")
+            platform_events.emit("permission.shadow.skipped", reason="too_large")
             return {}
         except TimeoutError:
-            SHADOW_SKIPPED.inc("timeout")
+            platform_events.emit("permission.shadow.skipped", reason="timeout")
             return {}
         except Exception as exc:
-            SHADOW_SKIPPED.inc("error")
+            platform_events.emit("permission.shadow.skipped", reason="error")
             _logger.warning("acl shadow comparison failed: %s", type(exc).__name__)
             return {}
         finally:
-            SHADOW_SECONDS.observe(result, value=time.perf_counter() - t0)
+            platform_events.emit("permission.shadow.completed", result=result, duration_seconds=time.perf_counter() - t0)
         counts = {"agree": len(ok), "over_admit": len(scoped - ok), "recall_loss": len(admitted & returned - scoped)}
         for outcome, n in counts.items():
             if n:
-                SHADOW_COMPARED.inc(outcome, value=n)
+                platform_events.emit("permission.shadow.compared", outcome=outcome, count=n)
         if counts["over_admit"] and self._may_log():
             _logger.error("acl_shadow over_admit org=%s user=%s count=%d agree=%d", org_id, user_key, counts["over_admit"], counts["agree"])
         return counts

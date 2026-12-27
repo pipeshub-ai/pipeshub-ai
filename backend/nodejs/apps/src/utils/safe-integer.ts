@@ -3,6 +3,8 @@
  * Prevents integer overflow vulnerabilities
  */
 
+import { BadRequestError } from '../libs/errors/http.errors';
+
 const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
 const MAX_PAGE = Math.floor(MAX_SAFE_INTEGER / 100); // Safe max page assuming max limit of 100
 const MAX_LIMIT = 100; // Maximum allowed limit
@@ -88,7 +90,7 @@ export function safeCalculateSkip(page: number, limit: number): number {
  * @param defaultLimit - Default limit (default: 20)
  * @param maxLimit - Maximum allowed limit (default: 100)
  * @returns Object with validated page, limit, and skip values
- * @throws Error if validation fails
+ * @throws BadRequestError if validation fails
  */
 export function safeParsePagination(
   pageStr: string | undefined | null,
@@ -97,11 +99,17 @@ export function safeParsePagination(
   defaultLimit: number = 20,
   maxLimit: number = MAX_LIMIT,
 ): { page: number; limit: number; skip: number } {
-  const page = safeParseInt(pageStr, defaultPage, 1, MAX_PAGE);
-  const limit = safeParseInt(limitStr, defaultLimit, 1, maxLimit);
-  const skip = safeCalculateSkip(page, limit);
-
-  return { page, limit, skip };
+  // Both come from the query string: a bad value is the caller's error (400), not ours (500).
+  try {
+    const page = safeParseInt(pageStr, defaultPage, 1, MAX_PAGE);
+    const limit = safeParseInt(limitStr, defaultLimit, 1, maxLimit);
+    const skip = safeCalculateSkip(page, limit);
+    return { page, limit, skip };
+  } catch {
+    throw new BadRequestError(
+      `page and limit must be positive integers, and limit at most ${String(maxLimit)}`,
+    );
+  }
 }
 
 /**

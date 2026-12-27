@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -85,6 +86,8 @@ def test_a_check_that_could_not_be_made_says_so_without_naming_anything() -> Non
 
 @pytest.fixture
 def service(logger, mock_config_service, mock_vector_db_service, mock_graph_provider, mock_blob_store) -> RetrievalService:
+    # The connector gate, asked again before a notice names a connector of the containers.
+    mock_graph_provider.get_knowledge_hub_access_v3 = AsyncMock(return_value={"gated_app_ids": ["c1"]})
     with patch("app.modules.retrieval.retrieval_service.SparseEmbedder"):
         registry = MagicMock()
         registry.strategy_name = "single"
@@ -103,6 +106,38 @@ async def test_a_search_reads_only_the_connectors_the_person_is_gated_into_and_r
     assert read.await_args.args[1] == ["c1"]
     assert result["status"] == Status.ACCESSIBLE_RECORDS_NOT_FOUND.value
     assert result["accessNotices"] == [{"code": "connector_syncing", "connectorId": "c1", "connectorName": "Jira", "firstSync": True}]
+
+
+async def test_a_connector_lost_since_the_containers_were_read_is_not_named(service, mock_graph_provider) -> None:
+    containers = MagicMock(is_empty=False, app_ids=frozenset({"c1", "c2"}))
+    apps = [{"id": "c1", "name": "Jira", "status": "SYNCING"}, {"id": "c2", "name": "Drive", "status": "SYNCING"}]
+    mock_graph_provider.get_knowledge_hub_access_v3 = AsyncMock(return_value={"gated_app_ids": ["c2", "c3"]})
+    with patch.object(service, "_resolve_search_scope", AsyncMock(return_value=(containers, {}, {"_key": "k"}))), \
+            patch.object(service, "_permission_filter", AsyncMock(return_value=None)), \
+            patch.object(access_status, "read_apps", AsyncMock(return_value=apps)):
+        result = await service.search_with_filters(queries=["q"], user_id="u1", org_id="o1")
+        assert [n["connectorId"] for n in result["accessNotices"]] == ["c2"]
+
+        mock_graph_provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=ConnectionError("down"))
+        result = await service.search_with_filters(queries=["q"], user_id="u1", org_id="o1")
+    assert "accessNotices" not in result
+
+
+async def test_a_slow_gate_loses_the_notice_and_never_holds_up_the_search(service, mock_graph_provider, monkeypatch) -> None:
+    containers = MagicMock(is_empty=False, app_ids=frozenset({"c1"}))
+    monkeypatch.setattr(mod, "NOTICE_GATE_SECONDS", 0.01)
+
+    async def never(*_: object, **__: object) -> dict:
+        await asyncio.Event().wait()
+        return {}
+
+    mock_graph_provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=never)
+    with patch.object(service, "_resolve_search_scope", AsyncMock(return_value=(containers, {}, {"_key": "k"}))), \
+            patch.object(service, "_permission_filter", AsyncMock(return_value=None)) as searched, \
+            patch.object(access_status, "read_apps", AsyncMock(return_value=[{"id": "c1", "name": "Jira", "status": "SYNCING"}])):
+        result = await asyncio.wait_for(service.search_with_filters(queries=["q"], user_id="u1", org_id="o1"), 5)
+    searched.assert_awaited()
+    assert result["status"] == Status.ACCESSIBLE_RECORDS_NOT_FOUND.value and "accessNotices" not in result
 
 
 async def test_a_search_with_no_notices_has_no_such_field(service) -> None:
@@ -257,3 +292,42 @@ async def test_an_entity_filter_that_matches_nothing_still_carries_the_notices_w
     assert result["status"] == Status.EMPTY_RESPONSE.value
     assert result["message"] == mod.ENTITY_FILTER_NO_MATCH_MESSAGE
     assert result["accessNotices"] == [{"code": "connector_syncing", "connectorId": "c1", "connectorName": "Jira", "firstSync": True}]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "filters", "time_range"),
+    [
+        ({"prefer_record_ids": True}, {}, None),  # the record-id path
+        ({}, {}, {"start": 1}),  # a filter no container expresses
+        ({}, {}, None),  # the container path
+    ],
+    ids=["record-ids", "unsupported-filter", "containers"],
+)
+async def test_the_access_read_runs_after_the_callers_lookup(monkeypatch, kwargs, filters, time_range) -> None:
+    """For a brand-new caller the lookup writes their graph user; an access read beside it answered for nobody."""
+    svc = RetrievalService.__new__(RetrievalService)
+    svc.logger = MagicMock()
+    svc.graph_provider = AsyncMock()
+    order: list[str] = []
+
+    async def user_lookup(user_id: str, org_id: str) -> dict:
+        await asyncio.sleep(0.01)
+        order.append("user")
+        return {"_key": "u1"}
+
+    async def record_ids(*_a: object, **_k: object) -> dict:
+        order.append("access")
+        return {"v1": "r1"}
+
+    async def containers(*_a: object, **_k: object) -> MagicMock:
+        order.append("access")
+        return MagicMock(fallback_reason=None, scope_connector_ids=None, app_ids=frozenset())
+
+    monkeypatch.setattr(svc, "_excluded_demo_apps", AsyncMock(return_value=frozenset()))
+    monkeypatch.setattr(svc, "_get_user_cached", user_lookup)
+    monkeypatch.setattr(svc, "_get_accessible_virtual_ids_task", record_ids)
+    svc.graph_provider.get_accessible_containers = containers
+
+    _, _, user = await svc._resolve_search_scope("u1", "org", filters, time_range, **kwargs)
+    assert user == {"_key": "u1"}
+    assert order == ["user", "access"]

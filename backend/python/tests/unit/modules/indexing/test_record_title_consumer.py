@@ -411,6 +411,70 @@ class TestFailures:
         await _feed(writer, _msg("r2"))
         assert [e.entity_id for e in store.written()] == ["r1", "r2"]
 
+    async def test_a_precision_flip_puts_the_batch_back_without_counting_an_attempt(self, monkeypatch) -> None:
+        from app.services.messaging.precision_flip import PrecisionFlip
+
+        waits = AsyncMock()
+        monkeypatch.setattr("app.modules.indexing.record_title_consumer.asyncio.sleep", waits)
+        graph, store = FakeGraph(), FakeStore()
+        graph.records = {"r1": _record(), "r2": _record()}
+        store.upsert_errors = [PrecisionFlip("the entity index holds int8-w")]
+        writer = _writer(graph, store)
+        await writer.handle(_msg("r1"))
+        await writer.handle(_msg("r2"))
+        assert await writer.flush() is False
+        assert store.upserts == [] and set(writer._pending) == {(ORG, "r1"), (ORG, "r2")}  # nothing dropped, none given up
+        waits.assert_awaited()  # the idle flush loop does not spin on it
+        await _feed(writer)  # the next flush writes them
+        assert sorted(e.entity_id for e in store.written()) == ["r1", "r2"]
+
+    async def test_titles_go_back_on_the_topic_while_the_embedding_model_is_on_hold(self, monkeypatch) -> None:
+        held = AsyncMock(return_value=True)
+        monkeypatch.setattr("app.modules.indexing.record_title_consumer.embedding_held", held)
+        waits = AsyncMock()
+        monkeypatch.setattr("app.modules.indexing.record_title_consumer.asyncio.sleep", waits)
+        graph, store, requeue = FakeGraph(), FakeStore(), AsyncMock(return_value=True)
+        graph.records = {"r1": _record()}
+        writer = _writer(graph, store, requeue=requeue)
+        for _ in range(20):  # however long the hold lasts
+            await writer.handle(_msg("r1"))
+            assert await writer.flush() is False
+        assert store.upserts == [] and writer._pending == {}  # nothing is kept here, where a crash would lose it
+        assert waits.await_count == requeue.await_count == 20
+        (messages,) = requeue.await_args.args
+        assert messages[0]["payload"].get("attempt", 0) == 0
+        held.return_value = False
+        await _feed(writer, _msg("r1"))
+        assert [e.entity_id for e in store.written()] == ["r1"]
+
+    async def test_a_flip_at_shutdown_puts_the_accepted_events_back_on_the_topic_without_an_attempt(self, monkeypatch) -> None:
+        from app.services.messaging.precision_flip import PrecisionFlip
+
+        monkeypatch.setattr("app.modules.indexing.record_title_consumer.asyncio.sleep", AsyncMock())
+        graph, store = FakeGraph(), FakeStore()
+        graph.records = {"r1": _record()}
+        store.upsert_errors = [PrecisionFlip("the entity index holds int8-w")]
+        requeue = AsyncMock(return_value=True)
+        writer = _writer(graph, store, requeue=requeue)
+        await writer.handle(_msg("r1"))
+        await writer.aclose()
+        requeue.assert_awaited_once()
+        (messages,) = requeue.await_args.args
+        assert [m["payload"]["recordId"] for m in messages] == ["r1"]
+        assert all(m["payload"].get("attempt", 0) == 0 for m in messages)  # no attempt counted
+        assert writer._pending == {}
+
+    async def test_a_shutdown_that_cannot_requeue_says_so(self, monkeypatch) -> None:
+        from app.services.messaging.precision_flip import PrecisionFlip
+
+        monkeypatch.setattr("app.modules.indexing.record_title_consumer.asyncio.sleep", AsyncMock())
+        graph, store = FakeGraph(), FakeStore()
+        graph.records = {"r1": _record()}
+        store.upsert_errors = [PrecisionFlip("held")]
+        writer = _writer(graph, store, requeue=AsyncMock(side_effect=RuntimeError("broker gone")))
+        await writer.handle(_msg("r1"))
+        await writer.aclose()  # does not raise
+
     async def test_an_unreadable_graph_is_retried_not_taken_for_missing(self) -> None:
         graph, store = FakeGraph(), FakeStore()
         graph.records = {"r1": _record()}
@@ -490,6 +554,65 @@ class TestRequeue:
         with caplog.at_level(logging.ERROR):
             assert await writer.flush() is False
         assert "back on the topic; dropped" in caplog.text
+
+    @pytest.mark.parametrize("path", ["failed batch", "shutdown"])
+    async def test_what_goes_back_is_signed_for_the_org_of_each_event(self, monkeypatch, path: str) -> None:
+        """With signing on, the consumer refuses an unsigned message, so a title put back unsigned is lost."""
+        from app.core import envelope
+        from app.core.org_context import peek
+        from app.services.messaging.precision_flip import PrecisionFlip
+
+        key = envelope.derive_key("record-title-requeue-test")
+
+        async def keys() -> tuple[bytes, ...]:
+            return (key,)
+
+        monkeypatch.setenv("ENVELOPE_SIGN", "true")
+        monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+        monkeypatch.setattr(envelope, "_keys", keys)
+        monkeypatch.setattr(envelope, "_sign_key", key)
+        topic, wire = "record-title-events", []
+
+        async def requeue(messages: list[dict[str, Any]]) -> bool:
+            wire.extend(envelope.sign_message(topic, m) for m in messages)  # as every producer does
+            return True
+
+        graph, store = FakeGraph(), FakeStore()
+        graph.records = {"a": _record(org="org-1"), "b": _record(org="org-2")}
+        writer = _writer(graph, store, requeue=requeue)
+        await writer.handle(_msg("a", org="org-1"))
+        await writer.handle(_msg("b", org="org-2"))
+        if path == "shutdown":
+            monkeypatch.setattr("app.modules.indexing.record_title_consumer.asyncio.sleep", AsyncMock())
+            store.upsert_errors = [PrecisionFlip("held")]
+            await writer.aclose()
+        else:
+            store.failed_next = [1] * 6
+            assert await writer.flush() is False
+
+        opened = [await envelope.open_configured(topic, m) for m in wire]
+        assert sorted((o.ctx.org_id, o.message["payload"]["recordId"]) for o in opened) == [("org-1", "a"), ("org-2", "b")]
+        assert writer._pending == {} and peek() is None
+
+    async def test_one_org_whose_publish_fails_does_not_cost_the_other_its_events(self, caplog) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.records = {"a": _record(org="org-1"), "b": _record(org="org-2")}
+        store.failed_next = [1] * 6
+        sent: list[str] = []
+
+        async def requeue(messages: list[dict[str, Any]]) -> bool:
+            if messages[0]["payload"]["recordId"] == "a":
+                raise RuntimeError("broker down")
+            sent.extend(m["payload"]["recordId"] for m in messages)
+            return True
+
+        writer = _writer(graph, store, requeue=requeue)
+        await writer.handle(_msg("a", org="org-1"))
+        await writer.handle(_msg("b", org="org-2"))
+        with caplog.at_level(logging.ERROR):
+            assert await writer.flush() is False
+        assert sent == ["b"]
+        assert "Could not put 1 record title event(s) back on the topic; dropped" in caplog.text
 
     async def test_a_written_batch_is_not_requeued(self) -> None:
         graph, store = FakeGraph(), FakeStore()
@@ -683,3 +806,45 @@ class TestFullBatchInsideAnOrgContext:
 def test_module_exposes_the_group_and_client_names() -> None:
     assert mod.CONSUMER_GROUP == "record_title_group"
     assert mod.CONSUMER_CLIENT == "record_title_client"
+
+
+class _GraphWithTickets(FakeGraph):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tickets: dict[str, dict[str, Any]] = {}
+
+    async def get_nodes_by_field_in(
+        self, collection: str, field_name: str, field_values: list[Any],
+        return_fields: list[str] | None = None, transaction: str | None = None,
+        *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        if collection == "tickets":
+            self.reads.append((collection, list(field_values)))
+            return [dict(self.tickets[v], id=v) for v in field_values if v in self.tickets]
+        return await super().get_nodes_by_field_in(
+            collection, field_name, field_values, return_fields, transaction, raise_on_error=raise_on_error,
+        )
+
+
+class TestFacets:
+    async def test_the_point_carries_the_stored_record_type_and_the_tickets_item_type(self) -> None:
+        graph, store = _GraphWithTickets(), FakeStore()
+        graph.records["p1"] = {**_record("Atlas"), "recordType": "PROJECT"}
+        graph.records["t1"] = {**_record("Atlas epic"), "recordType": "TICKET"}
+        graph.tickets["t1"] = {"type": "Epic"}
+
+        await _feed(_writer(graph, store), _msg("p1"), _msg("t1"))
+
+        facets = {e.entity_id: e.facets for e in store.written()}
+        assert facets == {"p1": {"recordType": "PROJECT"}, "t1": {"recordType": "TICKET", "itemType": "EPIC"}}
+        # Only tickets are looked up for an item type.
+        assert ("tickets", ["t1"]) in graph.reads
+
+    async def test_no_ticket_lookup_without_a_ticket(self) -> None:
+        graph, store = _GraphWithTickets(), FakeStore()
+        graph.records["f1"] = {**_record("Q3 plan"), "recordType": "FILE"}
+
+        await _feed(_writer(graph, store), _msg("f1"))
+
+        assert [c for c, _ in graph.reads] == ["records", "apps"]
+        assert store.written()[0].facets == {"recordType": "FILE"}

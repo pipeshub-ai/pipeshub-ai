@@ -54,6 +54,28 @@ describe('PostgresCacheService', () => {
     expect(await new PostgresCacheService().get('nothing')).to.equal(null)
   })
 
+  it('takes a value with one DELETE ... RETURNING, and an expired row reads as absent', async () => {
+    let live = true
+    const db = fakeDb((sql) => (sql.includes('cache.take') ? [{ value: '{"a":1}', live }] : []))
+    const c = new PostgresCacheService('p:')
+    expect(await c.take('code', { namespace: 'h' })).to.deep.equal({ a: 1 })
+    expect(db.calls[0]!.sql).to.match(/^\/\* pipeshub:cache\.take \*\/ DELETE FROM platform\.cache_entries WHERE key = \$1\s+RETURNING/)
+    expect(db.calls[0]!.params).to.deep.equal(['p:h:code'])
+    expect(db.writes).to.deep.equal([true])
+    live = false
+    expect(await c.take('code')).to.equal(null)
+  })
+
+  it('saves only when absent: an insert whose conflict update runs only over an expired row', async () => {
+    const db = fakeDb()
+    const c = new PostgresCacheService('p:')
+    expect(await c.setIfAbsent('id', 'v', { ttl: 30 })).to.equal(false) // the fake reports no row written
+    const sql = db.calls[0]!.sql
+    expect(sql).to.contain('cache.setnx')
+    expect(sql).to.contain('WHERE c.expires_at IS NOT NULL AND c.expires_at <= now()')
+    expect(db.calls[0]!.params).to.deep.equal(['p:id', '"v"', 30])
+  })
+
   it('writes JSON with an hour of expiry by default, or the ttl given', async () => {
     const db = fakeDb()
     const c = new PostgresCacheService('p:')
@@ -74,7 +96,8 @@ describe('PostgresCacheService', () => {
     const c = new PostgresCacheService('p:')
     expect(await c.increment('rate')).to.equal(7)
     expect(await c.increment('rate', { ttl: 60 })).to.equal(7)
-    expect(db.calls.filter((x) => x.sql.includes('cache.incr')).map((x) => x.params)).to.deep.equal([['p:rate', null], ['p:rate', 60]])
+    expect(await c.increment('rate', { ttl: 60, by: 1000 })).to.equal(7)
+    expect(db.calls.filter((x) => x.sql.includes('cache.incr')).map((x) => x.params)).to.deep.equal([['p:rate', null, 1], ['p:rate', 60, 1], ['p:rate', 60, 1000]])
   })
 
   it('reports a database failure as the cache error RedisService throws', async () => {

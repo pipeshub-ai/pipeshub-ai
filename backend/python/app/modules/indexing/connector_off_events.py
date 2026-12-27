@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import Counter
+from contextvars import ContextVar
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -20,15 +21,17 @@ from app.config.constants.arangodb import (
     RECONCILIATION_ENABLED_EXTENSIONS,
     RECONCILIATION_ENABLED_MIME_TYPES,
     CollectionNames,
+    Connectors,
     EventTypes,
     OriginTypes,
     ProgressStatus,
 )
+from app.modules.indexing import replay_set
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.connector_off import ConnectorOffResult
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
-from app.utils.user_errors import CONNECTOR_OFF
+from app.utils.user_errors import CONNECTOR_OFF, INDEXING_STOPPED
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -75,6 +78,32 @@ class RecordHeldForDelete(RequeueWithoutAttempt):
     pauses_consumer = False
 
 
+class RecordOnHold(RecordHeldForDelete):
+    """The record's organisation or connector is on hold (``services/messaging/work_hold.py``): handed back the same way."""
+
+
+# How long a same-bytes update whose skip could not finish waits before it is delivered again.
+SAME_BYTES_SKIP_RETRY_DELAY_S = 30.0
+
+
+# Names a give-up on a same-bytes update in the reason the consumer abandons it with.
+SAME_BYTES_GIVE_UP_LABEL = "same-bytes update could not apply its membership sync"
+
+
+class SameBytesSkipPending(RequeueWithoutAttempt):
+    """An update of the bytes a record is already indexed from could not finish its cheap work (the membership
+    sync, the stage re-dispatch, the stage-state read): handed back with the record left exactly as it is, still
+    COMPLETED, and no paid re-index. The hand-backs count toward the delivery backstop, which ends them: a message
+    handed back that many times is given up on with a reason naming the count, so a store that stays down is
+    neither a silent loop nor a re-parse of an indexed record."""
+
+    counts_toward_backstop = True
+    pauses_consumer = False
+    give_up_label = SAME_BYTES_GIVE_UP_LABEL
+    # Logged once, at WARNING, by the code that raised it; not a fault for the handler to log again.
+    expected_outcome = True
+
+
 class ReadTimeOutcome(Enum):
     PASS = "pass"
     # The handler acknowledges without writing anything.
@@ -100,8 +129,10 @@ def connector_gated_event(event_type: str, payload: Mapping[str, Any]) -> bool:
 
 
 def clears_embeddings_first(event_type: str, payload: Mapping[str, Any]) -> bool:
-    """Whether the handler deletes the record's embeddings before anything
-    else: an update or reindex of a type that is not reconciled block by block."""
+    """Whether an update or reindex is of a type that is not reconciled block by block: its re-parse
+    replaces the whole record under a new vrid. The handler no longer takes the old points out first
+    (they go with the old vrid once the record has moved); the read-time filter still leaves these
+    events to the handler."""
     if payload.get("vectorDbOnly") or event_type not in (
         EventTypes.UPDATE_RECORD.value,
         EventTypes.REINDEX_RECORD.value,
@@ -124,14 +155,128 @@ def resuming_enrichment(record: Mapping[str, Any]) -> bool:
     )
 
 
+INDEXED_REVISION_FIELD = "indexedRevisionId"
+
+#: Connectors whose externalRevisionId changes whenever the content does, and that publish an update only when it moved.
+#: Any other connector can send an update at an unchanged revision on purpose (comments, inlined images, a weak mtime),
+#: so its updates always run and the same-bytes check after the download decides.
+REVISION_TRACKS_CONTENT = frozenset({
+    Connectors.GOOGLE_DRIVE.value, Connectors.GOOGLE_DRIVE_WORKSPACE.value, Connectors.ONEDRIVE.value,
+    Connectors.SHAREPOINT_ONLINE.value, Connectors.DROPBOX.value, Connectors.DROPBOX_PERSONAL.value, Connectors.BOX.value,
+    Connectors.S3.value, Connectors.MINIO.value, Connectors.CLOUDFLARE_R2.value, Connectors.GCS.value,
+    Connectors.AZURE_BLOB.value,
+})
+
+
+def revision_indexed(payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """The record's current revision is the one its indexed copy was built from, and the event asks for nothing more.
+
+    Read from the graph, not the event: a connector writes the record before it publishes, so an older or repeated
+    event finds the newer revision there, and the event of that revision runs whatever came first."""
+    revision = record.get("externalRevisionId")
+    return (
+        record.get("connectorName") in REVISION_TRACKS_CONTENT
+        and isinstance(revision, str) and bool(revision)
+        and revision == record.get(INDEXED_REVISION_FIELD)
+        and not any(payload.get(k) for k in ("vectorDbOnly", "stages", "parseNow", "refreshPaidOutputs", "firstUse"))
+    )
+
+
 def already_indexed(event_type: str, payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
     """The guard that stops a replayed newRecord from re-running the pipeline
-    over an indexed corpus; an explicit forceReindex opts out of it."""
+    over an indexed corpus; an explicit forceReindex opts out of it. An update
+    is skipped too when the revision it would index is already indexed
+    (``revision_indexed``), before anything is downloaded."""
+    if (
+        payload.get("forceReindex")
+        or enrichment_cut_short(record)
+        or record.get("indexingStatus") != ProgressStatus.COMPLETED.value
+    ):
+        return False
+    if event_type in (EventTypes.NEW_RECORD.value, EventTypes.REINDEX_RECORD.value):
+        return True
+    return event_type == EventTypes.UPDATE_RECORD.value and revision_indexed(payload, record)
+
+
+def indexing_stopped(payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """The event was queued before its record was stopped by hand, whatever kind of index event it is. A reindex asked
+    for later never looks like this: every one sets the record NOT_STARTED before it publishes."""
     return (
-        not payload.get("forceReindex")
+        record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value
+        and record.get("reason") == INDEXING_STOPPED
+        and not payload.get("vectorDbOnly")
+    )
+
+
+def auto_indexing_turned_off(
+    event_type: str, payload: Mapping[str, Any], record: Mapping[str, Any], *, held_for_manual: bool = False,
+) -> bool:
+    """A newRecord or updateRecord published while the record was queued, read after a save turned automatic
+    indexing off for it (manual indexing, an indexing filter): running it indexes, and bills, what nobody asked for.
+
+    A record parked while its connector was off (reason CONNECTOR_OFF) only when ``held_for_manual``: otherwise the
+    turn-on re-queue and the stranded sweep send those as they stand, and with manual indexing on its release may not
+    have reached it yet. Not a reindexRecord: it is published before its record is marked QUEUED. Nor an
+    event that asks for the run itself: a forced reindex, a first use, a vector-store rebuild.
+    """
+    return (
+        event_type in (EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value)
+        and not payload.get("forceReindex")
+        and not payload.get("firstUse")
+        and not payload.get("vectorDbOnly")
+        and record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value
+        and (record.get("reason") != CONNECTOR_OFF or held_for_manual)
+    )
+
+
+_REPLAYABLE_EVENTS = frozenset({
+    EventTypes.NEW_RECORD.value,
+    EventTypes.UPDATE_RECORD.value,
+    EventTypes.REINDEX_RECORD.value,
+})
+
+
+def replay_candidate(event_type: str, payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """Whether the replay set is worth asking about: the record is indexed, enrichment was not cut short,
+    the event is not a vector-store rebuild, and it carries an envelope event id, the identity the set knows."""
+    return (
+        replay_set.enabled()
+        and event_type in _REPLAYABLE_EVENTS
+        and not payload.get("vectorDbOnly")
         and not enrichment_cut_short(record)
-        and event_type in (EventTypes.NEW_RECORD.value, EventTypes.REINDEX_RECORD.value)
         and record.get("indexingStatus") == ProgressStatus.COMPLETED.value
+        and bool(payload.get(replay_set.EVENT_ID_KEY))
+    )
+
+
+def replayed_delivery(
+    event_type: str,
+    payload: Mapping[str, Any],
+    record: Mapping[str, Any],
+    entries: Mapping[str, replay_set.StoredDelivery] | None,
+) -> bool:
+    """An exact replay of an event that completed this record, which needs no work.
+
+    ``entries`` is what the replay set holds for the record (``replay_set.read_entries``). The replay is
+    exact when the set holds the event's envelope event id, the delivery id the replay carries (if any) is
+    the stored one, and the stored flags cover the replay's: a forced replay needs a forced completion, and
+    a replay naming ``stages`` needs the same stage set. A delivery id alone never makes a replay: after a
+    broker offset reset it can repeat for a different event. The record must also still show a remembered
+    completion that the event does not postdate (``replay_set.not_older_than_the_record``): an older event
+    that ran again since may have indexed older bytes. An optimisation only (the set may be empty, evicted
+    or unreachable).
+    """
+    if not entries or not replay_candidate(event_type, payload, record):
+        return False
+    event_id = str(payload.get(replay_set.EVENT_ID_KEY))
+    stored = entries.get(event_id)
+    if stored is None:
+        return False
+    delivery_id = payload.get(replay_set.DELIVERY_ID_KEY)
+    if delivery_id and stored.delivery_id != str(delivery_id):
+        return False
+    return replay_set.covers(stored.flags, replay_set.flags_of(payload)) and replay_set.not_older_than_the_record(
+        event_id, entries, record.get("lastIndexTimestamp")
     )
 
 
@@ -172,8 +317,13 @@ def read_time_outcome(
     left to the normal path: a delivery elsewhere may hold its lease, and only
     the handler takes that lease before writing. So is one whose status
     another event of the same record may still depend on (see below).
+
+    An exact replay of a delivery that completed the record (``replayed_delivery``) is the handler's: the
+    record is COMPLETED, a status that releases queued copies, so it is passed below like any such event.
     """
     if not connector_gated_event(event_type, payload):
+        return ReadTimeOutcome.PASS
+    if payload.get("parseNow") is True:      # the handler also writes the outcome a parse-now reader waits for
         return ReadTimeOutcome.PASS
     if record is None:
         # The handler acknowledges a missing record either way; settling it
@@ -185,6 +335,8 @@ def read_time_outcome(
     if not is_live_record(record):
         return ReadTimeOutcome.SETTLE
     if clears_embeddings_first(event_type, payload) or already_indexed(event_type, payload, record):
+        return ReadTimeOutcome.PASS
+    if indexing_stopped(payload, record):     # the handler keeps its reason; CONNECTOR_OFF would have it indexed at the turn-on
         return ReadTimeOutcome.PASS
     connector_id = gating_connector_id(record)
     if connector_id is None:
@@ -393,9 +545,9 @@ class GraphConnectorOffFilter:
         hold the status the batch read saw, in one conditional statement.
 
         The filter does not hold the record's lease, so a record another
-        delivery has moved on since (IN_PROGRESS, COMPLETED) is left exactly as
-        that delivery left it. Returns the ids written; any other id goes
-        through the normal path.
+        delivery has moved on since (IN_PROGRESS, COMPLETED), or that was moved
+        to another connector, is left exactly as that write left it. Returns the
+        ids written; any other id goes through the normal path.
         """
         if not record_ids:
             return set()
@@ -403,7 +555,8 @@ class GraphConnectorOffFilter:
             (
                 record_id,
                 connector_off_updates(records[record_id]),
-                {"indexingStatus": records[record_id]["indexingStatus"]},
+                # the connector the batch judged, too: a record moved to another connector is that one's to settle
+                {field: records[record_id].get(field) for field in ("indexingStatus", "connectorId", "origin")},
             )
             for record_id in sorted(record_ids)
         ]
@@ -477,3 +630,21 @@ class GraphConnectorOffFilter:
                     len(reopened), e,
                 )
         return written - reopened
+
+
+# The revision a run indexes, read with the record before anything is downloaded, for the write that marks it indexed.
+# Never read after the download: the stamp must not name bytes newer than the ones indexed.
+_run_revision: ContextVar[tuple[str, str | None] | None] = ContextVar("indexed_revision_run", default=None)
+
+
+def begin_run_revision(record: Mapping[str, Any]) -> None:
+    record_id = record.get("_key") or record.get("id")
+    _run_revision.set((str(record_id), record.get("externalRevisionId")) if record_id else None)
+
+
+def indexed_revision_fields(record_id: str) -> dict[str, Any]:
+    """The field the COMPLETED write stores, when this run read its record's revision; nothing otherwise."""
+    run = _run_revision.get()
+    if run is None or run[0] != record_id:
+        return {}
+    return {INDEXED_REVISION_FIELD: run[1] if isinstance(run[1], str) and run[1] else None}

@@ -63,6 +63,15 @@ class InMemoryGraph:
             bucket[key] = {**bucket.get(key, {}), **node}
         return True
 
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict, expected: dict, transaction: str | None = None, **_: Any,  # noqa: ANN401
+    ) -> bool:
+        node = self.nodes.get(collection, {}).get(key)
+        if node is None or any(node.get(f) != v for f, v in expected.items()):
+            return False
+        node.update(updates)
+        return True
+
     async def update_node(self, key: str, collection: str, node_updates: dict, transaction: str | None = None) -> bool:
         self._maybe_fail(f"update:{collection}")
         bucket = self.nodes.setdefault(collection, {})
@@ -108,10 +117,16 @@ class InMemoryGraph:
             if all(n.get(k) == v for k, v in filters.items())
         ]
 
+    async def get_edges_from_node(self, from_node_id: str, edge_collection: str, transaction: str | None = None, *,
+                                  raise_on_error: bool = False) -> list[dict]:
+        coll, key = from_node_id.split("/", 1)
+        return [dict(e) for e in self.edges.get(edge_collection, [])
+                if e["from_id"] == key and e.get("from_collection", coll) == coll]
+
     async def get_user_by_email(self, email: str, transaction: str | None = None, *,
-                                raise_on_error: bool = False) -> SimpleNamespace | None:
+                                raise_on_error: bool = False, org_id: str | None = None) -> SimpleNamespace | None:
         for node in self.nodes.get(CollectionNames.USERS.value, {}).values():
-            if node.get("email") == email:
+            if node.get("email") == email and (org_id is None or node.get("orgId") == org_id):
                 return SimpleNamespace(id=node["id"])
         return None
 
@@ -162,7 +177,7 @@ class InMemoryGraph:
 def broker() -> Iterator[FakeKafkaBroker]:
     broker = FakeKafkaBroker()
     with patch.object(consumer_module, "AIOKafkaConsumer", broker.consumer_factory()), \
-            patch.object(entity_module.ConnectorFactory, "create_and_start_sync", AsyncMock(return_value=None)):
+            patch("app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync", AsyncMock(return_value=None)):
         yield broker
 
 

@@ -103,8 +103,8 @@ export interface UpdateOAuthClientPayload {
   privacyPolicyUrl?: string;
   termsOfServiceUrl?: string;
   isConfidential?: boolean;
-  /** null lifts the limit. */
-  knowledgeLimit: KnowledgeLimit | null;
+  /** null lifts the limit; left out, the stored limit stays. */
+  knowledgeLimit?: KnowledgeLimit | null;
 }
 
 /** POST /api/v1/oauth-clients/:id/regenerate-secret */

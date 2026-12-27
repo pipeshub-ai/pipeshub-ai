@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Box, Text, Button, TextField, Tooltip, Flex } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { KbNodeNameIcon } from '../../utils/kb-node-name-icon';
 import {
   ELEMENT_HEIGHT,
@@ -17,6 +18,10 @@ import {
   mapReindexOptionsToMenuActions,
 } from '../../utils/reindex-label';
 import { getTreeNodeDescendantsFlag } from '../../utils/tree-builder';
+import {
+  useCollectionGroupPermissions,
+  isReindexPermissionLocked,
+} from '../../hooks/use-collection-group-permissions';
 import { renderTreeLines } from './tree-lines';
 import { ItemActionMenu } from '../../components/item-action-menu';
 import type { MenuAction } from '../../components/item-action-menu';
@@ -76,6 +81,7 @@ export function FolderTreeItem({
   showRootLines = true,
 }: FolderTreeItemProps) {
   const { t } = useTranslation();
+  const groupPermissions = useCollectionGroupPermissions();
   const [isHovered, setIsHovered] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -175,7 +181,11 @@ export function FolderTreeItem({
   const hideLeafRecordReindex =
     enhancedNode.nodeType === 'record' && !hasDescendants;
 
-  const { options: reindexMenuOptions, showMenu: showReindexMenu } = getReindexMenuState(
+  const {
+    reindexNode,
+    options: reindexMenuOptions,
+    showMenu: showReindexMenu,
+  } = getReindexMenuState(
     getReindexNodeFromHubItem({
       nodeType: enhancedNode.nodeType,
       hasChildren: hasDescendants,
@@ -197,15 +207,24 @@ export function FolderTreeItem({
             enhancedNode.indexingStatus,
             hasDescendants,
           ),
-        )
+        ).map((action) => ({
+          ...action,
+          permissionLocked: isReindexPermissionLocked(reindexNode, groupPermissions),
+        }))
       : []),
-    canEdit && !!onRename && { icon: 'edit', label: t('menu.rename'), onClick: handleRenameStart },
+    canEdit && !!onRename && {
+      icon: 'drive_file_rename_outline',
+      label: t('menu.rename'),
+      onClick: handleRenameStart,
+      permissionLocked: !groupPermissions.canEdit,
+    },
     // Collections can only be deleted by OWNER
     canDelete && !!onDelete && !(enhancedNode.nodeType === 'app' && enhancedNode.permission?.role !== 'OWNER') && {
       icon: 'delete',
       label: t('menu.delete'),
       onClick: () => onDelete!(node.id),
       color: 'red' as const,
+      permissionLocked: !groupPermissions.canDelete,
     },
   ];
   const hasRenameAction = canEdit && !!onRename;
@@ -389,8 +408,8 @@ export function FolderTreeItem({
         </Flex>
       </Box>
 
-      {isExpanded &&
-        node.children.map((child) => (
+      <Fold open={isExpanded}>
+        {node.children.map((child) => (
           <FolderTreeItem
             key={child.id}
             node={child}
@@ -409,6 +428,7 @@ export function FolderTreeItem({
             showRootLines={showRootLines}
           />
         ))}
+      </Fold>
       {showNestedChildrenLoadMore ? (
         <SidebarLoadMoreButton
           onClick={() => void loadMoreNodeChildrenPage(node.id)}

@@ -134,22 +134,71 @@ export class PostgresCacheService implements ICacheService {
     }
   }
 
-  async increment(key: string, options: CacheOptions = {}): Promise<number> {
+  async take<T>(key: string, options: CacheOptions = {}): Promise<T | null> {
+    try {
+      // One statement: of two concurrent takes, the second finds the row gone. An expired row is removed and reads as absent.
+      const r = await this.unit(true, (tx) =>
+        tx.query<{ value: string; live: boolean }>(
+          `/* pipeshub:cache.take */ DELETE FROM platform.cache_entries WHERE key = $1
+           RETURNING value, (expires_at IS NULL OR expires_at > now()) AS live`,
+          [this.buildKey(key, options.namespace)],
+        ),
+      );
+      const row = r.rows[0];
+      return row === undefined || !row.live
+        ? null
+        : (JSON.parse(row.value) as T);
+    } catch (error) {
+      throw PostgresCacheService.fail(
+        'Failed to take cached value',
+        key,
+        error,
+      );
+    }
+  }
+
+  async setIfAbsent(
+    key: string,
+    value: unknown,
+    options: CacheOptions = {},
+  ): Promise<boolean> {
+    try {
+      const ttl = options.ttl ?? DEFAULT_TTL_SECONDS;
+      const r = await this.unit(true, (tx) =>
+        tx.query(
+          // SET ... NX EX: written only when absent; an expired row counts as absent and is replaced
+          `/* pipeshub:cache.setnx */ INSERT INTO platform.cache_entries AS c (key, value, expires_at, updated_at)
+           VALUES ($1, $2, now() + make_interval(secs => $3::double precision), now())
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at, updated_at = now()
+           WHERE c.expires_at IS NOT NULL AND c.expires_at <= now()`,
+          [this.buildKey(key, options.namespace), JSON.stringify(value), ttl],
+        ),
+      );
+      return (r.rowCount ?? 0) > 0;
+    } catch (error) {
+      throw PostgresCacheService.fail('Failed to set cached value', key, error);
+    }
+  }
+
+  async increment(
+    key: string,
+    options: CacheOptions & { by?: number } = {},
+  ): Promise<number> {
     try {
       const ttl = options.ttl ?? null;
       const r = await this.unit(true, (tx) =>
         tx.query<{ value: string }>(
-          // INCR (an expired counter starts again at 1), then EXPIRE when a ttl is given; without one an existing expiry stays,
+          // INCRBY (an expired counter starts again), then EXPIRE when a ttl is given; without one an existing expiry stays,
           // as INCR alone keeps it. A value that is not an integer fails, as INCR does.
           `/* pipeshub:cache.incr */ INSERT INTO platform.cache_entries AS c (key, value, expires_at, updated_at)
-           VALUES ($1, '1', CASE WHEN $2::double precision IS NULL THEN NULL ELSE now() + make_interval(secs => $2::double precision) END, now())
+           VALUES ($1, $3::bigint::text, CASE WHEN $2::double precision IS NULL THEN NULL ELSE now() + make_interval(secs => $2::double precision) END, now())
            ON CONFLICT (key) DO UPDATE SET
-             value = CASE WHEN c.expires_at <= now() THEN '1' ELSE (c.value::bigint + 1)::text END,
+             value = CASE WHEN c.expires_at <= now() THEN excluded.value ELSE (c.value::bigint + $3::bigint)::text END,
              expires_at = CASE WHEN $2::double precision IS NOT NULL THEN excluded.expires_at
                                WHEN c.expires_at <= now() THEN NULL ELSE c.expires_at END,
              updated_at = now()
            RETURNING value`,
-          [this.buildKey(key, options.namespace), ttl],
+          [this.buildKey(key, options.namespace), ttl, options.by ?? 1],
         ),
       );
       return Number(r.rows[0]?.value);

@@ -21,6 +21,7 @@ interface ToolResult {
 
 /** The slice of McpServer this module uses, so tests can pass a recorder. */
 export interface ToolRegistrar {
+  /** Declare `annotations.readOnlyHint: true` on a tool that only reads, or it is hidden while write tools are off. */
   registerTool(
     name: string,
     config: {
@@ -55,24 +56,16 @@ export const CODE_GRAPH_INSTRUCTIONS = `
 
 ## Code repositories
 
-This caller has indexed code repositories. For a question about code in one
-of them (where a feature or behaviour is implemented, what calls what, how A
-reaches B, what a change breaks) use the \`pipeshub_code_*\` tools rather
-than \`pipeshub_search\` or reading files one by one:
-
-1. \`pipeshub_code_repos\` lists the repositories; pass one as \`repo\`.
-2. Find the code: \`pipeshub_code_semantic_search\` when you know what it
-   does but not its name, \`pipeshub_code_search\` for a name or a string.
-3. Follow it: \`pipeshub_code_neighbours\` (callers, callees),
-   \`pipeshub_code_path\` (A to B), \`pipeshub_code_impact\` (what a change
-   breaks), \`pipeshub_code_impact_of_diff\` (what a diff breaks),
-   \`pipeshub_code_outline\` and \`pipeshub_code_read\` to read.
+For code in this caller's repositories use the \`pipeshub_code_*\` tools,
+not \`pipeshub_search\`: \`pipeshub_code_repos\` gives \`repo\`;
+\`pipeshub_code_semantic_search\` (by behaviour) or \`pipeshub_code_search\`
+(by name; gives its address); then \`pipeshub_code_neighbours\`,
+\`pipeshub_code_path\`, \`pipeshub_code_outline\`, \`pipeshub_code_read\`.
 
 For who calls X or what breaks if X changes, call pipeshub_code_impact
-before grep or a text search per caller, then read only the files and
-symbols it lists. Its \`unlinked_call_sites\` are text matches the graph
-could not link: read the ones that may be this symbol. With only a name, get
-its address from pipeshub_code_search first and copy it from the result.
+(\`pipeshub_code_impact_of_diff\` for a diff) before grep, then
+read only the files and symbols it lists, and its \`unlinked_call_sites\`
+that may be X.
 `;
 
 const repo = z
@@ -130,9 +123,68 @@ const repoRequired = repo
   .unwrap()
   .describe('Repo `owner/name` from pipeshub_code_repos.');
 
-// "40-80", and the "[40, 80]" models often send instead: a turn lost to a
-// validation error costs more than accepting it.
-const LINE_RANGE = /^\[?\s*\d+\s*[-,]\s*\d+\s*\]?$/;
+// "40-80", one line "40", and the "[40, 80]" / "40:80" models often send
+// instead: a turn lost to a validation error costs more than accepting it.
+const LINE_RANGE = /^\[?\s*\d+\s*(?:[-,:]\s*\d+\s*)?\]?$/;
+
+/** A LINE_RANGE value as the query service's "a-b"; one line N is "N-N". */
+function normalizeLines(lines: string): string {
+  const [first, last = first] = lines.match(/\d+/g) ?? [];
+  return [first, last].join('-');
+}
+
+type CodeBlock = {
+  code?: unknown;
+  start_line?: unknown;
+  qualified_name?: unknown;
+};
+
+/**
+ * A read result as plain source with a line-number gutter, then its metadata
+ * as JSON. Code inside a JSON string reaches the model escaped (`\n`, `\"`)
+ * and unnumbered, and patches retyped from it did not apply. Undefined (so
+ * plain JSON) for a result without numbered code, such as an error or a note.
+ */
+function renderRead(data: Record<string, unknown>): string | undefined {
+  const symbol = typeof data.code === 'string';
+  const blocks = (
+    symbol ? [data] : Array.isArray(data.blocks) ? data.blocks : []
+  ) as CodeBlock[];
+  if (
+    blocks.length === 0 ||
+    !blocks.every(
+      (b) => typeof b.code === 'string' && Number.isInteger(b.start_line),
+    )
+  ) {
+    return undefined;
+  }
+  // A range read and an indexed-text read join their rows with no terminator,
+  // so a final empty row is a blank line; a span's text can end with its last line's newline.
+  const joinedRows =
+    typeof data.lines === 'string' || data.source === 'indexed_text';
+  const sections = blocks.map((b) => {
+    const first = b.start_line as number;
+    const code = b.code as string;
+    const lines = (joinedRows ? code : code.replace(/\n$/, '')).split('\n');
+    const last = first + lines.length - 1;
+    const width = String(last).length;
+    const name =
+      typeof b.qualified_name === 'string' ? `${b.qualified_name} ` : '';
+    const body = lines.map(
+      (line, i) => `${String(first + i).padStart(width)}\t${line}`,
+    );
+    return [`${name}lines ${String(first)}-${String(last)}:`, ...body].join(
+      '\n',
+    );
+  });
+  const meta = symbol
+    ? { ...data, code: undefined }
+    : { ...data, blocks: blocks.map((b) => ({ ...b, code: undefined })) };
+  return (
+    'Source (each line is its number, a tab, then the line as stored):\n\n' +
+    `${sections.join('\n\n')}\n\n${JSON.stringify(meta)}`
+  );
+}
 
 // A non-empty list can be incomplete too: agents took a short caller list as the whole answer.
 const COVERAGE =
@@ -169,6 +221,7 @@ async function call(
   method: HttpMethod,
   path: string,
   body?: Record<string, unknown>,
+  render?: (data: Record<string, unknown>) => string | undefined,
 ): Promise<ToolResult> {
   // AIServiceCommand adds the current request id itself.
   const headers: Record<string, string> = {
@@ -201,7 +254,12 @@ async function call(
     }
     const failed = response.statusCode >= 400 || 'error' in data;
     return {
-      content: [{ type: 'text', text: JSON.stringify(data) }],
+      content: [
+        {
+          type: 'text',
+          text: (failed ? undefined : render?.(data)) ?? JSON.stringify(data),
+        },
+      ],
       ...(failed ? { isError: true } : {}),
     };
   } catch (error: unknown) {
@@ -416,17 +474,28 @@ export function registerCodeGraphToolDefinitions(
           .optional()
           .describe('A string such as "40-80", not an array.'),
         max_lines: z.number().int().min(1).max(2000).optional(),
-        include_tests: includeTests,
+        include_tests: z
+          .boolean()
+          .default(false)
+          .describe(
+            'Not needed here: a file you name is read even if it is a test file.',
+          ),
       },
       annotations: READ_ONLY,
     },
     async (args) =>
-      call(deps, HttpMethod.POST, '/read', {
-        ...args,
-        ...(typeof args.lines === 'string'
-          ? { lines: args.lines.match(/\d+/g)?.join('-') }
-          : {}),
-      }),
+      call(
+        deps,
+        HttpMethod.POST,
+        '/read',
+        {
+          ...args,
+          ...(typeof args.lines === 'string'
+            ? { lines: normalizeLines(args.lines) }
+            : {}),
+        },
+        renderRead,
+      ),
   );
 
   server.registerTool(

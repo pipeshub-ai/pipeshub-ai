@@ -1,6 +1,7 @@
 /// <reference types="mocha" />
 import 'reflect-metadata'
 import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import crypto from 'node:crypto'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -17,6 +18,8 @@ import {
   registerSlackEventGuards,
   resetSlackEventGuardsForTests,
 } from '../../../src/integrations/slack-bot/src/receiver'
+import { MAX_SLACK_EVENT_BODY_BYTES } from '../../../src/integrations/slack-bot/src/utils/event-body'
+import { setSlackAuthTestForTests } from '../../../src/integrations/slack-bot/src/identity/home'
 
 const SIGNING_SECRET = 'test-signing-secret'
 
@@ -76,6 +79,7 @@ describe('Slack event guards', () => {
     signingSecret: SIGNING_SECRET,
     botId: 'B1',
     agentId: null,
+    teamId: 'T1',
   }
   let server: http.Server
   let handled: number
@@ -109,7 +113,7 @@ describe('Slack event guards', () => {
   })
 
   it('verifies against the cached registry and does not force a refresh', async () => {
-    const body = JSON.stringify({ type: 'event_callback', event_id: 'Ev-cache', event: { type: 'app_mention' } })
+    const body = JSON.stringify({ type: 'event_callback', team_id: 'T1', event_id: 'Ev-cache', event: { type: 'app_mention' } })
     const response = await post(server, body, String(Math.floor(Date.now() / 1000)))
 
     expect(response.status).to.equal(200)
@@ -120,7 +124,7 @@ describe('Slack event guards', () => {
   })
 
   it('acknowledges a repeated event_id without handling it again', async () => {
-    const body = JSON.stringify({ type: 'event_callback', event_id: 'Ev-dup', event: { type: 'app_mention' } })
+    const body = JSON.stringify({ type: 'event_callback', team_id: 'T1', event_id: 'Ev-dup', event: { type: 'app_mention' } })
     const timestamp = String(Math.floor(Date.now() / 1000))
 
     const first = await post(server, body, timestamp)
@@ -134,7 +138,7 @@ describe('Slack event guards', () => {
   })
 
   it('handles the retry of a delivery that failed', async () => {
-    const body = JSON.stringify({ type: 'event_callback', event_id: 'Ev-retry', event: { type: 'app_mention' } })
+    const body = JSON.stringify({ type: 'event_callback', team_id: 'T1', event_id: 'Ev-retry', event: { type: 'app_mention' } })
     const timestamp = String(Math.floor(Date.now() / 1000))
     failNext = true
 
@@ -152,8 +156,8 @@ describe('Slack event guards', () => {
       return options?.force ? [bot] : [{ ...bot, signingSecret: 'stale-secret' }]
     })
     const timestamp = String(Math.floor(Date.now() / 1000))
-    const firstBody = JSON.stringify({ type: 'event_callback', event_id: 'Ev-new-bot', event: { type: 'app_mention' } })
-    const secondBody = JSON.stringify({ type: 'event_callback', event_id: 'Ev-forged', event: { type: 'app_mention' } })
+    const firstBody = JSON.stringify({ type: 'event_callback', team_id: 'T1', event_id: 'Ev-new-bot', event: { type: 'app_mention' } })
+    const secondBody = JSON.stringify({ type: 'event_callback', team_id: 'T1', event_id: 'Ev-forged', event: { type: 'app_mention' } })
 
     const first = await post(server, firstBody, timestamp)
     const callsAfterFirst = refresh.callCount
@@ -172,12 +176,66 @@ describe('Slack event guards', () => {
     const statuses = new Set<number>()
 
     for (let i = 0; i < 305; i += 1) {
-      const body = JSON.stringify({ type: 'event_callback', event_id: `Ev-many-${i}`, event: { type: 'app_mention' } })
+      const body = JSON.stringify({ type: 'event_callback', team_id: 'T1', event_id: `Ev-many-${i}`, event: { type: 'app_mention' } })
       statuses.add((await post(server, body, timestamp)).status)
     }
 
     expect([...statuses]).to.deep.equal([200])
     expect(handled).to.equal(305)
+  })
+
+  // The request is never ended, so an answer proves that the guard stopped reading at the limit.
+  const postUnfinished = (headers: http.OutgoingHttpHeaders, body?: Buffer): Promise<number | undefined> =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: (server.address() as AddressInfo).port,
+          path: '/slack/events',
+          method: 'POST',
+          agent: false,
+          headers: {
+            'x-slack-request-timestamp': String(Math.floor(Date.now() / 1000)),
+            'x-slack-signature': 'v0=wrong',
+            ...headers,
+          },
+        },
+        (res) => {
+          res.resume()
+          res.on('end', () => {
+            resolve(res.statusCode)
+            req.destroy()
+          })
+        },
+      )
+      req.setTimeout(2000, () => req.destroy(new Error('no answer')))
+      req.on('error', reject)
+      if (body) req.write(body)
+      else req.flushHeaders()
+    })
+
+  it('refuses a chunked body once it passes the limit, before looking up a bot', async () => {
+    expect(await postUnfinished({}, Buffer.alloc(MAX_SLACK_EVENT_BODY_BYTES + 1, 'a'))).to.equal(413)
+    expect(refresh.called).to.equal(false)
+    expect(handled).to.equal(0)
+  })
+
+  it('refuses a declared length over the limit without reading the body', async () => {
+    expect(await postUnfinished({ 'content-length': MAX_SLACK_EVENT_BODY_BYTES + 1 })).to.equal(413)
+    expect(refresh.called).to.equal(false)
+    expect(handled).to.equal(0)
+  })
+
+  it('still handles a signed body of exactly the limit', async () => {
+    const event = { type: 'event_callback', team_id: 'T1', event_id: 'Ev-limit', event: { type: 'app_mention' }, pad: '' }
+    event.pad = 'a'.repeat(MAX_SLACK_EVENT_BODY_BYTES - JSON.stringify(event).length)
+    const body = JSON.stringify(event)
+    expect(Buffer.byteLength(body)).to.equal(MAX_SLACK_EVENT_BODY_BYTES)
+
+    const response = await post(server, body, String(Math.floor(Date.now() / 1000)))
+
+    expect(response.status).to.equal(200)
+    expect(handled).to.equal(1)
   })
 
   it('logs only the error message when registry verification fails', async () => {
@@ -186,7 +244,7 @@ describe('Slack event guards', () => {
     refresh.rejects(failure)
     const errorLog = sinon.spy(console, 'error')
 
-    const body = JSON.stringify({ type: 'event_callback', event_id: 'Ev-err', event: { type: 'app_mention' } })
+    const body = JSON.stringify({ type: 'event_callback', team_id: 'T1', event_id: 'Ev-err', event: { type: 'app_mention' } })
     const response = await post(server, body, String(Math.floor(Date.now() / 1000)))
 
     expect(response.status).to.equal(500)
@@ -209,11 +267,13 @@ describe('slack bot registry cache', () => {
     sinon.stub(axios, 'get').resolves({
       data: { configs: [{ botToken: 'xoxb-test', signingSecret: SIGNING_SECRET, id: 'B1' }] },
     })
+    setSlackAuthTestForTests(async () => ({ ok: true, team_id: 'T1', user_id: 'UBOT' }))
     clock = sinon.useFakeTimers({ now: 1_700_000_000_000, toFake: ['Date'] })
   })
 
   afterEach(() => {
     clock.restore()
+    setSlackAuthTestForTests()
     sinon.restore()
     delete process.env.SLACK_BOT_REGISTRY_TTL_MS
     resetSlackBotRegistryCache()

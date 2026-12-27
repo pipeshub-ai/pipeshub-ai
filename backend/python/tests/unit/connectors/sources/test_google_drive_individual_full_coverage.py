@@ -24,6 +24,7 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
 )
 from app.models.entities import FileRecord, Record, RecordGroupType, RecordType
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.log_capture import logged_line
 
 
 def _make_logger():
@@ -452,6 +453,34 @@ class TestPerformFullSync:
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.google.drive.individual.connector.refresh_google_datasource_credentials")
+    async def test_full_sync_batch_line_is_debug(self, mock_refresh, connector, caplog) -> None:
+        connector.logger = logging.getLogger("test.drive_individual.batches")
+        caplog.set_level(logging.DEBUG, logger="test.drive_individual.batches")
+        mock_refresh.return_value = None
+        connector.batch_size = 2
+        connector.drive_data_source.changes_get_start_page_token = AsyncMock(
+            return_value={"startPageToken": "start-token-12345678901234567890"}
+        )
+        connector.drive_data_source.files_list = AsyncMock(
+            return_value={"files": [_make_file_metadata(file_id=f"f{i}") for i in range(3)]}
+        )
+
+        async def mock_gen(files, *_):  # noqa: ANN202
+            for _ in files:
+                update = MagicMock()
+                update.is_deleted = False
+                update.is_updated = False
+                update.content_changed = False
+                yield MagicMock(), [], update
+
+        connector._process_drive_items_generator = mock_gen
+
+        await connector._perform_full_sync("key", "org1", "u1", "u@t.com", "d1")
+
+        logged_line(caplog.records, logging.DEBUG, "Processing batch of 2 records")
+
+    @pytest.mark.asyncio
+    @patch("app.connectors.sources.google.drive.individual.connector.refresh_google_datasource_credentials")
     async def test_full_sync_page_token_in_params(self, mock_refresh, connector):
         mock_refresh.return_value = None
         connector.drive_data_source.changes_get_start_page_token = AsyncMock(
@@ -860,7 +889,7 @@ class TestConvertToPdf:
 
             with pytest.raises(HTTPException) as exc_info:
                 await connector._convert_to_pdf("/tmp/test.docx", "/tmp")
-            assert exc_info.value.status_code == 500
+            assert exc_info.value.status_code == 504
 
     @pytest.mark.asyncio
     async def test_convert_timeout_force_kill(self, connector):
@@ -885,7 +914,7 @@ class TestConvertToPdf:
             mock_exec.return_value = mock_proc
 
             with pytest.raises(HTTPException) as exc_info:
-                await connector._convert_to_pdf("/tmp/test.docx", str(tmp_path))
+                await connector._convert_to_pdf(str(tmp_path / "test.docx"), str(tmp_path))
             assert exc_info.value.status_code == 500
 
     @pytest.mark.asyncio

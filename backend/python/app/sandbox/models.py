@@ -9,6 +9,8 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from harness_core.mime import EXTENSION_TO_MIME
+
 logger = logging.getLogger(__name__)
 
 
@@ -22,6 +24,7 @@ class SandboxLanguage(str, Enum):
 class SandboxMode(str, Enum):
     LOCAL = "local"
     DOCKER = "docker"
+    BROKER = "broker"
 
 
 class ArtifactOutput(BaseModel):
@@ -56,29 +59,6 @@ DEFAULT_CPU_LIMIT = 0.5
 # pipeshubai/pipeshub-sandbox:${IMAGE_TAG} per docker-compose.prod.yml).
 SANDBOX_IMAGE = os.environ.get("SANDBOX_DOCKER_IMAGE", "pipeshub/sandbox:latest")
 
-# MIME type detection by extension
-EXTENSION_TO_MIME: dict[str, str] = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".svg": "image/svg+xml",
-    ".webp": "image/webp",
-    ".pdf": "application/pdf",
-    ".csv": "text/csv",
-    ".json": "application/json",
-    ".html": "text/html",
-    ".txt": "text/plain",
-    ".md": "text/markdown",
-    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    ".xml": "application/xml",
-    ".zip": "application/zip",
-    ".tar": "application/x-tar",
-    ".gz": "application/gzip",
-}
-
 
 def detect_mime_type(file_name: str) -> str:
     """Detect MIME type from file extension."""
@@ -89,11 +69,15 @@ def detect_mime_type(file_name: str) -> str:
 
 
 # Strict allowlist for package names to prevent shell injection.
-# Allows standard PyPI/npm names with optional version specifiers.
+# Allows standard PyPI/npm names with an optional exact version only: a range
+# or dist-tag installs whatever was published last.
 _PACKAGE_NAME_RE = re.compile(
     r"^@?[a-zA-Z0-9]"            # must start with alphanum (or @ for npm scoped)
     r"[a-zA-Z0-9._\-/]*"         # body: alphanum, dots, underscores, hyphens, slash (scoped)
-    r"([<>=!~]+[a-zA-Z0-9.*]+)?$" # optional version specifier
+    r"(==[0-9][a-zA-Z0-9.]*"     # optional exact PyPI pin (pkg==1.2.3)
+    # or exact npm pin (pkg@1.2.3); each prerelease part is non-empty, as npm reads
+    # a version that is not valid SemVer (1.2.3-a..b) as a dist-tag
+    r"|@[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9\-]+(\.[a-zA-Z0-9\-]+)*)?)?$"
 )
 
 _SHELL_DANGEROUS = re.compile(r"[;&|`$(){}\[\]!#~\\'\"\n\r]")

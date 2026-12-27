@@ -15,9 +15,7 @@ import aiohttp
 
 from app.config.constants.arangodb import (
     CollectionNames,
-    EventTypes,
     ProgressStatus,
-    RecordTypes,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import (
@@ -27,6 +25,7 @@ from app.config.constants.service import (
     config_node_constants,
 )
 from app.services.messaging.config import Topic
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import mint_service_token
 from app.utils.request_context import inject_request_headers
 from app.utils.storage_move import post_move_tree
@@ -37,7 +36,6 @@ from app.utils.storage_path import (
 from app.utils.storage_path import (
     build_record_group_path as _build_record_group_path,
 )
-from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Virtual records listed per page, and handovers per relocate call (Node's cap).
 VIRTUAL_RECORD_PAGE_SIZE = 500
@@ -117,7 +115,7 @@ class StorageCleanupHelper:
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession()
+            self._session = aiohttp.ClientSession(**aiohttp_tracing("storage"))
         return self._session
 
     async def close(self) -> None:
@@ -420,11 +418,11 @@ class StorageCleanupHelper:
             move["recordGroupId"] = owner["recordGroupId"]
         if not await self._relocate(org_id, from_connector, [move]):
             raise StorageHandoverError(
-                f"storage did not move VRID {virtual_record_id} to {owner_path}"
+                f"storage did not move VRID {virtual_record_id} to its new holder's folder"
             )
         self.logger.info(
-            "Shared copy of VRID %s handed over after a record delete: %s -> %s (holder %s)",
-            virtual_record_id, current, owner_path, owner.get("id"),
+            "Shared copy of VRID %s handed over after a record delete (holder %s)",
+            virtual_record_id, owner.get("id"),
         )
         return True
 
@@ -508,22 +506,12 @@ class StorageCleanupHelper:
                 "No live record found for shared VRID %s; nothing re-indexed", vrid
             )
             return HolderReindex()
+        from app.modules.indexing.record_republish import forced_reindex_event
+
         record_key = record.get("_key") or record.get("id")
-        file_record = None
-        if record.get("recordType") == RecordTypes.FILE.value:
-            file_record = await self.graph_provider.get_document(
-                record_key, CollectionNames.FILES.value, raise_on_error=True
-            )
-        payload = await self.graph_provider._create_reindex_event_payload(record, file_record)
-        payload["forceReindex"] = True
-        sent = await publish(
-            Topic.RECORD_EVENTS.value,
-            {
-                "eventType": EventTypes.NEW_RECORD.value,
-                "timestamp": get_epoch_timestamp_in_ms(),
-                "payload": payload,
-            },
-        )
+        # Storage was cleaned up: whatever was stored for the record cannot be trusted, so its paid results are paid again.
+        event = await forced_reindex_event(self.graph_provider, record, refresh_paid_outputs=True)
+        sent = await publish(Topic.RECORD_EVENTS.value, event)
         # Publishers report failure by returning False rather than raising.
         if sent is False:
             raise RuntimeError("re-index event was not published")
@@ -653,5 +641,5 @@ class StorageCleanupHelper:
             await self._get_session(), nodejs_endpoint, headers, old_path, new_path,
             virtual_record_id=virtual_record_id, virtual_record_ids=virtual_record_ids,
         )
-        self.logger.info("✅ Moved storage tree %s -> %s", old_path, new_path)
+        self.logger.info("Moved storage tree", extra={"moved": result.get("moved")})
         return result

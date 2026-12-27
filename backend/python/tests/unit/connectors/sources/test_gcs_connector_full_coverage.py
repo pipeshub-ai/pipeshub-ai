@@ -322,7 +322,9 @@ class TestRunSync95:
         connector.data_source.list_buckets = AsyncMock(
             return_value=_make_response(False, error="denied")
         )
-        await connector.run_sync()
+        connector.notify = AsyncMock()
+        with pytest.raises(ConnectionError):
+            await connector.run_sync()
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.google_cloud_storage.connector.load_connector_filters", new_callable=AsyncMock)
@@ -346,7 +348,9 @@ class TestRunSync95:
         connector.bucket_name = "err-bucket"
         connector._create_record_groups_for_buckets = AsyncMock()
         connector._sync_bucket = AsyncMock(side_effect=Exception("sync err"))
-        await connector.run_sync()
+        connector.notify = AsyncMock()
+        with pytest.raises(RuntimeError, match=r"err-bucket \(Exception\)"):
+            await connector.run_sync()
 
 
 class TestCreateRecordGroupsForBuckets95:
@@ -1135,8 +1139,8 @@ class TestGetFilterOptions95:
     async def test_list_fails(self, connector):
         connector.data_source = MagicMock()
         connector.data_source.list_buckets = AsyncMock(return_value=_make_response(False, error="err"))
-        result = await connector.get_filter_options("buckets")
-        assert result.success is False
+        with pytest.raises(RuntimeError, match="Failed to list buckets: err"):
+            await connector.get_filter_options("buckets")
 
     @pytest.mark.asyncio
     async def test_no_buckets_key(self, connector):
@@ -1169,8 +1173,8 @@ class TestGetFilterOptions95:
     async def test_exception(self, connector):
         connector.data_source = MagicMock()
         connector.data_source.list_buckets = AsyncMock(side_effect=Exception("err"))
-        result = await connector.get_filter_options("buckets")
-        assert result.success is False
+        with pytest.raises(Exception, match="err"):
+            await connector.get_filter_options("buckets")
 
 
 class TestReindexRecords95:
@@ -1450,7 +1454,9 @@ class TestRunIncrementalSync95:
         connector.data_source = MagicMock()
         connector.bucket_name = "bucket"
         connector._sync_bucket = AsyncMock(side_effect=Exception("sync err"))
-        await connector.run_incremental_sync()
+        connector.notify = AsyncMock()
+        with pytest.raises(RuntimeError, match=r"bucket \(Exception\)"):
+            await connector.run_incremental_sync()
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.google_cloud_storage.connector.load_connector_filters", new_callable=AsyncMock)
@@ -1620,6 +1626,9 @@ class _AllRecorded:
 
     def __contains__(self, _: object) -> bool:
         return True
+
+    def get(self, key: str, default: object = None) -> str:
+        return f"record-of-{key}"
 
 _JAN = [datetime(2026, 1, day, tzinfo=timezone.utc) for day in (1, 2, 3)]
 

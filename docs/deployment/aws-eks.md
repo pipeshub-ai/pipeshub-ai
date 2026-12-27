@@ -8,7 +8,7 @@ What you get:
 - Redis 7.4, one master and one replica. Redis Streams is the event bus. The same Redis holds the key-value store. Values in that store are encrypted with AES-256-GCM using `secret-key`
 - Qdrant, three nodes, each shard kept on two nodes
 - Neo4j Community, one node. Community cannot cluster. Backups are EBS snapshots
-- The app, two to four replicas, with code execution in a Docker sandbox on a separate node group
+- The app, two replicas, with code execution in a Docker sandbox on a separate node group
 
 The app pods do not share a disk. Set blob storage to S3 before anyone uploads a file. Files written to local disk exist only on the pod that wrote them.
 
@@ -24,16 +24,33 @@ You need AWS credentials (`aws sts get-caller-identity` works) and a hostname. I
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1
 ```
 
-The app image is `pipeshubai/pipeshub-ai:0.10.0-slim`. Pass `--image` to use another public tag, such as `pipeshubai/pipeshub-ai:nightly`. A private image also needs a registry token. The token is stored only as a Kubernetes pull secret. It is not written into the chart and it is not printed.
+The app image is the slim image of the release named by `appVersion` in `deployment/helm/pipeshub-ai/Chart.yaml`, for example `pipeshubai/pipeshub-ai:1.3.0-slim`. Pass `--image` to use another public tag, such as `pipeshubai/pipeshub-ai:nightly`. A private image also needs a registry token. The token is stored only as a Kubernetes pull secret. It is not written into the chart and it is not printed.
 
 ```bash
 PIPESHUB_DOCKER_TOKEN='...' ./deployment/helm/aws/deploy.sh \
   --domain pipeshub.example.com \
   --region us-east-1 \
-  --image myorg/pipeshub-ee:1.2.0
+  --image myorg/pipeshub-ai:1.2.0
 ```
 
-`--image` is `account/image` or `account/image:tag`. With no tag, the tag is `0.10.0-slim`. The Docker username defaults to that account. Pass `--docker-username` when the token belongs to a different user, such as a robot account for an organization image. Omit the token and `--image` to deploy the public image. Pass both again on later runs: a run without them switches back to the public image. Prefer `PIPESHUB_DOCKER_TOKEN` over `--docker-token` so the token is not saved in shell history.
+`--image` is `account/image` or `account/image:tag`. With no tag, it is that same release, so your registry must hold that tag (`<appVersion>-slim`); name the tag to keep another one. The Docker username defaults to that account. Pass `--docker-username` when the token belongs to a different user, such as a robot account for an organization image. Omit the token and `--image` to deploy the public image. Pass both again on later runs: a run without them switches back to the public image. Prefer `PIPESHUB_DOCKER_TOKEN` over `--docker-token` so the token is not saved in shell history.
+
+**Released images need one more setting.** No image published up to 1.3.0, the default included, reads the encryption
+key the way the chart sends it by default (`SECRET_KEY_FILE`). Those releases also write a log file under `/app` at
+start, which the read-only root filesystem of a new (hardened) install refuses. Before the command above, put both
+settings in a values file and point `PIPESHUB_EXTRA_VALUES` at it, on the first run and on every later one:
+
+```bash
+printf 'image:\n  capabilities: none\nsecurityContext:\n  readOnlyRootFilesystem: false\n' > pipeshub-released-image.yaml
+export PIPESHUB_EXTRA_VALUES="$PWD/pipeshub-released-image.yaml"
+```
+
+`PIPESHUB_EXTRA_VALUES` is one colon-separated list, and setting it again replaces it, so the commands further down
+that add a file list this one first.
+
+With it, code runs through a Docker daemon in a privileged container in each app pod rather than in the sandbox broker
+pod, and the agent harness is off. The chart README explains
+[`image.capabilities`](../../deployment/helm/pipeshub-ai/README.md#released-images-set-imagecapabilitiesnone).
 
 It shows a plan and asks once before creating anything; `--yes` skips the prompt. It then:
 
@@ -44,15 +61,28 @@ It shows a plan and asks once before creating anything; `--yes` skips the prompt
 5. Creates a private, encrypted, versioned S3 bucket and gives the app access through Pod Identity
 6. Runs `install.sh`, which generates the passwords and installs the chart
 7. Saves `secret-key` to Secrets Manager as `<cluster>/secret-key`
-8. Points the hostname at the load balancer
+8. Points the hostname at the load balancer, if no record exists for it or the record already points at this install
 9. Sets up daily EBS backups, kept 30 days (`--no-backups` to skip)
 10. Checks `https://<domain>/api/v1/health`
 
-When it finishes, it prints the S3 bucket name and region. Open the URL, create the admin account, and during onboarding, on the Storage step, choose S3 and enter that bucket and region. Leave the access keys empty. Do this before anyone uploads a file.
+When it finishes, it prints the S3 bucket name and region. Open the URL, create the admin account (see the [setup token](#setup-token)), and during onboarding, on the Storage step, choose S3 and enter that bucket and region. Leave the access keys empty. Do this before anyone uploads a file.
+
+Run one PipesHub install per cluster: the saved key, the IAM roles and the backup plan are named after the cluster.
+
+The script protects what it did not create, and the only copy of the encryption key:
+
+- **A release installed by hand.** If `helm install` made the key Secret itself, the upgrade would delete it. The script stops and prints the `kubectl annotate` command that keeps it.
+- **`secret-key`.** A saved `<cluster>/secret-key` is compared with the one in the cluster before anything is changed. If they differ, the script changes neither, stops, and prints how to keep either one. If the cluster has no Secret (for example after `--destroy`), it asks to reuse the saved key; `--yes` reuses it. If the release is still there but its Secret is gone, it stops: restore the whole Secret. You need `secretsmanager:DescribeSecret` and `secretsmanager:GetSecretValue`. To install again under the same cluster name after `--purge`, restore the saved key first, which needs `secretsmanager:RestoreSecret`.
+- **DNS.** A record for the hostname that points anywhere else is left as it is. The script finishes the install, warns, prints how to move the hostname here, and exits with status 3. That includes a record you point at a CDN in front of the load balancer on purpose: every run then exits 3.
+- **S3.** A bucket you name with `--bucket` that already exists is only read, and the script lists what differs from the settings above. Add `--configure-bucket` to apply them. The same holds for a bucket with the default name that you pass with `--bucket`, unless this install has a record that it created it. On the bucket it created, a re-run adds a setting that is missing and leaves a KMS key you have set since. A bucket with those settings missing still works. Reading them needs `s3:ListBucket`, `s3:GetBucketPublicAccessBlock`, `s3:GetEncryptionConfiguration` and `s3:GetBucketVersioning`.
 
 If a step fails, the script prints the command that failed. Fix the cause and run the same command again. Every step skips what already exists. Run it again later to update the chart.
 
 `./deployment/helm/aws/deploy.sh --help` prints what the command does and the full option list, including `--image`, `--namespace`, `--release`, `--no-backups`, `--destroy`, and `--purge`.
+
+Before asking for confirmation, `--destroy` lists what it will delete and what it leaves. It deletes the DNS record only when the record points at this install's load balancer.
+
+Deleting a cluster deletes the only running copy of `secret-key`, and the disks and backups you keep cannot be read without it. So `--destroy` of a cluster this script created first compares every Secret in the cluster that holds a `secret-key` with `<cluster>/secret-key`. It stops, before deleting anything, if one is missing or different, if the Secrets or releases cannot be listed, if a release has no such Secret, or if a Secret is in the middle of a key rotation, because the second key is not saved. With `--existing-cluster` the Secret stays, so the same checks only warn, except for a Secret that `helm uninstall` would delete. `--discard-unsaved-key` goes on anyway. `--purge` also schedules the saved copy for deletion; Secrets Manager can restore it for 30 days when `--purge` schedules its deletion, and a deletion that was already scheduled keeps its date. It does not delete the `<cluster>/secret-key-<...>` copies saved while repairing or separating keys, and prints the commands that do.
 
 To remove the release and the cluster, and keep the database disks:
 
@@ -66,7 +96,7 @@ To also delete that cluster's database disks, snapshots, S3 bucket, backup vault
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --purge --yes
 ```
 
-`--purge` implies `--destroy`. It deletes a disk only when the disk is detached and tagged for this cluster (`kubernetes.io/cluster/<name>=owned` and `pipeshub-backup=true`). It deletes only the default bucket `pipeshub-<cluster>-<account>-<region>`. A different `--bucket` is refused. The KMS key is kept so the next deploy can reuse it.
+`--purge` implies `--destroy`. It deletes a disk only when the disk is detached and tagged for this cluster (`kubernetes.io/cluster/<name>=owned` and `pipeshub-backup=true`). It deletes only the default bucket `pipeshub-<cluster>-<account>-<region>`. A different `--bucket` is refused. The KMS key is kept so the next deploy can reuse it. The saved `secret-key` can be restored for 30 days when `--purge` schedules its deletion, and a deletion that was already scheduled keeps its date. A new deploy under the same cluster name stops until you restore it, and then offers to reuse it.
 
 The rest of this guide is the same install step by step, for when you want to run or review each part yourself.
 
@@ -84,7 +114,7 @@ From the repository root, with AWS credentials for the account that owns the clu
 
 This creates:
 
-- the S3 bucket `pipeshub-<cluster>-<account>-<region>`: private, SSE-KMS, versioned. Pass `--bucket` for another name.
+- the S3 bucket `pipeshub-<cluster>-<account>-<region>`: private, SSE-KMS, versioned. Pass `--bucket` for another name. An existing bucket is not changed without `--configure-bucket`.
 - the IAM role `PipesHub-<cluster>-S3`, limited to that bucket, with a Pod Identity association for the app's service account.
 - the ACM certificate, the Route 53 record when the zone is in this account, and the Helm release.
 - a Secrets Manager copy of `secret-key` as `<cluster>/secret-key`.
@@ -142,7 +172,7 @@ kubectl taint nodes <node> node.kubernetes.io/out-of-service=nodeshutdown:NoExec
 
 Leave Redis in the cluster, or use one ElastiCache replication group with cluster mode disabled, one replica, automatic failover, in-transit encryption, and an AUTH token. Cluster mode disabled matters: the app's background worker cannot talk to Redis Cluster, so cluster mode would need a second Redis just for that worker.
 
-The EKS network policy allows DNS, pods in the namespace, HTTPS, and the Pod Identity agent. ElastiCache on port 6379 needs an extra rule. Save this as `elasticache.yaml` (use your VPC CIDR):
+The network policy is default-deny with one rule per component pair (ADR-OPS-04). ElastiCache is outside the cluster, so the app and the sandbox broker (which logs in to Redis with its own account) each need a rule for port 6379. Save this as `elasticache.yaml` (use your VPC CIDR):
 
 ```yaml
 redis:
@@ -157,18 +187,45 @@ redis:
     enabled: true
 networkPolicy:
   extraEgress:
+    # values-eks.yaml's Pod Identity rule; a list set here replaces it, so repeat it.
+    - to:
+        - ipBlock:
+            cidr: 169.254.170.23/32
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 2703
     - to:
         - ipBlock:
             cidr: 10.0.0.0/16
       ports:
         - protocol: TCP
           port: 6379
+  sandboxBroker:
+    extraEgress:
+      - to:
+          - ipBlock:
+              cidr: 10.0.0.0/16
+        ports:
+          - protocol: TCP
+            port: 6379
 ```
 
 Put the AUTH token in the `redis-password` key of the app Secret (`pipeshub-ai-secrets` unless you set `SECRET_NAME`). Create that Secret before the first install. The script reuses it and does not change `redis-password`. If the script creates the Secret, the password is random and will not match the AUTH token: replace the key and restart the app deployment.
 
+The sandbox broker never gets the Redis password. It logs in as its own Redis user, which the app creates with `ACL SETUSER` on every start and every five minutes. ElastiCache refuses that command, so create the user yourself, once, with role-based access control (a user group on the replication group):
+
+1. In the app container, run `node dist/scripts/component-acl.js --password`. For each component it prints the `ACL SETUSER` line, the user name and its password. The rules after `on` and the password hash are the access string. Some rules are printed inside double quotes, which are for the shell: leave those quotes out of the access string.
+2. Create that user in ElastiCache (`aws elasticache create-user` with the name, the password and the access string) and add it to the replication group's user group.
+3. Nothing needs a restart. Until the user exists the app logs `agent_harness.component_publish_failed` with `errorType: ComponentLoginMissing` and the step to take, and the broker cannot read its configuration. Once the user exists, the next publish finds the broker's login working and the warning stops.
+
+The password comes from `SANDBOX_BROKER_COMPONENT_KEY`: rotate that key and you create the user again.
+
+A user you created keeps its rules when you upgrade. The broker no longer needs `+scan`, so if your user has it, wait until the new version of the app is running, run step 1 again in its container (the old version prints the old rules), and set the access string with `aws elasticache modify-user --user-id <id> --access-string '<rules>'`. Put the rules in single quotes, without the double quotes inside.
+
 ```bash
-PIPESHUB_EXTRA_VALUES="$PWD/elasticache.yaml" ./deployment/helm/aws/deploy.sh \
+PIPESHUB_EXTRA_VALUES="$PWD/pipeshub-released-image.yaml:$PWD/elasticache.yaml" ./deployment/helm/aws/deploy.sh \
   --domain pipeshub.internal.example.com --region us-east-1 \
   --existing-cluster --cluster my-cluster --zone us-east-1a
 ```
@@ -199,7 +256,7 @@ export ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 You need:
 
 - An AWS account and a user or role that can create EKS, IAM roles, KMS keys, EBS volumes, S3 buckets, and load balancers
-- `aws` CLI v2, `kubectl`, `helm` 3.11 or newer (Helm 4 works), `eksctl` 0.200 or newer, `openssl`, `jq`
+- `aws` CLI v2, `kubectl`, `helm` 3.14 or newer (Helm 4 works), `eksctl` 0.200 or newer, `openssl`, `jq`
 - A domain name you can point at an Application Load Balancer
 - A clone of this repository. Run every command from its root
 
@@ -209,7 +266,7 @@ Install the tools on macOS or Linux (amd64 or arm64):
 ./deployment/helm/aws/install-deps.sh
 ```
 
-It installs only what is missing or too old, into `~/.pipeshub/bin`, without sudo. `kubectl`, `helm`, and `eksctl` come from their official releases and are checked against the published SHA-256 sums. The AWS CLI comes from AWS; on macOS its package signature is checked. `kubectl` matches the cluster's Kubernetes minor version. `--check` only reports. Add `~/.pipeshub/bin` to your `PATH` to use the tools outside the scripts. `curl`, `tar`, `openssl`, and on Linux `unzip` come from the operating system; the script prints the package-manager command if one is missing.
+It installs only what is missing or too old, into `~/.pipeshub/bin`, without sudo. Each tool is a pinned version from its official release, checked against the SHA-256 the script carries (not a sum read from the download server); on macOS the AWS CLI package's signature is checked as well. `kubectl` matches the cluster's Kubernetes minor version (1.33 to 1.36 are pinned; another minor is refused with what to do). `--check` only reports. Add `~/.pipeshub/bin` to your `PATH` to use the tools outside the scripts. `curl`, `tar`, `openssl`, and on Linux `unzip` come from the operating system; the script prints the package-manager command if one is missing.
 
 On Windows, use WSL2: run `wsl --install -d Ubuntu` in PowerShell, then clone the repository inside Ubuntu and follow the Linux steps.
 
@@ -244,6 +301,7 @@ The file creates:
 - A `system` node group: 2 × `m7i.large`, no taint. CoreDNS and the controllers run here
 - A `data` node group: 4 × `m7i.2xlarge` (8 vCPU, 32 GiB), tainted `pipeshub/role=data`
 - An `app` node group: 2 × `m7i.2xlarge`, 150 GiB root disk, tainted `pipeshub/role=app`
+- A `parsing` node group: 1 × `c7i.2xlarge` (8 vCPU, 16 GiB), tainted `pipeshub/role=parsing`. It stays empty until you turn on [parsing pods](#parsing-in-its-own-pods)
 - IMDSv2 only, and pods cannot reach the instance metadata endpoint (`disablePodIMDS`). Neither the app nor sandbox containers can read the node's IAM role
 
 ```bash
@@ -260,7 +318,37 @@ kubectl get csidriver ebs.csi.aws.com
 kubectl get pods -n kube-system
 ```
 
-You should see two `system`, four `data`, and two `app` nodes, all Ready, across three zones. Every `kube-system` pod should be Running.
+You should see two `system`, four `data`, two `app` and one `parsing` node, all Ready, across three zones. Every `kube-system` pod should be Running.
+
+## Parsing in its own pods
+
+By default each app pod parses documents itself. For large or PDF-heavy workloads you can move parsing into separate pods on their own node group, so a burst of parsing does not compete with the app for CPU. It is off by default.
+
+The `parsing` node group in `cluster.yaml` is one `c7i.2xlarge`: 8 vCPU and 16 GiB. Parsing a PDF with Docling is CPU-bound, so a compute-optimised type gives more CPU per dollar than `m7i`, and 2 GiB per vCPU is enough for two parses at once per pod. Each parsing pod requests 2 CPU and 4 GiB (limits 4 CPU and 8 GiB), so three fit on a node, and each runs two parses at a time (`parsing.maxConcurrent`). A pod beyond its two parses answers 429 with `Retry-After`, and the indexer retries. The node group is created with the cluster and keeps one node (about 0.36 USD per hour in us-east-1) whether or not you turn parsing on. If you do not plan to use it, set its `minSize` and `desiredCapacity` to 0 in `cluster.yaml` before you create the cluster.
+
+Turn it on with a values file, applied through `PIPESHUB_EXTRA_VALUES`:
+
+```bash
+cat > parsing.yaml <<'YAML'
+parsing:
+  enabled: true
+  replicas: 3
+  clientConcurrency: "6"   # replicas x maxConcurrent
+YAML
+PIPESHUB_EXTRA_VALUES="$PWD/pipeshub-released-image.yaml:$PWD/parsing.yaml" ./deployment/helm/aws/deploy.sh \
+  --domain pipeshub.example.com --region us-east-1
+```
+
+`replicas` is a fixed count. Keep `clientConcurrency` equal to `replicas` times `maxConcurrent`: it is how many parses the app pods keep in flight toward the pool in total. One node holds three pods. For more, raise the node group (`eksctl scale nodegroup --cluster <cluster> --name parsing --nodes 2`, at most its `maxSize`), then `replicas` and `clientConcurrency`. Replicas beyond three per node stay Pending.
+
+Check it:
+
+```bash
+kubectl get pods -n "$NAMESPACE" -l pipeshub.ai/workload=parsing -o wide
+kubectl get nodes -l pipeshub/role=parsing
+```
+
+With `--existing-cluster` the preset does not pin parsing pods to a node group, so they run on any node with room (each requests 2 CPU and 4 GiB). They keep the toleration for the parsing group's taint, so after you add that group they can run there too; to dedicate it to parsing, set `parsing.nodeSelector` to `pipeshub/role: parsing`. To add the node group to a cluster created from an earlier `cluster.yaml`, run `eksctl create nodegroup --config-file deployment/helm/aws/cluster.yaml --include parsing`.
 
 ## 3. Storage class and the load balancer controller
 
@@ -334,15 +422,16 @@ Verify: after a few minutes, `aws acm describe-certificate ... --query Certifica
 
 ## 5. Secrets
 
-`deployment/helm/aws/install.sh` creates the Kubernetes Secret `pipeshub-ai-secrets` on the first run and never overwrites it. The cluster's KMS key encrypts it at rest. It holds `secret-key`, `mongodb-username`, `mongodb-password`, `redis-password`, `neo4j-password`, and `qdrant-api-key`.
+`deployment/helm/aws/install.sh` creates the Kubernetes Secret `pipeshub-ai-secrets` on the first run and never overwrites it. The cluster's KMS key encrypts it at rest. It holds `secret-key`, `mongodb-username`, `mongodb-password`, `redis-password`, `neo4j-password`, `qdrant-api-key`, and `setup-token` (added by a later run if an older Secret lacks it).
 
 To keep these in AWS Secrets Manager instead, install External Secrets Operator, create a Secret with the same name and keys through it, and then run the installer. The installer reuses a Secret that already exists.
 
 `secret-key` encrypts the key-value store. If you lose it or change it, stored credentials cannot be decrypted. Right after step 6, copy it to Secrets Manager:
 
 ```bash
-aws secretsmanager create-secret --region "$AWS_REGION" --name pipeshub/secret-key \
-  --secret-string "$(kubectl get secret -n "$NAMESPACE" pipeshub-ai-secrets -o jsonpath='{.data.secret-key}' | base64 -d)"
+kubectl get secret -n "$NAMESPACE" pipeshub-ai-secrets -o jsonpath='{.data.secret-key}' | base64 -d \
+  | aws secretsmanager create-secret --region "$AWS_REGION" --name pipeshub/secret-key \
+      --secret-string file:///dev/stdin
 ```
 
 Do not commit it or paste it into a ticket.
@@ -377,7 +466,11 @@ curl -s -o /dev/null -w '%{http_code}\n' "http://${PIPESHUB_HOST}/"
 
 Expect `200` from the first call and `301` from the second (HTTP redirects to HTTPS).
 
-Open `FRONTEND_PUBLIC_URL` in a browser and create the first admin account. Do this now. Until an admin exists, anyone who reaches the URL can create it.
+<a id="setup-token"></a>Open `FRONTEND_PUBLIC_URL` in a browser and create the first admin account. Releases up to 1.3.0, the default image included, do not ask for a setup token: until an admin exists, anyone who reaches the URL can create it. Later releases ask for the one-time setup token. Read it with:
+
+```bash
+kubectl get secret pipeshub-ai-secrets -n "$NAMESPACE" -o jsonpath='{.data.setup-token}' | base64 -d
+```
 
 ## 7. Check the databases
 
@@ -428,22 +521,22 @@ kubectl exec -n "$NAMESPACE" pipeshub-ai-neo4j-0 -- bash -c \
 
 Expect `ok` and `1`.
 
-Sandbox, the Docker daemon next to each app pod:
+Sandbox, the Docker daemon in the sandbox-broker pod (`config.sandboxMode: broker`, what a new install from this guide runs):
 
 ```bash
-kubectl exec -n "$NAMESPACE" deploy/pipeshub-ai -c dind -- docker info --format '{{.ServerVersion}}'
+kubectl exec -n "$NAMESPACE" svc/pipeshub-ai-sandbox-broker -c dind -- docker info --format '{{.ServerVersion}}'
 ```
 
-Expect a version number. The first `run_code` call pulls `pipeshubai/pipeshub-sandbox:0.8.0` into that pod's daemon.
+Expect a version number. The first `run_code` call pulls the `pipeshubai/pipeshub-sandbox` image of the same release into that pod's daemon.
 
-The app reaches that daemon only through the `docker-proxy` sidecar, which refuses anything a sandbox run does not need:
+The broker reaches that daemon only through the `docker-proxy` sidecar, which refuses anything a sandbox run does not need:
 
 ```bash
-kubectl exec -n "$NAMESPACE" deploy/pipeshub-ai -c docker-proxy -- \
+kubectl exec -n "$NAMESPACE" svc/pipeshub-ai-sandbox-broker -c docker-proxy -- \
   python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:2375/_ping', timeout=3).read())"
 ```
 
-Expect `b'OK'`. If `docker-proxy` is crash-looping, `image.tag` predates the proxy. Upgrade it, or set `sandbox.proxy.image` to a newer app image.
+Expect `b'OK'`. A release that still runs `config.sandboxMode: docker` has both sidecars in the app pods instead: run the two commands against `svc/pipeshub-ai`. If `docker-proxy` is crash-looping, `image.tag` predates the proxy. Upgrade it, or set `sandbox.proxy.image` to a newer app image.
 
 ## 8. Store files in S3
 
@@ -494,10 +587,18 @@ Pods get Pod Identity credentials when they start, so the restart is required.
 Verify:
 
 ```bash
-kubectl exec -n "$NAMESPACE" deploy/pipeshub-ai -c pipeshub-ai -- env | grep AWS_CONTAINER_CREDENTIALS_FULL_URI
+kubectl exec -n "$NAMESPACE" svc/pipeshub-ai -c pipeshub-ai -- env | grep AWS_CONTAINER_CREDENTIALS_FULL_URI
 ```
 
-Expect a line that ends with `169.254.170.23/v1/credentials`.
+Expect a line that ends with `169.254.170.23/v1/credentials`. If your role may not read Services, the refusal says
+nothing about Pod Identity: run the same check on an app pod named by its labels instead of `svc/pipeshub-ai`:
+
+```bash
+# A pod that is shutting down (after a restart) started before the association and has no credentials: skip it.
+POD=$(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/instance=pipeshub-ai,app.kubernetes.io/component=main \
+  -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' | head -n 1)
+kubectl exec -n "$NAMESPACE" "$POD" -c pipeshub-ai -- env | grep AWS_CONTAINER_CREDENTIALS_FULL_URI
+```
 
 During onboarding, on the Storage step, choose S3. Enter `$BUCKET` and `$AWS_REGION` from this section. Leave the access key and secret key empty, so the app uses the Pod Identity role. Save before uploading documents or connecting sources.
 
@@ -508,7 +609,7 @@ Only the dashboard is public by default. Add a second host on port 8088 only if 
 ```bash
 helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
   -n "$NAMESPACE" -f ./deployment/helm/pipeshub-ai/values-eks.yaml \
-  --reuse-values \
+  --reset-then-reuse-values \
   --set "ingress.hosts[0].host=${PIPESHUB_HOST}" \
   --set 'ingress.hosts[0].paths[0].path=/' \
   --set 'ingress.hosts[0].paths[0].pathType=Prefix' \
@@ -517,6 +618,7 @@ helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set 'ingress.hosts[1].paths[0].pathType=Prefix' \
   --set 'ingress.hosts[1].paths[0].port=8088' \
   --set config.connectorPublicBackend=https://connect.example.com \
+  ${ALB_SSL_POLICY:+"--set-string=ingress.annotations.alb\.ingress\.kubernetes\.io/ssl-policy=${ALB_SSL_POLICY}"} \
   --wait --timeout 30m
 ```
 
@@ -609,19 +711,37 @@ Set the new app and sandbox versions, then upgrade:
 ```bash
 helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
   -n "$NAMESPACE" -f ./deployment/helm/pipeshub-ai/values-eks.yaml \
-  --reuse-values \
-  --set image.tag=0.10.0-slim \
-  --set config.sandboxDockerImage=pipeshubai/pipeshub-sandbox:0.8.0 \
+  --reset-then-reuse-values \
+  --set image.tag=1.3.0-slim \
+  --set config.sandboxDockerImage=pipeshubai/pipeshub-sandbox:1.3.0 \
+  ${ALB_SSL_POLICY:+"--set-string=ingress.annotations.alb\.ingress\.kubernetes\.io/ssl-policy=${ALB_SSL_POLICY}"} \
   --wait --timeout 30m
 ```
 
-`--reuse-values` keeps the public URL, the ingress hosts, and the existing Secret, because `values-eks.yaml` does not set those. Do not pass a new `secret-key`. Take an on-demand backup in AWS Backup first.
+Two installs need more than the new tags:
+
+- **Pinned by digest:** a digest wins over the tag. If you set `image.digest`, pass the new release's digest too (`image.digest=sha256:...` in another `--set`), and give the sandbox image as `pipeshubai/pipeshub-sandbox:1.3.0@sha256:...`. Both are in the release notes.
+- **Your own registry or mirror:** copy the app and the sandbox image of the new release there first. To keep the sandbox image you run, pass its full reference in `config.sandboxDockerImage`; without one the chart asks for the sandbox image of its own release.
+
+Then check what runs: `kubectl get deployment pipeshub-ai -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].image}'`.
+
+The command uses `--reset-then-reuse-values` (Helm 3.14 or later). It keeps the values `--reuse-values` keeps, described below, and also takes this chart's new defaults, which plain `--reuse-values` drops.
+
+A release installed with the two [released-image settings](#quick-install-one-command) keeps them through this command. When the new
+image's `ai.pipeshub.capabilities` label lists the capabilities, replace both by adding to the command
+`--set 'image.capabilities=sandbox-broker\,secret-key-file\,agent-harness'` (the label's value, each comma escaped) and,
+on a hardened release, `--set securityContext.readOnlyRootFilesystem=true`. Without them the key stays in an environment
+variable, code keeps running beside the app and the agent harness stays off. Also take `pipeshub-released-image.yaml` out
+of `PIPESHUB_EXTRA_VALUES`, or the next `deploy.sh` run sets them again. To go back to a release up to 1.3.0, pass
+`--set image.capabilities=none` and `--set securityContext.readOnlyRootFilesystem=false`.
+
+`--reuse-values` keeps the public URL, the ingress hosts, and the existing Secret, because `values-eks.yaml` does not set those. It does not keep a TLS policy you chose with `ALB_SSL_POLICY`: `values-eks.yaml` sets the default policy and wins over the stored value. Export the same `ALB_SSL_POLICY` before these commands and the line above passes it again; with it unset, the line adds nothing. Do not pass a new `secret-key`. Take an on-demand backup in AWS Backup first.
 
 MongoDB and Qdrant spread across zones. When you upgrade node groups, drain one node at a time. The disruption budgets allow one database pod down. Neo4j and the Redis master have one pod each and are briefly unavailable while their node drains.
 
 To grow a disk, edit the claim's storage request. The class allows expansion. Do not shrink a disk.
 
-The app scales from two to four pods. More pods do not fit on two app nodes. To go higher, add Karpenter or Cluster Autoscaler, then raise `autoscaling.maxReplicas`.
+The app runs two pods. Each requests about 6 CPU (2 for the app, 4 for the sandbox's Docker daemon), so one pod fits an `m7i.2xlarge` app node and the two app nodes hold two. To go higher, add app nodes (`eksctl scale nodegroup --cluster <cluster> --name app --nodes <n>`, at most its `maxSize`) or Karpenter or Cluster Autoscaler, then raise `replicaCount`. If you run your own autoscaler, raise its maximum instead and set `replicaRange.max` to the same value: the chart does not configure the autoscaler, and sizes from `replicaRange` only what depends on the pod count.
 
 ## 12. Troubleshooting
 
@@ -635,7 +755,7 @@ The app scales from two to four pods. More pods do not fit on two app nodes. To 
 
 **Sandbox pod is forbidden.** The namespace must allow privileged pods. DinD is privileged on purpose, and only on the app nodes. Re-run `install.sh`; it re-applies the namespace labels.
 
-**`run_code` cannot pull an image.** The sandbox image is set by `config.sandboxDockerImage`. Check that the tag exists on Docker Hub and that the app nodes have outbound HTTPS through the NAT gateway. The network policy allows TCP 443.
+**`run_code` cannot pull an image.** The sandbox image is set by `config.sandboxDockerImage`. Check that the tag exists on Docker Hub and that the app nodes have outbound HTTPS through the NAT gateway. The sandbox broker's network policy allows TCP 443 to public addresses only, so a registry reached through a VPC endpoint (a private address) is refused: list its address in `networkPolicy.sandboxBroker.registryEgress.blocks`.
 
 **S3 errors with "could not load credentials".** The pod started before the Pod Identity association existed. Restart the deployment. Confirm the association with `eksctl get podidentityassociation --cluster "$CLUSTER" --region "$AWS_REGION"`.
 
@@ -651,7 +771,9 @@ Keep the database disks:
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --destroy
 ```
 
-Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`:
+The command stops if `secret-key` is not saved as `<cluster>/secret-key` or differs from the saved copy, and prints how to save it.
+
+Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`. Secrets Manager can restore the key for 30 days when `--purge` schedules its deletion, and a deletion that was already scheduled keeps its date. The script prints the command. Everything else is deleted at once:
 
 ```bash
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --purge --yes
@@ -661,12 +783,12 @@ The KMS key `alias/<cluster>-eks` is kept. Disks that are still attached are lef
 
 ## Security checklist
 
-- HTTP redirects to HTTPS. The ALB terminates TLS with an ACM certificate. Add a WAFv2 web ACL with the `alb.ingress.kubernetes.io/wafv2-acl-arn` annotation if you want managed rules.
-- Create the first admin account right after install.
+- HTTP redirects to HTTPS. The ALB terminates TLS with an ACM certificate under the TLS policy `ELBSecurityPolicy-TLS13-1-2-Res-2021-06` (`values-eks.yaml`): TLS 1.3 preferred, TLS 1.2 only with ECDHE + AES-GCM ciphers. Without a policy AWS would accept TLS 1.0 and 1.1. For TLS 1.3 only, set `ALB_SSL_POLICY=ELBSecurityPolicy-TLS13-1-3-2021-06` before `install.sh`, which refuses a policy below TLS 1.2. Clients that cannot do TLS 1.2 with those ciphers can no longer connect. Add a WAFv2 web ACL with the `alb.ingress.kubernetes.io/wafv2-acl-arn` annotation if you want managed rules.
+- Create the first admin account right after install, and keep the setup token to yourself until then.
 - Node groups are in private subnets. IMDSv1 is off and pods cannot reach instance metadata. AWS access is only through the Pod Identity and IRSA roles in this guide.
 - Node IAM roles have no extra policies. The EBS driver, the load balancer controller, and S3 each use their own role.
 - EBS volumes and Kubernetes Secrets are encrypted with KMS. The S3 bucket is private, encrypted, and versioned.
-- Network policy is on: DNS, pods in the namespace, HTTPS 443, and the Pod Identity agent. Only ports 3001 and 8088 accept traffic from outside the namespace.
+- Network policy is on and default-deny (ADR-OPS-04). The app reaches DNS, its stores on their client ports, the sandbox broker, the internet and the Pod Identity agent, never instance metadata. Each store accepts only its clients. The sandbox broker, which holds the privileged Docker daemon, reaches DNS, its Redis login and public addresses on 443 only: no private address, no metadata, no Pod Identity agent. Only ports 3001 and 8088 accept traffic from outside the namespace. To keep the Docker daemon off the app nodes, give it a tainted node group of its own with `sandbox.nodePool`.
 - The sandbox does not install packages unless you set `config.sandboxAllowNetwork=true`. User code itself runs with no network.
 - No database port is published on the load balancer.
 - `FLUSHALL` and `FLUSHDB` are disabled on Redis. `secret-key` is stored in Secrets Manager as well as in the Secret.

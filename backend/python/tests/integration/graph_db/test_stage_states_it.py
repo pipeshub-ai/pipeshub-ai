@@ -6,7 +6,7 @@ status predicate is read before the write lock, so both guarantees are checked o
 engines, with the real Arango schema, rather than on mocks.
 
 Uses the same throwaway engines as test_ensure_nodes_it.py; each test skips when its
-engine is not reachable.
+engine's variable (NEO4J_IT_URI, ARANGO_IT_URL) is unset.
 """
 
 import asyncio
@@ -21,18 +21,29 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.config.constants.neo4j import collection_to_label
+from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.models import Priority, StageJob, StageState, StageStatePatch
+from app.modules.pipeline.policy import DEFAULT_POLICY
+from app.modules.pipeline.registry import StageRegistry
+from app.modules.pipeline.state import GraphStageStateStore
+from app.modules.pipeline.worker import StageJobHandler
 from app.schema.arango.documents import stage_state_schema
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.messaging.config import StreamMessage
 from app.services.resource_governor.models import ParseTier
+from tests.support import it_backends
+from tests.unit.modules.pipeline.fakes import (
+    ClassifyStage,
+    RecordingHeadlines,
+    RecordingProducer,
+    StubIO,
+)
 
 pytestmark = pytest.mark.integration
 
-NEO4J_URI = os.environ.get("NEO4J_IT_URI", "bolt://localhost:17687")
 NEO4J_PASSWORD = os.environ.get("NEO4J_IT_PASSWORD", "ensure-it-pass")
-ARANGO_URL = os.environ.get("ARANGO_IT_URL", "http://localhost:18529")
 ARANGO_PASSWORD = os.environ.get("ARANGO_IT_PASSWORD", "ensure-it-pass")
 
 STAGES = CollectionNames.STAGE_STATES.value
@@ -62,13 +73,14 @@ def _org_of(provider: IGraphDBProvider) -> str:
 
 @pytest.fixture
 async def neo4j(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Neo4jProvider]:
-    monkeypatch.setenv("NEO4J_URI", NEO4J_URI)
+    neo4j_uri = it_backends.endpoint("NEO4J_IT_URI")
+    monkeypatch.setenv("NEO4J_URI", neo4j_uri)
     monkeypatch.setenv("NEO4J_USERNAME", "neo4j")
     monkeypatch.setenv("NEO4J_PASSWORD", NEO4J_PASSWORD)
     monkeypatch.setenv("NEO4J_DATABASE", "neo4j")
     provider = Neo4jProvider(_logger, AsyncMock())
     if not await provider.connect():
-        pytest.skip(f"Neo4j not reachable at {NEO4J_URI}")
+        pytest.skip(f"Neo4j not reachable at {neo4j_uri}")
     assert provider.client is not None
     for label in (collection_to_label(STAGES), collection_to_label(RECORDS)):
         await provider.client.execute_query(
@@ -85,13 +97,14 @@ async def neo4j(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Neo4jProvider]
 
 @pytest.fixture
 async def arango() -> AsyncIterator[ArangoHTTPProvider]:
+    arango_url = it_backends.endpoint("ARANGO_IT_URL")
     config = AsyncMock()
     config.get_config = AsyncMock(return_value={
-        "url": ARANGO_URL, "username": "root", "password": ARANGO_PASSWORD, "db": "ensure_it",
+        "url": arango_url, "username": "root", "password": ARANGO_PASSWORD, "db": "ensure_it",
     })
     provider = ArangoHTTPProvider(_logger, config)
     if not await provider.connect():
-        pytest.skip(f"ArangoDB not reachable at {ARANGO_URL}")
+        pytest.skip(f"ArangoDB not reachable at {arango_url}")
     client = provider.http_client
     assert client is not None
     if await client.has_collection(STAGES):
@@ -114,18 +127,19 @@ def provider(request: pytest.FixtureRequest) -> IGraphDBProvider:
     return request.getfixturevalue(request.param)
 
 
-async def _insert_record(provider: IGraphDBProvider, record_id: str, rev: str) -> None:
+async def _insert_record(provider: IGraphDBProvider, record_id: str, rev: str, **fields: object) -> None:
+    document = {"orgId": ORG, "contentRev": rev, **fields}
     if isinstance(provider, Neo4jProvider):
         assert provider.client is not None
         await provider.client.execute_query(
-            f"CREATE (n:{collection_to_label(RECORDS)} {{id: $id, orgId: $org, contentRev: $rev}})",
-            parameters={"id": record_id, "org": ORG, "rev": rev},
+            f"CREATE (n:{collection_to_label(RECORDS)} {{id: $id}}) SET n += $doc",
+            parameters={"id": record_id, "doc": document},
         )
     else:
         assert isinstance(provider, ArangoHTTPProvider) and provider.http_client is not None
         await provider.http_client.execute_aql(
-            "INSERT {_key: @id, orgId: @org, contentRev: @rev} INTO @@c",
-            {"@c": RECORDS, "id": record_id, "org": ORG, "rev": rev},
+            "INSERT MERGE(@doc, {_key: @id}) INTO @@c",
+            {"@c": RECORDS, "id": record_id, "doc": document},
         )
 
 
@@ -284,6 +298,29 @@ async def test_a_null_field_clears_the_stored_value(provider: IGraphDBProvider) 
     assert (await provider.get_document(record_id, RECORDS) or {}).get("reason") is None
 
 
+@pytest.mark.asyncio
+async def test_an_enrichment_reason_lands_only_on_a_searchable_record(provider: IGraphDBProvider) -> None:
+    """`if_searchable` is written only where indexingStatus is COMPLETED: a record that could not be
+    indexed keeps the reason why, whatever the AI step writes or clears afterwards."""
+    failed, searchable = f"rec-{uuid.uuid4()}", f"rec-{uuid.uuid4()}"
+    await _insert_record(provider, failed, "rev-a", indexingStatus="FAILED", reason="Access denied")
+    await _insert_record(provider, searchable, "rev-a", indexingStatus="COMPLETED", reason="old")
+
+    written = await provider.compare_and_set_record_fields(
+        [failed, searchable], "rev-a", {"extractionStatus": "FAILED"}, if_searchable={"reason": "No summary"}
+    )
+    assert sorted(written) == sorted([failed, searchable])
+    stored = {rid: await provider.get_document(rid, RECORDS) or {} for rid in (failed, searchable)}
+    assert (stored[failed]["extractionStatus"], stored[failed]["reason"]) == ("FAILED", "Access denied")
+    assert (stored[searchable]["extractionStatus"], stored[searchable]["reason"]) == ("FAILED", "No summary")
+
+    await provider.compare_and_set_record_fields(
+        [failed, searchable], "rev-a", {"extractionStatus": "COMPLETED"}, if_searchable={"reason": None}
+    )
+    assert (await provider.get_document(failed, RECORDS) or {}).get("reason") == "Access denied"
+    assert (await provider.get_document(searchable, RECORDS) or {}).get("reason") is None
+
+
 def _entities_state(vrid: str, status: ProgressStatus) -> dict[str, object]:
     job = StageJob(
         stage="entities", stage_version=1, org_id=ORG, virtual_record_id=vrid, rev="rev-a",
@@ -331,3 +368,60 @@ async def test_a_large_kept_output_round_trips(provider: IGraphDBProvider) -> No
 
     stored = await provider.stage_state_get(key)
     assert stored is not None and stored["output"] == output
+
+
+@pytest.mark.asyncio
+async def test_a_paused_output_is_kept_apart_from_the_finished_one_and_cleared(provider: IGraphDBProvider) -> None:
+    """Every backend stores ``pausedOutput`` beside ``output``, returns it and drops it."""
+    vrid = str(uuid.uuid4())
+    assert await provider.stage_state_create(_entities_state(vrid, ProgressStatus.IN_PROGRESS))
+    key, running, paused = f"{vrid}:rev-a:entities", ProgressStatus.IN_PROGRESS.value, ProgressStatus.PAUSED.value
+
+    kept = {"pausedOutput": '{"summary": "s"}', "pausedFingerprint": "fp"}
+    assert await provider.stage_state_compare_and_set(key, running, paused, kept)
+    stored = await provider.stage_state_get(key)
+    assert stored is not None and {k: stored.get(k) for k in kept} == kept and not stored.get("output")
+
+    assert await provider.stage_state_compare_and_set(key, paused, running, dict.fromkeys(kept))
+    cleared = await provider.stage_state_get(key)
+    assert cleared is not None and all(cleared.get(k) is None for k in kept)
+
+
+@pytest.mark.asyncio
+async def test_a_forced_request_is_answered_once_and_an_ordinary_claim_does_not_forget_the_answer(provider: IGraphDBProvider) -> None:
+    """Every backend keeps the id of a forced request and of the last one answered, so the copies of its job left over run nothing."""
+    stage, producer, registry = ClassifyStage(), RecordingProducer(), StageRegistry()
+    registry.register_external("embed")
+    registry.register(stage)
+    states, headlines = GraphStageStateStore(provider), RecordingHeadlines()
+    coordinator = Coordinator(registry, states, headlines, producer, policy_for=lambda _org: DEFAULT_POLICY, logger=_logger)
+    handler = StageJobHandler(registry, states, headlines, coordinator, StubIO, logger=_logger, worker_id="w1")
+    document = _document(str(uuid.uuid4()), org=_org_of(provider))
+    document["key"] = document.pop("id")
+    job = StageState.model_validate(document).to_job()
+
+    async def deliver(payload: dict[str, object]) -> StageState:
+        async for _ in handler(StreamMessage(eventType="stageJob", payload=payload)):
+            pass
+        state = await states.get(job.state_key)
+        assert state is not None
+        return state
+
+    assert await coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
+    forced = producer.jobs()[-1]
+    assert forced["force"] is True and forced["forceId"]
+    for _ in range(2):
+        state = await deliver(forced)
+        assert (stage.runs, state.status, state.force_answered) == (1, ProgressStatus.COMPLETED, (forced["forceId"],))
+
+    assert await coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=False) is not None
+    claimed = await states.get(job.state_key)
+    assert claimed is not None and (claimed.force, claimed.force_id, claimed.force_answered) == (False, None, (forced["forceId"],))
+    state = await deliver(forced)
+    assert (stage.runs, state.status) == (1, ProgressStatus.COMPLETED)
+
+    assert await coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
+    again = producer.jobs()[-1]
+    for payload in (again, forced, again):
+        state = await deliver(payload)
+        assert (stage.runs, state.force_answered) == (2, (forced["forceId"], again["forceId"]))

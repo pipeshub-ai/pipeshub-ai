@@ -6,9 +6,12 @@
 import { Log, bulk } from './bulk';
 import { clearMarkers } from './follow';
 import {
+  AppWritesReport,
   appClients,
+  appWritesNote,
   describeClients,
   readMongoFence,
+  revokeAppWrites,
   setMongoFence,
 } from './fence';
 import {
@@ -37,6 +40,8 @@ export interface OfflineReport {
   preflight?: PreflightReport;
   postLoad?: { ok: boolean; problems: string[] };
   verify?: VerifyReport;
+  /** The write roles taken from the application's MongoDB users once MongoDB was retired. */
+  mongoAppWrites?: AppWritesReport;
   message: string;
 }
 
@@ -53,7 +58,7 @@ export async function migrateOffline(
       return {
         ok: false,
         stage: 'quiesce',
-        message: `the application is still connected: ${describeClients(clients)}. Stop it first (docker compose stop <app services>; scripts/migrate-to-postgres.sh does this), or pass --allow-clients if those connections are not the application's`,
+        message: `the application is still connected: ${describeClients(clients)}. Stop it first (docker compose stop pipeshub-ai; scripts/migrate-to-postgres.sh --offline does this), or pass --allow-clients if those connections are not the application's`,
       };
   }
   const fenceBefore = await readMongoFence(rt);
@@ -118,7 +123,7 @@ export async function migrateOffline(
       preflight: pre,
       postLoad: pl,
       message:
-        'post-load checks failed; MongoDB is unchanged and still the store',
+        `post-load checks failed: ${pl.problems.join('; ')}; MongoDB is unchanged and still the store`,
     };
   }
   say('verify');
@@ -152,18 +157,19 @@ export async function migrateOffline(
       `platform.store_epoch has ${String(flip.rowCount)} rows, not one: PostgreSQL was not made the store and MongoDB is not retired (it stays read-only; run rollback to reopen it)`,
     );
   await setMongoFence(rt, 'retired', fenceBefore.epoch + 1);
+  const writes = await revokeAppWrites(rt);
   js.progress.phase = 'done';
   js.progress.flip = { at: new Date().toISOString(), backend: 'postgres' };
   await js.checkpoint();
   await js.finish('done');
-  await clearMarkers(rt);
+  const markers = await clearMarkers(rt);
   return {
     ok: true,
     stage: 'done',
     preflight: pre,
     postLoad: pl,
     verify: v,
-    message:
-      'copied and verified; set DOC_STORE=postgres and start the application',
+    mongoAppWrites: writes,
+    message: `copied and verified; set DOC_STORE=postgres and start the application.${appWritesNote(writes)}${markers}`,
   };
 }

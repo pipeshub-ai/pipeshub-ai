@@ -33,6 +33,39 @@ class TestConstants:
         assert MAX_CONCURRENT_INDEXING_LLM_CALLS >= 1
 
 
+class TestEnvReads:
+    """Compose passes ``MAX_CONCURRENT_INDEXING_LLM_CALLS=${...:-}``, so a ``docker exec`` (which skips the
+    entrypoint that unsets blanks) imports this module with the knob set to ""."""
+
+    @pytest.mark.parametrize(("raw", "expected"), [("", 4), ("   ", 4), ("abc", 4), ("7", 7), ("0", 1), ("-3", 1)])
+    @pytest.mark.parametrize("name", ["INDEXING_LLM_MAX_CONCURRENCY", "MAX_CONCURRENT_INDEXING_LLM_CALLS"])
+    def test_llm_call_cap_read_at_import(
+        self, monkeypatch: pytest.MonkeyPatch, name: str, raw: str, expected: int
+    ) -> None:
+        from app.utils import concurrency
+        from tests.support.fresh_module import fresh_copy
+
+        monkeypatch.delenv("INDEXING_LLM_MAX_CONCURRENCY", raising=False)
+        monkeypatch.delenv("MAX_CONCURRENT_INDEXING_LLM_CALLS", raising=False)
+        monkeypatch.setenv(name, raw)
+        assert fresh_copy(concurrency).MAX_CONCURRENT_INDEXING_LLM_CALLS == expected
+
+    def test_the_new_name_wins_over_the_old_one(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.utils import concurrency
+        from tests.support.fresh_module import fresh_copy
+
+        monkeypatch.setenv("INDEXING_LLM_MAX_CONCURRENCY", "2")
+        monkeypatch.setenv("MAX_CONCURRENT_INDEXING_LLM_CALLS", "30")
+        assert fresh_copy(concurrency).MAX_CONCURRENT_INDEXING_LLM_CALLS == 2
+
+    @pytest.mark.parametrize(("raw", "expected"), [("", 1000), ("   ", 1000), ("abc", 1000), ("7", 7), ("0", 0), ("-3", 0)])
+    def test_table_rows_for_llm(self, monkeypatch: pytest.MonkeyPatch, raw: str, expected: int) -> None:
+        from app.utils.concurrency import max_table_rows_for_llm
+
+        monkeypatch.setenv("MAX_TABLE_ROWS_FOR_LLM", raw)
+        assert max_table_rows_for_llm() == expected
+
+
 class TestGatherWithConcurrency:
     @pytest.mark.asyncio
     async def test_empty_returns_empty(self):

@@ -1,6 +1,7 @@
 """Notion connector: reconciliation with the source, checkpoint safety, capability checks, token refresh,
 revisions and the workspace (sync side)."""
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -8,7 +9,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.connector.source_user_listing import (
+    Presence,
+    SourceUserListing,
+)
 from app.connectors.core.registry.connector_builder import CommonFields
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    note_unread_parts,
+    unread_parts,
+)
 from app.connectors.sources.notion.connector import (
     NotionConnector,
     _DatabaseUnavailable,
@@ -19,6 +30,7 @@ from app.models.blocks import Block, BlockSubType, BlockType, DataFormat
 from app.models.entities import Record, RecordType
 from app.services.notification.types import NotificationType
 from app.sources.client.notion.notion import NotionRESTClientViaOAuth
+from tests.support.log_capture import assert_event_absent, logged_line
 from tests.unit.connectors.sources.test_notion_connector import (
     _make_api_response,
     _make_connector,
@@ -50,6 +62,7 @@ def _stored(ext_id: str, record_type: RecordType = RecordType.WEBPAGE, revision:
     rec.record_type = record_type
     rec.is_placeholder = False
     rec.external_revision_id = revision
+    rec.parent_external_record_id = None
     return rec
 
 
@@ -166,6 +179,35 @@ async def test_users_some_without_email_keep_only_their_own_access() -> None:
     await conn._sync_users()
     conn._remove_departed_workspace_users.assert_awaited_once_with(["a@example.com"], ["u2"])
     assert conn._sync_incomplete is False
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_listing_did_not_finish_is_not_logged_as_a_success(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    conn = _connector_with(MagicMock())
+    conn.logger = logging.getLogger("test.notion")
+    for step in (
+        "drop_authenticator_link_if_listed", "_assert_required_capabilities", "_ensure_workspace_from_bot", "_create_workspace_record_group",
+        "_sync_users", "_register_authenticated_identity", "_sync_objects_by_type", "_refresh_touched_data_sources",
+        "_sweep_placeholder_records", "_retire_leftover_database_records",
+    ):
+        setattr(conn, step, AsyncMock())
+    conn._load_access_mode = AsyncMock(return_value=False)
+    conn._list_visible_objects = AsyncMock(return_value=None)
+
+    with patch("app.connectors.sources.notion.connector.load_connector_filters", AsyncMock(return_value=(MagicMock(), MagicMock()))):
+        bind_run_stats(SyncRunStats())
+        await conn._run_sync_once()
+        assert unread_parts() == 2, "the pages and the data sources"
+        logged_line(caplog.records, logging.INFO, "✅ Notion sync finished in part: parts not read 2")
+        assert_event_absent(caplog.records, "✅ Notion sync completed successfully")
+        caplog.clear()
+
+        conn._reconcile_with_source = AsyncMock()
+        bind_run_stats(SyncRunStats())
+        await conn._run_sync_once()
+        assert unread_parts() == 0
+        logged_line(caplog.records, logging.INFO, "✅ Notion sync completed successfully")
 
 
 # ---- search walk: watermark and checkpoint ------------------------------------------------------------
@@ -334,11 +376,19 @@ async def test_reindex_deletes_a_page_notion_no_longer_shows() -> None:
 @pytest.mark.asyncio
 async def test_401_on_oauth_refreshes_once_and_reruns() -> None:
     conn = _make_connector()
-    conn._run_sync_once = AsyncMock(side_effect=[RuntimeError("Notion API error: HTTP 401: unauthorized"), None])
+
+    async def refused_after_a_gap() -> None:
+        if conn._run_sync_once.await_count == 1:
+            note_unread_parts()
+            raise RuntimeError("Notion API error: HTTP 401: unauthorized")
+
+    bind_run_stats(SyncRunStats())
+    conn._run_sync_once = AsyncMock(side_effect=refused_after_a_gap)
     conn._refresh_after_unauthorized = AsyncMock(return_value=True)
     conn.notify = AsyncMock()
     await conn.run_sync()
     assert conn._run_sync_once.await_count == 2
+    assert unread_parts() == 0, "the second attempt read everything"
     conn.notify.assert_not_awaited()
 
 
@@ -545,3 +595,195 @@ class TestChildMetByTwoWritersAtOnce:
         await conn._resolve_child_reference_blocks([block], parent_record=_stored("parent-1"))
 
         assert [c.child_id for c in block.table_row_metadata.children_records] == ["rid-stored-by-sync"]
+
+
+# ---- the user who authenticated the connector is linked only after a complete user listing ----------
+
+def _listing(*pages: dict[str, Any]) -> MagicMock:
+    ds = MagicMock()
+    ds.list_users = AsyncMock(side_effect=[_make_api_response(data=p) for p in pages])
+    ds.retrieve_user = AsyncMock()
+    return ds
+
+
+def _person(uid: str, email: str = "") -> dict[str, Any]:
+    return {"id": uid, "type": "person", "name": uid, "person": {"email": email} if email else {}}
+
+
+def _wired(ds: MagicMock) -> NotionConnector:
+    conn = _connector_with(ds)
+    conn._add_users_to_workspace_permissions = AsyncMock()
+    conn._remove_departed_workspace_users = AsyncMock()
+    return conn
+
+
+CREATOR = "creator@corp.com"
+
+
+@pytest.mark.asyncio
+async def test_a_listing_read_to_its_end_names_every_person_but_proves_nobody_absent() -> None:
+    conn = _wired(_listing(
+        {"results": [_person("u1", "Live@Corp.com")], "has_more": True, "next_cursor": "c1"},
+        {"results": [_person("u2", "other@corp.com")], "has_more": False, "next_cursor": None},
+    ))
+
+    await conn._sync_users()
+
+    assert conn._user_listing.presence(CREATOR) is Presence.UNKNOWN, "Notion leaves guests out"
+    assert not conn._user_listing.is_cut
+    assert conn._user_listing.presence("LIVE@corp.com") is Presence.PRESENT
+    assert conn._user_listing.emails == {"live@corp.com", "other@corp.com"}
+
+
+@pytest.mark.asyncio
+async def test_a_person_with_a_hidden_email_leaves_the_creator_unknown_but_named_people_count() -> None:
+    ds = _listing(
+        {"results": [_person("u1", "Live@Corp.com"), _person("u2")], "has_more": False, "next_cursor": None},
+    )
+    # The detail read succeeds and still shows no email: the listing is read in full, the email is not.
+    ds.retrieve_user = AsyncMock(return_value=_make_api_response(data=_person("u2")))
+    conn = _wired(ds)
+
+    await conn._sync_users()
+
+    ds.retrieve_user.assert_awaited_once_with("u2")
+    assert conn._user_listing.presence(CREATOR) is Presence.UNKNOWN
+    assert conn._user_listing.presence("live@corp.com") is Presence.PRESENT
+
+
+@pytest.mark.asyncio
+async def test_an_empty_page_with_has_more_leaves_the_creator_unknown() -> None:
+    conn = _wired(_listing(
+        {"results": [_person("u1", "a@corp.com")], "has_more": True, "next_cursor": "c1"},
+        {"results": [], "has_more": True, "next_cursor": "c2"},
+    ))
+
+    await conn._sync_users()
+
+    assert conn._user_listing.presence(CREATOR) is Presence.UNKNOWN
+    assert conn._bot_ids_complete is False
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_says_more_without_a_cursor_leaves_the_creator_unknown() -> None:
+    conn = _wired(_listing({"results": [_person("u1", "a@corp.com")], "has_more": True, "next_cursor": None}))
+
+    await conn._sync_users()
+
+    assert conn._user_listing.presence(CREATOR) is Presence.UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_a_person_whose_details_cannot_be_read_leaves_the_creator_unknown() -> None:
+    ds = _listing({"results": [_person("u1", "a@corp.com"), _person("u2")], "has_more": False, "next_cursor": None})
+    ds.retrieve_user = AsyncMock(return_value=_make_api_response(success=False, error="403"))
+    conn = _wired(ds)
+
+    await conn._sync_users()
+
+    assert conn._user_listing.presence(CREATOR) is Presence.UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_a_listed_creator_is_present_even_on_a_cut_listing() -> None:
+    conn = _wired(_listing({"results": [_person("u1", "Creator@Corp.com")], "has_more": True, "next_cursor": None}))
+
+    await conn._sync_users()
+
+    assert conn._user_listing.presence(CREATOR) is Presence.PRESENT
+
+
+@pytest.mark.asyncio
+async def test_an_empty_listing_leaves_the_creator_unknown() -> None:
+    conn = _wired(_listing({"results": [], "has_more": False, "next_cursor": None}))
+
+    await conn._sync_users()
+
+    assert conn._user_listing.presence(CREATOR) is Presence.UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_a_listing_that_raises_never_proves_absence() -> None:
+    conn = _wired(_listing())
+    conn._get_fresh_datasource = AsyncMock(side_effect=RuntimeError("down"))
+
+    with pytest.raises(RuntimeError):
+        await conn._sync_users()
+
+    assert conn._user_listing.presence(CREATOR) is Presence.UNKNOWN
+
+
+class _NotionStop(Exception):
+    pass
+
+
+def _sync_order(order: list[str], *, per_user: bool = False, users_error: Exception | None = None) -> NotionConnector:
+    def step(name: str, error: Exception | None = None, result: object = None) -> AsyncMock:
+        async def _run(*_a: object, **_k: object) -> object:
+            order.append(name)
+            if error:
+                raise error
+            return result
+        return AsyncMock(side_effect=_run)
+
+    conn = _make_connector()
+    conn.drop_authenticator_link_if_listed = step("drop")
+    conn._load_access_mode = step("mode", result=per_user)
+    conn._run_per_user_sync = step("per_user")
+    conn._get_fresh_datasource = step("datasource", result=MagicMock())
+    conn._assert_required_capabilities = step("capabilities")
+    conn._ensure_workspace_from_bot = step("workspace")
+    conn.workspace_id = None
+    conn._sync_users = step("users", users_error)
+    conn._register_authenticated_identity = step("register", _NotionStop())
+    return conn
+
+
+@pytest.mark.asyncio
+async def test_the_removal_pass_runs_first_and_the_full_pass_after_the_users() -> None:
+    order: list[str] = []
+    conn = _sync_order(order)
+
+    with patch("app.connectors.sources.notion.connector.load_connector_filters",
+               AsyncMock(return_value=(MagicMock(), MagicMock()))), pytest.raises(_NotionStop):
+        await conn._run_sync_once()
+
+    assert order == ["drop", "mode", "datasource", "capabilities", "workspace", "users", "register"]
+
+
+@pytest.mark.asyncio
+async def test_no_full_pass_when_the_user_sync_raises() -> None:
+    order: list[str] = []
+    conn = _sync_order(order, users_error=RuntimeError("down"))
+
+    with patch("app.connectors.sources.notion.connector.load_connector_filters",
+               AsyncMock(return_value=(MagicMock(), MagicMock()))), pytest.raises(RuntimeError):
+        await conn._run_sync_once()
+
+    assert "register" not in order
+
+
+@pytest.mark.asyncio
+async def test_per_user_mode_never_reaches_the_full_pass() -> None:
+    order: list[str] = []
+    conn = _sync_order(order, per_user=True)
+
+    await conn._run_sync_once()
+
+    assert order == ["drop", "mode", "per_user"]
+
+
+@pytest.mark.asyncio
+async def test_a_flag_left_by_an_earlier_run_is_reset_before_anything_is_read() -> None:
+    order: list[str] = []
+    conn = _sync_order(order)
+    stale = SourceUserListing(includes_inactive=True)
+    stale.add_row("someone@corp.com")
+    stale.finish()
+    conn._user_listing = stale
+    conn._load_access_mode = AsyncMock(side_effect=RuntimeError("config"))
+
+    with pytest.raises(RuntimeError):
+        await conn._run_sync_once()
+
+    assert conn._user_listing is None

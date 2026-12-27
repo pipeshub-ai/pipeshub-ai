@@ -28,7 +28,7 @@ export type McpConnectionState =
 
 type StateEntry = Pick<
   McpMyServerEntry,
-  'authMode' | 'useAdminAuth' | 'isAuthenticated' | 'toolsError' | 'toolsErrorCode' | 'toolsTimedOut' | 'scope'
+  'authMode' | 'useAdminAuth' | 'isAuthenticated' | 'deauthReason' | 'toolsError' | 'toolsErrorCode' | 'toolsTimedOut' | 'scope'
 >;
 
 /** Mirrors the backend's `uses_shared_credential`: OAuth is always per person, even when marked shared. */
@@ -40,6 +40,8 @@ export function mcpConnectionState(entry: StateEntry, { isAdmin = false }: { isA
   const shared = usesSharedCredential(entry);
   if (entry.authMode !== 'none' && !entry.isAuthenticated) {
     if (shared) return isAdmin ? 'shared_credential_missing' : 'waiting_for_admin';
+    // Signed out by its provider, not never connected.
+    if (entry.deauthReason) return 'needs_reconnect';
     return 'needs_connect';
   }
   switch (entry.toolsErrorCode) {
@@ -79,6 +81,39 @@ const BADGES: Record<McpConnectionState, { color: 'green' | 'amber' | 'red' | 'g
   unreachable: { color: 'red', key: 'workspace.mcpServers.status.unreachable' },
   slow: { color: 'gray', key: 'workspace.mcpServers.status.slow' },
 };
+
+/** The list's filters: usable now, needs something from this person, or out of their hands. */
+export type McpStatusGroup = 'ready' | 'action' | 'unavailable';
+
+export function mcpStatusGroup(state: McpConnectionState | 'disabled'): McpStatusGroup {
+  switch (state) {
+    case 'ready':
+    case 'slow':
+      return 'ready';
+    case 'needs_connect':
+    case 'needs_reconnect':
+    case 'shared_credential_missing':
+    case 'needs_auth_mode':
+      return 'action';
+    default:
+      return 'unavailable';
+  }
+}
+
+/** The one button that fixes a state from a list row, if there is one. */
+export function mcpFixAction(state: McpConnectionState | 'disabled'): 'connect' | 'reconnect' | 'edit' | null {
+  switch (state) {
+    case 'needs_connect':
+    case 'shared_credential_missing':
+      return 'connect';
+    case 'needs_reconnect':
+      return 'reconnect';
+    case 'needs_auth_mode':
+      return 'edit';
+    default:
+      return null;
+  }
+}
 
 /** The colour and label key a state is shown with. */
 export function mcpStatusLook(state: McpConnectionState): { color: 'green' | 'amber' | 'red' | 'gray'; key: string } {

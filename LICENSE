@@ -1,3 +1,13 @@
+Copyright (c) 2026 PipesHub Inc.
+
+Portions of this software are licensed as follows:
+
+* The LICENSE file at the top of every "ee" folder, and every file whose header
+  says "Licensed under the PipesHub Enterprise License", are Enterprise Code
+  under that licence, in the LICENSE file at the top of their "ee" folder.
+* Third-party components keep the licences their owners chose.
+* Everything else is available under the Apache License 2.0, below.
+
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/

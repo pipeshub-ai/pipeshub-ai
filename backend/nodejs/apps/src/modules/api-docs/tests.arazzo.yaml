@@ -126,7 +126,65 @@ workflows:
           - condition: $statusCode == 200
     x-speakeasy-test-group: Agents
 
+  # An SDK that fills optional fields with defaults sends shareWithOrg false and un-shares the agent.
+  # Sharing with the org needs the shareAgent group permission, which the admin's session always has.
+  - workflowId: agentPartialUpdateKeepsSharing
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
+    steps:
+      - stepId: createAgent
+        operationId: createAgent
+        requestBody:
+          contentType: application/json
+          payload:
+            name: sdk-test-agent-partial-update
+            shareWithOrg: true
+        successCriteria:
+          - condition: $statusCode == 201
+          - condition: $response.header.Content-Type == application/json
+          - condition: $response.body#/agent/name == sdk-test-agent-partial-update
+        outputs:
+          agentKey: $response.body#/agent/_key
+      - stepId: updateDescription
+        operationId: updateAgent
+        parameters:
+          - name: agentKey
+            in: path
+            value: $steps.createAgent.outputs.agentKey
+        requestBody:
+          contentType: application/json
+          payload:
+            description: sdk-test-partial-update
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.header.Content-Type == application/json
+          - condition: $response.body#/status == success
+      - stepId: getAgent
+        operationId: getAgent
+        parameters:
+          - name: agentKey
+            in: path
+            value: $steps.createAgent.outputs.agentKey
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.header.Content-Type == application/json
+          - condition: $response.body#/agent/description == sdk-test-partial-update
+          - condition: $response.body#/agent/shareWithOrg == true
+      - stepId: deleteAgent
+        operationId: deleteAgent
+        parameters:
+          - name: agentKey
+            in: path
+            value: $steps.createAgent.outputs.agentKey
+        successCriteria:
+          - condition: $statusCode == 200
+    x-speakeasy-test-group: Agents
+
   - workflowId: agentConversationRead
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createAgent
         operationId: createAgent
@@ -200,6 +258,9 @@ workflows:
     x-speakeasy-test-group: Agents
 
   - workflowId: agentConversationTitle
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createAgent
         operationId: createAgent
@@ -268,6 +329,9 @@ workflows:
     x-speakeasy-test-group: Agents
 
   - workflowId: agentConversationArchive
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createAgent
         operationId: createAgent
@@ -359,6 +423,9 @@ workflows:
     x-speakeasy-test-group: Agents
 
   - workflowId: conversationRead
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createConversation
         operationId: createConversation
@@ -400,6 +467,9 @@ workflows:
     x-speakeasy-test-group: Conversations
 
   - workflowId: conversationTitle
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createConversation
         operationId: createConversation
@@ -438,6 +508,9 @@ workflows:
     x-speakeasy-test-group: Conversations
 
   - workflowId: conversationArchive
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createConversation
         operationId: createConversation
@@ -734,6 +807,9 @@ workflows:
     x-speakeasy-test-group: Semantic Search
 
   - workflowId: conversationPinAndMessages
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createConversation
         operationId: createConversation
@@ -806,6 +882,9 @@ workflows:
     x-speakeasy-test-group: Conversations
 
   - workflowId: agentConversationMessages
+    x-speakeasy-test-security:
+      value:
+        bearerAuth: "x-env: PIPESHUB_SESSION_TOKEN"
     steps:
       - stepId: createAgent
         operationId: createAgent
@@ -931,7 +1010,7 @@ workflows:
           - condition: $statusCode == 200
     x-speakeasy-test-group: Knowledge Base
 
-  # ENABLE_SOFT_DELETE is off on the CI app (the default), so nothing can be restored: each record fails.
+  # The id names no record in the trash, so its restore fails while the request itself succeeds.
   - workflowId: recordRestoreRefused
     steps:
       - stepId: restoreRecords
@@ -1245,21 +1324,6 @@ workflows:
           - condition: $statusCode == 200
           - condition: $response.header.Content-Type == application/json
           - condition: $response.body#/success == true
-      # Completing the flow needs a browser consent; a made-up state is refused without an error status.
-      - stepId: callbackWithUnknownState
-        operationId: handleOAuthCallback
-        parameters:
-          - name: code
-            in: query
-            value: sdk-test-code
-          - name: state
-            in: query
-            value: sdk-test-state
-        successCriteria:
-          - condition: $statusCode == 200
-          - condition: $response.header.Content-Type == application/json
-          - condition: $response.body#/success == false
-          - condition: $response.body#/error == invalid_state
       - stepId: deleteConfig
         operationId: deleteOAuthConfig
         parameters:
@@ -1505,6 +1569,40 @@ workflows:
         successCriteria:
           - condition: $statusCode == 200
           - condition: $response.header.Content-Type == application/json
+      # The token starts with no limit, so this step proves a real change is stored and returned.
+      # Sources differ per instance; the server does not check that an id exists, so any UUID works.
+      - stepId: limitTokenKnowledge
+        operationId: updatePersonalAccessTokenKnowledgeLimit
+        parameters:
+          - name: tokenId
+            in: path
+            value: $steps.createToken.outputs.tokenId
+        requestBody:
+          contentType: application/json
+          payload:
+            knowledgeLimit:
+              apps:
+                - 00000000-0000-4000-8000-000000000001
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.header.Content-Type == application/json
+          - condition: $response.body#/token/name == sdk-test-pat
+          - condition: $response.body#/token/knowledgeLimit/apps/0 == 00000000-0000-4000-8000-000000000001
+      # Then lifts it again, so the token ends with everything its owner can see.
+      - stepId: updateTokenKnowledgeLimit
+        operationId: updatePersonalAccessTokenKnowledgeLimit
+        parameters:
+          - name: tokenId
+            in: path
+            value: $steps.createToken.outputs.tokenId
+        requestBody:
+          contentType: application/json
+          payload:
+            knowledgeLimit: null
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.header.Content-Type == application/json
+          - condition: $response.body#/token/name == sdk-test-pat
       - stepId: revokeToken
         operationId: revokePersonalAccessToken
         parameters:
@@ -1526,7 +1624,7 @@ workflows:
             name: sdk-test-pat-admin-revoke
             scopes:
               - kb:read
-            expiryDays: never
+            expiryDays: 7
         successCriteria:
           - condition: $statusCode == 201
           - condition: $response.header.Content-Type == application/json

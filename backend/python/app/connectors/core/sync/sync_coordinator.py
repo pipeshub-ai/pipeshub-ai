@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Protocol
 
+from app.config.constants.arangodb import AppStatus
 from app.connectors.core.sync.task_manager import SyncTaskManager
 
 _LEASE_PREFIX = "pipeshub:sync:lease:"
@@ -70,6 +71,86 @@ def process_identity() -> str:
     pending-entries list must survive a restart.
     """
     return f"{executor_identity()}-p{os.getpid()}"
+
+
+def leader_owner_identity() -> str:
+    """The owner name for a leader lease: stable across a restart of this process, so a lease that a
+    killed process left behind is taken back at once instead of after its TTL. With several workers in
+    one container the stable name would be shared, so each worker gets its own (and waits out the TTL).
+    The host name leads even when CONNECTOR_SYNC_EXECUTOR_ID is set, so hosts that share that id never
+    share a lease."""
+    # Deferred: edition_services imports this module.
+    from app.edition_services import max_connector_workers
+
+    identity = process_identity() if max_connector_workers() > 1 else executor_identity()
+    return f"{os.getenv('HOSTNAME') or socket.gethostname()}:{identity}"
+
+
+# What an unreadable replica count stands for: more than one, so nothing destructive assumes it is alone.
+_UNREADABLE_REPLICAS = 2
+
+
+def _replica_count(name: str) -> int:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return 1
+    if not (raw.isascii() and raw.isdigit()):
+        return _UNREADABLE_REPLICAS
+    return max(int(raw), 1)
+
+
+def app_max_replicas() -> int:
+    """How many app replicas may run at once, set by the Helm chart: ``PIPESHUB_APP_MAX_REPLICAS`` (the most the release
+    runs) or ``PIPESHUB_APP_MAX_PODS`` (that plus a rollout's surge pods), whichever is larger. The surge counts: a pod that
+    starts while the old one still syncs must not take that sync for one a crash left behind. Unset is one (Compose, the
+    desktop app); a value that is not a whole number counts as more than one."""
+    return max(_replica_count("PIPESHUB_APP_MAX_REPLICAS"), _replica_count("PIPESHUB_APP_MAX_PODS"))
+
+
+# On a running row: the pod (host name) whose connectors process started the run it shows. Written with the run's start.
+SYNC_RUN_POD = "syncRunPod"
+
+
+def this_pod() -> str:
+    return os.getenv("HOSTNAME") or socket.gethostname()
+
+
+def run_left_by_this_pod(doc: dict, *, workers: int, sync_executor: bool) -> bool:
+    """The run a running row shows was started in this pod, by a connectors process that is gone: this pod runs one such process
+    (``workers``), and the caller has already found that this one is not running it (it was restarted after a crash). A one-pod
+    release counts a rollout's surge pod, so without this a restarted container would leave its own dead run for the stale window.
+    A row that shows no run (queued, idle, only locked) still names the pod of its last one, which ended: it is not taken. Nor is
+    a row with no pod (started by a process on an earlier version). Not with the sync executor: its runs are not
+    this pod's."""
+    if doc.get("status") not in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):
+        return False
+    pod = doc.get(SYNC_RUN_POD)
+    return bool(pod) and pod == this_pod() and workers == 1 and not sync_executor
+
+
+# On a release of one pod the only other pod is a rollout's surge pod or the one it replaced, and a live run there moves its
+# heartbeat every minute. A run that pod recorded whose heartbeat stood this long was left by a pod that is gone.
+REPLACED_POD_STALE_AFTER_SEC = 300
+
+
+def run_left_by_replaced_pod(doc: dict, *, workers: int, sync_executor: bool) -> bool:
+    """The run a running row shows was started by another pod of a one-pod release (``PIPESHUB_APP_MAX_REPLICAS`` is 1), with
+    one connectors process per pod and no sync executor: once its heartbeat has stood for ``REPLACED_POD_STALE_AFTER_SEC``,
+    that pod is gone and no other process can be running it. A replacement pod has a new name, so without this its run waits
+    for the whole stale window. A row with no pod (started by a process on an earlier version) is not taken."""
+    if doc.get("status") not in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):
+        return False
+    pod = doc.get(SYNC_RUN_POD)
+    return (
+        bool(pod) and pod != this_pod() and workers == 1 and not sync_executor
+        and _replica_count("PIPESHUB_APP_MAX_REPLICAS") == 1
+    )
+
+
+def connector_processes(workers: int) -> int:
+    """How many connectors processes may run at once: ``workers`` in each replica. More than one means a sync can be
+    running in another process, where this one cannot see it."""
+    return workers * app_max_replicas()
 
 
 def max_concurrent_syncs() -> int:
@@ -318,7 +399,7 @@ class LocalSyncCoordinator:
 
 
 class SyncCoordinator(Protocol):
-    """What the start path needs, whichever edition supplies it.
+    """What the start path needs, whichever implementation supplies it.
 
     A Protocol rather than a union: an alternative implementation may not be
     importable in this build, so a union naming it would not resolve.

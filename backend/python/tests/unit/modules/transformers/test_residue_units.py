@@ -63,7 +63,7 @@ def test_block_units_are_byte_identical() -> None:
     container = _parse()
     before = _build_code_documents(_code_blocks(container), "vr-1", "org-1", CONTEXT)
     after = code_documents_for_record(_code_blocks(container), container.block_groups, "vr-1", "org-1", CONTEXT)
-    assert [(d.page_content, d.metadata) for d in after if d.metadata.get("unitKind") is None] == \
+    assert [(d.page_content, d.metadata) for d in after if d.metadata.get("unitKind") == "symbol"] == \
         [(d.page_content, d.metadata) for d in before]
 
 
@@ -102,9 +102,9 @@ def test_a_word_a_long_symbol_line_is_cut_through_is_whole_in_the_residue() -> N
     words = [f"segment{i}x{i * 7}" for i in range(1500)]
     container = _parse(f'def path():\n    return "{" ".join(words)}"\n'.encode())
     docs = code_documents_for_record(_code_blocks(container), [], "vr-1", "org-1", CONTEXT)
-    whole = {w for d in docs if d.metadata.get("unitKind") is None for w in re.findall(r"\w+", d.page_content)}
+    whole = {w for d in docs if d.metadata.get("unitKind") == "symbol" for w in re.findall(r"\w+", d.page_content)}
     residue = {w for d in _residue(docs) for w in re.findall(r"\w+", d.page_content)}
-    assert len([d for d in docs if d.metadata.get("unitKind") is None]) > 1  # the line was cut
+    assert len([d for d in docs if d.metadata.get("unitKind") == "symbol"]) > 1  # the line was cut
     assert not [w for w in words if w not in whole and w not in residue]
 
 

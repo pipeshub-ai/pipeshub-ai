@@ -17,7 +17,12 @@ from app.agents.chat_modes.internal_search_prompt import internal_search_instruc
 _BEFORE_THE_SWITCHES = (
     "Answer ONLY from the organization's internal knowledge base / provided context and "
     "attachments. Do not use your own training knowledge to answer factual questions. If the "
-    "answer is not present in the retrieved context, say so explicitly rather than guessing.\n\n"
+    "answer is not present in the retrieved context, say so explicitly rather than guessing. "
+    "Once you have read the records the answer rests on (or there is nothing further to fetch), if "
+    "they only mention or use a term without explaining it, say the documents do "
+    "not explain it (you may describe how they use it). Never supply a definition or fact from "
+    "your own knowledge as if the documents stated it, and never cite a block for something it "
+    "does not say.\n\n"
     "The context you are given contains the most relevant BLOCKS from each document — not "
     "the full documents. For questions that can be answered by locating the right passage "
     "(a date, a name, a number, a status), the blocks are sufficient. For questions that "
@@ -34,8 +39,8 @@ _QUALIFIERS = "\"about\", \"at most\" and AND/OR conditions stay as written"
 _PREMISE = "Correct the question's premise only where that changes the answer"
 _DEFINING_RECORD = "the record that defines it for the exact scope asked about"
 _CONFLICT_ORDER = (
-    "When sources disagree, prefer in order: a record saying it updates, corrects or replaces "
-    "the other"
+    "When sources disagree, still give each value with its citation; to say which one applies, "
+    "prefer in order: a record saying it updates, corrects or replaces the other"
 )
 _SECOND_VALUE = "Present a second value for what was asked only when"
 _REPORT_ONLY = "said, report each version with its source."
@@ -68,6 +73,28 @@ def _text(*, composition: bool = False, thorough: bool = False, entity_tools: bo
     return internal_search_instructions(composition=composition, thorough=thorough, entity_tools=entity_tools)
 
 
+_UNEXPLAINED_TERM_RULE = (
+    "Once you have read the records the answer rests on (or there is nothing further to fetch), if "
+    "they only mention or use a term without explaining it, say the documents do "
+    "not explain it"
+)
+_NO_OUTSIDE_FACTS = "Never supply a definition or fact from your own knowledge"
+_NO_FALSE_CITATION = "never cite a block for something it does not say"
+
+
+class TestGroundingRule:
+    @pytest.mark.parametrize(("composition", "thorough", "entity_tools"), _ALL_COMBINATIONS)
+    def test_unexplained_term_rule_is_in_every_mode(
+        self, composition: bool, thorough: bool, entity_tools: bool
+    ) -> None:
+        text = _text(composition=composition, thorough=thorough, entity_tools=entity_tools)
+        for marker in (_UNEXPLAINED_TERM_RULE, _NO_OUTSIDE_FACTS, _NO_FALSE_CITATION):
+            assert text.count(marker) == 1, marker
+
+    def test_rule_sits_in_the_grounding_paragraph(self) -> None:
+        assert _text().split("\n\n")[0].endswith("does not say.")
+
+
 class TestBothOff:
     @pytest.mark.parametrize("entity_tools", [False, True])
     def test_is_the_text_from_before_the_switches(self, entity_tools: bool) -> None:
@@ -91,6 +118,18 @@ class TestComposition:
         text = _text(composition=True)
         assert text.index(_COMPOSE) < text.index(_REPORT_ONLY) < text.index(_CONFLICT_ORDER)
         assert text.index(_CONFLICT_ORDER) < text.index(_SECOND_VALUE)
+
+
+class TestConflictOrderKeepsEveryValue:
+    """The composition rules choose which value applies; they never drop the
+    others, and they leave a conflict open when nothing in the sources settles it."""
+
+    def test_ranks_without_dropping_a_value(self) -> None:
+        text = _text(composition=True)
+        conflict = text[text.index(_CONFLICT_ORDER):]
+        assert "Name each other version as a labelled difference" in conflict
+        assert "When none of these settles it, say the sources disagree and leave it open." in conflict
+        assert "an upload time is neither" in conflict
 
 
 class TestThorough:
@@ -125,10 +164,19 @@ class TestSecondValue:
         """A question about what different people said needs each person's
         value, even when both are in one meeting or thread."""
         paragraph = _text(composition=True).split("\n\n")[-1]
-        allowed, excluded = paragraph.split(" The same source's looser or partial mention", 1)
+        allowed, excluded = paragraph.split(" Within one record, a looser or partial mention", 1)
         assert "a different person in the same thread, meeting or email" in allowed
         assert "is not a rival version" in excluded
         assert "a day or time without the date" in excluded
+
+    def test_a_record_that_contradicts_itself_keeps_both_values(self) -> None:
+        """A record whose summary says 250 mg and whose table says 375 mg has
+        two values for one item: both are reported with where each appears,
+        never one dropped as a looser mention."""
+        paragraph = _text(composition=True).split("\n\n")[-1]
+        assert "another label in a table" not in paragraph
+        assert "a summary and a table that disagree" in paragraph
+        assert "Two precise values that differ in one record are both reported, each with where it appears." in paragraph
 
 
 class TestBothOn:

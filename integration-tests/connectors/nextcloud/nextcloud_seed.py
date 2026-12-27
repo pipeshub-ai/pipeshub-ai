@@ -1,6 +1,6 @@
 """What the Nextcloud tests seed, shared by the fixtures and the tests."""
 
-# Admin defaults match deployment/docker-compose/docker-compose.integration.*.yml.
+# Admin defaults match deployment/docker-compose/integration/docker-compose.integration.*.yml.
 DEFAULT_ADMIN_USER = "pipeshubadmin"
 DEFAULT_ADMIN_PASSWORD = "pipeshub-nc-admin-123"
 SYNC_USER = "pipeshub-it"

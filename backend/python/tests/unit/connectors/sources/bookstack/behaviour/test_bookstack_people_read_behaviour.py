@@ -158,6 +158,9 @@ class Directory:
         # Roles kept as they are stored and noted as seen by a full sync in progress.
         self.kept_as_seen: set[str] = set()
 
+    async def skips_permission_writes(self, connector_id: str | None) -> bool:
+        return False  # licensed
+
     async def on_new_app_users(self, users: list[Any]) -> None:
         self.user_rows.update(u.email for u in users)
 
@@ -506,6 +509,19 @@ async def test_a_complete_read_reports_the_full_sync_complete(world: World) -> N
 
     assert world.connector.full_sync_coverage().complete
     assert world.directory.kept_as_seen == set()
+
+
+async def test_a_refused_roles_members_are_noted_kept(world: World) -> None:
+    """Bookstack refuses one role: its members stay as stored and the read is complete for the unlink. A role kept and
+    not written holds an access limit (``access_kept_unread``), until a sync reads it."""
+    world.api.fail[(f"/api/roles/{VIEWER}", None)] = 403
+    await world.sync_roles()
+    assert world.connector.full_sync_coverage().complete
+    assert world.directory.kept_as_seen
+
+    del world.api.fail[(f"/api/roles/{VIEWER}", None)]
+    await world.sync_roles()
+    assert world.members(VIEWER) == emails(4, 5)
 
 
 # ---- the user sync, which stores the users a role write attaches ----

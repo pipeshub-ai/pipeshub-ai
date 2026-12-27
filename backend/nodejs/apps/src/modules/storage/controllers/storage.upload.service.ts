@@ -17,6 +17,7 @@ import {
   NotFoundError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { StorageValidationError } from '../../../libs/errors/storage.errors';
 import { StorageServiceAdapter } from '../adapter/base-storage.adapter';
 import { withWriteWindow } from './storage.write-window';
 import {
@@ -40,6 +41,8 @@ import {
   extractUserId,
   normalizeExtension,
   requireId,
+  storageUnavailable,
+  documentNameHeader,
   validateFileAndDocumentName,
   writeToStorage,
 } from '../utils/utils';
@@ -114,7 +117,9 @@ export class UploadDocumentService {
       (size > maxFileSizeForPipesHubService &&
         this.storageVendor === StorageVendor.S3) ||
       (size > maxFileSizeForPipesHubService &&
-        this.storageVendor === StorageVendor.AzureBlob)
+        this.storageVendor === StorageVendor.AzureBlob) ||
+      (size > maxFileSizeForPipesHubService &&
+        this.storageVendor === StorageVendor.Gcs)
     ) {
       const placeholderDocument = await createPlaceholderDocument(
         req,
@@ -202,11 +207,8 @@ export class UploadDocumentService {
         concatenatedPath,
       );
     } catch (error) {
-      logger.error('Could not get a direct-upload URL from storage', {
-        documentId: documentId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      throw new ServiceUnavailableError(STORAGE_WRITE_FAILED_MESSAGE);
+      if (error instanceof StorageValidationError) throw error;
+      throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);
     }
     const baseUrl = storageURL ? getBaseUrl(storageURL) : undefined;
     if (!storageURL || !baseUrl) {
@@ -219,7 +221,7 @@ export class UploadDocumentService {
       // Never the URL itself. A presigned URL carries its own authorization,
       // so anyone who can read the log can perform the upload until it
       // expires — and dev logs get retained, exported and shared.
-      logger.info('Presigned url generated for direct upload', {
+      logger.debug('Presigned url generated for direct upload', {
         documentId,
       });
     }
@@ -232,6 +234,8 @@ export class UploadDocumentService {
       patch.s3 = { url: baseUrl };
     } else if (this.storageVendor === StorageVendor.AzureBlob) {
       patch.azureBlob = { url: baseUrl };
+    } else if (this.storageVendor === StorageVendor.Gcs) {
+      patch.gcs = { url: baseUrl };
     }
     // Path, flag, vendor URL and the sequence in one write: the link can change this document's bytes from now on.
     const marked = await getDocumentRepository().markAwaitingDirectUpload(
@@ -246,7 +250,7 @@ export class UploadDocumentService {
 
     res.setHeader('Location', storageURL);
     res.setHeader('x-document-id', documentId);
-    res.setHeader('x-document-name', documentName as string);
+    res.setHeader('x-document-name', documentNameHeader(documentName));
     res.status(HTTP_STATUS.PERMANENT_REDIRECT).json({ document: saved });
   }
 
@@ -309,6 +313,9 @@ export class UploadDocumentService {
       documentName,
       alternateDocumentName,
       orgId: requireId(orgId, 'organization'),
+      // Where the file is written, known before it is: a write cut short
+      // before the final save still leaves a row that finds its folder.
+      documentPath: getFullDocumentPath(orgId, documentPath),
       isVersionedFile: isVersioned,
       initiatorUserId: userId ? requireId(userId, 'user') : null,
       permissions,
@@ -451,16 +458,12 @@ export class UploadDocumentService {
 
     let uploadResult: StorageServiceResponse<string>;
     try {
-      uploadResult = await writeToStorage(
-        this.storageServiceWrapper,
-        {
-          buffer,
-          mimeType,
-          documentPath: concatenatedPath,
-          isVersioned,
-        },
-        { documentId: savedDocument._id },
-      );
+      uploadResult = await writeToStorage(this.storageServiceWrapper, {
+        buffer,
+        mimeType,
+        documentPath: concatenatedPath,
+        isVersioned,
+      });
     } catch (error) {
       if (leaseToken === undefined) {
         // A failed write does not prove the file is absent: a request can time
@@ -618,8 +621,6 @@ export class UploadDocumentService {
       isVersioned: document.isVersionedFile,
     };
 
-    return writeToStorage(this.storageServiceWrapper, cloneFilePayload, {
-      documentPath: newDocumentFilePath,
-    });
+    return writeToStorage(this.storageServiceWrapper, cloneFilePayload);
   }
 }

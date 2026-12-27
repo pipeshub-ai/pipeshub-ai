@@ -16,7 +16,7 @@ from app.agent_loop_lib.agent import Agent
 from app.agent_loop_lib.agent.loops import ReActLoop
 from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
 from app.agent_loop_lib.core.context import RunContext
-from app.agent_loop_lib.core.exceptions import AgentError
+from app.agent_loop_lib.core.exceptions import SpawnDepthError
 from app.agent_loop_lib.core.messages import AssistantMessage, ToolCall, ToolMessage, UserMessage
 from app.agent_loop_lib.core.scope import RunScope, ToolScope, TurnScope
 from app.agent_loop_lib.core.types import AgentResult, Goal
@@ -38,7 +38,7 @@ from app.agents.agent_loop.domain_agents import (
     plan_domain_agents,
     register_domain_agents,
 )
-from app.agents.agent_loop.loops.orchestrator import _domain_overview
+from app.agents.agent_loop.loops.orchestrator import _domain_overview, build_phase1_planning_instructions
 from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.agents.adapter.support.scripted_transport import ScriptedTransport
 
@@ -236,6 +236,23 @@ class TestAvailabilityGating:
         assert "web_agent" not in top_names
         assert not registry.has("web_agent")
 
+    def test_no_coding_agent_without_a_sandbox_and_the_image_tool_stays_top_level(self) -> None:
+        """Offered for the image tool alone, the delegate took goals like "write the report to $OUTPUT_DIR"
+        and the answer promised a file nobody had written."""
+        reg = ToolRegistry()
+        for name in ("image_generator__generate_image", "artifacts__save_artifact"):
+            reg.register_tool(FakeTool(name))
+        assert "coding_agent" not in plan_domain_agents(reg).claims
+        names = _compose(reg)
+        assert not reg.has("coding_agent")
+        assert {"image_generator__generate_image", "artifacts__save_artifact"} <= set(names)
+
+    def test_the_coding_agent_has_the_image_tool_where_code_runs(self) -> None:
+        reg = ToolRegistry()
+        for name in ("run_code", "image_generator__generate_image"):
+            reg.register_tool(FakeTool(name))
+        assert plan_domain_agents(reg).claims["coding_agent"] == ["run_code", "image_generator__generate_image"]
+
     def test_both_available_when_both_tool_sets_are_loaded(self) -> None:
         registry = _full_registry()
         top_names = _compose(registry)
@@ -294,6 +311,27 @@ class TestDomainOverview:
 
         assert "- **jira** (group): `jira__search_issues`, `jira__create_issue`" in overview
         assert "- **mcp_lookup** (group): `mcp_lookup`" in overview
+
+
+class TestDeepModePlanning:
+    """The plan's file steps go to `coding_agent` only where that agent was built."""
+
+    @staticmethod
+    def _instructions(*tools: str) -> str:
+        reg = ToolRegistry()
+        for name in tools:
+            reg.register_tool(FakeTool(name))
+        _compose(reg)
+        agent = SimpleNamespace(runtime=SimpleNamespace(tool_registry=reg))
+        return build_phase1_planning_instructions(_domain_overview(agent))
+
+    def test_file_steps_name_the_coding_agent_where_code_runs(self) -> None:
+        text = self._instructions("run_code", "image_generator__generate_image")
+        assert "should use `coding_agent`" in text and "There is no `coding_agent` here" not in text
+
+    def test_file_steps_do_not_name_it_without_a_sandbox(self) -> None:
+        text = self._instructions("image_generator__generate_image", "artifacts__save_artifact")
+        assert "should use `coding_agent`" not in text and "There is no `coding_agent` here" in text
 
 
 class TestChildCitationHandoff:
@@ -862,7 +900,7 @@ class TestAgentToolHandle:
         runtime = AgentRuntime()
 
         async def _raise(*_args: Any, **_kwargs: Any) -> AgentResult:
-            raise AgentError("Maximum spawn depth (3) reached")
+            raise SpawnDepthError("Maximum spawn depth (3) reached")
 
         runtime.run_child = _raise
 
@@ -874,6 +912,26 @@ class TestAgentToolHandle:
 
         assert result.is_error is True
         assert "spawn depth" in str(result.content)
+
+    async def test_handle_reports_a_child_that_raised_by_why(self) -> None:
+        """The domain-agent route: a child that couldn't run (a store's or a provider's error) reaches the parent model
+        and the tool card as why it failed, never the error's text."""
+        from tests.support.provider_errors import MARK, SECRET
+
+        runtime = AgentRuntime()
+
+        async def _raise(*_args: object, **_kwargs: object) -> AgentResult:
+            raise RuntimeError(f"config store at db.internal: {MARK} {SECRET}")
+
+        runtime.run_child = _raise
+
+        child_spec = AgentSpec(name="child", system_prompt="x", model=ModelSpec(provider="scripted", model="m"))
+        tool = AgentTool(child_spec, runtime)
+        call = ToolCall(id="c1", name="child", arguments={"goal": "do it"})
+
+        result = await tool.handle(call, _route_context(runtime, call))
+
+        assert (result.is_error, result.content, result.end_fields["reason"]) == (True, "internal (RuntimeError)", "exception")
 
 
 class TestAgentToolInheritsParentSkills:
@@ -1163,3 +1221,20 @@ class TestAgentToolShareParentResults:
 
         assert captured["goal"].description == "compute 2 + 2"
         assert captured["staged"] is None
+
+
+def test_the_coding_agent_has_no_tool_that_acts_outside_the_chat() -> None:
+    """The API takes a hand-off to `coding_agent` for one that changes nothing outside the chat, and lets its answer be
+    generated again (`STAYS_IN_CHAT_TOOLS` in the harness's `started-actions.ts`). A tool that writes elsewhere, or
+    an agent that has one, must not be added here without taking `coding_agent` out of that list."""
+    by_name = {definition.name: definition for definition in DOMAIN_AGENT_DEFINITIONS}
+    coding = by_name["coding_agent"]
+
+    assert coding.tool_names == {
+        "run_code", "install_packages", "read_sandbox_file", "image_generator__generate_image",
+    }
+    assert not coding.app_names
+    assert coding.delegate_agents == ("web_agent",)
+    assert by_name["web_agent"].tool_names == {"dynamic__web_search", "dynamic__fetch_url"}
+    assert not by_name["web_agent"].app_names
+    assert not by_name["web_agent"].delegate_agents

@@ -7,12 +7,17 @@ org is an error and never an answer such as "not found"); every statement is a l
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, Connectors
 from app.core.org_context import current_org_id
 from app.models.permission import RETIRED_ROLES, read_role
 from app.schema.node_validator import SchemaValidationError
+from app.services.graph_db.common.project_files_limit import (
+    HOLDERS,
+    HeldGrant,
+    limit_grants,
+)
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -20,19 +25,36 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLE_CAP,
     TEAM_GRANT_ROLES,
+    team_level,
 )
 from app.services.graph_db.common.utils import (
     CONTAINMENT_MAX_DEPTH,
+    KB_LIST_FOLDERS_CAP,
     uploaded_document_id,
 )
-from app.services.graph_db.postgres.base import _VALIDATOR, PgBase, _arango, _doc, _j
+from app.services.graph_db.postgres.base import PgBase, _arango, _doc, _j
+from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.records import _vis
+from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_messages import folder_in_trash
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from app.core.db import Tx
 
 _KB = Connectors.KNOWLEDGE_BASE.value
 _ROLES = list(TEAM_GRANT_ROLES)
 _SORTS = {"name": 1, "createdAtTimestamp": 2, "updatedAtTimestamp": 3, "userRole": 4}
+
+_LIST_PERMISSIONS = """/* pipeshub:graph.list_kb_permissions */ SELECT e.from_coll, n.doc AS entity, e.doc AS grant_doc,
+        (coalesce(k.doc->'isHidden', 'false'::jsonb) NOT IN ('false'::jsonb, 'null'::jsonb)) AS project_files
+    FROM graph.edges e
+    JOIN graph.nodes k ON k.org_id = e.org_id AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $3
+    JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.from_coll AND n.id = e.from_id
+    WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND (e.from_coll <> 'users' OR n.doc->>'isActive' = 'true')
+    ORDER BY e.from_coll, e.from_id, e.ekey"""
 
 
 class KbMixin(PgBase):
@@ -68,10 +90,11 @@ class KbMixin(PgBase):
             SELECT s.total, s.roles, p.doc, p.role, p.folders FROM
               (SELECT (SELECT count(*) FROM kept) AS total, (SELECT coalesce(array_agg(DISTINCT role), '{}') FROM base) AS roles) s
               LEFT JOIN LATERAL (SELECT f.id, f.doc, f.role, (SELECT coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'name', r.doc->'recordName',
-                    'createdAtTimestamp', r.doc->'createdAtTimestamp', 'webUrl', r.doc->'webUrl') ORDER BY r.id), '[]'::jsonb)
-                  FROM (SELECT DISTINCT n.id, n.doc FROM graph.edges be JOIN graph.nodes n ON n.org_id = be.org_id AND n.coll = 'records' AND n.id = be.from_id
+                    'createdAtTimestamp', r.doc->'createdAtTimestamp', 'webUrl', r.doc->'webUrl') ORDER BY r.id COLLATE "C"), '[]'::jsonb)
+                  FROM (SELECT n.id, n.doc FROM graph.edges be JOIN graph.nodes n ON n.org_id = be.org_id AND n.coll = 'records' AND n.id = be.from_id
                         WHERE be.org_id = $1 AND be.coll = 'belongsTo' AND be.from_coll = 'records' AND be.to_coll = 'apps' AND be.to_id = f.id
-                          AND n.doc->>'mimeType' = ANY($14::text[])) r) AS folders
+                          AND n.doc->>'mimeType' = ANY($14::text[]) AND coalesce((n.doc->>'isDeleted')::boolean, false) = false
+                        GROUP BY n.id, n.doc ORDER BY n.id COLLATE "C" LIMIT $15) r) AS folders
                 FROM kept f
                 ORDER BY (CASE WHEN $10::int = 1 AND $13::boolean THEN f.doc->>'name' END) COLLATE "C" ASC, (CASE WHEN $10::int = 1 AND NOT $13::boolean THEN f.doc->>'name' END) COLLATE "C" DESC,
                          (CASE WHEN $10::int = 2 AND $13::boolean THEN f.doc->'createdAtTimestamp' END) ASC, (CASE WHEN $10::int = 2 AND NOT $13::boolean THEN f.doc->'createdAtTimestamp' END) DESC,
@@ -79,21 +102,23 @@ class KbMixin(PgBase):
                          (CASE WHEN $10::int = 4 AND $13::boolean THEN f.role END) COLLATE "C" ASC, (CASE WHEN $10::int = 4 AND NOT $13::boolean THEN f.role END) COLLATE "C" DESC, f.id
                 OFFSET $11 LIMIT $12) p ON true""",
                                                   org, user_id, org_id, TEAM_GRANT_ROLE_CAP, sorted(RETIRED_ROLES), _ROLES, _KB, search or None, permissions or None,
-                                                  key, skip, limit, sort_order.upper() != "DESC", FOLDER_MIME_TYPES), transaction)
+                                                  key, skip, limit, sort_order.upper() != "DESC", FOLDER_MIME_TYPES, KB_LIST_FOLDERS_CAP + 1), transaction)
         kbs = []
         for r in rows:
             if r["doc"] is None:
                 continue
             d = _doc(r["doc"])
+            folders = _doc_list(r["folders"])
             kbs.append({"id": d.get("id"), "name": d.get("name") if d.get("name") is not None else "Untitled", "description": d.get("description"),
                         "createdAtTimestamp": d.get("createdAtTimestamp"), "updatedAtTimestamp": d.get("updatedAtTimestamp"), "createdBy": d.get("createdBy"),
-                        "userRole": r["role"], "status": d.get("status"), "folders": _doc_list(r["folders"])})
+                        "userRole": r["role"], "status": d.get("status"), "folders": folders[:KB_LIST_FOLDERS_CAP],
+                        "foldersTruncated": len(folders) > KB_LIST_FOLDERS_CAP})
         return kbs, rows[0]["total"], {"permissions": sorted(rows[0]["roles"]), "sortFields": list(_SORTS), "sortOrders": ["asc", "desc"]}
 
     # ---- who holds a role on a knowledge base --------------------------------------------------------------------
     async def create_kb_permissions(self, kb_id: str, requester_id: str, user_ids: list[str], team_ids: list[str], role: str,
-                                    transaction: str | None = None) -> dict:
-        """Grant the users ``role`` and the teams access (a team's grant has no role); all or none."""
+                                    transaction: str | None = None, *, team_roles: dict[str, str] | None = None) -> dict:
+        """Grant the users ``role`` and the teams access (a team's grant has no role, except ``team_roles`` on a project's files); all or none."""
         org = current_org_id()
         try:
             now = get_epoch_timestamp_in_ms()
@@ -108,13 +133,14 @@ class KbMixin(PgBase):
             edges = [{"from_id": u, "from_collection": "users", "to_id": kb_id, "to_collection": "apps", "type": "USER", "role": role,
                       "createdAtTimestamp": now, "updatedAtTimestamp": now} for u in users]
             edges += [{"from_id": t, "from_collection": "teams", "to_id": kb_id, "to_collection": "apps", "type": "TEAM",
-                       "createdAtTimestamp": now, "updatedAtTimestamp": now} for t in teams]
+                       **({"role": team_roles[t]} if team_roles else {}), "createdAtTimestamp": now, "updatedAtTimestamp": now} for t in teams]
             await self.batch_create_edges(edges, "permission", transaction=transaction)
             return {"success": True, "grantedCount": len(edges), "grantedUsers": users, "grantedTeams": teams, "role": role, "kbId": kb_id, "details": {}}
         except SchemaValidationError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Create KB permissions failed: {e}")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="create_kb_permissions")
             return {"success": False, "reason": str(e)}
 
     async def update_kb_permission(self, kb_id: str, requester_id: str, user_ids: list[str], team_ids: list[str], new_role: str,
@@ -128,7 +154,7 @@ class KbMixin(PgBase):
             return {"success": False, "reason": f"Invalid role. Must be one of: {', '.join(_ROLES)}", "code": "400"}
         now = get_epoch_timestamp_in_ms()
         # Outside the try below: it answers every error with a 500 result, and a schema rejection must not become one.
-        _VALIDATOR.validate_edge_update("permission", {"role": new_role, "updatedAtTimestamp": now, "lastUpdatedTimestampAtSource": now})
+        self._validator.validate_edge_update("permission", {"role": new_role, "updatedAtTimestamp": now, "lastUpdatedTimestampAtSource": now})
         try:
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.update_kb_permission */ UPDATE graph.edges e SET doc = e.doc || $5::jsonb
                 FROM graph.edges o, graph.nodes k, graph.nodes u
@@ -142,8 +168,58 @@ class KbMixin(PgBase):
             return {"success": True, "kb_id": kb_id, "new_role": new_role, "updated_permissions": len(rows), "updated_users": len(rows), "updated_teams": 0,
                     "updates_detail": {"users": {r["from_id"]: {"old_role": r["old_role"], "new_role": new_role} for r in rows}, "teams": {}}}
         except Exception as e:
-            self.logger.error(f"❌ Failed to update KB permission: {e}")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="update_kb_permission")
             return {"success": False, "reason": str(e), "code": "500"}
+
+    async def set_project_files_team_level(self, kb_id: str, team_ids: list[str], role: str, org_id: str, *, only_missing: bool) -> list[str]:
+        """See the interface. An edge changed at the same moment is judged again on its new row (READ COMMITTED), so its level stays."""
+        org = current_org_id()
+        if org_id != org:
+            return []
+        self._validator.validate_edge_update("permission", {"role": role})
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.set_project_files_team_level */ UPDATE graph.edges e SET doc = e.doc || $5::jsonb
+            FROM graph.nodes k, graph.nodes t
+            WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = 'teams' AND e.from_id = ANY($2::text[]) AND e.to_coll = 'apps' AND e.to_id = $3 AND e.doc->>'type' = 'TEAM'
+              AND k.org_id = $1 AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $4 AND k.doc->'isHidden' = 'true'::jsonb
+              AND t.org_id = $1 AND t.coll = 'teams' AND t.id = e.from_id
+              AND (coalesce(e.doc->>'role', '') = '' OR (NOT $6::boolean AND e.doc->>'role' <> $7))
+            RETURNING e.from_id""", org, list(dict.fromkeys(team_ids)), kb_id, _KB, _j({"role": role, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}),
+                                                 only_missing, role), None, write=True)
+        return [r["from_id"] for r in rows]
+
+    async def limit_project_files_access(self, kb_id: str, org_id: str, users: Mapping[str, str], teams: Mapping[str, str],
+                                         transaction: str | None = None) -> dict[str, int] | None:
+        """See the interface. The collection is row-locked first, as a change of its owners locks it, then its grants, before they are judged: so a
+        change made meanwhile is seen, and one that comes after counts the owners this leaves."""
+        org = current_org_id()
+        if org_id != org:
+            return None
+
+        async def go(tx: Tx) -> dict[str, int] | None:
+            if not await tx.fetchval("""/* pipeshub:graph.limit_project_files_collection */ SELECT 1 FROM graph.nodes k
+                    WHERE k.org_id = $1 AND k.coll = 'apps' AND k.id = $2 AND k.doc->>'type' = $3 AND k.doc->'isHidden' = 'true'::jsonb FOR UPDATE OF k""", org, kb_id, _KB):
+                return None
+            rows = await tx.fetch("""/* pipeshub:graph.limit_project_files_held */ SELECT e.from_coll, e.from_id, e.ekey, e.doc->>'role' AS role,
+                    (SELECT CASE WHEN n.coll = 'users' THEN n.doc->>'userId' ELSE n.id END FROM graph.nodes n
+                       WHERE n.org_id = e.org_id AND n.coll = e.from_coll AND n.id = e.from_id) AS holder
+                FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.from_coll = ANY($3::text[])
+                ORDER BY e.from_coll, e.from_id, e.ekey FOR UPDATE OF e""", org, kb_id, list(HOLDERS))
+            limit = limit_grants([HeldGrant((r["from_coll"], r["from_id"], r["ekey"]), r["from_coll"], r["holder"], r["role"]) for r in rows],
+                                 users, teams)
+            if limit.remove:
+                colls, ids, keys = (list(c) for c in zip(*limit.remove))
+                await tx.execute("""/* pipeshub:graph.limit_project_files_remove */ DELETE FROM graph.edges e
+                    USING unnest($3::text[], $4::text[], $5::text[]) AS x(c, i, k)
+                    WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.from_coll = x.c AND e.from_id = x.i AND e.ekey = x.k""",
+                                 org, kb_id, colls, ids, keys)
+            now = get_epoch_timestamp_in_ms()
+            for g, role in limit.lower:
+                await tx.execute("""/* pipeshub:graph.limit_project_files_lower */ UPDATE graph.edges e SET doc = e.doc || $6::jsonb
+                    WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.from_coll = $3 AND e.from_id = $4 AND e.ekey = $5""",
+                                 org, kb_id, *g.ref, _j({"role": role, "updatedAtTimestamp": now, "lastUpdatedTimestampAtSource": now}))
+            return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left, "owned": limit.owned}
+
+        return await self._q(go, transaction, write=True)
 
     async def remove_kb_permission(self, kb_id: str, user_ids: list[str], team_ids: list[str], transaction: str | None = None) -> dict:
         org = current_org_id()
@@ -154,20 +230,16 @@ class KbMixin(PgBase):
                                                     org, kb_id, list(user_ids), list(team_ids), _KB), transaction, write=True)
             return {"success": True}
         except Exception as e:
-            self.logger.error(f"❌ Remove KB permission failed: {e}")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="remove_kb_permission")
             return {"success": False, "reason": str(e)}
 
     async def list_kb_permissions(self, kb_id: str, transaction: str | None = None) -> list[dict]:
         """Everyone with a grant on the knowledge base. A deleted user keeps their edges as an inactive node and is not listed. A failed read answers []."""
         org = current_org_id()
         try:
-            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.list_kb_permissions */ SELECT e.from_coll, n.doc AS entity, e.doc AS grant_doc FROM graph.edges e
-                JOIN graph.nodes k ON k.org_id = e.org_id AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $3
-                JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.from_coll AND n.id = e.from_id
-                WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND (e.from_coll <> 'users' OR n.doc->>'isActive' = 'true')
-                ORDER BY e.from_coll, e.from_id, e.ekey""", org, kb_id, _KB), transaction)
+            rows = await self._q(lambda tx: tx.fetch(_LIST_PERMISSIONS, org, kb_id, _KB), transaction)
         except Exception as e:
-            self.logger.error(f"❌ List KB permissions failed: {e}")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="list_kb_permissions")
             return []
         out = []
         for r in rows:
@@ -176,7 +248,7 @@ class KbMixin(PgBase):
             out.append({"id": ent.get("id"), "type": g.get("type", "USER" if user else "TEAM"), "createdAtTimestamp": g.get("createdAtTimestamp", 0),
                         "updatedAtTimestamp": g.get("updatedAtTimestamp", 0), "userId": ent.get("userId") if user else None, "email": ent.get("email") if user else None,
                         "name": (ent.get("fullName") or ent.get("name") or ent.get("userName")) if user else ent.get("name"),
-                        "role": read_role(g.get("role")) if user else None})
+                        "role": read_role(g.get("role")) if user else None, **({"teamRole": team_level(g.get("role"))} if r["project_files"] and not user else {})})
         return out
 
     async def get_kb_permissions(self, kb_id: str, user_ids: list[str] | None = None, team_ids: list[str] | None = None,
@@ -199,17 +271,19 @@ class KbMixin(PgBase):
                 result["teams"][r["from_id"]] = None
         return result
 
-    async def count_kb_owners(self, kb_id: str, transaction: str | None = None) -> int:
-        """The users with an OWNER grant (a team's never counts). A failed read answers 0, so a caller that needs one owner to remain refuses."""
+    async def count_kb_owners(self, kb_id: str, transaction: str | None = None, *, besides: Sequence[str] = ()) -> int:
+        """The active users with an OWNER grant (a team's never counts), less those of ``besides``.
+        A failed read answers 0, so a caller that needs one owner to remain refuses."""
         org = current_org_id()
         try:
             return await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.count_kb_owners */ SELECT count(DISTINCT e.from_id) FROM graph.edges e
                 JOIN graph.nodes k ON k.org_id = e.org_id AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $3
                 JOIN graph.nodes u ON u.org_id = e.org_id AND u.coll = 'users' AND u.id = e.from_id
-                WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = 'users' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.doc->>'role' = 'OWNER'""",
-                                                      org, kb_id, _KB), transaction)
+                WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = 'users' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.doc->>'role' = 'OWNER'
+                  AND u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true' AND NOT u.id = ANY($4::text[])""",
+                                                      org, kb_id, _KB, list(besides)), transaction)
         except Exception as e:
-            self.logger.error(f"❌ Count KB owners failed: {e}")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="count_kb_owners")
             return 0
 
     # ---- folders of a knowledge base -----------------------------------------------------------------------------
@@ -229,7 +303,8 @@ class KbMixin(PgBase):
                   AND ($6::int = 0 OR coalesce((f.doc->>'isDeleted')::boolean, false) = ($6::int = 2)))""",
                                                       org, folder_id, kb_id, FOLDER_MIME_TYPES, _KB, _vis(visibility)), transaction))
         except Exception as e:
-            self.logger.error(f"❌ Failed to validate folder exists: {e}")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="validate_folder_in_kb")
             return False
 
     async def get_and_validate_folder_in_kb(self, kb_id: str, folder_id: str, transaction: str | None = None) -> dict | None:
@@ -242,59 +317,78 @@ class KbMixin(PgBase):
                 WHERE f.org_id = $1 AND f.coll = 'records' AND f.id = $2 AND f.doc->>'mimeType' = ANY($4::text[]) LIMIT 1""",
                                 org, folder_id, kb_id, FOLDER_MIME_TYPES, _KB, transaction=transaction)
         except Exception as e:
-            self.logger.error(f"❌ Failed to get and validate folder in KB: {e}")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="get_and_validate_folder_in_kb")
             return None
         return {**_arango(d, "records"), "name": d.get("recordName"), "recordGroupId": d.get("connectorId")} if d else None
 
     async def find_folder_by_name_in_parent(self, kb_id: str, folder_name: str, parent_folder_id: str | None = None, exclude_folder_id: str | None = None,
                                             transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """A live folder of that name (case-insensitive) directly under the parent folder, or at the root of the knowledge base (a folder
-        with no parent record)."""
+        with no parent record). Each reads from the parent's edges: the children of the folder, or the records of the knowledge base, never the organisation's records.
+        shortcut: a root check reads every record of the knowledge base (row-level security keeps a plain statement from an index on the name); a vetted name read if one grows past ~100k records."""
         org = current_org_id()
         try:
-            d = await self._one("""/* pipeshub:graph.find_folder_by_name_in_parent */ SELECT f.doc FROM graph.nodes f
-                WHERE f.org_id = $1 AND f.coll = 'records' AND f.doc->>'mimeType' = ANY($2::text[]) AND lower(f.doc->>'recordName') = lower($3::text)
-                  AND coalesce((f.doc->>'isDeleted')::boolean, false) = false AND ($4::text IS NULL OR f.id <> $4)
-                  AND CASE WHEN $5::text IS NULL
-                    THEN EXISTS (SELECT 1 FROM graph.edges b JOIN graph.nodes k ON k.org_id = b.org_id AND k.coll = 'apps' AND k.id = b.to_id AND k.doc->>'type' = $6
-                          WHERE b.org_id = f.org_id AND b.coll = 'belongsTo' AND b.from_coll = 'records' AND b.from_id = f.id AND b.to_coll = 'apps' AND b.to_id = $7)
+            if parent_folder_id is None:
+                d = await self._one("""/* pipeshub:graph.find_folder_by_name_in_kb_root */ SELECT f.doc FROM graph.edges b
+                    JOIN graph.nodes k ON k.org_id = b.org_id AND k.coll = 'apps' AND k.id = b.to_id AND k.doc->>'type' = $5
+                    JOIN graph.nodes f ON f.org_id = b.org_id AND f.coll = 'records' AND f.id = b.from_id
+                    WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.to_id = $6 AND b.to_coll = 'apps' AND b.from_coll = 'records'
+                      AND f.doc->>'mimeType' = ANY($2::text[]) AND lower(f.doc->>'recordName') = lower($3::text)
+                      AND coalesce((f.doc->>'isDeleted')::boolean, false) = false AND ($4::text IS NULL OR f.id <> $4)
                       AND NOT EXISTS (SELECT 1 FROM graph.edges p WHERE p.org_id = f.org_id AND p.coll = 'nodeRelations' AND p.doc->>'relationshipType' = 'PARENT_CHILD'
                           AND p.from_coll = 'records' AND p.to_coll = 'records' AND p.to_id = f.id)
-                    ELSE EXISTS (SELECT 1 FROM graph.edges p JOIN graph.nodes pn ON pn.org_id = p.org_id AND pn.coll = 'records' AND pn.id = p.from_id
-                          WHERE p.org_id = f.org_id AND p.coll = 'nodeRelations' AND p.doc->>'relationshipType' = 'PARENT_CHILD' AND p.from_coll = 'records' AND p.from_id = $5
-                            AND p.to_coll = 'records' AND p.to_id = f.id) END
-                ORDER BY f.id LIMIT 1""", org, FOLDER_MIME_TYPES, folder_name, exclude_folder_id, parent_folder_id, _KB, kb_id, transaction=transaction)
+                    ORDER BY f.id LIMIT 1""", org, FOLDER_MIME_TYPES, folder_name, exclude_folder_id, _KB, kb_id, transaction=transaction)
+            else:
+                d = await self._one("""/* pipeshub:graph.find_folder_by_name_in_folder */ SELECT f.doc FROM graph.edges p
+                    JOIN graph.nodes pn ON pn.org_id = p.org_id AND pn.coll = 'records' AND pn.id = p.from_id
+                    JOIN graph.nodes f ON f.org_id = p.org_id AND f.coll = 'records' AND f.id = p.to_id
+                    WHERE p.org_id = $1 AND p.coll = 'nodeRelations' AND p.from_id = $5 AND p.from_coll = 'records' AND p.to_coll = 'records'
+                      AND p.doc->>'relationshipType' = 'PARENT_CHILD'
+                      AND f.doc->>'mimeType' = ANY($2::text[]) AND lower(f.doc->>'recordName') = lower($3::text)
+                      AND coalesce((f.doc->>'isDeleted')::boolean, false) = false AND ($4::text IS NULL OR f.id <> $4)
+                    ORDER BY f.id LIMIT 1""", org, FOLDER_MIME_TYPES, folder_name, exclude_folder_id, parent_folder_id, transaction=transaction)
         except Exception as e:
-            self.logger.error(f"❌ Failed to find folder by name: {e}")
             if raise_on_error:
                 raise
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="find_folder_by_name_in_parent")
             return None
         return _arango(d, "records") if d else None
 
     async def get_folder_depth(self, folder_id: str, transaction: str | None = None) -> int:
-        """1 for a folder with no parent, else one more than the longest chain of parents above it."""
+        """1 for a folder with no parent, else one more than the longest chain of parents above it. Read from kg's PARENT_CHILD links for a connector it serves
+        (``kg.hierarchy.pc_depth``), else walked."""
         org = current_org_id()
-        depth = await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.get_folder_depth */ WITH RECURSIVE up(id, depth, seen) AS (
-              SELECT n.id, 0, ARRAY[n.id] FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2
-              UNION ALL
-              SELECT e.from_id, up.depth + 1, up.seen || e.from_id FROM up JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'nodeRelations'
-                AND e.doc->>'relationshipType' = 'PARENT_CHILD' AND e.from_coll = 'records' AND e.to_coll = 'records' AND e.to_id = up.id
-              WHERE NOT e.from_id = ANY(up.seen) AND up.depth < $3)
-            SELECT coalesce(max(depth), 0) + 1 FROM up""", org, folder_id, CONTAINMENT_MAX_DEPTH), transaction)
-        return int(depth)
+
+        async def walk(tx: Tx) -> int:
+            return int(await tx.fetchval("""/* pipeshub:graph.get_folder_depth */ WITH RECURSIVE up(id, depth, seen) AS (
+                  SELECT n.id, 0, ARRAY[n.id] FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2
+                  UNION ALL
+                  SELECT e.from_id, up.depth + 1, up.seen || e.from_id FROM up JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'nodeRelations'
+                    AND e.doc->>'relationshipType' = 'PARENT_CHILD' AND e.from_coll = 'records' AND e.to_coll = 'records' AND e.to_id = up.id
+                  WHERE NOT e.from_id = ANY(up.seen) AND up.depth < $3)
+                SELECT coalesce(max(depth), 0) + 1 FROM up""", org, folder_id, CONTAINMENT_MAX_DEPTH))
+        got = await kg_hier.answer(self, "pc_depth", transaction, lambda tx: kg_hier.pc_depth(tx, org, folder_id, CONTAINMENT_MAX_DEPTH), walk=walk)
+        return got if got is not None else await self._q(walk, transaction)
 
     async def get_folder_subtree_height(self, folder_id: str, folder_mime_types: list[str], transaction: str | None = None) -> int:
-        """How many levels of folders lie below the folder (0 for none); the records between two folders count as levels."""
+        """How many levels of folders lie below the folder (0 for none); the records between two folders count as levels. Read from kg's PARENT_CHILD links for a
+        connector it serves (``kg.hierarchy.pc_height``), else walked."""
         org = current_org_id()
-        height = await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.get_folder_subtree_height */ WITH RECURSIVE down(id, depth, seen) AS (
-              SELECT n.id, 0, ARRAY[n.id] FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2
-              UNION ALL
-              SELECT e.to_id, down.depth + 1, down.seen || e.to_id FROM down JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'nodeRelations'
-                AND e.doc->>'relationshipType' = 'PARENT_CHILD' AND e.from_coll = 'records' AND e.from_id = down.id AND e.to_coll = 'records'
-              WHERE NOT e.to_id = ANY(down.seen) AND down.depth < $4)
-            SELECT coalesce(max(d.depth), 0) FROM down d JOIN graph.nodes s ON s.org_id = $1 AND s.coll = 'records' AND s.id = d.id
-            WHERE d.depth >= 1 AND s.doc->>'mimeType' = ANY($3::text[])""", org, folder_id, list(folder_mime_types), CONTAINMENT_MAX_DEPTH), transaction)
-        return int(height)
+
+        async def walk(tx: Tx) -> int:
+            return int(await tx.fetchval("""/* pipeshub:graph.get_folder_subtree_height */ WITH RECURSIVE down(id, depth, seen) AS (
+                  SELECT n.id, 0, ARRAY[n.id] FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2
+                  UNION ALL
+                  SELECT e.to_id, down.depth + 1, down.seen || e.to_id FROM down JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'nodeRelations'
+                    AND e.doc->>'relationshipType' = 'PARENT_CHILD' AND e.from_coll = 'records' AND e.from_id = down.id AND e.to_coll = 'records'
+                  WHERE NOT e.to_id = ANY(down.seen) AND down.depth < $4)
+                SELECT coalesce(max(d.depth), 0) FROM down d JOIN graph.nodes s ON s.org_id = $1 AND s.coll = 'records' AND s.id = d.id
+                WHERE d.depth >= 1 AND s.doc->>'mimeType' = ANY($3::text[])""", org, folder_id, list(folder_mime_types), CONTAINMENT_MAX_DEPTH))
+        got = await kg_hier.answer(self, "pc_height", transaction,
+                                   lambda tx: kg_hier.pc_height(tx, org, folder_id, list(folder_mime_types), CONTAINMENT_MAX_DEPTH), walk=walk)
+        return got if got is not None else await self._q(walk, transaction)
 
     async def is_record_folder(self, record_id: str, transaction: str | None = None) -> bool:
         """The record's type document says it is not a file. A failed read answers False."""
@@ -305,7 +399,7 @@ class KbMixin(PgBase):
                 JOIN graph.nodes f ON f.org_id = r.org_id AND f.coll = 'files' AND f.id = t.to_id AND f.doc->>'isFile' = 'false'
                 WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = $2)""", org, record_id), transaction))
         except Exception as e:
-            self.logger.error(f"❌ Is record folder check failed: {e}")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="is_record_folder")
             return False
 
     # ---- uploads ---------------------------------------------------------------------------------------------------
@@ -338,28 +432,20 @@ class KbMixin(PgBase):
         except Exception:
             return None
 
-    async def _fetch_record_name(self, record_id: str) -> str | None:
-        org = current_org_id()
-        try:
-            return await self._q(lambda tx: tx.fetchval("/* pipeshub:graph.fetch_record_name */ SELECT r.doc->>'recordName' FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = $2",
-                                                      org, record_id), None)
-        except Exception:
-            return None
-
     async def _kb_writer(self, kb_id: str, user_id: str) -> dict:
         """The user and their role when they may write to the knowledge base, else the refusal. A user with no role at all reads as 404 (existence is hidden)."""
-        user = await self.get_user_by_user_id(user_id=user_id)
+        user = await self.get_user_by_user_id(user_id=user_id, org_id=current_org_id())
         if not user:
             return {"valid": False, "success": False, "code": 404, "reason": f"User not found: {user_id}"}
         user_key = user.get("id") or user.get("_key")
         if not user_key:
-            self.logger.error(f"❌ User record for {user_id} has no 'id' or '_key' field — keys present: {list(user.keys())}")
+            self.logger.error(f"User record for {user_id} has no 'id' or '_key' field — keys present: {list(user.keys())}")
             return {"valid": False, "success": False, "code": 500, "reason": "Internal error: user record is malformed"}
         if not await self.kb_exists(kb_id):
-            return {"valid": False, "success": False, "code": 404, "reason": f"Knowledge base {kb_id} not found"}
+            return {"valid": False, "success": False, "code": 404, "reason": "Knowledge base not found"}
         role = await self.get_user_kb_permission(kb_id, user_key)
         if role is None:
-            return {"valid": False, "success": False, "code": 404, "reason": f"Knowledge base {kb_id} not found"}
+            return {"valid": False, "success": False, "code": 404, "reason": "Knowledge base not found"}
         if role not in ("OWNER", "WRITER"):
             name = await self._fetch_kb_name(kb_id)
             label = f"'{name}' ({kb_id})" if name else kb_id
@@ -367,12 +453,13 @@ class KbMixin(PgBase):
                     "reason": f"Insufficient permissions on knowledge base {label}. OWNER or WRITER role required, but your role is: {role}."}
         return {"valid": True, "user": user, "user_key": user_key, "user_role": role}
 
-    async def _validate_folder_creation(self, kb_id: str, user_id: str) -> dict:
+    async def _validate_folder_creation(self, kb_id: str, user_id: str, org_id: str | None = None) -> dict:
         current_org_id()
         try:
             return await self._kb_writer(kb_id, user_id)
         except Exception as e:
-            self.logger.error(f"❌ Unexpected error in folder creation validation for KB {kb_id}: {e}")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="_validate_folder_creation", kb_id=kb_id)
             return {"valid": False, "success": False, "code": 500, "reason": str(e)}
 
     async def _validate_upload_context(self, kb_id: str, user_id: str, org_id: str, parent_folder_id: str | None = None) -> dict:
@@ -386,16 +473,16 @@ class KbMixin(PgBase):
                 return {**ok, "upload_target": "kb_root"}
             parent = await self.get_and_validate_folder_in_kb(kb_id, parent_folder_id)
             if not parent:
-                kb_name, folder_name = await self._fetch_kb_name(kb_id), await self._fetch_record_name(parent_folder_id)
+                kb_name = await self._fetch_kb_name(kb_id)
                 kb_label = f"'{kb_name}' ({kb_id})" if kb_name else kb_id
-                folder_label = f"'{folder_name}' ({parent_folder_id})" if folder_name else parent_folder_id
-                return {"valid": False, "success": False, "code": 404, "reason": f"Folder {folder_label} was not found in knowledge base {kb_label}. "
+                return {"valid": False, "success": False, "code": 404, "reason": f"The folder was not found in knowledge base {kb_label}. "
                         "The folder may not exist or may belong to a different knowledge base."}
             if not is_live_record(parent):
                 return {"valid": False, "success": False, "code": 409, "reason": folder_in_trash(parent.get("recordName"), "upload files to it")}
             return {**ok, "upload_target": "folder", "parent_folder": parent}
         except Exception as e:
-            self.logger.error(f"❌ Upload validation failed: {e}")
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="_validate_upload_context")
             return {"valid": False, "success": False, "code": 500, "reason": str(e)}
 
     async def validate_folder_for_upload(self, kb_id: str, folder_id: str, user_id: str, org_id: str) -> dict:

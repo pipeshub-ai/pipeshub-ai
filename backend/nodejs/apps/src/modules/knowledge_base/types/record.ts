@@ -51,6 +51,11 @@ export interface IRecordDocument {
   deletedAtSourceTimestamp?: number;
   sourceCreatedAtTimestamp?: number;
   sourceLastModifiedTimestamp?: number;
+  // When the source saved the content version the record holds; answered only while it is valid for that content.
+  sourceVersionTimestamp?: number | null;
+  // Knowledge-base uploads: a day the uploader stated (YYYY-MM-DD), and through a person or an app.
+  statedDocumentDate?: string | null;
+  statedDocumentDateVia?: 'user' | 'app' | null;
 
   isDeleted?: boolean; // default: false
   isArchived?: boolean; // default: false
@@ -63,6 +68,8 @@ export interface IRecordDocument {
   isLatestVersion?: boolean; // default: false
   isDirty?: boolean; // default: false, indicates need for re-indexing
   reason?: string;
+  // How a COMPLETED record was indexed (e.g. only part of a large text file); not a failure.
+  indexingNote?: string | null;
   virtualRecordId?: string;
   summaryDocumentId?:string;
   webUrl?: string;

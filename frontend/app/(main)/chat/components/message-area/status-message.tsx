@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { Flex, Text } from '@radix-ui/themes';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { LoaderMark } from '@/app/components/ui/loader-mark';
 import type { StatusMessage } from '@/chat/types';
 
 interface StatusMessageProps {
@@ -14,7 +14,9 @@ export function StatusMessageComponent({ status }: StatusMessageProps) {
   const statusText = status.message || 'Processing...';
 
   return (
+    // The list scrolling a streaming answer does not follow this line under the answer's text (MessageList).
     <Flex
+      data-status-line=""
       align="start"
       gap="2"
       style={{
@@ -26,7 +28,7 @@ export function StatusMessageComponent({ status }: StatusMessageProps) {
       {/* Keep the loader aligned with the first line of text even when the
           status wraps across multiple lines. */}
       <span style={{ flex: '0 0 auto', display: 'inline-flex', paddingTop: 2 }}>
-        <LottieLoader variant="thinking" size={20} />
+        <LoaderMark size={18} />
       </span>
 
       {/* Shimmer status text: base layer always legible, overlay sweeps a bright band.

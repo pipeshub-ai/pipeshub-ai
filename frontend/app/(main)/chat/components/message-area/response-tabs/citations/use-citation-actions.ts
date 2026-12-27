@@ -2,16 +2,14 @@
 
 import { useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
+import { useTranslation } from 'react-i18next';
 import { useChatStore } from '@/chat/store';
 import { KnowledgeBaseApi } from '@/knowledge-base/api';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 import type { CitationData, CitationCallbacks, CitationOrigin, CitationMaps } from './types';
 import type { PreviewCitation } from '@/app/components/file-preview/types';
-import {
-  isPresentationFile,
-  isDocxFile,
-  isLegacyWordDocFile,
-  resolvePreviewMimeAfterStream,
-} from '@/app/components/file-preview/utils';
+import { loadRecordPreview } from '@/chat/record-preview';
+import { resolveWebUrl } from '@/app/components/file-preview/resolve-web-url';
 
 /**
  * Hook that provides citation interaction callbacks:
@@ -21,6 +19,7 @@ import {
  */
 export function useCitationActions(): CitationCallbacks {
   const router = useRouter();
+  const { t } = useTranslation();
   const setPreviewFile = useChatStore((s) => s.setPreviewFile);
   const setPreviewMode = useChatStore((s) => s.setPreviewMode);
 
@@ -37,8 +36,9 @@ export function useCitationActions(): CitationCallbacks {
 
       if (origin === 'CONNECTOR') {
         // External source — open in the original app (OneDrive, Slack, etc.)
-        if (citation.webUrl) {
-          window.open(citation.webUrl, '_blank', 'noopener,noreferrer');
+        const webUrl = safeRecordUrl(citation.webUrl);
+        if (webUrl) {
+          window.open(webUrl, '_blank', 'noopener,noreferrer');
         } else {
           console.warn('Citation has CONNECTOR origin but no webUrl:', citation.recordId);
         }
@@ -54,7 +54,8 @@ export function useCitationActions(): CitationCallbacks {
           origin = recordDetails.record.origin;
           // Re-check if it's actually a connector record
           if (origin === 'CONNECTOR') {
-            const webUrl = recordDetails.record.webUrl;
+            // A record that hides its source link opens no external page.
+            const webUrl = resolveWebUrl(recordDetails.record);
             if (webUrl) {
               window.open(webUrl, '_blank', 'noopener,noreferrer');
             }
@@ -83,7 +84,8 @@ export function useCitationActions(): CitationCallbacks {
    * Open the file preview sidebar for the cited record.
    * For PDFs, navigate to the cited page number.
    * When citationMaps is provided, all citations referencing the same record
-   * are extracted and stored so the file-preview CitationsPanel can display them.
+   * are extracted and stored so the file-preview CitationsPanel can display them;
+   * without it (a search result) the list is this one citation, whose text the viewer highlights.
    */
   const onPreview = useCallback(
     async (citation: CitationData, citationMaps?: CitationMaps) => {
@@ -91,125 +93,38 @@ export function useCitationActions(): CitationCallbacks {
       const highlightBox = citation.boundingBox;
 
       // Derive preview-level citations for this record from the full map
-      const recordCitations: PreviewCitation[] = citationMaps
+      const cited = citationMaps
         ? Object.entries(citationMaps.citationsOrder)
             .sort(([a], [b]) => Number(a) - Number(b))
             .map(([, citId]) => citationMaps.citations[citId])
             .filter((c) => c && c.recordId === citation.recordId)
-            .map((c) => ({
-              id: c.citationId,
-              content: c.content,
-              pageNumbers: c.pageNum,
-              paragraphNumbers: c.blockNum,
-              boundingBox: c.boundingBox,
-            }))
-        : [];
+        : [citation];
+      const recordCitations: PreviewCitation[] = cited.map((c) => ({
+        id: c.citationId,
+        content: c.content,
+        pageNumbers: c.pageNum,
+        paragraphNumbers: c.blockNum,
+        boundingBox: c.boundingBox,
+        sheetName: c.sheetName,
+        sheetNum: c.sheetNum,
+        slideNumber: c.slideNumber,
+      }));
 
-      try {
-        // 1. Show loading state immediately
-        setPreviewFile({
-          id: citation.recordId,
-          name: citation.recordName,
-          url: '',
-          type: citation.mimeType || citation.extension || '',
-          isLoading: true,
+      await loadRecordPreview(
+        {
+          recordId: citation.recordId,
+          recordName: citation.recordName,
+          mimeType: citation.mimeType,
+          extension: citation.extension,
           initialPage,
           highlightBox,
           citations: recordCitations,
           initialCitationId: citation.citationId,
-        });
-        setPreviewMode('sidebar');
-
-        // 2. Fetch details first so non-previewable records skip the stream.
-        const recordDetails = await KnowledgeBaseApi.getRecordDetails(citation.recordId);
-        const record = recordDetails?.record;
-        if (!record) {
-          throw new Error('Record details unavailable');
-        }
-        if (record.previewRenderable === false) {
-          setPreviewFile({
-            id: citation.recordId,
-            name: citation.recordName,
-            url: '',
-            type: record.mimeType || citation.mimeType || citation.extension || '',
-            size: record.sizeInBytes,
-            isLoading: false,
-            recordDetails,
-            webUrl: record.webUrl ?? undefined,
-            previewRenderable: false,
-            initialPage,
-            highlightBox,
-            citations: recordCitations,
-            initialCitationId: citation.citationId,
-          });
-          return;
-        }
-
-        // Prefer fresh record metadata for conversion; citation fields are fallbacks.
-        const previewMime = record.mimeType || citation.mimeType;
-        const previewName = record.recordName || citation.recordName;
-        // PPT/PPTX and legacy Word (.doc) may be converted to PDF server-side for preview.
-        const streamAsPdf =
-          isPresentationFile(previewMime, previewName) ||
-          isLegacyWordDocFile(previewMime, previewName);
-        const streamOptions = streamAsPdf ? { convertTo: 'application/pdf' } : undefined;
-        const blob = await KnowledgeBaseApi.streamRecord(citation.recordId, streamOptions);
-
-        // 3. Build the preview-state payload.
-        // For DOCX we pass the Blob straight through to `DocxRenderer`
-        // (it calls `blob.arrayBuffer()` and hands the buffer to
-        // `docx-preview.renderAsync`), so no blob URL is needed. For every
-        // other renderer we still materialise a blob URL the way we used to.
-        const recordMime = record.mimeType || citation.extension || '';
-        const resolvedType = resolvePreviewMimeAfterStream(
-          recordMime,
-          previewName,
-          blob,
-          !!streamOptions,
-        );
-        // Match old UI: drive everything from record + citation metadata so we always
-        // pass the streamed Blob to DocxRenderer (avoid `fetch(blob:...)` blank previews).
-        const fr = record.fileRecord;
-        const isDocx = isDocxFile(
-          record.mimeType,
-          citation.recordName,
-          record.recordName,
-          citation.extension,
-          fr?.extension,
-        );
-        const url = isDocx ? '' : URL.createObjectURL(blob);
-
-        // 4. Update state with actual file URL and/or blob and record details
-        const webUrl = record.webUrl ?? undefined;
-        setPreviewFile({
-          id: citation.recordId,
-          name: citation.recordName,
-          url,
-          blob: isDocx ? blob : undefined,
-          type: resolvedType,
-          size: record.sizeInBytes,
-          isLoading: false,
-          recordDetails,
-          webUrl,
-          previewRenderable: record.previewRenderable,
-          initialPage,
-          highlightBox,
-          citations: recordCitations,
-          initialCitationId: citation.citationId,
-        });
-      } catch (error) {
-        console.error('Failed to load file preview:', error);
-        setPreviewFile({
-          id: citation.recordId,
-          name: citation.recordName,
-          url: '',
-          type: citation.mimeType || '',
-          error: error instanceof Error ? error.message : 'Failed to load file',
-          isLoading: false,
-        });
-      }
+        },
+        { setPreviewFile, setPreviewMode },
+      );
     },
-    [setPreviewFile, setPreviewMode],
+    [setPreviewFile, setPreviewMode, t],
   );
 
   return useMemo(

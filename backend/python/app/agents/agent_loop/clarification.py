@@ -38,6 +38,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_loop.artifact_provenance import answer_sources_read
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
@@ -103,11 +104,15 @@ async def emit_already_answered(context: "AgentContext", *, event_sink: "EventSi
 async def _emit_text_answer(
     context: "AgentContext", text: str, match_type: str, *, event_sink: "EventSink",
 ) -> dict[str, Any]:
+    # A question asked back, or a note that the card was already answered, is not an answer: nothing to be confident
+    # about, so no confidence is shown with it (ANSWER-CONTRACT-FU-5, ADR-RUN-03 D3).
     completion_data: dict[str, Any] = {
         "answer": text,
         "citations": [],
-        "confidence": "Medium",
+        "confidence": None,
         "answerMatchType": match_type,
+        # Nothing ran before it, or what did is named: without the list nobody could say so of this answer.
+        "sourcesRead": answer_sources_read(context.tool_state),
     }
     for evt in context.formatter.answer_delta(
         context, chunk=text, accumulated=text, citations=[], raw_length=len(text),

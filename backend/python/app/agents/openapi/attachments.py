@@ -35,8 +35,8 @@ async def checked_attachments(
 ) -> list[str]:
     """The attachments to store. Raises `ApiToolsetError` naming the first problem.
 
-    A service-account agent runs as nobody in particular, so it can only use toolsets
-    that need no credential or share one.
+    A service-account agent's actions use no person's own credential, so it can only use
+    toolsets that need no credential or share one.
     """
     if not isinstance(raw, list):
         raise ApiToolsetError(f"{AGENT_FIELD} must be a list.")

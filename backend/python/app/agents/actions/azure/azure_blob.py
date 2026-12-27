@@ -13,11 +13,13 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
     ToolDefinition,
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
 from app.sources.client.azure.azure_blob import AzureBlobClient
 from app.sources.external.azure.azure_blob import AzureBlobDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +90,7 @@ tools: List[ToolDefinition] = [
 
 
 # Register Azure Blob Storage toolset
-@ToolsetBuilder("Azure Blob Storage")\
+@ToolsetBuilder("Azure Blob Storage", provider=ToolProvider.CONNECTOR)\
     .in_group("Storage")\
     .with_description("Azure Blob Storage integration for object storage and container management")\
     .with_category(ToolsetCategory.APP)\
@@ -128,7 +130,7 @@ class AzureBlob:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"AzureBlob shutdown encountered an issue: {exc}")
+            logger.warning(f"AzureBlob shutdown encountered an issue: {error_text(exc)}")
 
     def _wrap(self, success: bool, data: object | None, error: Optional[str], message: str) -> Tuple[bool, str]:
         if success:
@@ -142,14 +144,14 @@ class AzureBlob:
         parameters=[
             ToolParameter(name="container_name", type=ParameterType.STRING, description="Container name"),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     async def create_container(self, container_name: str) -> Tuple[bool, str]:
         try:
             resp = self._run_async(self.client.create_container(container_name=container_name))
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Container created successfully")
         except Exception as e:
-            logger.error(f"create_container error: {e}")
+            logger.error(f"create_container error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -159,14 +161,14 @@ class AzureBlob:
         parameters=[
             ToolParameter(name="container_name", type=ParameterType.STRING, description="Container name"),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_container(self, container_name: str) -> Tuple[bool, str]:
         try:
             resp = self._run_async(self.client.get_container_properties(container_name=container_name))
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Container fetched successfully")
         except Exception as e:
-            logger.error(f"get_container error: {e}")
+            logger.error(f"get_container error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -176,14 +178,14 @@ class AzureBlob:
         parameters=[
             ToolParameter(name="container_name", type=ParameterType.STRING, description="Container name"),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_container(self, container_name: str) -> Tuple[bool, str]:
         try:
             resp = self._run_async(self.client.delete_container(container_name=container_name))
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Container deleted successfully")
         except Exception as e:
-            logger.error(f"delete_container error: {e}")
+            logger.error(f"delete_container error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -195,7 +197,7 @@ class AzureBlob:
             ToolParameter(name="blob_name", type=ParameterType.STRING, description="Blob name"),
             ToolParameter(name="content", type=ParameterType.STRING, description="Blob text content"),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def upload_blob(self, container_name: str, blob_name: str, content: str) -> Tuple[bool, str]:
         try:
@@ -210,7 +212,7 @@ class AzureBlob:
             )
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Blob uploaded successfully")
         except Exception as e:
-            logger.error(f"upload_blob error: {e}")
+            logger.error(f"upload_blob error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -221,14 +223,14 @@ class AzureBlob:
             ToolParameter(name="container_name", type=ParameterType.STRING, description="Container name"),
             ToolParameter(name="blob_name", type=ParameterType.STRING, description="Blob name"),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_blob(self, container_name: str, blob_name: str) -> Tuple[bool, str]:
         try:
             resp = self._run_async(self.client.get_blob_properties(container_name=container_name, blob_name=blob_name))
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Blob fetched successfully")
         except Exception as e:
-            logger.error(f"get_blob error: {e}")
+            logger.error(f"get_blob error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -239,14 +241,14 @@ class AzureBlob:
             ToolParameter(name="container_name", type=ParameterType.STRING, description="Container name"),
             ToolParameter(name="blob_name", type=ParameterType.STRING, description="Blob name"),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_blob(self, container_name: str, blob_name: str) -> Tuple[bool, str]:
         try:
             resp = self._run_async(self.client.delete_blob(container_name=container_name, blob_name=blob_name))
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Blob deleted successfully")
         except Exception as e:
-            logger.error(f"delete_blob error: {e}")
+            logger.error(f"delete_blob error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -257,14 +259,14 @@ class AzureBlob:
             ToolParameter(name="where", type=ParameterType.STRING, description="Tag query, e.g. '@tag = \"value\"'"),
             ToolParameter(name="maxresults", type=ParameterType.INTEGER, description="Max results", required=False),
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def search_blobs_by_tags(self, where: str, maxresults: Optional[int] = None) -> Tuple[bool, str]:
         try:
             resp = self._run_async(self.client.find_blobs_by_tags(where=where, maxresults=maxresults))
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Search completed successfully")
         except Exception as e:
-            logger.error(f"search_blobs_by_tags error: {e}")
+            logger.error(f"search_blobs_by_tags error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
 

@@ -10,6 +10,7 @@ from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
 from app.modules.pipeline.fingerprint import content_facts
 from app.modules.pipeline.ingress import StageIngress
 from app.modules.pipeline.models import Priority, RecordView
+from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
 from app.services.resource_governor.models import ParseTier
 
 
@@ -28,6 +29,8 @@ def _ingress(document: dict[str, object] | None) -> tuple[StageIngress, AsyncMoc
     coordinator, graph = AsyncMock(), AsyncMock()
     coordinator.on_external_done = AsyncMock(return_value=["job"])
     graph.get_document = AsyncMock(return_value=document)
+    # the record holds no such revision: the write that matches it is refused, the one that matches what it holds drops the count
+    graph.update_node_fields_if_match = AsyncMock(side_effect=lambda _k, _c, updates, _expected: "pageCount" in updates)
     return StageIngress(coordinator, graph, MagicMock()), coordinator, graph
 
 
@@ -43,7 +46,7 @@ async def test_the_revision_and_content_facts_describe_the_record() -> None:
     assert (view.rev, view.text_digest, view.text_chars, view.tier) == ("abc", facts.text_digest, 5, ParseTier.LIGHT)
     assert kwargs == {
         "priority": Priority.INTERACTIVE, "trigger": "newRecord", "force": False,
-        "keep_claim_on_publish_failure": True, "defer": frozenset(),
+        "keep_claim_on_publish_failure": True, "defer": frozenset(), "record_events": False,
     }
 
 
@@ -67,7 +70,9 @@ async def test_a_missing_revision_is_derived_from_the_blocks_and_stored() -> Non
     record = _record()
     await ingress.on_indexed(record, trigger=None)
     rev = content_facts(record.block_containers).blocks_digest[:16]
-    graph.update_node.assert_awaited_once_with("rec-1", "records", {"contentRev": rev})
+    # a record with no revision holds no count it can vouch for: it goes with the new revision (the rule of write_attempt_start)
+    graph.update_node.assert_not_awaited()
+    assert graph.update_node_fields_if_match.await_args.args[:3] == ("rec-1", "records", {"contentRev": rev, **dict.fromkeys(REVISION_BOUND_FIELDS)})
     assert coordinator.on_external_done.await_args.args[1].rev == rev
     assert coordinator.on_external_done.await_args.kwargs["trigger"] == "index"
 
@@ -81,6 +86,26 @@ async def test_a_forced_event_forces_the_stages_it_dispatches() -> None:
     ingress.clear_forced("rec-1")
     await ingress.on_indexed(_record(), trigger="reindexRecord")
     assert coordinator.on_external_done.await_args.kwargs["force"] is False
+
+
+@pytest.mark.asyncio
+async def test_an_event_that_asks_for_its_outcome_marks_the_stage_jobs_it_dispatches() -> None:
+    ingress, coordinator, _ = _ingress({"contentRev": "abc"})
+    ingress.mark_record_events("rec-1")
+    await ingress.on_indexed(_record(), trigger="newRecord")
+    assert coordinator.on_external_done.await_args.kwargs["record_events"] is True
+    ingress.clear_record_events("rec-1")
+    await ingress.on_indexed(_record(), trigger="newRecord")
+    assert coordinator.on_external_done.await_args.kwargs["record_events"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_same_bytes_redrive_that_asks_for_its_outcome_marks_the_stage_jobs() -> None:
+    ingress, coordinator, _ = _ingress(None)
+    coordinator.stage_names = MagicMock(return_value=["classify"])
+    coordinator.redrive_revision = AsyncMock(return_value=["job"])
+    await ingress.redrive_unchanged("vr-1", "abc", record_events=True)
+    assert coordinator.redrive_revision.await_args.kwargs["record_events"] is True
 
 
 @pytest.mark.asyncio
@@ -183,3 +208,24 @@ async def test_an_indexed_queued_record_without_a_revision_lost_its_hand_off() -
     ingress, coordinator, _ = _ingress(None)
     coordinator.has_seen_revision = AsyncMock(return_value=True)
     assert await ingress.handoff_lost({**_INDEXED_QUEUED, "contentRev": None}) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", ["", None, 5])
+async def test_an_empty_or_unusable_stored_revision_also_drops_the_count(held: object) -> None:
+    ingress, _, graph = _ingress({"contentRev": held, "pageCount": 9})
+    record = _record()
+    await ingress.on_indexed(record, trigger=None)
+    rev = content_facts(record.block_containers).blocks_digest[:16]
+    graph.update_node.assert_not_awaited()
+    assert graph.update_node_fields_if_match.await_args.args[:3] == ("rec-1", "records", {"contentRev": rev, **dict.fromkeys(REVISION_BOUND_FIELDS)})
+
+
+@pytest.mark.asyncio
+async def test_a_sql_table_stage_state_takes_the_sql_readers_light_tier() -> None:
+    """A SQL table event names no extension and its mime has no tier of its own; the SQL reader is light (F23i)."""
+    ingress, coordinator, _ = _ingress({"contentRev": "abc"})
+    record = _record(Connectors.KNOWLEDGE_BASE)
+    record.mime_type, record.extension = "application/vnd.sql.table", None
+    await ingress.on_indexed(record, trigger="newRecord")
+    assert coordinator.on_external_done.await_args.args[1].tier is ParseTier.LIGHT

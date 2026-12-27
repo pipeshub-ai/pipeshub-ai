@@ -14,11 +14,13 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
     ToolDefinition,
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
 from app.sources.client.linkedin.linkedin import LinkedInClient
 from app.sources.external.linkedin.linkedin import LinkedInDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +77,7 @@ tools: List[ToolDefinition] = [
 
 
 # Register LinkedIn toolset
-@ToolsetBuilder("LinkedIn")\
+@ToolsetBuilder("LinkedIn", provider=ToolProvider.CONNECTOR)\
     .in_group("Social Media")\
     .with_description("LinkedIn integration for posts and networking")\
     .with_category(ToolsetCategory.APP)\
@@ -151,7 +153,7 @@ class LinkedIn:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"LinkedIn shutdown encountered an issue: {exc}")
+            logger.warning(f"LinkedIn shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(
         self,
@@ -177,7 +179,7 @@ class LinkedIn:
                     "data": response
                 })
         except Exception as e:
-            logger.error(f"Error handling response: {e}")
+            logger.error(f"Error handling response: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -185,7 +187,7 @@ class LinkedIn:
         short_description="Get current user information using OpenID Connect",
         description="Get current LinkedIn user information using OpenID Connect.",
         parameters=[],
-        tags=[Tag(key="category", value="social_media"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="social_media"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_userinfo(self) -> Tuple[bool, str]:
         """Get current user information using OpenID Connect."""
@@ -193,7 +195,7 @@ class LinkedIn:
             response = self.client.get_userinfo()
             return self._handle_response(response, "User information retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting user info: {e}")
+            logger.error(f"Error getting user info: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -224,7 +226,7 @@ class LinkedIn:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="social_media"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="social_media"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     def create_post(
         self,
@@ -243,7 +245,7 @@ class LinkedIn:
             )
             return self._handle_response(response, "Post created successfully")
         except Exception as e:
-            logger.error(f"Error creating post: {e}")
+            logger.error(f"Error creating post: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -257,7 +259,7 @@ class LinkedIn:
                 description="Post URN or ID"
             )
         ],
-        tags=[Tag(key="category", value="social_media"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="social_media"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_post(self, post_id: str) -> Tuple[bool, str]:
         """Get a post by ID from LinkedIn."""
@@ -265,7 +267,7 @@ class LinkedIn:
             response = self.client.get_post(post_id=post_id)
             return self._handle_response(response, "Post retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting post: {e}")
+            logger.error(f"Error getting post: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -284,7 +286,7 @@ class LinkedIn:
                 description="JSON object with patch operations (e.g., {'$set': {'commentary': 'New text'}})"
             )
         ],
-        tags=[Tag(key="category", value="social_media"), Tag(key="type", value="update")],
+        tags=[Tag(key="category", value="social_media"), Tag(key="type", value="update"), Tag(key="effect", value="write")],
     )
     def update_post(
         self,
@@ -307,7 +309,7 @@ class LinkedIn:
             )
             return self._handle_response(response, "Post updated successfully")
         except Exception as e:
-            logger.error(f"Error updating post: {e}")
+            logger.error(f"Error updating post: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -321,7 +323,7 @@ class LinkedIn:
                 description="Post URN or ID to delete"
             )
         ],
-        tags=[Tag(key="category", value="social_media"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="social_media"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_post(self, post_id: str) -> Tuple[bool, str]:
         """Delete a post from LinkedIn."""
@@ -329,7 +331,7 @@ class LinkedIn:
             response = self.client.delete_post(post_id=post_id)
             return self._handle_response(response, "Post deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting post: {e}")
+            logger.error(f"Error deleting post: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -349,7 +351,7 @@ class LinkedIn:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="social_media"), Tag(key="type", value="search")],
+        tags=[Tag(key="category", value="social_media"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
     )
     def search_people(
         self,
@@ -374,5 +376,5 @@ class LinkedIn:
             )
             return self._handle_response(response, "People search completed successfully")
         except Exception as e:
-            logger.error(f"Error searching people: {e}")
+            logger.error(f"Error searching people: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

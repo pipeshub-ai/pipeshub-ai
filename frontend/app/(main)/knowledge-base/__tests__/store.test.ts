@@ -14,7 +14,7 @@ vi.mock('@/config', async () => {
   return { useAuthStore: auth.useAuthStore, logoutAndRedirect: vi.fn() };
 });
 
-const { useAuthStore } = await import('@/lib/store/auth-store');
+const { useAuthStore } = await import('@/config');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { useKnowledgeBaseStore } = await import('../store');
@@ -32,7 +32,7 @@ function tableWith(...ids: string[]) {
 }
 
 beforeEach(() => {
-  useAuthStore.setState({ accessToken: jwtExpiringIn(3600), refreshToken: 'r' });
+  useAuthStore.setState({ accessToken: jwtExpiringIn(3600) });
   store().reset();
   useToastStore.setState({ toasts: [] });
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -88,6 +88,13 @@ describe('deleting one item', () => {
     expect(toasts()).toEqual([{ variant: 'error', title: 'Delete failed', description: 'Only the owner can delete this file.' }]);
   });
 
+  it('never shows our own refusal, which names the id, before any request is sent', async () => {
+    const api = fakeApi({});
+    await expect(store().deleteNode('f1', 'folder', undefined)).rejects.toBeDefined();
+    expect(api.sent).toEqual([]);
+    expect(toasts()).toEqual([{ variant: 'error', title: 'Delete failed', description: 'Failed to delete. Please try again.' }]);
+  });
+
   it('still reports success when only the follow-up refresh fails', async () => {
     fakeApi({ [`DELETE ${KB}/record/r1`]: { status: 200 } });
     await store().deleteNode('r1', 'record', 'kb-1', async () => {
@@ -131,6 +138,14 @@ describe('deleting a selection', () => {
     expect(toasts()).toEqual([
       { variant: 'error', title: 'Could not delete 2 items', description: "You don't have permission to delete: a.pdf, b.pdf" },
     ]);
+  });
+
+  it('does not blame permission for an item that failed for another reason', async () => {
+    fakeApi({ [`DELETE ${KB}/record/r1`]: { status: 403 }, [`DELETE ${KB}/record/r2`]: { status: 500 } });
+
+    await store().bulkDeleteSelected(items.slice(0, 2));
+
+    expect(toasts()).toEqual([{ variant: 'error', title: 'Could not delete 2 items', description: 'Not deleted: a.pdf, b.pdf' }]);
   });
 
   it('reports full success', async () => {

@@ -681,7 +681,7 @@ class TestLoggingInAgain:
     minutes by default), after which every call is rejected."""
 
     @pytest.fixture
-    def make_store(self):
+    def make_store(self) -> Callable[..., tuple]:
         from app.config.providers.etcd.etcd3_store import Etcd3DistributedKeyValueStore
 
         def make(*clients) -> tuple:
@@ -1013,6 +1013,51 @@ class TestLoggingInAgain:
         assert second_refusing.call_count == 2
 
 
+class TestComponentScopedSubscription:
+    """R38IDENT-FU-9: a sandbox-plane component's etcd role reads only its own document, so its change subscription
+    watches that key alone; a watch of every key ("/") would be refused by etcd."""
+
+    @pytest.fixture
+    def make_store(self) -> Callable[..., tuple]:
+        from app.config.providers.etcd.etcd3_store import Etcd3DistributedKeyValueStore
+
+        def make(*clients) -> tuple:
+            factory = patch(
+                "app.config.providers.etcd.etcd3_connection_manager.etcd3.client",
+                side_effect=list(clients),
+            )
+            store = Etcd3DistributedKeyValueStore(
+                serializer=lambda v: json.dumps(v).encode(),
+                deserializer=lambda b: json.loads(b.decode()),
+                host="etcd.test",
+                port=2379,
+            )
+            return store, factory
+
+        return make
+
+    async def test_a_scoped_subscription_watches_each_key_and_never_the_prefix(self, make_store) -> None:
+        client = _LoggedInClient()
+        store, factory = make_store(client)
+        changes: list = []
+        doc = "/services/agentHarness/components/egressProxy"
+        with factory:
+            handle = await store.subscribe_changes(changes.append, keys=[doc])
+            assert client.added == [doc]
+            (watch_id,) = list(client.watches)
+            client.watches[watch_id][1](_watch_response(_put_event(doc, b'"x"')))
+            await store.unsubscribe_changes(handle)
+        assert changes == [doc]
+        assert client.cancelled == [watch_id]
+
+    async def test_without_keys_it_still_watches_every_key(self, make_store) -> None:
+        client = _LoggedInClient()
+        store, factory = make_store(client)
+        with factory:
+            await store.subscribe_changes(lambda _key: None)
+        assert client.added == ["/"]
+
+
 # ============================================================================
 # Failures are raised, not logged: the layer that handles one logs it once
 # ============================================================================
@@ -1025,6 +1070,34 @@ _FAILING_CALLS = [
     ("get_all_keys", (), "get_all"),
     ("watch_key", ("/k", lambda _value: None), "add_watch_callback"),
 ]
+
+
+class _Writes(_LoggedInClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.puts: list[str] = []
+
+    def put(self, key: str, value: bytes, **_kwargs: object) -> None:
+        self.puts.append(key)
+
+
+async def test_a_heartbeat_is_a_put_made_only_while_the_store_watches_every_key() -> None:
+    """Only a write reaches etcd's watch; a store watching its own keys alone would not see it come back."""
+    from app.config.providers.etcd.etcd3_store import Etcd3DistributedKeyValueStore
+
+    client = _Writes()
+    store = Etcd3DistributedKeyValueStore(
+        serializer=lambda v: json.dumps(v).encode(), deserializer=lambda b: json.loads(b.decode()),
+        host="etcd.test", port=2379, username="pipeshub", password="etcd-throwaway-test-password",
+    )
+    with patch("app.config.providers.etcd.etcd3_connection_manager.etcd3.client", side_effect=[client]):
+        await store.publish_heartbeat("/system/heartbeat")
+        await store.subscribe_changes(lambda _key: None, keys=["/own"])
+        await store.publish_heartbeat("/system/heartbeat")
+        assert client.puts == []
+        await store.subscribe_changes(lambda _key: None)
+        await store.publish_heartbeat("/system/heartbeat")
+    assert client.puts == ["/system/heartbeat"]
 
 
 def _warnings_or_worse(records: list[logging.LogRecord]) -> list[str]:

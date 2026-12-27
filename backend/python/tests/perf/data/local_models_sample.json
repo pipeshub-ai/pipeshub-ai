@@ -1,0 +1,105 @@
+{
+ "description": "A small multilingual sample for the CPU model checks in test_local_cpu_models.py: short sentences and chunk-length passages in English, German, Hindi, Spanish, French and Chinese, and English queries with the passage indexes that answer them. Written for these tests; no external source.",
+ "passages": [
+  "Tides are the regular rise and fall of the sea, caused mainly by the gravitational pull of the Moon and, to a lesser extent, the Sun.",
+  "Most coastlines see two high tides and two low tides every lunar day, which lasts about 24 hours and 50 minutes.",
+  "Spring tides happen when the Sun, Earth and Moon line up; neap tides happen when the Sun and Moon pull at right angles.",
+  "The quarterly revenue grew by 12 percent compared with last year, driven by subscription renewals and new annual contracts.",
+  "Operating expenses rose 4 percent, mostly from hiring in engineering and support; marketing spend was flat.",
+  "To reset your password, open Settings, choose Security, select Reset password and follow the link sent to your email address.",
+  "Two-factor authentication can be turned on under Settings, Security; it accepts an authenticator app or a hardware key.",
+  "The vaccine trial enrolled 1,200 adults; the treatment group showed a 64 percent lower rate of symptomatic infection.",
+  "Mitochondria produce most of the cell's supply of ATP, the molecule cells use to carry chemical energy.",
+  "The on-call engineer acknowledges a page within five minutes and opens an incident channel for anything user-facing.",
+  "Backups run every night at 02:00 UTC and are kept for 35 days; a restore drill is run on the first Monday of each month.",
+  "Die Gezeiten entstehen vor allem durch die Anziehungskraft des Mondes und wiederholen sich ungefähr zweimal am Tag.",
+  "Der Umsatz im dritten Quartal stieg um zwölf Prozent, vor allem durch verlängerte Abonnements.",
+  "Um Ihr Passwort zurückzusetzen, öffnen Sie die Einstellungen und wählen Sie Sicherheit.",
+  "ज्वार-भाटा मुख्य रूप से चंद्रमा के गुरुत्वाकर्षण के कारण होता है और दिन में लगभग दो बार आता है।",
+  "तिमाही राजस्व पिछले वर्ष की तुलना में बारह प्रतिशत बढ़ा।",
+  "Las mareas se producen por la atracción gravitatoria de la Luna y, en menor medida, del Sol.",
+  "Para restablecer la contraseña, abra Configuración y elija Seguridad.",
+  "潮汐主要由月球的引力引起，每天大约出现两次高潮和两次低潮。",
+  "本季度收入同比增长百分之十二，主要来自订阅续约。",
+  "The office kitchen is cleaned on Fridays; please label food you keep in the fridge.",
+  "Expense reports above 500 dollars need a manager's approval before finance pays them.",
+  "The API rate limit is 600 requests per minute per token; requests over the limit get HTTP 429 with a Retry-After header.",
+  "Deploys to production happen from the main branch after the release checklist is signed off by two reviewers.",
+  "Our incident process has four stages. First, the on-call engineer acknowledges the page and opens a channel. Second, an incident lead is named, who decides on severity and who else to bring in. Third, the team works the problem while the lead posts updates every thirty minutes. Fourth, after recovery, the lead writes a review within five working days, listing causes, what went well and the follow-up tasks with their owners.",
+  "Unser Rechenzentrum in Frankfurt wird zweimal im Jahr gewartet. Während der Wartung laufen alle Dienste über den zweiten Standort, und die Kunden werden eine Woche vorher per E-Mail informiert. Die letzte Wartung im Oktober dauerte vier Stunden; dabei wurden die Stromverteilung erneuert und zwei Kühlaggregate ersetzt. Die nächste Wartung ist für April geplant.",
+  "हमारी छुट्टी नीति के अनुसार हर कर्मचारी को साल में अठारह दिन की सवेतन छुट्टी मिलती है। छुट्टी के लिए कम से कम दो सप्ताह पहले आवेदन करना होता है, और प्रबंधक को पाँच कार्यदिवसों के भीतर उत्तर देना होता है। बची हुई छुट्टियों में से अधिकतम पाँच दिन अगले वर्ष में ले जाए जा सकते हैं।",
+  "El nuevo almacén de Valencia abrió en septiembre y ya gestiona el cuarenta por ciento de los pedidos de la península. Los envíos salen dos veces al día, a las diez y a las dieciocho horas, y el plazo medio de entrega bajó de tres días a uno y medio. El equipo de logística revisará los turnos en enero.",
+  "Le comité de sécurité se réunit chaque mois pour examiner les accès aux systèmes de production. Chaque responsable d'équipe confirme la liste des personnes qui ont encore besoin d'un accès, et les comptes inutilisés depuis plus de quatre-vingt-dix jours sont désactivés. Les exceptions doivent être approuvées par écrit et sont revues au trimestre suivant.",
+  "新版移动应用将于下个月发布。主要改动包括离线模式、更快的搜索以及重新设计的设置页面。测试团队已经完成了三轮回归测试，发现的十二个问题中有十个已经修复，剩下的两个将在发布后的第一个补丁中解决。发布前一周会向所有客户发送更新说明。"
+ ],
+ "queries": [
+  {
+   "text": "what causes ocean tides",
+   "relevant": [
+    0,
+    1,
+    2
+   ]
+  },
+  {
+   "text": "how much did revenue grow this quarter",
+   "relevant": [
+    3
+   ]
+  },
+  {
+   "text": "how do I reset my password",
+   "relevant": [
+    5
+   ]
+  },
+  {
+   "text": "how do I turn on two factor authentication",
+   "relevant": [
+    6
+   ]
+  },
+  {
+   "text": "how effective was the vaccine in the trial",
+   "relevant": [
+    7
+   ]
+  },
+  {
+   "text": "what do mitochondria do",
+   "relevant": [
+    8
+   ]
+  },
+  {
+   "text": "how long are backups kept",
+   "relevant": [
+    10
+   ]
+  },
+  {
+   "text": "what happens when I exceed the API rate limit",
+   "relevant": [
+    22
+   ]
+  },
+  {
+   "text": "who approves large expense reports",
+   "relevant": [
+    21
+   ]
+  },
+  {
+   "text": "how fast must the on-call engineer respond to a page",
+   "relevant": [
+    9
+   ]
+  },
+  {
+   "text": "how long after an incident is the review written",
+   "relevant": [
+    24
+   ]
+  }
+ ]
+}

@@ -7,7 +7,7 @@ inheritPermissions edge, and a ticket-like record links people over
 entityRelations; neither was on the lists, so both edges outlived the record
 and pointed at a missing node.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_record_delete_all_edges_real_arango.py -m integration
 """

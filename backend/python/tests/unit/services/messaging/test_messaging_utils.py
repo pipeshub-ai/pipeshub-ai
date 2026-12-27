@@ -32,6 +32,7 @@ from app.services.messaging.kafka.config.kafka_config import (
 )
 from app.services.messaging.messaging_factory import lane_topics_for
 from app.services.messaging.utils import MessagingUtils
+from app.services.redis.config import RedisConnectionConfig
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -125,6 +126,29 @@ class TestBuildRedisStreamsConfig:
         assert result.client_id == "my-client"
         assert result.group_id == "my-group"
         assert result.topics == ["topic-a", "topic-b"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tls", [True, False], ids=["tls-on", "tls-off"])
+    @patch("app.services.messaging.utils.get_message_broker_type",
+           return_value=MessageBrokerType.REDIS)
+    async def test_stored_tls_flag_reaches_the_connection(self, _mock_broker, tls, monkeypatch):
+        """The stored flag alone decides here: REDIS_TLS_ENABLED is not set."""
+        monkeypatch.delenv("REDIS_TLS_ENABLED", raising=False)
+        stored = RedisConfig(host="redis-host", port=6380, password="secret", tls=tls)
+        container = _make_app_container(redis_config=stored)
+
+        configs = [
+            await MessagingUtils.create_consumer_config(container, "c", "g", ["t"]),
+            await MessagingUtils.create_producer_config(container),
+            await MessagingUtils.create_producer_config_from_service(
+                container.config_service()
+            ),
+        ]
+
+        for config in configs:
+            assert isinstance(config, RedisStreamsConfig)
+            assert config.tls is tls
+            assert RedisConnectionConfig.from_redis_config(config).tls is tls
 
 
 # ===================================================================
@@ -398,7 +422,7 @@ class TestConvenienceConsumerConfigs:
     @patch("app.services.messaging.utils.get_message_broker_type",
            return_value=MessageBrokerType.REDIS)
     @patch("app.services.messaging.utils.messaging_env")
-    async def test_aiconfig_redis_config_is_ephemeral(self, mock_env, _mock_broker) -> None:
+    async def test_aiconfig_redis_config_is_broadcast(self, mock_env, _mock_broker) -> None:
         """The Redis twin of the Kafka assertion: a regression that only hit Redis
         Streams would otherwise go green."""
         mock_env.redis_streams_maxlen = 10000
@@ -407,7 +431,7 @@ class TestConvenienceConsumerConfigs:
         container = _make_app_container()
         config = await MessagingUtils.create_aiconfig_consumer_config(container)
         assert isinstance(config, RedisStreamsConfig)
-        assert config.ephemeral_group is True
+        assert config.broadcast is True
         assert config.group_id.startswith("aiconfig_consumer_group-")
 
     @pytest.mark.asyncio

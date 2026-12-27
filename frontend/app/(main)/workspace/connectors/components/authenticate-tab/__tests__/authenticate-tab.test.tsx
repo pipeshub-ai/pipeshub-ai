@@ -54,6 +54,11 @@ import {
   toasts,
   clearToasts,
 } from '../../../__tests__/fixtures';
+import { SECRET_FIELD_MASK_CLASS } from '@/app/components/ui/secret-text-field';
+
+/** A secret is hidden when its text input sits inside (or is) the mask class. */
+const isMasked = (input: HTMLInputElement) =>
+  input.type === 'text' && input.closest(`.${SECRET_FIELD_MASK_CLASS}`) !== null;
 
 const oauthFields: AuthSchemaField[] = [
   { name: 'clientId', displayName: 'Client ID', fieldType: 'TEXT', required: true },
@@ -89,19 +94,19 @@ describe('AuthenticateTab: credential form', () => {
 
     expect(screen.getByText('Instance name')).toBeTruthy();
     // The label names the input, for screen readers and getByLabelText.
-    expect(screen.getByLabelText(/Instance name/)).toBe(screen.getByPlaceholderText('e.g. Production Slack'));
+    expect(screen.getByLabelText(/Instance name/)).toBe(screen.getByPlaceholderText('e.g. Production Jira'));
     expect(screen.getByText('API Token credentials')).toBeTruthy();
     expect(screen.getByText('Enter your Jira authentication details')).toBeTruthy();
     expect(inputByLabel('Site URL').type).toBe('url');
     expect(inputByLabel('Account email').type).toBe('email');
-    expect(inputByLabel('API token').type).toBe('password');
+    expect(isMasked(inputByLabel('API token'))).toBe(true);
   });
 
   it('stores what the user types in the form state', () => {
     openCreate();
     renderInTheme(<AuthenticateTab />);
 
-    fireEvent.change(screen.getByPlaceholderText('e.g. Production Slack'), {
+    fireEvent.change(screen.getByPlaceholderText('e.g. Production Jira'), {
       target: { value: 'Jira (Engineering)' },
     });
     fireEvent.change(inputByLabel('API token'), { target: { value: 'tok_123' } });
@@ -118,7 +123,7 @@ describe('AuthenticateTab: credential form', () => {
     renderInTheme(<AuthenticateTab />);
 
     expect(screen.getByText('Enter an instance name.')).toBeTruthy();
-    expect(screen.getByPlaceholderText('e.g. Production Slack').getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByPlaceholderText('e.g. Production Jira').getAttribute('aria-invalid')).toBe('true');
     expect(screen.getByText('API token is required')).toBeTruthy();
     expect(inputByLabel('API token').getAttribute('aria-invalid')).toBe('true');
   });
@@ -157,7 +162,7 @@ describe('AuthenticateTab: credential form', () => {
     openExisting(schema);
     renderInTheme(<AuthenticateTab />);
     expect(screen.queryByText('Authentication method')).toBeNull();
-    expect(screen.queryByPlaceholderText('e.g. Production Slack')).toBeNull();
+    expect(screen.queryByPlaceholderText('e.g. Production Jira')).toBeNull();
   });
 
   it('says so when the connector needs no credentials', () => {
@@ -236,7 +241,7 @@ describe('AuthenticateTab: OAuth app', () => {
       expect(useConnectorsStore.getState().formData.auth.oauthInstanceName).toBe('Jira')
     );
     expect(screen.getByText('OAuth app name')).toBeTruthy();
-    expect(inputByLabel('Client secret').type).toBe('password');
+    expect(isMasked(inputByLabel('Client secret'))).toBe(true);
     expect(
       screen.getByText(/pick one above, or choose Create new OAuth app and enter client credentials/)
     ).toBeTruthy();
@@ -248,6 +253,16 @@ describe('AuthenticateTab: OAuth app', () => {
     renderInTheme(<AuthenticateTab />);
 
     expect(await screen.findByText('Could not load OAuth apps for this connector.')).toBeTruthy();
+  });
+
+  it("adds the server's reason when it refused the list of OAuth apps", async () => {
+    listOAuthConfigs.mockRejectedValue({ type: 'AUTHORIZATION_ERROR', message: 'Only admins can list OAuth apps', statusCode: 403, requestId: 'req-o1' });
+    openCreate(makeSchema({ OAUTH: oauthFields }));
+    renderInTheme(<AuthenticateTab />);
+
+    expect(
+      await screen.findByText('Could not load OAuth apps for this connector. Only admins can list OAuth apps. Reference: req-o1')
+    ).toBeTruthy();
   });
 
   it('shows the OAuth app error the save step raised', async () => {

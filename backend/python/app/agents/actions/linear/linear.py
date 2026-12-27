@@ -12,11 +12,13 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
     ToolDefinition,
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
 from app.sources.client.linear.linear import LinearClient
 from app.sources.external.linear.linear import LinearDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +97,7 @@ tools: List[ToolDefinition] = [
 
 
 # Register Linear toolset
-@ToolsetBuilder("Linear")\
+@ToolsetBuilder("Linear", provider=ToolProvider.CONNECTOR)\
     .in_group("Project Management")\
     .with_description("Linear integration for issue tracking and project management")\
     .with_category(ToolsetCategory.APP)\
@@ -145,7 +147,7 @@ class Linear:
         short_description="Get current authenticated Linear user",
         description="Get current user information from Linear, including display name, email, and account details.",
         parameters=[],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_viewer(self) -> Tuple[bool, str]:
         """Get current user information"""
@@ -157,7 +159,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error getting viewer: {e}")
+            logger.error(f"Error getting viewer: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -172,7 +174,7 @@ class Linear:
                 required=True,
             )
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_user(self, user_id: str) -> Tuple[bool, str]:
         """Get user by ID"""
@@ -184,7 +186,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error getting user: {e}")
+            logger.error(f"Error getting user: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -205,7 +207,7 @@ class Linear:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_teams(
         self,
@@ -224,7 +226,7 @@ class Linear:
                     return False, json.dumps({"error": error})
             return True, json.dumps({"data": response.data})
         except Exception as e:
-            logger.error(f"Error getting teams: {e}")
+            logger.error(f"Error getting teams: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     async def _read_all_members(self, team: dict) -> Optional[str]:
@@ -262,7 +264,7 @@ class Linear:
                 required=True,
             ),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_team(self, team_id: str) -> Tuple[bool, str]:
         """Get team by ID"""
@@ -274,7 +276,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error getting team: {e}")
+            logger.error(f"Error getting team: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -301,7 +303,7 @@ class Linear:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_issues(
         self,
@@ -328,7 +330,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error getting issues: {e}")
+            logger.error(f"Error getting issues: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -343,7 +345,7 @@ class Linear:
                 required=True,
             ),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_issue(self, issue_id: str) -> Tuple[bool, str]:
         """Get issue by ID"""
@@ -355,7 +357,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error getting issue: {e}")
+            logger.error(f"Error getting issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -400,7 +402,7 @@ class Linear:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def create_issue(
         self,
@@ -431,7 +433,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error creating issue: {e}")
+            logger.error(f"Error creating issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -470,7 +472,7 @@ class Linear:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def update_issue(
         self,
@@ -500,7 +502,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error updating issue: {e}")
+            logger.error(f"Error updating issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -515,7 +517,7 @@ class Linear:
                 required=True,
             ),
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def delete_issue(self, issue_id: str) -> Tuple[bool, str]:
         """Delete an issue"""
@@ -527,5 +529,5 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error deleting issue: {e}")
+            logger.error(f"Error deleting issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

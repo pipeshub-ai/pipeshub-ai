@@ -28,11 +28,20 @@ function knownSharedWith(conversationId: string): SharedWithEntry[] | null {
   return Object.values(slots).find((slot) => slot.convId === conversationId && slot.sharedWith)?.sharedWith ?? null;
 }
 
-/** Every slot of the conversation, so whichever one is shown stays current. */
-function rememberSharedWith(conversationId: string, sharedWith: SharedWithEntry[] | undefined): void {
+/**
+ * Every slot of the conversation, so whichever one is shown stays current. A known list also says whether the chat
+ * is shared now, which the project rail files it by; a share that landed says so even when its answer has no list.
+ */
+function rememberSharedWith(
+  conversationId: string,
+  sharedWith: SharedWithEntry[] | undefined,
+  { shared }: { shared?: boolean } = {},
+): void {
   const { slots, updateSlot } = useChatStore.getState();
+  const isShared = sharedWith ? sharedWith.length > 0 : shared;
   for (const [slotId, slot] of Object.entries(slots)) {
-    if (slot.convId === conversationId) updateSlot(slotId, { sharedWith: sharedWith ?? null });
+    if (slot.convId !== conversationId) continue;
+    updateSlot(slotId, { sharedWith: sharedWith ?? null, ...(isShared !== undefined && { isShared }) });
   }
 }
 
@@ -112,9 +121,10 @@ export function createChatShareAdapter(
     const known = knownSharedWith(conversationId);
     if (known) return known;
     // Not known after a share answer that left `sharedWith` out; the smallest page still carries it.
+    // Quiet: the share sidebar says the member list failed to load, with the reason, in the panel.
     const { conversation } = agentId
-      ? await AgentsApi.fetchAgentConversation(agentId, conversationId, { page: 1, limit: 1 })
-      : await ChatApi.fetchConversation(conversationId, 1, 1);
+      ? await AgentsApi.fetchAgentConversation(agentId, conversationId, { page: 1, limit: 1, quiet: true })
+      : await ChatApi.fetchConversation(conversationId, 1, 1, { quiet: true });
     rememberSharedWith(conversationId, conversation.sharedWith);
     return conversation.sharedWith ?? [];
   }
@@ -122,9 +132,16 @@ export function createChatShareAdapter(
   return {
     entityType: 'conversation',
     entityId: conversationId,
-    sidebarTitle: 'Share Chat',
+    // Getters, so the sidebar translates on each render and follows a language switch.
+    get sidebarTitle() {
+      return i18next.t('chat.shareChat');
+    },
     supportsRoles: false,
     supportsTeams: false,
+    // The agent itself is not shared with the chat: a recipient reads the chat but cannot open the agent.
+    get notice() {
+      return i18next.t(agentId ? 'chat.sharedAgentChatNotice' : 'chat.sharedChatNotice');
+    },
 
     async getSharedMembers(): Promise<SharedMember[]> {
       return toChatSharedMembers(await loadSharedWith());
@@ -141,17 +158,21 @@ export function createChatShareAdapter(
       const accessLevel: 'read' | 'write' =
         submission.role === 'WRITER' ? 'write' : 'read';
 
-      const { data } = await apiClient.post<SharingAnswer>(`${conversationBasePath}/share`, {
-        userIds: Array.from(userIdsSet),
-        accessLevel,
-      });
-      rememberSharedWith(conversationId, data?.sharedWith);
+      // The share sidebar toasts the failure with the server's reason; the API client stays quiet.
+      const { data } = await apiClient.post<SharingAnswer>(
+        `${conversationBasePath}/share`,
+        { userIds: Array.from(userIdsSet), accessLevel },
+        { suppressErrorToast: true },
+      );
+      rememberSharedWith(conversationId, data?.sharedWith, { shared: userIdsSet.size > 0 || undefined });
     },
 
     async removeMember(memberId: string): Promise<void> {
-      const { data } = await apiClient.post<SharingAnswer>(`${conversationBasePath}/unshare`, {
-        userIds: [memberId],
-      });
+      const { data } = await apiClient.post<SharingAnswer>(
+        `${conversationBasePath}/unshare`,
+        { userIds: [memberId] },
+        { suppressErrorToast: true },
+      );
       rememberSharedWith(conversationId, data?.sharedWith);
     },
 
@@ -239,14 +260,15 @@ export function createProjectShareAdapter(project: ProjectDetail): ShareAdapter 
     entityType: 'project',
     entityId: projectId,
     sidebarTitle: i18next.t('chat.projects.shareProject'),
+    entityName: project.name,
     supportsRoles: true,
     supportsTeams: true,
     teamsHaveRoles: true,
-    confirmBeforeRemove: true,
     roleOptions: { roles: ['WRITER', 'READER'], labels: projectShareRoleLabels() },
 
     async getSharedMembers(): Promise<SharedMember[]> {
-      const members = await ProjectApi.listMembers(projectId);
+      // Quiet: the share sidebar says the member list failed to load, with the reason, in the panel.
+      const members = await ProjectApi.listMembers(projectId, { quiet: true });
       const userMembers = members.filter((m) => m.principalType === 'user');
       const teamMembers = members.filter((m) => m.principalType === 'team');
       // The members API names user rows itself; only look up the ones it couldn't.
@@ -311,23 +333,26 @@ export function createProjectShareAdapter(project: ProjectDetail): ShareAdapter 
         ...submission.teamIds.map((id) => ({ principalId: id, principalType: 'team' as const, role })),
       ];
       if (members.length === 0) return;
-      await ProjectApi.upsertMembers(projectId, members);
+      // The share sidebar toasts the failure with the server's reason; the API client stays quiet.
+      await ProjectApi.upsertMembers(projectId, members, { quiet: true });
     },
 
     async updateRole(memberId: string, memberType: 'user' | 'team', newRole: ShareRole): Promise<void> {
       if (memberType === 'user' && memberId === ownerId) {
         throw new Error(i18next.t('chat.projects.ownerCannotChange'));
       }
-      await ProjectApi.upsertMembers(projectId, [
-        { principalId: memberId, principalType: memberType, role: toProjectRole(newRole) },
-      ]);
+      await ProjectApi.upsertMembers(
+        projectId,
+        [{ principalId: memberId, principalType: memberType, role: toProjectRole(newRole) }],
+        { quiet: true },
+      );
     },
 
     async removeMember(memberId: string, memberType: 'user' | 'team'): Promise<{ removed: boolean }> {
       if (memberType === 'user' && memberId === ownerId) {
         throw new Error(i18next.t('chat.projects.ownerCannotChange'));
       }
-      const { removed } = await ProjectApi.removeMember(projectId, memberId, memberType);
+      const { removed } = await ProjectApi.removeMember(projectId, memberId, memberType, { quiet: true });
       return { removed };
     },
 

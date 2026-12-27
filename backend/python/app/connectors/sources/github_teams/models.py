@@ -43,6 +43,8 @@ class GitHubLiterals(str, Enum):
 
     LAST_SYNC_TIME = "last_sync_time"
     ISSUE_TOTAL = "issue_total"
+    # Highest issue or PR number seen when the total was stored (one numbering for both).
+    ISSUE_TOP = "issue_top_number"
     # Where an interrupted listing stopped, so the next sync reads on from
     # there. Flat fields, because a Neo4j property cannot hold a map.
     RESUME_PAGE = "listing_resume_page"
@@ -50,6 +52,7 @@ class GitHubLiterals(str, Enum):
     RESUME_SINCE = "listing_resume_since"
     RESUME_WATERMARK = "listing_resume_watermark"
     RESUME_CREATED = "listing_resume_created"
+    RESUME_TOP = "listing_resume_top"
     RESUME_WINDOW = "listing_resume_window"
     LAST_COMMIT_SHA = "last_commit_sha"
     # The branch the code checkpoint was taken on. The key predates branch

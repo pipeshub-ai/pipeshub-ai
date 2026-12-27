@@ -4,8 +4,10 @@ import EnterpriseSemanticSearch, {
   IEnterpriseSemanticSearch,
 } from '../../../modules/enterprise_search/schema/search.schema';
 import { BadRequestError } from '../../errors/http.errors';
-import { sessionOf } from '../mongo';
+import { ambientOrgId, sessionOf } from '../mongo';
 import { toPlain } from '../plain';
+import { dropVerificationsOf } from '../citation-verification/mongo';
+import { redactableRecordIds } from '../conversation/record-redaction';
 import type { Tx } from '../uow';
 import type {
   CitationDto,
@@ -26,7 +28,7 @@ function visibleFilter(
   userId: string,
   q: SearchQuery,
   id?: string,
-  archived?: boolean,
+  archived?: boolean | 'any',
 ): Record<string, unknown> {
   const owned = q.owned ?? true;
   const shared = q.shared ?? true;
@@ -65,7 +67,9 @@ function visibleFilter(
   }
 
   // Callers that read archived rows replaced the flag after building the filter.
-  if (archived !== undefined) {
+  if (archived === 'any') {
+    delete filter.isArchived;
+  } else if (archived !== undefined) {
     filter.isArchived = archived;
   }
   return filter;
@@ -77,14 +81,10 @@ const dto = (doc: unknown): SemanticSearchDto =>
 export class MongoSemanticSearchRepository implements SemanticSearchRepository {
   async create(input: NewSemanticSearch, tx?: Tx): Promise<SemanticSearchDto> {
     const session = sessionOf(tx);
-    let citationIds;
-    if (input.hits) {
-      const saved = await Citation.insertMany(input.hits, {
-        ordered: true,
-        session,
-      });
-      citationIds = saved.map((citation) => citation._id);
-    }
+    const citationIds = input.hits?.map(() => new mongoose.Types.ObjectId());
+    // The search before its hits: a record redaction that finds a hit's citation runs its last `dropRecords` after it
+    // found it, so it finds this search too; one that looked before the hit was written never marks it, and the
+    // deleted-record sweep finds it. Hits written first could be marked before the search lands, its entry then kept.
     const doc = await new EnterpriseSemanticSearch({
       query: input.query,
       limit: input.limit,
@@ -93,6 +93,19 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
       citationIds,
       records: input.records,
     }).save({ session });
+    if (input.hits && citationIds) {
+      try {
+        await Citation.insertMany(
+          input.hits.map((hit, i) => ({ ...hit, _id: citationIds[i] })),
+          { ordered: true, session },
+        );
+      } catch (error) {
+        // Without a transaction nothing rolls back: a search whose hits were not written is not kept.
+        if (!session)
+          await EnterpriseSemanticSearch.deleteOne({ _id: doc._id });
+        throw error;
+      }
+    }
     return dto(doc);
   }
 
@@ -101,7 +114,7 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     viewerId: string,
     id: string,
     opts: {
-      archived?: boolean;
+      archived?: boolean | 'any';
       populateCitations?: boolean;
       query?: SearchQuery;
     } = {},
@@ -154,9 +167,11 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     const update: Record<string, unknown> = { sharedWith: sharing.sharedWith };
     if (sharing.isShared !== undefined) update.isShared = sharing.isShared;
     if (sharing.shareLink !== undefined) update.shareLink = sharing.shareLink;
-    const doc = await EnterpriseSemanticSearch.findByIdAndUpdate(id, update, {
-      session: sessionOf(tx),
-    });
+    const doc = await EnterpriseSemanticSearch.findOneAndUpdate(
+      { _id: id, orgId: ambientOrgId() },
+      update,
+      { session: sessionOf(tx), returnDocument: 'after' },
+    );
     return doc ? dto(doc) : null;
   }
 
@@ -172,10 +187,11 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
         ? { isShared: false, $unset: { shareLink: 1 } }
         : {}),
     };
-    const doc = await EnterpriseSemanticSearch.findByIdAndUpdate(id, update, {
-      session: sessionOf(tx),
-      returnDocument: 'after',
-    });
+    const doc = await EnterpriseSemanticSearch.findOneAndUpdate(
+      { _id: id, orgId: ambientOrgId() },
+      update,
+      { session: sessionOf(tx), returnDocument: 'after' },
+    );
     return doc ? dto(doc) : null;
   }
 
@@ -184,8 +200,8 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     byUserId: string,
     tx?: Tx,
   ): Promise<SemanticSearchDto | null> {
-    const doc = await EnterpriseSemanticSearch.findByIdAndUpdate(
-      id,
+    const doc = await EnterpriseSemanticSearch.findOneAndUpdate(
+      { _id: id, orgId: ambientOrgId() },
       {
         $set: {
           isArchived: true,
@@ -193,7 +209,7 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
           lastActivityAt: Date.now(),
         },
       },
-      { session: sessionOf(tx) },
+      { session: sessionOf(tx), returnDocument: 'after' },
     ).exec();
     return doc ? dto(doc) : null;
   }
@@ -215,7 +231,7 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
           lastActivityAt: Date.now(),
         },
       },
-      { session: sessionOf(tx) },
+      { session: sessionOf(tx), returnDocument: 'after' },
     ).exec();
     return doc ? dto(doc) : null;
   }
@@ -228,12 +244,17 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     tx?: Tx,
   ): Promise<SemanticSearchDto | null> {
     const session = sessionOf(tx);
-    const filter = visibleFilter(orgId, viewerId, query ?? {}, id);
+    const filter = visibleFilter(orgId, viewerId, query ?? {}, id, 'any');
     const doc = await EnterpriseSemanticSearch.findOneAndDelete(filter, {
       session,
     });
     if (doc === null) return null;
     await Citation.deleteMany({ _id: { $in: doc.citationIds } }, { session });
+    await dropVerificationsOf(
+      orgId,
+      doc.citationIds.map(String),
+      session && { session },
+    );
     return dto(doc);
   }
 
@@ -244,7 +265,7 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     tx?: Tx,
   ): Promise<number> {
     const session = sessionOf(tx);
-    const filter = visibleFilter(orgId, viewerId, q);
+    const filter = visibleFilter(orgId, viewerId, q, undefined, 'any');
     let query = EnterpriseSemanticSearch.find(filter);
     if (session) query = query.session(session);
     const searches = await query.lean().exec();
@@ -252,6 +273,11 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     const citationIds = searches.flatMap((search) => search.citationIds);
     await EnterpriseSemanticSearch.deleteMany(filter, { session });
     await Citation.deleteMany({ _id: { $in: citationIds } }, { session });
+    await dropVerificationsOf(
+      orgId,
+      citationIds.map(String),
+      session && { session },
+    );
     return searches.length;
   }
 
@@ -262,5 +288,29 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
           .lean()
       : [];
     return docs.map((d) => toPlain<CitationDto>(d));
+  }
+
+  async dropRecords(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<number> {
+    // A map key cannot hold a dot or start with a dollar, so no search lists such an id.
+    // A search filed a record under its graph document id (`records/<id>`) or its key.
+    const ids = redactableRecordIds(recordIds)
+      .flatMap((id) => [id, `records/${id}`])
+      .filter((id) => !id.includes('.') && !id.startsWith('$'));
+    if (!mongoose.Types.ObjectId.isValid(orgId) || ids.length === 0) return 0;
+    // The driver's write: the schema's map would cast the path.
+    const changed = await EnterpriseSemanticSearch.collection.updateMany(
+      {
+        orgId: oid(orgId),
+        $or: ids.map((id) => ({ [`records.${id}`]: { $exists: true } })),
+      },
+      {
+        $unset: Object.fromEntries(ids.map((id) => [`records.${id}`, ''])),
+        $set: { updatedAt: new Date() },
+      },
+    );
+    return changed.modifiedCount;
   }
 }

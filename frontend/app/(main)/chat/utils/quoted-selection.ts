@@ -47,11 +47,19 @@ export function previewQuotedSelection(
   return `${oneLine.slice(0, maxChars).trimEnd()}…`;
 }
 
+/**
+ * Three quotes inside an excerpt (a selected code block's docstring) would read as the mark that closes it: a word
+ * joiner goes before the third, which shows nothing, so the excerpt always ends where the composer closed it.
+ */
+export function escapeQuoteMarks(excerpt: string): string {
+  return excerpt.replace(/"""/g, '""\u2060"');
+}
+
 export function formatQuotedSelection(excerpt: string, question: string): string {
   const { text } = clipQuotedSelection(excerpt);
   const asked = question.trim();
   if (!text) return asked;
-  return `${QUOTED_SELECTION_HEADER}${text}${QUOTED_SELECTION_FOOTER}${asked}`;
+  return `${QUOTED_SELECTION_HEADER}${escapeQuoteMarks(text)}${QUOTED_SELECTION_FOOTER}${asked}`;
 }
 
 export function parseQuotedSelection(content: string): {
@@ -79,8 +87,16 @@ export function readableQuotedSelection(content: string): string {
   return question.trim() ? `> ${quoted}\n\n${question}` : `> ${quoted}`;
 }
 
+/** The title of a chat whose first question has no words of its own. */
+export const UNTITLED_CHAT = 'Untitled';
+
+/** The title a chat takes from its first question: its own words alone, which follow the last closing mark. */
 export function conversationTitleFromQuery(query: string): string {
-  const { excerpt, question } = parseQuotedSelection(query);
-  const text = (question.trim() || excerpt || query).replace(/\s+/g, ' ').trim();
-  return text.slice(0, 100);
+  const quoted = query.startsWith(QUOTED_SELECTION_HEADER);
+  // A stored question is trimmed, which takes the blank line after a mark it ends with.
+  const endsWithMark = query.trimEnd().endsWith(QUOTED_SELECTION_FOOTER.trimEnd());
+  const close = quoted && !endsWithMark ? query.lastIndexOf(QUOTED_SELECTION_FOOTER) : -1;
+  const own = !quoted ? query : close < 0 ? '' : query.slice(close + QUOTED_SELECTION_FOOTER.length);
+  const title = own.replace(/\s+/g, ' ').trim().slice(0, 100);
+  return quoted && title === '' ? UNTITLED_CHAT : title;
 }

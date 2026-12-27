@@ -6,7 +6,7 @@ pipeshub-openapi.yaml: what the server refuses must be refused by the spec too
 returned, and a token holding the documented scopes must be let through.
 
 Malformed and unvalidated input is pinned to what the server answers today
-(500s and 200s, all documented), so the spec describes real responses. When the
+(502s and 200s, all documented), so the spec describes real responses. When the
 server starts refusing such input with 400, these tests and the spec change together.
 """
 
@@ -30,6 +30,7 @@ from helper.clients.connectors_client import (  # noqa: E402
     ConnectorOAuthConfigsClient,
     ConnectorsClient,
 )
+from helper.http.session_client import SessionClient  # noqa: E402
 from openapi_schema_validator import (  # noqa: E402
     assert_error_response_matches_openapi_operation,
     assert_operation_documents_response,
@@ -124,8 +125,9 @@ def _scope_cases() -> list[tuple[str, Callable[..., requests.Response]]]:
         ("getConnectorSchema", lambda c, o, f, h: c.get_registry_schema("RSS", **h)),
         (
             "testConnectorConnection",
+            # A token may only test what is saved; sending auth values takes a session.
             lambda c, o, f, h: c.test_connection(
-                "PostgreSQL", f["pg"].request_body["config"]["auth"], **h
+                "PostgreSQL", {}, connector_id=f["pg"].connector_id, **h
             ),
         ),
         (
@@ -142,12 +144,6 @@ def _scope_cases() -> list[tuple[str, Callable[..., requests.Response]]]:
         ),
         ("getConnectorInstance", lambda c, o, f, h: c.get_instance(f["rss"].connector_id, **h)),
         ("getConnectorConfig", lambda c, o, f, h: c.get_config(f["rss"].connector_id, **h)),
-        (
-            "updateConnectorAuthConfig",
-            lambda c, o, f, h: c.update_auth_config(
-                f["pg"].connector_id, {"auth": f["pg"].request_body["config"]["auth"]}, **h
-            ),
-        ),
         (
             "updateConnectorFiltersSyncConfig",
             lambda c, o, f, h: c.update_filters_sync_config(
@@ -188,15 +184,6 @@ def _scope_cases() -> list[tuple[str, Callable[..., requests.Response]]]:
                         "config": {"sync": {"feed_urls": f["feed"]}},
                     }
                 ).json()["connector"]["connectorId"],
-                **h,
-            ),
-        ),
-        (
-            "updateOAuthConfig",
-            lambda c, o, f, h: o.update_config(
-                "Jira",
-                f["jira"].oauth_config_id,
-                {"oauthInstanceName": f"connector-spec-it-jira-app-{uuid4().hex[:8]}"},
                 **h,
             ),
         ),
@@ -250,7 +237,8 @@ class TestDocumentedScopes:
 
         resp = call(connectors_api, oauth_configs_api, fixtures, headers)
         try:
-            expected = 202 if operation_id == "deleteConnectorInstance" else 200
+            # The provider refuses the made-up code: a failed sign-in is a 400, which still means the scopes passed.
+            expected = {"deleteConnectorInstance": 202, "handleOAuthCallback": 400}.get(operation_id, 200)
             assert resp.status_code == expected, (
                 f"with the spec's scopes {documented}, {operation_id} answered "
                 f"{resp.status_code}: {resp.text}"
@@ -265,6 +253,57 @@ class TestDocumentedScopes:
                 if bool(now["isActive"]) != was_active:
                     connectors_api.toggle(rss_connector.connector_id)
 
+    @pytest.mark.parametrize(
+        ("operation_id", "call"),
+        [
+            (
+                _TEST_CONNECTION,
+                lambda c, o, pg, jira, h: c.test_connection(
+                    "PostgreSQL", pg.request_body["config"]["auth"], **h
+                ),
+            ),
+            (
+                _UPDATE_AUTH,
+                lambda c, o, pg, jira, h: c.update_auth_config(
+                    pg.connector_id, {"auth": pg.request_body["config"]["auth"]}, **h
+                ),
+            ),
+            (
+                "updateOAuthConfig",
+                lambda c, o, pg, jira, h: o.update_config(
+                    "Jira",
+                    jira.oauth_config_id,
+                    {"oauthInstanceName": f"connector-spec-it-jira-app-{uuid4().hex[:8]}"},
+                    **h,
+                ),
+            ),
+        ],
+        ids=[_TEST_CONNECTION, _UPDATE_AUTH, "updateOAuthConfig"],
+    )
+    def test_credentials_are_taken_from_a_session_and_never_from_a_token(
+        self,
+        operation_id: str,
+        call: Callable[..., requests.Response],
+        connectors_api: ConnectorsClient,
+        oauth_configs_api: ConnectorOAuthConfigsClient,
+        user_session_client: SessionClient,
+        postgres_connector: Any,
+        jira_oauth_connector: Any,
+        scoped_token: Callable[[Sequence[str]], str],
+    ) -> None:
+        def send(token: str) -> requests.Response:
+            headers = {"auth": False, "headers": {"Authorization": f"Bearer {token}"}}
+            return call(
+                connectors_api, oauth_configs_api, postgres_connector, jira_oauth_connector, headers
+            )
+
+        refused = send(scoped_token(["connector:write"]))
+        assert refused.status_code == 403, refused.text
+        assert "interactive user session" in refused.json()["error"]["message"], refused.text
+        assert_error_response_matches_openapi_operation(refused.json(), operation_id, 403)
+
+        allowed = send(user_session_client.token)
+        assert allowed.status_code == 200, allowed.text
 
     @pytest.mark.parametrize(
         ("operation_id", "read"),
@@ -298,7 +337,8 @@ class TestDocumentedScopes:
 @pytest.mark.integration
 class TestMalformedBodies:
     """A body of the wrong JSON type: refused 400 by the JSON parser when it is not an object or
-    array, and inside an object answered 400 where the route checks the field, 500 where it does not."""
+    array, and inside an object answered 400 where the route checks the field, 502 where it does not (the
+    connector service fails on it and the API relays that as a 502)."""
 
     @pytest.mark.parametrize(
         ("operation_id", "method", "path"),
@@ -347,8 +387,10 @@ class TestMalformedBodies:
         resp = connectors_api.update_filters_sync_config(
             rss_connector.connector_id, {"filters": [None]}
         )
-        assert resp.status_code == 500, f"{resp.status_code}: {resp.text}"
-        assert_error_response_matches_openapi_operation(resp.json(), _UPDATE_FILTERS_SYNC, 500)
+        # The connector service fails on it; the API relays that as a 502 with generic words.
+        assert resp.status_code == 502, f"{resp.status_code}: {resp.text}"
+        assert resp.json()["error"]["code"] == "HTTP_BAD_GATEWAY"
+        assert_error_response_matches_openapi_operation(resp.json(), _UPDATE_FILTERS_SYNC, 502)
 
 
 @pytest.mark.integration

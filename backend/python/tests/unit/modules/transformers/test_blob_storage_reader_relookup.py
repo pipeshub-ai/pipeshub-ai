@@ -21,7 +21,7 @@ from app.modules.transformers.blob_storage import (
     StorageDocumentNotFoundError,
     StorageLookupUnavailableError,
 )
-from app.telemetry.backend import METRICS_BACKEND
+from app.plugins.telemetry.backend import METRICS_BACKEND
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -57,7 +57,7 @@ def _envelopes(bs: BlobStorage, by_doc: dict[str, Any]) -> list[str]:
     """Gateway answers per document id: a dict is the envelope, an exception is raised."""
     asked: list[str] = []
 
-    async def fetch(session, url, headers, vrid) -> dict:
+    async def fetch(session, url, headers, vrid, decode=None) -> dict:
         doc = url.split("/internal/")[1].split("/")[0]
         asked.append(doc)
         outcome = by_doc[doc]
@@ -121,15 +121,27 @@ class TestGatewayNotFound:
         with pytest.raises(StorageDocumentNotFoundError):
             await bs.get_record_from_storage(VRID, ORG, lookup_result=_lookup("old"))
 
-    async def test_a_failed_re_lookup_re_raises_the_404(self) -> None:
+    async def test_a_failed_re_lookup_is_unavailable_not_a_404(self) -> None:
+        # Callers read StorageDocumentNotFoundError as "the document is gone": a 404 whose mapping could not be re-read
+        # may be a replaced document, so whether content exists is unknown.
         bs = _bs([RuntimeError("graph down")])
         _envelopes(bs, {"old": StorageDocumentNotFoundError("gone")})
         before = _count("lookup_failed", "not_found")
 
-        with pytest.raises(StorageDocumentNotFoundError):
+        with pytest.raises(StorageLookupUnavailableError) as raised:
             await bs.get_record_from_storage(VRID, ORG, lookup_result=_lookup("old"))
 
+        assert not isinstance(raised.value, StorageDocumentNotFoundError)
+        assert isinstance(raised.value.__cause__, RuntimeError)
         assert _count("lookup_failed", "not_found") == before + 1
+
+    async def test_a_failed_re_lookup_after_a_signed_url_error_re_raises_that_error(self) -> None:
+        bs = _bs([RuntimeError("graph down")])
+        bs._cached_signed_url = AsyncMock(return_value=None)
+        _envelopes(bs, {"old": SignedUrlReadError("Failed to retrieve record: status 404", 404)})
+
+        with pytest.raises(SignedUrlReadError):
+            await bs.get_record_from_storage(VRID, ORG, lookup_result=_lookup("old"))
 
     async def test_the_new_document_failing_too_is_not_looked_up_again(self) -> None:
         bs = _bs([_lookup("new"), _lookup("newer")])
@@ -162,7 +174,7 @@ class TestSignedUrlOfThisCall:
         _envelopes(bs, {"old": _signed("https://blob/old"), "new": _signed("https://blob/new")})
         reads: list[str] = []
 
-        async def from_url(session, url, size, vrid, lease=None) -> dict:
+        async def from_url(session, url, size, vrid, lease=None, decode=None) -> dict:
             reads.append(url)
             if url.endswith("/old"):
                 raise SignedUrlReadError(f"Failed to retrieve record: status {status}", status)
@@ -182,7 +194,7 @@ class TestSignedUrlOfThisCall:
         bs = _bs(_lookup("new"))
         _envelopes(bs, {"old": _signed("https://blob/old"), "new": _signed("https://blob/new")})
 
-        async def from_url(session, url, size, vrid, lease=None) -> dict:
+        async def from_url(session, url, size, vrid, lease=None, decode=None) -> dict:
             if url.endswith("/old"):
                 raise SignedUrlReadError("Both parallel and fallback downloads failed: x", 404, ranged=True)
             return {"record_name": "new"}
@@ -229,7 +241,7 @@ class TestSignedUrlOfThisCall:
         _envelopes(bs, {"old": _signed("https://blob/fresh")})
         seen: list[str] = []
 
-        async def from_url(session, url, size, vrid, lease=None) -> dict:
+        async def from_url(session, url, size, vrid, lease=None, decode=None) -> dict:
             seen.append(url)
             if url.endswith("cached"):
                 raise SignedUrlReadError("Failed to retrieve record: status 403", 403)

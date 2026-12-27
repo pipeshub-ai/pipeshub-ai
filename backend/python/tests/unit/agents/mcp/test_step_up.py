@@ -16,6 +16,7 @@ from app.agents.mcp.errors import (
     MCPInsufficientScopeError,
     insufficient_scope,
 )
+from tests.support.config_double import bridge_cas
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
 
 DRIVE = {
@@ -82,6 +83,7 @@ class TestTheScopesAreRemembered:
         config = MagicMock()
         config.get_config = AsyncMock(return_value=None)
         config.set_config = AsyncMock(side_effect=RuntimeError("etcd is down"))
+        bridge_cas(config)
         assert await step_up.remember_needed_scopes(config, DRIVE, "user-1", _refused()) == ["files.write"]
         assert "Couldn't save the scopes" in caplog.text
 

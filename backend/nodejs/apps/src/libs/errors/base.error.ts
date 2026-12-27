@@ -61,3 +61,32 @@ export function withCause<E extends Error>(error: E, cause: unknown): E {
   }
   return error;
 }
+
+const LOG_MESSAGE = Symbol('logMessage');
+
+/**
+ * Give `error` the sentence its log lines carry in place of its message, for a message written for the reader that
+ * names people or things (a refusal that names who was refused). The client is still answered with the message.
+ * Fixed text only: ids and enums go in fields. Not enumerable, like `withCause`, so a response body or a spread never
+ * carries it. Returns `error`.
+ */
+export function withLogMessage<E extends Error>(
+  error: E,
+  logMessage: string,
+): E {
+  Object.defineProperty(error, LOG_MESSAGE, {
+    value: logMessage,
+    writable: true,
+    configurable: true,
+    enumerable: false,
+  });
+  return error;
+}
+
+/** The sentence `withLogMessage` gave `error`, if any. */
+export function logMessageOf(error: Error): string | undefined {
+  const value: unknown = (error as unknown as Record<symbol, unknown>)[
+    LOG_MESSAGE
+  ];
+  return typeof value === 'string' ? value : undefined;
+}

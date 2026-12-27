@@ -18,11 +18,11 @@ from collections import deque
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
+from app import platform_events
 from app.config.constants.arangodb import CollectionNames
 
 from .adapters import GraphPrincipalView
 from .errors import ViewerScopesUnavailable
-from .metrics import EXPLAIN_MISMATCH
 from .projector import MAX_DEPTH, ScopeProjector
 
 if TYPE_CHECKING:
@@ -131,7 +131,7 @@ def _hop_failure(f: _Facts, c: StampNode, p: str) -> tuple[_Why, str] | None:
     rule, grant, inherits = _rule(c), c.id in f.granted, p in c.inherits
     if rule in ("OPEN", "STRICT"):
         return None if inherits or grant else ("restricted", c.id)
-    if rule == "RESTRICTED":
+    if rule in ("RESTRICTED", "PARENT_AND_GRANT"):
         return None if inherits and grant else ("restricted", c.id)
     return "unknown_rule", c.id
 
@@ -206,16 +206,18 @@ def _seed(f: _Facts, n: StampNode) -> bool:
 
 
 def _below_seed(f: _Facts, t: str) -> bool:
-    """`t` hangs, over OPEN live nodes that each inherit or are granted, under a seed that no other arm admits."""
+    """`t` hangs, over live nodes that each pass the hop below a seed (OPEN: inherits or is granted; PARENT_AND_GRANT: inherits and is
+    granted), under a seed that no other arm admits."""
     frontier = {t}
     for _ in range(MAX_DEPTH):
         nxt: set[str] = set()
         for cid in frontier:
             c = f.nodes[cid]
-            if c.deleted or _rule(c) != "OPEN":
+            if c.deleted or _rule(c) not in ("OPEN", "PARENT_AND_GRANT"):
                 continue
             for p in c.parents:
-                if p not in f.nodes or not (p in c.inherits or cid in f.granted):
+                inherits, grant = p in c.inherits, cid in f.granted
+                if p not in f.nodes or not ((inherits or grant) if _rule(c) == "OPEN" else (inherits and grant)):
                     continue
                 if _seed(f, f.nodes[p]) and not _from_app(f, p) and not _declared(f, f.nodes[p]):
                     return True
@@ -274,8 +276,15 @@ class ExplainService:
         """The mismatches kept so far (ids only), oldest first."""
         return list(self.mismatches)
 
+    async def _document(self, node_id: str, collection: str) -> dict:
+        """A failed read is not an absent node: it would give a wrong reason, or call a container restricted."""
+        try:
+            return await self._provider.get_document(node_id, collection, raise_on_error=True) or {}
+        except Exception as exc:
+            raise ViewerScopesUnavailable("graph_error") from exc
+
     async def _facts(self, org_id: str, record_id: str, viewer_key: str) -> tuple[_Facts, StampNode, StampNode | None, object]:
-        graph = self._provider.permission_stamp_graph()
+        graph = self._provider.explain_graph()
         nodes = dict(await ScopeProjector(graph)._closure(org_id, [record_id]))
         target = nodes.get(record_id)
         if target is None:
@@ -286,7 +295,7 @@ class ExplainService:
         app: StampApp | None = await graph.app(org_id, app_id) if app_id else None
         if target.kind == "record" and target.origin is None and nodes.get(app_id) is None:
             # The stamp graph does not read the origin; only a record of no connector's app needs it.
-            doc = await self._provider.get_document(record_id, CollectionNames.RECORDS.value) or {}
+            doc = await self._document(record_id, CollectionNames.RECORDS.value)
             target = replace(target, origin=doc.get("origin"))
             nodes[record_id] = target
         who = await self._principals.principal(org_id, viewer_key)
@@ -327,7 +336,10 @@ class ExplainService:
         return Explanation(graph_admitted, walk.code, container, tuple(named[i] for i in chain), reference)
 
     async def _in_org(self, org_id: str, viewer_key: str) -> bool:
-        """The person is a user of this organisation (the org-scoped user lookup both stores have); one of another is not found."""
+        """The person is a user of this organisation: their own record in it (the org-scoped user lookup both stores have), as main's
+        org isolation reads it. A record of another organisation is not found, whatever membership edge it holds."""
+        if not viewer_key:
+            return False
         # Without raise_on_error a failed read looks like "no such user", which would answer a store outage with a 404.
         try:
             doc = await self._provider.get_document(viewer_key, CollectionNames.USERS.value, raise_on_error=True) or {}
@@ -338,16 +350,17 @@ class ExplainService:
         return any(u.id == viewer_key for u in found.values())
 
     def _mismatch(self, m: Mismatch) -> None:
-        EXPLAIN_MISMATCH.inc("admit" if m.graph_admitted else "deny")
+        platform_events.emit("permission.explanation.mismatched", graph_verdict="admit" if m.graph_admitted else "deny")
         self.mismatches.append(m)
         logger.warning("explain mismatch ref=%s org=%s viewer=%s record=%s graph=%s walk=%s",
                        m.reference, m.org_id, m.viewer_key, m.record_id, m.graph_admitted, m.walk_admitted)
 
     async def _pending(self, org_id: str, f: _Facts, record_id: str) -> bool:
-        """A subtree of this connector awaits a rewrite and the record is under (or is) one of its roots."""
+        """A subtree of this connector awaits a rewrite and the record is under (or is) one of its roots. A store without the
+        hierarchy view (PostgreSQL) serves no scope filter, so nothing waits for a rewrite there."""
         try:
             roots = (await self._provider.permission_hierarchy_view().pending_scopes(org_id)).get(f.app_id, frozenset())
-        except ViewerScopesUnavailable:
+        except (ViewerScopesUnavailable, NotImplementedError):
             return False
         return bool(roots) and bool(roots & {record_id, *self._chain_all(f, record_id)})
 
@@ -412,7 +425,7 @@ class ExplainService:
             if i not in readable or n is None:
                 return i, ContainerRef(None)
             collection = {"app": CollectionNames.APPS, "group": CollectionNames.RECORD_GROUPS}.get(n.kind, CollectionNames.RECORDS)
-            doc = await self._provider.get_document(i, collection.value) or {}
+            doc = await self._document(i, collection.value)
             title = doc.get("groupName") or doc.get("recordName") or doc.get("name")
             return i, ContainerRef(str(title) if title else None, i if title else None)
 

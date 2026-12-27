@@ -14,11 +14,13 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
     ToolDefinition,
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
 from app.sources.client.gitlab.gitlab import GitLabClient, GitLabResponse
 from app.sources.external.gitlab.gitlab_ import GitLabDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +136,7 @@ tools: List[ToolDefinition] = [
 
 
 # Register GitLab toolset
-@ToolsetBuilder("GitLab")\
+@ToolsetBuilder("GitLab", provider=ToolProvider.CONNECTOR)\
     .in_group("Development")\
     .with_description("GitLab integration for repository management, issues, and merge requests")\
     .with_category(ToolsetCategory.APP)\
@@ -204,7 +206,7 @@ class GitLab:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"GitLab shutdown encountered an issue: {exc}")
+            logger.warning(f"GitLab shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(
         self, response: GitLabResponse, success_message: str
@@ -253,7 +255,7 @@ class GitLab:
                 default=False,
             ),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     def create_project(
         self,
@@ -276,7 +278,7 @@ class GitLab:
             )
             return self._handle_response(response, "Project created successfully")
         except Exception as e:
-            logger.error(f"Error creating project: {e}")
+            logger.error(f"Error creating project: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -290,7 +292,7 @@ class GitLab:
                 description="The ID or path of the project (required)",
             ),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_project(self, project_id: str) -> Tuple[bool, str]:
         """Get details of a specific project from GitLab."""
@@ -298,7 +300,7 @@ class GitLab:
             response = self._run_async(self.client.get_project(project_id=project_id))
             return self._handle_response(response, "Project fetched successfully")
         except Exception as e:
-            logger.error(f"Error getting project: {e}")
+            logger.error(f"Error getting project: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -330,7 +332,7 @@ class GitLab:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="update")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="update"), Tag(key="effect", value="write")],
     )
     def update_project(
         self,
@@ -351,7 +353,7 @@ class GitLab:
             )
             return self._handle_response(response, "Project updated successfully")
         except Exception as e:
-            logger.error(f"Error updating project: {e}")
+            logger.error(f"Error updating project: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -365,7 +367,7 @@ class GitLab:
                 description="The ID or path of the project (required)",
             ),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_project(self, project_id: str) -> Tuple[bool, str]:
         """Delete a project from GitLab."""
@@ -373,7 +375,7 @@ class GitLab:
             response = self._run_async(self.client.delete_project(project_id=project_id))
             return self._handle_response(response, "Project deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting project: {e}")
+            logger.error(f"Error deleting project: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -416,7 +418,7 @@ class GitLab:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     def create_issue(
         self,
@@ -441,7 +443,7 @@ class GitLab:
             )
             return self._handle_response(response, "Issue created successfully")
         except Exception as e:
-            logger.error(f"Error creating issue: {e}")
+            logger.error(f"Error creating issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -460,7 +462,7 @@ class GitLab:
                 description="The internal ID of the issue (required)",
             ),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_issue(self, project_id: str, issue_iid: int) -> Tuple[bool, str]:
         """Get details of a specific issue from a GitLab project."""
@@ -470,7 +472,7 @@ class GitLab:
             )
             return self._handle_response(response, "Issue fetched successfully")
         except Exception as e:
-            logger.error(f"Error getting issue: {e}")
+            logger.error(f"Error getting issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -519,7 +521,7 @@ class GitLab:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="update")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="update"), Tag(key="effect", value="write")],
     )
     def update_issue(
         self,
@@ -544,7 +546,7 @@ class GitLab:
             )
             return self._handle_response(response, "Issue updated successfully")
         except Exception as e:
-            logger.error(f"Error updating issue: {e}")
+            logger.error(f"Error updating issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -563,7 +565,7 @@ class GitLab:
                 description="The internal ID of the issue (required)",
             ),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_issue(self, project_id: str, issue_iid: int) -> Tuple[bool, str]:
         """Delete an issue from a GitLab project."""
@@ -573,7 +575,7 @@ class GitLab:
             )
             return self._handle_response(response, "Issue deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting issue: {e}")
+            logger.error(f"Error deleting issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -620,7 +622,7 @@ class GitLab:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="create")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="create"), Tag(key="effect", value="write")],
     )
     def create_merge_request(
         self,
@@ -647,7 +649,7 @@ class GitLab:
             )
             return self._handle_response(response, "Merge request created successfully")
         except Exception as e:
-            logger.error(f"Error creating merge request: {e}")
+            logger.error(f"Error creating merge request: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -666,7 +668,7 @@ class GitLab:
                 description="The internal ID of the merge request (required)",
             ),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_merge_request(self, project_id: str, merge_request_iid: int) -> Tuple[bool, str]:
         """Get details of a specific merge request from a GitLab project."""
@@ -676,7 +678,7 @@ class GitLab:
             )
             return self._handle_response(response, "Merge request fetched successfully")
         except Exception as e:
-            logger.error(f"Error getting merge request: {e}")
+            logger.error(f"Error getting merge request: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -707,7 +709,7 @@ class GitLab:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="update")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="update"), Tag(key="effect", value="write")],
     )
     def merge_merge_request(
         self,
@@ -728,7 +730,7 @@ class GitLab:
             )
             return self._handle_response(response, "Merge request merged successfully")
         except Exception as e:
-            logger.error(f"Error merging merge request: {e}")
+            logger.error(f"Error merging merge request: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -742,7 +744,7 @@ class GitLab:
                 description="The search query string (required)",
             ),
         ],
-        tags=[Tag(key="category", value="development"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="development"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def search_projects(self, query: str) -> Tuple[bool, str]:
         """Search for projects in GitLab."""
@@ -753,5 +755,5 @@ class GitLab:
             )
             return self._handle_response(response, "Project search completed successfully")
         except Exception as e:
-            logger.error(f"Error searching projects: {e}")
+            logger.error(f"Error searching projects: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

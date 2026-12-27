@@ -16,8 +16,11 @@ vi.mock('@/lib/store/user-store', () => ({
 }));
 
 const addToast = vi.hoisted(() => vi.fn());
+const toast = vi.hoisted(() => ({ error: vi.fn(), update: vi.fn() }));
 vi.mock('@/lib/store/toast-store', () => ({
   useToastStore: (selector: (s: { addToast: typeof addToast }) => unknown) => selector({ addToast }),
+  toast,
+  isToastActive: () => false,
 }));
 
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => <div>loading</div> }));
@@ -33,6 +36,7 @@ const api = vi.hoisted(() => ({
 vi.mock('../api', () => ({ SmtpApi: api }));
 
 import MailPage from '../page';
+import { refusal } from '../../__tests__/refusal';
 
 const STORED = { host: 'smtp.example.test', port: 587, fromEmail: 'noreply@example.test' };
 
@@ -53,6 +57,18 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+describe('Mail page: settings that cannot be read', () => {
+  it('says so instead of "Not configured", and loads them on "Try again"', async () => {
+    api.getSmtpConfig.mockRejectedValueOnce(refusal(500, 'Down'));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+
+    expect(await screen.findByRole('switch', { name: 'Send email' })).toBeTruthy();
+    expect(screen.queryByText('Not configured')).toBeNull();
+  });
 });
 
 describe('Mail page: turning email off and deleting the settings', () => {
@@ -107,6 +123,21 @@ describe('Mail page: turning email off and deleting the settings', () => {
     expect(api.getSmtpConfig).toHaveBeenCalledTimes(2);
   });
 
+  it('says why turning email off was refused', async () => {
+    api.setSmtpEnabled.mockRejectedValue(refusal(403, 'Email is managed by your platform admin'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('switch', { name: 'Send email' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Turn off email?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn off' }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("Couldn't update the SMTP settings. Try again.", {
+        description: 'Email is managed by your platform admin. Reference: req-e9e',
+        showCloseButton: true,
+      }),
+    );
+  });
+
   it('shows what is stored when deleting fails', async () => {
     api.deleteSmtpConfig.mockRejectedValue(new Error('mail service reload failed'));
     renderPage();
@@ -136,5 +167,35 @@ describe('Mail page: turning email off and deleting the settings', () => {
     expect(await screen.findByText('Configured')).toBeTruthy();
     expect(screen.queryByRole('switch', { name: 'Send email' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Delete SMTP settings' })).toBeNull();
+  });
+});
+
+describe('mail that sign-in still needs', () => {
+  const said = 'Emailed codes are the only way to sign in. Add another sign-in method that is set up, then try again.';
+  const needed = () => Object.assign(refusal(400, said), { reasonCode: 'sign_in_needs_mail' });
+  const shown = () =>
+    waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Add another way to sign in first', {
+        description: expect.stringContaining(said),
+        showCloseButton: true,
+      }),
+    );
+
+  it('refused to turn off: the title says what to do first, not to try again', async () => {
+    api.setSmtpEnabled.mockRejectedValue(needed());
+    renderPage();
+    fireEvent.click(await screen.findByRole('switch', { name: 'Send email' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Turn off email?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn off' }));
+    await shown();
+  });
+
+  it('refused to delete: the same title', async () => {
+    api.deleteSmtpConfig.mockRejectedValue(needed());
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete SMTP settings' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete SMTP settings?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await shown();
   });
 });

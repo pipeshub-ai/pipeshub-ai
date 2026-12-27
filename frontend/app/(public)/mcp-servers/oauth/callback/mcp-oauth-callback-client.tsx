@@ -6,7 +6,7 @@ import { Box, Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
-import { isProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { failOnSessionEnd } from '@/lib/api/session-cache';
 import { integrationHandoffLink, type DesktopIntegrationFamily } from '@/lib/auth/desktop-oauth';
 import DesktopHandoffNotice from '@/app/(public)/auth/desktop-handoff-notice';
@@ -14,12 +14,6 @@ import {
   postMcpOAuthErrorToOpener,
   postMcpOAuthSuccessToOpener,
 } from '@/app/(main)/workspace/mcp-servers/oauth/mcp-oauth-window-messages';
-
-function userFacingCallbackError(e: unknown, fallback: string): string {
-  if (isProcessedError(e)) return e.message;
-  if (e instanceof Error && e.message.trim()) return e.message;
-  return fallback;
-}
 
 type CallbackStatus = 'processing' | 'success' | 'error';
 
@@ -109,7 +103,7 @@ export function McpOAuthCallbackClient({
           closeWindow();
         }, 900);
       } catch (e) {
-        const detail = userFacingCallbackError(e, t('workspace.mcpServers.oauth.retryHint'));
+        const detail = getUserFacingErrorMessage(e, t('workspace.mcpServers.oauth.retryHint'));
         setStatus('error');
         setError(detail);
         postMcpOAuthErrorToOpener(detail);
@@ -148,7 +142,7 @@ export function McpOAuthCallbackClient({
             <Text as="p" size="4" weight="medium" style={{ margin: 0, color: 'var(--gray-12)', letterSpacing: '-0.04px', lineHeight: '26px' }}>
               {t('workspace.mcpServers.oauth.completingTitle')}
             </Text>
-            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-10)', lineHeight: '24px', maxWidth: 432 }}>
+            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-11)', lineHeight: '24px', maxWidth: 432 }}>
               {t('workspace.mcpServers.oauth.processingHint')}
             </Text>
           </Flex>
@@ -175,7 +169,7 @@ export function McpOAuthCallbackClient({
             <Text as="p" size="4" weight="medium" style={{ margin: 0, color: 'var(--accent-11)', letterSpacing: '-0.04px', lineHeight: '26px' }}>
               {t('workspace.mcpServers.oauth.successTitle')}
             </Text>
-            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-10)', lineHeight: '24px' }}>
+            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-11)', lineHeight: '24px' }}>
               {message}
             </Text>
           </Flex>
@@ -199,10 +193,10 @@ export function McpOAuthCallbackClient({
             <MaterialIcon name="error_outline" size={21} color="var(--red-11)" />
           </Box>
           <Flex direction="column" align="center" gap="1">
-            <Text as="p" size="4" weight="medium" style={{ margin: 0, color: 'var(--red-10)', letterSpacing: '-0.04px', lineHeight: '26px' }}>
+            <Text as="p" size="4" weight="medium" style={{ margin: 0, color: 'var(--red-11)', letterSpacing: '-0.04px', lineHeight: '26px' }}>
               {t('workspace.mcpServers.oauth.failedTitle')}
             </Text>
-            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-10)', lineHeight: '24px', wordBreak: 'break-word' }}>
+            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-11)', lineHeight: '24px', wordBreak: 'break-word' }}>
               {error}
             </Text>
           </Flex>

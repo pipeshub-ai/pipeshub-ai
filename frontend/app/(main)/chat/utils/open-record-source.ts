@@ -4,6 +4,8 @@ import { KnowledgeBaseApi } from '@/knowledge-base/api';
 import type { RecordDetailsResponse } from '@/knowledge-base/types';
 import { isLocalFsConnectorType } from '@/app/(main)/workspace/connectors/utils/local-fs-helpers';
 import { withCurrentOrgId } from '@/lib/navigation';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 
 interface ElectronLocalFsOpenPayload {
   connectorId: string;
@@ -51,9 +53,14 @@ function getElectronApi(): ElectronApi | undefined {
   return (globalThis as unknown as { electronAPI?: ElectronApi }).electronAPI;
 }
 
+/** The record's own link when it may be opened: http(s) or a path in this app, and not hidden. */
+function recordWebUrl(input: OpenRecordSourceInput): string | undefined {
+  return input.hideWeburl ? undefined : safeRecordUrl(input.webUrl);
+}
+
 function getDefaultFallbackUrl(input: OpenRecordSourceInput): string {
-  const webUrl = input.webUrl?.trim();
-  if (webUrl && !input.hideWeburl) return webUrl;
+  const webUrl = recordWebUrl(input);
+  if (webUrl) return webUrl;
   return `/record/${encodeURIComponent(input.recordId)}/`;
 }
 
@@ -91,9 +98,10 @@ export async function openRecordSource(
   const fallbackUrl = getDefaultFallbackUrl(input);
 
   if (!isLocalFsConnectorType(input.connector ?? '')) {
-    if (input.webUrl && !input.hideWeburl) {
-      openFallbackUrl(input.webUrl, deps, electronApi);
-      return { opened: 'web', url: input.webUrl };
+    const webUrl = recordWebUrl(input);
+    if (webUrl) {
+      openFallbackUrl(webUrl, deps, electronApi);
+      return { opened: 'web', url: webUrl };
     }
     return { opened: 'none', error: 'Source URL is unavailable.' };
   }
@@ -127,7 +135,7 @@ export async function openRecordSource(
       nativeError = 'Local source path is unavailable.';
     }
   } catch (error) {
-    nativeError = error instanceof Error ? error.message : 'Could not load record details.';
+    nativeError = getUserFacingErrorMessage(error, 'Could not load record details.');
   }
 
   openFallbackUrl(fallbackUrl, deps, electronApi);

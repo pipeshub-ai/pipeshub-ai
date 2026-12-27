@@ -63,11 +63,16 @@ export function importProjectDocs(docs: NeutralDoc[]): {
       archived_by: idText(d.archivedBy),
       is_deleted: d.isDeleted ?? false,
       deleted_by: idText(d.deletedBy),
+      deleted_at:
+        typeof d.deletedAt === 'number'
+          ? new Date(d.deletedAt).toISOString()
+          : null,
       last_activity_at:
         typeof d.lastActivityAt === 'number'
           ? new Date(d.lastActivityAt).toISOString()
           : d.createdAt,
       metadata: d.metadata ?? null,
+      access_mark: str(d.accessMark),
       version: typeof d.__v === 'number' ? d.__v : 0,
       created_at: d.createdAt,
       updated_at: d.updatedAt ?? d.createdAt,

@@ -1,6 +1,6 @@
 import { expect } from 'chai'
-import { readFileSync } from 'fs'
-import { resolve } from 'path'
+import { readFileSync, readdirSync } from 'fs'
+import { relative, resolve } from 'path'
 import {
   validateScopes,
   getScopesGroupedByCategoryForRole,
@@ -10,11 +10,13 @@ import {
   OAuthScopes,
   ScopeCategories,
   DefaultMcpScopes,
+  McpScopesVersions,
   AgentMcpScopes,
   McpToolScopes,
   mcpDiscoveryScopes,
   AdminOnlyScopes,
   getAllowedScopeNamesForRole,
+  RetiredTokenScopes,
 } from '../../../../src/modules/oauth_provider/config/scopes.config'
 import { OAuthScopeNames } from '../../../../src/libs/enums/oauth-scopes.enum'
 
@@ -25,10 +27,13 @@ describe('oauth_provider/config/scopes.config - coverage', () => {
     expect(result.invalid).to.include('not-a-real-scope')
   })
 
-  // pipeshub_directory lists groups through GET /userGroups, which requires
-  // usergroup:read; without it in MCP_SCOPES that call always returns 403.
-  it('DefaultMcpScopes covers group listing and grants nothing admin-only', () => {
+  // No /mcp tool lists user groups, so discovery does not ask for
+  // usergroup:read. The cap keeps it, so a client registered with it is not
+  // refused when it asks again, and its tokens keep working.
+  it('DefaultMcpScopes keeps usergroup:read and grants nothing admin-only, though discovery leaves it out', () => {
     expect(DefaultMcpScopes).to.include('usergroup:read')
+    expect(McpToolScopes).to.not.include('usergroup:read')
+    expect(mcpDiscoveryScopes(DefaultMcpScopes)).to.not.include('usergroup:read')
     expect(DefaultMcpScopes.filter((s) => AdminOnlyScopes.has(s))).to.deep.equal([])
     expect(DefaultMcpScopes.every((s) => isValidScope(s))).to.be.true
   })
@@ -95,6 +100,15 @@ describe('oauth_provider/config/scopes.config - coverage', () => {
     expect(compose.split('\n').filter((l) => l.includes('MCP_SCOPES=')).join('')).to.not.contain('code:write')
   })
 
+  // Opt-in for the presets, but not admin-only: a pushed repository becomes the pusher's own personal connector, which a
+  // member's session can already create, and the device login app (one for every user, cut to what a member may hold)
+  // would lose code:write for everyone, admins included, if it were admin-only.
+  it('code:write is a scope a member may register on an app and the device login app may carry', () => {
+    expect(AdminOnlyScopes.has('code:write')).to.equal(false)
+    expect(getAllowedScopeNamesForRole(false)).to.include('code:write')
+    expect(getAllowedScopeNamesForRole(true)).to.include('code:write')
+  })
+
   // MCP clients request every scope discovery lists, so it lists only what
   // the /mcp tools use, never more than MCP_SCOPES allows.
   it('mcpDiscoveryScopes keeps the MCP_SCOPES the tools use, in order', () => {
@@ -112,12 +126,15 @@ describe('oauth_provider/config/scopes.config - coverage', () => {
     for (const list of [stock, DefaultMcpScopes]) {
       expect(mcpDiscoveryScopes(list)).to.have.members([...McpToolScopes])
     }
-    // Project scopes cap personal access tokens and OAuth apps; no MCP tool calls a project route.
+    // Project scopes cap personal access tokens and OAuth apps; no MCP tool calls a project route, or lists user groups.
     expect(stock.filter((s) => !mcpDiscoveryScopes(stock).includes(s))).to.have.members([
       'openid',
       'profile',
       'email',
+      'semantic:read',
       'conversation:write',
+      'conversation:read',
+      'usergroup:read',
       'project:read',
       'project:write',
       'project:delete',
@@ -135,7 +152,7 @@ describe('oauth_provider/config/scopes.config - coverage', () => {
   it('getAllScopesGroupedByCategory returns every category bucket', () => {
     const grouped = getAllScopesGroupedByCategory()
     expect(Object.keys(grouped).length).to.be.greaterThan(5)
-    expect(grouped.Identity.some((s) => s.name === 'openid')).to.be.true
+    expect(grouped.Identity!.some((s) => s.name === 'openid')).to.be.true
   })
 
   it('isValidScope and getScopeDefinition', () => {
@@ -146,9 +163,17 @@ describe('oauth_provider/config/scopes.config - coverage', () => {
 
   // requireScopes checks OAuthScopeNames, but an OAuth app can only be granted
   // what OAuthScopes lists, so a scope missing here locks every app out of its routes.
+  // A retired scope is left out on purpose: its routes take an interactive session.
   it('every scope a route can require can be granted to an OAuth app', () => {
-    const missing = Object.values(OAuthScopeNames).filter((name) => !(name in OAuthScopes))
+    const missing = Object.values(OAuthScopeNames).filter(
+      (name) => !(name in OAuthScopes) && !RetiredTokenScopes.has(name),
+    )
     expect(missing).to.deep.equal([])
+  })
+
+  it('config:write is retired: not grantable, and no other scope is', () => {
+    expect([...RetiredTokenScopes]).to.deep.equal(['config:write'])
+    expect('config:write' in OAuthScopes).to.equal(false)
   })
 
   // Scopes are grouped by walking ScopeCategories, so one outside it never
@@ -158,5 +183,47 @@ describe('oauth_provider/config/scopes.config - coverage', () => {
       .filter((scope) => !ScopeCategories.includes(scope.category))
       .map((scope) => scope.name)
     expect(unlisted).to.deep.equal([])
+  })
+})
+
+// The stock MCP_SCOPES must be one list everywhere it ships, and must hold the read scope the
+// conversation routes require, or a token minted on a stock install gets 403 on listing its own chats.
+describe('stock MCP_SCOPES', () => {
+  const root = resolve(process.cwd(), '../../..')
+  const shipped = (path: string): string[] => {
+    const line = readFileSync(resolve(root, path), 'utf8').split('\n').find((l) => /MCP_SCOPES[=:]/.test(l) && l.includes('openid')) ?? ''
+    return (line.match(/openid[^\s}'"]*/)?.[0] ?? '').split(',')
+  }
+  // Every file under deployment/ that carries a shipped list, found by content so a new Compose file is covered without an edit here.
+  const composeDir = resolve(root, 'deployment/docker-compose')
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(resolve(dir, e.name)) : [resolve(dir, e.name)]))
+  const sources = [
+    'backend/env.template',
+    ...walk(composeDir).filter((f) => /MCP_SCOPES[=:]/.test(readFileSync(f, 'utf8'))).map((f) => relative(root, f)),
+  ]
+  it('finds every copy: the two env templates and every Compose file that sets MCP_SCOPES', () => {
+    expect(sources.length).to.be.at.least(11)
+    expect(sources).to.include('deployment/docker-compose/env.template')
+  })
+  it('every env template sets the current MCP_SCOPES_VERSION and every Compose file passes it through', () => {
+    const current = Math.max(...Object.keys(McpScopesVersions).map(Number))
+    expect([...McpScopesVersions[current]!]).to.deep.equal([...DefaultMcpScopes])
+    for (const s of sources) {
+      const text = readFileSync(resolve(root, s), 'utf8')
+      if (s.endsWith('env.template')) expect(text, s).to.match(new RegExp(`^MCP_SCOPES_VERSION=${current}$`, 'm'))
+      else expect(text, s).to.include('MCP_SCOPES_VERSION=${MCP_SCOPES_VERSION:-}')
+    }
+  })
+
+  it('is the same list in every env template and Compose file, and is the code default', () => {
+    expect([...DefaultMcpScopes]).to.deep.equal(shipped(sources[0]!))
+    for (const s of sources) expect(shipped(s), s).to.deep.equal([...DefaultMcpScopes])
+  })
+  it('holds conversation:read, and tells the operator that raising it does not widen issued tokens', () => {
+    expect(shipped(sources[0]!)).to.include('conversation:read')
+    for (const f of ['backend/env.template', 'deployment/docker-compose/env.template']) {
+      expect(readFileSync(resolve(root, f), 'utf8')).to.match(/does not widen tokens already issued/)
+    }
   })
 })

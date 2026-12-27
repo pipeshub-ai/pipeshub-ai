@@ -22,6 +22,12 @@ HIERARCHY_RELATIONS = ("PARENT_CHILD", "ATTACHMENT")
 ORG_ID = "org"  # the reserved id of the world's Organization node in grants
 
 
+def opens_every_record(model: object, access_limit: object, app_type: object) -> bool:
+    """R12 as the oracle reads it: an app that opens every record of it, by its APP_LEVEL model or as a KB. Limited to its creator
+    it opens nothing by the model, whatever is still stored. The one spelling of the rule beside the oracle's own."""
+    return (model == "APP_LEVEL" and access_limit != "CREATOR") or app_type == "KB"
+
+
 @dataclass(frozen=True)
 class Principal:
     """Something that can hold a grant or be a member: a user, group, role or team."""
@@ -31,6 +37,8 @@ class Principal:
     org_member: bool = True  # users only: a BELONGS_TO edge to the organization
     active: bool = True  # users only: User.isActive; the access check does not read it
     deleted: bool = False  # groups only: Group.isDeleted; the access check does not read it
+    org: str | None = None  # users only: label of a foreign org their own orgId field names; None: the world's org; "": a blank orgId
+    member_of: tuple[str, ...] = ()  # users only: labels of foreign orgs they hold a membership edge (BELONGS_TO, ORGANIZATION) to
 
 
 @dataclass(frozen=True)
@@ -56,7 +64,11 @@ class Node:
     placeholder: bool = False
     active: bool = True  # apps only: App.isActive; the gate does not read it
     hide_children: bool = False  # groups only: hideChildren; a display flag, not read for access
+    access_only: bool = False  # groups only: accessOnly; never a listing row, its children are listed under their other parents
     model: str | None = None  # permissionModel: APP_LEVEL, RECORD_GROUP_LEVEL
+    access_limit: str | None = None  # apps only: accessLimit (CREATOR, ORG); None means absent
+    access_limit_null: bool = False  # apps only: accessLimit stored as null, as ArangoDB stores a cleared limit
+    created_by: str | None = None  # apps only: the creator, a user of this world; stored as its userId
     app_type: str = "DRIVE"  # apps only; KB opens everything
     origin: str | None = "CONNECTOR"  # records only; None means absent
     vrid: str | None = None  # virtual record id (records)
@@ -66,6 +78,11 @@ class Node:
     # The combining rule a projector should stamp this node with: "container" when its access equals its record
     # group's, else its own rule ("intersection", "override", "union"). Documentation for tests, not read by the oracle.
     stamp: str | None = None
+
+    @property
+    def opens(self) -> bool:
+        """An app that opens every record of it."""
+        return self.kind == "app" and opens_every_record(self.model, self.access_limit, self.app_type)
 
 
 @dataclass(frozen=True)
@@ -176,6 +193,10 @@ class WorldBuilder:
 
     def _edit(self, node_id: str, **changes: object) -> None:
         self._nodes[node_id] = replace(self._nodes[node_id], **changes)
+
+    def edit(self, node_id: str, **changes: object) -> None:
+        """Change fields of a node already added (an app's access limit, say)."""
+        self._edit(node_id, **changes)
 
     def parent(self, parent: str, child: str, rel: str = "PARENT_CHILD") -> None:
         self._edit(child, parents=(*self._nodes[child].parents, Parent(parent, rel)))

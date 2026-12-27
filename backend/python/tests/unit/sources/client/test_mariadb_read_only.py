@@ -1,6 +1,7 @@
 """MariaDBClient: read-only bounded queries, TLS with a CA bundle, vetted hosts."""
 
 import asyncio
+import fnmatch
 import ipaddress
 import os
 import stat
@@ -15,10 +16,11 @@ from app.sources.client.mariadb.mariadb import (
     NoResultSetError,
     QueryTimeoutError,
 )
+from app.utils.temp_sweep import MARKER_SUFFIX, SWEEP_PATTERNS
 from app.utils.url_fetcher import HostCheckError
 
 # Keywords the binary driver accepts (checked against mariadb.connect in 2.0.0rc2-c).
-DRIVER_KEYWORDS = {"host", "port", "user", "password", "database", "unix_socket", "connect_timeout",
+DRIVER_KEYWORDS = {"local_infile", "host", "port", "user", "password", "database", "unix_socket", "connect_timeout",
                    "read_timeout", "write_timeout", "ssl", "ssl_ca", "ssl_verify_cert"}
 CA = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
 
@@ -62,8 +64,10 @@ class FakeConn:
         self.closed = False
         self.kwargs: dict = {}
         self.params: list = []
+        self.buffered: bool | None = None
 
     def cursor(self, **kwargs) -> "FakeCursor":
+        self.buffered = kwargs.get("buffered")
         return FakeCursor(self)
 
     def rollback(self) -> None:
@@ -112,6 +116,7 @@ class TestReadOnlyQuery:
         with vetted("203.0.113.7"), patch.object(client_module, "mariadb", driver):
             _, rows, truncated = await client.execute_read_only_query("SELECT a FROM t", 30, max_rows=3)
         assert rows == [(0,), (1,), (2,)] and truncated
+        assert conn.buffered is False, "the rest of a large result is not loaded"
 
     async def test_a_statement_without_rows_is_refused_and_rolled_back(self) -> None:
         conn = FakeConn("DO 1", returns_rows=False)
@@ -222,8 +227,10 @@ class TestConnect:
         path = kwargs["ssl_ca"]
         assert open(path).read().startswith("-----BEGIN CERTIFICATE-----")
         assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        assert any(fnmatch.fnmatchcase(os.path.basename(path), p) for p in SWEEP_PATTERNS)
+        assert os.path.exists(path + MARKER_SUFFIX)  # a live client keeps its credential from the temp sweep
         await client.close()
-        assert not os.path.exists(path)
+        assert not os.path.exists(path) and not os.path.exists(path + MARKER_SUFFIX)
 
     async def test_a_wrong_password_surfaces_instead_of_hanging_in_the_pool(self) -> None:
         driver = MagicMock()

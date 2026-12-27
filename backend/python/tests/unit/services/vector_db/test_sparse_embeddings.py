@@ -84,6 +84,30 @@ async def test_embed_documents_batches_in_one_call():
 
 
 @pytest.mark.asyncio
+async def test_embed_documents_runs_on_the_executor_it_is_given() -> None:
+    """A caller with many batches in flight (indexing) bounds their threads; the others (entity index) keep the
+    loop's default executor."""
+    import concurrent.futures
+    import threading
+
+    seen: list[str] = []
+    fake_model = MagicMock()
+    fake_model.embed.side_effect = lambda texts: seen.append(threading.current_thread().name) or iter(
+        [_make_raw_sparse() for _ in texts]
+    )
+    embedder = SparseEmbedder()
+    embedder._model = fake_model
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="given") as given:
+        given_result = await embedder.embed_documents(["a", "b"], executor=given)
+    default_result = await embedder.embed_documents(["a"])
+
+    assert len(given_result) == 2 and len(default_result) == 1
+    assert seen[0].startswith("given")
+    assert not seen[1].startswith("given")
+
+
+@pytest.mark.asyncio
 async def test_lazy_init_thread_safe():
     """Concurrent embed_query calls must initialise the model exactly once."""
     build_call_count = 0
@@ -184,6 +208,31 @@ def test_build_model_does_not_download_when_explicitly_offline(monkeypatch) -> N
     assert calls == [True]
 
 
+@pytest.mark.parametrize("value", [" true", "true ", "1 ", " yes"])
+def test_build_model_downloads_when_hf_hub_offline_is_whitespace_padded(monkeypatch, value) -> None:
+    """huggingface_hub does not strip HF_HUB_OFFLINE, so a padded value means online."""
+    import sys
+
+    calls: list[bool] = []
+    monkeypatch.setenv("HF_HUB_OFFLINE", value)
+    with patch.dict(sys.modules, {"fastembed": _fake_fastembed(calls, cached=False)}):
+        model = SparseEmbedder()._build_model()
+    assert calls == [True, False]
+    assert model.model_name == "Qdrant/bm25"
+
+
+@pytest.mark.parametrize("value", ["on", "ON", "True", "YES"])
+def test_build_model_does_not_download_for_every_value_hf_hub_treats_as_offline(monkeypatch, value) -> None:
+    import sys
+
+    calls: list[bool] = []
+    monkeypatch.setenv("HF_HUB_OFFLINE", value)
+    with patch.dict(sys.modules, {"fastembed": _fake_fastembed(calls, cached=False)}):
+        with pytest.raises(RuntimeError, match="not in cache"):
+            SparseEmbedder()._build_model()
+    assert calls == [True]
+
+
 def test_build_model_leaves_hf_hub_offline_alone(monkeypatch) -> None:
     # huggingface_hub reads HF_HUB_OFFLINE once, at import, so the old runtime toggle did nothing.
     import os
@@ -238,3 +287,22 @@ async def test_no_langchain_fallback_fastembed_only():
     doc_results = await embedder.embed_documents(["a", "b"])
     assert len(doc_results) == 2
     fake_model.embed.assert_called_once_with(["a", "b"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "normalised"), [("cpu", True), ("gpu_small", True), ("cloud", False), ("", False)])
+async def test_bm25_gets_nfc_text_in_a_private_mode_only(monkeypatch, mode: str, normalised: bool) -> None:
+    """U+095B reaches BM25 as ज + nukta in a Private mode; cloud keeps the text its stored vectors were built from."""
+    monkeypatch.setenv("PIPESHUB_AI_MODE", mode)
+    fake_model = MagicMock()
+    fake_model.query_embed.return_value = iter([_make_raw_sparse()])
+    fake_model.embed.return_value = iter([_make_raw_sparse(), _make_raw_sparse()])
+    embedder = SparseEmbedder()
+    embedder._model = fake_model
+
+    await embedder.embed_query("ज़रूरी")
+    await embedder.embed_documents(["ज़रूरी सूचना", "plain"])
+
+    word = "ज़रूरी" if normalised else "ज़रूरी"
+    assert fake_model.query_embed.call_args.args[0] == word
+    assert list(fake_model.embed.call_args.args[0]) == [f"{word} सूचना", "plain"]

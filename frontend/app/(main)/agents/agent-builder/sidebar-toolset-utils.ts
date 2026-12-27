@@ -65,7 +65,19 @@ export function findMergeTargetToolsetNode(
   );
 }
 
-export function buildToolsetDragPayload(ts: BuilderSidebarToolset): Record<string, string> {
+/**
+ * The tools a whole-toolset drop adds. On a service account agent the tools that list people (`enumerate`) are
+ * left out: everyone who uses the agent would see those lists as its connected account, so an admin adds each one
+ * on purpose (a single-tool drop).
+ */
+export function toolsetDropSelection(ts: BuilderSidebarToolset, serviceAccount: boolean): string[] {
+  return ts.tools.filter((t) => !(serviceAccount && t.people === 'enumerate')).map((t) => t.name);
+}
+
+export function buildToolsetDragPayload(
+  ts: BuilderSidebarToolset,
+  options: { serviceAccount?: boolean } = {}
+): Record<string, string> {
   const toolsetName = ts.toolsetType || ts.name;
   /** Node `type` prefix is the logical toolset name; `instanceId` in payload distinguishes instances for merge-on-drop. */
   const reactFlowType = `toolset-${toolsetName}`.toLowerCase().replace(/\s+/g, '');
@@ -77,7 +89,7 @@ export function buildToolsetDragPayload(ts: BuilderSidebarToolset): Record<strin
     toolsetType: toolsetName,
     toolsetName,
     displayName: ts.displayName,
-    selectedTools: JSON.stringify(ts.tools.map((t) => t.name)),
+    selectedTools: JSON.stringify(toolsetDropSelection(ts, options.serviceAccount === true)),
     allTools: JSON.stringify(
       ts.tools.map((t) => ({
         toolName: t.name,
@@ -144,4 +156,20 @@ export function getToolsetSidebarStatus(ts: BuilderSidebarToolset): ToolsetSideb
   if (ts.isConfigured && ts.isAuthenticated) return 'authenticated';
   if (ts.isConfigured && !ts.isAuthenticated) return 'needs_authentication';
   return undefined;
+}
+
+/**
+ * Whether a toolset may not join the canvas because its type is already there.
+ * With instance-scoped tool ids (P2.2, `instanceScoped`) another instance of
+ * the type is its own toolset; only a toolset without an instance keeps the
+ * one-per-type rule (the server keys those by type).
+ */
+export function isToolsetTypeConflict(
+  activeTypeKeys: Set<string>,
+  toolsetName: string,
+  instanceIdRaw: string | undefined,
+  instanceScoped: boolean
+): boolean {
+  if (!activeTypeKeys.has(normalizeToolsetTypeKey(toolsetName))) return false;
+  return !(instanceScoped && Boolean(instanceIdRaw?.trim()));
 }

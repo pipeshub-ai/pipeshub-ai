@@ -1,6 +1,9 @@
 'use client';
 
 import { useCallback, useRef, useState } from 'react';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
+import { i18n } from '@/lib/i18n';
 import { AIModelsApi } from '../api';
 import type { DiscoveredModel } from '../types';
 
@@ -13,6 +16,11 @@ export function canFetchModels(
     if (savedFields.has(name)) return true;
     return String(values[name] ?? '').trim() !== '';
   });
+}
+
+/** The sentence the model hint shows when there is no reason a reader can use. */
+function discoveryFailedText(): string {
+  return i18n.t('errorToast.somethingWentWrongDescription');
 }
 
 export function useModelDiscovery() {
@@ -52,12 +60,13 @@ export function useModelDiscovery() {
       setWarnings(result.warnings ?? []);
       setFetched(true);
       if (result.errorCode || result.success === false) {
-        setError(result.message || result.errorCode || 'discovery_failed');
+        // The server's reason, never its bare code (`auth_error`), and never
+        // technical text (an exception the server passed on as the message).
+        setError(getUserFacingErrorMessage({ message: result.message }, discoveryFailedText()));
       }
     } catch (err: unknown) {
-      if (controller.signal.aborted) return;
-      const message = err instanceof Error ? err.message : 'discovery_failed';
-      setError(message);
+      if (controller.signal.aborted || isUntoldFailure(err)) return;
+      setError(describeFailure(err, discoveryFailedText()));
       setModels([]);
     } finally {
       if (abortRef.current === controller) setLoading(false);

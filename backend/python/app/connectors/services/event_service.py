@@ -1,12 +1,15 @@
 """Generic Event Service for handling connector-specific events"""
 
 import asyncio
+import contextlib
+import hashlib
 import logging
 import os
 import time
 from collections import OrderedDict
 from collections.abc import Coroutine
-from typing import Any, cast
+from typing import Any, Protocol, cast
+from uuid import uuid4
 
 from dependency_injector import providers
 
@@ -20,15 +23,35 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
+    connector_sync_lock,
     dispose_connector,
+    init_connector,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    priority_reindex,
+    unless_synced_since,
+)
+from app.connectors.core.base.data_processor.storage_cleanup import (
+    StorageCleanupHelper,
+)
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.factory.connector_factory import ConnectorFactory
-from app.connectors.sources.local_repo.cleanup import remove_mirror
-from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME
-from app.connectors.core.sync.sync_dispatcher import SyncSpec
+from app.connectors.core.registry.filters import read_saved_filters
+from app.connectors.core.registry.folder_id_scope import remove_contents_first
+from app.connectors.core.sync.resume_claim import (
+    LIVE_RUN,
+    QueueResult,
+    begin_licence,
+    queue_behind_run,
+    redeem_licence,
+    release_licence,
+)
+from app.connectors.core.sync.run_context import (
+    permission_skip_scope,
+    reindex_withhold_scope,
+)
 from app.connectors.core.sync.sync_coordinator import (
     Admission,
     SyncCoordinator,
@@ -37,37 +60,68 @@ from app.connectors.core.sync.sync_coordinator import (
     get_coordinator,
     stop_wait_sec,
 )
+from app.connectors.core.sync.sync_dispatcher import SyncSpec
+from app.connectors.core.sync.sync_progress import SyncTrigger
 from app.connectors.core.sync.sync_runner import (
     drain_queued_syncs,
+    mark_if_stopped,
     resumes_interrupted_full_sync,
     run_sync_task,
 )
 from app.connectors.core.sync.task_manager import reindex_task_manager
-from app.connectors.core.base.data_processor.storage_cleanup import (
-    StorageCleanupHelper,
+from app.connectors.services.connector_intents import (
+    exists_in_any_org,
 )
+from app.connectors.services.conversation_redaction_intents import (
+    record_redaction_intent,
+    settle_after_delete,
+)
+from app.connectors.services.delete_notices import DeleteNotices, intent_fields
 from app.connectors.services.entity_cleanup_intents import record_pending_entity_cleanup
 from app.connectors.services.late_write_sweep import record_pending_late_write_sweep
+from app.connectors.services.paid_results_cleanup import connector_record_ids
+from app.connectors.services.reindex_force import forced_by_user, user_forced_intent_id
 from app.connectors.services.storage_release import (
+    clear_pending_storage_release,
+    read_pending_storage_release,
     record_pending_storage_release,
     release_connector_storage,
 )
 from app.connectors.services.vector_cleanup_events import (
     build_connector_cleanup_events,
+    build_gone_connector_cleanup_events,
     log_cleanup_publish_failure,
 )
+from app.connectors.sources.local_repo.cleanup import remove_mirror
+from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME
+from app.connectors.sources.localKB.handlers.delete_lease import (
+    finisher_holds,
+    hold_delete_lease,
+)
 from app.containers.connector import ConnectorAppContainer
-from app.core.org_context import spawn_detached
+from app.core.org_context import org_of, spawn_detached, spawn_in_request
 from app.edition_services import (
     get_data_entities_processor_cls,
     sync_executor_enabled,
 )
 from app.exceptions.non_retryable import NonRetryableError
-from app.models.entities import FileRecord
+from app.models.entities import FileRecord, Record
+from app.modules.indexing import refresh_intent
 from app.modules.pipeline.models import RETRYABLE_STAGES, HeadlineField, stage_state_rev
-from app.services.cache.invalidation_hooks import notify_principals_changed
+from app.services.cache.invalidation_hooks import (
+    notify_connector_deleted,
+    notify_principals_changed,
+)
+from app.services.graph_db.common.utils import (
+    NOBODYS_ORG,
+    held_by_another_org,
+    run_org_from_app_edge,
+    runs_for_org,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.graph_db.vector_membership_queries import can_use_membership_cleanup
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
+from app.utils import error_class
 from app.utils.logging_fields import log_event, log_fields
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -78,6 +132,14 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 def _stored_type(connector_doc: dict[str, Any] | None) -> str:
     """The instance's stored type as a registry name ("Google Drive" -> "googledrive"), or ""."""
     return ((connector_doc or {}).get("type") or "").replace(" ", "").lower()
+
+
+def _over_run(payload: dict[str, Any]) -> tuple[int, int] | None:
+    """The running row the event's publisher judged dead (``resumeOverRun``: its start and its last heartbeat), or None."""
+    raw = payload.get("resumeOverRun")
+    if isinstance(raw, (list, tuple)) and len(raw) == 2 and all(isinstance(v, int) and not isinstance(v, bool) for v in raw):
+        return (raw[0], raw[1])
+    return None
 
 
 def _message_timestamp_ms(payload: dict[str, Any]) -> int | None:
@@ -97,7 +159,7 @@ def _message_timestamp_ms(payload: dict[str, Any]) -> int | None:
 
 
 def _running_here(connector_id: str) -> bool:
-    """Is a sync for this connector running in *this* process?
+    """Is a sync for this connector running in *this* process, or a job that holds its sync lock (linking a new user)?
 
     Deliberately the local question, and deliberately synchronous: its callers
     are protecting an in-process object (a connector's HTTP sessions) from being
@@ -106,7 +168,9 @@ def _running_here(connector_id: str) -> bool:
     something they are not asking.
     """
     coordinator = get_coordinator()
-    return coordinator is not None and coordinator.is_running_here(connector_id)
+    return connector_sync_lock(connector_id).locked() or (
+        coordinator is not None and coordinator.is_running_here(connector_id)
+    )
 
 
 def _is_folder(record: object) -> bool:
@@ -114,6 +178,71 @@ def _is_folder(record: object) -> bool:
     return (isinstance(record, FileRecord) and record.is_file is False) or (
         getattr(record, "mime_type", None) in FOLDER_MIME_TYPES
     )
+
+
+def _checks_filters_on_reindex(connector: object) -> bool:
+    """Whether the connector's class says which stored records its sync filters leave out."""
+    check = getattr(type(connector), "records_outside_sync_filters", None)
+    return check is not None and check is not BaseConnector.records_outside_sync_filters
+
+
+async def _records_in_scope(
+    graph_provider: IGraphDBProvider,
+    connector: object,
+    connector_id: str,
+    records: list[Record],
+    logger: logging.Logger,
+) -> list[Record]:
+    """The records the connector's saved sync filters keep. Called before any status is reset; the records they leave
+    out are removed instead of reindexed, and the ones the connector cannot place are left as they are.
+
+    The filters are read for each batch, from the saved config and strictly: an instance in a process that has not
+    synced holds none, filters may be saved while a reindex runs, and a failed read stops the reindex rather than reading
+    as no filters. A connector that does not check its filters gets every record back, and nothing is read.
+    """
+    if not records or not _checks_filters_on_reindex(connector):
+        return records
+    # Begun before the classification, and each delete commits only while it holds: a sync started since may have
+    # moved a record back into scope.
+    async with unless_synced_since(graph_provider, connector_id) as stamp:
+        sync_filters, _ = await read_saved_filters(connector.config_service, connector_id, logger)
+        check = await connector.records_outside_sync_filters(records, sync_filters)
+        if check is None or not (check.outside or check.unsure):
+            return records
+        outside = [r for r in records if r.id in check.outside]
+        held_for_sync = 0
+        if outside and stamp.expected is None:
+            # A sync already running would refuse every delete: they are left for it.
+            held_for_sync = len(outside)
+            outside = []
+        if outside and (await read_saved_filters(connector.config_service, connector_id, logger))[0] != sync_filters:
+            # Saved again since they were classified: the save's own sync removes what the new filters leave out.
+            held_for_sync = len(outside)
+            outside = []
+        # The sync's removal deletes the same way: never a record with anything still stored under it, files first.
+        done = await remove_contents_first(
+            connector.data_entities_processor, connector_id, sorted(outside, key=_is_folder), logger,
+        )
+    failed = done.failed
+    if stamp.tripped:
+        # Every delete after the trip was refused, not failed: the sync that ran places those records.
+        held_for_sync += done.failed
+        failed = 0
+    kept = [r for r in records if r.id not in check.outside and r.id not in check.unsure]
+    log_event(
+        logger, "reindex.filters_applied", connector_id=connector_id, removed=done.removed,
+        kept_back=held_for_sync + done.kept_back, failed=failed,
+        unsure=sum(1 for r in records if r.id in check.unsure and r.id not in check.outside),
+    )
+    return kept
+
+
+class ReindexBatchesFailed(RuntimeError):
+    """A reindex visited every batch, but the connector failed on some of them: the run is reported as failed."""
+
+    def __init__(self, failed_batches: int) -> None:
+        super().__init__(f"the connector failed on {failed_batches} reindex batch(es)")
+        self.failed_batches = failed_batches
 
 
 def _reindexing_here(connector_id: str) -> bool:
@@ -205,6 +334,31 @@ _storage_release_tasks: set[asyncio.Task] = set()
 _LOCK_RELEASE_RETRIES = 4
 _LOCK_RELEASE_RETRY_DELAY = 0.1
 
+# How long after each other a connector left DELETING without an intent has one recorded (``_record_owed_delete``).
+_OWED_DELETE_RETRY_SECONDS = (5.0, 30.0, 120.0, 600.0, 1800.0)
+
+
+# The most record ids one reindex event may name (the file-type re-queue sends a page of them).
+MAX_REQUEUE_IDS = 500
+
+
+class ConnectorCacheMarks(Protocol):
+    """What a connector's on-disk cache lets the delete path undo: the marks a delete leaves for other processes
+    (a tombstone on a shared volume) that must not outlive a delete that was reverted. Implementations never raise
+    for a missing or unreachable cache."""
+
+    async def write_delete_marks(self, org_id: str, connector_id: str) -> None: ...
+
+    async def clear_delete_marks(self, org_id: str, connector_id: str) -> None: ...
+
+
+def _same_source_version(read: object, stored: object) -> bool:
+    """Whether ``stored`` is still the version of the record a batch read: only a connector's write changes these."""
+    return all(
+        getattr(read, field, None) == getattr(stored, field, None)
+        for field in ("version", "external_revision_id", "source_updated_at")
+    )
+
 
 class EventService:
     """Event service for handling connector-specific events"""
@@ -214,10 +368,36 @@ class EventService:
         logger: logging.Logger,
         app_container: ConnectorAppContainer,
         graph_provider: IGraphDBProvider,
+        cache_marks: ConnectorCacheMarks | None = None,
     ) -> None:
         self.logger = logger
         self.graph_provider = graph_provider
         self.app_container = app_container
+        self.cache_marks = cache_marks
+
+    async def _write_cache_marks(self, org_id: str, connector_id: str) -> None:
+        """Once a delete is accepted: a mark on the cache's volume that tells a fetch running on another replica to
+        stop. Best effort, never fails the delete: the app status says the same, only slower."""
+        if self.cache_marks is None:
+            return
+        try:
+            await self.cache_marks.write_delete_marks(org_id, connector_id)
+        except Exception as exc:
+            self.logger.warning(
+                f"Could not write the cache's delete marks for connector {connector_id}: {type(exc).__name__}"
+            )
+
+    async def _clear_cache_marks(self, org_id: str, connector_id: str) -> None:
+        """After a reverted delete: the connector lives, so a mark that says it is going away is removed. A cache that
+        cannot be reached never fails the revert; the sweeper removes a stale mark."""
+        if self.cache_marks is None:
+            return
+        try:
+            await self.cache_marks.clear_delete_marks(org_id, connector_id)
+        except Exception as exc:
+            self.logger.warning(
+                f"Could not clear the cache's delete marks for connector {connector_id}: {type(exc).__name__}"
+            )
 
     async def _update_app_status(
         self,
@@ -397,9 +577,20 @@ class EventService:
             connector_id, connector_cache_max(),
         )
 
-    def _resolve_org_id(self) -> str | None:
-        """Optional org id from request/event context"""
-        return None
+    async def _connector_for_org(self, connector_id: str, org_id: str) -> tuple[dict[str, Any] | None, bool | None]:
+        """The connector an event names, as stored (None: no such connector), and whether it is the event's org's to run.
+        The second is None when the store did not answer: the caller returns False and the event is delivered again. The
+        error itself is not raised: the consumer drops an event whose error it takes for final."""
+        try:
+            doc = await self.graph_provider.get_document(
+                document_key=connector_id,
+                collection=CollectionNames.APPS.value,
+                raise_on_error=True,
+            )
+            return doc, not doc or await runs_for_org(self.graph_provider, connector_id, doc, org_id)
+        except Exception as e:
+            error_class.log_failure(self.logger, "connector.event.read_failed", e, include_error_text=False, connector_id=connector_id)
+            return None, None
 
     def _build_data_store(self, org_id: str | None = None) -> GraphDataStore:
         """Build a graph data store"""
@@ -409,11 +600,14 @@ class EventService:
         """Config service for an event's org"""
         return self.app_container.config_service()
 
-    async def _ensure_connector(self, connector_name: str, connector_id: str) -> BaseConnector | None:
+    async def _ensure_connector(
+        self, connector_name: str, connector_id: str, *, sync_trigger: str | None = None
+    ) -> BaseConnector | None:
         """
         Get connector from memory, or auto-initialize it if missing.
         Handles the case where the init event was missed or the service restarted.
         Checks that the connector is active in the database before initializing.
+        ``sync_trigger`` is set when a sync needs it, so an init failure is recorded as that sync failing.
         """
         # Cacheable only where the cache can be invalidated. This process pops
         # the entry when credentials or filters change (see router); a process
@@ -437,7 +631,7 @@ class EventService:
             self.logger.warning(
                 f"{connector_name} connector {connector_id} not in memory — attempting auto-initialization"
             )
-            return await self._auto_initialize_connector(connector_name, connector_id)
+            return await self._auto_initialize_connector(connector_name, connector_id, sync_trigger=sync_trigger)
 
     async def get_or_init_connector(self, connector_name: str, connector_id: str) -> BaseConnector | None:
         """Live connector instance for HTTP callers, built from its app doc if missing."""
@@ -463,67 +657,67 @@ class EventService:
         return stored
 
     async def _auto_initialize_connector(
-        self, connector_name: str, connector_id: str
+        self, connector_name: str, connector_id: str, *, sync_trigger: str | None = None
     ) -> BaseConnector | None:
-        """Build and store a connector. Caller must hold ``connector_init_lock``."""
+        """Build and store a connector. Caller must hold ``connector_init_lock``.
+
+        None when the app doc is missing or inactive, or the factory builds nothing; a failure to build raises.
+        """
         cacheable = not sync_executor_enabled()
-        try:
-            connector_doc = await self.graph_provider.get_document(
-                document_key=connector_id,
-                collection=CollectionNames.APPS.value,
-            )
-            if not connector_doc:
-                self.logger.error(
-                    f"Connector {connector_id} not found in database — skipping initialization"
-                )
-                return None
-            if not connector_doc.get("isActive", False):
-                self.logger.warning(
-                    f"Connector {connector_id} is not active in database — skipping initialization"
-                )
-                return None
-
-            # Extract scope, createdBy and org from connector document
-            scope = connector_doc.get("scope", "personal")
-            created_by = connector_doc.get("createdBy", "")
-            last_synced_by = connector_doc.get("lastSyncedBy", "") or None
-            org_id = connector_doc.get("orgId") or self._resolve_org_id()
-            config_service = self._config_service_for(org_id)
-            data_store_provider = self._build_data_store(org_id)
-
-            connector = await ConnectorFactory.initialize_connector(
-                name=self._stored_connector_name(connector_doc, connector_name, connector_id),
-                logger=self.logger,
-                data_store_provider=data_store_provider,
-                config_service=config_service,
-                connector_id=connector_id,
-                scope=scope,
-                created_by=created_by,
-                org_id=org_id,
-                data_entities_processor_cls=get_data_entities_processor_cls(),
-                notification_service=self.app_container.connector_notification_service(),
-                connector_instance_name=connector_doc.get("name"),
-                last_synced_by=last_synced_by,
-            )
-
-            if not connector:
-                self.logger.error(
-                    f"Auto-initialization failed for {connector_name} connector {connector_id}"
-                )
-                return None
-
-            if cacheable:
-                await self._store_connector(connector_id, connector)
-            self.logger.info(
-                f"Auto-initialized {connector_name} connector {connector_id} successfully"
-            )
-            return connector
-        except Exception as e:
+        connector_doc = await self.graph_provider.get_document(
+            document_key=connector_id,
+            collection=CollectionNames.APPS.value,
+        )
+        if not connector_doc:
             self.logger.error(
-                f"Auto-initialization error for {connector_name} connector {connector_id}: {e}",
-                exc_info=True,
+                f"Connector {connector_id} not found in database — skipping initialization"
             )
             return None
+        if not connector_doc.get("isActive", False):
+            self.logger.warning(
+                f"Connector {connector_id} is not active in database — skipping initialization"
+            )
+            return None
+
+        # Extract scope, createdBy and org from connector document
+        scope = connector_doc.get("scope", "personal")
+        created_by = connector_doc.get("createdBy", "")
+        last_synced_by = connector_doc.get("lastSyncedBy", "") or None
+        org_id = org_of(connector_doc) or await run_org_from_app_edge(self.graph_provider, connector_id)
+        if not org_id or org_id == NOBODYS_ORG:
+            # Without one the factory takes the first org.
+            raise ValueError(f"Connector {connector_id} is no organization's: org_id must not be empty")
+        config_service = self._config_service_for(org_id)
+        data_store_provider = self._build_data_store(org_id)
+
+        connector = await ConnectorFactory.initialize_connector(
+            name=self._stored_connector_name(connector_doc, connector_name, connector_id),
+            logger=self.logger,
+            data_store_provider=data_store_provider,
+            config_service=config_service,
+            connector_id=connector_id,
+            scope=scope,
+            created_by=created_by,
+            org_id=org_id,
+            data_entities_processor_cls=get_data_entities_processor_cls(),
+            notification_service=self.app_container.connector_notification_service(),
+            connector_instance_name=connector_doc.get("name"),
+            last_synced_by=last_synced_by,
+            sync_trigger=sync_trigger,
+        )
+
+        if not connector:
+            self.logger.error(
+                f"Auto-initialization failed for {connector_name} connector {connector_id}"
+            )
+            return None
+
+        if cacheable:
+            await self._store_connector(connector_id, connector)
+        self.logger.info(
+            f"Auto-initialized {connector_name} connector {connector_id} successfully"
+        )
+        return connector
 
     async def process_event(self, event_type: str, payload: dict[str, Any]) -> bool:
         """Handle connector-specific events - implementing abstract method"""
@@ -583,13 +777,15 @@ class EventService:
 
 
             # Fetch scope and createdBy from database App node
-            connector_doc = await self.graph_provider.get_document(
-                document_key=connector_id,
-                collection=CollectionNames.APPS.value,
-            )
+            connector_doc, is_the_orgs = await self._connector_for_org(connector_id, org_id)
+            if is_the_orgs is None:
+                return False
             if not connector_doc:
                 self.logger.error(f"Connector {connector_id} not found in database")
                 return False
+            if not is_the_orgs:
+                self.logger.warning(f"Not initializing {connector_name} connector {connector_id}: it is not this organization's")
+                return True
             scope = connector_doc.get("scope", "personal")
             created_by = connector_doc.get("createdBy", "")
             last_synced_by = connector_doc.get("lastSyncedBy", "") or None
@@ -615,10 +811,11 @@ class EventService:
                 self.logger.error(f"Failed to create {connector_name} connector")
                 return False
 
-            is_initialized = await connector.init()
+            is_initialized = await init_connector(connector)
 
             if not is_initialized:
-                self.logger.error(f"Failed to initialize {connector_name} connector (init returned False). Not storing in container.")
+                # The connector logged why; a refused setup is the customer's to fix.
+                self.logger.warning(f"Failed to initialize {connector_name} connector (init returned False). Not storing in container.")
                 await self._dispose_unstored(connector_name, connector)
                 return False
 
@@ -627,11 +824,11 @@ class EventService:
             await self._store_connector(connector_id, connector)
 
             return True
-        except Exception as e:
-            self.logger.error(f"Failed to initialize event service connector {connector_name} for org_id %s: %s", org_id, e, exc_info=True)
+        except Exception:
+            # A redelivered init builds another, and the factory handed this one an open processor.
             if connector is not None and not self._is_cached(connector_id, connector):
                 await self._dispose_unstored(connector_name, connector)
-            return False
+            raise
 
     def _is_cached(self, connector_id: str, connector: BaseConnector) -> bool:
         """Whether the cache holds this instance. When the cache cannot be read,
@@ -686,6 +883,13 @@ class EventService:
                 )
                 return True
 
+        # Before anything is written or admitted: another org's connector keeps its queue entry, its pending request and its lease.
+        connector_doc, is_the_orgs = await self._connector_for_org(connector_id, org_id)
+        if is_the_orgs is None:
+            return False
+        if not is_the_orgs:
+            return await self._refuse_sync(connector_name, connector_id, connector_doc)
+
         # R6: keep one org's syncs together where a build can. Checked before
         # the connector claim so a handed-back event costs nothing but a
         # republish.
@@ -714,6 +918,22 @@ class EventService:
                 f"Could not admit sync for {connector_id}: {e}", exc_info=True
             )
             return False
+
+        # A boot resume's event carries the licence its claim holds. It is redeemed in the claim store, once, before anything
+        # starts: a licence that was taken over (its holder stalled, a peer adopted the resume) is gone, and the event is
+        # dropped. A store that cannot answer redelivers the event: nothing starts on a licence nobody can check.
+        licence = payload.get("resumeLicence")
+        if licence:
+            verdict = await redeem_licence(str(connector_id), str(licence))
+            if verdict is not True:
+                if lease is not None:
+                    await coordinator.end(lease)
+                    self._schedule_drain()
+                if verdict is None:
+                    self.logger.warning(f"Could not check the resume licence of {connector_id}; redelivering the event")
+                    return False
+                self.logger.info(f"Resume of {connector_id} dropped: its licence was taken over or already used")
+                return True
 
         # Every branch below acks. A False result makes the consumer treat the
         # event as a transient failure and redeliver it, stalling the partition
@@ -796,6 +1016,21 @@ class EventService:
                 # admission would otherwise wait for an unrelated sync to finish.
                 self._schedule_drain()
 
+    async def _refuse_sync(self, connector_name: str, connector_id: str, connector_doc: dict[str, Any]) -> bool:
+        """Refuse a sync asked for by an org the connector is not certain to belong to. Returns whether to ack the event.
+
+        Another org's queue entry is left as it is: that org's own sync is owed. One that is nobody's is dropped, since no org
+        may run it and every drain would publish it again."""
+        self.logger.warning(f"Skipping {connector_name} sync for {connector_id}: it is not this organization's")
+        try:
+            owner = org_of(connector_doc) or await run_org_from_app_edge(self.graph_provider, connector_id)
+        except Exception as e:
+            error_class.log_failure(self.logger, "connector.event.read_failed", e, include_error_text=False, connector_id=connector_id)
+            return False
+        if not owner or owner == NOBODYS_ORG:
+            await self._drop_queued_intent(connector_id, connector_doc)
+        return True
+
     def _schedule_drain(self) -> None:
         async def _drain() -> None:
             try:
@@ -824,10 +1059,9 @@ class EventService:
         handed_off = False
         cacheable = not sync_executor_enabled()
 
-        connector_doc = await self.graph_provider.get_document(
-            document_key=connector_id,
-            collection=CollectionNames.APPS.value,
-        )
+        connector_doc, is_the_orgs = await self._connector_for_org(connector_id, org_id)
+        if is_the_orgs is None:
+            return False, False
         # The stored type, not the event's (the resync route takes that from the request body).
         # Scoped here: a caller outside process_event must not keep it on its task (the consumer loop).
         with log_fields(connector_type=_stored_type(connector_doc) or None):
@@ -849,13 +1083,21 @@ class EventService:
                 # would stall the partition behind a connector that will never run.
                 # Re-enabling publishes a fresh event.
                 return True, False
+            # Not run with the credentials of a connector that is another org's, or nobody's.
+            if not is_the_orgs:
+                return await self._refuse_sync(connector_name, connector_id, connector_doc), False
 
-            connector = await self._ensure_connector(connector_name, connector_id)
+            trigger = payload.get("trigger")
+            connector = await self._ensure_connector(
+                connector_name, connector_id, sync_trigger=SyncTrigger.parse(trigger).value
+            )
             if not connector:
                 self.logger.error(f"{connector_name.capitalize()} {connector_id} connector could not be initialized")
                 return False, False
 
             synced_by = payload.get("syncedBy", "")
+            # A schedule carries the id of whoever set it up; only a click is "started by" someone.
+            started_by = synced_by if trigger == "manual" and synced_by else None
             if synced_by:
                 await self.graph_provider.update_node(
                     connector_id, CollectionNames.APPS.value,
@@ -905,12 +1147,36 @@ class EventService:
                     )
                     return True, False
                 # Owed means this fresh read found pendingFullSync. The event itself
-                # carries fullSync false, and connector_doc above was read without
-                # raise_on_error, so a failed read there left both of these false:
-                # the resume would run incrementally first, and a full one would
-                # leave the flag set for the next sync to redo the prep.
+                # carries fullSync false, and connector_doc above was read before
+                # _ensure_connector: if the flag was set since, the resume would run
+                # incrementally first and leave it set for the next sync.
                 pending_full_sync = True
                 effective_full_sync = True
+
+            licence = payload.get("resumeLicence") or payload.get("rowFence")
+            fenced_token: str | None = None
+            if licence:
+                # The licence's first side effect, before the full-sync prep and before the spawn: a compare-and-set on the
+                # row keyed by the token. A redelivery after a completed start, or a zombie consumer racing its successor, finds
+                # the token already there and is dropped; no clock takes part.
+                began = await begin_licence(
+                    self.graph_provider, connector_id, str(licence),
+                    AppStatus.FULL_SYNCING.value if effective_full_sync else AppStatus.SYNCING.value,
+                    over_run=_over_run(payload),
+                )
+                if began is None:
+                    self.logger.warning(f"Could not record the start of {connector_id}'s resume licence; redelivering the event")
+                    return False, False
+                if began == LIVE_RUN:
+                    # Another process's run is alive on the row (this process's own lease cannot see it). Nothing is begun; the catch-up
+                    # is on the row and that run's finish hands it back.
+                    self.logger.info(f"Resume of {connector_id} not begun: a run is alive; its finish will run the connector once more")
+                    return True, False
+                if not began:
+                    self.logger.info(f"Resume of {connector_id} dropped: a delivery of this event already began it")
+                    return True, False
+                fenced_token = str(licence)
+                await mark_if_stopped(self.graph_provider, self.logger, connector_id, lease)
 
             if effective_full_sync:
                 # No "is one already running" check here: begin() above already
@@ -924,9 +1190,12 @@ class EventService:
                         status=AppStatus.FULL_SYNCING.value,
                         is_locked=True,
                     )
+                    await mark_if_stopped(self.graph_provider, self.logger, connector_id, lease)
                     self.logger.info(f"Set status=FULL_SYNCING, isLocked=True for connector {connector_id}")
                 except Exception as lock_err:
                     self.logger.error(f"Failed to set lock for connector {connector_id}: {lock_err}")
+                    if fenced_token:
+                        await release_licence(self.graph_provider, connector_id, fenced_token)  # the redelivery retries the start
                     return False, False
 
                 # The prep below deletes sync edges before the sync task runs: the knowledge hub stops listing this
@@ -936,12 +1205,14 @@ class EventService:
                 try:
                     # Delete sync points
                     self.logger.info(f"Full sync requested - deleting sync points for connector {connector_id}")
+                    sync_points_reset = False
                     try:
                         deleted_count, success = await self.graph_provider.delete_sync_points_by_connector_id(
                             connector_id=connector_id
                         )
                         if success:
                             self.logger.info(f"Successfully deleted {deleted_count} sync points for connector {connector_id}")
+                            sync_points_reset = True
                         else:
                             self.logger.warning(f"Failed to delete sync points for connector {connector_id}, continuing with sync")
                     except Exception as sync_point_error:
@@ -975,6 +1246,9 @@ class EventService:
                                 connector_name=connector_name,
                                 org_id=org_id,
                             ),
+                            trigger=trigger,
+                            started_by=started_by,
+                            sync_points_reset=sync_points_reset,
                         ),
                     )
 
@@ -1002,6 +1276,8 @@ class EventService:
 
                 except Exception as e:
                     self.logger.error(f"Failed during full sync prep for {connector_id}: {e}")
+                    if fenced_token:
+                        await release_licence(self.graph_provider, connector_id, fenced_token)  # the redelivery retries the start
                     # No sync task will end this mark; the next stamp picks up whatever the prep deleted.
                     await self._kh_scope_end(connector_id, prep_generation, stamp=False)
                     # Release lock immediately so the connector is not stuck
@@ -1022,23 +1298,31 @@ class EventService:
 
             else:
                 # --- Normal sync: run_sync_task writes SYNCING as its first act ---
-                task = await coordinator.spawn(
-                    lease,
-                    run_sync_task(
-                        connector,
-                        connector_id,
-                        self.graph_provider,
-                        self.logger,
-                        lease=lease,
-                        coordinator=coordinator,
-                        close_connector=not cacheable,
-                        resync_spec=SyncSpec(
-                            connector_id=connector_id,
-                            connector_name=connector_name,
-                            org_id=org_id,
+                try:
+                    task = await coordinator.spawn(
+                        lease,
+                        run_sync_task(
+                            connector,
+                            connector_id,
+                            self.graph_provider,
+                            self.logger,
+                            lease=lease,
+                            coordinator=coordinator,
+                            close_connector=not cacheable,
+                            resync_spec=SyncSpec(
+                                connector_id=connector_id,
+                                connector_name=connector_name,
+                                org_id=org_id,
+                            ),
+                            trigger=trigger,
+                            started_by=started_by,
                         ),
-                    ),
-                )
+                    )
+                except BaseException:
+                    if fenced_token:
+                        # the redelivery of this event retries the start (it redeems the same licence)
+                        await asyncio.shield(release_licence(self.graph_provider, connector_id, fenced_token))
+                    raise
                 if task is None:
                     # Same reasoning as the full-sync path above: decline, record,
                     # re-issue on completion.
@@ -1131,73 +1415,30 @@ class EventService:
         frees. Without the status the connector would sit showing IDLE with a
         sync pending, which reads as the request having been dropped.
 
-        Returns whether to ack the event. False only for a ``boot_resume`` whose
-        doc could not be read: queueing it blind could restore the pendingResync
-        a stop just cleared, so it is redelivered instead.
+        Returns whether to ack the event. False when the request could not be
+        recorded (the row could not be read, or a write failed): acking it would
+        drop the request, so it is redelivered, as for any failed write.
         """
-        # A disabled, signed-out or deleting connector must not be parked: no
-        # start would ever run it, and every drain would publish it again.
-        # raise_on_error so a failed read is told apart from a missing doc: a
-        # boot resume is redelivered on the first and dropped on the second.
-        # Other requests treat both as before (queued on a doc of None).
-        try:
-            doc = await self.graph_provider.get_document(
-                document_key=connector_id,
-                collection=CollectionNames.APPS.value,
-                raise_on_error=True,
-            )
-        except Exception as e:
-            self.logger.warning(f"Could not read {connector_id} before queueing it: {e}")
-            if boot_resume:
-                return False
-            doc = None
-        if isinstance(doc, dict) and (
-            doc.get(ConnectorStateKeys.IS_ACTIVE) is False
-            or doc.get(ConnectorStateKeys.IS_AUTHENTICATED) is False
-            or doc.get("status") == "DELETING"
-        ):
-            self.logger.info(f"Not queueing {connector_id}: it is disabled, deleting or signed out")
-            await self._drop_queued_intent(connector_id, doc)
-            return True
-        # Checked before admission as well; this read is the one right before
-        # the write, so a stop landing in between still holds. Once queued, the
-        # drain needs no marker: /sync/stop repairs a QUEUED connector to IDLE
-        # with pendingResync cleared, and the drain only re-issues QUEUED rows.
-        if boot_resume and not resumes_interrupted_full_sync(
-            doc if isinstance(doc, dict) else None
-        ):
-            self.logger.info(
-                f"Not queueing {connector_id}: its interrupted full sync is no longer owed"
-            )
-            return True
-
-        updates: dict[str, Any] = {
-            ConnectorStateKeys.PENDING_RESYNC: True,
-            "status": AppStatus.QUEUED.value,
-            # Arrival order for the drain. Only on entry: a drained connector that
-            # bounced back at capacity keeps its place instead of going to the back.
-            **(
-                {}
-                if isinstance(doc, dict) and doc.get("status") == AppStatus.QUEUED.value
-                and doc.get("queuedAtTimestamp")
-                else {"queuedAtTimestamp": get_epoch_timestamp_in_ms()}
-            ),
-            # Stamped so the drain can tell a fresh queue entry from one whose
-            # re-issued event never arrived.
-            "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
-        }
-        if full_sync:
-            updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True
-        try:
-            await self.graph_provider.update_node(
-                connector_id, CollectionNames.APPS.value, updates
-            )
+        # queue_behind_run reads the row and writes only what the row allows: a live run is told of the request and left running (a
+        # blind QUEUED made its heartbeat fail and stopped it), a disabled, signed-out or deleting connector is not parked (no start
+        # would ever run it, and every drain would publish it again), and a boot resume whose interrupted full sync is no longer owed
+        # is dropped (a stop may have landed since it was published).
+        result = await queue_behind_run(
+            self.graph_provider, connector_id, full_sync=full_sync, boot_resume=boot_resume, logger=self.logger,
+        )
+        if result is QueueResult.QUEUED:
             self.logger.info(
                 "Queued %s (fullSync=%s): at the sync concurrency limit of %d",
                 connector_id, full_sync, _safe_limit(self.logger),
             )
-        except Exception as e:
-            self.logger.error(f"Failed to mark {connector_id} queued: {e}")
+        elif result is QueueResult.DELETING:
+            self.logger.info(f"Not queueing {connector_id}: it is disabled, deleting or signed out")
+            await self._drop_queued_intent(connector_id)
+        elif result is QueueResult.NOT_OWED:
+            self.logger.info(f"Not queueing {connector_id}: its interrupted full sync is no longer owed")
+        elif result is QueueResult.UNKNOWN:
+            self.logger.error(f"Failed to mark {connector_id} queued: its row could not be read or never held still")
+            return False
         return True
 
     async def _drop_queued_intent(
@@ -1308,90 +1549,140 @@ class EventService:
         3. Status-based: statusFilters - reindex records by indexing status (e.g., FAILED)
         """
         connector_id = payload.get("connectorId")
-        try:
+        org_id = payload.get("orgId")
+        record_id = payload.get("recordId")
+        record_group_id = payload.get("recordGroupId")
+        depth = payload.get("depth", 0)
+        raw_status_filters = payload.get("statusFilters")
+        user_key = payload.get("userKey")
+        # Only a literal true: a user's Force reindex (never a string, never a default).
+        force = payload.get("force") is True
+        # Parent-scoped modes: optional filter; connector-wide mode: default FAILED,
+        # except for KB connectors, where a KB-wide reindex means "reindex everything".
+        status_filters: list[str] | None = None
+        if record_id is not None or record_group_id is not None:
+            status_filters = raw_status_filters if raw_status_filters else None
+        elif connector_name == Connectors.KNOWLEDGE_BASE.value.lower():
+            status_filters = raw_status_filters if raw_status_filters else None
+        else:
+            status_filters = raw_status_filters if raw_status_filters else ["FAILED"]
 
-            org_id = payload.get("orgId")
-            record_id = payload.get("recordId")
-            record_group_id = payload.get("recordGroupId")
-            depth = payload.get("depth", 0)
-            raw_status_filters = payload.get("statusFilters")
-            user_key = payload.get("userKey")
-            # Parent-scoped modes: optional filter; connector-wide mode: default FAILED,
-            # except for KB connectors, where a KB-wide reindex means "reindex everything".
-            status_filters: list[str] | None = None
+        raw_stages = payload.get("stages")
+        stages: list[str] | None = None
+        if raw_stages is not None:
+            stages = (
+                [s for s in cast("list[object]", raw_stages) if isinstance(s, str) and s in RETRYABLE_STAGES]
+                if isinstance(raw_stages, list)
+                else []
+            )
+            # Faults of the payload itself: a redelivery cannot fix them.
+            if not stages:
+                raise NonRetryableError(f"Reindex event names no stage that can be re-run: {raw_stages!r}")
             if record_id is not None or record_group_id is not None:
-                status_filters = raw_status_filters if raw_status_filters else None
-            elif connector_name == Connectors.KNOWLEDGE_BASE.value.lower():
-                status_filters = raw_status_filters if raw_status_filters else None
-            else:
-                status_filters = raw_status_filters if raw_status_filters else ["FAILED"]
+                raise NonRetryableError("Re-running pipeline stages is connector-wide only")
+            if len({RETRYABLE_STAGES[s] for s in stages}) > 1:
+                raise NonRetryableError(f"Stages re-run together must be selected the same way: {stages!r}")
+            # Records are selected by the stages' own status, and a retry is for what failed.
+            status_filters = raw_status_filters if raw_status_filters else [ProgressStatus.FAILED.value]
 
-            raw_stages = payload.get("stages")
-            stages: list[str] | None = None
-            if raw_stages is not None:
-                stages = (
-                    [s for s in cast("list[object]", raw_stages) if isinstance(s, str) and s in RETRYABLE_STAGES]
-                    if isinstance(raw_stages, list)
-                    else []
-                )
-                if not stages:
-                    self.logger.error(f"Reindex event names no stage that can be re-run: {raw_stages!r}")
-                    return False
-                if record_id is not None or record_group_id is not None:
-                    self.logger.error("Re-running pipeline stages is connector-wide only; ignoring this event")
-                    return False
-                if len({RETRYABLE_STAGES[s] for s in stages}) > 1:
-                    self.logger.error(f"Stages re-run together must be selected the same way: {stages!r}")
-                    return False
-                # Records are selected by the stages' own status, and a retry is for what failed.
-                status_filters = raw_status_filters if raw_status_filters else [ProgressStatus.FAILED.value]
+        if not org_id:
+            raise NonRetryableError("reindex event has no orgId")
 
-            if not org_id:
-                raise ValueError("orgId is required")
+        if not connector_id:
+            self.logger.error("connectorId is required in payload for reindex event")
+            return False
 
-            if not connector_id:
-                self.logger.error("connectorId is required in payload for reindex event")
+        # Mode 4: the records the file-type re-queue moved out of FILE_TYPE_NOT_SUPPORTED.
+        raw_ids = payload.get("recordIds")
+        requeue_ids: list[str] | None = None
+        if raw_ids is not None:
+            if (
+                not isinstance(raw_ids, list)
+                or not 0 < len(raw_ids) <= MAX_REQUEUE_IDS
+                or not all(isinstance(i, str) and i for i in raw_ids)
+                or record_id is not None or record_group_id is not None or raw_stages is not None
+            ):
+                self.logger.error("Reindex event with recordIds must name 1 to %d record ids and nothing else to select by", MAX_REQUEUE_IDS)
                 return False
+            requeue_ids = list(dict.fromkeys(raw_ids))
 
-            connector = await self._ensure_connector(connector_name, connector_id)
-            if not connector:
-                self.logger.error(f"{connector_name.capitalize()} {connector_id} connector could not be initialized")
-                return False
-
-            # Reject a connector whose app name maps to no known Connectors member,
-            # while we can still report it synchronously.
-            enum_key = connector.app.get_app_name().name.upper().replace(" ", "_")
-            if not getattr(Connectors, enum_key, None):
-                self.logger.error(f"Unknown connector name: {connector_name}")
-                return False
-
-            task_key = self._reindex_task_key(
-                connector_id, record_id, record_group_id, depth, user_key, status_filters, stages
-            )
-            task = await reindex_task_manager.start_if_idle(
-                task_key,
-                self._run_reindex(
-                    connector=connector,
-                    connector_name=connector_name,
-                    connector_id=connector_id,
-                    org_id=org_id,
-                    record_id=record_id,
-                    record_group_id=record_group_id,
-                    depth=depth,
-                    user_key=user_key,
-                    status_filters=status_filters,
-                    stages=stages,
-                ),
-            )
-            if task is None:
-                self.logger.info(
-                    f"Reindex already running for {connector_name} {connector_id} ({task_key}) - ignoring duplicate event"
-                )
+        _, is_the_orgs = await self._connector_for_org(connector_id, org_id)
+        if is_the_orgs is None:
+            return False
+        if not is_the_orgs:
+            self.logger.warning(f"Skipping {connector_name} reindex for {connector_id}: it is not this organization's")
             return True
 
-        except Exception as e:
-            self.logger.error(f"Failed to handle reindex for {connector_name.capitalize()} {connector_id}: {str(e)}", exc_info=True)
+        connector = await self._ensure_connector(connector_name, connector_id)
+        if not connector:
+            self.logger.error(f"{connector_name.capitalize()} {connector_id} connector could not be initialized")
             return False
+
+        # Reject a connector whose app name maps to no known Connectors member,
+        # while we can still report it synchronously.
+        enum_key = connector.app.get_app_name().name.upper().replace(" ", "_")
+        if not getattr(Connectors, enum_key, None):
+            self.logger.error(f"Unknown connector name: {connector_name}")
+            return False
+
+        if requeue_ids is not None:
+            ids_key = hashlib.sha256("\n".join(sorted(requeue_ids)).encode()).hexdigest()[:32]
+            task = await reindex_task_manager.start_if_idle(
+                # Under the reindex prefix, so cache eviction and connector deletion see and stop it.
+                f"reindex:{connector_id}:requeue:{ids_key}",
+                self._requeue_records(connector, connector_id, org_id, requeue_ids),
+            )
+            if task is None:
+                self.logger.info(f"Re-queue of these records already running for {connector_id}")
+            return True
+
+        task_key = self._reindex_task_key(
+            connector_id, record_id, record_group_id, depth, user_key, status_filters, stages
+        )
+        task = await reindex_task_manager.start_if_idle(
+            task_key,
+            self._run_reindex(
+                connector=connector,
+                connector_name=connector_name,
+                connector_id=connector_id,
+                org_id=org_id,
+                record_id=record_id,
+                record_group_id=record_group_id,
+                depth=depth,
+                user_key=user_key,
+                status_filters=status_filters,
+                stages=stages,
+                force=force,
+            ),
+        )
+        if task is None:
+            self.logger.info(
+                f"Reindex already running for {connector_name} {connector_id} ({task_key}) - ignoring duplicate event"
+            )
+        return True
+
+    async def _requeue_records(
+        self, connector: BaseConnector, connector_id: str, org_id: str, record_ids: list[str]
+    ) -> None:
+        """Hand the connector the named records that are still where the re-queue left them.
+
+        QUEUED for most connectors; AUTO_INDEX_OFF with no reason for one that parks them
+        (``REQUEUE_PARKED``). A record that moved on since, or belongs elsewhere, is left alone.
+        """
+        parked = type(connector).REQUEUE_PARKED
+        expected = ProgressStatus.AUTO_INDEX_OFF.value if parked else ProgressStatus.QUEUED.value
+        typed = await self.graph_provider.get_typed_records_batch(record_ids, raise_on_error=True)
+        records = [
+            r for r in (typed.get(i) for i in record_ids)
+            if r is not None
+            and r.org_id == org_id and r.connector_id == connector_id
+            and r.indexing_status == expected and not (parked and r.reason)
+            and not r.is_placeholder and not r.is_deleted
+        ]
+        records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
+        if records:
+            await connector.requeue_records(records)
+        self.logger.info(f"Re-queued {len(records)} of {len(record_ids)} record(s) for {connector_id}")
 
     async def _run_reindex(
         self,
@@ -1405,6 +1696,8 @@ class EventService:
         user_key: str | None,
         status_filters: list[str] | None,
         stages: list[str] | None = None,
+        *,
+        force: bool = False,
     ) -> None:
         """Walk every matching record once and hand each batch to the connector.
 
@@ -1417,10 +1710,11 @@ class EventService:
         """
         scope_generation = await self._kh_scope_begin(connector_id)
         try:
-            await self._reindex_batches(
-                connector, connector_name, connector_id, org_id, record_id, record_group_id, depth,
-                user_key, status_filters, stages,
-            )
+            with forced_by_user(forced=force):
+                await self._reindex_batches(
+                    connector, connector_name, connector_id, org_id, record_id, record_group_id, depth,
+                    user_key, status_filters, stages,
+                )
         finally:
             await self._kh_scope_end(connector_id, scope_generation, stamp=True)
 
@@ -1446,12 +1740,20 @@ class EventService:
 
         batch_size = 100
         after_key: str | None = None
+        fetches = 0
         total_processed = 0
+        failed_batches = 0
+        first_error: Exception | None = None
 
         # A record the indexing service is actively working on must not be
         # republished: that would run two pipelines against the same
         # virtualRecordId. Everything else, including AUTO_INDEX_OFF, is fair game.
         exclude_statuses = [ProgressStatus.IN_PROGRESS.value]
+        # A Force reindex that stores its request on the record (``REFRESH_INTENT_WRITE``) also meets the records
+        # that are running now: they are not published (that would start a second pipeline on one virtual record) but
+        # keep the request, which the run's own end serves (see ``refresh_intent``).
+        intent_id = user_forced_intent_id() if refresh_intent.write_enabled() and not stages else None
+        fetch_exclude = [] if intent_id else exclude_statuses
         if stages and RETRYABLE_STAGES[stages[0]] is None:
             await self._rerun_stage_by_state(
                 connector, connector_id, org_id, user_key, stages,
@@ -1473,7 +1775,7 @@ class EventService:
                     limit=batch_size,
                     status_filters=status_filters,
                     after_key=after_key,
-                    exclude_statuses=exclude_statuses,
+                    exclude_statuses=fetch_exclude,
                 )
             elif record_group_id is not None:
                 # Mode 2: Reindex records in a record group
@@ -1486,7 +1788,7 @@ class EventService:
                     limit=batch_size,
                     status_filters=status_filters,
                     after_key=after_key,
-                    exclude_statuses=exclude_statuses,
+                    exclude_statuses=fetch_exclude,
                 )
             else:
                 # Mode 3: Reindex by status
@@ -1496,12 +1798,13 @@ class EventService:
                     status_filters=status_filters,
                     limit=batch_size,
                     after_key=after_key,
-                    exclude_statuses=exclude_statuses,
+                    exclude_statuses=fetch_exclude,
                     is_placeholder=False,
                     status_field=status_field.value,
                 )
 
             fetched_count = len(records)
+            fetches += 1
             last_id = records[-1].id if records else None
             records = [r for r in records if not r.is_placeholder]
             # The children a user may reindex are the ones the permission model
@@ -1511,6 +1814,8 @@ class EventService:
                     user_key, org_id, node_ids=[r.id for r in records],
                 )).node_ids
                 records = [r for r in records if r.id in allowed]
+            # Ahead of both the stage re-run and the status reset, so no mode queues what the filters leave out.
+            records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
 
             if not records:
                 if not last_id or fetched_count < batch_size:
@@ -1518,7 +1823,7 @@ class EventService:
                 after_key = last_id
                 continue
 
-            self.logger.info(f"Processing batch of {len(records)} records (after_key: {after_key})")
+            self.logger.debug(f"Processing batch of {len(records)} records (after_key: {after_key})")
 
             # Advance the cursor from the last row of the batch, before doing any
             # work: a record that fails and flips back into the filter must not be
@@ -1556,24 +1861,135 @@ class EventService:
             # reindex is an explicit user action, so clear that in memory too.
             # A folder has nothing to index: indexing marks it COMPLETED, and some
             # connectors never publish it at all, so NOT_STARTED would stick forever.
-            for record in records:
-                record.indexing_status = (
-                    ProgressStatus.COMPLETED.value if _is_folder(record)
-                    else ProgressStatus.NOT_STARTED.value
-                )
-            for status in (ProgressStatus.NOT_STARTED.value, ProgressStatus.COMPLETED.value):
-                ids = [r.id for r in records if r.id and r.indexing_status == status]
-                if ids:
-                    await self.graph_provider.update_indexing_status_for_record_ids(ids, status)
+            if intent_id:
+                records, kept = await EventService._keep_request_of_running_records(self, records, intent_id)
+                total_processed += kept
+                if not records:
+                    if fetched_count < batch_size:
+                        break
+                    continue
+            await EventService._clear_status_before_publish(self, records, intent_id)
 
-            await connector.reindex_records(records)
+            batch_error: Exception | None = None
+            withheld: set[str] = set()
+            # A small selection a user asked for (a record, a folder or a record group whose whole selection came in
+            # one fetch) goes ahead of the backlog, on the priority topic; a connector-wide reindex never does.
+            small_selection = (record_id is not None or record_group_id is not None) and fetches == 1 and fetched_count < batch_size
+            async with unless_synced_since(self.graph_provider, connector_id) as stamp:
+                try:
+                    # A permission read the licence gate skipped is never written as read, even if the licence
+                    # returns partway through the batch.
+                    with permission_skip_scope(), reindex_withhold_scope() as withheld, (
+                            priority_reindex() if small_selection else contextlib.nullcontext()):
+                        await connector.reindex_records(records)
+                except Exception as error:
+                    if not stamp.tripped:
+                        batch_error = error
+            if stamp.tripped:
+                self.logger.debug(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
+            elif batch_error is not None:
+                # One batch that fails (a source call, a lookup the connector makes) must not leave every later batch
+                # unvisited. Its records still NOT_STARTED are reindexed as stored, and the run still ends as failed.
+                failed_batches += 1
+                first_error = first_error or batch_error
+            if stamp.tripped or batch_error is not None:
+                # A refused write can stop the connector before it publishes the rest of the batch: what is still
+                # NOT_STARTED is reindexed as stored, which after a sync is the sync's newer state.
+                requeued: int | None = None
+                try:
+                    with priority_reindex() if small_selection else contextlib.nullcontext():
+                        requeued = await EventService._requeue_not_started(self, connector, records, withheld)
+                except Exception as requeue_error:
+                    if batch_error is None:
+                        # Records left NOT_STARTED with no event: the run must not end as complete.
+                        failed_batches += 1
+                        first_error = first_error or requeue_error
+                    error_class.log_failure(
+                        self.logger, "reindex.batch_requeue_failed", requeue_error, include_error_text=False,
+                        connector_id=connector_id, records=len(records),
+                    )
+            if batch_error is not None:
+                error_class.log_failure(
+                    self.logger, "reindex.batch_failed", batch_error, include_error_text=False,
+                    connector_id=connector_id, records=len(records), requeued=requeued,
+                )
 
             total_processed += len(records)
 
             if fetched_count < batch_size:
                 break
 
+        if first_error is not None:
+            raise ReindexBatchesFailed(failed_batches) from first_error
         self.logger.info(f"Completed reindex for {connector_name} {connector_id} connector. Total records processed: {total_processed}")
+
+    async def _requeue_not_started(
+        self, connector: BaseConnector, records: list[Record], withheld: set[str],
+    ) -> int:
+        """Reindex, as stored, the batch's records that are still NOT_STARTED (the connector stopped before publishing
+        them), except those the connector withheld on purpose and still stored as the batch read them: a sync that
+        wrote a newer version of a withheld record since is pending work of its own. Returns how many events reached
+        the broker."""
+        snapshot = {r.id: r for r in records}
+        stored = await self.graph_provider.get_typed_records_batch([r.id for r in records], raise_on_error=True)
+        left = [
+            r for r in stored.values()
+            if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value
+            and not (r.id in withheld and _same_source_version(snapshot.get(r.id), r))
+        ]
+        if not left:
+            return 0
+        return len(await connector.data_entities_processor.reindex_existing_records(left))
+
+    async def _clear_status_before_publish(self, records: list[Record], intent_id: str | None) -> None:
+        """Set the batch's records NOT_STARTED (a folder COMPLETED) before the connector publishes them.
+
+        With ``intent_id`` (a Force reindex that stores its request) the request is written in the same statement as the
+        NOT_STARTED status, before the publish: a publish that fails, or a message that is lost, leaves the record
+        NOT_STARTED with the request on it, and the sweeps re-send it as that refresh.
+        """
+        for record in records:
+            record.indexing_status = (
+                ProgressStatus.COMPLETED.value if _is_folder(record)
+                else ProgressStatus.NOT_STARTED.value
+            )
+        for status in (ProgressStatus.NOT_STARTED.value, ProgressStatus.COMPLETED.value):
+            ids = [r.id for r in records if r.id and r.indexing_status == status]
+            if not ids:
+                continue
+            if intent_id and status == ProgressStatus.NOT_STARTED.value:
+                await self.graph_provider.update_indexing_status_for_record_ids(
+                    ids, status, fields=refresh_intent.intent_fields(intent_id, get_epoch_timestamp_in_ms()),
+                )
+            else:
+                await self.graph_provider.update_indexing_status_for_record_ids(ids, status)
+
+    async def _keep_request_of_running_records(
+        self, records: list[Record], intent_id: str,
+    ) -> tuple[list[Record], int]:
+        """Store a Force reindex's request on each record that is IN_PROGRESS, and return the records still to publish.
+
+        A running record is not published (a second pipeline would start on its virtual record) and its status is not
+        written: the request is the two intent fields and nothing else, and the run's own end serves it with a refresh.
+        The status is read again after the write. A record whose run ended in between is handed back to the ordinary
+        path (the run's end reads the intent after its terminal write, this read follows the intent write, so at least
+        one side sees the other; both may, and a second event of one id is a no-op once the first has run).
+        """
+        running = {r.id for r in records if r.id and r.indexing_status == ProgressStatus.IN_PROGRESS.value}
+        if not running:
+            return records, 0
+        await self.graph_provider.update_record_fields_for_ids(
+            sorted(running), refresh_intent.intent_fields(intent_id, get_epoch_timestamp_in_ms()),
+        )
+        ended: set[str] = set()
+        for record_id in sorted(running):
+            doc = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
+            if doc is not None and doc.get("indexingStatus") != ProgressStatus.IN_PROGRESS.value:
+                ended.add(record_id)
+        kept = running - ended
+        if kept:
+            self.logger.debug("Kept the Force reindex request of %d record(s) that are running; each is refreshed when its run ends", len(kept))
+        return [r for r in records if r.id not in kept], len(kept)
 
     async def _rerun_stage_by_state(
         self,
@@ -1618,8 +2034,9 @@ class EventService:
                         user_key, org_id, node_ids=[r.id for r in records],
                     )).node_ids
                     records = [r for r in records if r.id in allowed]
+                records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
                 if records:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Re-running {stages} for {len(records)} records ({stage} {status}, after {after_key})"
                     )
                     await connector.data_entities_processor.reindex_existing_records(
@@ -1629,6 +2046,9 @@ class EventService:
                 if len(page) < batch_size:
                     break
         self.logger.info(f"Re-ran {stages} for {total} records of connector {connector_id}")
+
+    def _delete_notices(self) -> DeleteNotices:
+        return DeleteNotices(self.app_container.kafka_service(), self.logger)
 
     async def _release_storage(
         self,
@@ -1642,9 +2062,118 @@ class EventService:
                 self.logger, cleanup_helper, config_service,
                 org_id=org_id, connector_id=connector_id,
                 org_config_service=self._config_service_for(org_id),
+                notices=self._delete_notices(),
             )
         finally:
             await cleanup_helper.close()
+
+    async def _send_cleanup_events(self, connector_id: str, events: list[dict[str, Any]]) -> None:
+        """Publish a deleted connector's vector-cleanup events (failures logged, never raised), then free its lane."""
+        published = 0
+        for event in events:
+            try:
+                await self.app_container.messaging_producer.send_message(
+                    topic="record-events",
+                    message=event,
+                )
+                published += 1
+            except Exception as kafka_err:
+                log_cleanup_publish_failure(
+                    self.logger, event, f"connector {connector_id}", kafka_err
+                )
+        if events:
+            level = self.logger.info if published == len(events) else self.logger.error
+            level(
+                f"Published {published}/{len(events)} vector-cleanup event(s) "
+                f"for connector {connector_id}"
+            )
+        await free_lane_of_deleted_connector(self.logger, connector_id)
+
+    async def _run_connector_deleted_hook(self, org_id: str, connector_id: str) -> None:
+        """The edition's cleanup once a connector's graph rows are gone. A failure is logged, never raised:
+        the next connector delete of the org heals what it would have cleaned."""
+        # Imported when used: the edition module loads every service of the edition.
+        from app.edition_services import connector_deleted_hook
+        try:
+            hook = connector_deleted_hook(self.app_container)
+            if hook is not None:
+                await hook(org_id, connector_id)
+        except Exception as e:
+            self.logger.error(f"connector_deleted_hook failed for connector {connector_id}: {e}")
+
+    def _cancel_token_refresh(self, connector_id: str) -> None:
+        """Stop this process's token refresh timer; a timer on another process finds the connector DELETING and saves nothing."""
+        # Imported when used: the startup service loads every token service, which this module does not otherwise need.
+        from app.connectors.core.base.token_service.startup_service import (
+            startup_service,
+        )
+        try:
+            refresh_service = startup_service.get_token_refresh_service()
+            if refresh_service is not None:
+                refresh_service.cancel_connector_refresh(connector_id)
+        except Exception as e:
+            self.logger.warning(f"Could not cancel the token refresh of connector {connector_id}: {e}")
+
+    async def _finisher_took_over(self, connector_id: str) -> bool:
+        """Whether the storage-release finisher is deleting this connector although this delete runs: the store did not take
+        this delete's lease, or lost it. False when it cannot be read: a connector left DELETING that nobody finishes is stuck."""
+        try:
+            return await finisher_holds(self.app_container.config_service(), connector_id)
+        except Exception as e:
+            self.logger.warning("Delete lease not read | connector=%s error=%s", connector_id, type(e).__name__)
+            return False
+
+    async def _earlier_delete_stopped(self, org_id: str, connector_id: str) -> bool | None:
+        """Whether an earlier attempt to delete this connector stopped without putting it back: its storage-release intent is
+        still there (recorded before anything is removed, cleared when the connector is put back), so part of its data may be
+        gone. None when the store cannot say."""
+        try:
+            return await read_pending_storage_release(self.app_container.config_service(), org_id, connector_id) is not None
+        except Exception as e:
+            self.logger.warning(
+                "Storage release intent not read | org=%s connector=%s error=%s", org_id, connector_id, type(e).__name__,
+            )
+            return None
+
+    def _owe_the_delete(self, connector_name: str, payload: dict[str, Any]) -> None:
+        """This event leaves the connector DELETING and may have recorded no intent: see to it that they get recorded."""
+        org_id, connector_id = str(payload["orgId"]), str(payload["connectorId"])
+        task = spawn_in_request(
+            self._record_owed_delete(connector_name, org_id, connector_id, payload.get("initiatedBy")), name=f"owed_delete_{connector_id}",
+        )
+        _storage_release_tasks.add(task)
+        task.add_done_callback(_storage_release_tasks.discard)
+
+    async def _record_owed_delete(self, connector_name: str, org_id: str, connector_id: str, initiated_by: str | None) -> None:
+        """Record the intents of a connector that is DELETING without them, once the store takes them. Without the
+        storage-release intent nothing finishes that delete once the event's redeliveries are used up, and nobody can ask for
+        another. It is written last: the finisher acts on it, and the graph rows must not go before the others are there."""
+        for delay in _OWED_DELETE_RETRY_SECONDS:
+            await asyncio.sleep(delay)
+            try:
+                app, foreign = await self._app_to_delete(connector_id, org_id)
+                if app is None or app.get("status") != "DELETING" or foreign:
+                    return
+                config_service = self.app_container.config_service()
+                if await read_pending_storage_release(config_service, org_id, connector_id) is None:
+                    await record_pending_entity_cleanup(
+                        config_service, org_id=org_id, connector_id=connector_id, connector_name=connector_name,
+                    )
+                    await record_pending_late_write_sweep(
+                        config_service, self.graph_provider, org_id=org_id, connector_id=connector_id,
+                    )
+                    await record_pending_storage_release(
+                        config_service, org_id=org_id, connector_id=connector_id, **intent_fields(app, initiated_by),
+                    )
+                return
+            except Exception as e:
+                self.logger.warning("Delete intent not recorded yet | org=%s connector=%s error=%s", org_id, connector_id, type(e).__name__)
+        self.logger.error("Connector stays DELETING and nothing will finish it | org=%s connector=%s", org_id, connector_id)
+
+    async def _app_to_delete(self, connector_id: str, org_id: str) -> tuple[dict | None, bool]:
+        """The connector as stored, None when it is gone, and whether it is another org's. Raises when either cannot be read."""
+        app = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+        return app, app is not None and await held_by_another_org(self.graph_provider, connector_id, app, org_id)
 
     async def _handle_delete(self, connector_name: str, payload: dict[str, Any]) -> bool:
         """
@@ -1653,7 +2182,10 @@ class EventService:
         Flow:
         1. Call delete_connector_instance on the graph DB
         2. On success: publish bulkDeleteRecords for Qdrant cleanup, delete etcd config
-        3. On failure: revert status to null so the connector is not stuck
+        3. On failure before any data went: revert status to null so the connector is not stuck, and return True. Whoever
+           asked is told it was kept, so a redelivery must not delete it
+        4. On failure once data may have gone, in this attempt or an earlier one: leave it DELETING and return False, so a
+           redelivery finishes it
         """
         org_id = payload.get("orgId")
         connector_id = payload.get("connectorId")
@@ -1666,7 +2198,25 @@ class EventService:
         self.logger.info(f"Processing async deletion for {connector_name} connector {connector_id}")
 
         graph_deleted = False
+        # The intent is recorded before the graph delete and cleared by a revert, so one that is already there is from an
+        # attempt that stopped without putting the connector back: part of its data may be gone.
+        earlier_stopped = await self._earlier_delete_stopped(org_id, connector_id)
+        may_be_part_deleted = earlier_stopped is True
+        intent_recorded = False
         owner_id: str | None = None
+        current: dict | None = None
+        # Held until a failed delete has put the connector back, not only until the graph delete ends: the storage-release loop
+        # leaves a delete that holds it alone, so it never deletes a connector this handler is about to restore. And while that
+        # loop's finisher is at work, this handler, which might restore the connector under it, does not start.
+        lease = contextlib.AsyncExitStack()
+        if not await lease.enter_async_context(hold_delete_lease(
+            self.app_container.config_service(), connector_id, f"connector-delete:{uuid4().hex}", self.logger,
+        )):
+            await lease.aclose()
+            self.logger.info("Connector delete left to the finisher that is resuming it | org=%s connector=%s", org_id, connector_id)
+            # The holder may have been unreadable and no finisher: a delete event that died before it recorded an intent.
+            self._owe_the_delete(connector_name, payload)
+            return False
         try:
             # Stop any sync before deleting the data underneath it.
             #
@@ -1682,12 +2232,21 @@ class EventService:
             # request back; that event would then arrive for a connector whose
             # rows are gone, fail to build, and be redelivered forever. The stop
             # endpoint clears it first for exactly this reason.
+            # Before anything is stopped, recorded or deleted: not every store scopes this read by org.
+            # Read again once when it fails; a second failure fails the delete, whose connector could be anyone's.
+            try:
+                current, foreign = await self._app_to_delete(connector_id, org_id)
+            except Exception as read_err:
+                self.logger.warning("Connector %s not read before its delete: %s", connector_id, type(read_err).__name__)
+                current, foreign = await self._app_to_delete(connector_id, org_id)
+            elsewhere = current is None and await exists_in_any_org(self.graph_provider, connector_id)
+            if elsewhere or foreign:
+                self.logger.error("Connector delete refused: the connector is another org's | org=%s connector=%s", org_id, connector_id)
+                return False
+            await self._write_cache_marks(org_id, connector_id)
             try:
                 # Only when set: a failed delete reverts and keeps this doc, and
                 # main's strict Arango app schema rejects the field on rollback.
-                current = await self.graph_provider.get_document(
-                    connector_id, CollectionNames.APPS.value
-                )
                 owner_id = (current or {}).get("createdBy")
                 if (current or {}).get(ConnectorStateKeys.PENDING_RESYNC):
                     await self.graph_provider.update_node(
@@ -1706,38 +2265,53 @@ class EventService:
                 await coordinator.cancel_and_wait(connector_id)
             await reindex_task_manager.cancel_by_prefix(f"reindex:{connector_id}:")
             await self._await_remote_sync_stop(connector_id)
+            self._cancel_token_refresh(connector_id)
 
-            # The pushed files are the connector's own data and go with it, BEFORE the graph rows: once those are gone nothing could say
-            # whose files they were. A removal that fails fails the delete here (logged), which puts the connector back from DELETING so the
-            # delete can be asked for again, instead of leaving files on the server that no connector owns.
-            if payload.get("connectorType") == LOCAL_REPO_CONNECTOR_NAME:
-                if owner_id is None:
-                    # The read above may have failed (it is only a convenience for other connectors): here a failed read aborts the delete, since
-                    # without the owner the files cannot be found. A record that really has no owner is answered by a search on the connector id.
-                    owner_id = ((await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)) or {}).get("createdBy")
-                if not await remove_mirror(self.app_container.config_service(), self.logger, org_id, owner_id, connector_id):
-                    raise RuntimeError(f"the pushed files of connector {connector_id} could not be removed")
-
-            # Recorded before the graph rows go: a lost deleteConnectorEntities
+            # The service-wide store, not the org's: the reconcilers read these
+            # back without knowing which org a key belongs to.
+            config_service = self.app_container.config_service()
+            # Recorded before the pushed files and the graph rows go: a lost deleteConnectorEntities
             # is then still reconciled by the indexing service, and an unfinished
             # storage release and what indexing writes after the delete by this
             # service. Raises, which aborts the delete,
             # when an intent cannot be recorded.
-            # The service-wide store, not the org's: the reconcilers read these
-            # back without knowing which org a key belongs to.
-            config_service = self.app_container.config_service()
             await record_pending_entity_cleanup(
                 config_service,
                 org_id=org_id, connector_id=connector_id, connector_name=connector_name,
             )
             await record_pending_storage_release(
                 config_service, org_id=org_id, connector_id=connector_id,
+                **intent_fields(current, payload.get("initiatedBy")),
             )
+            intent_recorded = True
             await record_pending_late_write_sweep(
                 config_service, self.graph_provider, org_id=org_id, connector_id=connector_id,
             )
             self.logger.info(
                 f"Storage release intent recorded | org={org_id} connector={connector_id}"
+            )
+
+            # The pushed files are the connector's own data and go with it, BEFORE the graph rows: once those are gone nothing could say
+            # whose files they were. A removal that fails fails the delete here (logged). It may have taken some of the files, and put back the
+            # connector could no longer read them, so it stays DELETING: a redelivery, or the finisher, removes the rest.
+            if payload.get("connectorType") == LOCAL_REPO_CONNECTOR_NAME:
+                if owner_id is None:
+                    # The read above may have failed (it is only a convenience for other connectors): here a failed read aborts the delete, since
+                    # without the owner the files cannot be found. A record that really has no owner is answered by a search on the connector id.
+                    owner_id = ((await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)) or {}).get("createdBy")
+                may_be_part_deleted = True
+                if not await remove_mirror(self.app_container.config_service(), self.logger, org_id, owner_id, connector_id):
+                    raise RuntimeError(f"the pushed files of connector {connector_id} could not be removed")
+
+            # shortcut: an indexing run already past the DELETING hold can still write its record's replay set
+            # during the graph delete; that handful of keys lives out its 7-day TTL.
+            paid_result_record_ids = await connector_record_ids(
+                self.graph_provider, config_service, self.logger, org_id, connector_id, raise_on_error=True,
+            )
+            # Before the graph rows go, as the intents above: nothing can list the records after. Raises, which aborts
+            # the delete, when they cannot be recorded.
+            redaction_keys = await record_redaction_intent(
+                config_service, org_id=org_id, connector_id=connector_id, record_ids=paid_result_record_ids,
             )
 
             # Delete from graph DB
@@ -1749,10 +2323,13 @@ class EventService:
             finally:
                 # Whether or not it finished, the cascade may have removed the app's grants.
                 await notify_principals_changed(org_id)
+            # Whatever the outcome: only records the graph no longer holds are redacted and purged.
+            await settle_after_delete(config_service, self.graph_provider, self.logger, redaction_keys)
 
             if not result.get("success"):
-                # The intent stays either way: the reconciler drops it once stale
-                # if the connector does still exist.
+                # Before anything below can raise: a partly deleted connector is never put back.
+                may_be_part_deleted = may_be_part_deleted or bool(result.get("partial"))
+                # The intent stays unless the connector is put back below.
                 if await self.graph_provider.get_document(
                     connector_id, CollectionNames.APPS.value, raise_on_error=True
                 ) is None:
@@ -1763,6 +2340,14 @@ class EventService:
                         f"Connector {connector_id} is already deleted from the graph; "
                         f"its storage release stays pending"
                     )
+                    if current is not None and not can_use_membership_cleanup(current):
+                        self.logger.error("Connector predates the membership arrays; its untagged embeddings may persist")
+                    # None on a redelivery whose first delivery removed the app: only a collection name, the purge spans them all.
+                    await self._send_cleanup_events(connector_id, build_gone_connector_cleanup_events(
+                        org_id=org_id, connector_id=connector_id, connector_name=(current or {}).get("type"),
+                    ))
+                    await notify_connector_deleted(connector_id, org_id)
+                    await self._run_connector_deleted_hook(org_id, connector_id)
                     return True
                 if result.get("partial"):
                     # Part of it is gone and the app's grants with it: reverting the status would show an active connector nobody can open.
@@ -1800,25 +2385,9 @@ class EventService:
                 record_group_ids=result.get("record_group_ids"),
                 virtual_record_ids=result.get("virtual_record_ids", []),
             )
-            published = 0
-            for event in events:
-                try:
-                    await self.app_container.messaging_producer.send_message(
-                        topic="record-events",
-                        message=event,
-                    )
-                    published += 1
-                except Exception as kafka_err:
-                    log_cleanup_publish_failure(
-                        self.logger, event, f"connector {connector_id}", kafka_err
-                    )
-            if events:
-                level = self.logger.info if published == len(events) else self.logger.error
-                level(
-                    f"Published {published}/{len(events)} vector-cleanup event(s) "
-                    f"for connector {connector_id}"
-                )
-            await free_lane_of_deleted_connector(self.logger, connector_id)
+            await self._send_cleanup_events(connector_id, events)
+            await notify_connector_deleted(connector_id, org_id)
+            await self._run_connector_deleted_hook(org_id, connector_id)
 
             # Shared content is handed over before the connector's storage goes,
             # and its credentials go with it; an unfinished release keeps its
@@ -1843,16 +2412,42 @@ class EventService:
                 # Nothing to revert; the reconciler owns the storage release and
                 # the credentials, and a redelivery would re-record its intent.
                 return True
+            if earlier_stopped is None and not may_be_part_deleted:
+                # Nobody knew whether an earlier attempt removed something, so this one may only put the connector back once the
+                # store says none did. With this attempt's own intent on record the finisher completes the delete either way.
+                may_be_part_deleted = intent_recorded or await self._earlier_delete_stopped(org_id, connector_id) is not False
+                if may_be_part_deleted and not intent_recorded:
+                    self._owe_the_delete(connector_name, payload)
+            if may_be_part_deleted:
+                self.logger.warning(
+                    f"Connector {connector_id} may be partly deleted; it is not put back and its delete is retried"
+                )
+                return False
+            reverted = False
             try:
                 # An upsert would recreate a connector that is already gone
                 # (MERGE on Neo4j), and the reconciler would then treat its owed
                 # storage release as a reverted delete.
-                if await self.graph_provider.get_document(
+                app = await self.graph_provider.get_document(
                     connector_id, CollectionNames.APPS.value, raise_on_error=True
-                ) is None:
-                    self.logger.warning(f"Connector {connector_id} is not in the graph; nothing to revert")
+                )
+                if app is None or await held_by_another_org(self.graph_provider, connector_id, app, org_id):
+                    self.logger.warning(f"Connector {connector_id} is not in this org's graph; nothing to revert")
                     return False
-                await self.graph_provider.batch_upsert_nodes(
+                if await self._finisher_took_over(connector_id):
+                    self.logger.warning(
+                        "Connector not put back: the finisher is deleting it | org=%s connector=%s", org_id, connector_id,
+                    )
+                    return False
+                # Read while it is still DELETING, when no new delete can start: only this delete's intent is cleared.
+                try:
+                    intent = await read_pending_storage_release(self.app_container.config_service(), org_id, connector_id)
+                except Exception as read_err:
+                    self.logger.warning(
+                        "Storage release intent not read | org=%s connector=%s error=%s", org_id, connector_id, type(read_err).__name__,
+                    )
+                    intent = None
+                restored = await self.graph_provider.batch_upsert_nodes(
                     [{
                         "id": connector_id,
                         "status": None,
@@ -1861,10 +2456,26 @@ class EventService:
                     }],
                     CollectionNames.APPS.value
                 )
+                if restored is False:
+                    # ArangoDB answers a refused write so. The intent stays: the finisher completes the delete.
+                    raise RuntimeError("the graph store refused the write")
+                reverted = True
                 self.logger.info(f"Reverted status for connector {connector_id}")
+                if intent is not None and not await clear_pending_storage_release(
+                    self.app_container.config_service(), intent
+                ):
+                    self.logger.warning("Storage release intent not cleared | org=%s connector=%s", org_id, connector_id)
+                await self._clear_cache_marks(org_id, connector_id)
+                await self._delete_notices().reverted(org_id, app, payload.get("initiatedBy"))
             except Exception as revert_err:
-                self.logger.error(
-                    f"Failed to revert status for connector {connector_id}: {revert_err}. "
-                    f"Connector may be stuck in DELETING state."
-                )
-            return False
+                if reverted:
+                    self.logger.error(f"Connector {connector_id} was put back, but a step after it failed: {revert_err}")
+                else:
+                    self.logger.error(
+                        f"Failed to revert status for connector {connector_id}: {revert_err}. "
+                        f"Connector may be stuck in DELETING state."
+                    )
+            # Put back: the event is done. Delivered again, it would delete a connector reported as kept.
+            return reverted
+        finally:
+            await lease.aclose()

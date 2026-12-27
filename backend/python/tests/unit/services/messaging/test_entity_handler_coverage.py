@@ -123,8 +123,7 @@ class TestHandleUserDeletedExtended:
     @pytest.mark.asyncio
     async def test_user_deleted_exception(self):
         svc = _make_service()
-        svc.graph_provider.get_entity_id_by_email = AsyncMock(
-            side_effect=Exception("DB error")
+        svc.graph_provider.get_user_by_email = AsyncMock(side_effect=Exception("DB error")
         )
         with pytest.raises(Exception, match="DB error"):
             await svc.process_event(
@@ -395,7 +394,7 @@ class TestCreateKbConnectorAppInstanceEdgeCases:
                 create=True,
             ):
                 with patch(
-                    "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+                    "app.connectors.core.factory.connector_factory.ConnectorFactory"
                 ) as mock_factory:
                     mock_factory.create_and_start_sync = AsyncMock(return_value=None)
                     result = await svc._create_kb_connector_app_instance("org-1", "u1")
@@ -421,7 +420,7 @@ class TestCreateKbConnectorAppInstanceEdgeCases:
                 create=True,
             ):
                 with patch(
-                    "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+                    "app.connectors.core.factory.connector_factory.ConnectorFactory"
                 ) as mock_factory:
                     mock_factory.create_and_start_sync = AsyncMock(return_value=None)
                     # Pass no created_by_user_id

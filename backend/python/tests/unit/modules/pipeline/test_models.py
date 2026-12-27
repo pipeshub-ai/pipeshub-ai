@@ -96,7 +96,7 @@ class TestStageJob:
 
 class TestStageState:
     def test_is_built_from_a_job_and_replays_it(self) -> None:
-        job = _job(force=True)
+        job = _job(force=True, force_id="request-1")
         state = StageState.from_job(job, ProgressStatus.QUEUED, now_ms=10)
         assert state.key == job.state_key
         assert state.status is ProgressStatus.QUEUED
@@ -119,10 +119,14 @@ class TestStageStatePatch:
         assert StageStatePatch(finished_at_ms=5).fields() == {"finishedAtMs": 5}
 
     def test_dispatch_patch_carries_the_new_envelope_and_clears_reason(self) -> None:
-        fields = StageStatePatch.dispatch(_job(force=True)).fields()
-        assert fields["force"] is True
+        fields = StageStatePatch.dispatch(_job(force=True, force_id="request-1")).fields()
+        assert (fields["force"], fields["forceId"]) == (True, "request-1")
         assert fields["recordIds"] == ["rec-1", "rec-2"]
         assert fields["reason"] is None
+
+    def test_an_ordinary_dispatch_takes_a_forced_request_off_the_claim_and_leaves_what_was_answered(self) -> None:
+        fields = StageStatePatch.dispatch(_job()).fields()
+        assert (fields["force"], fields["forceId"]) == (False, None) and "forceAnswered" not in fields
 
 
 class TestRecordView:
@@ -138,3 +142,13 @@ def test_the_revision_is_read_back_from_a_state_key() -> None:
     assert stage_state_rev(stage_state_key("vr-1", "0a1b2c3d4e5f6a7b", "entities")) == "0a1b2c3d4e5f6a7b"
     # Read from the right, so a virtual record id holding a colon still parses.
     assert stage_state_rev(stage_state_key("legacy:vr", "rev", "classify")) == "rev"
+
+
+def test_a_job_reads_a_tier_or_priority_a_newer_release_added_as_heavy_and_bulk() -> None:
+    payload = {**_job().model_dump(mode="json", by_alias=True), "tier": "nano", "priority": "urgent"}
+
+    job = StageJob.model_validate(payload)
+
+    assert (job.tier, job.priority) == (ParseTier.HEAVY, Priority.BULK)
+    with pytest.raises(ValidationError):
+        StageJob.model_validate({**payload, "tier": 3})
