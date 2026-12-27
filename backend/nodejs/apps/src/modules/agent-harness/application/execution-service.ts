@@ -1959,6 +1959,9 @@ export class ExecutionService {
           null,
       );
     }
+    // A call that failed without a record counts as one that names nothing, like one with a record.
+    const own = events.filter((event) => event.runId === runId);
+    if (new AttemptMarks().note(own).failedUnrecorded) children.push(null);
     return sourcesReadOfRun(events, runId, children);
   }
 
@@ -2594,7 +2597,9 @@ export class ExecutionService {
       after = read[read.length - 1]?.seq ?? last.seq;
     }
     return (
-      marks.lacking || this.childrenLackReads(orgId, seen, 0, namesNothing)
+      marks.lacking ||
+      marks.failedUnrecorded ||
+      this.childrenLackReads(orgId, seen, 0, namesNothing)
     );
   }
 
@@ -2608,10 +2613,12 @@ export class ExecutionService {
       for (const child of spawnedChildren(events, parent)) {
         if (depth >= MAX_LABEL_CHILD_DEPTH) return true;
         const own = await this.runEvents(orgId, child);
+        const marks = new AttemptMarks().note(own);
         if (
           mayLackReads(own) ||
           (namesNothing && namesARead(own)) ||
-          new AttemptMarks().note(own).lacking ||
+          marks.lacking ||
+          marks.failedUnrecorded ||
           (await this.childrenLackReads(orgId, own, depth + 1, namesNothing))
         )
           return true;

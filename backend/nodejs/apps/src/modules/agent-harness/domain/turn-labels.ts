@@ -293,16 +293,89 @@ export const isFailedConnectorCall = ({
         'unknown'));
 
 /**
+ * The platform's tools whose results are accounted for by other means, answered or failed: what code was given, the
+ * agent's own files, a call's own arguments; and those that bring nothing. By the name a model calls each by. A tool
+ * that is not here counts as one that is not: the worker's `_accounted_call` says the same of each
+ * (`accounted-tools.json`, which says why).
+ */
+export const ACCOUNTED_TOOLS: ReadonlySet<string> = new Set([
+  'run_code',
+  'install_packages',
+  'read_sandbox_file',
+  'coding_sandbox__execute_python',
+  'coding_sandbox__execute_typescript',
+  'database_sandbox__execute_sqlite',
+  'artifacts__save_artifact',
+  'artifacts__update_artifact',
+  'artifacts__promote_artifact',
+  'artifacts__list_artifacts',
+  'artifacts__get_artifact_download_url',
+  'artifacts__get_artifact_content',
+  'image_generator__generate_image',
+  'calculator__calculate_single_operand',
+  'calculator__calculate_two_operands',
+  'calculator__evaluate_expression',
+  'calculator__date_difference',
+  'calculator__count_text',
+  'date_calculator__get_exclusion_dates',
+  'date_calculator__list_weekend_dates',
+  'date_calculator__parse_holiday_dates',
+  'internaltools__ask_user_question',
+  'write_todos',
+  'create_plan',
+  'critique_plan',
+  'verify_result',
+  'list_toolsets',
+  'fetch_tools',
+  'search_tools',
+  'remember',
+]);
+
+const SUB_AGENT_CALL =
+  /^agents\/(web_agent|coding_agent|internal_exploration_agent)$/;
+
+/** Whether a journaled call (`source@toolset/tool`) is one of `ACCOUNTED_TOOLS`, or a sub-agent, whose own calls count. */
+export const isAccountedCall = (toolId: string): boolean => {
+  const [, toolset, name] = /^pipeshub@([^/]*)\/(.+)$/.exec(toolId) ?? [];
+  if (toolset === undefined || name === undefined) return false;
+  return (
+    ACCOUNTED_TOOLS.has(name) ||
+    ACCOUNTED_TOOLS.has(`${toolset}__${name}`) ||
+    SUB_AGENT_CALL.test(`${toolset}/${name}`)
+  );
+};
+
+/**
+ * Whether the event records a call that ran and failed of a tool whose results no list names, a connector's or one of
+ * the platform's: for what a run read, it counts as one that names nothing. An older worker records the platform's as
+ * `opaque`.
+ */
+export const isUnnamedFailure = (
+  event: Pick<JournalEvent, 'type' | 'data'>,
+): boolean => {
+  if (isFailedConnectorCall(event)) return true;
+  const { type, data } = event;
+  return (
+    type === PROVENANCE_EVENT &&
+    (data?.['rule'] === 'opaque_failed' ||
+      (data?.['rule'] === 'opaque' &&
+        (data['provenance'] as { readers?: unknown } | undefined)?.readers !==
+          'unknown')) &&
+    !isAccountedCall(String(data['toolId']))
+  );
+};
+
+/**
  * Whether what these events gave a model may rest on reads no label names: a skill or a memory whose label does not
- * say `unnamedReads: false`, turns taken over from another chat mode, which never say it, or a connector's call that
- * failed. A child run's own reads
+ * say `unnamedReads: false`, turns taken over from another chat mode, which never say it, or a call that failed
+ * (`isUnnamedFailure`). A child run's own reads
  * are in its own journal, which the caller reads too.
  */
 export function mayLackReads(
   events: ReadonlyArray<Pick<JournalEvent, 'type' | 'data'>>,
 ): boolean {
   return events.some(({ type, data }) => {
-    if (type === 'session.imported' || isFailedConnectorCall({ type, data }))
+    if (type === 'session.imported' || isUnnamedFailure({ type, data }))
       return true;
     const given =
       type === CITATIONS_EVENT
@@ -341,13 +414,31 @@ const TOOK_IN: Readonly<
   'tool.outcome': ({ status }) => status !== 'cancelled',
 };
 
+/** Whether the spec the server pinned a run to ran on the loop: one that names no executor is older than engines. */
+const ranOnLoop = (data: JournalEvent['data']): boolean => {
+  const spec = record(data?.['spec']);
+  return (
+    spec !== undefined &&
+    (spec['executor'] === undefined ||
+      record(spec['executor'])?.['kind'] === 'loop')
+  );
+};
+
 /**
- * Which attempts took something in, and which said that they mark what no id names: noted page by page, asked at the
- * end, since an attempt says it beside what it first took in. The worker's ledger reads its session by the same rule.
+ * Which attempts took something in, which said that they mark what no id names, and which calls failed without a record:
+ * noted page by page, asked at the end, since an attempt says it beside what it first took in. The worker's ledger reads
+ * its session by the same rule.
  */
 export class AttemptMarks {
   private readonly took = new Set<string>();
   private readonly said = new Set<string>();
+  private readonly tools = new Map<string, string>();
+  private readonly failed = new Set<string>();
+  /** The calls that were still open when their run ended, with that run. */
+  private readonly open = new Map<string, JournalEvent['runId']>();
+  private readonly completed = new Set<JournalEvent['runId']>();
+  private readonly onLoop = new Set<JournalEvent['runId']>();
+  private readonly recorded = new Set<string>();
 
   note(
     events: ReadonlyArray<
@@ -355,6 +446,21 @@ export class AttemptMarks {
     >,
   ): this {
     for (const { type, data, writer, runId, attemptId } of events) {
+      const call = JSON.stringify([runId, data?.['invocationId']]);
+      if (type === 'tool.intent' && typeof data?.['toolId'] === 'string')
+        this.tools.set(call, data['toolId']);
+      if (type === PROVENANCE_EVENT || type === 'tool.denied')
+        this.recorded.add(call);
+      if (
+        type === 'tool.outcome' &&
+        (data?.['status'] === 'error' || data?.['status'] === 'timeout')
+      )
+        this.failed.add(call);
+      if (type === 'tool.outcome' && data?.['status'] === 'cancelled')
+        this.open.set(call, runId);
+      if (type === 'run.completed') this.completed.add(runId);
+      if (type === SPEC_PINNED_EVENT && writer === 'node' && ranOnLoop(data))
+        this.onLoop.add(runId);
       if (writer !== 'worker') continue;
       const attempt = JSON.stringify([runId, attemptId]);
       if (TOOK_IN[type]?.(data ?? {}) === true) this.took.add(attempt);
@@ -369,6 +475,22 @@ export class AttemptMarks {
         this.said.add(attempt);
     }
     return this;
+  }
+
+  /**
+   * Whether a call failed and no record says what became of it: its worker died, or it ended outside the tool's own
+   * path. `isUnnamedFailure` reads the records of the others. One still open when its run ended counts too, unless the
+   * run was stopped on the platform's own loop, which hands a model nothing before the call has its outcome.
+   */
+  get failedUnrecorded(): boolean {
+    const open = [...this.open]
+      .filter(([, run]) => this.completed.has(run) || !this.onLoop.has(run))
+      .map(([call]) => call);
+    return [...this.failed, ...open].some(
+      (call) =>
+        !this.recorded.has(call) &&
+        !isAccountedCall(this.tools.get(call) ?? ''),
+    );
   }
 
   /** Whether an attempt that took something in never said it. */
