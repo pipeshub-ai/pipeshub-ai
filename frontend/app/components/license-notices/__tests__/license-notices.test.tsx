@@ -45,6 +45,7 @@ const shortDate = (iso: string) => new Date(iso).toLocaleDateString('en-US', { d
 const notice = (over: Partial<LicenseNotice> = {}): LicenseNotice => ({
   upgradeGrace: null,
   syncEnding: null,
+  ended: null,
   permissionSync: true,
   notForProduction: false,
   connectors: { limited: 0, restoring: 0, items: [] },
@@ -188,6 +189,32 @@ describe('LicenseBanners', () => {
     show(<LicenseBanners />);
     expect(screen.getByText(/2 company-wide connectors are limited/)).toBeTruthy();
     expect(screen.getByText(/Nothing was deleted/)).toBeTruthy();
+  });
+
+  it('ended: an admin is told once per key, and not beside the banner for limited connectors', () => {
+    const keyDate = inDays(-20);
+    const words = `Your license key ended on ${shortDate(keyDate)}, so paid features are off.`;
+    const text = () => show(<LicenseBanners />).container.textContent ?? '';
+    as('member');
+    served.notice = notice({ permissionSync: false, ended: { keyDate } });
+    expect(text()).toBe('');
+    cleanup();
+    as('admin');
+    expect(text()).toContain(words);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    cleanup();
+    expect(text()).toBe('');
+    cleanup();
+    served.notice = notice({ permissionSync: false, ended: { keyDate: inDays(-15) } });
+    expect(text()).toContain('Your license key ended on');
+    cleanup();
+    served.notice = notice({
+      permissionSync: false,
+      ended: { keyDate: inDays(-15) },
+      connectors: { limited: 1, restoring: 0, items: [] },
+    });
+    expect(text()).toContain('1 company-wide connector is limited');
+    expect(screen.queryByText(/Your license key ended on/)).toBeNull();
   });
 
   it('restoring: an admin sees each connector and its sync; a member a line with no names', () => {

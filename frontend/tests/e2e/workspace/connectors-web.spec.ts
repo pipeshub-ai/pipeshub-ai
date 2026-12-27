@@ -47,6 +47,12 @@ test.describe('Connect a data source (Web connector)', () => {
     // "+ Setup" on a fresh stack; "+" (add another instance) once one exists.
     await card.getByTestId('connector-setup').or(card.getByTestId('connector-add-instance')).click();
 
+    // A team connector without permissions asks first: everyone will find what it syncs.
+    await page
+      .getByRole('dialog', { name: 'Everyone in your organization will see this data' })
+      .getByRole('button', { name: 'Continue with team connector' })
+      .click();
+
     // Authenticate step: the Web connector needs no credentials, only a name.
     await expect(page.getByText('No authentication required for this connector')).toBeVisible();
     await page.getByPlaceholder(/^e\.g\. Production /).fill(instanceName);

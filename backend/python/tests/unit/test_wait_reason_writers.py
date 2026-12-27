@@ -78,6 +78,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'None'): 2,  # cleared when indexing is switched off for a record
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'keyword', 'row.reason'): 1,  # a stored row's view for the save's decision; never written to a record
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'handover could not run: {e}'"): 1,

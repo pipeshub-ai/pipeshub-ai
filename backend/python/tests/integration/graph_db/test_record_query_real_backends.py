@@ -2681,3 +2681,30 @@ async def test_the_latest_months_and_the_groups_not_shown_on_every_backend(seede
         "group_by": {"organization": True}, "limit": 0,
     }), people_and_companies=True)
     assert (by_organisation.other_groups, by_organisation.other_groups_at_least) == (0, True)
+
+
+# ---------------------------------------------------------------- every match is told, and those not judged are counted once
+
+
+async def test_a_grouping_tells_the_matches_that_are_no_tickets_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+
+    async def run(context: EntityAccessContext, **query: Any) -> Any:  # noqa: ANN401
+        return await run_record_query(
+            g.graph, context, RecordQuery.model_validate({"limit": 0, **query}), window=2, deadline_seconds=120)
+
+    def told(result: Any) -> dict[str, int]:  # noqa: ANN401
+        assert sum(grp.count for grp in [*result.groups, *result.unassigned]) == result.total
+        return {grp.label: grp.count for grp in result.unassigned}
+
+    # The deal and the four files have no state category; t3 is a ticket without a status.
+    by_category = await run(_context(g), group_by={"field": "state_category"})
+    assert (by_category.total, told(by_category)) == (9, {"no state category: status '(no status)'": 1, "(no state_category)": 5})
+    # Four tickets and a project: w1 alone is filed under a component, and the project never is.
+    by_component = await run(_work_context(g), group_by={"field": "component"})
+    assert (by_component.total, told(by_component)) == (5, {"(no component)": 4})
+
+    # Neither list is known of the project: one record, under two reasons.
+    unsure = [{"any_of": [{"field": "component", "in": ["none-such"]}, {"field": "release", "in": ["none-such"]}]}]
+    result = await run(_work_context(g), where=unsure)
+    assert (result.total, result.unknown, result.unjudged) == (0, {"component": 1, "release": 1}, 1)

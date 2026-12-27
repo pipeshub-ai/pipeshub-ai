@@ -255,7 +255,6 @@ jobs:
     env:
       DOCKERHUB_PULL_LOGIN: ${{ secrets.DOCKERHUB_PULL_TOKEN != '' }}
       MESSAGE_BROKER: ${{ needs.setup.outputs.message_broker }}
-      SECRET_KEY: ${{ secrets.SECRET_KEY }}
       # One value for both sides: compose seeds the stack with it and the
       # storage suite mints its service tokens with it. Test-only; a
       # TEST_SCOPED_JWT_SECRET secret replaces it, except on a pull request,
@@ -711,6 +710,14 @@ jobs:
         with:
           ref: ${{ github.event.inputs.commit_hash }}
           persist-credentials: false
+
+      # The stack is a throwaway one on this runner, so its key is made fresh for the run: the services refuse a
+      # published key at a first start, and a stored secret that holds one stops every run.
+      - name: Make the stack's key
+        run: |
+          key=$(openssl rand -base64 32)
+          echo "::add-mask::$key"
+          echo "SECRET_KEY=$key" >> "$GITHUB_ENV"
 
       # commit_hash can name a commit from before the integration stacks moved into
       # deployment/docker-compose/integration/, and this workflow comes from the default branch:
@@ -1241,6 +1248,9 @@ jobs:
       - name: 'Neo4j: Start services'
         if: matrix.graph_db == 'neo4j' || matrix.graph_db == 'both'
         working-directory: deployment/docker-compose
+        # browser-security-headers.spec.ts checks the UI under the hardened header set, as a fresh install runs it.
+        env:
+          STRICT_MODE: ${{ env.RUN_PLAYWRIGHT }}
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE up -d
 
       - name: 'Neo4j: Wait for core services'
@@ -1446,6 +1456,8 @@ jobs:
         id: arango-start
         if: ${{ !cancelled() && steps.ai-provider.outcome == 'success' && (matrix.graph_db == 'arango' || matrix.graph_db == 'both') }}
         working-directory: deployment/docker-compose
+        env:
+          STRICT_MODE: ${{ env.RUN_PLAYWRIGHT }}
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE up -d
 
       - name: 'ArangoDB: Wait for core services'

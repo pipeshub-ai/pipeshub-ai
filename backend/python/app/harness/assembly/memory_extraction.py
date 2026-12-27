@@ -167,6 +167,7 @@ class MemoryExtractionStep:
         message: str,
         log: HarnessLog,
         deadline_s: float = DEADLINE_S,
+        typed_only: bool = False,
     ) -> None:
         base = TransportModel(transport, purpose="structured").output_limits()
         limit = min(OUTPUT_TOKENS, base.structured) if base.structured else OUTPUT_TOKENS
@@ -177,6 +178,7 @@ class MemoryExtractionStep:
         self._message = message
         self._log = log
         self._deadline_s = deadline_s
+        self._typed_only = typed_only
 
     async def run(self, ending: RunEnding) -> JsonValue:
         if ending.outcome != "answered" or not self._message.strip():
@@ -199,7 +201,10 @@ class MemoryExtractionStep:
             return {"proposed": 0, "skipped": "memory_unavailable"}
         # A correction may replace a user memory the run was given or one this turn proposed (Node allows both).
         given = {m.memory_id: m.content for m in [*recalled, *turn] if m.scope == "user"}
-        known = [*given.values(), *(m.content for m in turn if m.scope != "user"), *proposed_in_turn(ending)]
+        # Memory v2 F: a call's raw arguments may be quoted text the guard refused; Node's turn list holds only what
+        # was actually proposed.
+        ran = [] if self._typed_only else proposed_in_turn(ending)
+        known = [*given.values(), *(m.content for m in turn if m.scope != "user"), *ran]
         listed = [f"- [{mid}] {content}" for mid, content in given.items()]
         listed += [f"- {c}" for c in known[len(given) :]]
         prompt = (
@@ -208,7 +213,7 @@ class MemoryExtractionStep:
             + f"\n\nThe user's message:\n{_bounded(self._message)}"
         )
         response = await self._model.complete([UserMessage(content=prompt)], system=SYSTEM)
-        this_turn = [*(m.content for m in turn), *proposed_in_turn(ending)]
+        this_turn = [*(m.content for m in turn), *ran]
         facts = parse_memories(response.message.text or "", known, given, this_turn)
         for fact in facts:
             try:
@@ -248,7 +253,7 @@ def memory_extraction_steps(
         message = typed_text(message)
     if transport is None or source is None or "user" not in write_scopes or child or fired or not message.strip():
         return []
-    return [MemoryExtractionStep(transport, source, message=message, log=log)]
+    return [MemoryExtractionStep(transport, source, message=message, log=log, typed_only=typed_only)]
 
 
 __all__ = [
