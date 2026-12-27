@@ -8,7 +8,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from helper.data_retention import retention_changed, retention_values_changed
+
+from helper.data_retention import (
+    retention_changed,
+    retention_values_changed,
+    retention_values_kept,
+    save_retention,
+    without_tasks,
+)
 
 LIVE = {"enabled": True, "dryRun": False}
 
@@ -71,4 +78,13 @@ def test_blocks_nest_and_each_puts_back_what_it_found(deployment: _Deployment) -
         assert deployment.stored["fullSyncDelete"] == {**LIVE, "maxDeleteFraction": 0}
         with retention_values_changed(deployment, mailLogDays=45, fileVersionsKeep=2):
             assert (deployment.stored["mailLogDays"], deployment.stored["fileVersionsKeep"]) == (45, 2)
+    assert deployment.stored == before
+
+
+def test_a_kept_value_is_saved_by_the_test_alone_and_put_back(deployment: _Deployment) -> None:
+    before = copy.deepcopy(deployment.stored)
+    with retention_values_kept(deployment, "mailLogDays"):
+        assert deployment.stored == before  # nothing was saved for the test: its own save has to change the value
+        save_retention(deployment, {**without_tasks(before), "mailLogDays": 45})
+        assert deployment.stored == {**before, "mailLogDays": 45}  # the sections it did not change are still there
     assert deployment.stored == before
