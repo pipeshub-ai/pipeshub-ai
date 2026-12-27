@@ -44,6 +44,6 @@ describe('memory of a turn the Slack bot sends', () => {
   for (const held of [true, false])
     it(`in a channel none, in a direct message as in any chat, new memories held for the person: ${held}`, async () => {
       expect(await pinned('C0PLACE', held)).to.equal(undefined);
-      expect((await pinned('D0PERSON', held))?.writeScopes).to.include('user');
+      expect((await pinned('D0PERSON', held))?.personal?.writeScopes).to.include('user');
     });
 });
