@@ -24,11 +24,13 @@ let changed: (next: State) => void = () => {};
   },
 };
 
+// After electronAPI is set, and outside the test: loading the app can take longer than one test may.
+const { ServerUrlGuard } = await import('../server-url-setup');
+const { useAuthStore } = await import('@/config');
+
 afterEach(cleanup);
 
 it('asks for the session again once the local server is up, when the check had stopped', async () => {
-  const { ServerUrlGuard } = await import('../server-url-setup');
-  const { useAuthStore } = await import('@/lib/store/auth-store');
   render(<Theme><ServerUrlGuard><p>signed-in app</p></ServerUrlGuard></Theme>);
   await act(async () => {});
   expect(screen.queryByText('signed-in app')).toBeNull();
