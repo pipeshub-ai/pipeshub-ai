@@ -293,7 +293,22 @@ const isUnansweredAxiosCode = (code: string | undefined): boolean =>
   NETWORK_CAUSE_CODES.has(code) ||
   AXIOS_UNANSWERED_CODES.has(code);
 
+/**
+ * Whether fetch failed because the connection closed before the answer's
+ * proper end (a chunked body without its last chunk). undici reports it as an
+ * `HTTPParserError` that may carry no code, so its name and reason tell it from
+ * an answer that is not valid HTTP.
+ */
+export const isAnswerCutShort = (error: unknown): boolean => {
+  const cause = asRecord(asRecord(error)?.cause);
+  return (
+    asText(cause?.name) === 'HTTPParserError' &&
+    (asText(cause?.message) ?? '').includes('Invalid EOF state')
+  );
+};
+
 const isConnectionRefused = (error: Indexed): boolean => {
+  if (isAnswerCutShort(error)) return true;
   const causeCode = asText(asRecord(error.cause)?.code);
   if (causeCode) return NETWORK_CAUSE_CODES.has(causeCode);
   return (asText(error.message) ?? '').includes('fetch failed');
