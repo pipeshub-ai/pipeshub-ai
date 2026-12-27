@@ -348,13 +348,13 @@ def _unmarked_attempts(events: Iterable[JournalEvent]) -> bool:
 
 def _accounted_call(tool_id: str) -> bool:
     """Whether what the call brings is told by other means than its result's provenance, answered or failed: what code
-    was given, a file read back, a sub-agent's own calls."""
+    was given, a file read back, a sub-agent's own calls, the call's own arguments."""
     from app.agents.agent_loop.artifact_provenance import (
         adds_no_content,
         reads_chat_file,
     )
 
-    return adds_no_content(tool_id) or reads_chat_file(tool_id) or _is_sub_agent(tool_id)
+    return adds_no_content(tool_id) or reads_chat_file(tool_id) or _is_sub_agent(tool_id) or derived_output(tool_id)
 
 
 def _opaque_call(tool_id: str) -> bool:
@@ -380,7 +380,7 @@ def _failed_opaque_calls(events: Sequence[JournalEvent]) -> bool:
             tool_id = intents.get(call, "")
             if (
                 call not in recorded and call not in denied and _opaque_call(tool_id)
-                and not derived_output(tool_id) and not _accounted_call(tool_id)
+                and not _accounted_call(tool_id)
             ):
                 return True
     return False

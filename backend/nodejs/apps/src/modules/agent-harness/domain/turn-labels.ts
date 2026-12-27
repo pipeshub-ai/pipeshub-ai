@@ -294,7 +294,7 @@ export const isFailedConnectorCall = ({
 
 /**
  * The platform's tools whose results are accounted for by other means, answered or failed: what code was given, the
- * agent's own files. By the name a model calls each by. A tool that is not here counts as one that is not: the worker's
+ * agent's own files, a call's own arguments. By the name a model calls each by. A tool that is not here counts as one that is not: the worker's
  * `_accounted_call` says the same of each (`accounted-tools.json`).
  */
 export const ACCOUNTED_TOOLS: ReadonlySet<string> = new Set([
@@ -311,6 +311,14 @@ export const ACCOUNTED_TOOLS: ReadonlySet<string> = new Set([
   'artifacts__get_artifact_download_url',
   'artifacts__get_artifact_content',
   'image_generator__generate_image',
+  'calculator__calculate_single_operand',
+  'calculator__calculate_two_operands',
+  'calculator__evaluate_expression',
+  'calculator__date_difference',
+  'calculator__count_text',
+  'date_calculator__get_exclusion_dates',
+  'date_calculator__list_weekend_dates',
+  'date_calculator__parse_holiday_dates',
 ]);
 
 const SUB_AGENT_CALL =

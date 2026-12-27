@@ -1,5 +1,5 @@
 {
-  "$comment": "The platform's tools whose results are accounted for by other means than a list of names, answered or failed (labels.py _accounted_call, turn-labels.ts ACCOUNTED_TOOLS). By the name a model calls each by, with the id its calls are journaled under.",
+  "$comment": "The platform's tools whose results are accounted for by other means than a list of names, answered or failed: what they were given, or their own arguments (labels.py _accounted_call, turn-labels.ts ACCOUNTED_TOOLS). By the name a model calls each by, with the id its calls are journaled under.",
   "tools": {
     "run_code": "pipeshub@sandbox/run_code",
     "install_packages": "pipeshub@sandbox/install_packages",
@@ -13,7 +13,15 @@
     "artifacts__list_artifacts": "pipeshub@artifacts/list_artifacts",
     "artifacts__get_artifact_download_url": "pipeshub@artifacts/get_artifact_download_url",
     "artifacts__get_artifact_content": "pipeshub@artifacts/get_artifact_content",
-    "image_generator__generate_image": "pipeshub@image_generator/generate_image"
+    "image_generator__generate_image": "pipeshub@image_generator/generate_image",
+    "calculator__calculate_single_operand": "pipeshub@calculator/calculate_single_operand",
+    "calculator__calculate_two_operands": "pipeshub@calculator/calculate_two_operands",
+    "calculator__evaluate_expression": "pipeshub@calculator/evaluate_expression",
+    "calculator__date_difference": "pipeshub@calculator/date_difference",
+    "calculator__count_text": "pipeshub@calculator/count_text",
+    "date_calculator__get_exclusion_dates": "pipeshub@date_calculator/get_exclusion_dates",
+    "date_calculator__list_weekend_dates": "pipeshub@date_calculator/list_weekend_dates",
+    "date_calculator__parse_holiday_dates": "pipeshub@date_calculator/parse_holiday_dates"
   },
   "subAgents": [
     "pipeshub@agents/web_agent",

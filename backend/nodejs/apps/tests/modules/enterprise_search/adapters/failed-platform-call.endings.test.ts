@@ -46,6 +46,11 @@ describe('a platform tool\'s call that ended without an answer', () => {
     ['it was stopped', 'failed', true, [['tool.outcome', { status: 'cancelled' }]]],
     ['called in a way it does not take', 'failed', false, [['tool.outcome', { status: 'error', ...result('invalid_call') }]]],
     ['a person refused it', 'blocked', false, [['tool.denied', { rule: 'org.writes' }], ['tool.outcome', { status: 'error' }]]],
+    ['a hook refused it, and its record does not say so', 'blocked', false, [
+      ['tool.outcome', { status: 'error', ...result() }],
+      ['x.pipeshub.provenance.recorded', { toolId: 'pipeshub@sql/execute_sql_query', rule: 'opaque', provenance: { readers: 'public', integrity: 'first_party', sources: [] } }],
+      ['x.pipeshub.tool.result_presented', { callId: 'c1', status: 'blocked', content: 'not allowed' }],
+    ]],
     ['its run was given up before it ended', 'running', false, [['run.quarantined', { lastErrorType: 'X' }]]],
   ];
   for (const [what, status, closes, ending] of cases)

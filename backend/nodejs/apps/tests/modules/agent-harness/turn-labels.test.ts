@@ -243,7 +243,8 @@ describe('agent-harness: turn labels (P2.5a)', () => {
       expect(failed([sql, error], [by(told)]), told).to.equal(false);
       expect(failed([sql, error, by(told, {}, 'worker', 'run-2')]), `${told} of another run`).to.equal(true);
     }
-    expect(failed([intent('pipeshub@coding_sandbox/run_code'), error]), 'accounted for').to.equal(false);
+    for (const tool of ['coding_sandbox/run_code', 'calculator/evaluate_expression', 'date_calculator/parse_holiday_dates'])
+      expect(failed([intent(`pipeshub@${tool}`), error]), tool).to.equal(false);
     for (const status of ['ok', 'cancelled']) expect(failed([sql, by('tool.outcome', { status })]), status).to.equal(false);
   });
 

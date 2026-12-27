@@ -13,7 +13,7 @@ import {
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { compareRowsFor } from '../../../../src/modules/enterprise_search/utils/fork-conversation';
 import { senderHistoryCheck } from '../../../../src/modules/enterprise_search/utils/own-answers';
-import { historyForModel, sourcesGivenBy, turnLabelMayLack, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction';
+import { configureHeldSources, historyForModel, sourcesGivenBy, turnLabelMayLack, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config';
 import { FakeAIBackend } from '../controller/chat-test-harness';
 
@@ -48,6 +48,8 @@ describe('an answer whose run asked a database', () => {
     accessCheckBreakers.reset();
     resetVisibility();
     configureVisibility({ appConfig: () => appConfig });
+    // No memory reached these runs, whatever lookup a file before this one left behind.
+    configureHeldSources(undefined, async () => false);
     registerAppUpstreams(appConfig);
     const backend = new FakeAIBackend();
     backend.install();
@@ -68,6 +70,7 @@ describe('an answer whose run asked a database', () => {
     setConversationRepository();
     registerUpstreams({});
     resetVisibility();
+    configureHeldSources(undefined);
     sinon.restore();
   });
 

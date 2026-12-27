@@ -4846,14 +4846,16 @@ const SIGN_INS_SAID_SINCE = 3;
  * Whether an answer's steps and what it stores of its reads (`sourcesRead`) keep it from a reader who did not ask,
  * whatever its `label` allows: a connector's or an MCP server's call, answered or failed, or a tool nobody looked at.
  * For such a reader the label and the steps must both allow it. The label alone decides for the tools it names itself
- * (`NAMED_BY_LABEL`), and for a service agent's calls on the agent's own sign-in, where it says for certain that they
- * were: what they read goes to the people who can use the agent.
+ * (`NAMED_BY_LABEL`), and for a service agent's answered calls on the agent's own sign-in, where it says for certain
+ * that they were: what they read goes to the people who can use the agent. A failed call keeps it whatever the label.
  */
 export const labelMayLack = (
   row: object,
   label: { tagset: number; direct: { agents: ReadonlyArray<unknown> } },
 ): boolean => {
   const m = row as ViewerMessage & { sourcesRead?: unknown };
+  const parts = m.parts ?? [];
+  if (failedUnnamed(parts)) return true;
   if (
     label.tagset >= SIGN_INS_SAID_SINCE &&
     label.direct.agents.some(
@@ -4871,8 +4873,6 @@ export const labelMayLack = (
     return true;
   const short = read?.complete === false;
   const counted = read?.callsCounted === true && !short;
-  const parts = m.parts ?? [];
-  if (failedUnnamed(parts)) return true;
   if (counted && read.allNamed === true) return false;
   return (
     stepsUseUnnamed(parts, counted, (tool) => NAMED_BY_LABEL.test(tool)) ||

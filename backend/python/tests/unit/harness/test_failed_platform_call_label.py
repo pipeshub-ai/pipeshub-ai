@@ -305,7 +305,7 @@ def test_the_tools_accounted_for_by_other_means_are_the_ones_the_contract_lists(
     for key in registry.list_toolsets():
         for tool in (registry.get_toolset_metadata(key, serialize=False) or {}).get("tools", []):
             name = tool["name"] if isinstance(tool, dict) else str(tool)
-            group = {"artifactmanager": "artifacts", "codingsandbox": "coding_sandbox", "databasesandbox": "database_sandbox", "imagegenerator": "image_generator"}.get(key, key)
+            group = {"artifactmanager": "artifacts", "codingsandbox": "coding_sandbox", "databasesandbox": "database_sandbox", "datecalculator": "date_calculator", "imagegenerator": "image_generator"}.get(key, key)
             tool_id = f"{PLATFORM}@{group}/{name}"
             if _accounted_call(tool_id):
                 accounted.add(tool_id)
