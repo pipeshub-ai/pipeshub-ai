@@ -12,6 +12,7 @@ import contextlib
 import copy
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import math
@@ -22996,19 +22997,22 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     async def get_people_by_source_key_range(
         self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
     ) -> list[dict[str, Any]]:
-        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`: a prefix seek on the (orgId, sourceKey) index."""
+        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`. With ``STARTS WITH`` in the statement the planner seeks
+        the prefix and filters by ``after_key`` afterwards, so a page deep in a long range reads the range from its start.
+        So the statement takes the next ``limit`` keys in the (orgId, sourceKey) index's order, and the page ends at the
+        first one without the prefix."""
         if not prefix:
             raise ValueError("a source key range needs a prefix")
         label = collection_to_label(CollectionNames.PEOPLE.value)
         rows = await self.client.execute_query(
             f"""
-            MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $prefix AND p.sourceKey > $after
+            MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey > $after
             RETURN {self._PERSON_ROW}
             ORDER BY p.sourceKey LIMIT $limit
             """,
-            parameters={"org_id": org_id, "prefix": prefix, "after": max(after_key or "", prefix), "limit": max(1, limit)},
+            parameters={"org_id": org_id, "after": max(after_key or "", prefix), "limit": max(1, limit)},
         )
-        return [dict(r) for r in rows or []]
+        return [dict(r) for r in itertools.takewhile(lambda r: str(r["sourceKey"]).startswith(prefix), rows or [])]
 
     async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_people_by_source_keys`."""
