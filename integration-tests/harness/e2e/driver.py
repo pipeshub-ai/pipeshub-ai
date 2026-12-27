@@ -36,6 +36,8 @@ CONTENT = frozenset({"TEXT_MESSAGE_CONTENT", "TOOL_CALL_START"})
 WEB_CLIENT = {"client-name": "pipeshub-ai"}
 # A card the driver leaves for Node to settle (a regenerate after a Deny, ADR-GRANT-01 D9).
 LEAVE = "leave"
+# How Node refuses to regenerate a reply that ran an action (started-actions.ts).
+RAN_ACTION = "This reply ran an action."
 # A webhook's credential headers (schedule-routes.ts TRIGGER_*_HEADER).
 TOKEN_HEADER = "x-pipeshub-trigger-token"
 SIGNATURE_HEADER, TIMESTAMP_HEADER = "x-pipeshub-signature", "x-pipeshub-timestamp"
@@ -56,9 +58,15 @@ class TurnRecord:
     firings: list[Json] = field(default_factory=list[Json])
     previous_run_id: str | None = None
     """The run a regenerate replaces (the first turn's)."""
+    previous_effects: int = 0
+    """How many writes the first turn made, when this turn regenerates it."""
+    earlier: tuple[int, int] = (0, 0)
+    """The effects and model requests the fakes held before this turn that are not to be counted as its own."""
+    refused: str | None = None
+    """Node's refusal to regenerate this turn's answer, which ran an action."""
     agent_key: str | None = None
     decision: str | None = None
-    """What answers this turn's card when it is not the row's own decision (a regenerate's first turn)."""
+    """What answers this turn's card when it is not the row's own decision (a regenerate after a Deny)."""
     notes: list[str] = field(default_factory=list[str])
     role_model: Json | None = None
 
@@ -129,19 +137,22 @@ class Driver:
             return self._scheduled(script)
         if self.plan.turn.action != "regenerate":
             return self._interactive(script)
-        # The first turn answers its card as the row does, so the regenerate tests what that answer leaves behind. A
-        # Deny holds for the conversation: Node declines the same call as the regenerate raises it (ADR-GRANT-01 D9,
-        # EM-07), and with the fakes kept the row's 0 effects span both turns. Any other answer is Allow once, which
-        # grants nothing, so the regenerated turn is asked again and the row's decision answers it; the first turn's
-        # write is cleared from the fakes so only the regenerated turn's is counted.
+        # The first turn answers its card as the row does, so the regenerate tests what that answer leaves behind.
+        # - Its write ran: Node refuses, and the turn under test is the first one, whose one write stays the only one.
+        # - Deny holds for the conversation: Node declines the same call as the regenerate raises it (ADR-GRANT-01 D9,
+        #   EM-07), and the row's 0 effects span both turns. That card is Node's to answer: answered by the driver too,
+        #   it would race the decline and read as the user's own denial.
+        # - The card expired, or there was none: the regenerated turn is counted by itself.
+        first = self._interactive(script)
         denies = self.plan.turn.decision == "deny"
-        first = self._interactive(script, decision="deny" if denies else "allow_once")
-        message = self._last_answer_id(first)
-        if not denies:
-            self._reset_fakes()
-        # After a Deny the regenerated turn's card is Node's to answer (it declines it itself): answered by the driver
-        # too, it would race that decline and read as the user's own denial.
-        return self._regenerate(first, message, decision=LEAVE if denies else None)
+        return self._regenerate(first, self._last_answer_id(first), decision=LEAVE if denies else None,
+                                spans_both=denies)
+
+    def _counts(self) -> tuple[int, int]:
+        """How many effects and model requests the fakes hold."""
+        effects = (self.stack.saas.ok("GET", "/__control/effects") or {}).get("effects") or []
+        requests = (self.stack.model.ok("GET", "/__control/requests") or {}).get("requests") or []
+        return len(effects), len(requests)
 
     def _request_id(self, suffix: str) -> str:
         return f"qa6-{self.plan.row.id.lower()}-{suffix}-{secrets.token_hex(4)}"
@@ -161,16 +172,21 @@ class Driver:
         self._follow(record, stream)
         return record
 
-    def _regenerate(self, first: TurnRecord, message_id: str, *, decision: str | None = None) -> TurnRecord:
+    def _regenerate(self, first: TurnRecord, message_id: str, *, decision: str | None = None,
+                    spans_both: bool = False) -> TurnRecord:
+        counts = self._counts()
         record = TurnRecord(self._request_id("regenerate"), first.script, session_id=first.session_id,
                             previous_run_id=first.run_id, agent_key=self.agent_key, role_model=self.role_model,
-                            decision=decision)
+                            decision=decision, previous_effects=counts[0], earlier=(0, 0) if spans_both else counts)
         body: Json = {"filters": {}, "chatMode": self.plan.turn.chat_mode, **self.model}
         if self.plan.turn.harness is not None:
             body["harness"] = self.plan.turn.harness
         stream = self.stack.api.stream("POST", self.paths.regenerate(str(first.session_id), message_id), body,
                                        headers={"x-request-id": record.request_id, **WEB_CLIENT},
                                        stop=self._stop(drop_on_content=False))
+        if stream.status == 400 and RAN_ACTION in (stream.error or ""):
+            first.refused = stream.error
+            return first
         self._follow(record, stream)
         return record
 
@@ -269,7 +285,7 @@ class Driver:
     def _last_answer_id(self, record: TurnRecord) -> str:
         body = self.stack.api.ok("GET", self.paths.conversation(str(record.session_id)))
         messages = ((body or {}).get("conversation") or {}).get("messages") or []
-        answers = [m for m in messages if m.get("messageType") == "bot_response"]
+        answers = [m for m in messages if m.get("messageType") in ("bot_response", "error")]
         if not answers:
             raise StackError("the first turn saved no answer to regenerate")
         return str(answers[-1]["_id"])
@@ -397,8 +413,8 @@ def collect(stack: Stack, plan: RowPlan, record: TurnRecord) -> Observation:
     obs.reason = str(legacy[-1].get("reason")) if legacy else None
     obs.legacy_reasons = [str(r.get("reason")) for r in legacy]
     effects = (stack.saas.ok("GET", "/__control/effects") or {}).get("effects") or []
-    obs.effects = len(effects)
-    requests = (stack.model.ok("GET", "/__control/requests") or {}).get("requests") or []
+    obs.effects = len(effects[record.earlier[0]:])
+    requests = ((stack.model.ok("GET", "/__control/requests") or {}).get("requests") or [])[record.earlier[1]:]
     obs.wires = {str(r["wire"]) for r in requests if r.get("status") == 200 and r.get("wire")}
     obs.model_calls = [{k: r.get(k) for k in ("kind", "wire", "model", "tools", "subAgent")} for r in requests
                        if r.get("status") == 200 and r.get("wire")]
@@ -408,6 +424,8 @@ def collect(stack: Stack, plan: RowPlan, record: TurnRecord) -> Observation:
     obs.reconnects = record.reconnect_ids
     obs.firings = record.firings
     obs.previous_run_id = record.previous_run_id
+    obs.previous_effects = record.previous_effects
+    obs.regenerate_refused = record.refused is not None
     if record.session_id is not None:
         saved = stack.api.request("GET", Paths(record.agent_key).conversation(record.session_id))
         conversation = (saved.body or {}).get("conversation") if isinstance(saved.body, dict) else None

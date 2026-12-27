@@ -32,7 +32,8 @@ const attempt = {
 export const recallMemoriesSchema = z.object({
   params: runParams,
   // Memory v2 F: the after-turn pass reads what the person has, not what may be served, so a failed withdrawal scan
-  // does not cost the turn its proposals.
+  // does not cost the turn its proposals. A worker mode, not an authority boundary: both modes give the run's own
+  // person's memories to the attempt's worker-only credential, and the worker gives `known` to no model of the run.
   query: z.object({ ...attempt, known: z.literal('true').optional() }).strict(),
 });
 

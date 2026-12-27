@@ -157,6 +157,7 @@ from app.harness.labels import (
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
 from app.harness.memories import (
     MEMORY_PACKET,
+    MEMORY_PACKET_ANSWERS,
     MEMORY_STANDING,
     MEMORY_UNAVAILABLE_NOTICE,
 )
@@ -682,7 +683,7 @@ class PipesHubRuntimeAssembler:
         memory_search: Callable[[], Awaitable[MemorySearch]] | None = None,
     ) -> None:
         """``admission``: where each of the run's own model calls takes its provider slot (G-45); unset, none.
-        ``memory_search``: the worker's memory index search, for the pre-run memory packet (memory v2 B1); unset, none."""
+        ``memory_search``: the memory index search, for the pre-run memory packet (memory v2 B1) and ``recall_memories``' passages (B2), given by the worker and the query service's inline claimer alike; unset, none."""
         self._services = services
         self.admission = admission
         self._memory_search = memory_search
@@ -1907,7 +1908,8 @@ def recall_memories_tool(
         from harness_core.memories.passage_recall import PassageRecall
 
         passages = PassageRecall(
-            NodePacketHost(packet.route, via="tool"), packet.search, ranker=packet.ranker, zone=packet.zone, log=log,
+            NodePacketHost(packet.route, via="tool"), packet.tool_search or packet.search, ranker=packet.ranker,
+            zone=packet.zone, log=log,
         )
     zone = memory.zone if memory is not None else packet.zone if packet is not None else None
     registry.register_tool(RecallMemoriesTool(
@@ -2018,6 +2020,8 @@ class _RunPacket:
     ranker: SearchRanker | None = None
     # References of the packet notes the model was sent: ``recall_memories`` does not serve them again.
     given: set[str] = dataclasses.field(default_factory=set[str])
+    # What ``recall_memories`` searches: ``search``, or both speakers where Node's gate serves answers.
+    tool_search: IndexPacketSearch | None = None
 
 
 def run_packet(
@@ -2047,8 +2051,16 @@ def run_packet(
     )
 
     search = IndexPacketSearch(memory_search, org_id=run.org_id, actor_id=run.actor_id, logger=logging.getLogger(LOGGER))
+    # The person's answers are searched only by recall_memories, and only under a Node whose gate serves them: elsewhere
+    # a refused answer would take a candidate's place. The pushed packet stays the person's words (ADR-MEM-06 E11).
+    tool_search = search
+    if claim.journal_accepts(MEMORY_PACKET_ANSWERS):
+        tool_search = IndexPacketSearch(
+            memory_search, org_id=run.org_id, actor_id=run.actor_id, logger=logging.getLogger(LOGGER),
+            speakers=("user", "assistant"),
+        )
     ranker = SearchRanker(config_service(), run.org_id) if config_service is not None else None
-    return _RunPacket(NodePacketHost(route), search, resolve_zone(run.timezone), route, ranker)
+    return _RunPacket(NodePacketHost(route), search, resolve_zone(run.timezone), route, ranker, tool_search=tool_search)
 
 
 ENV_PACKET_TOKENS = "HARNESS_MEMORY_PACKET_TOKENS"

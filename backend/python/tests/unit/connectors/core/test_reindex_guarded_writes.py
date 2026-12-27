@@ -97,6 +97,7 @@ ALLOWED: dict[str, str] = {
     "update_record_group_name": NOT_ACCESS,
     "update_user_group_name": NOT_ACCESS,
     "drop_indexed_copies": NOT_ACCESS,
+    "queue_waiting_records": NOT_ACCESS,
     "owe_full_sync": NOT_ACCESS,
     "on_pr_file_changes": NOT_ACCESS,
     "create_record_relation": NOT_ACCESS,

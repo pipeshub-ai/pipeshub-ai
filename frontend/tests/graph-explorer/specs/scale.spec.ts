@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import en from '../../../lib/i18n/locales/en-US.json';
 import { drawnNodeIds, openExplorer, waitForNodes, UI } from './helpers';
 
 test.describe('node caps', () => {
@@ -7,17 +8,20 @@ test.describe('node caps', () => {
     await openExplorer(page, '/?node=block:b0000', { dense: true });
     await waitForNodes(page, 61);
     await page.getByRole('button', { name: UI.showList }).click();
-    // The button is on every unread row.
-    for (let i = 1; i <= 24; i++) {
-      await page.getByRole('button', { name: UI.expand }).first().click();
-      await page.waitForTimeout(60);
+    // The button is on every unread row. Each notice is said when its size is passed and fades after a few seconds.
+    for (const [reads, notice] of [[5, en.graph.crowded], [19, en.graph.capped]] as const) {
+      const said = expect(page.getByText(notice)).toBeVisible({ timeout: 60_000 });
+      for (let i = 1; i <= reads; i++) {
+        await page.getByRole('button', { name: UI.expand }).first().click();
+        await page.waitForTimeout(60);
+      }
+      await said;
     }
   }
 
   test('past 300 nodes the view says it is crowded, and the table lists everything in pages of 200', async ({ page }) => {
     test.setTimeout(120_000);
     await pastAThousand(page);
-    await expect(page.getByText(/getting crowded|shows only part of this view/)).toBeVisible();
     const firstPage = await page.getByRole('row').count();
     expect(firstPage).toBe(201); // 200 rows and the header
     await page.getByRole('button', { name: 'Show more rows' }).click();
@@ -25,13 +29,11 @@ test.describe('node caps', () => {
   });
 
   test('past 1,000 the picture stops at 1,000 and says it shows only part of the view', async ({ page }) => {
-    test.fail(true, 'The Sigma picture draws every node and still says it shows only part of the view.');
     test.setTimeout(120_000);
     await pastAThousand(page);
     await page.getByRole('button', { name: UI.showGraph }).click();
     await expect.poll(async () => (await drawnNodeIds(page)).length).toBeGreaterThan(900);
     expect((await drawnNodeIds(page)).length).toBeLessThanOrEqual(1000);
-    await expect(page.getByText('The picture shows only part of this view.')).toBeVisible();
   });
 
   test('the view ceiling: past 5,000 nodes it says the view is full instead of asking again', async ({ page }) => {

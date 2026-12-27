@@ -244,10 +244,10 @@ export class FakeChatLists {
 
   async install(page: Page): Promise<void> {
     // Routes run last-registered first: the guard is the fallback for every other API write. Looking people up by
-    // id is a read sent as a POST.
+    // id is a read sent as a POST, and a page load restores its session with one.
     await page.route(/\/api\//, (route) => {
       const request = route.request();
-      const read = request.method() === 'GET' || /\/api\/v1\/users\/by-ids/.test(request.url());
+      const read = request.method() === 'GET' || /\/api\/v1\/(users\/by-ids|userAccount\/refresh\/token)/.test(request.url());
       return read ? route.fallback() : route.abort();
     });
     await page.route(PAGE_RX, (route) => this.answerList(route));

@@ -118,7 +118,10 @@ import { KeyValueStoreService } from './libs/services/keyValueStore.service';
 import { getOrgRepository } from './libs/repositories/org';
 import type { SetupTokenService } from './modules/user_management/services/setup-token.service';
 import { withDeadline } from './modules/storage/utils/call-deadline';
-import { enforceDataEdition } from './libs/config/data-edition';
+import {
+  assertOpensDataEdition,
+  enforceDataEdition,
+} from './libs/config/data-edition';
 import {
   etcdCopiedEarlier,
   etcdNotCompared,
@@ -127,9 +130,21 @@ import {
   recordEtcdCopy,
   recordStores,
   declinesEtcd,
+  pendingMoveCode,
   checkStores,
   StoreRecordRefused,
 } from './libs/config/store-record';
+import {
+  appStart,
+  emptyInstallRefusal,
+  emptyStartAccepted,
+  printedCode,
+  acceptAtStart,
+  waitForOtherStart,
+  holdsNoSettings,
+  isExistingInstall,
+} from './libs/config/empty-redis-guard';
+import { configPaths } from './modules/configuration_manager/paths/paths';
 import { installOrgErase } from './modules/user_management/services/org-erase.boot';
 import type { EntitiesEventProducer } from './modules/user_management/services/entity_events.service';
 // Import shared symbols from `./config` rather than `./modules/*` directly.
@@ -215,6 +230,7 @@ import { hardenedProfile } from './libs/utils/security-profile';
 import { createCspReportRouter } from './libs/middlewares/csp-report';
 import { ApiDocsContainer } from './modules/api-docs/docs.container';
 import { createApiDocsRouter } from './modules/api-docs/docs.routes';
+import { sourceFontsFallback } from './modules/api-docs/source-fonts';
 import { CrawlingManagerContainer } from './modules/crawling_manager/container/cm_container';
 import createCrawlingManagerRouter from './modules/crawling_manager/routes/cm_routes';
 import { CrawlingSchedulerService } from './modules/crawling_manager/services/crawling_service';
@@ -225,6 +241,8 @@ import {
   MigrationConfig,
   unfinishedCopyMessage,
   unreadableOutsideNamespaceWarning,
+  EtcdLost,
+  etcdSilentMessage,
   KVStoreMigrationService,
   type CopiedOutside,
 } from './libs/keyValueStore/migration/kvStoreMigration.service';
@@ -773,6 +791,8 @@ export class Application {
           },
         }),
       );
+      const sourceFonts = sourceFontsFallback();
+      if (sourceFonts) this.app.use('/fonts', sourceFonts);
 
       // The SPA shell is HTML; serving it for a build asset that express.static
       // did not find breaks the page instead of failing the one request. Browsers
@@ -1825,6 +1845,7 @@ export class Application {
    * Must be called before initialize().
    */
   async preInitMigration(): Promise<void> {
+    Object.assign(appStart, { env: process.env, mayMake: false });
     const logger = Logger.getInstance(loggerConfig);
     await loadPlugins();
     // The process monitor makes this check before it starts any service; a direct start of the API has only this one.
@@ -1863,22 +1884,76 @@ export class Application {
       },
     };
     const migration = new KVStoreMigrationService(migrationConfig);
-    await this.copyFromEtcd(migration, migrationConfig);
+    // nothing is written, claimed or marked on a Redis whose stamp this build refuses
+    await assertOpensDataEdition(
+      KeyValueStoreService.getInstance(configurationManagerConfig),
+    );
 
+    // An existing install whose Redis lacks its settings (libs/config/empty-redis-guard.ts) starts only after the copy
+    // below has brought them, or on a printed code. The move code already accepts Redis as it is.
+    const settings = (): KeyValueStoreService =>
+      KeyValueStoreService.getInstance(configurationManagerConfig);
+    if (!declinesEtcd(process.env))
+      await waitForOtherStart(process.env, settings());
+    const lost =
+      !declinesEtcd(process.env) &&
+      (await holdsNoSettings(settings())) &&
+      (emptyStartAccepted(process.env) ||
+        (await isExistingInstall(process.env)));
+
+    // The code asks for empty settings: nothing is copied, and no later start copies an etcd that comes back over what
+    // is saved from now on.
+    if (lost && emptyStartAccepted(process.env)) {
+      // used before the flag, so that no stop in between leaves a code that counts over a copy that never will
+      if (
+        await acceptAtStart(
+          process.env,
+          () => holdsNoSettings(settings()),
+          () => migration.markCompleted(),
+        )
+      ) {
+        logger.warn(
+          'Starting with empty settings, as PIPESHUB_STORES_CHANGE accepts: enter connectors, AI models and mail settings again.',
+        );
+      }
+      // else another replica has just used it, and the entry is made or refused where it is loaded
+      return;
+    }
+    await this.copyFromEtcd(migration, migrationConfig, lost, () =>
+      holdsNoSettings(settings()),
+    );
+
+    // another replica may have used the code since it was looked at above
+    if (lost) await waitForOtherStart(process.env, settings());
+    const stillLost = lost && (await holdsNoSettings(settings()));
+    const recorded = etcdCopy(process.env) === 'never';
     // Whichever way the step above ended, a part of a copy is not run on: etcd may have gone, or never been asked
     if (await migration.isCopyUnfinished())
       throw new StoreRecordRefused(
         unfinishedCopyMessage(
           migration,
-          etcdCopy(process.env) === 'never',
+          recorded,
           migrationConfig.redis.db,
+          stillLost ? printedCode(process.env) : undefined,
+          etcdCopy(process.env) === 'required'
+            ? pendingMoveCode(process.env)
+            : undefined,
         ),
       );
+    if (stillLost)
+      throw emptyInstallRefusal(process.env, {
+        recorded,
+        ...((await migration.isMigrationCompleted()) && {
+          doneFlag: migration.redisNames().key(MIGRATION_FLAG_KEY),
+        }),
+      });
   }
 
   private async copyFromEtcd(
     migration: KVStoreMigrationService,
     migrationConfig: MigrationConfig,
+    lost: boolean,
+    stillLost: () => Promise<boolean>,
   ): Promise<void> {
     const logger = Logger.getInstance(loggerConfig);
     // only an install with a namespace can have had its copy made outside it
@@ -1893,8 +1968,10 @@ export class Application {
     // copy made without the namespace, must not lead a later start to copy etcd after all.
     if (declinesEtcd(process.env)) {
       try {
-        await this.startupRedisProvider();
-        await migration.markCompleted();
+        await acceptAtStart(process.env, stillLost, async () => {
+          await this.startupRedisProvider();
+          await migration.markCompleted();
+        });
       } catch (error) {
         throw new StoreRecordRefused(
           [
@@ -1933,11 +2010,16 @@ export class Application {
     // Where the earlier copy went astray and the app has since saved anything in its namespace, what is there is newer
     // than etcd: a copy would bring back what was deleted since. Read before this start writes anything.
     // Not asked over the mark of a copy: what is in the namespace then came from etcd, also where etcd has changed since
+    const silent = (error: unknown): never => {
+      throw error instanceof EtcdLost
+        ? new StoreRecordRefused(etcdSilentMessage(error))
+        : error;
+    };
     if (
       copy === 'allowed' &&
       outside !== false &&
       !(await migration.isCopyUnfinished()) &&
-      (await migration.isRedisInUse())
+      (await migration.isRedisInUse().catch(silent))
     ) {
       sayOutside(outside);
       return;
@@ -1945,7 +2027,15 @@ export class Application {
     // `required`: the settings are in etcd, so an empty answer is not a copy and the next start tries again
     const migrationResult = await checkAndMigrateIfNeeded(migrationConfig, {
       // nor is it where the copy went astray: an empty or wrong etcd must not end the chance to copy from the right one
-      markEmpty: copy !== 'required' && outside === false,
+      // nor where the install lacks its settings: an empty etcd must not end the chance to copy from the right one
+      markEmpty: copy !== 'required' && outside === false && !lost,
+      ...(lost && { requires: configPaths.secretKeys }),
+      ...(copy === 'required' && { moveCode: pendingMoveCode(process.env) }),
+    }).catch(async (error: unknown) => {
+      // these starts are refused below without a copy, each with the code or the flag that is its way on
+      const refusedBelow =
+        copy === 'required' || lost || (await migration.isCopyUnfinished());
+      return error instanceof EtcdLost && refusedBelow ? null : silent(error);
     });
 
     if (migrationResult !== null) {
@@ -1984,6 +2074,8 @@ export class Application {
           ? etcdNotCompared(process.env, prefix)
           : etcdCopiedEarlier(process.env, prefix, differences);
       }
+      // the record leaves etcd only once Redis has the entry: it can still be copied from there until then
+      if (await stillLost()) return;
       const warning = recordEtcdCopy(process.env);
       if (warning) logger.warn(warning);
     }

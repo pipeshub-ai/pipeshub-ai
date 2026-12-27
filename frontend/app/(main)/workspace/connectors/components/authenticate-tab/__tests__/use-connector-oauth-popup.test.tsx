@@ -10,6 +10,7 @@ vi.mock('../../../api', () => ({
   },
 }));
 
+import { ConnectorsApi } from '../../../api';
 import { useConnectorOAuthPopup } from '../use-connector-oauth-popup';
 import { useConnectorsStore } from '../../../store';
 import { useToastStore } from '@/lib/store/toast-store';
@@ -47,6 +48,16 @@ afterEach(() => {
 });
 
 describe('useConnectorOAuthPopup', () => {
+  it('goes to a web address only, and says that the sign-in failed otherwise', async () => {
+    vi.mocked(ConnectorsApi.getOAuthAuthorizationUrl).mockResolvedValueOnce({ authorizationUrl: 'javascript:alert(1)' } as never);
+    const popup = stubPopup();
+    await start();
+
+    expect(popup.location.href).toBe('');
+    expect(popup.close).toHaveBeenCalled();
+    expect(useConnectorsStore.getState().authState).toBe('failed');
+  });
+
   it('warns when the popup closes and the sign-in cannot be confirmed', async () => {
     const popup = stubPopup();
     await start();
