@@ -133,16 +133,21 @@ describe('enterprise_search/utils/default-chat-model', () => {
 
     it('records the model that answers, not a made-up or removed one the chat names', async () => {
       sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({
-        llm: [llm({ modelKey: 'multi', configuration: { model: 'a, b' } }), llm({ modelKey: 'main', isDefault: true })],
+        llm: [
+          llm({ modelKey: 'multi', configuration: { model: 'a, b' } }),
+          llm({ modelKey: 'main', isDefault: true }),
+          llm({ modelKey: 'third', configuration: { model: 'c, d' } }),
+        ],
       })
-      const main = { query: 'hi', modelKey: 'main', modelName: 'gpt-4o', modelProvider: 'azureOpenAI' }
+      // The backend answers an unknown model with the first entry, wherever the default is.
+      const first = { query: 'hi', modelKey: 'multi', modelName: 'a', modelProvider: 'azureOpenAI' }
       const madeUp = { modelName: 'no-such-model', modelFriendlyName: 'No such', modelProvider: 'nobody' }
 
-      expect(await run({ query: 'hi', modelKey: 'gone', ...madeUp })).to.deep.equal(main)
-      expect(await run({ query: 'hi', ...madeUp })).to.deep.equal(main)
+      expect(await run({ query: 'hi', modelKey: 'gone', ...madeUp })).to.deep.equal(first)
+      expect(await run({ query: 'hi', ...madeUp })).to.deep.equal(first)
       // The key is right and only the name is not: that entry answers with its first model.
-      expect(await run({ query: 'hi', modelKey: 'multi', ...madeUp })).to.deep.equal({
-        ...main, modelKey: 'multi', modelName: 'a',
+      expect(await run({ query: 'hi', modelKey: 'third', ...madeUp })).to.deep.equal({
+        ...first, modelKey: 'third', modelName: 'c',
       })
       const own = { query: 'hi', modelKey: 'gone', modelAccountId: 'users/me/x' }
       expect(await run({ ...own })).to.deep.equal(own)

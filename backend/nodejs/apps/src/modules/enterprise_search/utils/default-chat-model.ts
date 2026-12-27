@@ -72,7 +72,7 @@ const namesAModel = (body: Record<string, unknown>): boolean =>
 
 /**
  * What a chat that names a model not set up here is answered with: the named entry's own first model when only the
- * name is unknown, else the default, as `get_model_config` and `chat_model_name` in `chatbot.py` choose. Null when the
+ * name is unknown, else the first entry (not the default), as `get_model_config` and `chat_model_name` in `chatbot.py` choose. Null when the
  * named model exists, or runs on a model account of its own.
  */
 const standInForUnknownModel = (
@@ -89,7 +89,7 @@ const standInForUnknownModel = (
     (entry) => name === undefined || namesOf(entry).includes(name as string),
   );
   if (known) return null;
-  return pickDefaultChatModel(keyed.length > 0 ? keyed : llms);
+  return pickDefaultChatModel((keyed.length > 0 ? keyed : entries).slice(0, 1));
 };
 
 type KvGet = Pick<KeyValueStoreService, 'get'>;
