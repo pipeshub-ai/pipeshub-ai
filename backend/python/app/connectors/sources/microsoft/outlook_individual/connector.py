@@ -1546,7 +1546,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
             first_page = True
 
-            async def fetch_page(url: str | None) -> object:
+            async def fetch_page(url: str | None, headers: dict[str, str] | None = None) -> object:
                 nonlocal first_page
                 # After a 401 the page is read again with the renewed token.
                 response = await self._call_graph(lambda client: _mail_call(
@@ -1557,13 +1557,16 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     select=OutlookAPIFields.MESSAGE_SELECT_FIELDS,
                     expand=list(source_metadata().mail_expand()) or None,
                     filter=filter_string,
+                    headers=headers,
                 ))
                 if first_page and _shared_mailbox.get() is not None and not response.success and _no_access(response.error):
                     raise _Refused(f"Delta query failed: {response.error}")
                 first_page = False
                 return response
 
-            async for page_messages, new_delta_link, full_read in read_delta_pages(fetch_page, delta_link, folder_id, self.logger):
+            async for page_messages, new_delta_link, full_read in read_delta_pages(
+                fetch_page, delta_link, folder_id, self.logger, shared_mailbox=_shared_mailbox.get() is not None,
+            ):
                 messages = page_messages
                 # Apply client-side filtering for IS_BEFORE if needed
                 if received_before_dt is not None and messages:
@@ -1631,10 +1634,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             email_update = await self._process_single_email_with_folder(
                 org_id, user.email, message, folder_id, metadata_read=metadata_read
             )
-            if email_update and not email_update.is_new and not email_update.is_updated and not self._full_sync_running():
-                # Same content, same folder (a read or flag change): nothing to write and no
-                # attachment listing. A full sync still writes it, so it counts as seen.
-                email_update = None
+            if email_update and await self._nothing_to_write(email_update):
+                email_update = None  # and no attachment listing
             if email_update:
                 updates.append(email_update)
 
@@ -1703,6 +1704,10 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     metadata_changed = True
                     is_updated = True
                     self.logger.debug(f"Email {message_id} moved from folder {existing_folder_id} to {current_folder_id}")
+
+                if message.web_link and message.web_link != existing_record.weburl:  # one that could not be read before
+                    metadata_changed = True
+                    is_updated = True
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
 
@@ -1839,9 +1844,6 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
         attachment_record_id = existing_record.id if existing_record else str(uuid.uuid4())
         revision = attachment.last_modified_date_time.isoformat() if attachment.last_modified_date_time else None
-
-        if not parent_weburl:
-            self.logger.warning(f"No parent weburl found for attachment id {attachment_id}, file name {file_name}, with parent message id {message_id}")
 
         attachment_record = FileRecord(
             id=attachment_record_id,
@@ -2319,6 +2321,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             if not message:
                 self.logger.warning(f"Email {message_id} not found at source, may have been deleted")
                 return None
+            message.web_link = record.weburl  # as the sync linked it (_use_regular_links)
 
             folder_id = record.external_record_group_id or ""
 
@@ -2356,6 +2359,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             if not message:
                 self.logger.warning(f"Parent message {parent_message_id} not found at source")
                 return None
+            message.web_link = record.weburl  # as the sync linked it (_use_regular_links)
 
             attachments = await self._get_message_attachments_external(parent_message_id)
 

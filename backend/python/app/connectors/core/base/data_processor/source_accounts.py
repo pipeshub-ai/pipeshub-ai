@@ -1191,6 +1191,11 @@ class SourceAccounts:
         holder = self._holder(email.lower())
         return _holder_set(holder) if holder is not None else set()
 
+    def other_id(self, email: str, account: str) -> str | None:
+        """For a loaded bucket: the second id noted for ``account`` at a re-used address (``note_other_ids``)."""
+        email = email.lower()
+        return self._other.get(_bucket(email), {}).get(email, {}).get(account)
+
     def _holder(self, email: str) -> str | list[str] | None:
         part = self._reused.get(_bucket(email), {})
         return part[email] if email in part else self._legacy.get(email)
