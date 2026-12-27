@@ -1032,11 +1032,14 @@ describe('Knowledge base page — inside a collection', () => {
     api.hub.loadFolderData.mockImplementation(refuse);
     openAt('/knowledge-base?nodeType=app&nodeId=kb-eng');
     await screen.findByText(reason);
+    // Without the open node, New folder would create a collection.
+    expect(screen.queryByTestId('new-dropdown-trigger')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Find/ }));
     typeInto(screen.getByPlaceholderText('eg: Sales Docs'), 'spec');
     expect(await screen.findByRole('row', { name: 'spec.pdf' })).toBeTruthy();
     expect(screen.queryByText(reason)).toBeNull();
+    expect(screen.getByTestId('new-dropdown-trigger')).toBeTruthy();
   });
 
   it('offers Try again for the collections list after leaving a collection refused as too large', async () => {

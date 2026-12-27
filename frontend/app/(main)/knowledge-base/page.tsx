@@ -3556,6 +3556,9 @@ function KnowledgeBasePageContent() {
   const reindexShown = useLingeringValue(reindexScopePending);
   const previewShown = useLingeringValue(previewFile);
 
+  // Refused as too large, so nothing is known of the open node: search it, but offer nothing that acts on it.
+  const nodeUnread = !isAllRecordsMode && !!nodeId && collectionRefused && !tableData;
+
   return (
     <Flex style={{ height: '100%', width: '100%' }} onDragOver={handleFileDrag} onDrop={handleFileDrag}>
       {/* Main Content */}
@@ -3590,10 +3593,10 @@ function KnowledgeBasePageContent() {
               onIndexingStatusClick={handleCollectionIndexingStatusClick}
               isSearchActive={isSearchOpen && !!(isAllRecordsMode ? allRecordsSearchQuery : searchQuery)?.trim()}
               // Collections mode only props
-              onCreateFolder={isAllRecordsMode || !canAddFolderHere ? undefined : handleCreateFolder}
-              onUpload={isAllRecordsMode || !selectedKbId ? undefined : handleUpload}
+              onCreateFolder={isAllRecordsMode || !canAddFolderHere || nodeUnread ? undefined : handleCreateFolder}
+              onUpload={isAllRecordsMode || !selectedKbId || nodeUnread ? undefined : handleUpload}
               onShare={shareAdapter && isSelectedKbOwner ? handleShare : undefined}
-              onPublish={canPublishSelectedKb ? () => setIsPublicationsOpen(true) : undefined}
+              onPublish={canPublishSelectedKb && !nodeUnread ? () => setIsPublicationsOpen(true) : undefined}
               // Locked only when nothing it offers is allowed: no create here, and no upload (which needs an open collection).
               createPermissionDenied={!isAllRecordsMode && !canCreateHere && (!selectedKbId || !canEditCollection)}
               folderPermissionDenied={!isAllRecordsMode && !canCreateHere}
