@@ -68,7 +68,6 @@ test.describe('entry', () => {
   });
 
   test('"/" goes to the search box, or to the repository choice before one is chosen', async ({ page }) => {
-    test.fail(true, 'The start page has its own search box, which "/" does not reach yet.');
     await openExplorer(page, '/');
     await page.locator('body').click({ position: { x: 5, y: 5 } });
     await page.keyboard.press('/');

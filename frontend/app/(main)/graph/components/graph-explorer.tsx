@@ -808,11 +808,11 @@ export function GraphExplorer() {
                   <Notices notices={visibleNotices} onAction={onAction} />
                 </div>
               ) : null}
-              <CodeStart includeTests={store.includeTests} initialRepo={repoScope} onPick={pickCode} />
+              <CodeStart includeTests={store.includeTests} initialRepo={repoScope} focusSignal={searchFocus} onPick={pickCode} />
             </Flex>
           ) : null}
           {empty && hasNodes ? (
-            <Flex direction="column" align="center" justify="center" gap="2" p="4" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', textAlign: 'center' }}>
+            <Flex direction="column" align="center" justify="center" gap="2" p="4" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', textAlign: 'center', background: 'var(--color-background)' }}>
               <MaterialIcon name="scatter_plot" size={40} color="var(--gray-11)" />
               <Text size="3" color="gray" align="center">{t(empty)}</Text>
             </Flex>

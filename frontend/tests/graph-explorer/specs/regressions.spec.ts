@@ -70,7 +70,6 @@ test.describe('regressions found in review', () => {
   });
 
   test('a repository with no graph shows its message on a clear page, not on top of a picture', async ({ page }) => {
-    test.fail(true, 'The message has no background of its own yet, so it lies over the rows.');
     await openExplorer(page, '/?node=block:b0001');
     await waitForNodes(page, 2);
     await fake(page, (f) => (f.status = 'never_built'));
