@@ -16,7 +16,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import type { Page, Route } from '@playwright/test';
+import type { Locator, Page, Route } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
 import { emulateTouchScreen } from '../helpers/touch.helper';
 
@@ -312,6 +312,11 @@ async function look(page: Page, l: (typeof LOOKS)[number]): Promise<void> {
   await page.addInitScript((d) => localStorage.setItem('pipeshub-theme-preference', d ? 'dark' : 'light'), l.dark);
 }
 
+/** A control's height. A 44px one at a fraction of a pixel can come back a float's rounding short (43.9999924). */
+async function heightOf(control: Locator): Promise<number> {
+  return Math.round(((await control.boundingBox())?.height ?? 0) * 100) / 100;
+}
+
 test.describe('Chat — finished jobs report back in finish order (BGUI-6)', () => {
   for (const l of LOOKS) {
     test(`reports land in finish order, honest about how each ended; a row opens the job (${l.name})`, async ({ page }) => {
@@ -344,12 +349,13 @@ test.describe('Chat — finished jobs report back in finish order (BGUI-6)', () 
       await expect(own).not.toContainText('legacy billing template');
       await expect(own.getByRole('button', { name: '2 working files' })).toBeVisible();
       if (phone) {
-        const box = await own.getByRole('button', { name: 'Check the EU invoices', exact: true }).boundingBox();
-        expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
-        const row = await reports.nth(0).getByRole('button', { name: 'Download q3-invoices.csv' }).boundingBox();
-        expect(row?.height ?? 0).toBeGreaterThanOrEqual(44);
-        const working = await own.getByRole('button', { name: '2 working files' }).boundingBox();
-        expect(working?.height ?? 0).toBeGreaterThanOrEqual(44);
+        for (const control of [
+          own.getByRole('button', { name: 'Check the EU invoices', exact: true }),
+          reports.nth(0).getByRole('button', { name: 'Download q3-invoices.csv' }),
+          own.getByRole('button', { name: '2 working files' }),
+        ]) {
+          expect(await heightOf(control)).toBeGreaterThanOrEqual(44);
+        }
       }
       expect(await axeViolations(page, ['[data-testid="job-reports"]'])).toEqual([]);
       await shoot(page, `01-several-${l.name}`, '[data-testid="turn-jobs"]');
