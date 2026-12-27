@@ -6,6 +6,7 @@ import {
   namesAllItRead,
   newReadable,
   redactMessagesFor,
+  configureHeldSources,
   sourcesGivenBy,
   viewerOf,
   type Readable,
@@ -51,9 +52,14 @@ const ownerOf = (m: ViewerMessage): string | undefined =>
 const step = (toolName: string) => ({ type: 'tool_call', toolCallId: 't1', toolName, status: 'completed' })
 
 describe('an answer is judged by the sources of the answers it was given', () => {
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never))
+  beforeEach(() => {
+    setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), listMessages: sinon.stub().resolves([]) } as never)
+    // No memory reached a run here; without this the journal another file left in place would be asked.
+    configureHeldSources(undefined, async () => false)
+  })
   afterEach(() => {
     setConversationRepository()
+    configureHeldSources(undefined)
     sinon.restore()
   })
 
@@ -116,7 +122,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
 
   it('a copy that kept neither what its run read nor what it was given is unknown to another reader, never to its owner', async () => {
     expect(await verdict(CAROL, settled('rec-1'), { copied: true })).to.deep.equal(UNNAMED)
-    expect(await verdict(CAROL, settled('rec-1'), { copied: true, sourcesRead: NONE, sourcesGiven: NONE })).to.equal(undefined)
+    expect(await verdict(CAROL, settled('rec-1'), { copied: true, sourcesRead: { ...NONE, memories: false }, sourcesGiven: NONE })).to.equal(undefined)
     expect(await verdict(DANA, settled('rec-1'), { copied: true })).to.equal(undefined)
   })
 
@@ -357,7 +363,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     it('a copy that lost its steps goes by a list that counted them, and is hidden without one', async () => {
       const copy = { copied: true, activityWithheld: true, sourcesGiven: NONE }
       expect(await verdict(CAROL, settled('rec-1'), { ...copy, sourcesRead: FROM_1 })).to.deep.equal(UNNAMED)
-      expect(await verdict(CAROL, settled('rec-1'), { ...copy, sourcesRead: { ...FROM_1, ...COUNTED } })).to.equal(undefined)
+      expect(await verdict(CAROL, settled('rec-1'), { ...copy, sourcesRead: { ...FROM_1, ...COUNTED, memories: false } })).to.equal(undefined)
     })
 
     it('a source the reader can’t open says so first, and nothing of the answer is left', async () => {
@@ -480,7 +486,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       // A run's label joins those of the turns before it, so a plain answer's is unknown here as well.
       const label = { complete: false, sources: [] }
       for (const asAgent of [undefined, true]) {
-        const read = { ...FROM_1, ...(asAgent && { asAgent }) }
+        const read = { ...FROM_1, memories: false, ...(asAgent && { asAgent }) }
         const rows = [ask(1), answer(2, { ...CODE, label, sourcesRead: { ...read, allNamed: true } })]
         const next = async (sourcesRead: object, over: Record<string, unknown> = {}) => {
           const seq = rows.length + 1
@@ -731,8 +737,9 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
 
     it('a copy of the chat is judged the same', async () => {
+      // The copy step writes the word of a memory (`withMemoryWord`).
       const copied = (rows: Row[]) =>
-        rows.map((m) => (m.messageType === 'user_query' ? m : { ...m, copied: true, sourcesGiven: sourcesGivenToOthers(m.sourcesGiven) }))
+        rows.map((m) => (m.messageType === 'user_query' ? m : { ...m, copied: true, sourcesRead: { ...(m.sourcesRead as object), memories: false }, sourcesGiven: sourcesGivenToOthers(m.sourcesGiven) }))
       const plain = copied(await chat(DISCOVERED, {}, {}))
       expect(await hidden(CAROL, settled('rec-1'), plain)).to.deep.equal([undefined, undefined, undefined])
       expect(await hidden(CAROL, settled(), plain)).to.deep.equal([LOST, LOST, LOST])

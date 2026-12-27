@@ -53,7 +53,9 @@ from app.modules.indexing.connector_off_events import (
     SAME_BYTES_SKIP_RETRY_DELAY_S,
     SameBytesSkipPending,
     enrichment_cut_short,
+    indexed_checksum_fields,
     indexed_revision_fields,
+    note_run_checksum,
 )
 from app.modules.indexing.embed_resume import (
     DELIVERY_ID_KEY,
@@ -1610,6 +1612,7 @@ class EventProcessor:
                 # parsingStatus is already COMPLETED from the write above.
                 "indexingStatus": ProgressStatus.EMPTY.value,
                 **indexed_copy_fields(ProgressStatus.EMPTY),
+                **indexed_checksum_fields(record_id),
                 **cleared_fields(),
                 "extractionStatus": ProgressStatus.NOT_STARTED.value,
                 "isDirty": False,
@@ -1904,6 +1907,8 @@ class EventProcessor:
             fields["contentRev"] = content_rev
         if reason is not None:
             fields["reason"] = reason
+        if status in (ProgressStatus.COMPLETED, ProgressStatus.EMPTY):
+            fields.update(indexed_checksum_fields(record_id))
         if status == ProgressStatus.FAILED:
             fields.update(run_reference(doc, WriteKind.FAILED, get_epoch_timestamp_in_ms()))  # the failure stamp every FAILED writer sets
         success = await self.update_record_fields(doc, fields, attempt_start=status == ProgressStatus.IN_PROGRESS)
@@ -2449,6 +2454,7 @@ class EventProcessor:
             success = await self.update_record_fields(doc, {"md5Checksum": None})
             self._require_persisted(success, "Failed to clear md5Checksum for record", doc)
 
+        note_run_checksum(_record_key(doc), md5_checksum)
         if not md5_checksum:
             return DedupDecision(virtual_record_id=None, skip_indexing=False)
         duplicate_records = await self._find_duplicate_records(
@@ -2882,6 +2888,7 @@ class EventProcessor:
                         "isDirty": False,
                         "indexingStatus": twin.get("indexingStatus"),
                         **indexed_copy_fields(twin.get("indexingStatus")),
+                        **indexed_checksum_fields(target_key),
                         **_parsed_like(twin),
                         "processingStartedAt": None,
                         "lastIndexTimestamp": indexed_at,

@@ -95,7 +95,8 @@
       "sourcesRead": {
         "recordIds": [],
         "complete": false,
-        "callsCounted": true
+        "callsCounted": true,
+        "memories": false
       },
       "sourcesGiven": {
         "recordIds": [],

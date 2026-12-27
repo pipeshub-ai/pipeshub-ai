@@ -66,6 +66,7 @@ from app.modules.code_graph.block_projection import (
     write_code_file_blocks_to_graph,
 )
 from app.modules.indexing import keep_old_copy, run_copy
+from app.modules.indexing.connector_off_events import indexed_checksum_fields
 from app.modules.indexing.embed_resume import chain_end_fields
 from app.modules.indexing.parse_now_marker import (
     run_settings,
@@ -1982,6 +1983,7 @@ class Processor:
         }
         if indexing_status == ProgressStatus.EMPTY:
             status_update["reason"] = ""
+            status_update.update(indexed_checksum_fields(record_id))
         elif reason is not None:
             status_update["reason"] = reason
         if indexing_status == ProgressStatus.FAILED:

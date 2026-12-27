@@ -134,12 +134,17 @@ _RECORD_BY_REVISION = "/* pipeshub:graph.record_by_external_revision */ SELECT n
 _WAITING_FUNCTION_MAX = 1000
 
 
+# Both kinds of sort: with the full one off alone, the planner can still walk a shorter index of the waiting records, which holds a connector's rows
+# together but not in the order of their clock, and sort every one of them per page (an incremental sort).
+WAITING_READ_PLAN = "/* pipeshub:graph.waiting_read_plan */ SELECT set_config('enable_sort', 'off', true), set_config('enable_incremental_sort', 'off', true)"
+
+
 async def _ordered_by_the_index(tx: Any, call: tuple[Any, ...]) -> list[Any]:  # noqa: ANN401
     """Run a waiting-records read with sorting off for its transaction. The page is the first rows of an index that holds the order, and the plan that gives it
     is a walk of that index; the planner, with statistics that say the table is nearly empty (right after a bulk load, before the next analyze), takes a scan of the
     primary key and sorts every waiting record per page, which at a large store reads thousands of buffers. With sorting off that plan costs more than the walk
     whatever the statistics say. ``set_config(..., true)`` is transaction-local, so nothing else sees it (a session ``SET`` is not allowed here)."""
-    await tx.execute("/* pipeshub:graph.waiting_read_plan */ SELECT set_config('enable_sort', 'off', true)")
+    await tx.execute(WAITING_READ_PLAN)
     return await tx.fetch(*call)
 
 

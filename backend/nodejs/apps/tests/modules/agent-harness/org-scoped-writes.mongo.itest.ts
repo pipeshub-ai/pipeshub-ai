@@ -12,6 +12,7 @@ import { mongoActorReader } from '../../../src/libs/repositories/agent-harness/a
 import { linkAllPendingAudit, pendingAuditAppend, AUDIT_PENDING } from '../../../src/libs/repositories/agent-harness/audit-linking/mongo';
 import { HarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/mongo';
 import { harnessLedgerAfter } from '../../../src/libs/repositories/agent-harness/history-source/mongo';
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 import { getConversationRepository } from '../../../src/libs/repositories/conversation';
 import { MongoTx } from '../../../src/libs/repositories/mongo';
 import { HarnessChatSessionRepository } from '../../../src/libs/repositories/agent-harness/chat-session-repository/mongo';
@@ -151,12 +152,15 @@ describe('harness stores filter by org on MongoDB, as on PostgreSQL', function (
     const sessionId = String((await ChatSession.create({ userId: new Types.ObjectId(user), orgId: new Types.ObjectId(org), initiator: new Types.ObjectId(user), title: 't', status: 'Complete' }))._id);
     const repo = getConversationRepository();
     const status = async () => (await ChatSession.findOne({ _id: sessionId, orgId: org }).lean())?.status;
-    const reserve = () => repo.reserveRun({ kind: 'chat' }, sessionId, { orgId: org, userId: user }, 0);
-    await repo.releaseRun((await reserve())!);
+    // The conversation store runs only as the bound org, as a request binds it.
+    const as = <T>(fn: () => Promise<T>) => runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt' }), fn);
+    const reserve = () => as(() => repo.reserveRun({ kind: 'chat' }, sessionId, { orgId: org, userId: user }, 0));
+    const first = (await reserve())!;
+    await as(() => repo.releaseRun(first));
     expect(await status()).to.equal('Complete');
     const earlier = (await reserve())!;
     await inMongoTransaction((tx) => new HarnessChatSessionRepository().bindDurableSession({ orgId: org, actorId: user, sessionId }, Date.now(), tx));
-    await repo.releaseRun(earlier);
+    await as(() => repo.releaseRun(earlier));
     expect(await status()).to.equal('Inprogress');
   });
 
