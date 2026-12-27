@@ -271,7 +271,7 @@ describe('userPurge janitor task', () => {
     w.kv.set(key, JSON.stringify(JSON.stringify({ state: 'dryRun', counts: { connectors: 2 } })));
     const r = await w.task.runBatch(ctx());
     expect(r.deleted, 'nothing was erased yet').to.equal(0);
-    expect(w.calls).to.deep.equal(['stamp', 'request']);
+    expect(w.calls).to.deep.equal(['stamp', 'start', 'request']);
     expect(w.published[0]!.payload).to.include({ dryRun: false });
     expect(w.kv.has(key)).to.equal(false);
   });
