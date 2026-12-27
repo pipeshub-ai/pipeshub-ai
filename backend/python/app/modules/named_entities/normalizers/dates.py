@@ -163,10 +163,10 @@ _NO_SMALL_LETTER = r"(?-i:[^\W\d_a-zß-ÿа-яё])"
 _QUOTED_BY = re.compile(
     r"^[^\w\n]{0,9}(?:on|il|am|le|el|em|op|w dniu|dnia|في)\b(?:[^\w\n]{1,5}[^\W\d_]{1,20}){0,2}[^\w\n]{1,5}\d"
     r"(?:(?![^\W\d_]{3}[.!?]\s)[^\n]){0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?"
-    + _WROTE + r"[^\n]{0,100}:[ \t]*$"
+    + _WROTE + r"[^\n]{0,100}(?:\n[^\n]{0,100})??:[ \t]*$"
     r"|^[^\w\n]{0,9}(?P<gmail>пн|вт|ср|чт|пт|сб|вс|सोम|मंगल|बुध|गुरु|शुक्र|शनि|रवि|সোম|মঙ্গল|বুধ|বৃহস্পতি|শুক্র|শনি|রবি|پیر|منگل|بدھ|جمعرات|جمعہ|ہفتہ|اتوار"
     r"|pon|wt|śr|czw|pt|sob|niedz)\.?[,،] \d[^\n]{0,80}\d:\d\d[^\n]{0,200}(?:,|\s" + _NO_SMALL_LETTER
-    + r"[\w.'’-]{0,60}[\"”]?)\s{1,3}<[^\n]{0,200}@[^\n]{0,200}:[ \t]*$",
+    + r"[^\s<]{0,60})\s{1,3}<[^\n]{0,200}@[^\n]{0,200}:[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 # There the address stands right before "wrote", or nothing but a name between the day or time and it; in some languages the name
@@ -174,9 +174,10 @@ _QUOTED_BY = re.compile(
 _NAME = r"[\"'“]?(?!(?:I|We|The|Il|Der|El)\s)" + _NO_SMALL_LETTER
 _BY_AN_AUTHOR = re.compile(
     r"@\S*\s+(?:het volgende\s+)?" + _WROTE + r"(?:\(a\))?\s?:"
-    + r"|(?:\d|\d ?[AaPp]\.?[Mm]\.?),?\s+(?:heeft\s+)?" + _NAME + r"[\w.'’-]*[\"'”]?,?\s+(?:" + _NO_SMALL_LETTER
+    + r"|(?:\d|\d\s?[AaPp]\.?[Mm]\.?),?\s+(?:heeft\s+)?" + _NAME + r"[\w.'’-]*[\"'”]?,?\s+(?:" + _NO_SMALL_LETTER
     + r"[\w.'’-]*[\"'”]?,?\s+){0,4}(?:het volgende\s+)?" + _WROTE + r"(?:\(a\))?\s?:"
-    + r"|\d(?: Uhr)?,?\s+(?:schrieb|schreef)\s+" + _NAME
+    + r"|(?:\d|\d Uhr|\d\s?[AaPp]\.?[Mm]\.?),?\s+(?:schrieb|schreef)(?:\s[^\n<]{0,100}<\s?\S*@\S*|\s+\S*@\S*|\s+" + _NAME + r"[\w.'’-]*[\"'”]?(?:\s+"
+    + _NO_SMALL_LETTER + r"[\w.'’-]*[\"'”]?){0,4})\s?:"
     + r"|كتب\s[^\n]*@\S*:"
 )
 # A mail's subject or a heading. A mail file has its subject twice: as the title, and as the heading below it.
@@ -211,7 +212,7 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     """Whether a document writes the day before the month. A date that reads only one way settles it ("26/08/2026"),
     else the document's language does, when there is text enough to tell it."""
     # Some exports hold a line break as the two characters "\\n".
-    text = "\n\n".join(texts).replace("\\n", "\n")
+    text = "\n\n".join(texts).replace("\\n", "\n").replace("\r\n", "\n")
     if not _YEAR_LAST.search(text):
         return False
     # Leaves a mark: a header below it is not what the document opens with.
