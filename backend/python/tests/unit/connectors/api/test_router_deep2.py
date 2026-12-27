@@ -385,6 +385,7 @@ class TestHandleOAuthCallbackDeep:
         mock_oauth_provider.handle_callback = AsyncMock(
             side_effect=RuntimeError("token exchange failed")
         )
+        mock_oauth_provider.stored_sign_in = {}  # what the stored config holds
         mock_oauth_provider.close = AsyncMock()
 
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings"), \
@@ -401,7 +402,8 @@ class TestHandleOAuthCallbackDeep:
         assert result["success"] is False
         assert result["error"] == "server_error"
         # Verify instance was marked as unauthenticated
-        req.app.state.connector_registry.update_connector_instance.assert_called()
+        req.app.state.connector_registry.update_connector_instance.assert_awaited_once()
+        assert req.app.state.connector_registry.update_connector_instance.await_args.kwargs["updates"] == {"isAuthenticated": False}
 
     async def test_exception_with_update_failure_still_returns_error(self):
         """Line 4358: update_connector_instance fails during error handling (pass)."""

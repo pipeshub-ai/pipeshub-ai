@@ -90,8 +90,8 @@ test.describe('Session persistence', () => {
 
     await page.goto('/chat/');
     await page.waitForURL('**/chat/**', { timeout: 15_000 });
-    const stored = await webStorage(page);
-    expect(Object.keys(stored)).not.toContain('jwt_refresh_token');
+    // The page loads before the refresh that moves the token has been answered.
+    await expect.poll(async () => Object.keys(await webStorage(page)), { timeout: 15_000 }).not.toContain('jwt_refresh_token');
     // The move is a refresh, so the cookie it sets is the legacy token's replacement (ADR-WEB-02 D9): a new value
     // in the same sign-in. Compared as booleans so no session value reaches a failure message.
     const moved = (await context.cookies()).find((c) => (SESSION_COOKIES as readonly string[]).includes(c.name));

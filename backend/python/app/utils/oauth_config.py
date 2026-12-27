@@ -155,6 +155,9 @@ def extract_oauth_error_message(exc: Exception) -> str:
     if "already submitted" in msg:
         return ("This sign-in was already submitted. Close this window and check the connector; "
                 "if it isn't connected, start a new sign-in.")
+    if "sign-in was replaced" in msg:
+        return ("Another sign-in finished or replaced this one. Close this window and check that the right account is "
+                "connected; if it isn't, start a new sign-in.")
     if "already been used" in msg:
         return "This authorization code has already been used. Please close this window and start a new authentication."
 

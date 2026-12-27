@@ -160,6 +160,36 @@ describe('memory v2 F: the standing layer is shown to its person first', () => {
     expect(await given(service)).to.deep.equal([old.memoryId]);
   });
 
+  it('an agent memory is still served while an agent-scoped correction waits: no one is asked about it yet', async () => {
+    // Withdrawal follows the reviewer. Nothing reviews an agent-scoped proposal, so a waiting one hiding shared memory
+    // would let any run of the agent hide it from everyone, for good (PR #9153 review).
+    policy = { mode: 'agent', review: 'auto' };
+    const service = serviceWith(true);
+    const shared = await seed({
+      scope: 'agent',
+      agentKey: 'helper',
+      content: 'Answers go to the support queue.',
+    });
+    await seed({
+      runId: 'run-other',
+      scope: 'agent',
+      agentKey: 'helper',
+      status: 'proposed',
+      content: 'Answers go to the billing queue.',
+      replaces: shared.memoryId,
+    });
+    const admitted = await service.admission({
+      orgId: ORG,
+      actorId: 'alice',
+      authorization: 'Bearer alice',
+      sessionId: RUN.sessionId,
+      agentKey: 'helper',
+    });
+    expect(admitted?.recalled.map((m) => m.memoryId)).to.deep.equal([
+      shared.memoryId,
+    ]);
+  });
+
   it('a run that pinned a memory before its correction was proposed is no longer served it', async () => {
     const old = await seed({ content: 'Always answer in French.' });
     const subject = {

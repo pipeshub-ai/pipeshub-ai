@@ -12,6 +12,8 @@ const LICENSE_PAGE = '/workspace/license/';
 const DISMISSED_KEY = 'pipeshub.license.graceReminderDismissed';
 /** Holds the seat count the "all seats in use" banner was dismissed at: it comes back when the seats change. */
 const SEATS_FULL_DISMISSED_KEY = 'pipeshub.license.seatsFullDismissed';
+/** Holds the end of the key whose "your license ended" banner was dismissed: another key's end shows it again. */
+const ENDED_DISMISSED_KEY = 'pipeshub.license.endedDismissed';
 
 const readDismissed = (key: string): string | null => {
   try {
@@ -64,8 +66,8 @@ function syncWord(t: (key: string) => string, status: string | null): string {
 
 /**
  * The license notices above every page, each only when it applies: a development key (everyone),
- * the upgrade grace countdown, limited connectors, and all seats in use or users over them (admins), and restoring access (admins, and
- * members whose results are short of a connector someone else created).
+ * the upgrade grace countdown, limited connectors or else a license that has ended, and all seats in use or users over
+ * them (admins), and restoring access (admins, and members whose results are short of a connector someone else created).
  */
 export function LicenseBanners() {
   const { t, i18n } = useTranslation();
@@ -73,6 +75,7 @@ export function LicenseBanners() {
   const notice = useLicenseNotice();
   const [dismissed, setDismissed] = useState(() => readDismissed(DISMISSED_KEY));
   const [fullDismissed, setFullDismissed] = useState(() => readDismissed(SEATS_FULL_DISMISSED_KEY));
+  const [endedDismissed, setEndedDismissed] = useState(() => readDismissed(ENDED_DISMISSED_KEY));
   if (!notice) return null;
 
   // The upgrade grace's end, or else the end of the key in force when permission sync stops with it.
@@ -145,6 +148,22 @@ export function LicenseBanners() {
         <Text size="2">
           {t('licenseNotices.limited', { count: limited })}{' '}
           <LicensePageLink>{t('licenseNotices.installKey')}</LicensePageLink>
+        </Text>
+      </Banner>,
+    );
+  }
+  const ended = notice.ended?.keyDate;
+  // The banner for limited connectors already says that no key allows them.
+  if (isAdmin && ended && limited === 0 && endedDismissed !== ended) {
+    const dismissEnded = () => {
+      remember(ENDED_DISMISSED_KEY, ended);
+      setEndedDismissed(ended);
+    };
+    banners.push(
+      <Banner key="ended" color="red" icon="lock" onDismiss={dismissEnded}>
+        <Text size="2">
+          {t('licenseNotices.ended', { date: day(ended) })}{' '}
+          <LicensePageLink>{t('licenseNotices.openLicensePage')}</LicensePageLink>
         </Text>
       </Banner>,
     );
