@@ -2374,7 +2374,7 @@ class TestForeignSharedDrive:
     @pytest.mark.parametrize(
         ("drive", "stored_in", "shown", "inherits"),
         [("0APG", None, None, False), ("0APG", "0APG", None, True), ("own-drive", None, None, False),
-         ("own-drive", "0OLD", None, False), ("own-drive", "own-drive", None, False),
+         ("own-drive", "0OLD", None, False), ("own-drive", "own-drive", [], False),
          ("own-drive", "own-drive", ["own-drive"], True)],
         ids=["foreign-new", "foreign-stored-at-the-root", "own-new", "own-moved-in", "own-stored-at-the-root-shown-to-nobody",
              "own-stored-at-the-root-shown-to-a-member"],
@@ -2473,8 +2473,7 @@ class TestForeignSharedDrive:
         assert result.record.inherit_permissions is inherits
         looked_at = [c for c in connector.data_entities_processor.inheritance_when_unreadable.await_args_list
                      if c.args[1] in ("rec-F", "rec-L")]
-        asked = member or drive == "own-drive"
-        assert bool(looked_at) is (asked and parent in ("folder-F", "folder-L") and not stand_in)
+        assert bool(looked_at) is (member and parent in ("folder-F", "folder-L") and not stand_in)
         assert all(c.kwargs.get("written_back") is False for c in looked_at), "the folder is only looked at"
 
     @pytest.mark.parametrize("list_read", [False, True], ids=["own-grant-only", "whole-list-with-details"])
@@ -2518,7 +2517,7 @@ class TestForeignSharedDrive:
 
         connector._ask_for_parents = AsyncMock(side_effect=ask)
         assert await connector._parents_as_drive_manager(hidden) == ["folder-G"]
-        connector._ask_for_parents = AsyncMock(return_value=None)  # nobody asked is shown one: the last one shown counts
+        connector._ask_for_parents = AsyncMock(return_value=[])  # nobody asked is shown one: the last one shown counts
         assert await connector._parents_as_drive_manager(hidden) == ["folder-G"]
         await shown("folder-H")
         assert await connector._parents_as_drive_manager(hidden) == ["folder-H"]
