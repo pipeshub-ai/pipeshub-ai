@@ -458,6 +458,9 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
  */
 const fakeEtcd = (keys: Record<string, string>, leased: ReadonlySet<string> = new Set()) => ({
   getAll: () => ({
+    options() {
+      return this;
+    },
     keys: async () => Object.keys(keys),
     exec: async () => {
       throw new Error('8 RESOURCE_EXHAUSTED: Received message larger than max');
