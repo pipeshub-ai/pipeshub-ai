@@ -1,6 +1,6 @@
 import type { KeyValueStoreService } from '../services/keyValueStore.service';
 import { Logger } from '../services/logger.service';
-import { ensureSessionClock, sessionNow } from './session-clock';
+import { ensureSessionClock, sessionEndNow, sessionNow } from './session-clock';
 import {
   SESSION_INVALIDATING_ACTIVITIES,
   userActivitiesType,
@@ -329,7 +329,7 @@ export async function markSessionsEnded(
 ): Promise<void> {
   if (at === undefined) {
     await ensureSessionClock();
-    at = sessionNow();
+    at = sessionEndNow();
   }
   const when = at;
   await Promise.all(
@@ -347,7 +347,7 @@ export async function markOrgSessionsEnded(
 ): Promise<void> {
   if (orgId === '') return;
   await ensureSessionClock();
-  await record(orgSessionEndedKey(orgId), at ?? sessionNow(), ORG_REMOVED);
+  await record(orgSessionEndedKey(orgId), at ?? sessionEndNow(), ORG_REMOVED);
 }
 
 /** Records that these accounts' memberships ended (removed, left, suspended), which ends their sessions. */
@@ -508,7 +508,8 @@ export async function markReplayRunning(
   instance: string,
 ): Promise<{ at: number; previous: unknown; written: string } | undefined> {
   await ensureSessionClock();
-  const at = sessionNow();
+  // The latest it can be now: a pass that began before this never takes it for one it covers.
+  const at = sessionEndNow();
   const result = await writeReplayState(
     { state: 'running', at, instance },
     (stored) => stored?.state !== 'running' || stored.at < at,
@@ -565,7 +566,7 @@ export async function markReplayDone(
  */
 export async function refreshReplayRunning(instance: string): Promise<boolean> {
   await ensureSessionClock();
-  const at = sessionNow();
+  const at = sessionEndNow();
   const result = await writeReplayState(
     { state: 'running', at, instance },
     (stored) =>
@@ -615,7 +616,7 @@ export async function markSessionEndingActivities(
     ending.map((e) =>
       markSessionsEnded(
         [{ orgId: idText(e.orgId), userId: idText(e.userId) }],
-        e.createdAt instanceof Date ? e.createdAt.getTime() : sessionNow(),
+        e.createdAt instanceof Date ? e.createdAt.getTime() : sessionEndNow(),
         e.activityType as string,
       ),
     ),
