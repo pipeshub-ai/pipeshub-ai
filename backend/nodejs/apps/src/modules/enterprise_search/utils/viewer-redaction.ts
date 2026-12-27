@@ -2976,7 +2976,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (v !== null) return hiddenFor(m, v);
     } else if (m.messageType === 'tool_call') {
       const v = turnVerdict.get(turnOf[i] ?? 0);
-      if (v !== undefined) return hiddenFor(m, v);
+      // The marker of someone else's answer in the turn names its asker as the one who can see it: not said of one's own card.
+      if (v !== undefined)
+        return hiddenFor(
+          m,
+          v === ANSWER_UNNAMED && !isOthers(m) ? ANSWER_LOST : v,
+        );
     }
     if (!isOthers(m)) {
       const kept = keptVerdict(m);
