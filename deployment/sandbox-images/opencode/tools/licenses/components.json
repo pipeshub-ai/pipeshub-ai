@@ -154,7 +154,7 @@
   },
   {
    "name": "pypdf",
-   "version": "6.21.4",
+   "version": "7.2.0",
    "licence": "BSD-3-Clause",
    "ecosystem": "pypi",
    "note": "SK-03, added 2026-10-30 for the pdf skill pack"

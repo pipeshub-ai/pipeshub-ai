@@ -289,12 +289,19 @@ class TestGrants:
             [{"grantees": ["u1"], "gatedApps": ["kb-1"], "grantSets": [{"connectorId": "kb-1", "ids": ["rg-1"]}]}],
             [{"grantees": ["u1"], "gatedApps": [], "grantSets": []}],
         ]
-        provider.client.execute_query = AsyncMock(side_effect=rows)
+        answers = iter(rows)
+
+        async def execute(query: str, **_: object) -> list[dict]:
+            # The first of a statement is planned before it is read: planning answers no grants.
+            return [] if "EXPLAIN" in query else next(answers)
+
+        provider.client.execute_query = AsyncMock(side_effect=execute)
 
         async def turn() -> tuple[dict, dict]:
             return (await provider.get_knowledge_hub_access_v3("u1", "org1"),
                     await provider.get_knowledge_hub_access_v3("u1", "org1"))
 
         before, after = await _in_turn(turn)
+        assert ["EXPLAIN" in call.args[0] for call in provider.client.execute_query.await_args_list] == [True, False, False]
         assert "kb-1" in str(before) and "rg-1" in str(before)
         assert "kb-1" not in str(after) and "rg-1" not in str(after)

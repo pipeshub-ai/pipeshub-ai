@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -243,6 +244,8 @@ from harness_core.memories import (
     UnavailableMemorySource,
 )
 from harness_core.memories.packet import (
+    PACKET_TOKENS,
+    SEARCH_LIMIT,
     GivenPassages,
     MemoryPacketResolver,
     MemoryPacketStep,
@@ -683,6 +686,8 @@ class PipesHubRuntimeAssembler:
         self._services = services
         self.admission = admission
         self._memory_search = memory_search
+        # Read once at worker start: a value out of range refuses to start the worker.
+        self._packet_settings = packet_settings_from_env() if memory_search is not None else PacketSettings()
         # Where run_code's session workspace is read and saved: Node's store with the attempt, unless a test says.
         self._workspace_factory = run_code_workspace
         self.policies = policies if policies is not None else RunPolicies(services)
@@ -928,7 +933,7 @@ class PipesHubRuntimeAssembler:
                 mcp_pins=first_use_pins(tools.sources),
                 presenter=built.presenter,
                 # A /run asks no model: no goal step, no gate, nothing after the answer (SLASH3 SD9).
-                pre_run=() if command else (*built.pre_run, *packet_steps(packet, run, log)),
+                pre_run=() if command else (*built.pre_run, *packet_steps(packet, run, log, self._packet_settings)),
                 post_run=() if command else built.post_run,
                 after_run=() if command else built.after_run,
                 pre_run_gate=None if command else ClarificationGate(),
@@ -2046,12 +2051,50 @@ def run_packet(
     return _RunPacket(NodePacketHost(route), search, resolve_zone(run.timezone), route, ranker)
 
 
-def packet_steps(packet: _RunPacket | None, run: RunContext, log: HarnessLog) -> tuple[PreRunStep, ...]:
+ENV_PACKET_TOKENS = "HARNESS_MEMORY_PACKET_TOKENS"
+ENV_PACKET_CANDIDATES = "HARNESS_MEMORY_PACKET_CANDIDATES"
+PACKET_TOKENS_RANGE = (500, 32_000)
+PACKET_CANDIDATES_RANGE = (1, 50)
+
+
+@dataclasses.dataclass(frozen=True)
+class PacketSettings:
+    """The pre-run packet's token budget and the candidates it asks the search for: a deployment's setting, never an org's."""
+
+    tokens: int = PACKET_TOKENS
+    candidates: int = SEARCH_LIMIT
+
+
+def packet_settings_from_env(env: Mapping[str, str] | None = None) -> PacketSettings:
+    """``HARNESS_MEMORY_PACKET_TOKENS`` (500 to 32,000) and ``HARNESS_MEMORY_PACKET_CANDIDATES`` (1 to 50); unset, the
+    defaults. A value that is not a whole number in its range raises, so a worker never runs on a setting it ignored."""
+    source = os.environ if env is None else env
+
+    def read(name: str, default: int, bounds: tuple[int, int]) -> int:
+        raw = source.get(name, "").strip()
+        if not raw:
+            return default
+        low, high = bounds
+        if not raw.isdigit() or not low <= int(raw) <= high:
+            raise ValueError(f"{name} must be a whole number from {low} to {high}")
+        return int(raw)
+
+    return PacketSettings(
+        tokens=read(ENV_PACKET_TOKENS, PACKET_TOKENS, PACKET_TOKENS_RANGE),
+        candidates=read(ENV_PACKET_CANDIDATES, SEARCH_LIMIT, PACKET_CANDIDATES_RANGE),
+    )
+
+
+def packet_steps(
+    packet: _RunPacket | None, run: RunContext, log: HarnessLog, settings: PacketSettings | None = None,
+) -> tuple[PreRunStep, ...]:
     if packet is None:
         return ()
+    settings = settings or PacketSettings()
     said = [t for t in user_turns(run.previous_conversations) if isinstance(t, str) and t.strip()]
     return (MemoryPacketStep(
         packet.host, packet.search, run_id=run.run_id, previous=said[-1] if said else None, zone=packet.zone, log=log,
+        budget=settings.tokens, candidates=settings.candidates,
     ),)
 
 
