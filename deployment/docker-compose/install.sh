@@ -8255,6 +8255,50 @@ no_build_when_images_cached() {
   [[ -z "$unchecked" ]] || warn "Cannot check that${unchecked} was built from this checkout: Compose rebuilds it on every up (pull_policy: build), and only the migration image records its source. Compose builds it, which needs the internet; on an air-gapped host, set its pull_policy to missing in your override so the loaded image is used (air-gapped-install.md)."
   [[ -n "$missing$other$unread$unchecked" ]] || _UP_ARGS=(--no-build)
 }
+# `docker compose` for this install, to be pasted into a shell.
+compose_shown() { printf 'docker compose %s -p %s --env-file %q' "$COMPOSE_FILES_SHOWN" "$PROJECT_NAME" "$ENV_FILE"; }
+say_database_wait() {
+  info "A database with a lot to read back can take up to 10 minutes on a slow disk; Compose shows it as Waiting. To follow it: $(compose_shown) logs -f"
+}
+# After a failed start: which stores are why. One that is running and has not restarted may only need longer, and a
+# second run then succeeds; one that exited or restarts has failed, and waiting will not help it.
+report_unready_stores() {
+  local stores="arango etcd kafka-1 mongodb neo4j postgres qdrant redis zookeeper"
+  local svc cid state health restarts code how compose
+  compose="$(compose_shown)"
+  for svc in $stores; do
+    # A Docker that does not answer must not end the script here: the caller still has to say what to do.
+    cid="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" ps -a -q "$svc" 2>/dev/null | sed -n 1p)" || cid=""
+    [[ -n "$cid" ]] || continue
+    state=""; health=""; restarts=""; code=""
+    read -r state health restarts code <<<"$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}} {{.State.ExitCode}}' "$cid" 2>/dev/null)" || true
+    [[ -n "$state" ]] || continue
+    # A paused container keeps the health it had, so it is asked about first.
+    if [[ "$state" == paused ]]; then
+      warn "${svc} is paused. Resume it, then run the same command again: ${compose} unpause ${svc}"
+      continue
+    fi
+    [[ "$health" != healthy ]] || continue
+    how=""
+    if [[ "$restarts" != 0 ]]; then
+      how="restarted ${restarts} times"
+      [[ "$state" == running ]] || how="${how}, last exit code ${code}"
+    elif [[ "$state" == exited || "$state" == dead ]]; then
+      how="exit code ${code}"
+    fi
+    if [[ -n "$how" ]]; then
+      error "${svc} keeps stopping (${how}): it is failing, not only slow. Fix what its log shows, then run again:"
+      error "  ${compose} logs ${svc}"
+    elif [[ "$state" == created ]]; then
+      warn "${svc} was created but never started: something it waits for was not ready, or Docker could not start it"
+      warn "(the messages above say which). Fix that, then run the same command again."
+    elif [[ "$state" == running && "$health" != none ]]; then
+      warn "${svc} is not ready yet. It has not stopped; a large store, or a slow disk, can need longer."
+      warn "Nothing was deleted: its data is where it was. When \`docker compose -p ${PROJECT_NAME} ps ${svc}\` shows healthy,"
+      warn "run the same command again. Its progress (look there for errors too): ${compose} logs -f ${svc}"
+    fi
+  done
+}
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
 # Start the stack, healing a MongoDB rseq segfault or a damaged Redis log once if
@@ -8751,8 +8795,10 @@ if $_USE_BUILD; then
   prefetch_private_models --build
   prepare_local_model_server
   remove_withdrawn_containers before-start
+  say_database_wait
   if ! compose_up_with_mongo_heal "up --build" --build; then
     [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
+    report_unready_stores
     die "Fix the error above and re-run install.sh."
   fi
 else
@@ -8838,9 +8884,11 @@ else
   no_build_when_images_cached "$_DO_PULL"
   prepare_local_model_server
   remove_withdrawn_containers before-start
+  say_database_wait
   if ! compose_up_with_mongo_heal "up"; then
     [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
     update_helper --remove-if-off
+    report_unready_stores
     die "Fix the error above and re-run install.sh."
   fi
 fi
