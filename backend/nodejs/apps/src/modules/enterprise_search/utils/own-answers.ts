@@ -13,7 +13,10 @@ import {
   withSourcesLeft,
   type SourcesGiven,
 } from '../../agent-harness/domain/sources-given';
-import { rowAuthorOf } from '../services/conversation/privacy/visibility';
+import {
+  ON_BEHALF_OF_READER,
+  rowAuthorOf,
+} from '../services/conversation/privacy/visibility';
 import type { IMessage } from '../types/conversation.interfaces';
 import { answersOnlyTurns } from './earlier-turns';
 import { searchedScopeOf } from './ai-chat-payload';
@@ -28,6 +31,7 @@ import {
   messageActor,
   newReadable,
   readableRecordIds,
+  redactConversationFor,
   redactMessagesFor,
   redactWithTurns,
   sourcesGivenBy,
@@ -189,6 +193,24 @@ export const senderHistoryCheck =
         ? [row.runId]
         : [];
     });
+    // The chat's page holds back more than a row's own sources tell: what came after an answer hidden from its reader.
+    const page =
+      shownRuns.length === 0
+        ? []
+        : (
+            await redactConversationFor(
+              appConfig(),
+              viewer,
+              { ...session.session, _id: sessionId, messages: stored },
+              { known, identity: ON_BEHALF_OF_READER },
+            )
+          ).messages;
+    const onPage = new Set(
+      page.flatMap((row) => (isHidden(row) ? [] : [String(row._id)])),
+    );
+    const givenRuns = shownRuns.filter((runId) =>
+      stored.some((row) => row.runId === runId && onPage.has(String(row._id))),
+    );
     // Past the deadline an ask still under way has not said that it got no answer.
     // What a service agent was asked about says so beside the sender's own.
     const unchecked =
@@ -197,7 +219,7 @@ export const senderHistoryCheck =
           (k.unsettled?.size ?? 0) > 0 || (k.publishedUnread?.size ?? 0) > 0,
       ) || Date.now() >= known.deadline;
     const checked = {
-      shownRuns,
+      shownRuns: givenRuns,
       ...(unchecked && { unchecked: true as const }),
     };
 

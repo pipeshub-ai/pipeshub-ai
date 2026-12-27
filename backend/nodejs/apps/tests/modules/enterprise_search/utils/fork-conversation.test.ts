@@ -152,8 +152,8 @@ describe('copySessionUpToMessage', () => {
     const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
 
     const copy = store.messagesOf(result.conversation._id).find((m) => m.messageType === 'bot_response')
-    // An ordinary chat's answer from before its list said so: the copy says that no memory reached it.
-    expect(copy).to.deep.include({ copied: true, sourcesRead: { ...sourcesRead, memories: false }, sourcesGiven })
+    // An ordinary chat's answer from before its list said so: the copy says that no memory reached it, nor came with what it was given.
+    expect(copy).to.deep.include({ copied: true, sourcesRead: { ...sourcesRead, memories: false }, sourcesGiven: { ...sourcesGiven, memories: false } })
   })
 
   it('a citation already redacted: rows that cite or read its record, or cannot say what they read, lose their tool results', async () => {

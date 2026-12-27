@@ -515,6 +515,12 @@ export const learnedFromNothing = (
   entry.label.sources.length === 0 &&
   entry.unnamedReads === false;
 
+/** A label that leaves out a read, or doesn't say, can be checked for nobody but the memory's owner. */
+export const namesAllTo = (
+  entry: Pick<MemoryEntry, 'ownerId' | 'unnamedReads'>,
+  userId: string,
+): boolean => entry.unnamedReads === false || entry.ownerId === userId;
+
 /** What a run's timeline shows of what memory gave it (P7.3): ids, scopes and kinds, never content or sources. */
 export interface RecalledMemoryView {
   entries: Array<{ memoryId: string; scope: MemoryScope; kind: MemoryKind }>;

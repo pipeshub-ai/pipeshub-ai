@@ -19,7 +19,7 @@ import {
   MAX_LABEL_MEMORIES,
   TurnLabel,
 } from '../domain/turn-labels';
-import type { MemoryEntry } from '../domain/memory';
+import { namesAllTo, type MemoryEntry } from '../domain/memory';
 import type { MemoryStore } from '../ports/memory-store';
 import type { ChatSessionRepository } from '../ports/chat-session-repository';
 import {
@@ -336,6 +336,7 @@ export class SharedCitationService {
       for (const [id, entry] of entries) {
         if (
           entry === null ||
+          !namesAllTo(entry, userId) ||
           !(await this.mayOpen(viewer, userId, entry, opened))
         ) {
           failingIds.add(id);
@@ -380,8 +381,7 @@ export class SharedCitationService {
       own.set(
         id,
         entry?.label?.complete === true &&
-          // One that leaves a read out, or doesn't say, can be checked for nobody but its owner.
-          (entry.unnamedReads === false || entry.ownerId === viewer.userId) &&
+          namesAllTo(entry, viewer.userId) &&
           (await this.mayOpen(viewer, viewer.userId, entry, opened, deadline))
           ? entry.label.sources
           : null,

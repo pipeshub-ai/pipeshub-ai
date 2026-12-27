@@ -75,6 +75,8 @@ const answer = (seq: number, content: string, over: Record<string, unknown> = {}
 
 const NONE = { recordIds: [], complete: true }
 const FROM_1 = { recordIds: ['rec-1'], complete: true }
+/** `given` as this build stores it, once every answer before it said that no memory reached it. */
+const noMemory = (given: object) => ({ ...given, memories: false })
 /** What a run writes that it read, with its word that no memory reached it. */
 const READ_NONE = { ...NONE, memories: false }
 const READ_1 = { ...FROM_1, memories: false }
@@ -654,7 +656,7 @@ describe("the harness's checks of a person's own answers", () => {
         ask(3, 'again'),
         answer(4, `Again: ${FACT}`, { sourcesRead: READ_NONE, sourcesGiven: used }),
       ]
-      expect((await check({ agentKey: 'agent-1' }))?.given).to.deep.equal(used)
+      expect((await check({ agentKey: 'agent-1' }))?.given).to.deep.equal(noMemory(used))
       agentOpens = []
       expect(contents(await history({ agentKey: 'agent-1' }))).to.deep.equal(['budget?', '', 'again', ''])
       agentOpens = ['rec-agent']
@@ -699,8 +701,8 @@ describe("the harness's checks of a person's own answers", () => {
         rows = []
         expect(await given({ sessionId: undefined, picks })).to.deep.equal({ ...NONE, unopened: ['kb-1'] })
         rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', { sourcesRead: READ_NONE, sourcesGiven: NONE })]
-        expect(await given({ picks })).to.deep.equal({ ...NONE, unopened: ['kb-1'] })
-        expect(await given({})).to.deep.equal(NONE)
+        expect(await given({ picks })).to.deep.equal(noMemory({ ...NONE, unopened: ['kb-1'] }))
+        expect(await given({})).to.deep.equal(noMemory(NONE))
       })
 
       it('one searched that the question does not show counts, in a new chat and in the next turn', async () => {
@@ -709,7 +711,7 @@ describe("the harness's checks of a person's own answers", () => {
         rows = []
         expect(await given({ sessionId: undefined, picks: hidden })).to.deep.equal({ ...NONE, picked: ['kb-2'], unopened: ['kb-1'] })
         rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', { sourcesRead: READ_NONE, sourcesGiven: NONE })]
-        expect(await given({ picks: hidden })).to.deep.equal({ ...NONE, picked: ['kb-2'], unopened: ['kb-1'] })
+        expect(await given({ picks: hidden })).to.deep.equal(noMemory({ ...NONE, picked: ['kb-2'], unopened: ['kb-1'] }))
       })
 
       it('so does a record named beside the filters', async () => {
@@ -779,7 +781,7 @@ describe("the harness's checks of a person's own answers", () => {
         ask(1, 'budget?'),
         answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE, label: label(['rec-1']) }),
       ]
-      expect(await check()).to.deep.equal({ given: { recordIds: ['rec-1'], complete: true }, shownRuns: [], through: rows.at(-1)!.seq })
+      expect(await check()).to.deep.equal({ given: noMemory(FROM_1), shownRuns: [], through: rows.at(-1)!.seq })
       rows = [ask(1, 'again'), answer(2, `Again: ${FACT}`, { sourcesRead: NONE, sourcesGiven: FROM_1, label: label([]) })]
       expect((await check())?.given.recordIds).to.deep.equal(['rec-1'])
     })
@@ -788,7 +790,7 @@ describe("the harness's checks of a person's own answers", () => {
       readable = ['rec-1', 'kb-1']
       const picked = { appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: false }] } }
       rows = [ask(1, 'budget?', picked), answer(2, FACT, { sourcesRead: FROM_1, sourcesGiven: NONE, label: label(['rec-1']) })]
-      expect(await check()).to.deep.equal({ given: { ...FROM_1, picked: ['kb-1'] }, shownRuns: [], through: rows.at(-1)!.seq })
+      expect(await check()).to.deep.equal({ given: noMemory({ ...FROM_1, picked: ['kb-1'] }), shownRuns: [], through: rows.at(-1)!.seq })
       readable = ['kb-1']
       expect(contents(await history())).to.deep.equal(['budget?', ''])
     })
@@ -812,7 +814,7 @@ describe("the harness's checks of a person's own answers", () => {
       ])
       expect(JSON.stringify(checked)).to.not.include('4.2M')
       // Its own answer will have been given only what passed.
-      expect(checked?.given).to.deep.equal(NONE)
+      expect(checked?.given).to.deep.equal(noMemory(NONE))
     })
 
     it('one given more sources than can be kept goes with an earlier answer that is hidden, and only then', async () => {
@@ -842,11 +844,11 @@ describe("the harness's checks of a person's own answers", () => {
       const older = (seq: number, recordId: string, toolName = search.toolName) =>
         [ask(seq, 'budget?'), answer(seq + 1, FACT, { runId: undefined, citations: [cite(recordId)], parts: [{ ...search, toolName }, { type: 'text', content: FACT }] })]
       rows = older(1, 'rec-1')
-      expect((await check())?.given).to.deep.equal({ recordIds: ['rec-1'], readCut: true, olderText: true, complete: true })
+      expect((await check())?.given).to.deep.equal(noMemory({ recordIds: ['rec-1'], readCut: true, olderText: true, complete: true }))
       expect((await check({ leaving: rows[1]!._id }))?.given).to.not.have.property('olderText')
       // With the first one lost, the next may repeat it: neither is given.
       rows = [...older(1, 'rec-2'), ...older(3, 'rec-1')]
-      expect((await check())?.given).to.deep.equal(NONE)
+      expect((await check())?.given).to.deep.equal(noMemory(NONE))
       rows = [...older(1, 'rec-1', 'jira__search_issues'), ...older(3, 'rec-1')]
       expect((await check())?.given).to.include({ readCut: true }).and.not.have.property('olderText')
     })
@@ -903,7 +905,7 @@ describe("the harness's checks of a person's own answers", () => {
         answer(4, FACT, { citations: [cite('rec-1')], sourcesRead: READ_1, sourcesGiven: NONE }),
       ]
       expect(await check({ leaving: rows[3]!._id })).to.deep.equal({
-        given: { recordIds: ['rec-2'], read: ['rec-1'], mayLack: ['rec-1'], complete: true },
+        given: noMemory({ recordIds: ['rec-2'], read: ['rec-1'], mayLack: ['rec-1'], complete: true }),
         shownRuns: [],
         through: rows.at(-1)!.seq,
       })
