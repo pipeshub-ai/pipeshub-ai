@@ -1,0 +1,603 @@
+"""A file the Drive sync put in the trash comes back when Drive has it again: a drive left out by the sync filter and
+let back in, a file put in Google's trash and taken out. With the access Drive gives now, not what it had before.
+On Neo4j and ArangoDB here, on PostgreSQL in ``graph_db/postgres/test_drive_returned_files_pg.py``."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parents[3] / "unit" / "connectors" / "sources" / "google" / "behaviour"))
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable
+
+import google_behaviour_fakes as fakes
+import googleapiclient.http
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from drive_world import FOLDER, GDOC, DriveWorld
+
+from app.config.constants.arangodb import CollectionNames, Connectors, DeleteSource
+from app.connectors.core.sync.sync_runner import _unlink_what_full_sync_missed
+from app.connectors.sources.google.drive.individual import (
+    connector as individual_connector,
+)
+from app.connectors.sources.google.drive.individual.connector import (
+    GoogleDriveIndividualConnector,
+)
+from app.connectors.sources.google.drive.team import connector as team_connector
+from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
+from app.connectors.sources.google.drive.utils.drive_full_sync_reconciler import (
+    DriveSyncIncomplete,
+)
+from app.core.org_context import OrgContext, bind
+
+from ...graph_db.postgres.pg_support import OrgBound
+from ..processor_harness import build_processor
+from ..write_path_support import TS
+
+pytestmark = pytest.mark.integration
+
+ADMIN, ALICE, BOB, CAROL = (f"{n}@example.com" for n in ("admin", "alice", "bob", "carol"))
+PEOPLE = (ALICE, BOB, CAROL)
+OWN = "0AOWN"
+
+
+class DirectoryWorld(DriveWorld):
+    """The simulator, with the mark Google puts on a deleted account that a share still names (Permission.deleted)."""
+
+    marked: frozenset[str] = frozenset()
+
+    def _permissions_list(self, req: object) -> object:
+        answer = super()._permissions_list(req)
+        for entry in answer.get("permissions", []) if isinstance(answer, dict) else ():
+            if entry.get("emailAddress") in self.marked:
+                entry["deleted"] = True
+        return answer
+
+
+class Sim:
+    """One organization: its Google account (``admin``, ``people`` and ``domain``) and its PipesHub org, which also
+    holds ``guests``, people of other accounts who sign in to it. With ``monkeypatch`` it puts its own Google in
+    place before each run, so two of them can share a graph."""
+
+    def __init__(
+        self, provider: object, org: str, http: object, *, admin: str = ADMIN, people: tuple[str, ...] = PEOPLE,
+        domain: str = "example.com", guests: tuple[str, ...] = (), monkeypatch: pytest.MonkeyPatch | None = None,
+    ) -> None:
+        self.provider, self.org, self.http = provider, org, http
+        self.admin, self.people, self.guests, self.monkeypatch = admin, people, guests, monkeypatch
+        self.connector_id = f"conn-{uuid.uuid4().hex[:8]}"
+        self.world = DirectoryWorld(http, domain=domain)
+        self.world.admin_email = admin
+        self.world.hide_unreadable_parents = True
+        for email in (admin, *people):
+            self.world.add_user(email)
+        self.processor, _ = build_processor(provider, org)
+        self.connector: GoogleDriveTeamConnector | None = None
+        self.user_ids = {e: f"u{i}{uuid.uuid4().hex[:8]}" for i, e in enumerate((*people, *guests))}
+        self.incomplete = False
+        self.config: dict = {}
+
+    async def seed(self) -> None:
+        await self.provider.batch_upsert_nodes(
+            [{"_key": self.org, "accountType": "enterprise", "isActive": True, "name": "Test Org",
+              "createdAtTimestamp": TS, "updatedAtTimestamp": TS}], collection=CollectionNames.ORGS.value)
+        await self.provider.batch_upsert_nodes(
+            [{"_key": self.connector_id, "orgId": self.org, "name": "Drive Workspace", "type": Connectors.GOOGLE_DRIVE_WORKSPACE.value,
+              "appGroup": "Google Workspace", "scope": "team", "isActive": True, "createdAtTimestamp": TS}],
+            collection=CollectionNames.APPS.value)
+        await self.provider.batch_upsert_nodes(
+            [{"_key": key, "userId": key, "email": email, "fullName": email, "orgId": self.org, "isActive": True,
+              "createdAtTimestamp": TS, "updatedAtTimestamp": TS} for email, key in self.user_ids.items()],
+            collection=CollectionNames.USERS.value,
+        )
+        # The org's active users, as sign-up links them: only theirs are synced.
+        await self.provider.batch_create_edges(
+            [{"from_id": key, "from_collection": CollectionNames.USERS.value, "to_id": self.org,
+              "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
+              "createdAtTimestamp": TS, "updatedAtTimestamp": TS} for key in self.user_ids.values()],
+            collection=CollectionNames.BELONGS_TO.value,
+        )
+
+    async def sync(self) -> None:
+        if self.monkeypatch is not None:
+            self.http.install(self.monkeypatch)
+        with self.bound():
+            await self._sync()
+
+    async def _connect(self) -> None:
+        if self.connector is None:
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+            account = {"type": "service_account", "project_id": "sim", "private_key_id": "k", "private_key": key,
+                       "client_email": "sync@sim.iam.gserviceaccount.com", "client_id": "1", "token_uri": fakes.TOKEN_URI}
+            self.config["auth"] = {"serviceAccountJson": json.dumps(account), "adminEmail": self.admin}
+            config = fakes.FakeConfigService(self.connector_id, self.config)
+            self.connector = GoogleDriveTeamConnector(
+                logging.getLogger("drive-sim"), self.processor, self.processor.data_store_provider, config,
+                self.connector_id, "team", "admin-user")
+            assert await self.connector.init()
+
+    async def restart(self) -> None:
+        """Another process takes the connector over: a new object that has not synced."""
+        await self.close()
+        self.connector = None
+
+    async def reindex(self, file_id: str) -> None:
+        if self.monkeypatch is not None:
+            self.http.install(self.monkeypatch)
+        record = await self.record(file_id)
+        with self.bound():
+            await self._connect()
+            await self.connector.reindex_records([record])
+
+    async def _sync(self) -> None:
+        await self._connect()
+        try:
+            await self.connector.run_sync()
+            self.incomplete = False
+        except DriveSyncIncomplete:
+            self.incomplete = True
+
+    def bound(self) -> contextlib.AbstractContextManager:
+        """This org as the ambient one, as its sync job and its users' requests run."""
+        return bind(OrgContext(self.org, None, "job", "job:test", "t"))
+
+    async def close(self) -> None:
+        if self.connector is not None:
+            with self.bound():
+                await self.connector.cleanup()
+
+    async def full_resync(self, *, unlink: bool = True) -> None:
+        """A full sync as the sync runner does it: every sync point of the connector goes first, and what the run
+        did not write loses its links after it (not when the run skipped part of the source: ``unlink``)."""
+        with self.bound():
+            _, deleted = await self.provider.delete_sync_points_by_connector_id(connector_id=self.connector_id)
+            assert deleted
+            seen = self.processor.begin_full_sync_run(self.connector_id)
+            try:
+                await self.sync()
+                if unlink:
+                    await _unlink_what_full_sync_missed(
+                        self.connector, self.connector_id, self.provider, logging.getLogger("drive-sim"), seen)
+            finally:
+                self.processor.end_full_sync_run(self.connector_id, seen)
+
+    async def record(self, file_id: str) -> object:
+        with self.bound():
+            return await self.processor.get_record_by_external_id(
+                connector_id=self.connector_id, external_record_id=file_id)
+
+    async def opens(self, email: str, file_id: str) -> bool:
+        record = await self.record(file_id)
+        with self.bound():
+            return record is not None and bool(
+                await self.provider.check_record_access_with_details(self.user_ids[email], self.org, record.id))
+
+    async def wrong(self, files: list[str] | None = None, *, people: tuple[str, ...] | None = None) -> list[str]:
+        """Every user and file where PipesHub and Google disagree."""
+        out = []
+        roots = {u.root_id for u in self.world.users.values()} | set(self.world.drives)
+        for file_id in files or [f for f in self.world.files if f not in roots]:
+            for email in people or self.people:
+                google, here = self.world.can_open(file_id, email), await self.opens(email, file_id)
+                if google != here:
+                    out.append(f"{'EXTRA' if here else 'LOST'} {email.split('@')[0]} {file_id}")
+        return sorted(out)
+
+
+@pytest.fixture(params=["arango", "neo4j"])
+def store(request: pytest.FixtureRequest) -> object | None:
+    """The provider of the case's own store, so a case needs no other one running; the PostgreSQL file answers None."""
+    return request.getfixturevalue(f"{request.param}_provider")
+
+
+@pytest.fixture
+async def graph(store: object | None, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[[str], object]]:
+    """The graph each org's sync writes to, by org: one store, as on one deployment."""
+    if not os.environ.get("SECRET_KEY"):
+        monkeypatch.setenv("SECRET_KEY", "simulated")
+    real_sleep = asyncio.sleep
+
+    async def no_wait(_delay: float, *_a: object, **_k: object) -> None:
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    monkeypatch.setattr(googleapiclient.http, "time", type("T", (), {"sleep": staticmethod(lambda _s: None)}))
+    if store is None:
+        from app.core.db import DbConfig, KernelDB
+        from app.services.graph_db.postgres.provider import PostgresGraphProvider
+        db = KernelDB(DbConfig.from_env("connectors"))
+        await db.start()
+        try:
+            pg = PostgresGraphProvider(logging.getLogger("pg-graph"), db)
+            yield lambda org: OrgBound(pg, org)
+        finally:
+            await db.close()
+    else:
+        yield lambda _org: store
+
+
+@contextlib.asynccontextmanager
+async def _org(sim: Sim, *, hold: bool = True) -> AsyncIterator[Sim]:
+    """The org seeded; with ``hold`` its context stays bound for the test, which a second org cannot nest in."""
+    try:
+        with sim.bound():
+            await sim.seed()
+        with sim.bound() if hold else contextlib.nullcontext():
+            yield sim
+    finally:
+        await sim.close()
+
+
+@pytest.fixture
+async def sim(graph: Callable[[str], object], monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Sim]:
+    org = uuid.uuid4().hex[:24]
+    http = fakes.FakeGoogleHttp()
+    http.install(monkeypatch)
+    async with _org(Sim(graph(org), org, http)) as world:
+        yield world
+
+
+def own(sim: Sim, members: dict[str, str], files: int = 2) -> None:
+    sim.world.add_drive(OWN, "Team drive", {ADMIN: "organizer", **members})
+    for i in range(files):
+        sim.world.add_item(f"f{i}", f"f{i}.txt", parent=OWN)
+
+
+MANAGERS = pytest.mark.parametrize("managers", ["managers stay", "nobody manages it"])
+
+
+def _nobody_manages(sim: Sim) -> None:
+    sim.world.drives[OWN]["members"].update({ADMIN: "reader", BOB: "reader"})
+
+
+async def run(sim: Sim, then: str) -> None:
+    await (sim.sync() if then == "sync" else sim.full_resync())
+
+
+@MANAGERS
+@pytest.mark.parametrize("through", ["person", "group", "domain", "anyone", "membership"])
+@pytest.mark.parametrize(("left", "then"), [
+    ("filter", "full_resync"),  # a filter change asks for one
+    ("google_trash", "sync"), ("google_trash", "full_resync"),
+])
+async def test_a_file_that_returns_is_open_to_whom_drive_opens_it(
+    sim: Sim, left: str, then: str, through: str, managers: str,
+) -> None:
+    """What opened the file to Carol is taken back while the file is away: a share with her, with a group she is in,
+    with her domain or with anyone, or her place in the shared drive. The admin and Bob manage the drive and may read
+    who a file is shared with; with both made readers meanwhile nobody may, and the trash kept the grants from before."""
+    own(sim, {ALICE: "reader", BOB: "organizer"})
+    share = {
+        "person": {"type": "user", "emailAddress": CAROL}, "group": {"type": "group", "emailAddress": "team@example.com"},
+        "domain": {"type": "domain", "domain": "example.com", "allowFileDiscovery": True},
+        "anyone": {"type": "anyone", "allowFileDiscovery": True},
+    }.get(through)
+    sim.world.add_group("team@example.com", [CAROL])
+    if share:
+        sim.world.share("f0", {**share, "role": "reader"})
+    else:
+        sim.world.drives[OWN]["members"][CAROL] = "reader"
+    await sim.sync()
+    assert await sim.wrong() == [] and await sim.opens(CAROL, "f0")
+    before = (await sim.record("f0")).id
+    if left == "filter":
+        sim.config["filters"] = {"sync": {"values": {"drive_ids": {"operator": "not_in", "type": "list", "value": [OWN]}}}}
+    else:
+        sim.world.trash("f0")
+    await sim.sync()
+    assert not any([await sim.opens(p, "f0") for p in PEOPLE])
+    if share:
+        sim.world._mutate("f0", lambda: (sim.world.files["f0"].perms.clear(), sim.world._bump("f0")))
+    else:
+        del sim.world.drives[OWN]["members"][CAROL]
+    if managers == "nobody manages it":
+        _nobody_manages(sim)
+    if left == "filter":
+        sim.config.pop("filters")
+    else:
+        sim.world._mutate("f0", lambda: sim.world._bump("f0", trashed=False))
+    for step in (then, "sync", "full_resync", "sync"):
+        await run(sim, step)
+        assert await sim.wrong() == [], step
+    assert (await sim.record("f0")).id == before
+
+
+def _person(email: str) -> dict[str, str]:
+    return {"type": "user", "role": "reader", "emailAddress": email, "id": f"p-{email}"}
+
+
+def _back(sim: Sim, file_id: str, **changes: object) -> None:
+    """Out of Google's trash, moved meanwhile when ``changes`` says so."""
+    sim.world._mutate(file_id, lambda: sim.world._bump(file_id, trashed=False, **changes))
+
+
+async def _right_from_the_first_run(sim: Sim, then: str, files: list[str] | None = None, **people: object) -> None:
+    for step in (then, "sync", "full_resync", "sync"):
+        await run(sim, step)
+        assert await sim.wrong(files, **people) == [], step
+
+
+@MANAGERS
+@pytest.mark.parametrize("stood", ["in a folder", "at the root"])
+async def test_a_file_that_returns_below_a_limited_folder_is_open_to_no_plain_member(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, stood: str, managers: str,
+) -> None:
+    """Carol, no member of the drive, holds a share of the file and is not shown its folder. Where the file stood before
+    it went says nothing of where it is now."""
+    own(sim, {ALICE: "reader", BOB: "organizer"})
+    sim.world.add_item("F", "F", parent=OWN, mime=FOLDER)
+    sim.world.add_item("G", "G", parent=OWN, mime=FOLDER)
+    sim.world.files["G"].meta["inheritedPermissionsDisabled"] = True
+    of_the_drive = sim.world.member_role
+
+    def member_role(file_id: str, email: str) -> str | None:
+        """Below a folder with limited access only a Manager is let in as a member."""
+        role = of_the_drive(file_id, email)
+        return role if role == "organizer" or all(n.meta["id"] != "G" for n in sim.world._chain(file_id)) else None
+
+    monkeypatch.setattr(sim.world, "member_role", member_role)
+    sim.world.add_item("c", "c.txt", parent="F" if stood == "in a folder" else OWN, perms=[_person(CAROL)])
+    await sim.sync()
+    assert await sim.wrong() == [] and await sim.opens(ALICE, "c")
+    sim.world.trash("c")
+    await sim.sync()
+    if managers == "nobody manages it":
+        _nobody_manages(sim)
+        await sim.sync()
+    _back(sim, "c", parents=["G"])
+    await _right_from_the_first_run(sim, "full_resync", ["c"])
+
+
+@pytest.mark.parametrize(("managers", "then"), [("managers stay", "sync"), ("nobody manages it", "full_resync")])
+async def test_a_file_that_returns_elsewhere_leaves_the_access_of_its_old_folder(sim: Sim, managers: str, then: str) -> None:
+    own(sim, {ALICE: "reader", BOB: "organizer"})
+    sim.world.add_item("F", "F", parent=OWN, mime=FOLDER, perms=[_person(CAROL)])
+    sim.world.add_item("G", "G", parent=OWN, mime=FOLDER)
+    sim.world.add_item("c", "c.txt", parent="F")
+    await sim.sync()
+    assert await sim.wrong() == [] and await sim.opens(CAROL, "c")
+    sim.world.trash("c")
+    await sim.sync()
+    if managers == "nobody manages it":
+        _nobody_manages(sim)
+    _back(sim, "c", parents=["G"])
+    await _right_from_the_first_run(sim, then)
+
+
+@pytest.mark.parametrize(("managers", "then"), [("managers stay", "sync"), ("nobody manages it", "full_resync")])
+async def test_a_file_that_returns_in_another_drive_is_open_to_the_people_of_that_one(sim: Sim, managers: str, then: str) -> None:
+    own(sim, {ALICE: "reader", CAROL: "reader"})
+    sim.world.add_drive("0ATWO", "Two", {ADMIN: "organizer", BOB: "reader"})
+    sim.world.add_item("other", "other.txt", parent="0ATWO")
+    await sim.sync()
+    assert await sim.wrong() == []
+    sim.world.trash("f0")
+    await sim.sync()
+    if managers == "nobody manages it":
+        sim.world.drives["0ATWO"]["members"][ADMIN] = "reader"
+    _back(sim, "f0", parents=["0ATWO"], driveId="0ATWO")
+    await _right_from_the_first_run(sim, then)
+
+
+@pytest.mark.parametrize("owner", ["another", "another, suspended", "suspended", "deleted"])
+async def test_a_my_drive_file_that_returns_is_open_to_whom_its_owner_shares_it_with(sim: Sim, owner: str) -> None:
+    """Carol's file, shared with Alice and Bob: it returns as Bob's, or Carol's account is suspended or deleted. Only its
+    owner may read who it is shared with."""
+    own(sim, {ALICE: "reader", BOB: "organizer"})
+    sim.world.add_item("m", "m.txt", parent="root-carol", owner=CAROL, perms=[_person(ALICE), _person(BOB)])
+    sim.world.files["m"].perm_access = "sharers"
+    await sim.sync()
+    assert await sim.wrong(["m"]) == []
+    sim.world.trash("m")
+    await sim.sync()
+    sim.world.unshare("m", BOB)
+    if owner.startswith("another"):
+        sim.world.unshare("m", ALICE)
+        sim.world.files["m"].meta.update(owners=[{"emailAddress": BOB}], parents=["root-bob"])
+        sim.world.users[BOB].suspended = owner.endswith("suspended")
+        people = (ALICE, CAROL) if owner.endswith("suspended") else PEOPLE
+    else:
+        people = (ALICE, BOB)
+        if owner == "suspended":
+            sim.world.users[CAROL].suspended = True
+        else:
+            sim.world.users.pop(CAROL)
+    _back(sim, "m")
+    await _right_from_the_first_run(sim, "full_resync", ["m"], people=people)
+
+
+@pytest.mark.parametrize("share", ["group", "person"])
+async def test_a_share_that_stayed_returns_with_the_file_when_nobody_manages_its_drive(sim: Sim, share: str) -> None:
+    """With a domain or a link the same file stays closed to Carol until somebody may read its sharing."""
+    own(sim, {ALICE: "reader", BOB: "organizer"})
+    sim.world.add_group("team@example.com", [CAROL])
+    sim.world.share("f0", _person(CAROL) if share == "person" else {
+        "type": "group", "role": "reader", "emailAddress": "team@example.com"})
+    await sim.sync()
+    assert await sim.wrong() == []
+    sim.world.trash("f0")
+    await sim.sync()
+    _nobody_manages(sim)
+    _back(sim, "f0")
+    await _right_from_the_first_run(sim, "full_resync")
+
+
+@pytest.mark.parametrize("reported", ["with its file", "alone"])
+@pytest.mark.parametrize("where", ["shared drive", "my drive"])
+async def test_a_file_returns_with_its_folder_when_drive_reports_it_else_with_the_next_full_sync(
+    sim: Sim, where: str, reported: str,
+) -> None:
+    """Whether Drive reports the files of a folder that comes out of the trash is not documented."""
+    place, owner = ({"parent": OWN}, {}) if where == "shared drive" else ({"parent": "root-alice"}, {"owner": ALICE})
+    own(sim, {ALICE: "reader", BOB: "organizer"})
+    sim.world.add_item("F", "F", mime=FOLDER, perms=[_person(CAROL)], **place, **owner)
+    sim.world.add_item("c", "c.txt", parent="F", **owner)
+    await sim.sync()
+    assert await sim.wrong() == [] and await sim.opens(CAROL, "c")
+    sim.world.trash("F")
+    await sim.sync()
+    assert not any([await sim.opens(p, f) for p in PEOPLE for f in ("F", "c")])
+    sim.world.unshare("F", CAROL)
+    _back(sim, "F")
+    if reported == "with its file":
+        _back(sim, "c")
+    for _ in range(2):
+        await sim.sync()
+        assert await sim.wrong() == ([] if reported == "with its file" else ["LOST alice c"] if where == "my drive" else [
+            "LOST alice c", "LOST bob c"])
+    await _right_from_the_first_run(sim, "full_resync")
+
+
+async def test_a_file_that_returns_below_a_folder_that_cannot_be_read_yet_opens_to_nobody_more(sim: Sim) -> None:
+    """Carol lost the folder while its drive was left out."""
+    own(sim, {ALICE: "reader", BOB: "organizer"})
+    sim.world.add_item("F", "F", parent=OWN, mime=FOLDER, perms=[_person(CAROL)])
+    sim.world.add_item("c", "c.txt", parent="F")
+    await sim.sync()
+    assert await sim.wrong() == [] and await sim.opens(CAROL, "c")
+    sim.config["filters"] = {"sync": {"values": {"drive_ids": {"operator": "not_in", "type": "list", "value": [OWN]}}}}
+    await sim.sync()
+    sim.world.unshare("F", CAROL)
+    sim.config.pop("filters")
+    sim.http.fail("GET", "/drive/v3/files/F/permissions", 500, "backendError")
+    for step in ("full_resync", "sync"):
+        await run(sim, step)
+        assert not [w for w in await sim.wrong() if w.startswith("EXTRA")], step
+    sim.http.clear_faults()
+    await _right_from_the_first_run(sim, "full_resync")
+
+
+async def _delete_here_and_sync(sim: Sim) -> None:
+    await sim.sync()
+    assert await sim.opens(ALICE, "f0")
+    record = await sim.record("f0")
+    with sim.bound():
+        await sim.processor.on_records_deleted_cascade([record.id], sim.connector_id, delete_source=DeleteSource.USER)
+    sim.world._mutate("f0", lambda: sim.world._bump("f0", name="renamed.txt"))
+    for step in ("sync", "full_resync"):
+        await run(sim, step)
+        assert not await sim.opens(ALICE, "f0") and await sim.opens(ALICE, "f1"), step
+
+
+async def test_a_file_a_person_deleted_here_stays_away(sim: Sim) -> None:
+    own(sim, {ALICE: "reader", BOB: "organizer"})
+    await _delete_here_and_sync(sim)
+
+
+class MyDrive(Sim):
+    """Alice's own Drive, by the personal connector she set up."""
+
+    async def seed(self) -> None:
+        await super().seed()
+        await self.provider.batch_upsert_nodes(
+            [{"_key": self.connector_id, "orgId": self.org, "name": "Drive", "type": Connectors.GOOGLE_DRIVE.value,
+              "appGroup": "Google Workspace", "scope": "personal", "createdBy": self.user_ids[ALICE], "isActive": True,
+              "createdAtTimestamp": TS}], collection=CollectionNames.APPS.value)
+
+    async def _connect(self) -> None:
+        if self.connector is None:
+            self.world.aliases["oauth:refresh-1"] = ALICE
+            self.http.accept_token("access-1", ALICE)
+            self.config.update(
+                auth={"oauthConfigId": "oauth-app-1", "connectorScope": "personal"},
+                credentials={"access_token": "access-1", "refresh_token": "refresh-1",
+                             "scope": "https://www.googleapis.com/auth/drive.readonly"})
+            config = fakes.FakeConfigService(self.connector_id, self.config, {
+                "drive": [{"_id": "oauth-app-1", "config": {"clientId": "client-1", "clientSecret": "secret-1"}}]})
+            self.connector = GoogleDriveIndividualConnector(
+                logging.getLogger("drive-sim"), self.processor, self.processor.data_store_provider, config,
+                self.connector_id, "personal", self.user_ids[ALICE])
+            assert await self.connector.init()
+
+
+@pytest.fixture
+async def my_drive(graph: Callable[[str], object], monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[MyDrive]:
+    org = uuid.uuid4().hex[:24]
+    http = fakes.FakeGoogleHttp()
+    http.install(monkeypatch)
+    async with _org(MyDrive(graph(org), org, http, people=(ALICE,)), hold=False) as world:
+        yield world
+
+
+@pytest.mark.parametrize("then", ["sync", "full_resync"])
+@pytest.mark.parametrize("what", ["a file, unchanged", "a file, renamed", "a Google Doc, unchanged", "a folder, unchanged"])
+async def test_what_my_drive_takes_out_of_googles_trash_is_back(my_drive: MyDrive, what: str, then: str) -> None:
+    """Google raises an item's ``version`` on every change, so also when it goes to the trash and comes out. That is all a
+    Google Doc or a folder is compared by; a file has a revision of its content."""
+    sim, world = my_drive, my_drive.world
+    mime = {"a Google Doc": GDOC, "a folder": FOLDER}.get(what.split(",")[0], "text/plain")
+    world.add_item("x", "x", parent="root-alice", owner=ALICE, mime=mime)
+    world.add_item("other", "other.txt", parent="root-alice", owner=ALICE)
+    if mime == GDOC:
+        world.files["x"].revised = "2024-01-01T00:00:00.000Z"
+    await sim.sync()
+    assert await sim.opens(ALICE, "x") and await sim.opens(ALICE, "other")
+    before = (await sim.record("x")).id
+    world.trash("x")
+    await sim.sync()
+    assert not await sim.opens(ALICE, "x")
+    name = "renamed" if what.endswith("renamed") else "x"
+    world._mutate("x", lambda: world._bump("x", trashed=False, name=name))
+    for step in (then, "sync", "full_resync", "sync"):
+        await run(sim, step)
+        assert await sim.opens(ALICE, "x"), step
+    record = await sim.record("x")
+    assert (record.id, record.record_name) == (before, name)
+
+
+async def test_a_my_drive_file_a_person_deleted_here_stays_away(my_drive: MyDrive) -> None:
+    for file_id in ("f0", "f1"):
+        my_drive.world.add_item(file_id, f"{file_id}.txt", parent="root-alice", owner=ALICE)
+    await _delete_here_and_sync(my_drive)
+
+
+async def _left_away_then_full_sync(sim: Sim, trash: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The change that brought the file back was read by an earlier version, so no change feed reports it again."""
+    world = sim.world
+    await sim.sync()
+    record = await sim.record("f0")
+    world.trash("f0")
+    await sim.sync()
+    with monkeypatch.context() as earlier:
+        for module in (team_connector, individual_connector):
+            earlier.setattr(module, "returns_from_trash", lambda _stored: False, raising=False)
+        world._mutate("f0", lambda: world._bump("f0", trashed=False))
+        await sim.sync()
+    if trash == "trash emptied":
+        with sim.bound():
+            gone = await sim.provider.purge_trashed_records([record.id], sim.org, int(time.time() * 1000) + 86_400_000)
+        assert len(gone["purged"]) == 1
+    await sim.sync()
+    assert not await sim.opens(ALICE, "f0") and await sim.opens(ALICE, "f1"), "a sync of changes alone"
+    for step in ("full_resync", "sync"):
+        await run(sim, step)
+        assert await sim.opens(ALICE, "f0") and await sim.opens(ALICE, "f1"), step
+    assert ((await sim.record("f0")).id == record.id) == (trash == "still in the trash")
+
+
+EMPTIED = pytest.mark.parametrize("trash", ["still in the trash", "trash emptied"])
+
+
+@EMPTIED
+async def test_a_file_an_earlier_version_left_away_is_back_after_a_full_sync(
+    sim: Sim, trash: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    own(sim, {ALICE: "reader", BOB: "organizer"})
+    await _left_away_then_full_sync(sim, trash, monkeypatch)
+
+
+@EMPTIED
+async def test_a_my_drive_file_an_earlier_version_left_away_is_back_after_a_full_sync(
+    my_drive: MyDrive, trash: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for file_id in ("f0", "f1"):
+        my_drive.world.add_item(file_id, f"{file_id}.txt", parent="root-alice", owner=ALICE)
+    await _left_away_then_full_sync(my_drive, trash, monkeypatch)

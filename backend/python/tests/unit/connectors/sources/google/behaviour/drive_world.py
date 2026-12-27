@@ -594,8 +594,8 @@ class DriveWorld:
         raise AssertionError(f"DriveWorld does not understand query term {atom!r}")
 
     def _listed_to(self, file_id: str, email: str) -> bool:
-        """Whether a listing shows the item to the caller at all, for a world that models more than membership."""
-        return True
+        """A listing shows the caller what they can open; a world that models more than membership may add to it."""
+        return self.can_open(file_id, email)
 
     def _files_list(self, req: ApiRequest) -> object:
         if invalid := _invalid_field_selection(req, "files"):
