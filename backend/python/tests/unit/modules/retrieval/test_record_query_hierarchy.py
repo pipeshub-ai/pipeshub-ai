@@ -796,6 +796,47 @@ async def test_no_pointer_is_read_once_the_time_is_used_up(monkeypatch: pytest.M
     assert not [note for note in result.notes if "you can open: use" in note]
 
 
+@pytest.mark.parametrize("slow", ["the access check of its links", "the declaration", "the walk"])
+async def test_no_step_of_a_pointer_starts_once_the_one_before_used_up_the_time(
+    monkeypatch: pytest.MonkeyPatch, slow: str,
+) -> None:
+    g, now, steps = tracker(), [0.0], []
+    g.links = [("S1", "H", "LINKED_TO")]  # its one link is hidden, so the pointer goes on to its sub-items
+    guards = engine._zero_guards
+
+    def timed(name: str, step: Any) -> Any:  # noqa: ANN401
+        async def run(*args: Any, **kw: Any) -> Any:  # noqa: ANN401
+            answer = await step(*args, **kw)
+            # The access check of the named record itself is part of its read, not of its links.
+            if started and args[-1] != ["S1"]:
+                steps.append(name)
+                now[0] += 1_000 * (name == slow)
+            return answer
+
+        return run
+
+    started = []
+
+    async def begin(*args: Any, **kw: Any) -> list[str]:  # noqa: ANN401
+        started.append(True)
+        return await guards(*args, **kw)
+
+    async def declared(_ctx: Any, _connector_ids: Any) -> dict[str, ConnectorDeclaration]:  # noqa: ANN401
+        return {"tracker": ConnectorDeclaration("tracker", {"TICKET": DeclaredMembership(
+            Membership(MembershipKind.PARENT_CHILD), version=1)}, completed_version=1)}
+
+    monkeypatch.setattr(engine, "_zero_guards", begin)
+    monkeypatch.setattr(engine, "admit", timed("the access check of its links", engine.admit))
+    monkeypatch.setattr(engine, "_count_walk", timed("the walk", engine._count_walk))
+    query = RecordQuery.model_validate({"where": [{"linked_to": {"ids": ["S1"]}}], "limit": 50})
+    with clock.use_monotonic(lambda: now[0]):
+        result = await run_record_query(g, context("tracker"), query, declarations=timed("the declaration", declared))
+
+    assert result.total == 0
+    assert steps[-1] == slow, steps
+    assert not [note for note in result.notes if "you can open: use" in note]
+
+
 async def test_a_pointer_over_more_sub_items_than_it_reads_says_at_least() -> None:
     g = WorkGraph()
     g.add(Node("page", "page", record_type="CONFLUENCE_PAGE"))

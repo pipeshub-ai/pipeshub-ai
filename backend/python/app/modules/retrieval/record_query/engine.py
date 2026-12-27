@@ -840,12 +840,16 @@ async def _zero_guards(
             links = [str(link["id"]) for link in root.get("links") or []]
             if len(links) >= LINKED_PER_ROW or (links and (await admit(graph_provider, context, links)).ids):
                 continue
+            if clock.monotonic() >= deadline:
+                break
             try:
                 resolution = await resolve_hierarchy([root], 1, ctx)
             except ConditionNotRunnable:
                 continue
             if resolution.walk is None:
                 continue
+            if clock.monotonic() >= deadline:
+                break
             spec = replace(resolution.walk, max_nodes=min(resolution.walk.max_nodes, walk_node_cap))
             sub = await _count_walk(graph_provider, context, spec, connector_ids, window=window, deadline=deadline)
             if sub is None:
