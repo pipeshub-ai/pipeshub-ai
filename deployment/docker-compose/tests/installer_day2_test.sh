@@ -49,8 +49,12 @@ q_step() { # args: step
 case "$*" in
   "volume inspect "*_etcd_data) [[ -n "${ETCD_VOL:-}" ]]; exit ;;
   "volume inspect "*_pipeshub_data) [[ -n "${STORE_RECORD:-}" ]]; exit ;;
-  *" ps -a -q "*) [[ "${STORE_PS_FAILS:-0}" != 1 ]] || exit 1; [[ ";${STORE_STATES:-}" != *";${!#}="* ]] || echo "cid-${!#}"; [[ -z "${STORE_STATES:-}" ]] || exit 0 ;;
-  "inspect "*" cid-"*) s="${!#}"; s="${s#cid-}"; all=";${STORE_STATES:-};"; all="${all#*;$s=}"; echo "${all%%;*}"; exit 0 ;;
+  *" ps -a -q "*) [[ "${STORE_PS_FAILS:-0}" != 1 ]] || exit 1; [[ ";${STORE_STATES:-}" != *";${!#}="* ]] || echo "cid-${!#}-full"; [[ -z "${STORE_STATES:-}" ]] || exit 0 ;;
+  # BASE_STATES: "service=restarts running started-at" for the containers that existed before the run started anything.
+  "ps -aq --filter label=com.docker.compose.project=pxh-day2-test")
+    b=";${BASE_STATES:-}"; while [[ "$b" == *";"*"="* ]]; do b="${b#*;}"; echo "cid-${b%%=*}"; done; exit 0 ;;
+  "inspect cid-"*) s="${2#cid-}"; all=";${BASE_STATES:-};"; all="${all#*;$s=}"; echo "${all%%;*}"; exit 0 ;;
+  "inspect "*" cid-"*) s="${!#}"; s="${s#cid-}"; s="${s%-full}"; all=";${STORE_STATES:-};"; all="${all#*;$s=}"; echo "${all%%;*}"; exit 0 ;;
   "ps -aq "*service=pipeshub-ai*) [[ -z "${STORE_RECORD:-}" || -n "${NO_APP:-}" ]] || echo appid; exit 0 ;;
   "cp appid:"*/stores.record" "*)
     [[ "$2" == "appid:${STORE_DIR:-/data/pipeshub}/stores.record" && -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
@@ -60,6 +64,7 @@ case "$*" in
     under="${STORE_DIR:-/data/pipeshub}"; under="${under#/data/pipeshub}"
     [[ "$2" == *":/data${under}/stores.record" && -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
 esac
+[[ -z "${UP_ECHO:-}" || " $* " != *" up "* ]] || echo "UP-CALLED" >&2
 [[ -z "${FLAG_PROBE:-}" || " $* " != *" up "* ]] || echo "env FLAG_NO_PULL=${FLAG_NO_PULL-unset}" >>"${DOCKER_LOG:-/dev/null}"
 if [[ -n "${COPIES:-}" && " $* " == *" up "* ]]; then printf 'format=1\nkey-value=redis\n' >"$STORE_RECORD"; fi
 if [[ -n "${QVOL:-}" ]]; then
@@ -432,6 +437,45 @@ check_exact "a source build that cannot start: status 1" "$rc" 1
 check "it was a build" "$(cat "$DOCKER_LOG")" " up -d --build"
 check "it names the slow store" "$out" "neo4j is not ready yet"
 check "and says how long one may take" "$out" "up to 10 minutes"
+# Containers from before the run keep a lifetime count of restarts.
+work="$TMP_ROOT/old-restarts"; new_install "$work"
+UP_FAILS=1 BASE_STATES="neo4j=3 true t1" STORE_STATES="neo4j=running unhealthy 3 0 t1" run_in "$work" --yes
+check "restarts from before this run are not a crash loop" "$out" "neo4j is not ready yet"
+refute "and are not reported" "$out" "keeps stopping"
+UP_FAILS=1 BASE_STATES="neo4j=3 true t1" STORE_STATES="neo4j=running starting 5 0 t2" run_in "$work" --yes
+check "only those since it started are" "$out" "neo4j keeps stopping (restarted 2 times)"
+UP_FAILS=1 BASE_STATES="neo4j=7 false t1" STORE_STATES="neo4j=running starting 2 0 t2" run_in "$work" --yes
+check "a container that was stopped counts from its start" "$out" "neo4j keeps stopping (restarted 2 times)"
+# The broker switch and MongoDB's fixes start containers too, and wait for stores.
+PIPESHUB_AGENT_HARNESS=on UP_ECHO=1 UP_FAILS=1 run_in "$work" --upgrade --yes
+check "a start before the main one happens here" "$out" "Starting the sandbox broker"
+refute "and the wait is announced before anything starts" "${out%%up to 10 minutes*}" "UP-CALLED"
+
+echo "== The report after a Redis log repair =="
+repaired_report() { # args: service cut backup -> what the report says, the store running and not ready
+  (
+    eval "$(for f in compose_shown restarts_this_run report_unready_stores; do
+      awk -v start="$f() {" 'index($0, start) == 1 { on = 1 } on { print } on && /}$/ && (/^}/ || index($0, start) == 1) { exit }' "$INSTALLER"; done)"
+    COMPOSE_FILES=(-f x.yml) COMPOSE_FILES_SHOWN="-f x.yml" PROJECT_NAME=p ENV_FILE=.env
+    _RESTART_BASELINE="" _REDIS_AOF_CUT="$2" _REDIS_AOF_BACKUP="$3" only="$1"
+    warn() { echo "$*"; }; error() { echo "$*"; }
+    docker() { case "$1" in compose) [[ "${!#}" != "$only" ]] || echo c1 ;; inspect) echo "running unhealthy 0 0 t1" ;; esac; }
+    report_unready_stores
+  )
+}
+out="$(repaired_report redis 1528 /b/redis.tar)"
+refute "after a cut, Redis is not said to be untouched" "$out" "Nothing was deleted"
+check "it says what was cut" "$out" "1528 bytes"
+check "and where the log as it was is" "$out" "/b/redis.tar"
+out="$(repaired_report neo4j 1528 /b/redis.tar)"
+check "another store's data is as it was" "$out" "Nothing was deleted: its data is where it was"
+check "and the cut is still said" "$out" "/b/redis.tar"
+out="$(repaired_report redis "" /b/redis.tar)"
+check "a repair that failed says where the copy is" "$out" "tried to repair"
+refute "and does not claim Redis is untouched" "$out" "Nothing was deleted"
+out="$(repaired_report redis "" "")"
+check "without a repair the assurance stands" "$out" "Nothing was deleted"
+refute "and no repair is spoken of" "$out" "append-only"
 
 echo "== .env is replaced whole, by rename =="
 work="$TMP_ROOT/atomic"; new_install "$work"

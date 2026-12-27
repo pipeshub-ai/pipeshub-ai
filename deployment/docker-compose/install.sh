@@ -7131,6 +7131,22 @@ snapshot_restarts() {
   done
 }
 
+# How many of a container's restarts happened since the snapshot. args: id restart-count started-at. The id may be
+# longer than the snapshot's: `docker compose ps` prints it whole, `docker ps` shortened.
+restarts_this_run() {
+  local base_count base_running base_started
+  # A container this run created or recreated is not in the snapshot, so all of its restarts are this run's.
+  read -r base_count base_running base_started < <(printf '%s' "${_RESTART_BASELINE:-}" \
+    | awk -v i="$1" 'index(i, $1)==1 && !n++{print $2, $3, $4}') || true
+  if [[ -n "${base_started:-}" && "$3" == "$base_started" ]]; then
+    echo 0  # not started during this run, so none of its restarts are this run's
+  elif [[ "${base_running:-}" == true ]]; then
+    echo $(( ${2:-0} - ${base_count:-0} ))
+  else
+    echo "${2:-0}"
+  fi
+}
+
 # Restarts accumulated since the snapshot. An id absent from the baseline is a
 # container this run created or recreated, so all of its restarts are ours.
 # Cheap -- one inspect per container, no probing -- so the healthy path can call
@@ -7174,6 +7190,9 @@ MONGO_BACKUP_DIR="${SCRIPT_DIR}/backups"
 # entry at its end; Redis then refuses to start ("Bad file format reading the append only file"), and all Compose
 # reports is that redis is unhealthy.
 REDIS_AOF_HEAL_TRIED=false
+# What a repair of the log did, for the report of a start that still fails: the copy made before the cut, and its size.
+_REDIS_AOF_BACKUP=""
+_REDIS_AOF_CUT=""
 REDIS_AOF_MANIFEST=/data/appendonlydir/appendonly.aof.manifest
 
 # True when no running container mounts the volume; otherwise says why the log is being left alone.
@@ -7259,12 +7278,14 @@ repair_redis_aof() {
   # Checked again: the prompt can wait for minutes, and a container started meanwhile would be appending while --fix
   # cuts. shortcut: one can still start between this check and --fix; Docker has no volume lock to close that.
   redis_volume_unused "$volume" || return 1
+  _REDIS_AOF_BACKUP="$backup"
   # --fix asks before it truncates; the answer was given above.
   if ! printf 'y\n' | docker run --rm -i --network none -v "${volume}:/data" --entrypoint redis-check-aof "$image" \
       --fix "$REDIS_AOF_MANIFEST" >/dev/null 2>&1; then
     warn "redis-check-aof --fix failed. The original log is in ${backup}."
     return 1
   fi
+  _REDIS_AOF_CUT="$cut"
   success "Cut the last ${cut} bytes of ${file}. The original log is in ${backup}."
   return 0
 }
@@ -8264,14 +8285,14 @@ say_database_wait() {
 # second run then succeeds; one that exited or restarts has failed, and waiting will not help it.
 report_unready_stores() {
   local stores="arango etcd kafka-1 mongodb neo4j postgres qdrant redis zookeeper"
-  local svc cid state health restarts code how compose
+  local svc cid state health restarts code started how compose
   compose="$(compose_shown)"
   for svc in $stores; do
     # A Docker that does not answer must not end the script here: the caller still has to say what to do.
     cid="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" ps -a -q "$svc" 2>/dev/null | sed -n 1p)" || cid=""
     [[ -n "$cid" ]] || continue
-    state=""; health=""; restarts=""; code=""
-    read -r state health restarts code <<<"$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}} {{.State.ExitCode}}' "$cid" 2>/dev/null)" || true
+    state=""; health=""; restarts=""; code=""; started=""
+    read -r state health restarts code started <<<"$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}} {{.State.ExitCode}} {{.State.StartedAt}}' "$cid" 2>/dev/null)" || true
     [[ -n "$state" ]] || continue
     # A paused container keeps the health it had, so it is asked about first.
     if [[ "$state" == paused ]]; then
@@ -8280,7 +8301,8 @@ report_unready_stores() {
     fi
     [[ "$health" != healthy ]] || continue
     how=""
-    if [[ "$restarts" != 0 ]]; then
+    restarts="$(restarts_this_run "$cid" "$restarts" "$started")"
+    if [[ "$state" == restarting ]] || (( restarts > 0 )); then
       how="restarted ${restarts} times"
       [[ "$state" == running ]] || how="${how}, last exit code ${code}"
     elif [[ "$state" == exited || "$state" == dead ]]; then
@@ -8294,10 +8316,18 @@ report_unready_stores() {
       warn "(the messages above say which). Fix that, then run the same command again."
     elif [[ "$state" == running && "$health" != none ]]; then
       warn "${svc} is not ready yet. It has not stopped; a large store, or a slow disk, can need longer."
-      warn "Nothing was deleted: its data is where it was. When \`docker compose -p ${PROJECT_NAME} ps ${svc}\` shows healthy,"
-      warn "run the same command again. Its progress (look there for errors too): ${compose} logs -f ${svc}"
+      [[ "$svc" == redis && -n "${_REDIS_AOF_BACKUP:-}" ]] || warn "Nothing was deleted: its data is where it was."
+      warn "When \`docker compose -p ${PROJECT_NAME} ps ${svc}\` shows healthy, run the same command again."
+      warn "Its progress (look there for errors too): ${compose} logs -f ${svc}"
     fi
   done
+  # The one thing a start here changes in a store's data, and only when asked to: said again, after everything else.
+  if [[ -n "${_REDIS_AOF_CUT:-}" ]]; then
+    warn "This run repaired Redis's append-only log: the last ${_REDIS_AOF_CUT} bytes of it were cut."
+    warn "The log as it was is in ${_REDIS_AOF_BACKUP:-}"
+  elif [[ -n "${_REDIS_AOF_BACKUP:-}" ]]; then
+    warn "This run tried to repair Redis's append-only log, and that failed. The log as it was is in ${_REDIS_AOF_BACKUP}"
+  fi
 }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
@@ -8788,6 +8818,7 @@ if $_USE_BUILD; then
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
   preflight_gvisor_engines
   upgrade_qdrant_storage
+  say_database_wait
   prepare_mongo_for_launch
   persist_requested_image_source
   prepare_sandbox_plane
@@ -8795,7 +8826,6 @@ if $_USE_BUILD; then
   prefetch_private_models --build
   prepare_local_model_server
   remove_withdrawn_containers before-start
-  say_database_wait
   if ! compose_up_with_mongo_heal "up --build" --build; then
     [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
     report_unready_stores
@@ -8875,6 +8905,7 @@ else
   # While the app still runs, which says what it is on; a storage upgrade stops it.
   record_previous_image
   upgrade_qdrant_storage
+  say_database_wait
   prepare_mongo_for_launch
   persist_requested_image_source
   prepare_sandbox_plane
@@ -8884,7 +8915,6 @@ else
   no_build_when_images_cached "$_DO_PULL"
   prepare_local_model_server
   remove_withdrawn_containers before-start
-  say_database_wait
   if ! compose_up_with_mongo_heal "up"; then
     [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
     update_helper --remove-if-off
@@ -8950,18 +8980,11 @@ check_host_reachable() {
 # OOM), 139 = segfault. Output is one indented line per offending container.
 CRASH_LOOP_THRESHOLD=4
 crash_looping_containers() {
-  local id name count started base_count base_running base_started exit_code
+  local id name count started exit_code
   for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
     read -r count started < <(docker inspect "$id" --format '{{.RestartCount}} {{.State.StartedAt}}' 2>/dev/null \
       || echo 0 -)
-    # A container this run created or recreated has a new id, so all of its restarts are this run's.
-    read -r base_count base_running base_started < <(printf '%s' "${_RESTART_BASELINE:-}" \
-      | awk -v i="$id" '$1==i && !n++{print $2, $3, $4}') || true
-    if [[ -n "${base_started:-}" && "$started" == "$base_started" ]]; then
-      continue  # not started during this run, so none of its restarts are this run's
-    elif [[ "${base_running:-}" == true ]]; then
-      count=$(( ${count:-0} - ${base_count:-0} ))
-    fi
+    count="$(restarts_this_run "$id" "${count:-0}" "$started")"
     if [[ "${count:-0}" -ge "$CRASH_LOOP_THRESHOLD" ]]; then
       name="$(docker inspect "$id" --format '{{.Name}}' 2>/dev/null | sed 's#^/##')"
       exit_code="$(docker inspect "$id" --format '{{.State.ExitCode}}' 2>/dev/null || echo '?')"

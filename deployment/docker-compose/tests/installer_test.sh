@@ -497,6 +497,7 @@ check "compose passes the OAuth issuer override to the app" "$compose" 'OAUTH_IS
 
 echo "== In-tree installer: crash-loop detection (real function) =="
 eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
+eval "$(extract_fn restarts_this_run "$INNER_INSTALLER")"
 (
   CRASH_LOOP_THRESHOLD=4
   PROJECT_NAME="pipeshub-ai"
@@ -578,7 +579,7 @@ redis_aof_case() { # args: logs flag_yes reply -> prints "rc=N" then the docker 
     rc=0
     if [[ "$3" == "<closed>" ]]; then repair_redis_aof </dev/null >/dev/null || rc=$?
     else repair_redis_aof <<<"$3" >/dev/null || rc=$?; fi
-    echo "rc=$rc"; cat "$CALLS"
+    echo "rc=$rc"; echo "cut=${_REDIS_AOF_CUT:-} backup=${_REDIS_AOF_BACKUP:-}"; cat "$CALLS"
   )
 }
 damaged="Bad file format reading the append only file appendonly.aof.100.incr.aof: make a backup of your AOF file"
@@ -609,6 +610,8 @@ check "the copy's container keeps no log of the stream" "$(grep 'entrypoint tar'
 check "--fix is answered yes" "$out" "fix-stdin=y"
 backups=("$TMP_ROOT"/redis-backups/redis-aof-pipeshub-ai-*.tar)
 check "the copy is kept in the backups folder" "$(cat "${backups[0]}" 2>/dev/null)" "backup-bytes"
+check "a repair records what it cut and where the copy is" "$(redis_aof_case "$damaged" false "")" "cut=1528 backup=$TMP_ROOT/redis-backups/redis-aof-pipeshub-ai-"
+check "a declined one records nothing" "$(redis_aof_case "$damaged" false "n")" "cut= backup="
 
 eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
 (
