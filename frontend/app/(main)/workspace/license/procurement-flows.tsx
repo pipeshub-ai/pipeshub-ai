@@ -570,7 +570,8 @@ export function SubscriptionPanel({
 
   // Numbers the reads: an answer that comes after a newer one, or once this panel is gone, would bring back old state.
   const asked = useRef(0);
-  const readSubscription = async (refusal?: RefusedSeats) => {
+  /** Whether this read was the latest one still when it was answered. */
+  const readSubscription = async (refusal?: RefusedSeats): Promise<boolean> => {
     const mine = ++asked.current;
     await LicenseApi.subscription().then(
       (read) => {
@@ -582,6 +583,7 @@ export function SubscriptionPanel({
         if (mine === asked.current) readFailed(failure);
       },
     );
+    return mine === asked.current;
   };
 
   useEffect(() => {
@@ -638,10 +640,10 @@ export function SubscriptionPanel({
   };
 
   const checkPayment = async () => {
-    // The check that starts with the tab's focus leaves a seat change that is running its own state.
+    // The check that starts with the tab's focus leaves a seat change that is running its own state, and one that a later
+    // check overtook leaves it to that one.
     setBusy((now) => now ?? 'payment');
-    await readSubscription();
-    setBusy((now) => (now === 'payment' ? null : now));
+    if (await readSubscription()) setBusy((now) => (now === 'payment' ? null : now));
   };
   // Stripe's page does not lead back here, so look again when the admin returns to this tab.
   useEffect(() => {

@@ -760,6 +760,18 @@ describe('License page: the subscription', () => {
     await screen.findByText('40 users, billed Yearly');
     expect(link()).toBe('https://invoice.stripe.test/i/45');
 
+    // Of two checks on their way, the earlier one to answer does not free the buttons: the later one is still reading.
+    let answerNext = (_: unknown) => {};
+    api.subscription.mockReturnValueOnce(new Promise((resolve) => (answerLate = resolve)));
+    api.subscription.mockReturnValueOnce(new Promise((resolve) => (answerNext = resolve)));
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+    const again = () => screen.getByRole('button', { name: 'Check again' }) as HTMLButtonElement;
+    await act(async () => answerLate(reads(40)));
+    expect(again().disabled).toBe(true);
+    await act(async () => answerNext(reads(40)));
+    expect(again().disabled).toBe(false);
+
     // Nor does a check that starts and ends during a seat change let it be confirmed a second time.
     let answerChange = (_: unknown) => {};
     api.changeSeats.mockReset();

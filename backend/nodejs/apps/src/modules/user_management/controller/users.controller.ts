@@ -3233,35 +3233,24 @@ export class UserController {
     }
     const comingBack = deletedUsers.filter(({ _id }) => !stayRemoved.has(_id));
     const recordRestores = async (): Promise<void> => {
-      const changing = [...comingBack, ...pendingToPromote];
-      if (changing.length === 0) return;
-      const now = new Map(
-        (
-          await users.listByEmails(
-            orgId,
-            changing.map((user) => user.email),
-          )
-        ).map((user) => [user._id, user]),
+      if (comingBack.length === 0) return;
+      const now = await users.listByEmails(
+        orgId,
+        comingBack.map((user) => user.email),
       );
-      // While this invite waited, another request may have restored one of them, removed them anew or made them an admin.
-      // Read the list again then: what was ended above belongs to one removal, and an undo demotes only who was no admin.
-      // A pending member removed since is no reason to: they stay removed.
-      const sameRemoval = ({ _id, deletedAt }: UserDto): boolean => {
-        const user = now.get(_id);
-        return (
-          user?.isDeleted === true &&
-          removedAt(user.deletedAt)?.getTime() ===
-            removedAt(deletedAt)?.getTime()
+      // While this invite waited, another request may have restored one of them, or removed them anew. Read the list
+      // again then: what was ended above belongs to one removal.
+      const sameRemoval = ({ _id, deletedAt }: UserDto): boolean =>
+        now.some(
+          (user) =>
+            user._id === _id &&
+            user.isDeleted &&
+            removedAt(user.deletedAt)?.getTime() ===
+              removedAt(deletedAt)?.getTime(),
         );
-      };
-      const promoted = ({ _id }: UserDto): boolean => {
-        const user = now.get(_id);
-        return !user?.isDeleted && normalizeUserRole(user?.role) === 'admin';
-      };
-      if (!comingBack.every(sameRemoval) || pendingToPromote.some(promoted)) {
+      if (!comingBack.every(sameRemoval)) {
         throw new UniqueConstraintError('An invited account changed meanwhile');
       }
-      if (comingBack.length === 0) return;
       // Recorded before the accounts come back, and nothing is restored without it:
       // it ends every token issued before the restore, including any minted while
       // the deletion was still running.
@@ -3280,6 +3269,22 @@ export class UserController {
     // statement: without a replica set, a batch that fails partway has made
     // nobody an admin.
     const grant = async (tx?: Tx): Promise<InviteGrant> => {
+      // Without a transaction, `undoGrant` demotes by the list made above. Whoever another request made an admin since is
+      // not this invite's to demote: read the list again then. Nobody else makes admins from here on, under the lease.
+      if (!tx && pendingToPromote.length > 0) {
+        const now = await users.listByEmails(
+          orgId,
+          pendingToPromote.map((user) => user.email),
+        );
+        if (
+          now.some(
+            (user) =>
+              !user.isDeleted && normalizeUserRole(user.role) === 'admin',
+          )
+        ) {
+          throw new UniqueConstraintError('An invited account is an admin now');
+        }
+      }
       // First, as the only write another invite can refuse: nothing else is done then.
       const created =
         emailsForNewAccounts.length > 0
