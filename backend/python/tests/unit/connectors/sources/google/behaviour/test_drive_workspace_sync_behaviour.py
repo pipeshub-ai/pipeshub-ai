@@ -15,7 +15,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
 from typing import Any, Optional
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 from drive_world import FOLDER, DriveWorld, FileState
@@ -372,6 +372,7 @@ async def test_a_full_sync_that_could_not_be_asked_for_is_asked_for_by_the_next_
     caplog.clear()
     await ws.sync()
 
+    asked.assert_has_awaits([call(CONNECTOR_ID)] * 2)
     assert asked.await_count == 2
     assert "were left out" not in caplog.text
     assert ws.sync_points.value("/unread_permission_ids")["accounts"] == []

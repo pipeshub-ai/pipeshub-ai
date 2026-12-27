@@ -1285,12 +1285,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             await self.data_entities_processor.owe_full_sync(self.connector_id)
         # One this run did not ask for (suspended, or left out of a cut listing) may come back: it stays remembered.
         still = unread | (waiting - read if holders is None else (waiting - read) & holders)
-        if self._run_report is not None:
-            self._run_report.accounts_without_shares = len(still)
         if still != waiting:
             # Kept by a full sync's preparation: its listing may leave one of them out.
             await self.user_sync_point.update_sync_point(
                 UNREAD_PERMISSION_IDS_SYNC_POINT_KEY, {"keepOnFullSync": True, "accounts": sorted(still)})
+        if self._run_report is not None:
+            self._run_report.accounts_without_shares = len(still)
 
     def _is_unlisted(self, email: str) -> bool:
         """Outside the Workspace: not listed, and not in a domain of anyone listed. False until a complete listing was
