@@ -43302,7 +43302,7 @@ paths:
         Addresses are trimmed and lower-cased before they are matched, so an existing account is
         found whatever the letter case. Every address must pass the handler's own check
         (`local@domain.tld`, see below); one failing address refuses the whole batch with `400`
-        `Invalid emails are found: ` and the first five of them, before anything is created. An address at
+        `Invalid emails are found: number 2, 5 in the list` (their places, the first ten), before anything is created. An address at
         `service.pipeshub.internal` (reserved for service accounts) refuses the whole batch the same
         way, with `400` and a fixed sentence that names no address. Body fields other than `emails`,
         `groupIds` and `role` are dropped by the validator, not refused.
@@ -43362,7 +43362,7 @@ paths:
                     Array of email addresses to invite. The validator only checks for strings, so
                     the schema sets no `format` or length on the raw value. Surrounding whitespace
                     is trimmed first; the handler then refuses the whole request with `400`
-                    `Invalid emails are found: ` and the addresses if any trimmed address is longer than 254
+                    `Invalid emails are found: number 2, 5 in the list` if any trimmed address is longer than 254
                     characters, has whitespace, `@`, `"`, `(`, `)`, `,`, `:`, `;`, `<`, `>`, `[`,
                     `]`, `\` or a backtick in its local part, or has a domain that is not
                     dot-separated labels of Unicode letters, digits and `-` ending in a label of
@@ -43443,7 +43443,7 @@ paths:
 
             - Missing or empty `emails`, more than 1000 of them, a non-string item, a `role` other than
               `admin`/`member`, or a `groupIds` that is not an array of group IDs (`VALIDATION_ERROR`)
-            - An address that fails the handler's check (`Invalid emails are found: user@company, user2`)
+            - An address that fails the handler's check (`Invalid emails are found: number 2, 5 in the list`)
             - An address reserved for service accounts (`Addresses reserved for service accounts cannot be invited.`)
             - Organization is an individual account (`accountTypeCheck`)
             - Inviting as admin would exceed the organization limit of 5 admins

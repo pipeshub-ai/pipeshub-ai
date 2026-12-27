@@ -36,7 +36,7 @@ import { getSlackUserLinkRepository } from '../../../libs/repositories/slack-use
 import { getUserRepository } from '../../../libs/repositories/user';
 import { audit } from '../../../libs/services/audit';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
-import { withCause, withLogMessage } from '../../../libs/errors/base.error';
+import { withCause } from '../../../libs/errors/base.error';
 import {
   auditMemberships,
   auditUserChange,
@@ -324,13 +324,6 @@ export function isValidEmail(email: unknown): boolean {
     EMAIL_REGEX.test(email)
   );
 }
-
-/** The first few of these addresses, for a refusal that says which to correct. */
-const namedAddresses = (emails: string[]): string => {
-  const named = emails.slice(0, 5).map((e) => e.slice(0, MAX_EMAIL_LENGTH));
-  const more = emails.length - named.length;
-  return named.join(', ') + (more > 0 ? ` and ${String(more)} more` : '');
-};
 
 /** The accounts an invite's grant restored and created. */
 interface InviteGrant {
@@ -2636,13 +2629,13 @@ export class UserController {
         throw new BadRequestError('Please provide an array of email addresses');
       }
 
-      const invalidEmails = emails.filter((email) => !isValidEmail(email));
-      if (invalidEmails.length > 0) {
-        throw withLogMessage(
-          new BadRequestError(
-            `Invalid emails are found: ${namedAddresses(invalidEmails as string[])}`,
-          ),
-          'Invalid emails are found',
+      const invalid = (emails as unknown[]).flatMap((email, i) =>
+        isValidEmail(email) ? [] : [i + 1],
+      );
+      if (invalid.length > 0) {
+        const more = invalid.length - 10;
+        throw new BadRequestError(
+          `Invalid emails are found: number ${invalid.slice(0, 10).join(', ')}${more > 0 ? ` and ${String(more)} more` : ''} in the list`,
         );
       }
       this.refuseServiceAccountAddresses(

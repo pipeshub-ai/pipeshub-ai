@@ -28,7 +28,6 @@ import {
 } from '../../../../src/modules/oauth_provider/schema/oauth.app.schema';
 import * as oauthTokenServiceProvider from '../../../../src/libs/services/oauth-token-service.provider';
 import * as XLSX from 'xlsx';
-import { logMessageOf } from '../../../../src/libs/errors/base.error';
 import { UniqueConstraintError } from '../../../../src/libs/repositories/errors';
 import { getUserRepository, setUserRepository } from '../../../../src/libs/repositories/user';
 import { onPlatformEvent } from '../../../../src/libs/platform-events';
@@ -4248,16 +4247,17 @@ describe('UserController', () => {
 
       expect(next.calledOnce).to.be.true;
       const error = next.firstCall.args[0];
-      expect(error.message).to.equal('Invalid emails are found: invalid-email');
-      expect(logMessageOf(error)).to.equal('Invalid emails are found');
+      expect(error.message).to.equal('Invalid emails are found: number 1 in the list');
     });
 
-    it('names the first five addresses to correct and counts the rest', async () => {
-      req.body = { emails: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'valid@test.com'] };
+    it('says which entries to correct, the first ten, without naming an address', async () => {
+      req.body = { emails: ['valid@test.com', ...Array.from({ length: 12 }, (_, i) => `wrong${i}`)] };
 
       await controller.addManyUsers(req, res, next);
 
-      expect(next.firstCall.args[0].message).to.equal('Invalid emails are found: a, b, c, d, e and 2 more');
+      expect(next.firstCall.args[0].message).to.equal(
+        'Invalid emails are found: number 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 and 2 more in the list',
+      );
     });
 
   });
@@ -8989,7 +8989,7 @@ describe('UserController', () => {
       expect(await threadCpuMsAsync(() => controller.addManyUsers(req, res, next))).to.be.lessThan(1000);
 
       expect(next.calledOnce).to.be.true;
-      expect(next.firstCall.args[0].message).to.equal(`Invalid emails are found: ${nasty.slice(0, 254)}`);
+      expect(next.firstCall.args[0].message).to.equal('Invalid emails are found: number 1 in the list');
     });
   });
 

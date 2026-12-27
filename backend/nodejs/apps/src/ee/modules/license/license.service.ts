@@ -50,7 +50,7 @@ export const INSTALL_ID_KEY = '/services/licence/installId';
 export const CLOCK_KEY = '/services/licence/clock';
 /** When the install first went over its seats (`checkSeats`): `{ overSince: string | null }`. */
 export const SEAT_LIMIT_KEY = '/services/licence/seats';
-/** Who is adding people now, so adds run one after another (`addInTurn`): `{ by: string | null, until: number }`. */
+/** Who is adding people now, so adds run one after another (`addInTurn`): `{ by: string | null, renewed: number }`. */
 export const SEAT_TURN_KEY = '/services/licence/seatTurn';
 
 /**

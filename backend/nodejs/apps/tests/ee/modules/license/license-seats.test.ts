@@ -18,6 +18,7 @@ import { setSeatGuard } from '../../../../src/libs/edition/seat-guard';
 import { licenseSigningInput } from '../../../../src/ee/modules/license/license-codec';
 import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/license-keys';
 import {
+  addInTurn,
   checkSeats,
   SEAT_REFUSAL_AT_SIGN_IN,
   seatRoom,
@@ -626,13 +627,44 @@ describe('licence seat limit', () => {
       expect(await installSeats(store)).to.deep.include({ used: 5, over: 0 });
     });
 
-    it('waits for an add under way, and goes on once the turn of one that died has ended', async () => {
+    it('waits for an add under way however long it takes, and takes over from a server that stopped', async () => {
       await seatsFull(null, 5);
-      const until = Date.now() + 150;
-      await store.write(SEAT_TURN_KEY, { by: 'died', until });
-      expect((await invite(['new1@example.com'])).invited).to.equal(1);
-      expect(Date.now()).to.be.at.least(until);
-      expect(await store.read(SEAT_TURN_KEY)).to.deep.equal({ by: null, until: 0 });
+      const turnMs = 150;
+      const order: string[] = [];
+      const add = (name: string, takesMs: number) =>
+        addInTurn(
+          store,
+          async () => {
+            order.push(`${name} starts`);
+            await new Promise((resolve) => setTimeout(resolve, takesMs));
+            order.push(`${name} ends`);
+          },
+          turnMs,
+        );
+      // Over three times as long as a turn that nobody renews.
+      const slow = add('slow', 500);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await Promise.all([slow, add('next', 0)]);
+      expect(order).to.deep.equal(['slow starts', 'slow ends', 'next starts', 'next ends']);
+      expect(await store.read(SEAT_TURN_KEY)).to.deep.equal({ by: null, renewed: 0 });
+
+      await store.write(SEAT_TURN_KEY, { by: 'stopped', renewed: 7 });
+      const from = performance.now();
+      await add('after', 0);
+      expect(performance.now() - from).to.be.at.least(turnMs);
+      expect(await store.read(SEAT_TURN_KEY)).to.deep.equal({ by: null, renewed: 0 });
+    });
+
+    it('gives its turn back when the add fails', async () => {
+      await seatsFull(null, 5);
+      let error: unknown;
+      try {
+        await addInTurn(store, () => Promise.reject(new Error('database down')));
+      } catch (caught) {
+        error = caught;
+      }
+      expect((error as Error).message).to.equal('database down');
+      expect(await store.read(SEAT_TURN_KEY)).to.deep.equal({ by: null, renewed: 0 });
     });
 
     it('tells a member whose invite finds no free seat to ask an admin', async () => {

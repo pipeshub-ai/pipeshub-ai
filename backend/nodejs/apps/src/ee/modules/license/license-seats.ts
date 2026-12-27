@@ -101,47 +101,58 @@ export async function checkSeats(
   return state;
 }
 
-/** Far longer than adding people takes; the turn of a process that died while adding ends after this. */
-export const SEAT_TURN_MS = 30_000;
-/** How long an add waits for its turn, then goes on without one: a seat too many is warned about, a lost sign-in is not. */
-export const SEAT_WAIT_MS = 10_000;
+/** A turn not renewed for this long is over: its server stopped while adding. */
+export const SEAT_TURN_MS = 15_000;
 
 /**
- * Runs `add` in its turn, so each add on any replica counts the people the one before it wrote. Without a limit on
- * seats there is nothing to count, and no turn is taken.
+ * Runs `add` in its turn, so each add on any replica counts the people the one before it wrote. The turn is renewed for
+ * as long as `add` runs, and the others wait for it to end. They watch it with their own clock, so servers whose clocks
+ * differ agree. Without a limit on seats there is nothing to count, and no turn is taken.
  */
 export async function addInTurn<T>(
   store: LicenseStore,
   add: () => Promise<T>,
+  turnMs = SEAT_TURN_MS,
 ): Promise<T> {
   const seats = await seatsInForce(store, await licenseNow(store));
   if (seats === null || isUnlimitedSeats(seats)) return add();
   const me = randomUUID();
+  let seen: string | undefined;
+  let seenAt = 0;
   const takeTurn = async (): Promise<boolean> => {
     let mine = false;
     await updateLicenseKey(store, SEAT_TURN_KEY, (current) => {
-      const until = (current as { until?: unknown } | null)?.until;
-      mine = typeof until !== 'number' || until <= Date.now();
-      return mine ? { by: me, until: Date.now() + SEAT_TURN_MS } : undefined;
+      const turn = JSON.stringify(current);
+      if (turn !== seen) {
+        seen = turn;
+        seenAt = performance.now();
+      }
+      mine =
+        typeof (current as { by?: unknown } | null)?.by !== 'string' ||
+        performance.now() - seenAt >= turnMs;
+      return mine ? { by: me, renewed: 0 } : undefined;
     });
     return mine;
   };
-  const giveUp = Date.now() + SEAT_WAIT_MS;
-  let mine = await takeTurn();
-  while (!mine && Date.now() < giveUp) {
-    await sleep(25 + Math.random() * 50);
-    mine = await takeTurn();
-  }
+  while (!(await takeTurn())) await sleep(25 + Math.random() * 50);
+  // A failure is left to the next renewal, and a turn that cannot be given back ends by itself.
+  const whileMine = (next: {
+    by: string | null;
+    renewed: number;
+  }): Promise<void> =>
+    updateLicenseKey(store, SEAT_TURN_KEY, (current) =>
+      (current as { by?: unknown } | null)?.by === me ? next : undefined,
+    ).catch(() => undefined);
+  let renewed = 0;
+  const renewal = setInterval(() => {
+    renewed += 1;
+    void whileMine({ by: me, renewed });
+  }, turnMs / 3);
   try {
     return await add();
   } finally {
-    // A turn that cannot be given back ends by itself, and the people are already added.
-    if (mine)
-      await updateLicenseKey(store, SEAT_TURN_KEY, (current) =>
-        (current as { by?: unknown } | null)?.by === me
-          ? { by: null, until: 0 }
-          : undefined,
-      ).catch(() => undefined);
+    clearInterval(renewal);
+    await whileMine({ by: null, renewed: 0 });
   }
 }
 
