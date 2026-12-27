@@ -226,10 +226,9 @@ describe("a person's next run is given only the answers their chat shows them", 
   describe('a run with other rows beside its answer is given only where the chat shows each of its answers', () => {
     /** Stored right after what `runId` wrote, with its fields. */
     const beside = async (runId: string, rows: object[]): Promise<void> => {
-      const last = (await ChatSessionMessage.findOne({ runId, messageType: 'bot_response' }).lean()) as unknown as { _id: unknown; seq: number };
-      const { _id, seq, ...fields } = last;
+      const last = (await ChatSessionMessage.findOne({ runId, messageType: 'bot_response' }).lean()) as unknown as { seq: number };
       await ChatSessionMessage.collection.insertMany(
-        rows.map((row, i) => ({ ...fields, _id: new Types.ObjectId(), seq: seq + (i + 1) / 10, ...row })) as never,
+        rows.map((row, i) => ({ ...last, _id: new Types.ObjectId(), seq: last.seq + (i + 1) / 10, ...row })) as never,
       );
     };
     const noAnswer = { label: null, sourcesRead: null, sourcesGiven: null };
