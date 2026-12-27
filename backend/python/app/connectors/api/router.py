@@ -320,7 +320,7 @@ from app.services.graph_db.common.utils import (
     run_org_from_app_edge,
     shown_api_record,
 )
-from app.services.graph_db.conditions import EQ, IS_TRUE, NOT_TRUE, Cond
+from app.services.graph_db.conditions import EQ, IS_NULL, IS_TRUE, NOT_TRUE, Cond
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging import record_titles
@@ -377,7 +377,7 @@ from app.utils.filename_utils import upload_extension
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
 from app.utils.logger import create_logger
-from app.utils.logging_fields import log_once
+from app.utils.logging_fields import log_event, log_once
 from app.utils.not_indexed import not_indexed_note
 from app.utils.oauth_config import (
     CREDENTIAL_REENTRY_MESSAGE,
@@ -8937,6 +8937,36 @@ async def get_oauth_authorization_url(
         ) from e
 
 
+# Each try is lost only to another write of the connector in between.
+_SIGN_OUT_ATTEMPTS = 5
+
+
+async def _sign_out_failed_sign_in(
+    connector_registry: ConnectorRegistry, config_service: ConfigurationService, connector_id: str,
+    stored_sign_in: dict[str, Any],
+    *, user_id: str, org_id: str, is_admin: bool,
+) -> None:
+    """Mark the connector signed out after its sign-in failed, unless another sign-in took its place. A sign-in saves its
+    credentials, then marks the connector: the connector is read before the credentials are, and written only as it was
+    read, so one that finishes at any point in between stays signed in."""
+    for _ in range(_SIGN_OUT_ATTEMPTS):
+        instance = await connector_registry.get_connector_instance(
+            connector_id=connector_id, user_id=user_id, org_id=org_id, is_admin=is_admin,
+        )
+        if not instance:
+            return
+        config = await config_service.get_config(_get_config_path_for_instance(connector_id), use_cache=False, raise_on_error=True)
+        if not isinstance(config, dict) or (config.get("oauth") or {}) != stored_sign_in:
+            return
+        seen = instance.get("updatedAtTimestamp")
+        if await connector_registry.update_connector_instance(
+            connector_id=connector_id, updates={"isAuthenticated": False}, user_id=user_id, org_id=org_id, is_admin=is_admin,
+            conditions=(Cond("updatedAtTimestamp", IS_NULL) if seen is None else Cond("updatedAtTimestamp", EQ, seen),),
+        ):
+            return
+    log_event(logger, "connector.oauth_sign_out_not_recorded", level=logging.WARNING, connector_id=connector_id, reason="connector_kept_changing")
+
+
 @router.get("/api/v1/connectors/oauth/callback", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
 async def handle_oauth_callback(
     request: Request,
@@ -9246,19 +9276,13 @@ async def handle_oauth_callback(
             and not isinstance(e, (OAuthStateError, OAuthStoreUnavailableError))
         ):
             try:
-                updates = {
-                    "isAuthenticated": False,
-                    "updatedAtTimestamp": get_epoch_timestamp_in_ms()
-                }
-                await connector_registry.update_connector_instance(
-                    connector_id=authorized_connector_id,
-                    updates=updates,
-                    user_id=user_id,
-                    org_id=org_id,
-                    is_admin=is_admin
+                await _sign_out_failed_sign_in(
+                    connector_registry, config_service, authorized_connector_id, oauth_provider.stored_sign_in,
+                    user_id=user_id, org_id=org_id, is_admin=is_admin,
                 )
-            except Exception:
-                pass
+            except Exception as sign_out_failed:
+                log_failure(logger, "connector.oauth_sign_out_not_recorded", sign_out_failed, include_error_text=False,
+                            connector_id=authorized_connector_id)
 
         error_message = extract_oauth_error_message(e)
         return {

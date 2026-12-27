@@ -17,6 +17,8 @@ import { setConversationRepository } from '../../../src/libs/repositories/conver
 import { PgConversationRepository } from '../../../src/libs/repositories/conversation/pg';
 import { setNotificationRepository } from '../../../src/libs/repositories/notification';
 import { PgNotificationRepository } from '../../../src/libs/repositories/notification/pg';
+import { setActivityRepository } from '../../../src/libs/repositories/activity';
+import { PgActivityRepository } from '../../../src/libs/repositories/activity/pg';
 import { setOrgRepository } from '../../../src/libs/repositories/org';
 import { PgOrgRepository } from '../../../src/libs/repositories/org/pg';
 import { setUserRepository } from '../../../src/libs/repositories/user';
@@ -36,12 +38,14 @@ for (const bin of pgBins()) {
     before(async () => {
       stack = await startHarnessPg(bin, 'harness_directory');
       // What DOC_STORE=postgres picks: main's repositories on PostgreSQL.
+      setActivityRepository(new PgActivityRepository());
       setUserRepository(new PgUserRepository());
       setOrgRepository(new PgOrgRepository());
       setNotificationRepository(new PgNotificationRepository());
       setConversationRepository(new PgConversationRepository());
     });
     after(async () => {
+      setActivityRepository();
       setUserRepository();
       setOrgRepository();
       setNotificationRepository();

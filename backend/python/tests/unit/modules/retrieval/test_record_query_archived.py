@@ -109,6 +109,19 @@ async def test_an_archived_page_is_no_latest_month_and_in_no_other_group(readabl
     assert result.archived_not_counted == 3
 
 
+async def test_an_archived_page_is_not_told_as_without_a_value_nor_as_not_judged(readable: set[str]) -> None:
+    unwritten = [page(200 + i, state, record_type="TICKET") for i, state in enumerate(["current", "archived", "archived"])]
+    rows = [*_space(3, 2), *unwritten]
+    readable.update(r["_key"] for r in rows)
+
+    by_label = await run(rows, q(group_by={"field": "labels"}))
+    assert (by_label.total, [(g.label, g.count) for g in by_label.unassigned]) == (
+        4, [("(no labels)", 3), ("unknown (labels not stored)", 1)])
+
+    labelled = await run(rows, q(where=[{"field": "record_type", "in": ["TICKET"]}, {"field": "labels", "in": ["x"]}]))
+    assert (labelled.total, labelled.unknown, labelled.unjudged) == (0, {"labels": 1}, 1)
+
+
 async def test_naming_content_state_counts_the_archived_pages_and_says_nothing(readable: set[str]) -> None:
     rows = _space(3, 2)
     readable.update(r["_key"] for r in rows)

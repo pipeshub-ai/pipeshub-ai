@@ -1132,7 +1132,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.getLive(await fx.newOrg(), u._id)).to.equal(null);
       expect((await users.getLiveById(u._id))!.orgId).to.equal(org);
       // exact shape: a store that adds a field (MongoDB's default `_id` in a projection) shows as a shadow-read difference
-      expect(await users.getAccountState(u._id)).to.deep.equal({ kind: 'human', isDisabled: false });
+      expect(await users.getAccountState(u._id)).to.deep.equal({ kind: 'human', role: 'admin', isDisabled: false });
       const snap = await users.getAuthSnapshot(org, u._id);
       expect(snap).to.include({ email: u.email, role: 'admin' });
       expect(await users.getAuthSnapshot(await fx.newOrg(), u._id)).to.equal(null);
