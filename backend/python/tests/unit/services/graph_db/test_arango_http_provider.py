@@ -17503,17 +17503,25 @@ class TestDeleteKbHubApp:
     @pytest.mark.asyncio
     async def test_the_hub_app_goes_with_its_links_in_one_transaction(self, connected_provider) -> None:
         """Lock, reference check, organization links, user links, app: all in the transaction that commits them, or none of it."""
-        connected_provider.execute_query = AsyncMock(side_effect=[[{"belongs_to_refs": 0, "permission_refs": 0}], [], [], None])
+        done: list[tuple[str, str]] = []
+
+        async def execute_query(query: str, **kwargs: object) -> list:
+            done.append(("app" if "REMOVE app IN apps" in query else "check", kwargs["transaction"]))
+            return [{"belongs_to_refs": 0, "permission_refs": 0}]
+
+        async def execute_aql(query: str, binds: dict, *, txn_id: str | None = None) -> list:
+            assert binds == {"to_node": "apps/knowledgeBase_org123"}
+            done.append((query.split("REMOVE edge IN ")[1].split()[0], txn_id))
+            return []
+
+        connected_provider.execute_query = execute_query
+        connected_provider.http_client.execute_aql = execute_aql
         connected_provider._lock_orgs_of_apps = AsyncMock()
 
         assert await connected_provider.delete_kb_hub_app("org123") is True
 
-        calls = connected_provider.execute_query.call_args_list
         txn = connected_provider._lock_orgs_of_apps.await_args.args[1]
-        assert txn and {c.kwargs["transaction"] for c in calls} == {txn}
-        for call, collection in zip(calls[1:3], ("orgAppRelation", "userAppRelation"), strict=True):
-            assert f"REMOVE e IN {collection}" in call.args[0]
-            assert call.kwargs["bind_vars"] == {"hub_app_id": "apps/knowledgeBase_org123"}
+        assert txn and done == [(step, txn) for step in ("check", "orgAppRelation", "userAppRelation", "app")]
 
     @pytest.mark.asyncio
     async def test_app_document_deleted(self, connected_provider):
@@ -17521,8 +17529,6 @@ class TestDeleteKbHubApp:
         changes which document locks its records' grants)."""
         connected_provider.execute_query = AsyncMock(side_effect=[
             [{"belongs_to_refs": 0, "permission_refs": 0}],
-            [],
-            [],
             None
         ])
         connected_provider._lock_orgs_of_apps = AsyncMock()
@@ -17530,9 +17536,9 @@ class TestDeleteKbHubApp:
         result = await connected_provider.delete_kb_hub_app("org123")
 
         assert result is True
-        assert connected_provider.execute_query.call_count == 4
+        assert connected_provider.execute_query.call_count == 2
 
-        delete_call = connected_provider.execute_query.call_args_list[3]
+        delete_call = connected_provider.execute_query.call_args_list[1]
         query = delete_call[0][0]
         assert "REMOVE" in query
         assert delete_call[1]["bind_vars"]["hub_app_key"] == "knowledgeBase_org123"
