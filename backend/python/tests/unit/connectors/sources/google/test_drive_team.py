@@ -2203,7 +2203,7 @@ class TestForeignSharedDrive:
         connector.data_entities_processor.delete_permission_from_record.assert_not_awaited()
         connector.data_entities_processor.add_permission_to_record.assert_awaited_once()
 
-    @pytest.mark.parametrize(("shown", "folder"), [(["folder-F"], "folder-F"), (None, None)],
+    @pytest.mark.parametrize(("shown", "folder"), [(["folder-F"], "folder-F"), ([], None)],
                              ids=["one-of-the-folder-is-shown-it-there", "nobody-is"])
     async def test_an_own_drives_item_with_a_known_folder_reads_through_the_drive_while_shown_there(
         self, connector, shown, folder
@@ -2389,11 +2389,8 @@ class TestForeignSharedDrive:
     async def test_with_its_folder_hidden_a_stored_item_keeps_its_place_only_when_the_reader_does_not_contradict_it(
         self, connector, group, parent, stand_in, member, folder, inherits, drive, readable
     ) -> None:
-        """A member of the drive is shown every folder but those behind a limited one. Nobody of an own drive, nor of
-        the limited folder, is shown any folder here: what is stored does not hold then."""
+        """A member of the drive is shown every folder but those behind a limited one. There is nobody else to ask here."""
         self._store(connector)
-        if drive == "own-drive":
-            folder, inherits = None, False
         if member:
             await connector._note_foreign_drives_reached(self._user("viewer@example.com"), [self.FOREIGN])
         records = {
@@ -2581,10 +2578,11 @@ class TestForeignSharedDrive:
                 await connector._ask_for_parents("file-1", "own-drive", people)
             return
         for _ in range(2):
-            assert await connector._ask_for_parents("file-1", "own-drive", people) is None
+            assert await connector._ask_for_parents("file-1", "own-drive", people) == []
         amy.files_get.assert_awaited_once()
 
-        connector._not_asked_for_folders = set()
+        assert await connector._ask_for_parents("file-1", "own-drive", people[:1]) is None
+
         connector._drive_sharing_readers = AsyncMock(return_value=people)
         with pytest.raises(Exception):  # noqa: B017 - Google's own error
             await connector._ask_for_parents("file-1", "own-drive", people)

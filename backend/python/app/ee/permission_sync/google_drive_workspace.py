@@ -1785,9 +1785,10 @@ class GoogleDriveWorkspacePermissionsMixin:
                 if not people and seen_in != drive_id and drive_id not in self._listed_shared_drive_ids:
                     return None
                 # What a reader was shown earlier counts only when nobody asked now is shown a folder.
-                parents = await self._ask_for_parents(file_id, drive_id, people) or (shown if seen_in == drive_id else None)
+                answer = await self._ask_for_parents(file_id, drive_id, people)
+                parents = answer or (shown if seen_in == drive_id else None)
                 if self._manager_parents.get(file_id) is known:  # else a reader was shown the folder meanwhile
-                    self._manager_parents[file_id] = (drive_id, parents, True)
+                    self._manager_parents[file_id] = (drive_id, parents, answer is not None)
         seen_in, parents, _ = self._manager_parents.get(file_id) or (None, None, False)
         return parents if seen_in == drive_id else None
 
@@ -1811,16 +1812,18 @@ class GoogleDriveWorkspacePermissionsMixin:
         return await self._ask_for_parents(file_id, drive_id, await self._who_is_shown_folders(drive_id))
 
     async def _ask_for_parents(self, file_id: str, drive_id: str, emails: list[str]) -> list[str] | None:
-        """The item's folder as the first of these people who is shown it sees it. When nobody is and one of them could
-        not be asked, that failure raises. One who does not read the drive's sharing, and whom Google refuses for good,
-        is shown none, and is not asked again in this run."""
+        """The item's folder as the first of these people who is shown it sees it: empty when those who answered are
+        shown none, None when nobody answered. When nobody is shown it and one of them could not be asked, that failure
+        raises. One who does not read the drive's sharing, and whom Google refuses for good, is passed over, for the
+        rest of the run too."""
         sharing_readers = (
             await self._drive_sharing_readers(drive_id) if drive_id in self._listed_shared_drive_ids else ()
         )
         by_email = {u.email.lower(): u for u in self.synced_users if u.email and u.is_active}
         failure: Exception | None = None
+        answered = False
         for email in emails:
-            if email in self._not_asked_for_folders:
+            if email in self._not_asked_for_folders and email not in sharing_readers:
                 continue
             try:
                 source = self._manager_sources.get(email)
@@ -1835,12 +1838,15 @@ class GoogleDriveWorkspacePermissionsMixin:
                         self._not_asked_for_folders.add(email)
                     else:
                         failure = failure or e
+                else:
+                    answered = True
                 continue
+            answered = True
             if seen.get("parents") and seen.get("driveId") == drive_id:
                 return list(seen["parents"])
         if failure is not None:
             raise failure
-        return None
+        return [] if answered else None
 
     async def _moved_between_drives(self, metadata: dict, existing_record: Record | None) -> bool:
         """Moved into its shared drive from another drive. A record a grantee stored is filed under no group: when the
@@ -1863,8 +1869,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         root, but a stand-in made for a child was never placed there, and one that comes back from the trash may have been
         moved while nobody read it. A member of the drive is shown every folder but those behind a limited one, and the
         drive's members were asked (`_parents_as_drive_manager`). So what is stored can hold only below a limited folder,
-        and only while one of that folder's own people is shown the item there. Where nobody is known to ask, in another
-        organization's drive, a hidden folder says nothing to a reader who is no member."""
+        and only while one of that folder's own people is shown the item there. Where nobody asked answered, a hidden
+        folder says nothing to a reader who is no member, and what is stored below a limited folder holds."""
         drive_id = metadata.get("driveId")
         if metadata.get("parents"):
             return False
@@ -1881,20 +1887,21 @@ class GoogleDriveWorkspacePermissionsMixin:
             return True
         if await self._moved_between_drives(metadata, existing_record):
             return True
-        asked = drive_id in self._listed_shared_drive_ids or (
-            self._manager_parents.get(metadata["id"], (None,))[0] == drive_id
-        )
+        asked_in, _, answered = self._manager_parents.get(metadata["id"]) or (None, None, False)
+        answered = answered and asked_in == drive_id
         if not await self._copies_no_source_access() and (
-            await self._reads_as_drive_member(drive_id, user_email) or asked
+            await self._reads_as_drive_member(drive_id, user_email) or answered
         ):
             limited = await self._limited_folder_above(existing_record)
             if limited is None:
                 return True
-            if asked:
-                # A group that cannot be listed names nobody to ask, in this run or a later one: the place is not known
-                # then, and the first of its people who is shown the folder files the item back.
+            if answered or drive_id in self._listed_shared_drive_ids:
+                # A group that cannot be listed names nobody to ask, in this run or a later one: once somebody of the
+                # drive answered, the place is not known then, and the first of its people who is shown the folder files
+                # the item back. Where nobody answered at all, nothing speaks against what is stored.
                 shown = await self._ask_for_parents(metadata["id"], drive_id, await self._people_of_folder(limited))
-                return existing_record.parent_external_record_id not in (shown or ())
+                if answered or shown is not None:
+                    return existing_record.parent_external_record_id not in (shown or ())
         return not existing_record.parent_external_record_id and not (
             await self.data_entities_processor.inheritance_when_unreadable(
                 CollectionNames.RECORDS.value, existing_record.id, written_back=False
