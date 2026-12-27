@@ -130,6 +130,7 @@ def test_a_priority_lane_parse_is_not_starved_behind_queued_large_ones(remote: N
         await asyncio.gather(*tasks)
         return next(w for kind, w in out if kind == "priority")
 
+    # wall-clock-ok: the loop is virtual (_in_virtual_time); these are virtual seconds
     assert _in_virtual_time(run()) < 2.0  # about one large hold, not the queue of eight
 
 
