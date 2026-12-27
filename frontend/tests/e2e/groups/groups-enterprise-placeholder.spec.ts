@@ -16,7 +16,7 @@ test.describe('Groups Enterprise Placeholder', () => {
       })
     ).toBeVisible();
     await expect(
-      page.getByText(/Upgrade to the Enterprise Edition to use group permissions/i)
+      page.getByText(/grant access to a whole group at once/i)
     ).toBeVisible();
   });
 
@@ -26,9 +26,9 @@ test.describe('Groups Enterprise Placeholder', () => {
     await expect(page.getByText(/Showing/i)).toHaveCount(0);
   });
 
-  test('Talk to Sales opens the booking page', async ({ page }) => {
-    const contact = page.getByRole('link', { name: 'Talk to Sales' });
+  test('Talk with us opens the booking page', async ({ page }) => {
+    const contact = page.getByRole('link', { name: 'Talk with us' });
     await expect(contact).toBeVisible();
-    await expect(contact).toHaveAttribute('href', 'https://calendly.com/rishabh-pipeshub/30min');
+    await expect(contact).toHaveAttribute('href', /^https:\/\/calendly\.com\/rishabh-pipeshub\/30min(\?|$)/);
   });
 });

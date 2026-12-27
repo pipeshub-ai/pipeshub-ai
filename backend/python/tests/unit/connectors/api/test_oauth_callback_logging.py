@@ -424,6 +424,9 @@ NOT_THIS_SIGN_IN = {
     "stale-tab-after-a-newer-sign-in": ({"used_codes": ["newer-code"]}, SAVED, "The authentication session has expired"),
     "sign-in-restarted": ({"state": "newer", "used_codes": []}, SAVED, "The authentication session has expired"),
     "used-code-replayed-without-credentials": ({"state": "orig", "used_codes": ["auth-code"]}, None, "already been used"),
+    # Its exchange failed: what is saved is the previous sign-in's, which must not be reported as this one.
+    "failed-code-replayed-over-earlier-credentials": (
+        {"state": "orig", "used_codes": ["auth-code"]}, SAVED, "already been used"),
     # Another tab claimed this code first (oauth_service._claim_code).
     "code-claimed-by-another-callback": ({"state": "orig", "used_codes": []}, None, "already submitted"),
 }
@@ -502,19 +505,10 @@ async def test_a_config_read_failure_after_the_checks_is_temporarily_unavailable
     assert (fields["reason"], fields["connector_id"]) == ("temporarily_unavailable", CONNECTOR_ID)
 
 
-# The code was used and what it saved no longer parses: the connector is broken, whether or not the state still matches.
-UNREADABLE_SAVED_CREDENTIALS = {
-    "state-cleared-by-the-sign-in": {"used_codes": ["auth-code"]},
-    "state-still-matches": {"state": "orig", "used_codes": ["auth-code"]},
-}
-
-
-@pytest.mark.parametrize("case", list(UNREADABLE_SAVED_CREDENTIALS))
 async def test_a_repeated_callback_whose_saved_credentials_no_longer_load_signs_the_connector_out(
     client: httpx.AsyncClient, store: InMemoryConfigService, registry: MagicMock, caplog: pytest.LogCaptureFixture,
-    case: str,
 ) -> None:
-    store.values[CONFIG_PATH]["oauth"] = UNREADABLE_SAVED_CREDENTIALS[case]
+    store.values[CONFIG_PATH]["oauth"] = {"used_codes": ["auth-code"]}
     store.values[CONFIG_PATH]["credentials"] = {"access_token": "at-1", "created_at": BODY}
 
     body = await _callback(client, code="auth-code", state=_state())
@@ -577,7 +571,7 @@ async def test_a_repeated_callback_reuses_the_saved_token_without_logging_its_fi
     client: httpx.AsyncClient, store: InMemoryConfigService, registry: MagicMock, caplog: pytest.LogCaptureFixture,
 ) -> None:
     # A browser refresh: the code was used and the saved credentials are answered again, with no exchange.
-    store.values[CONFIG_PATH]["oauth"]["used_codes"] = ["auth-code"]
+    store.values[CONFIG_PATH]["oauth"] = {"used_codes": ["auth-code"]}
     store.values[CONFIG_PATH]["credentials"] = {
         "access_token": "at-1", "refresh_token": "rt-1", "scope": SCOPE, "uid": UID, "account_id": ACCOUNT, "team_id": TEAM}
 

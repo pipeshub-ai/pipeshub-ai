@@ -861,6 +861,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/agent-access.http.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/agent-not-visible-404.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/next-run-readmission.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/next-run-shown-answers.mongo.itest.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/inline-claim-hint.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/harness-rollout.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/worker-compat.test.ts",
@@ -2209,6 +2210,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/r38-memory-integrity.test.ts",
         "backend/python/tests/unit/harness/test_r38_memory_integrity.py",
         "backend/python/tests/unit/harness/test_wp96_provenance.py",
+        "backend/python/tests/unit/harness/test_failed_platform_call_label.py",
         "backend/python/tests/unit/harness/test_cit1a_chat_citation_readers.py",
         "backend/python/tests/unit/harness_core/provenance/**",
         "backend/nodejs/apps/tests/modules/agent-harness/wp96-provenance-records.test.ts",
@@ -3085,6 +3087,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/application/session-run-stopper.ts"
       ],
       "tests": [
+        "backend/nodejs/apps/tests/modules/agent-harness/conversation-attachments.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/session-erasure*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/agent-erasure*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/erasure-backfill*.ts",

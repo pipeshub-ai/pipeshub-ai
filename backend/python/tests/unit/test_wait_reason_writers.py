@@ -78,6 +78,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'None'): 2,  # cleared when indexing is switched off for a record
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'keyword', 'row.reason'): 1,  # a stored row's view for the save's decision; never written to a record
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'handover could not run: {e}'"): 1,
@@ -123,10 +124,11 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('events/events.py', 'keyword', "'duplicate'"): 1,
     ('events/events.py', 'keyword', "'metadata_file'"): 1,
     ('events/events.py', 'keyword', "'not_admitted'"): 1,
-    ('events/events.py', 'keyword', 'binary_text_file(code_ext)'): 1,
     ('events/events.py', 'keyword', 'exc.reason'): 1,
-    ('events/events.py', 'keyword', 'signed_file_without_content()'): 1,  # a final refusal, like binary_text_file
-    ('events/events.py', 'keyword', 'refusal'): 1,
+    ('events/events.py', 'keyword', 'signed_file_without_content()'): 1,  # a final refusal, like the file's below
+    # Both final, so the UI hides them while a record is queued: FAILED for work that isn't admitted, FILE_TYPE_NOT_SUPPORTED for a
+    # file that can't be read (binary_text_file, or the message of UnsupportedFormatError).
+    ('events/events.py', 'keyword', 'refusal'): 2,
     ('events/events.py', 'subscript', 'reason'): 1,
     ('events/processor.py', 'dict', 'reason'): 1,  # a picture read with the local OCR: EMPTY with why, a final state
     ('events/processor.py', 'keyword', "'code_file_skipped'"): 1,

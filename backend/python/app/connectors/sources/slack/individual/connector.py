@@ -2684,7 +2684,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 org_id=self.data_entities_processor.org_id,
                 record_name=unfurl.get("title") or url[:100],
                 record_type=RecordType.LINK,
-                external_record_id=hashlib.md5(url.encode()).hexdigest(),
+                external_record_id=hashlib.md5(url.encode(), usedforsecurity=False).hexdigest(),
                 # A link in a thread reply sits in the thread group with its message.
                 external_record_group_id=parent.external_record_group_id or ctx.channel_id,
                 record_group_id=parent.record_group_id or ctx.channel_groups_map.get(ctx.channel_id),

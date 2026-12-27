@@ -96,6 +96,15 @@ export class HarnessUnavailableError extends Error {
   }
 }
 
+/** A copy is for good, and something it depends on could not be checked: none is made, and trying again may settle it. */
+export class CopyUncheckedError extends HarnessUnavailableError {
+  constructor() {
+    super(
+      'This conversation cannot be copied right now. Please try again in a moment.',
+    );
+  }
+}
+
 /** The chat's earlier answers could not be checked: an outage, so a message that waits keeps its place. */
 export class HistoryUncheckedError extends HarnessUnavailableError {
   constructor() {

@@ -13,6 +13,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
+from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.model import (
     Group,
     RecordQuery,
@@ -86,3 +87,34 @@ def test_the_description_names_tickets_state_categories_and_project_fields_but_n
     assert "not_started, in_progress, open, done, cancelled" in text
     assert "labels, component, release, iteration hold several values" in text
     assert "health" in text and "target_date" in text and "points" in text
+
+
+def _row(key: str, **ticket: object) -> dict[str, object]:
+    held = {"status": "OPEN", "sourceStatus": "Open", "stateCategory": "open", "labels": [], "components": [], **ticket}
+    return {"_key": key, "recordName": key, "recordType": "TICKET", "connectorName": "JIRA", "ticket": held, "project": None,
+            "createdAt": 1, "updatedAt": 1, "people": [], "organizations": [], "links": []}
+
+
+def _said(rows: list[dict[str, object]], name: str) -> list[str]:
+    query = q(group_by={"field": name}, limit=0)
+    text = op.render(query, engine._result(query, rows, approximate=False, app_names={}))
+    return text[text.index("Groups by"):].split("\n")
+
+
+def test_the_lines_of_a_grouping_tell_a_file_as_a_record_without_the_value() -> None:
+    tickets = [_row("a", labels=["web"]), _row("b"), _row("c", stateCategory=None, status="UNKNOWN", sourceStatus="Parked")]
+    files = [{**_row(k), "recordType": "FILE", "ticket": None} for k in "de"]
+    several = ", a record with several values counts under each"
+    # Of tickets alone the answer reads as it always did.
+    assert _said(tickets, "labels") == [f"Groups by labels (top 1, exact counts{several}):", "- web: 1 (exact)", "- (no labels): 2 (exact)"]
+    assert _said([*tickets, *files], "labels") == [
+        f"Groups by labels (top 1, exact counts{several}):", "- web: 1 (exact)", "- (no labels): 4 (exact)"]
+    by_state = ["Groups by state_category (top 1, exact counts):", "- open: 2 (exact)", "- no state category: status 'Parked': 1 (exact)"]
+    assert _said(tickets, "state_category") == by_state
+    assert _said([*tickets, *files], "state_category") == [*by_state, "- (no state_category): 2 (exact)"]
+
+
+def test_the_number_of_unjudged_records_changes_no_answer() -> None:
+    query = q(where=[{"field": "release", "in": ["2.0"]}])
+    texts = {op.render(query, RecordQueryResult(total=1, unknown={"release": 3, "iteration": 3}, unjudged=n)) for n in (0, 3, 6)}
+    assert len(texts) == 1

@@ -749,7 +749,7 @@ class RSSConnector(BaseConnector):
             return None
 
         content_bytes = content_text.encode("utf-8")
-        content_md5_hash = hashlib.md5(content_bytes).hexdigest()
+        content_md5_hash = hashlib.md5(content_bytes, usedforsecurity=False).hexdigest()
 
         # Create FileRecord
         record_id = str(uuid.uuid4())
@@ -1048,7 +1048,7 @@ class RSSConnector(BaseConnector):
                             # too; otherwise indexing would keep the summary under the
                             # article's revision and never fetch the article again.
                             fallback = await self._resolve_entry_text(entry, entry_url, crawl=False)
-                            if hashlib.md5(fallback.encode("utf-8")).hexdigest() != record.external_revision_id:
+                            if hashlib.md5(fallback.encode("utf-8"), usedforsecurity=False).hexdigest() != record.external_revision_id:
                                 raise
                             content_text = fallback
 
