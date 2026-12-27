@@ -91,7 +91,7 @@ async def readable_records(
         # Partial only when a full page of readable records was listed: a listing that
         # stops short of one ran out of scan on records the user cannot read, and
         # saying "more" then would count those.
-        return page.records, len(page.records) < RECORDS_PER_ENTITY or (page.next_cursor is None and not page.capped)
+        return page.records, len(page.records) < RECORDS_PER_ENTITY or (page.next_offset is None and not page.capped)
 
     linked = [link for link in links if link.accepted]
     listings = await asyncio.gather(*(

@@ -9927,6 +9927,7 @@
       "unavailable": "PipesHub 未能及时启动它",
       "templateMissing": "其提示词已丢失",
       "catchUpSkip": "PipesHub 停机期间错过",
+      "cronUnreadable": "无法再读取其排期；请重新创建以设置新的时间表",
       "byActor": "已被其所有者暂停",
       "byAdmin": "已被管理员暂停",
       "other": "PipesHub 拒绝了此次运行"

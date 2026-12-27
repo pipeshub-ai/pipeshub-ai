@@ -2119,6 +2119,50 @@ class TestForeignSharedDrive:
         await read(True)
         assert connector._foreign_limited_folders == {("0APG", "folder-F")}
 
+    async def test_a_limited_foreign_folder_whose_check_could_not_be_saved_is_found_again(self, connector) -> None:
+        state = self._store(connector)
+        existing = MagicMock(id="rec-F", external_record_group_id="0APG", parent_external_record_id=None)
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing)
+        # The failed read already took its inherit edge away.
+        connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(return_value=False)
+        connector._fetch_permissions = AsyncMock(return_value=([], True, []))
+        connector._foreign_limited_folders = set()
+        metadata = _make_file_metadata(file_id="folder-F", mime_type="application/vnd.google-apps.folder",
+                                       parents=["0APG"], owners=[])
+        metadata.update(driveId="0APG", inheritedPermissionsDisabled=True)
+
+        async def read() -> object:
+            return await connector._process_drive_item(
+                metadata=metadata, user_id="u1", user_email="viewer@example.com", drive_id="0APG", is_shared_drive=True,
+            )
+
+        save = connector.drive_delta_sync_point.update_sync_point
+        connector.drive_delta_sync_point.update_sync_point = AsyncMock(side_effect=RuntimeError("store down"))
+        assert await read() is None
+        assert connector._foreign_limited_folders == set() and not state
+        connector.drive_delta_sync_point.update_sync_point = save
+        assert await read() is not None
+        assert connector._foreign_limited_folders == {("0APG", "folder-F")}
+        assert json.loads(state["foreign_limited_subtrees"]["folders"]) == [["0APG", "folder-F"]]
+
+    async def test_a_file_far_below_a_foreign_drive_is_kept_while_another_member_opens_it(self, connector) -> None:
+        """The graph names the holders eight folders up at most, so the drive's stored members are asked too."""
+        state = self._store(connector)
+        state["foreign_shared_drives"] = {"drives": json.dumps({"0APG": {"members": ["a@example.com", "b@example.com"]}})}
+        a, b = self._user("a@example.com"), self._user("b@example.com")
+        connector.synced_users = [a, b]
+        connector._synced_user_emails = AsyncMock(return_value={"a@example.com", "b@example.com"})
+        processor = connector.data_entities_processor
+        processor.get_users_with_permission_to_node = AsyncMock(return_value=[])
+        processor.get_groups_with_permission_to_node = AsyncMock(return_value=[])
+        connector._user_can_open = AsyncMock(return_value=True)
+        deep = MagicMock(id="rec-deep", external_record_group_id="0APG")
+
+        assert await connector._another_synced_user_can_open(deep, a, {}) is True
+        assert [call.args[1] for call in connector._user_can_open.await_args_list] == [b]
+        connector._user_can_open = AsyncMock(return_value=False)
+        assert await connector._another_synced_user_can_open(deep, a, {}) is False
+
     def _own_drive_viewer(self, connector, existing: MagicMock, *, inherits: bool) -> dict:
         """A Viewer's read of an item in a drive this Workspace holds, whose sharing no Manager can read."""
         self._store(connector)

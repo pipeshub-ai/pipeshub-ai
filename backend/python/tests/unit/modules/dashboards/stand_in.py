@@ -60,10 +60,9 @@ def clock(zone: str, late: dt.timedelta = dt.timedelta(0)) -> TimeAnchor:
 
 
 def as_query(args: dict[str, Any]) -> RecordQuery:
-    """A line asks for its latest months, once the record query can be asked."""
     query = RecordQuery.model_validate(args)
-    if "month" in args.get("group_by", {}) and (keep := getattr(query, "keep_latest_months", None)):
-        keep()
+    if "month" in args.get("group_by", {}):
+        query.keep_latest_months()
     return query
 
 
@@ -103,14 +102,8 @@ def months(groups: t.Groups) -> t.Groups:
     return tuple(held.get(m, (m, m, 0)) for m in window)
 
 
-def _other_groups(result: RecordQueryResult, tile: t.Tile) -> int | None:
-    """The engine's number of groups it does not list, once it gives one. Until then none when it lists fewer than it can,
-    or, by parent, when it counts no record in another group; else None, not said."""
-    given = getattr(result, "other_groups", None)
-    if given is not None:
-        return None if result.other_groups_at_least else given
-    none = len(result.groups) < t.MAX_BARS or (tile.by == "parent" and result.other is None and not result.groups_capped)
-    return 0 if none else None
+def _other_groups(result: RecordQueryResult) -> int | None:
+    return None if result.other_groups_at_least else result.other_groups
 
 
 def read_result(
@@ -145,7 +138,7 @@ def read_result(
         older = result.total - ungrouped - sum(n for _, _, n in groups)
     return t.Shown(
         "partial" if reason else "ok", reason, value=result.value, total=result.total, undecided=undecided,
-        groups=groups, older=older, other_groups=_other_groups(result, tile) if tile.kind == t.BAR and not partial else None,
+        groups=groups, older=older, other_groups=_other_groups(result) if tile.kind == t.BAR and not partial else None,
         ungrouped=ungrouped, rows=tuple(str(r["record_id"]) for r in result.rows),
         without_number=result.value_missing,
     )
@@ -199,20 +192,14 @@ def first_window(
 WINDOW = 8  # candidates a stopped run decides, of about forty
 
 
-def lists_all_groups(case: t.Case, request: t.Request) -> bool:
-    """The engine lists the 20 groups with the most records. So a line with more months is not compared.
-    ``test_worlds.py`` holds what it should show, as an expected failure; the day that passes this goes too."""
-    matched = t.count(case.records, case.tile, request).matched
-    return len(t.grouped(t.in_scope(case.records, request), case.tile, request.asker, matched)[0]) <= t.MAX_BARS
-
-
 def _as_far_as_the_engine_says(want: t.Shown, got: t.Shown, case: t.Case, request: t.Request, read: frozenset[str] | None) -> t.Shown:
-    """``want`` without what the engine does not give, each held as an expected failure (``test_worlds.py``,
-    ``test_find_records_known_differences.py``): how many groups it does not list, how many records two conditions could not
-    judge between them, and the records in no group it passes over."""
+    """``want`` without the number of groups not listed where the engine gives only a lower bound, since a match may be in a
+    group nothing says yet; and without what it does not give, each held as an expected failure (``test_worlds.py``,
+    ``test_find_records_known_differences.py``): how many records two conditions could not judge between them, and the
+    records in no group it passes over."""
     matched = t.count(case.records, case.tile, request, read=read).matched
     return dataclasses.replace(
-        want, other_groups=None if want.other_groups and got.other_groups is None else want.other_groups,
+        want, other_groups=None if got.other_groups is None else want.other_groups,
         undecided=None if want.undecided and got.undecided is None else want.undecided,
         ungrouped=want.ungrouped - untold(case.tile, matched) if want.ungrouped else 0)
 
@@ -224,8 +211,6 @@ async def differences(steps: Steps, seed: int) -> list[tuple[t.Case, t.Request, 
     walks = any("inside" in c or (c.get("field") == "parent" and "in" in c) for c in case.tile.where)
     for request in case.requests:
         for stop_after in (None,) if walks else (None, WINDOW):
-            if stop_after is None and case.tile.kind == t.LINE and not lists_all_groups(case, request):
-                continue
             read, left = (None, False) if stop_after is None else first_window(case.records, case.tile, request, stop_after)
             want = t.expected(case.records, case.tile, request, read=read, left=left)
             got = await shown(case.records, case.tile, request, steps, stop_after=stop_after)

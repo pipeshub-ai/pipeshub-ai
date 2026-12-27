@@ -134,10 +134,10 @@ async def test_org_grant_replacers_take_turns(graph: Any, sets: tuple[str, str],
         await gw.remove(graph, w)
 
 
+# ArangoDB only: on Neo4j a relationship write locks its nodes.
+@pytest.mark.parametrize("graph", ["arango"], indirect=True)
 async def test_writers_of_a_connector_with_no_app_document_leave_the_serial_grants(graph: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
     """The connector's app document is gone while its records and grants stay: the writers lock the org's document instead, never nothing."""
-    if "neo4j" in type(graph).__module__:
-        pytest.skip("not applicable on neo4j: a relationship write locks its nodes there")
     # structure tracking writes the app's document, so with tracking on a batch of a connector with none is refused anyway
     monkeypatch.setattr(graph_data_store, "scope_fields_enabled", lambda: False)
     monkeypatch.setattr(gw, "seed", functools.partial(gw.seed, app_document=False))

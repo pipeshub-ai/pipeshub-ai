@@ -435,7 +435,7 @@ async def test_a_people_merge_with_an_outsiders_email_adds_no_one(store: Store, 
             store, lambda: "".join(f"{r.getMessage()}{r.__dict__}" for r in caplog.records if not r.name.startswith("neo4j")))
 
 
-async def test_a_people_merge_with_a_members_email_shows_that_member_to_readers_of_the_account(store: Store) -> None:
+async def test_a_people_merge_with_a_members_email_shows_the_account_and_not_that_member(store: Store) -> None:
     await cases.check_a_people_merge_with_a_members_email(store)
 
 

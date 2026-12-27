@@ -121,12 +121,13 @@ _MID_CHAR_CEILINGS: dict[str, int] = {
     "kb_plus_3_apps":       14_100,
     "duplicate_apps":       14_150,
     "web_search_mode":      11_550,
-    "kb_plus_service_tools": 14_600,
+    # With the disagreeing-sources rule and the rule on who a write goes to: 14,620.
+    "kb_plus_service_tools": 14_750,
     "run_code_no_web":       9_200,
     "composed_agents":      14_900,
-    # 8,732 on main, plus 25 for the "Today (UTC): <date>" line a request that gives no time gets, plus this
-    # branch's disagreeing-sources section (see above).
-    "service_only":          9_500,
+    # 8,732 on main, plus 25 for the "Today (UTC): <date>" line a request that gives no time gets, plus the
+    # disagreeing-sources section (see above), plus 237 for the rule on who a write goes to.
+    "service_only":          9_750,
     "lazy_with_pinned":     16_000,
     "kb_with_full_record":  16_000,
     # Code knowledge graph fixtures: these carry the gated "Navigating Code"
@@ -141,7 +142,8 @@ _MID_CHAR_CEILINGS: dict[str, int] = {
     "lazy_with_calculator": 16_700,
     # R36LIVE-FU-2: lazy_with_pinned's knowledge plus two attached MCP servers,
     # named in Finding Information and listed as toolsets. Measured 16,086.
-    "lazy_with_attached_server": 16_900,
+    # With the disagreeing-sources rule and the rule on who a write goes to: 17,081.
+    "lazy_with_attached_server": 17_200,
 }
 
 # ---------------------------------------------------------------------------
@@ -177,10 +179,12 @@ _FRONTIER_CHAR_CEILINGS: dict[str, int] = {
     "kb_plus_3_apps":       11_250,
     "duplicate_apps":       11_300,
     "web_search_mode":       8_650,
-    "kb_plus_service_tools": 11_750,
+    # With the disagreeing-sources rule and the rule on who a write goes to: 11,882.
+    "kb_plus_service_tools": 12_000,
     "run_code_no_web":       6_350,
     "composed_agents":      12_050,
-    "service_only":          6_650,
+    # With the rule on who a write goes to.
+    "service_only":          6_800,
     "lazy_with_pinned":     13_100,
     # 12,276 on main with the search-again and citation link rules, plus this branch's disagreement rule.
     "kb_with_full_record":  13_250,

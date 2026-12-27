@@ -24,6 +24,17 @@ def test_a_spawn_with_no_tools_gets_that_pool_and_one_naming_tools_gets_those() 
         def resolve_by_name(self, name: str) -> None:
             return None
 
+        def has(self, name: str) -> bool:
+            return False
+
     pool = sub_agent_pool(["search", "create_plan", SPAWN_AGENT, "lookup_note"])
     assert define_sub_agent(Registry(), pool, {"role": "general"}).tool_names == ("search", "lookup_note")  # type: ignore[arg-type]
     assert define_sub_agent(Registry(), pool, {"role": "general", "tools": ["search"]}).tool_names == ("search",)  # type: ignore[arg-type]
+
+    class WithMembers(Registry):
+        def has(self, name: str) -> bool:
+            return name == "knowledgegraph__find_members"
+
+    # The planner names one domain's tools; the lookup of who a mail goes to comes with them.
+    mail = define_sub_agent(WithMembers(), pool, {"role": "outlook", "tools": ["outlook"]})  # type: ignore[arg-type]
+    assert mail.tool_names == ("outlook", "knowledgegraph__find_members")

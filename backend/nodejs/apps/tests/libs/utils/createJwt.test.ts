@@ -25,12 +25,16 @@ import {
 } from '../../../src/libs/utils/createJwt'
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum'
 import { deriveUserActionSecret } from '../../../src/libs/utils/jwtKeys'
+import { setSessionClockSource } from '../../../src/libs/utils/session-clock'
 
 type SignedLifetime = JwtPayload & { exp: number; iat: number }
 
 describe('createJwt', () => {
   const secret = 'test-secret-key-12345'
   const userActionSecret = deriveUserActionSecret(secret)
+
+  // Each case starts with its own clock.
+  beforeEach(() => setSessionClockSource(async () => Date.now()))
 
   afterEach(() => {
     sinon.restore()

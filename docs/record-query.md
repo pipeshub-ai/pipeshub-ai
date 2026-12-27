@@ -341,6 +341,33 @@ record the mention did not find is unknown for it, not a miss
 (`unknown["mentions"]`), which only the recall check ever meets. Mentions
 need named entities on (`KnowledgeGraphPolicy.named_entities`).
 
+**The latest months.** A grouping keeps its `top` groups by count, so a line
+over the last twelve months with `top: 6` would show the six busiest, not the
+last six. Code that calls the engine can ask for the latest months instead:
+`RecordQuery.keep_latest_months()`, for a grouping by month only (any other
+raises `ValueError`, and the option is off while the grouping is not by month).
+The groups are then the `top` latest months that hold a match (20 at most),
+oldest first; a month without one is not listed. `other` holds the matches of
+the older months, with their aggregate, and `other_groups` how many such months
+there are.
+
+- When the count stopped (`approximate`), the months are the latest of the
+  records counted, not the latest there are: the scan reads records in the
+  query's own order, not by the grouped date. Later months may then be missing
+  from `groups` and from `other`, so do not read the last month shown as the
+  last there is. A result with groups that is not `approximate` counted every
+  record.
+- Past `MAX_GROUP_KEYS` months (`groups_capped`) `other` can hold later months
+  too.
+- One date far ahead (a due date in 2099) is a month like any other and takes a
+  place: bound the date in `where` for a line that ends today.
+- Months are UTC months, as in every grouping. A match without the date, or with
+  one no calendar shows, is in `unassigned`.
+- The option is a private attribute, so a query that names it is refused and no
+  tool schema shows it: `find_records` ranks months by count, as it does every
+  grouping. It is not in the query's JSON either: set it again after reading a
+  stored query, and put it in any key made from the JSON.
+
 ## Result
 
 - `total`: exact count of admitted records matching, or a lower bound with
@@ -390,8 +417,24 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
 - `value`: the aggregate, over admitted rows only.
 - `groups`: `[{key, label, count, value}]`, top N by count; `groups_capped`
   when more distinct keys than `MAX_GROUP_KEYS` were met, and, for a grouping
-  by parent, `other`: the matched records in no group shown, so groups,
-  unassigned and other add up to the total.
+  by parent and for the latest months (above), `other`: the matched records in
+  no group shown, so groups, unassigned and other add up to the total.
+- `other_groups`: how many groups hold a match and are not in `groups`, for
+  every grouping, over admitted records only. It counts groups; `other.count`
+  counts records. It is a lower bound, and `other_groups_at_least` says so, when
+  `groups_capped`, `approximate`, `stopped_before_any` or `not_exact` is set, when the conditions could
+  not judge a record (`unknown`), and when a match could be in a group that is not
+  known: by organisation, a record whose classification has not succeeded; by
+  person, a record with nobody in the role, unless its connector is known to
+  write the role; by either, every match when the request may not see people and
+  companies; by a field or a month, a record whose value is not known (stored
+  before the field was, no stored content state, its type's node not written
+  yet, a status that maps to
+  no state category, a source's field not read yet). A record known to carry no
+  value does not make it one, nor does a parent the asker cannot open. A count
+  that stopped before it admitted any record (`stopped_before_any`) has no
+  groups, and its 0 says nothing. It is for code that calls the engine: the
+  tool's answer never states it.
 - `unassigned`: for `group_by` organization (the one grouping classification
   feeds), the matched records in no organisation group, never merged into
   one: `unknown (not classified yet)`, `unknown (classification failed)` and
@@ -1224,7 +1267,9 @@ loader registers it with `ToolRegistry.register_hidden_tool` (callable by
 exact name, in no schema list, toolset or search), and an agent saved with
 one picked gets `find_records` too. Each routes to the equivalent query
 (`ops/merged_listings.py`) and says the tool was merged and what to call
-instead; an old integer cursor cannot continue there and says so. A
+instead. A cursor that an old listing itself printed, with record query off, cannot
+continue there and says so; one in the answer of the equivalent query is
+`find_records`' own and continues in `find_records`. A
 `find_records_by_value` call with `entity_ids` has no equivalent query (a
 mentions condition takes no entity ids), so the old tool answers it. A
 harness run keeps them the same way: the toolset source adopts the hidden
