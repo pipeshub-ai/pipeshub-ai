@@ -325,7 +325,7 @@ def _is_query_safe(query: str) -> tuple[bool, str]:
 # What MariaDB does not run: quoted text, line comments and plain block comments. Read in one pass, so that a quote inside
 # a comment, or a comment mark inside quotes, opens nothing.
 _MARIADB_INERT_RE = re.compile(
-    r"""'(?:[^']|'')*+'|"(?:[^"]|"")*+"|`(?:[^`]|``)*+`|\#[^\n]*|--(?=\s|$)[^\n]*|/\*(?!!|M!).*?\*/""", re.DOTALL,
+    r"""'(?:[^']|'')*+'|"(?:[^"]|"")*+"|`(?:[^`]|``)*+`|\#[^\n]*|--(?=[\s\x00-\x1f\x7f]|\Z)[^\n]*|/\*(?!!|M!)(?:[^*]|\*(?!/))*+(?:\*/|\Z)""", re.DOTALL,
 )
 
 
@@ -333,9 +333,11 @@ def _has_versioned_comment(statement: str) -> bool:
     """Whether *statement* holds a comment that MariaDB runs as code (``/*! */``, ``/*M! */``).
 
     ``_is_query_safe`` looks for whole words, and a version number right before a word hides it from that check. A
-    backslash can move the end of a quote, so text with one is judged as written.
+    backslash can move the end of a quote, so text with one is judged as written, unless it stands in a comment only.
     """
-    code = statement if "\\" in statement else _MARIADB_INERT_RE.sub(" ", statement)
+    code = _MARIADB_INERT_RE.sub(lambda m: m[0] if m[0][0] in "'\"`" and "\\" in m[0] else " ", statement)
+    if "\\" in code:
+        code = statement
     return "/*!" in code or "/*M!" in code
 
 

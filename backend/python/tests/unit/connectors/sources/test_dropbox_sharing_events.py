@@ -154,7 +154,7 @@ class TestFileThatCouldNotBeReadAgain:
             external_revision_id="0123456789", parent_external_record_id=None, is_deleted=False,
             weburl="https://www.dropbox.com/scl/fi/a",
         ))
-        processor.on_new_records = AsyncMock()
+        processor.on_new_records = AsyncMock(side_effect=lambda batch: [record for record, _ in batch])
         processor.on_record_metadata_update = AsyncMock()
         # The stored grants still name the removed member.
         connector._members_with_access = AsyncMock(return_value=[self.REMOVED])
@@ -203,6 +203,18 @@ class TestFileThatCouldNotBeReadAgain:
         await connector._sync_sharing_changes_with_cursor("key", "c2")
 
         assert saved == {"cursor": "c2", "pendingFileMemberReads": ["id:single"]}
+        assert not connector._health.complete
+
+    @pytest.mark.asyncio
+    async def test_it_stays_queued_when_the_schema_refused_the_write(self, connector, source, saved) -> None:
+        saved.update({"cursor": "c2", "pendingFileMemberReads": ["id:single"]})
+        # A refused record is left out of the answer; nothing is raised.
+        connector.data_entities_processor.on_new_records.side_effect = lambda _batch: []
+
+        await connector._sync_sharing_changes_with_cursor("key", "c2")
+
+        connector.data_entities_processor.on_new_records.assert_awaited_once()
+        assert saved["pendingFileMemberReads"] == ["id:single"]
         assert not connector._health.complete
 
     @pytest.mark.asyncio

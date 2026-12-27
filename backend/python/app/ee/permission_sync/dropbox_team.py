@@ -1168,7 +1168,7 @@ class DropboxPermissionsMixin:
             return len(self._health.problems) == problems_before
 
         self.logger.debug(f"Permissions updated for {record_update.record.record_name}")
-        await self._handle_record_updates(record_update)
+        saved = await self._handle_record_updates(record_update)
         if record_update.new_permissions is None:
             return False
         # Asked after the write, which leaves a record in the trash as it is, also one put there meanwhile: a restore
@@ -1176,7 +1176,14 @@ class DropboxPermissionsMixin:
         stored = await self.data_entities_processor.get_record_by_external_id(
             self.connector_id, record.external_record_id, raise_on_error=True,
         )
-        return stored is None or is_live_record(stored)
+        if stored is None:
+            return True
+        if not is_live_record(stored):
+            return False
+        if not saved:
+            # Refused by the graph's schema, which raises nothing: the stored grants are still the old ones.
+            self._health.skipped(f"sharing change of file {record.external_record_id}", "its members were not saved")
+        return saved
 
     async def _retry_owed_file_member_reads(self, file_ids: Iterable[str]) -> list[str]:
         """Read again the members of the files an earlier run could not re-read after a sharing event.
