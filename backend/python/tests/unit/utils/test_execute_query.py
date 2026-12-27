@@ -1669,8 +1669,9 @@ async def _run_on_mariadb(sql: str) -> tuple[dict, AsyncMock]:
     "SELECT 'a\\' /*!50000INTO OUTFILE '/tmp/x' */",
     "SELECT 1--'x' /*!50000INTO OUTFILE '/tmp/x' */",
     "SELECT 'a\\' /* \\ */ /*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 1 --\u00a0/*!50000INTO OUTFILE '/tmp/x' */",
 ], ids=["versioned-comment", "mariadb-versioned-comment", "no-version", "quote-in-hash-comment", "quote-in-line-comment",
-        "quote-in-block-comment", "backslash", "minus-minus", "backslash-in-comment-too"])
+        "quote-in-block-comment", "backslash", "minus-minus", "backslash-in-comment-too", "no-break-space"])
 async def test_mariadb_comment_that_runs_as_code_is_refused(sql: str) -> None:
     result, build = await _run_on_mariadb(sql)
     assert result["ok"] is False
@@ -1695,7 +1696,15 @@ async def test_mariadb_plain_reads_still_go_through(sql: str) -> None:
 def test_unclosed_block_comments_are_read_in_one_pass() -> None:
     from time import process_time
 
-    sql = "SELECT 1 " + "/* " * 100_000
-    started = process_time()
-    assert not eq._has_versioned_comment(sql)
-    assert process_time() - started < 2  # a scan per opening mark takes minutes here
+    def fastest(sql: str) -> float:
+        times = []
+        for _ in range(3):
+            started = process_time()
+            assert not eq._has_versioned_comment(sql)
+            times.append(process_time() - started)
+        return min(times)
+
+    unclosed = "SELECT 1 " + "/* " * 100_000
+    closed = "SELECT 1 /* " + "x* " * 100_000 + "*/"
+    # A ratio, as both inputs slow down alike on a busy machine; a scan per opening mark is thousands of times slower.
+    assert fastest(unclosed) < fastest(closed) * 20

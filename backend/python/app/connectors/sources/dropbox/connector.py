@@ -1744,8 +1744,9 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
     full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
-        """A run that skipped part of Dropbox did not see everything, so a full sync must remove nothing."""
-        return FullSyncCoverage(complete=self._health.complete)
+        """A run that skipped part of Dropbox did not see everything, so a full sync must remove nothing. Files whose
+        members are still to be read again do not count: they are kept as stored (``_owe_file``)."""
+        return FullSyncCoverage(complete=self._health.source_read)
 
     async def run_sync(self) -> None:
         """Runs a sync from the Dropbox account root: each folder from its cursor, or in full after a full-sync request.
@@ -1770,7 +1771,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 self._health.skipped("the sync", error_kind(ex))
             raise
         finally:
-            self.last_sync_summary = {"skipped": len(self._health.problems), "relisted": len(self._health.relisted)}
+            self.last_sync_summary = {"skipped": len(self._health.problems) + len(self._health.owed_files), "relisted": len(self._health.relisted)}
             await SyncNotices(self).report(self._health, activity_log_missing=self._activity_log_missing)
         self._health.raise_if_incomplete()
 
@@ -1855,7 +1856,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             # People outside the team that something is shared with reach the app only through this membership.
             if self._external_emails:
                 await self.data_entities_processor.on_external_app_users(sorted(self._external_emails), self.connector_id)
-            if self._health.complete:
+            # Judged by the stored grants, which a file still to be read again keeps.
+            if self._health.source_read:
                 await self.data_entities_processor.reap_external_app_users(self.connector_id)
         finally:
             # Deletes owed so far are kept even when this run stops part way.

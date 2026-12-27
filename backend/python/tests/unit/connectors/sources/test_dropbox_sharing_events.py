@@ -183,7 +183,8 @@ class TestFileThatCouldNotBeReadAgain:
         await connector._sync_sharing_changes_with_cursor("key", "c1")
 
         assert saved == {"cursor": "c2", "pendingFileMemberReads": ["id:single"]}
-        assert not connector._health.complete
+        assert list(connector._health.owed_files) == ["id:single"]
+        assert connector._health.source_read, "one file's members say nothing about the rest of Dropbox"
         connector.data_entities_processor.on_new_records.assert_not_awaited()
 
         call.side_effect = None
@@ -192,6 +193,17 @@ class TestFileThatCouldNotBeReadAgain:
 
         assert self._written_grants(connector) == [self.KEPT[0]]
         assert source.files_get_metadata.await_args.kwargs["team_member_id"] == OWNER[0], "not as the removed member"
+        assert saved == {"cursor": "c2", "pendingFileMemberReads": []}
+        assert connector._health.complete
+
+    @pytest.mark.asyncio
+    async def test_a_new_event_that_settles_it_in_the_same_run_clears_the_failure(self, connector, source, saved) -> None:
+        saved.update({"pendingFileMemberReads": ["id:single"]})
+        source.files_get_metadata.side_effect = [DOWN, DOWN, source.files_get_metadata.return_value]
+
+        await connector._sync_sharing_changes_with_cursor("key", "c1")
+
+        assert self._written_grants(connector) == [self.KEPT[0]]
         assert saved == {"cursor": "c2", "pendingFileMemberReads": []}
         assert connector._health.complete
 
@@ -216,6 +228,7 @@ class TestFileThatCouldNotBeReadAgain:
         connector.data_entities_processor.on_new_records.assert_awaited_once()
         assert saved["pendingFileMemberReads"] == ["id:single"]
         assert not connector._health.complete
+        assert connector._health.source_read
 
     @pytest.mark.asyncio
     async def test_it_stays_queued_when_the_licence_lapses_before_the_write(self, connector, source, saved) -> None:

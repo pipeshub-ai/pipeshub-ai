@@ -323,9 +323,9 @@ def _is_query_safe(query: str) -> tuple[bool, str]:
 
 
 # What MariaDB does not run: quoted text, line comments and plain block comments. Read in one pass, so that a quote inside
-# a comment, or a comment mark inside quotes, opens nothing.
+# a comment, or a comment mark inside quotes, opens nothing. ASCII: MariaDB starts no comment at ``--`` and a no-break space.
 _MARIADB_INERT_RE = re.compile(
-    r"""'(?:[^']|'')*+'|"(?:[^"]|"")*+"|`(?:[^`]|``)*+`|\#[^\n]*|--(?=[\s\x00-\x1f\x7f]|\Z)[^\n]*|/\*(?!!|M!)(?:[^*]|\*(?!/))*+(?:\*/|\Z)""", re.DOTALL,
+    r"""'(?:[^']|'')*+'|"(?:[^"]|"")*+"|`(?:[^`]|``)*+`|\#[^\n]*|--(?=[\s\x00-\x1f\x7f]|\Z)[^\n]*|/\*(?!!|M!)(?:[^*]|\*(?!/))*+(?:\*/|\Z)""", re.DOTALL | re.ASCII,
 )
 
 
