@@ -3677,7 +3677,7 @@ class TestResolveExplicitUser:
         assert result.is_active is True
 
     @pytest.mark.asyncio
-    async def test_success_logs_the_user_id_at_debug_and_never_the_email(self, caplog):
+    async def test_success_logs_the_user_id_at_debug_and_never_the_email(self, caplog) -> None:
         conn = _make_connector(user_by_id={"_key": "u1", "email": "reader@example.com", "isActive": True})
         with caplog.at_level(logging.DEBUG, logger=conn.logger.name):
             await resolve_explicit_user(conn.logger, conn.data_entities_processor, "uid-1")
@@ -3831,10 +3831,10 @@ class TestGetDriveServiceWithFallback:
         assert len(attempted) == 2
 
     @pytest.mark.asyncio
-    async def test_refused_candidate_is_logged_by_id_not_email(self, caplog):
+    async def test_refused_candidate_is_logged_by_id_not_email(self, caplog) -> None:
         conn = _make_connector()
 
-        async def call(service):
+        async def call(service) -> str:
             if service == "refused":
                 raise Exception("unauthorized_client")
             return "ok"

@@ -3152,7 +3152,11 @@ echo "== In-tree installer: --print-env-only bundle command keeps the existing b
   step="$(printf '%s\n' "$out" | sed -n 's/^ *\(docker run .*\)/\1/p' | sed -n 1p)"
   check "--print-env-only prints the bundle build command" "$step" "docker run --rm -i --network none"
   cp "$work/certs/ca-bundle.pem" "$work/ca-bundle.before"
-  (cd "$work" && PATH="$work/bin:$PATH" bash -c "$step") || true
+  if (cd "$work" && PATH="$work/bin:$PATH" bash -c "$step"); then
+    fail "a failed printed bundle command exits with a failure"
+  else
+    pass "a failed printed bundle command exits with a failure"
+  fi
   if cmp -s "$work/ca-bundle.before" "$work/certs/ca-bundle.pem"; then
     pass "a failed printed bundle command keeps the existing bundle byte for byte"
   else
@@ -3167,6 +3171,11 @@ echo "== In-tree installer: --print-env-only bundle command keeps the existing b
     step="$(printf '%s\n' "$out" | sed -n 's/^ *\(docker run .*\)/\1/p' | sed -n 1p)"
     check "the printed bundle command runs the digest .env pins ($pin)" "$step" "--entrypoint python3 registry.example/app:0.6.0-slim@sha256:0a0a -c"
   done
+  cp "$work/.env.unpinned" "$work/.env"
+  printf "PIPESHUB_APP_PINNED='registry.example/app;x'\n" >>"$work/.env"
+  out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --upgrade --print-env-only 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')" || true
+  step="$(printf '%s\n' "$out" | sed -n 's/^ *\(docker run .*\)/\1/p' | sed -n 1p)"
+  check "the image of the printed bundle command stays one argument" "$step" '--entrypoint python3 registry.example/app\;x -c'
 )
 
 echo "== SEC-D-08: the app port's bind address (real functions) =="
