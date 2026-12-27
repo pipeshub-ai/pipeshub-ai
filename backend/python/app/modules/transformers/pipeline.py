@@ -1,8 +1,9 @@
 import logging
 from typing import TYPE_CHECKING, Optional
 
-from app.config.constants.arangodb import CollectionNames, EventTypes, ProgressStatus
-from app.modules.indexing import keep_old_copy
+from app.config.constants.arangodb import EventTypes, ProgressStatus
+from app.modules.indexing import keep_old_copy, run_copy
+from app.modules.indexing.connector_off_events import indexed_checksum_fields
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
 from app.modules.indexing.parse_now_marker import shape_status_write
 from app.modules.reconciliation.block_identity import ID_SCHEME, BlockIdentity
@@ -260,6 +261,7 @@ class IndexingPipeline:
                     **clearing_fields(),  # whatever the run, the write that ends it takes the wait text away
                     "indexingStatus": ProgressStatus.EMPTY.value,
                     **indexed_copy_fields(ProgressStatus.EMPTY),
+                    **indexed_checksum_fields(record_id),
                     # The parse finished and found nothing to index.
                     "parsingStatus": ProgressStatus.COMPLETED.value,
                     "processingStartedAt": None,
@@ -273,10 +275,8 @@ class IndexingPipeline:
                     if success:
                         await self.sink_orchestrator.swap.finish(ctx, swap_run)
                 else:
-                    success = await self.document_extraction.graph_provider.update_node(
-                        record_id,
-                        CollectionNames.RECORDS.value,
-                        shape_status_write(status_fields),
+                    success = await run_copy.write_while_held(
+                        self.document_extraction.graph_provider, record_id, shape_status_write(status_fields),
                     )
                 if not success:
                     self.logger.warning(

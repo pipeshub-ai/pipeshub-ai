@@ -45,6 +45,9 @@ if TYPE_CHECKING:
 GRANTED = ("records", "recordGroups")      # a grant on one keeps memberships of the node's app
 MEMBERSHIPS = ("groups", "roles")          # a membership of one: the app of the group's connector, or the org's lock without one
 EVERY_APP = ("teams",)                     # a membership of a team: the org's lock (a team has no connector)
+#: The lock documents' collections. A transaction that writes grants (an add, a replace, a revoke) also writes these on ArangoDB, so a
+#: caller that begins one with its own write list names them too: ArangoDB refuses a write to a collection the transaction did not declare.
+LOCK_COLLECTIONS = ("apps", "organizations")
 
 
 def lock_targets(grants: Sequence[tuple[str, str, str, str]]) -> list[tuple[str, str]]:

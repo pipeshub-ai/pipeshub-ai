@@ -147,7 +147,7 @@ def _hierarchy(where: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
 
 def _judge(records: list[w.Record], tile: Tile, request: Request, members: frozenset[str] | None, r: w.Record) -> bool | None:
     verdicts = []
-    for cond in tile.where:
+    for cond in w.that_must_hold(tile.where):
         if cond is _hierarchy(tile.where):
             verdicts.append(members is not None and r.id in members)
         elif cond.get("field") == "container":
@@ -158,7 +158,7 @@ def _judge(records: list[w.Record], tile: Tile, request: Request, members: froze
         else:
             verdicts.append(w.holds(cond, r, w.readable_parent(records, r, request.asker), asker=request.asker,
                                     zone=request.zone))
-    return False if False in verdicts else None if None in verdicts else True
+    return w.settled(verdicts)
 
 
 @dataclass(frozen=True)

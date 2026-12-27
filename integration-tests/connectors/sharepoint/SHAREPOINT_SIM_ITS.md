@@ -4,8 +4,10 @@ These tests run the real PipesHub stack against a simulated SharePoint Online te
 small tenant, syncs it, changes it, syncs again, and checks that every person can open in PipesHub exactly
 what SharePoint lets them read.
 
-They live next to the live SharePoint suite, which reads a real tenant and changes nothing. These tests own
-their tenant and change it freely. Marker: `sharepoint_sim`.
+They live next to the live SharePoint suite, which reads a real tenant and changes nothing and runs by hand
+only (pick `sharepoint` in *Run workflow* on `integration-tests.yml`): it is what notices an expired
+certificate, a withdrawn consent or an endpoint Microsoft retired. These tests own their tenant and change it
+freely. Marker: `sharepoint_sim`.
 
 ## How the suite works
 
@@ -72,8 +74,8 @@ main), and image, `SHAREPOINT_SIM_IMAGE`: the other simulators' `CONNSIM_REF` is
 that main. The "Use the SharePoint
 simulator" step builds that image, makes the TLS material, loads `sharepoint_sim.env`, and sets
 `SHAREPOINT_SIM_COMPOSE`, which adds the override to every compose call of that job. The override sends all of
-that stack's Microsoft traffic to the simulator, so the live `sharepoint` (shard 1) and `outlook` (shard 2)
-suites must never share its shard.
+that stack's Microsoft traffic to the simulator, so the live `outlook` suite (shard 2) must never share its
+shard, nor the live `sharepoint` suite its stack.
 
 ## Running it locally
 
@@ -121,7 +123,7 @@ explicitly through `/_sim/sharepoint/behaviours`:
 
 | Test | Set-up | Change | Asserts | Finding | Neo4j | ArangoDB |
 |---|---|---|---|---|---|---|
-| SYNC-001 first sync matches source | Base tenant; Site Pages listed among the drives (set explicitly) | None | First sync succeeds; the check passes, so no page is stored twice | F-PAGES-AS-FILES | pass | pass |
+| SYNC-001 first sync matches source | Base tenant; Site Pages listed among the drives (set explicitly) | None | First sync succeeds; the check passes, so no page is stored twice; each site is a group of its own, the OneDrive is none, no record is without a group | F-PAGES-AS-FILES | pass | pass |
 | SYNC-002 unchanged sync changes nothing | Small tenant | A second sync with no change | Succeeds; no record appears, goes or changes version; the check passes | | pass | pass |
 | SYNC-003 incremental picks up changes | Base tenant | Add a file, edit one, rename one, add a folder, move a file into it | Succeeds; the check passes; the edited file's stored revision changes; the rename keeps the same record; every record sits under its source parent | F-ROOT-PARENT | pass | pass |
 | SYNC-004 full sync converges | Base tenant | Add a file, delete one, full sync | Succeeds; the deleted file's record is no longer active; the check passes | | pass | pass |

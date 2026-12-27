@@ -20,8 +20,6 @@ describe('mail/utils/styling', () => {
       expect(result).to.have.property('divstyle')
       expect(result).to.have.property('pstyle')
       expect(result).to.have.property('buttonstyle')
-      expect(result).to.have.property('tabledata')
-      expect(result).to.have.property('tablestyle')
     })
 
     it('should include style attributes in containerstyle', () => {

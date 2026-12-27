@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import unquote, urlparse
 from uuid import uuid4
 
+from app.connectors.core.base.error.stream_errors import raise_for_stream_fetch
 from app.models.blocks import (
     Block,
     BlockComment,
@@ -46,12 +47,17 @@ _INLINE_CAP = 25
 _CAPPED_LIST_TYPES = ("title", "rich_text", "people", "relation")
 
 
+# Asking again gets the same answer: a value Notion will not give must not keep the rest of its row out of search.
+_PROPERTY_REFUSED = frozenset((400, 403, 404, 422))
+
+
 def property_items_fetcher(
-    datasource: "NotionDataSource", logger: Optional[logging.Logger] = None
+    datasource: "NotionDataSource", logger: Optional[logging.Logger] = None, *, raise_unavailable: bool = False,
 ) -> Callable[[str, str], Awaitable[Optional[dict[str, Any]]]]:
     """A ``property_items_fetcher`` for ``parse_data_source_to_blocks``: every page of
     GET /pages/{page_id}/properties/{property_id}, merged into one list response (None on any failure, so the
-    caller keeps the value it already has)."""
+    caller keeps the value it already has). With ``raise_unavailable`` only a lasting refusal of the property
+    (``_PROPERTY_REFUSED``) is None; any other failure raises, for a caller whose content would not be read again."""
 
     async def fetch(page_id: str, property_id: str) -> Optional[dict[str, Any]]:
         merged: Optional[dict[str, Any]] = None
@@ -63,6 +69,11 @@ def property_items_fetcher(
             if not response.success or response.data is None:
                 if logger:
                     logger.warning(f"Could not read property {property_id} of page {page_id}: {response.error}")
+                if raise_unavailable and response.status_code not in _PROPERTY_REFUSED:
+                    raise_for_stream_fetch(
+                        success=response.success, has_payload=response.data is not None, connector="Notion",
+                        status=response.status_code, message="Could not read a property of a Notion page",
+                    )
                 return None
             data = response.data.json()
             if data.get("object") != "list":
@@ -1707,6 +1718,7 @@ class NotionBlockParser:
         property_items_fetcher: Optional[
             Callable[[str, str], Awaitable[Optional[dict[str, Any]]]]
         ] = None,
+        note: str | None = None,
     ) -> Tuple[List[Block], List[BlockGroup]]:
         """
         Parse Notion data source metadata and rows into TABLE blocks.
@@ -1726,6 +1738,7 @@ class NotionBlockParser:
                                    Takes user_id (str) and returns Optional[ChildRecord]
             property_items_fetcher: Optional async callback (page_id, property_id) -> every item of that
                                    property (see ``property_items_fetcher``); used for values Notion cut at 25
+            note: a plain line placed before the table
 
         Returns:
             Tuple of (List[Block], List[BlockGroup])
@@ -1767,11 +1780,17 @@ class NotionBlockParser:
         )
         block_groups.append(table_group)
 
+        if note:
+            blocks.append(Block(
+                id=str(uuid4()), index=0, type=BlockType.TEXT, sub_type=BlockSubType.PARAGRAPH,
+                format=DataFormat.TXT, data=note,
+            ))
+
         # Create header row block
         delimiter = "\u200B|\u200B"
         header_block = Block(
             id=str(uuid4()),
-            index=0,
+            index=len(blocks),
             parent_index=0,
             type=BlockType.TABLE_ROW,
             data={
@@ -1784,7 +1803,7 @@ class NotionBlockParser:
             table_row_metadata=TableRowMetadata(row_number=1, is_header=True),
         )
         blocks.append(header_block)
-        table_group.children.add_block_index(0)
+        table_group.children.add_block_index(header_block.index)
 
         # Extract cell values (LLM row descriptions will be generated during indexing)
         row_cell_values, row_dicts, relations_and_people_list = await self._extract_row_cell_values(
@@ -1795,6 +1814,8 @@ class NotionBlockParser:
         table_group.data["table_markdown"] = self._generate_data_source_markdown(
             column_names, data_source_rows, row_cell_values
         )
+        if note:
+            table_group.data["table_markdown"] += f"\n\n{note}"
         # Simple delimiter-joined descriptions (will be LLM-enhanced during indexing)
         row_descriptions = [delimiter.join(str(v) for v in row_dict.values()) for row_dict in row_dicts]
 
@@ -1813,13 +1834,15 @@ class NotionBlockParser:
         self,
         rows: list[dict[str, Any]],
         fetch: Callable[[str, str], Awaitable[Optional[dict[str, Any]]]],
-    ) -> None:
+    ) -> set[tuple[str, str]]:
         """Replaces values Notion cut short in page objects with their full lists, in place.
 
         A page object carries at most 25 items of a relation (then ``has_more``), and of a title, rich text or
         people property (with no flag), and a rollup over many relations may be ``incomplete``. The
-        property-item endpoint pages through all of them.
+        property-item endpoint pages through all of them. Returns (page id, property id) of each value
+        that could not be read in full and is left cut.
         """
+        left_cut: set[tuple[str, str]] = set()
         for row in rows:
             page_id = row.get("id")
             for prop in (row.get("properties") or {}).values():
@@ -1836,6 +1859,7 @@ class NotionBlockParser:
                     continue
                 full = await fetch(page_id, prop["id"])
                 if not full:
+                    left_cut.add((page_id, prop["id"]))
                     continue  # keep what the page object had
                 if kind == "rollup":
                     rollup = (full.get("property_item") or {}).get("rollup")
@@ -1846,6 +1870,9 @@ class NotionBlockParser:
                 if items:
                     prop[kind] = items
                     prop["has_more"] = False
+                else:
+                    left_cut.add((page_id, prop["id"]))
+        return left_cut
 
     def _extract_relations_and_people(
         self,

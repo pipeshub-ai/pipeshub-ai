@@ -846,7 +846,7 @@ def _source_label_as_shown(
         if _ENDS_AFTER_SENTENCE_RE.match(following) or _SENTENCE_OPENER_RE.match(following):
             return ''
         return f"({kept})" if _NEXT_SENTENCE_RE.match(following) else kept
-    last_word = re.search(r'\w+[)%]?$', line)
+    last_word = re.search(r'(?<!\w)\w+[)%]?$', line)
     if (
         closes
         and last_word

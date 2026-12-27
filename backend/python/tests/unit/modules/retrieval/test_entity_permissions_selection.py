@@ -296,7 +296,7 @@ class TestOnlyRecordsInsideTheLimitAreUsed:
         page = await list_accessible_entity_records(graph, _context(), entity_id="t1", entity_type="topic", limit=5)
 
         assert page.records == []
-        assert page.next_cursor is None
+        assert page.next_offset is None
 
 
 def _store(*pass_results) -> MagicMock:

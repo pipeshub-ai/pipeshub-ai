@@ -1389,6 +1389,8 @@ class IGraphDBProvider(ABC):
         fields: dict[str, Any],
         now: int | None = None,
         transaction: str | None = None,
+        *,
+        expected: dict[str, Any] | None = None,
     ) -> bool:
         """Write ``fields`` (an already-shaped status write) to the record and start an indexing attempt, in ONE statement.
 
@@ -1396,9 +1398,10 @@ class IGraphDBProvider(ABC):
         (``firstQueuedAt``), adds one to ``indexingAttempts`` (or sets it to 1 for a new run), and drops a stored
         ``pageCount`` when ``fields`` carry a ``contentRev`` the record does not hold. Reading the stored record
         where it is written is what keeps a reset that lands between a read and a write from being continued.
+        With ``expected`` the write applies only while every field in it still holds its value (``None`` means absent).
 
         Returns:
-            True iff the record exists and was written.
+            True iff the record exists, holds what was ``expected`` and was written.
         """
         pass
 
@@ -5614,7 +5617,7 @@ class IGraphDBProvider(ABC):
         self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
     ) -> list[dict[str, Any]]:
         """A page of the persons of ``org_id`` whose source key starts with ``prefix``, in source key order after
-        ``after_key``, at most ``limit``: ``{"id", "sourceKey", "email", "createdAtTimestamp",
+        ``after_key``, at most ``limit`` and any more that share the page's last key: ``{"id", "sourceKey", "email", "createdAtTimestamp",
         "updatedAtTimestamp"}`` each. A range read on the ``(orgId, sourceKey)`` index where the store has one, so a
         prefix that names nobody costs one index seek. For the people merge job. A failed read raises."""
         pass
@@ -5647,7 +5650,8 @@ class IGraphDBProvider(ABC):
         edges of the person ``from_id`` (marked into ``into_id`` by :meth:`mark_people_merged`), in either
         direction, are moved to ``into_id``: an edge ``into_id`` already has (same other end, direction and edge
         type, a missing edge type included) or one that would join ``into_id`` to itself is dropped instead.
-        Returns how many edges left ``from_id`` (0: none left), or None when ``from_id`` is not marked into
+        Returns how many edges left ``from_id`` (0: none left, or a store that skips records another writer holds
+        has skipped them all; ``from_id`` then keeps those edges for the next run), or None when ``from_id`` is not marked into
         ``into_id`` or ``into_id`` is no live person of the org, and then writes nothing."""
         pass
 
@@ -6123,6 +6127,7 @@ class IGraphDBProvider(ABC):
         *,
         entities_owed: bool = False,
         promoted_ids: list[str] | None = None,
+        run_md5: str | None = None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -6143,6 +6148,8 @@ class IGraphDBProvider(ABC):
             reason (Optional[str]): Optional failure/status reason to set on duplicates
             promoted_ids (Optional[list[str]]): When given, the ids of the duplicates this call
                 updated are appended to it (the reference record is never among them)
+            run_md5 (Optional[str]): The checksum of the content the status is about; a reference record that holds
+                other content by now updates nothing
 
         When at least one duplicate is promoted to COMPLETED or EMPTY, the
         reference record is marked ``duplicateReconcilePending`` in the same
@@ -9327,6 +9334,7 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         include_service_accounts: bool = False,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get users in an organization with pagination and search.
@@ -9341,6 +9349,7 @@ class IGraphDBProvider(ABC):
                 in the answer. Off by default, because this is the directory of
                 people and a service account's id is what binds an agent to it.
                 Only an organisation administrator may turn it on.
+            raise_on_error (bool): Raise a failed read instead of answering no users.
 
         Returns:
             Tuple[List[Dict], int]: (List of users, total count)

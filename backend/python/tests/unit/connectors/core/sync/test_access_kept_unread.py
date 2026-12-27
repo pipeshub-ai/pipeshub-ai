@@ -248,6 +248,16 @@ async def test_settling_a_records_grants_says_nothing_of_what_it_inherits() -> N
     assert await _lifts(proc, seen, _Graph({f"{RECORDS}/r"}))
 
 
+@pytest.mark.parametrize("written_back", [True, False])
+async def test_only_an_inheritance_written_back_as_stored_holds_the_limit(written_back: bool) -> None:
+    proc, tx, seen = _licensed()
+    tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "recordGroups/g"}])
+    seen.add(RECORDS, "r")
+    seen.add(ACCESS_PLACED, "r")
+    assert await proc.inheritance_when_unreadable(RECORDS, "r", written_back=written_back)
+    assert await _lifts(proc, seen, _Graph(set(), {f"{RECORDS}/r"})) is not written_back
+
+
 async def test_settling_a_records_grants_does_not_make_it_seen() -> None:
     """The unlink after the sync still decides about a record the source no longer lists."""
     proc, _, seen = _licensed()
@@ -579,7 +589,8 @@ _ACCESS_READ_AT = {
     "connectors/sources/github_teams/git_sync.py": (1, "read through the repository, written every sync"),
     "connectors/sources/github_teams/repo_scope.py": (1, "read through the repository, itself noted kept"),
     "connectors/sources/gitlab/repos.py": (1, "read through the project's code group, written every sync"),
-    "connectors/sources/google/drive/team/connector.py": (1, "a file in a drive no synced user is in"),
+    "connectors/sources/google/drive/team/connector.py": (
+        2, "a file in a drive no synced user is in; one in a drive whose group this sync wrote with nobody in it"),
     "connectors/sources/notion/connector.py": (1, "a page is read through the workspace, a file through its page"),
     "connectors/sources/slack/common/bursts.py": (1, "read through the channel, whose members were read"),
     "connectors/sources/zammad/connector.py": (2, "a ticket read back in its group, and a ticket's attachment"),

@@ -774,6 +774,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     'mark_people_merged',
     # move_merged_person_relations: copies each moved entity relationship's stored properties onto its replacement; no caller document
     'move_merged_person_relations',
+    # delete_record_entity_relations: sets the record's orgId to the value it already holds, to take its write lock before its links are
+    # read, then deletes relationships; no caller payload
+    'delete_record_entity_relations',
     # set_connector_declaration: sets one string on the connector's app node (connectorDeclaration, a string in the app schema), validated by
     # the connector before the call; no record field
     'set_connector_declaration',

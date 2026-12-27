@@ -74,6 +74,7 @@ from app.connectors.sources.microsoft.outlook_individual.connector import (
 from app.models.entities import RecordGroupType, RecordType
 from app.models.permission import EntityType, PermissionType
 from app.services.notification.types import NotificationType
+from app.sources.client.resilience import ResiliencePolicy
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -220,6 +221,22 @@ def message(message_id: str, subject: str, *, change_key: str = "ck1", attachmen
         "from": {"emailAddress": {"address": ANA, "name": "Ana"}},
         "toRecipients": [{"emailAddress": {"address": to, "name": "Bo"}}],
     }
+
+
+def regular_link(message_id: str) -> str:
+    return f"https://outlook.office365.com/owa/?ItemID=regular-{message_id}&exvsurl=1&viewmodel=ReadMessageItem"
+
+
+def by_id_kind(*messages: dict[str, Any], **links: str) -> Callable[[httpx.Request], httpx.Response]:
+    """A delta page as Graph answers it: every mail's id and link are permanent or regular, as the request asks."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if 'IdType="ImmutableId"' in request.headers.get("Prefer", ""):
+            return json_response(page(list(messages), **links))
+        regular = [{**m, "id": f"regular-{m['id']}", "webLink": regular_link(m["id"])} for m in messages]
+        return json_response(page(regular, **links))
+
+    return answer
 
 
 def file_attachment(attachment_id: str, name: str = "plan.pdf") -> dict[str, Any]:
@@ -401,6 +418,31 @@ class TestMailboxConcurrency:
 
         assert [r.status_code for r in responses] == [200] * 12
         assert mailbox.most == 4
+
+    async def test_a_mailbox_over_its_limit_pauses_no_other_mailbox(self, connector, api, db, monkeypatch) -> None:
+        serve_delta(api, {None: page([message("m1", "Plan")], delta_link=delta_url("D1"))})
+        await connector.run_sync()
+        paused: list[tuple[str, float]] = []
+        monkeypatch.setattr(ResiliencePolicy, "pause", lambda _self, seconds: paused.append(("connector", seconds)))
+
+        async def note(seconds: float) -> None:
+            paused.append(("account", seconds))
+
+        monkeypatch.setattr("app.sources.client.microsoft.send_safe_middleware.note_throttled", note)
+        wait = {"Retry-After": "7"}
+        mail = "/v1.0/users/u-ana/messages/m1"
+
+        api.on("GET", mail, [graph_error(429, "ApplicationThrottled", headers=wait), message("m1", "Plan")])
+        await connector.stream_record(db.records["m1"])
+        assert len(api.calls("GET", mail)) == 2
+        assert paused == []
+
+        # An overloaded Microsoft 365, and a limit on any other call, are not about one mailbox.
+        api.on("GET", mail, [graph_error(503, "ServiceUnavailable", headers=wait), message("m1", "Plan")])
+        await connector.stream_record(db.records["m1"])
+        api.on("GET", "/v1.0/users", [graph_error(429, "ApplicationThrottled", headers=wait), page([])])
+        await connector.test_connection_and_access()
+        assert paused == [("account", 7.0), ("connector", 7.0)] * 2
 
     @pytest.mark.parametrize(("path", "mailbox"), [
         ("/v1.0/users/U-Ana/messages/m1", "u-ana"),
@@ -1672,6 +1714,11 @@ class TestFolderInventoryAndFullReads:
         seen = await run_full_sync(connector, db)
         assert "m1" in seen[CollectionNames.RECORDS.value], "a full sync still writes it"
 
+        db.records["m1"].inherit_permissions = False  # a full sync that could not read the mailbox took its link
+        checkpoints.sync_points.clear()
+        await connector.run_sync()
+        assert db.records["m1"].inherit_permissions is True, "nobody could open it without"
+
     async def test_an_attachment_listed_without_a_content_type_keeps_its_record(self, connector, api, db) -> None:
         draft = {**message("m1", "Plan", attachments=True), "isDraft": True}
         serve_delta(api, {
@@ -1893,6 +1940,45 @@ class TestOutlookPersonal:
         graph = personal_api.graph_calls()
         assert graph and all(bearer(r) == f"Bearer {delegated_token(1)}" for r in graph)
         assert personal_api.calls("POST", TOKEN_PATH) == [], "a delegated token is used as given"
+
+    async def test_a_reply_that_arrives_in_a_later_sync_is_linked_to_the_stored_mail_it_answers(
+        self, personal, personal_api, checkpoints,
+    ) -> None:
+        root = bytes(22)
+        mail = lambda key, index: {  # noqa: E731
+            **message(key, key), "conversationId": "conv-1", "conversationIndex": base64.b64encode(index).decode(),
+        }
+        serve_me_delta(personal_api, {
+            None: page([mail("m1", root)], delta_link=me_delta_url("D1")),
+            "D1": page([mail("r1", root + b"\x01" * 5)], delta_link=me_delta_url("D2")),
+        })
+        created: list[dict[str, Any]] = []
+
+        async def batch_create_edges(edges: list[dict[str, Any]], collection: str) -> None:
+            created.extend(edges)
+
+        async def mails_by(collection: str, filters: dict[str, str], **_: object) -> list[dict[str, str]]:
+            assert collection == CollectionNames.MAILS.value
+            stored = [r for r in self.db.records.values() if r.record_type == RecordType.MAIL]
+            found = [r.id for r in stored if filters == {"threadId": r.thread_id, "conversationIndex": r.conversation_index}]
+            # Another connector on the same mailbox holds its own copy of the mail.
+            return [{"_key": key} for key in ("other-connectors-copy", *found)] if found else []
+
+        async def records_by_id(collection: str, field: str, values: list[str], *_: object, **__: object) -> list[dict[str, str]]:
+            assert (collection, field) == (CollectionNames.RECORDS.value, "id")
+            return [{"id": v, "connectorId": "outlook-2" if v.startswith("other") else personal.connector_id} for v in values]
+
+        checkpoints.batch_create_edges = batch_create_edges
+        checkpoints.get_nodes_by_filters = mails_by
+        checkpoints.get_nodes_by_field_in = records_by_id
+
+        await personal.run_sync()
+        assert created == []
+        await personal.run_sync()
+
+        (edge,) = created
+        assert (edge["from_id"], edge["to_id"]) == (self.db.records["m1"].id, self.db.records["r1"].id)
+        assert edge["relationshipType"] == "SIBLING"
 
     async def test_a_token_refreshed_in_the_background_is_used_for_the_next_folder(self, personal, personal_api) -> None:
         personal_api.on("GET", f"/v1.0/users/{OID}/mailFolders", page([folder(ME_INBOX, "Inbox"), folder("sent", "Sent")]))

@@ -73,7 +73,7 @@ _TOO_MANY_REQUESTS = 429
 ATTACHMENT_DISPLAY_INLINE = "inline"
 ATTACHMENT_DISPLAY_ATTACHMENT = "attachment"
 
-_PLACEHOLDER = re.compile(r"\{\{\s*attachment\s*:\s*([^{}]+?)\s*\}\}")
+_PLACEHOLDER = re.compile(r"\{\{\s*attachment\s*:([^{}]+)\}\}")
 
 EMPTY_COMMENT_ERROR = json.dumps({
     "error": "Comment text is required and cannot be empty",
@@ -127,7 +127,7 @@ def split_on_placeholders(text: str) -> list[tuple[str, str | None]]:
     pieces: list[tuple[str, str | None]] = []
     last = 0
     for match in _PLACEHOLDER.finditer(text):
-        pieces.append((text[last:match.start()], match.group(1)))
+        pieces.append((text[last:match.start()], match.group(1).strip()))
         last = match.end()
     pieces.append((text[last:], None))
     return pieces
@@ -348,7 +348,7 @@ def replace_placeholders(
     placed: set[str] = set()
 
     def _swap(match: re.Match[str]) -> str:
-        result = keyed.get(match.group(1))
+        result = keyed.get(match.group(1).strip())
         if result is None or result.record_id in placed:
             return ""
         placed.add(result.record_id)

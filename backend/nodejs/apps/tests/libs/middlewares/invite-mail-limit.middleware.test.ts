@@ -66,6 +66,14 @@ describe('createInviteMailLimiter', () => {
     expect(await send({ count: 80, to: [] })).to.equal(undefined);
   });
 
+  it('says that nobody was invited and which limit it was, and never names the address', async () => {
+    for (let i = 0; i < INVITE_MAILS_PER_ADDRESS_PER_HOUR; i++) await send({ count: 1, to: ['ada@example.com'] }, `u${i}`);
+    const list = await send({ count: 2, to: ['bob@example.com', 'ada@example.com'] }, 'someone');
+    expect(list.message).to.match(/^Nobody was invited: an address in this list/).and.not.include('ada');
+    expect((await send({ count: 1, to: ['ada@example.com'] }, 'someone')).message).to.match(/^The invitation was not sent: this address/);
+    expect((await send({ count: 101, to: [] }, 'someone')).message).to.match(/^Nobody was invited: one person can send 100 invitations/);
+  });
+
   it('finds an address that is hidden among many others', async () => {
     process.env.INVITE_MAILS_PER_HOUR = '100000';
     const padded = (round: number) => ['ada@example.com', ...Array.from({ length: 30 }, (_, i) => `r${round}p${i}@example.com`)];

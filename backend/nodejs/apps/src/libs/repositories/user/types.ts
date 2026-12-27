@@ -131,6 +131,7 @@ export interface UserWithGroupsDto {
 
 export interface UserAccountState {
   kind?: 'human' | 'service';
+  role?: UserRole;
   isDisabled?: boolean;
 }
 
@@ -177,7 +178,7 @@ export interface UserRepository {
   getAny(orgId: string, id: string): Promise<UserDto | null>;
   /** The live account by id alone (session check: the token names the organisation). */
   getLiveById(id: string): Promise<UserDto | null>;
-  /** Whether the account may hold a session at all. */
+  /** Whether the account may hold a session at all, and with which role. */
   getAccountState(id: string): Promise<UserAccountState | null>;
   /** The few fields a token-authenticated request needs. */
   getAuthSnapshot(orgId: string, id: string): Promise<UserAuthSnapshot | null>;

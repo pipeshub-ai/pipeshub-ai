@@ -577,7 +577,10 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
         if repo.exists():
             await _guarded(repo.file_count)  # a repository whose state cannot be used is refused before anything is created or turned on
         graph = await get_graph_provider(request)
-        leftover = await asyncio.to_thread(repo.leftover)  # the folder a removal that failed after taking its marker left
+        try:
+            leftover = await asyncio.to_thread(repo.leftover)  # the folder a removal that failed after taking its marker left
+        except OSError as exc:  # a folder that cannot be listed: what is in it is not adopted
+            raise HTTPException(status_code=500, detail="The repository's folder on the server could not be read") from exc
         instance = await _instance(request, meta.get("connectorId") or (await asyncio.to_thread(repo.removal_connector_id) if leftover else None))
         if instance is not None and (instance.get("status") == "DELETING" or leftover):
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_deleting", "message": "This repository is being deleted"})
@@ -763,6 +766,15 @@ async def list_repos(request: Request) -> dict[str, Any]:
     return {"repos": repos}
 
 
+async def _remove_unclaimed(repo: store.Repo, repo_key: str) -> JSONResponse:
+    """The DELETE of a key whose repository names no connector: decided under the repository lock, so a repository registered since is left."""
+    try:
+        await asyncio.to_thread(repo.remove_unclaimed)
+    except store.StoreError as exc:
+        raise HTTPException(status_code=500, detail="The repository's files could not be removed from the server") from exc
+    return JSONResponse(status_code=202, content={"repoKey": repo_key, "state": "deleting"})
+
+
 @router.delete("/{repo_key}", dependencies=[Depends(require_scopes(OAuthScopes.CODE_WRITE))])
 async def remove(request: Request, repo_key: str) -> JSONResponse:
     repo = _repo(request, repo_key)
@@ -773,11 +785,7 @@ async def remove(request: Request, repo_key: str) -> JSONResponse:
         if visible is not None or not await asyncio.to_thread(repo.dir.exists):  # a leftover names no connector, so no limit names it
             raise HTTPException(status_code=404, detail="Repository not found")
         # a leftover with no repo.json (a removal or a creation that was cut off): there is nothing to name a connector, and the folder goes
-        try:
-            await asyncio.to_thread(repo.destroy)
-        except store.StoreError as exc:
-            raise HTTPException(status_code=500, detail="The repository's files could not be removed from the server") from exc
-        return JSONResponse(status_code=202, content={"repoKey": repo_key, "state": "deleting"})
+        return await _remove_unclaimed(repo, repo_key)
     try:
         meta = await asyncio.to_thread(repo.meta)
     except FileNotFoundError:
@@ -793,7 +801,9 @@ async def remove(request: Request, repo_key: str) -> JSONResponse:
     connector_id = meta.get("connectorId")
     if visible is not None and connector_id not in visible:
         raise HTTPException(status_code=404, detail="Repository not found")
-    if connector_id and await _instance(request, connector_id) is not None:
+    if not connector_id:  # no marker by now, or one that names none: what is there goes only if no connector claims it when the lock is held
+        return await _remove_unclaimed(repo, repo_key)
+    if await _instance(request, connector_id) is not None:
         await delete_connector_instance(connector_id, request, await get_graph_provider(request))
     try:
         await asyncio.to_thread(repo.destroy, connector_id)

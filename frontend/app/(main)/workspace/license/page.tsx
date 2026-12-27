@@ -12,7 +12,7 @@ import { SettingsPageContainer } from '@/app/(main)/workspace/components/setting
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { LicenseApi, licenseErrorReason } from './api';
 import type { InstallResult, LicenseStatusView, LicenseView } from './types';
-import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow } from './procurement-flows';
+import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow, type RefusedSeats, type UnpaidSeats } from './procurement-flows';
 import { installErrorMessage, SALES_EMAIL, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
 import { ShimmerBar, SrLabel } from '@/app/components/data-display/page-skeletons';
 
@@ -80,6 +80,9 @@ export default function LicensePage() {
   const [installError, setInstallError] = useState<string | null>(null);
   // Set by the subscription panel: the key whose subscription it read as ended, so Buy can come back in that key's grace.
   const [endedLicenseId, setEndedLicenseId] = useState<string | null>(null);
+  // A seat change refused as the count paid for had changed, for the subscription panel the newer key opens anew.
+  const [refusedSeats, setRefusedSeats] = useState<RefusedSeats>();
+  const [unpaidSeats, setUnpaidSeats] = useState<UnpaidSeats | null>(null);
   // Bumped by every edit and file pick, so a file read that finishes late never replaces newer input.
   const inputGeneration = useRef(0);
 
@@ -116,6 +119,7 @@ export default function LicensePage() {
   const installed = (result: InstallResult, title: string) => {
     shown.current += 1;
     setView(result.status);
+    setRefusedSeats(undefined);
     // A key is in: a first load that failed no longer applies.
     setLoadFailed(false);
     // From the second install on, an earlier one may have answered last: ask the server what is in force now.
@@ -125,7 +129,8 @@ export default function LicensePage() {
   };
 
   // Reading the subscription installed a newer key (a renewal or a seat change made elsewhere).
-  const renewed = () => {
+  const renewed = (refused?: RefusedSeats) => {
+    setRefusedSeats(refused);
     void load();
     keyChanged();
   };
@@ -258,9 +263,14 @@ export default function LicensePage() {
             <SettingsSection
               title={t('workspace.license.statusTitle')}
               rightAction={
-                <Badge color={STATUS_COLOR[view.status] ?? 'gray'} variant="soft">
-                  {statusLabel(t, view.status)}
-                </Badge>
+                // The key itself is still active, but over its seats for too long nothing it pays for works.
+                view.seatLimit?.refusing ? (
+                  <Badge color="red" variant="soft">{t('workspace.license.status.overSeats')}</Badge>
+                ) : (
+                  <Badge color={STATUS_COLOR[view.status] ?? 'gray'} variant="soft">
+                    {statusLabel(t, view.status)}
+                  </Badge>
+                )
               }
             >
               {view.license ? (
@@ -293,9 +303,13 @@ export default function LicensePage() {
           {purchased && (
             <SubscriptionPanel
               key={view?.license?.licenseId}
+              keyEnded={!inForce || view?.status === 'grace'}
               seatsUsed={view?.seatLimit?.used}
               onInstalled={installed}
+              refused={refusedSeats}
               onKeyUpdated={renewed}
+              unpaid={unpaidSeats}
+              onUnpaid={setUnpaidSeats}
               onEnded={(ended) => setEndedLicenseId(ended ? (view?.license?.licenseId ?? null) : null)}
             />
           )}
@@ -303,7 +317,9 @@ export default function LicensePage() {
           {neverHadKey && <TrialFlow onInstalled={installed} />}
 
           {/* Hidden while a bought key runs; back in its grace once the subscription is read as ended, not while it may renew. */}
-          {view && !(inForce && purchased && !(view.status === 'grace' && !!view.license && endedLicenseId === view.license.licenseId)) && <BuyFlow />}
+          {view && !(inForce && purchased && !(view.status === 'grace' && !!view.license && endedLicenseId === view.license.licenseId)) && (
+            <BuyFlow boughtBefore={view.hadPurchasedKey} />
+          )}
 
           {view && !noDevelopmentKey && <DevelopmentFlow onInstalled={installed} />}
 

@@ -529,6 +529,7 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
         orgId: ORG,
         userId,
         currentStep: 1,
+        sst: Date.now(),
         authConfig: [step(1, 'password'), step(2, 'samlSso')],
       });
       sessionService.getSession.resolves(at2(MEMBER_ID));
@@ -554,6 +555,25 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
         'http://frontend/login?saml_error=account_changed',
       );
       expect(token).to.equal(null);
+    });
+
+    it('asks to sign in again when the first step carries no start', async () => {
+      startedHere('_s4');
+      sessionService.getSession.resolves({
+        token: 'sess',
+        orgId: ORG,
+        userId: MEMBER_ID,
+        currentStep: 1,
+        authConfig: [step(1, 'password'), step(2, 'samlSso')],
+      });
+      const { redirect, token } = await callback({
+        email: 'ada@orga.com',
+        orgId: ORG,
+        inResponseTo: '_s4',
+      });
+      expect(token).to.equal(null);
+      expect(redirect).to.include('saml_error=unknown');
+      expect(sessionService.completeAuthentication.called).to.equal(false);
     });
 
     it('provisions an account the session marked as not found, only when SAML JIT is on for it', async () => {
@@ -599,7 +619,8 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
         (l: any) =>
           l.route?.path === '/signIn/callback' && l.route.methods.post,
       );
-      return layer.route.stack[0].handle;
+      // the first layer only takes the start of the session
+      return layer.route.stack[1].handle;
     }
 
     function run(req: Record<string, unknown>, headersSent = false) {
