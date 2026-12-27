@@ -170,6 +170,13 @@ describe('SLASH1: commands on the chat routes', () => {
       });
     });
 
+    it('half an emoji in the arguments reaches the expansion as the replacement character', async () => {
+      const typed = await run({ query: '/triage INC \ud83d' }, expanded);
+      const structured = await run({ command: { name: 'triage', args: { incident: 'INC\ud83d' } } }, expanded);
+      expect(typed.calls).to.deep.equal([{ name: 'triage', args: 'INC \ufffd' }]);
+      expect(structured.calls).to.deep.equal([{ name: 'triage', args: 'incident=INC\ufffd' }]);
+    });
+
     it('a structured command whose query says something else is refused', async () => {
       const out = await run({ query: 'other text', command: { name: 'triage', args: 'INC-1' } }, expanded);
       expect(out.error).to.include({ statusCode: 400 });

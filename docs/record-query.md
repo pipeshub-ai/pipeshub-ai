@@ -142,7 +142,12 @@ or one connector.
 matches when any stored value is wanted, case-insensitively; a ticket
 carrying none is a miss, one stored before the property existed is unknown.
 `group_by` counts a record under each of its values (the result says so)
-and lists `(no <field>)` and `unknown (<field> not stored)` apart.
+and lists `(no <field>)` and `unknown (<field> not stored)` apart. These
+fields are read from tickets only, so a match that is no ticket (a file, a
+page) is in `(no <field>)`; a ticket, or a Salesforce task, whose own fields
+are not written yet is unknown. One limit: the labels of pull requests and
+mails are stored but not read, so these are listed under `(no labels)`
+whatever labels they have.
 
 **State categories.** A ticket stored before state categories were has no
 `stateCategory`; the evaluator reads it from the stored status with the
@@ -151,10 +156,14 @@ project's status names no state category. A record whose status maps to no
 state category is never guessed into one: a `state_category` filter counts
 it unknown and the result names it by raw status ("No state category: 7
 records with status 'Ready for triage'"), a grouping by `state_category`
-lists it as `no state category: status '...'`, and `describe` does both. A
-row shows `state_category`, with the source's status when it says something
-else ("done (Jira: Won't do)", the app named as in the user's apps, else its
-connector).
+lists it as `no state category: status '...'`, and `describe` does both. The
+grouping lists a match of a type the query reads no state category from (a
+file) under `(no state_category)`, and one whose type node is not written yet
+under `unknown (state_category not stored)`. One limit: a deal's closed and won
+flags and a comment's resolution are stored but not read, so these are listed
+under `(no state_category)` too, whatever they hold. A row shows `state_category`, with the
+source's status when it says something else ("done (Jira: Won't do)", the app
+named as in the user's apps, else its connector).
 
 A top-level `state_category` or list-field `in` is pushed into the scan as a
 prune of known misses (`state_categories`, `lists`): a record whose type
@@ -435,9 +444,15 @@ there are.
   that stopped before it admitted any record (`stopped_before_any`) has no
   groups, and its 0 says nothing. It is for code that calls the engine: the
   tool's answer never states it.
-- `unassigned`: for `group_by` organization (the one grouping classification
-  feeds), the matched records in no organisation group, never merged into
-  one: `unknown (not classified yet)`, `unknown (classification failed)` and
+- `unassigned`: the matched records in no group, by reason, for every
+  grouping. For a field where a record has at most one value, and for a month,
+  the groups shown, the matches in groups not shown and these add up to the
+  total. For a list field, people or organisations, the records in at least
+  one group and these do. `other` holds the matches in groups not shown only
+  for the groupings named above; for another single-valued one they are the
+  total less the groups and `unassigned`. For `group_by` organization (the one
+  grouping classification feeds) the reasons are never merged into one:
+  `unknown (not classified yet)`, `unknown (classification failed)` and
   `(no organization)` for classified records naming none. With at most one
   organisation a record, groups plus these add up to the total; a record
   naming two organisations counts in both groups.
@@ -450,7 +465,11 @@ there are.
   admitted only because they hold no value for the field.
 - `unknown`: `{field: count}` of admitted candidates a condition could not judge;
   `classification` counts records not classified yet, `classification_failed`
-  those whose classification failed.
+  those whose classification failed. One record two conditions could not judge
+  is counted under both.
+- `unjudged`: how many records those are in all, each counted once, admitted
+  records only; like every count, a lower bound when `approximate`. It is for
+  code that calls the engine: the tool's answer never states it.
 - `rows`: a page, readable names first (title, type, source, status, people
   by role, dates, amount), with record ids for fetch. Where the request's
   policy has no people and companies (`KnowledgeGraphPolicy.people_and_companies`)

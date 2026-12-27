@@ -22,7 +22,7 @@ from tests.unit.modules.retrieval.record_query_reference.memory_store import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable
 
     from app.modules.retrieval.record_query.model import RecordQueryResult
 
@@ -80,12 +80,6 @@ def _whose(account: str, label: str) -> str:
     return w.EMAILS[account].casefold() if label in {f"{p['name']} ({p['email']})" for p in accounts} else label
 
 
-def untold(tile: t.Tile, matched: Iterable[w.Record]) -> int:
-    """The matches in no group that the record query does not tell: grouped by labels or by state category it lists the
-    tickets without one, and passes over a record that is no ticket (``test_find_records_known_differences.py``)."""
-    return sum(r.kind != "TICKET" for r in matched) if tile.by in ("labels", "state_category") else 0
-
-
 def month_before(month: str, how_many: int) -> str:
     day = dt.date.fromisoformat(f"{month}-01")
     for _ in range(how_many):
@@ -110,9 +104,7 @@ def read_result(
     result: RecordQueryResult, tile: t.Tile, *, names_unseen: bool, mine_only: bool, holds_a_role: bool,
 ) -> t.Shown:
     """The engine's result as a tile."""
-    # The engine says for each condition how many it could not judge. One record may be under several: how many there are in
-    # all is known only when there is one.
-    undecided = (max(result.unknown.values()) if len(result.unknown) == 1 else None) if result.unknown else 0
+    undecided = result.unjudged
     if not result.total:
         reason = ("nothing_visible" if names_unseen else "unfinished" if not result.checked_all
                   else "undecided" if result.unknown or result.not_exact
@@ -192,16 +184,10 @@ def first_window(
 WINDOW = 8  # candidates a stopped run decides, of about forty
 
 
-def _as_far_as_the_engine_says(want: t.Shown, got: t.Shown, case: t.Case, request: t.Request, read: frozenset[str] | None) -> t.Shown:
-    """``want`` without the number of groups not listed where the engine gives only a lower bound, since a match may be in a
-    group nothing says yet; and without what it does not give, each held as an expected failure (``test_worlds.py``,
-    ``test_find_records_known_differences.py``): how many records two conditions could not judge between them, and the
-    records in no group it passes over."""
-    matched = t.count(case.records, case.tile, request, read=read).matched
-    return dataclasses.replace(
-        want, other_groups=None if got.other_groups is None else want.other_groups,
-        undecided=None if want.undecided and got.undecided is None else want.undecided,
-        ungrouped=want.ungrouped - untold(case.tile, matched) if want.ungrouped else 0)
+def _as_far_as_the_engine_says(want: t.Shown, got: t.Shown) -> t.Shown:
+    """``want`` without the number of groups not listed where the engine gives only a lower bound: a match may be in a
+    group nothing says yet."""
+    return dataclasses.replace(want, other_groups=None if got.other_groups is None else want.other_groups)
 
 
 async def differences(steps: Steps, seed: int) -> list[tuple[t.Case, t.Request, set[str], t.Shown, t.Shown]]:
@@ -214,7 +200,7 @@ async def differences(steps: Steps, seed: int) -> list[tuple[t.Case, t.Request, 
             read, left = (None, False) if stop_after is None else first_window(case.records, case.tile, request, stop_after)
             want = t.expected(case.records, case.tile, request, read=read, left=left)
             got = await shown(case.records, case.tile, request, steps, stop_after=stop_after)
-            want = _as_far_as_the_engine_says(want, got, case, request, read)
+            want = _as_far_as_the_engine_says(want, got)
             if found := t.findings(got, want, case.records, case.tile, request):
                 out.append((case, request, found, got, want))
     return out

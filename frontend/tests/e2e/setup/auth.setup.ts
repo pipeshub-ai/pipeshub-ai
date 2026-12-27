@@ -32,6 +32,14 @@ setup('authenticate @smoke', async ({ page }) => {
   await page.waitForURL('**/chat/**', { timeout: 15_000 });
   await expect(page).toHaveURL(/\/chat\//);
 
+  // The setup list dims the page once per person, on their first visit, until they press something. Every test starts
+  // from this page storage, so without this the panel would cover the first button each of them presses.
+  await page.evaluate(() => {
+    const userId = window.localStorage.getItem('pipeshub_signed_in')?.split(':')[0];
+    if (!userId) throw new Error('the signed-in page left no signed-in mark');
+    window.localStorage.setItem(`pipeshub:setup-list:spotlit:${userId}`, '1');
+  });
+
   // The session is the HttpOnly refresh cookie, which storage state keeps.
   await page.context().storageState({ path: AUTH_FILE });
   fs.writeFileSync(API_TOKEN_FILE, JSON.stringify({ accessToken: await accessTokenFromSession(page) }));
