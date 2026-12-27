@@ -537,7 +537,7 @@ export function SubscriptionPanel({
   onKeyUpdated: (refused?: RefusedSeats) => void;
   /** Kept by the page, since any newer key opens this panel anew. */
   unpaid: UnpaidSeats | null;
-  onUnpaid: React.Dispatch<React.SetStateAction<UnpaidSeats | null>>;
+  onUnpaid: (unpaid: UnpaidSeats | null) => void;
   /** Called once the subscription is read: true when it has ended (cancelled, revoked) or there is none, so buying is the way on. */
   onEnded?: (ended: boolean) => void;
 }) {
@@ -553,11 +553,12 @@ export function SubscriptionPanel({
   const show = (read: SubscriptionAnswer, refusal?: RefusedSeats) => {
     setAnswer(read);
     setLoadFailed(false);
+    const { subscription: shown } = read;
+    if (shown) setSeats((typed) => typed || String(seatsComing(shown)));
     onEnded?.(read.revoked || !read.subscription || read.subscription.status === 'canceled');
     // Paid: the page loads the license again, also when another visit already installed the new key.
     const paid = !!unpaid && (read.subscription?.seats ?? 0) >= unpaid.seats;
-    // Only the one this read was about: an answer that comes late leaves a newer one alone.
-    if (paid) onUnpaid((now) => (now === unpaid ? null : now));
+    if (paid) onUnpaid(null);
     if (read.keyUpdated || paid) onKeyUpdated(refusal);
   };
   const readFailed = (failure: unknown) => {
@@ -566,19 +567,26 @@ export function SubscriptionPanel({
     else setLoadFailed(true);
   };
 
+  // Numbers the reads: an answer that comes after a newer one, or once this panel is gone, would bring back old state.
+  const asked = useRef(0);
+  const readSubscription = async (refusal?: RefusedSeats) => {
+    const mine = ++asked.current;
+    await LicenseApi.subscription().then(
+      (read) => {
+        if (mine === asked.current) show(read, refusal);
+        // Late, but it installed a newer key all the same.
+        else if (read.keyUpdated) onKeyUpdated();
+      },
+      (failure) => {
+        if (mine === asked.current) readFailed(failure);
+      },
+    );
+  };
+
   useEffect(() => {
-    let live = true;
-    LicenseApi.subscription()
-      .then((read) => {
-        if (!live) return;
-        show(read, refused);
-        if (read.subscription && !refused) setSeats(String(seatsComing(read.subscription)));
-      })
-      .catch((failure) => {
-        if (live) readFailed(failure);
-      });
+    void readSubscription(refused);
     return () => {
-      live = false;
+      asked.current += 1;
     };
   }, []);
 
@@ -613,6 +621,7 @@ export function SubscriptionPanel({
         return;
       }
       onUnpaid(null);
+      asked.current += 1;
       show({ subscription: result.subscription, revoked: false, keyUpdated: false });
       onInstalled(result, seatsGoDown(result.subscription) ?? t('workspace.license.procurement.seatsChanged'));
     } catch (failure) {
@@ -620,7 +629,7 @@ export function SubscriptionPanel({
       setError(refusal.error);
       // The count shown is out of date, so the admin would confirm against the wrong one again.
       if (procurementReason(failure) === 'paid_seats_changed')
-        await LicenseApi.subscription().then((read) => show(read, refusal), readFailed);
+        await readSubscription(refusal);
     } finally {
       setBusy(null);
       setConfirming(false);
@@ -629,7 +638,7 @@ export function SubscriptionPanel({
 
   const checkPayment = async () => {
     setBusy('payment');
-    await LicenseApi.subscription().then(show, readFailed);
+    await readSubscription();
     setBusy(null);
   };
   // Stripe's page does not lead back here, so look again when the admin returns to this tab.

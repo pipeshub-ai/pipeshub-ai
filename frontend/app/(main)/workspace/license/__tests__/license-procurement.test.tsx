@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { SWRConfig } from 'swr';
 import { AxiosError, AxiosHeaders } from 'axios';
@@ -729,11 +729,20 @@ describe('License page: the subscription', () => {
     expect(screen.queryByRole('link', { name: 'Finish payment' })).toBeNull();
 
     await askFor('35', 'https://invoice.stripe.test/i/35');
-    const loads = api.getStatus.mock.calls.length;
-    answerLate(reads(30));
-    // The late answer has been handled once it has loaded the license again.
-    await waitFor(() => expect(api.getStatus.mock.calls.length).toBeGreaterThan(loads));
+    await act(async () => answerLate(reads(30)));
     expect(screen.getByRole('link', { name: 'Finish payment' }).getAttribute('href')).toBe('https://invoice.stripe.test/i/35');
+
+    // On the same panel, an older answer does not bring the old seats back either, but a key it installed is shown.
+    api.subscription.mockReset();
+    api.subscription.mockReturnValueOnce(new Promise((resolve) => (answerLate = resolve)));
+    api.subscription.mockResolvedValueOnce(reads(35));
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+    await screen.findByText('35 users, billed Yearly');
+    const loads = api.getStatus.mock.calls.length;
+    await act(async () => answerLate(reads(30, true)));
+    expect(screen.getByText('35 users, billed Yearly')).toBeTruthy();
+    expect(api.getStatus.mock.calls.length).toBe(loads + 1);
   });
 
   it('offers the page to finish an unpaid charge on, and shows the new count when the admin comes back', async () => {

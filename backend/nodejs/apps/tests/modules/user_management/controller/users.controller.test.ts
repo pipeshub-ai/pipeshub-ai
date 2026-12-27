@@ -5052,8 +5052,8 @@ describe('UserController', () => {
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
       const deletedUser = { _id: 'du1', email: 'deleted@test.com', isDeleted: true };
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([deletedUser] as any)
-        .onSecondCall().resolves([{ ...deletedUser, isDeleted: false }] as any);
+        .resolves([deletedUser] as any)
+        .onThirdCall().resolves([{ ...deletedUser, isDeleted: false }] as any);
       const order: string[] = [];
       const record = sinon.stub(UserActivities, 'insertMany').callsFake((async () => {
         order.push('restore recorded');
@@ -5088,8 +5088,8 @@ describe('UserController', () => {
         { _id: 'du2', email: 'other@test.com', isDeleted: true },
       ];
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves(removed as any)
-        .onSecondCall().resolves(removed.map((u) => ({ ...u, isDeleted: false })) as any);
+        .resolves(removed as any)
+        .onThirdCall().resolves(removed.map((u) => ({ ...u, isDeleted: false })) as any);
       sinon.stub(UserActivities, 'insertMany').resolves([] as any);
       sinon.stub(Users, 'updateMany').resolves({} as any);
       sinon.stub(Users, 'create').resolves([] as any);
@@ -5141,8 +5141,8 @@ describe('UserController', () => {
           _id: n, email: `${n}@test.com`, isDeleted: true, purge: { heirUserId: heir, handedOverProjects: [n], restoredAt: 7 },
         }));
         sinon.stub(Users, 'find')
-          .onFirstCall().resolves(removed as any)
-          .onSecondCall().resolves(removed.map((u) => ({ ...u, isDeleted: false })) as any);
+          .resolves(removed as any)
+          .onThirdCall().resolves(removed.map((u) => ({ ...u, isDeleted: false })) as any);
         sinon.stub(UserActivities, 'insertMany').resolves([] as any);
         sinon.stub(Users, 'updateMany').resolves({} as any);
         sinon.stub(Users, 'create').resolves([] as any);
@@ -5657,8 +5657,8 @@ describe('UserController', () => {
       };
 
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([deletedUser, pendingUser] as any)
-        .onSecondCall().resolves([{ ...deletedUser, isDeleted: false }] as any);
+        .resolves([deletedUser, pendingUser] as any)
+        .onThirdCall().resolves([{ ...deletedUser, isDeleted: false }] as any);
 
       const updateManyStub = sinon.stub(Users, 'updateMany').resolves({} as any);
       sinon.stub(Users, 'create').resolves([] as any);
@@ -5706,13 +5706,13 @@ describe('UserController', () => {
 
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org', shortName: 'TO' } as any);
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([{
+        .resolves([{
           _id: deletedId,
           email: 'deleted@test.com',
           isDeleted: true,
           hasLoggedIn: false,
         }] as any)
-        .onSecondCall().resolves([{
+        .onThirdCall().resolves([{
           _id: deletedId,
           email: 'deleted@test.com',
           isDeleted: false,
@@ -8276,12 +8276,12 @@ describe('UserController', () => {
 
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp', shortName: '' } as any);
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([{
+        .resolves([{
           _id: new mongoose.Types.ObjectId(),
           email: 'restored@test.com',
           isDeleted: true,
         }] as any)
-        .onSecondCall().resolves([{
+        .onThirdCall().resolves([{
           _id: new mongoose.Types.ObjectId(),
           email: 'restored@test.com',
           isDeleted: false,
@@ -8527,12 +8527,12 @@ describe('UserController', () => {
 
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp' } as any);
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([{
+        .resolves([{
           _id: new mongoose.Types.ObjectId(),
           email: 'restored@test.com',
           isDeleted: true,
         }] as any)
-        .onSecondCall().resolves([{
+        .onThirdCall().resolves([{
           _id: null, // Missing _id
           email: 'restored@test.com',
           isDeleted: false,
@@ -8572,12 +8572,12 @@ describe('UserController', () => {
       const userId = new mongoose.Types.ObjectId();
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp' } as any);
       sinon.stub(Users, 'find')
-        .onFirstCall().resolves([{
+        .resolves([{
           _id: userId,
           email: 'restored@test.com',
           isDeleted: true,
         }] as any)
-        .onSecondCall().resolves([{
+        .onThirdCall().resolves([{
           _id: userId,
           email: 'restored@test.com',
           isDeleted: false,

@@ -3206,58 +3206,60 @@ export class UserController {
     }
 
     // Access to project files that an earlier removal left them. For all of them before any comes back: when one fails,
-    // nobody is restored and the invite can be sent again. Run once their seats are certain, so a refusal changes nothing.
+    // nobody is restored and the invite can be sent again. Not in the turn below, as it waits on another service: it ends
+    // only what a removed person should not have, also when their seat is gone by then.
     const stayRemoved = new Set<string>();
-    const prepareRestore = async (): Promise<typeof deletedUsers> => {
-      for (const removed of deletedUsers) {
-        await ProjectFileAccessService.endForRestore(
-          this.config,
-          orgId,
-          removed._id,
-          removed.purge,
-          readAt,
-        );
-        // A delete that stopped may not have come to these: whoever is invited back starts without the earlier ones. One
-        // for whom that fails stays removed, and keeps nobody else back.
-        try {
-          await endEarlierAccess(removed, this.config.rsAvailable === 'true');
-        } catch (error) {
-          this.logger.error('Earlier access of an invited user not ended', {
-            orgId,
-            userId: removed._id,
-            errorType: error instanceof Error ? error.name : typeof error,
-          });
-          stayRemoved.add(removed._id);
-        }
-      }
-      const comingBack = deletedUsers.filter(
-        ({ _id }) => !stayRemoved.has(_id),
+    for (const removed of deletedUsers) {
+      await ProjectFileAccessService.endForRestore(
+        this.config,
+        orgId,
+        removed._id,
+        removed.purge,
+        readAt,
       );
-
-      if (comingBack.length > 0) {
-        // Recorded before the accounts come back, and nothing is restored without it:
-        // it ends every token issued before the restore, including any minted while
-        // the deletion was still running.
-        await getActivityRepository().recordMany(
-          comingBack.map((user) => ({
-            orgId,
-            userId: user._id,
-            email: user.email,
-            activityType: userActivitiesType.ACCOUNT_RESTORED,
-            ipAddress: 'system',
-          })),
-        );
+      // A delete that stopped may not have come to these: whoever is invited back starts without the earlier ones. One
+      // for whom that fails stays removed, and keeps nobody else back.
+      try {
+        await endEarlierAccess(removed, this.config.rsAvailable === 'true');
+      } catch (error) {
+        this.logger.error('Earlier access of an invited user not ended', {
+          orgId,
+          userId: removed._id,
+          errorType: error instanceof Error ? error.name : typeof error,
+        });
+        stayRemoved.add(removed._id);
       }
-      return comingBack;
+    }
+    const comingBack = deletedUsers.filter(({ _id }) => !stayRemoved.has(_id));
+    const recordRestores = async (): Promise<void> => {
+      if (comingBack.length === 0) return;
+      // Another invite may have brought one back while this one waited: read the list again, theirs is a live account now.
+      const ids = new Set(comingBack.map(({ _id }) => _id));
+      const now = await users.listByEmails(
+        orgId,
+        comingBack.map((user) => user.email),
+      );
+      if (now.some((user) => !user.isDeleted && ids.has(user._id))) {
+        throw new UniqueConstraintError('An invited account is live by now');
+      }
+      // Recorded before the accounts come back, and nothing is restored without it:
+      // it ends every token issued before the restore, including any minted while
+      // the deletion was still running.
+      await getActivityRepository().recordMany(
+        comingBack.map((user) => ({
+          orgId,
+          userId: user._id,
+          email: user.email,
+          activityType: userActivitiesType.ACCOUNT_RESTORED,
+          ipAddress: 'system',
+        })),
+      );
     };
 
     // Every write that can make an admin, with the role granted last in one
     // statement: without a replica set, a batch that fails partway has made
     // nobody an admin.
-    const grant = async (
-      comingBack: typeof deletedUsers,
-      tx?: Tx,
-    ): Promise<InviteGrant> => {
+    const grant = async (tx?: Tx): Promise<InviteGrant> => {
       // First, as the only write another invite can refuse: nothing else is done then.
       const created =
         emailsForNewAccounts.length > 0
@@ -3306,18 +3308,18 @@ export class UserController {
       }
     };
     const { restoredUsers, newUsers } = await addWithSeats(
-      emailsForNewAccounts.length + deletedUsers.length,
+      emailsForNewAccounts.length + comingBack.length,
       toldAs,
       async () => {
-        const comingBack = await prepareRestore();
+        await recordRestores();
         return additionalAdmins > 0
           ? writeEnsuringAdminCap(
               orgId,
               this.config.rsAvailable === 'true',
-              (tx) => grant(comingBack, tx),
+              grant,
               undoGrant,
             )
-          : grant(comingBack);
+          : grant();
       },
     );
 
