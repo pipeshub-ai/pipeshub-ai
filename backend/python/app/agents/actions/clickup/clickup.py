@@ -31,6 +31,7 @@ from app.connectors.core.registry.tool_builder import (
 from app.connectors.core.registry.types import DocumentationLink
 from app.sources.client.clickup.clickup import ClickUpClient, ClickUpResponse
 from app.sources.external.clickup.clickup import VALID_PRIORITIES, ClickUpDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -1110,7 +1111,7 @@ class ClickUp:
                 try:
                     await self.client.delete_view(view_id)
                 except Exception as cleanup_e:
-                    logger.warning(f"search_tasks: failed to delete temporary view {view_id}: {cleanup_e}")
+                    logger.warning(f"search_tasks: failed to delete temporary view {view_id}: {error_text(cleanup_e)}")
         return result
 
     @tool(

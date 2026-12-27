@@ -3,11 +3,13 @@ import inspect
 import logging
 import time
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
-from uuid import UUID, uuid4, uuid5
+from uuid import uuid4
 
 from app import platform_events
+from app.agents.agent_loop.cancellation import allow_user_runs, stop_user_runs
 from app.agents.agent_loop.skills.graph_store import (
     erase_skill_author,
     transfer_skill_author,
@@ -23,6 +25,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.config.constants.service_accounts import is_a_service_account
 from app.connectors.core.base.connector.connector_service import (
     connector_sync_lock,
     note_sync_started,
@@ -34,6 +37,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_processor.indexing_off_deindex import (
     manual_indexing_on,
 )
+from app.connectors.core.base.data_processor.link_catchup import carried_stamp
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
@@ -57,6 +61,7 @@ from app.edition_services import get_data_entities_processor_cls, org_purge_exte
 from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 from app.exceptions.non_retryable import NonRetryableError
 from app.harness.knowledge.service import KnowledgePublications
+from app.modules.citation_verifier.indexed_events import RECORD_INDEXED
 from app.modules.indexing.record_diagnostics import WriteKind
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.indexing.record_republish import record_event
@@ -67,6 +72,7 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
 )
+from app.services.graph_db.common.utils import held_by_another_org
 from app.services.graph_db.departments import (
     ensure_org_departments,
     link_org_departments,
@@ -74,6 +80,13 @@ from app.services.graph_db.departments import (
 )
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.graph_db.user_email_identity import (
+    is_account_node,
+    released_address,
+)
+from app.services.graph_db.user_email_identity import (
+    login_user_key as _login_user_key,
+)
 from app.services.messaging.config import messaging_env
 from app.services.paid_cache import access as paid_cache_access
 from app.services.paid_cache.repurge import schedule_org_repurge
@@ -84,12 +97,19 @@ from app.services.principal_lifecycle.user_connectors import (
     org_connector_ids,
 )
 from app.services.principal_lifecycle.user_handover import (
+    follow_projects,
     give_back_handover,
     record_handover,
+    returned_collections,
 )
 from app.services.principal_lifecycle.user_purge import PurgeDeps, purge_user
-from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
+from app.services.principal_lifecycle.user_transfer import (
+    HeirNotActiveError,
+    project_owners,
+    transfer_user_ownership,
+)
 from app.utils import error_class
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_fields
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import CONNECTOR_OFF
@@ -98,6 +118,8 @@ if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import TransactionStore
 
 _REQUEUE_PAGE_SIZE = 100
+# Reads of a user whose address is being written, when other writers keep changing it; then the event is redelivered.
+_ADDRESS_ATTEMPTS = 3
 # The walk of the parked records asks this often, and for this long, for an index that is still being built.
 _PARKED_INDEX_POLL_S = 15.0
 _PARKED_INDEX_WAIT_S = 3600.0
@@ -131,17 +153,6 @@ async def _resolved(value: Any) -> Any:  # noqa: ANN401
 # Each one that misses means another toggle committed meanwhile; this many in a row is someone
 # toggling non-stop, and the event is failed rather than looped on.
 _DISABLE_WRITE_ATTEMPTS = 5
-
-
-# A new login user's graph node is keyed by (org, userId), not by a random id, so every writer of one user (the
-# userAdded event, a redelivery of it, the user's own first requests, any number of workers) upserts the same node:
-# the store's unique key on the id makes them converge. (A default knowledge base is not keyed this way: its key
-# would come back after a delete, and cleanup queued for the deleted one would reach the new one.)
-_LOGIN_USER_NAMESPACE = UUID("6f1c1d2e-5a0b-4f7e-9c3d-2b8e4a6f0c11")
-
-
-def _login_user_key(org_id: str, user_id: str) -> str:
-    return str(uuid5(_LOGIN_USER_NAMESPACE, f"{org_id}:{user_id}"))
 
 
 # Rounds of reading a user's default and writing one, lost each time to another writer of the same user.
@@ -242,8 +253,9 @@ class EntityEventService(BaseEventService):
                 return await self._handle_app_enabled(payload)
             elif event_type == "appDisabled":
                 return await self._handle_app_disabled(payload)
-            elif event_type in DIRECTORY_EVENT_TYPES:
-                # Node's directory caches follow these (CPD-9); this service keeps nothing of them.
+            elif event_type in DIRECTORY_EVENT_TYPES or event_type == RECORD_INDEXED:
+                # Node's directory caches (CPD-9) and its citation checks (MEM-V2-CIT-3b) follow these; this service
+                # keeps nothing of them.
                 return True
             else:
                 raise NonRetryableError(f"unknown entity event type {event_type}")
@@ -446,6 +458,9 @@ class EntityEventService(BaseEventService):
             connector_id = app.get("_key") or app.get("id")
             if not connector_id or app.get("type") == Connectors.KNOWLEDGE_BASE.value:
                 continue
+            if await held_by_another_org(self.graph_provider, connector_id, app, org_id):
+                self.logger.info(f"Connector {connector_id} of deleted org {org_id} stays on: another org links it")
+                continue
             await producer.send_message(topic="entity-events", key=connector_id, message={
                 "eventType": "appDisabled",
                 "payload": {
@@ -598,11 +613,15 @@ class EntityEventService(BaseEventService):
                 payload["userId"], org_id=org_id, raise_on_error=True
             )
             user_key = (by_user_id.get("id") or by_user_id.get("_key")) if by_user_id else None
-            if not user_key:
+            # A service account is found by its userId alone. Its address may have been another account's, and that one's
+            # graph user, with all it was given, is never the new account's.
+            if not user_key and not is_a_service_account(payload):
                 existing_user = await self.graph_provider.get_user_by_email(
                     payload["email"], raise_on_error=True, org_id=org_id
                 )
                 user_key = existing_user.id if existing_user else None
+                if user_key and not bootstrap:
+                    user_key = await self._unless_another_account(org_id, payload["userId"], payload["email"], user_key)
 
             current_timestamp = get_epoch_timestamp_in_ms()
             if bootstrap and user_key:
@@ -621,17 +640,14 @@ class EntityEventService(BaseEventService):
                 if not arango_graph_store():
                     # A person's account now holds the node, so the orphan sweep must never take it.
                     user_data["connectorStub"] = False
-                # Set on the existing node too: a service account that is
-                # restored, or recreated under an address the graph already
-                # knows, arrives here rather than below. Left alone when
+                # Set on the existing node too: a redelivered event arrives
+                # here rather than below. Left alone when
                 # absent, so an older producer cannot blank a value a newer
                 # one has already set. Nodes that predate the field are filled
                 # in by the backfill, not from here.
                 if payload.get("kind"):
                     user_data["kind"] = payload["kind"]
-                # Sent by restore, which has just switched the account back on
-                # in the collection that owns the answer. Left alone when
-                # absent, so a producer that says nothing cannot change it.
+                # From the collection that owns the answer. Left alone when absent, so a producer that says nothing cannot change it.
                 if payload.get("isDisabled") is not None:
                     user_data["isDisabled"] = bool(payload["isDisabled"])
             else:
@@ -705,10 +721,14 @@ class EntityEventService(BaseEventService):
             await self._adopt_existing_person(payload["email"], user_key, payload["orgId"])
 
             if existed and payload.get("restored") is True:
+                await self._allow_answers(org_id, payload["userId"])
                 # A restore inside the grace window: what the delete passed to the heir comes back first, so the
                 # user's own default is found below instead of a second one being made.
                 given = await give_back_handover(
                     self.graph_provider, self.app_container.config_service(), org_id, payload["userId"], user_key,
+                    heir_user_id=payload.get("heirUserId"),
+                    returned=returned_collections(payload),
+                    projects_to_follow=payload.get("projectsToFollow") is True,
                 )
                 if given:
                     self.logger.info("Restored user %s: %d item(s) given back by the heir", user_key, given)
@@ -729,6 +749,30 @@ class EntityEventService(BaseEventService):
         except Exception as e:
             error_class.log_failure(self.logger, "entity_event.failed", e, level=logging.WARNING, target_user_id=payload.get("userId"))
             raise
+
+    async def _unless_another_account(self, org_id: str, user_id: str, email: str, key: str) -> str | None:
+        """``key``, the graph user that holds a new account's address, unless it is another account: then None, and the
+        new account gets a node of its own. A removed one gives up the address and keeps everything else for its purge."""
+        users = CollectionNames.USERS.value
+        for _ in range(_ADDRESS_ATTEMPTS):
+            node = await self.graph_provider.get_document(key, users, raise_on_error=True)
+            if not node or node.get("userId") == user_id or not await is_account_node(self.graph_provider, org_id, node):
+                return key
+            if node.get("isActive") is not False:
+                # Its removal or its change of address is still on the way; that event settles the address.
+                self.logger.warning("The address of a new account is still held by another one",
+                                    extra={"target_user_id": user_id, "source_user_id": node.get("userId")})
+                return None
+            if await self.graph_provider.update_node_fields_if_match(
+                key, users, {"email": released_address(str(node["userId"]))}, {"email": node.get("email"), "isActive": False},
+            ):
+                return None
+            # Restored, or given another address, since it was read: who holds this one is asked again.
+            holder = await self.graph_provider.get_user_by_email(email, raise_on_error=True, org_id=org_id)
+            if not holder:
+                return None
+            key = holder.id
+        raise RuntimeError(f"graph user {key} kept changing while its address was given up")
 
     def _schedule_connector_link(self, org_id: str) -> None:
         """Ask the org's running connectors that link users to do so, without holding up the event.
@@ -802,6 +846,7 @@ class EntityEventService(BaseEventService):
                         # The boot resume reads a start time against the claim store's clock.
                         stamps[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = run_start_stamp(connector_id)
                         stamps.update(start_clock_fields(connector_id, stamps[ConnectorStateKeys.LAST_SYNC_STARTED_AT]))
+                        stamps.update(carried_stamp(app, stamps[ConnectorStateKeys.LAST_SYNC_STARTED_AT]))
                     ensure_written(await asyncio.wait_for(self.graph_provider.batch_upsert_nodes(
                         [{"id": connector_id, **stamps}], CollectionNames.APPS.value,
                     ), USER_LINK_MARK_TTL_MS / 4000), "the user-link pass mark")
@@ -828,20 +873,35 @@ class EntityEventService(BaseEventService):
             # raise_on_error: the providers answer None to a failed read too, and
             # "not found" would hide the outage from the classifier.
             org_id = payload["orgId"]
-            existing_user = await self.graph_provider.get_user_by_user_id(
-                payload["userId"], org_id=org_id, raise_on_error=True
-            )
+            for _ in range(_ADDRESS_ATTEMPTS):
+                existing_user = await self.graph_provider.get_user_by_user_id(
+                    payload["userId"], org_id=org_id, raise_on_error=True
+                )
 
-            if not existing_user:
-                self.logger.error(f"User not found with userId: {payload['userId']}")
-                return False
+                if not existing_user:
+                    self.logger.error(f"User not found with userId: {payload['userId']}")
+                    return False
 
-            user_id = existing_user.get("id") or existing_user.get("_key")
+                user_id = existing_user.get("id") or existing_user.get("_key")
+                new_email = payload["email"]
+                # A removed account that gave up its address keeps the one it got: an update from before, delivered late,
+                # must not take the address, and the source accounts at it, back from the account that has it now. Its state is not
+                # asked: the removal itself may still be on its way, and a restore writes the address with the active state.
+                if existing_user.get("email") == released_address(str(payload["userId"])):
+                    new_email = existing_user["email"]
+                # Never in the upsert below: written only while the account is as it was read, and one that gives up its
+                # address meanwhile is read again.
+                if new_email == existing_user.get("email") or await self.graph_provider.update_node_fields_if_match(
+                    user_id, CollectionNames.USERS.value, {"email": new_email},
+                    {field: existing_user.get(field) for field in ("email", "isActive")},
+                ):
+                    break
+            else:
+                raise RuntimeError(f"graph user {user_id} kept changing while its address was written")
             user_data = {
                 "id": user_id,
                 "userId": payload["userId"],
                 "orgId": org_id,
-                "email": payload["email"],
                 "fullName": payload.get("fullName", ""),
                 "firstName": payload.get("firstName", ""),
                 "middleName": payload.get("middleName", ""),
@@ -877,7 +937,6 @@ class EntityEventService(BaseEventService):
                 "firstName",
                 "middleName",
                 "lastName",
-                "email",
             ]
             user_data.update(
                 {
@@ -891,7 +950,6 @@ class EntityEventService(BaseEventService):
             await self.graph_provider.batch_upsert_nodes(
                 [user_data], CollectionNames.USERS.value
             )
-            new_email = payload.get("email")
             if new_email:
                 # the source accounts at an old address are not this user's any more; the ones at this one may be. Run even when the
                 # stored address already matches: a redelivery after a failed move finds it stored, and the move is idempotent.
@@ -912,6 +970,17 @@ class EntityEventService(BaseEventService):
                     {"isActive": None},
                 )
 
+            # Only the event of an account switched off or on carries the field. Switched on again, the connectors stay
+            # off until the person turns them on.
+            if payload.get("isDisabled") is True:
+                await self._stop_running_answers(org_id, payload["userId"])
+                stopped = await disable_personal_connectors(
+                    self.graph_provider, self.app_container.messaging_producer, org_id, payload["userId"],
+                )
+                self.logger.info("Deactivated user %s: %d personal connector(s) turned off", payload["userId"], stopped)
+            elif payload.get("isDisabled") is False:
+                await self._allow_answers(org_id, payload["userId"])
+
             self.logger.info("Updated user %s", payload["userId"])
             return True
 
@@ -921,8 +990,8 @@ class EntityEventService(BaseEventService):
             error_class.log_failure(self.logger, "entity_event.failed", e, level=logging.WARNING, target_user_id=payload.get("userId"))
             raise
 
-    async def _deleted_user_key(self, payload: dict) -> tuple[str | None, str]:
-        """The graph key and address of the user a userDeleted or userPurged event names (key None: no such user)."""
+    async def _deleted_user_key(self, payload: dict) -> str | None:
+        """The graph key of the user a userDeleted or userPurged event names, or None: no such user."""
         org_id = payload["orgId"]
         user_id = payload.get("userId")
         # The user the event names, by its userId first: the address may belong to a user added since (another userId, and
@@ -930,11 +999,11 @@ class EntityEventService(BaseEventService):
         # another org's user or one that carries another userId. raise_on_error: a failed read must not read as "no such user".
         by_user_id = await self.graph_provider.get_user_by_user_id(user_id, org_id=org_id, raise_on_error=True) if user_id else None
         if by_user_id:      # a userId is one account, of one org (as userAdded resolves it)
-            return by_user_id.get("id") or by_user_id.get("_key"), by_user_id.get("email") or payload["email"]
+            return by_user_id.get("id") or by_user_id.get("_key")
         existing_user = await self.graph_provider.get_user_by_email(payload["email"], raise_on_error=True, org_id=org_id)
         if existing_user is not None and user_id and existing_user.user_id not in (None, "", user_id):
             existing_user = None
-        return (existing_user.id if existing_user else None), payload["email"]
+        return existing_user.id if existing_user else None
 
     async def _handle_user_deleted(self, payload: dict) -> bool:
         """Handle user deletion event"""
@@ -942,15 +1011,15 @@ class EntityEventService(BaseEventService):
             self.logger.debug("Processing user deleted event for user %s", payload.get("userId"))
             org_id = payload["orgId"]
             user_id = payload.get("userId")
-            existing_user_id, email = await self._deleted_user_key(payload)
+            existing_user_id = await self._deleted_user_key(payload)
             if not existing_user_id:
                 self.logger.error("No graph user is the deleted user (user %s)", user_id)
                 return False
 
+            # Without the address: it stays as it is stored, also when it is given up while this event is handled.
             user_data = {
                 "id": existing_user_id,
                 "orgId": org_id,
-                "email": email,
                 "isActive": False,
                 "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
             }
@@ -961,6 +1030,8 @@ class EntityEventService(BaseEventService):
             )
             # At once, before any awaited cleanup: until it moves, a scope read before the delete is still served.
             await notify_principals_changed(org_id)
+            if user_id:
+                await self._stop_running_answers(org_id, user_id)
             await self._unlink_source_accounts(existing_user_id)
             await notify_principals_changed(org_id)      # again, for what the unlink changed
             self.logger.info("Soft-deleted graph user %s", existing_user_id)
@@ -1001,6 +1072,26 @@ class EntityEventService(BaseEventService):
             error_class.log_failure(self.logger, "entity_event.failed", e, level=logging.WARNING, target_user_id=payload.get("userId"))
             raise
 
+    async def _stop_running_answers(self, org_id: str, user_id: str) -> None:
+        """The answer a person is waiting for stops with their account. A failure is only logged: the answer ends by
+        itself, and the rest of the deactivation must not wait for it."""
+        try:
+            await stop_user_runs(org_id, user_id)
+        except Exception as e:
+            error_class.log_failure(
+                self.logger, "entity_event.step_failed", e, step="stop_user_runs", target_user_id=user_id,
+            )
+
+    async def _allow_answers(self, org_id: str, user_id: str) -> None:
+        """An account switched on again asks at once: the stop of its deactivation must not end the new answer. A failure
+        is only logged: the stop mark runs out by itself within seconds."""
+        try:
+            await allow_user_runs(org_id, user_id)
+        except Exception as e:
+            error_class.log_failure(
+                self.logger, "entity_event.step_failed", e, step="allow_user_runs", target_user_id=user_id,
+            )
+
     async def _unlink_source_accounts(self, user_key: str) -> None:
         """A deleted user reads nothing through the source accounts it was linked to. The accounts stay (they are the connector's and hold
         its grants): a restore links them again (``_relink_source_accounts``). A failed delete raises, so the event is redelivered."""
@@ -1011,9 +1102,9 @@ class EntityEventService(BaseEventService):
 
     async def _relink_source_accounts(self, org_id: str, email: str, user_key: str | None = None) -> None:
         """Link the user with this address to the source accounts that hold it, in every connector that keeps its accounts in the graph
-        (the same rule as a user sync: one live account per connector, or none). With ``user_key`` (an address change), the connectors
-        the user is linked in now are relinked too, so a link made for its old address goes. A connector with the setting off is not
-        touched."""
+        (the same rule as a user sync: one live account per connector, or none). With ``user_key`` that user is the one linked, whoever
+        else still holds the address, and the connectors it is linked in now are relinked too, so a link made for its old address goes.
+        A connector with the setting off is not touched."""
         from app.connectors.core.base.data_processor.source_accounts import (
             SourceAccountGraph,
             graph_mode_key,
@@ -1035,11 +1126,11 @@ class EntityEventService(BaseEventService):
             if not (isinstance(mode, dict) and mode.get("enabled") is True):
                 continue
             async with self.graph_data_store.transaction() as tx_store:
-                await SourceAccountGraph(connector_id, org_id, self.logger).relink(tx_store, [address])
+                await SourceAccountGraph(connector_id, org_id, self.logger).relink(tx_store, [address], user_key=user_key)
 
     async def _after_user_deactivated(self, payload: dict, user_key: str) -> None:
-        """What a delete or a suspend adds to the deactivation (``reason``; an event without one, from an older sender
-        or for a service account, adds nothing). Suspend: the personal connectors stop. Delete: also the user's
+        """What a delete or a suspend adds to the deactivation (``reason``; an event without one, from an older sender,
+        adds nothing). Suspend: the personal connectors stop. Delete: also the user's
         per-user connections to the org's connectors go, and what they own passes to the heir. Each step can run
         again, and a failure raises so the event is redelivered."""
         reason = payload.get("reason")
@@ -1064,25 +1155,50 @@ class EntityEventService(BaseEventService):
 
             async def record(items: list[dict]) -> None:
                 await record_handover(
-                    config_service, org_id, user_id, heir_user_id=heir, heir_key=heir_key, items=items,
+                    self.graph_provider, config_service, org_id, user_id, heir_user_id=heir, heir_key=heir_key, items=items,
                 )
 
             # The admin chose to delete their data: only what someone else reaches moves now; the purge deletes the
             # rest (skills included), so a restore inside the grace window still finds it all.
             delete_data = payload.get("deleteData") is True
-            moved = await transfer_user_ownership(
-                self.graph_provider, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir,
-                record=record if heir_key else None, only_shared=delete_data,
+            owners = project_owners(payload)
+            await follow_projects(self.graph_provider, config_service, org_id, user_id, user_key, owners)
+            user = await self.graph_provider.get_document(user_key, CollectionNames.USERS.value, raise_on_error=True)
+            is_service = (user or {}).get("kind") == "service"
+            transfer = partial(
+                transfer_user_ownership, self.graph_provider, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir,
+                record=record if heir_key else None, only_shared=delete_data, project_owners=owners,
             )
-            skills, reassigned = (0, 0) if delete_data else await transfer_skill_author(
-                self.graph_provider, org_id, [user_key, user_id], moved.heir_key, record=record,
-            )
-            self.logger.info(
-                "Deleted user %s: passed to %s: %d knowledge base(s), %d agent(s) (%d switched off), %d template(s), "
-                "%d skill(s); %d shared skill(s) passed to the org",
-                user_key, moved.heir_key, moved.kbs, moved.agents, moved.deactivated_agents, moved.templates,
-                skills, reassigned,
-            )
+            passed_on = True
+            try:
+                moved = await transfer()
+            except HeirNotActiveError:
+                # Another delivery would find the same. An heir who is only switched off has the person's projects, and
+                # their files belong with them; a removed one has passed them on, so the files wait. What else the person
+                # owned stays theirs: a restore finds it, and the purge, which chooses an heir again, moves it. A service
+                # account never comes back, so nothing waits for it.
+                moved = await transfer(also_to_inactive="everything" if is_service else "project files")
+                passed_on = is_service
+                self.logger.warning(
+                    "Deleted user %s: the heir is removed or switched off: %s passed on", user_key,
+                    "everything" if is_service else f"only {moved.kbs} project collection(s)",
+                )
+            if passed_on:
+                skills, reassigned = (0, 0) if delete_data else await transfer_skill_author(
+                    self.graph_provider, org_id, [user_key, user_id], moved.heir_key, record=record,
+                )
+                self.logger.info(
+                    "Deleted user %s: passed to %s: %d knowledge base(s), %d agent(s) (%d switched off), %d template(s), "
+                    "%d skill(s), %d team(s); %d shared skill(s) passed to the org",
+                    user_key, moved.heir_key, moved.kbs, moved.agents, moved.deactivated_agents, moved.templates,
+                    skills, moved.teams, reassigned,
+                )
+            # A person comes back with what was shared with them. A service account never does: the next one of its name
+            # is another account, so nothing stays shared with this one.
+            if is_service:
+                async with self.graph_data_store.transaction() as tx_store:
+                    await tx_store.delete_edges_from(user_key, CollectionNames.USERS.value, CollectionNames.PERMISSION.value)
+                await notify_principals_changed(org_id)
 
     async def _handle_user_purged(self, payload: dict) -> bool:
         """The purge of a deleted user (Node's ``userPurge`` janitor task). The answer goes to the key-value store,
@@ -1090,7 +1206,7 @@ class EntityEventService(BaseEventService):
         from app.modules.transformers.blob_storage import BlobStorage
 
         org_id, user_id = payload["orgId"], payload["userId"]
-        user_key, _ = await self._deleted_user_key(payload)
+        user_key = await self._deleted_user_key(payload)
         config_service = self.app_container.config_service()
 
         async def erase_user_kv() -> None:
@@ -1115,6 +1231,10 @@ class EntityEventService(BaseEventService):
             connector_deletes=[str(c) for c in payload.get("connectorDeletes") or [] if c],
             delete_data=payload.get("deleteData") is True,
             requested_at=_request_time(payload.get("requestedAt")),
+            project_owners=project_owners(payload),
+            passed_on_chats=(
+                [str(c) for c in payload["passedOnChats"]] if isinstance(payload.get("passedOnChats"), list) else None
+            ),
         )
         if result["state"] == "done":
             await notify_principals_changed(org_id)
@@ -1245,6 +1365,7 @@ class EntityEventService(BaseEventService):
                             "scope": scope,
                             "fullSync": full_sync,
                             "syncedBy": synced_by,
+                            "trigger": "enable",
                         },
                     )
 
@@ -1422,7 +1543,7 @@ class EntityEventService(BaseEventService):
             if mode:
                 self.logger.info("Adopted existing person for user %s (%s)", user_key, mode)
         except Exception as e:
-            self.logger.error("Failed to adopt existing person for user %s: %s", user_key, e, exc_info=True)
+            self.logger.error("Failed to adopt existing person for user %s: %s", user_key, error_text(e), exc_info=True)
 
     async def _start_requeue_of_parked_records(self, connector_id: str) -> None:
         """Queue again, in the background, what was parked while the connector was off.
@@ -1658,7 +1779,7 @@ class EntityEventService(BaseEventService):
             self.logger.info(f"Added user {user_key} to 'All' team for org {org_id}")
         except Exception as e:
             self.logger.error(
-                f"Failed to add user {user_key} to 'All' team for org {org_id}: {str(e)}",
+                f"Failed to add user {user_key} to 'All' team for org {org_id}: {error_text(e)}",
                 exc_info=True
             )
 

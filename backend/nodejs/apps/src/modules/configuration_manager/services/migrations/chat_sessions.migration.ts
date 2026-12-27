@@ -179,7 +179,7 @@ async function followLegacyRedaction(
       row,
       (now) => now.sourcesRead === undefined,
       requested.size > 0
-        ? (now) => rowWithoutRecords(now, gone, true)
+        ? (now) => rowWithoutRecords(now, gone, false)
         : undefined,
     );
 }
@@ -399,7 +399,7 @@ export class ChatSessionsMigration {
     }
 
     this.logger.info(
-      `✅ Chat sessions migration for ${spec.legacyLabel} complete`,
+      `Chat sessions migration for ${spec.legacyLabel} complete`,
       {
         sessionsMigrated,
         messagesMigrated,

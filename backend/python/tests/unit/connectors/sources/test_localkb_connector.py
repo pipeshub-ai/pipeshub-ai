@@ -167,7 +167,7 @@ class TestKnowledgeBaseConnector:
         connector = _make_connector()
         records = [_make_record()]
         await connector.reindex_records(records)
-        connector.logger.info.assert_called()
+        connector.logger.debug.assert_called()
         connector.data_entities_processor.reindex_existing_records.assert_awaited_once_with(records)
 
     @pytest.mark.asyncio

@@ -15,6 +15,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "CODE_CONNECTOR_TYPES",
+    "CODE_GROUP_SUFFIX",
     "NORMALIZED_CODE_TYPES",
     "agent_knowledge_has_code_connector",
     "connector_instances_have_code",
@@ -46,6 +48,12 @@ CODE_CONNECTOR_TYPES = frozenset({
     # A repository pushed by a client and mirrored on the server (connectors/sources/local_repo/)
     Connectors.LOCAL_REPO.value,
 })
+
+
+# Every git connector files code under `<repo id>-code-repository`
+# (github_teams/projects.py, gitlab/projects.py); the plain GitHub and
+# GitLab Personal connectors reuse those syncs.
+CODE_GROUP_SUFFIX = "-code-repository"
 
 
 def normalize_connector_type(value: object) -> str:
@@ -131,7 +139,7 @@ async def has_code_connector_configured(
             )
         )
     except Exception as exc:
-        logger.warning("Code connector check failed: %s", exc)
+        logger.warning("Code connector check failed: %s", error_text(exc))
         return False
 
 

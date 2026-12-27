@@ -57,7 +57,10 @@ import type { MemoryService } from '../application/memory-service';
 import type { RunWatchRegistry } from '../application/run-end-notices';
 import { RunActivityController } from './activity-controller';
 import { RunFollowupsController } from './followups-controller';
-import { requireIdentifiedCaller } from './request-identity';
+import {
+  requireIdentifiedCaller,
+  requireUnlimitedKnowledge,
+} from './request-identity';
 import { RunFollowupsService } from '../application/run-followups-service';
 import { AgentHarnessSessionController } from './session-controller';
 import {
@@ -208,7 +211,8 @@ export const SESSION_AUTH_FAILURES_PER_MINUTE = 120;
 /**
  * Every session route authenticates first, so an address whose tokens keep
  * being refused (guessing one) is slowed here, beside the app-wide limit. A
- * signed-in person is never counted, whatever the route answers them.
+ * signed-in person is never counted, whatever the route answers them, nor
+ * refused for the bad tokens someone else sends from the same address.
  */
 export function sessionAuthFailureRateLimit(
   container: Container,
@@ -222,6 +226,7 @@ export function sessionAuthFailureRateLimit(
     maxRequestsPerMinute: SESSION_AUTH_FAILURES_PER_MINUTE,
     message: 'Too many failed sign-ins. Please wait a moment and try again.',
     countOnlyFailures: true,
+    countVerifiedCaller: true,
     isFailure: (_req, res) => res.statusCode === 401,
   });
 }
@@ -356,6 +361,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     ValidationMiddleware.validate(
       isAgent ? getSessionRunSchema : getChatSessionRunSchema,
       { stripUnknown: true },
@@ -366,6 +372,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/resolved`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     ValidationMiddleware.validate(
       isAgent ? getSessionRunSchema : getChatSessionRunSchema,
       { stripUnknown: true },
@@ -385,6 +392,7 @@ function createHarnessSessionRouter(
       `${sessionPath}/runs/:runId/stream`,
       auth.authenticate,
       requireScopes(readScope),
+      requireUnlimitedKnowledge,
       ValidationMiddleware.validate(
         isAgent ? streamSessionRunSchema : streamChatSessionRunSchema,
         { stripUnknown: true },
@@ -407,6 +415,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/resume`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireUnlimitedKnowledge,
     requireIdentifiedCaller,
     ValidationMiddleware.validate(
       isAgent ? controlSessionRunSchema : controlChatSessionRunSchema,
@@ -419,6 +428,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/timeline`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     ValidationMiddleware.validate(runParams, { stripUnknown: true }),
     controller.timeline,
   );
@@ -426,6 +436,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/cost`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     ValidationMiddleware.validate(runParams, { stripUnknown: true }),
     controller.cost,
   );
@@ -438,6 +449,7 @@ function createHarnessSessionRouter(
       `${sessionPath}/runs/:runId/activity`,
       auth.authenticate,
       requireScopes(readScope),
+      requireUnlimitedKnowledge,
       ValidationMiddleware.validate(runParams, { stripUnknown: true }),
       activity.stream,
     );
@@ -445,6 +457,7 @@ function createHarnessSessionRouter(
       `${sessionPath}/runs/:runId/commands/:commandId/log`,
       auth.authenticate,
       requireScopes(readScope),
+      requireUnlimitedKnowledge,
       ValidationMiddleware.validate(
         isAgent ? commandLogSchema : chatCommandLogSchema,
         { stripUnknown: true },
@@ -455,6 +468,7 @@ function createHarnessSessionRouter(
       `${sessionPath}/runs/:runId/steps/:toolCallId`,
       auth.authenticate,
       requireScopes(readScope),
+      requireUnlimitedKnowledge,
       ValidationMiddleware.validate(
         isAgent ? activityStepSchema : chatActivityStepSchema,
         { stripUnknown: true },
@@ -471,6 +485,7 @@ function createHarnessSessionRouter(
       `${sessionPath}/runs/:runId/followups`,
       auth.authenticate,
       requireScopes(readScope),
+      requireUnlimitedKnowledge,
       ValidationMiddleware.validate(
         isAgent ? runFollowupsSchema : chatRunFollowupsSchema,
         { stripUnknown: true },
@@ -488,6 +503,7 @@ function createHarnessSessionRouter(
       `${sessionPath}/runs/:runId/memories`,
       auth.authenticate,
       requireScopes(readScope),
+      requireUnlimitedKnowledge,
       ValidationMiddleware.validate(
         isAgent ? runMemoriesSchema : chatRunMemoriesSchema,
         { stripUnknown: true },
@@ -499,6 +515,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/usage`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     ValidationMiddleware.validate(
       isAgent ? sessionUsageSchema : chatSessionUsageSchema,
       { stripUnknown: true },
@@ -520,6 +537,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/interactions/authority`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     ValidationMiddleware.validate(runParams, { stripUnknown: true }),
     controller.authority,
   );
@@ -527,6 +545,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/workspace/versions`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     ValidationMiddleware.validate(
       isAgent
         ? listSessionWorkspaceVersionsSchema
@@ -539,6 +558,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/workspace/diff`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     ValidationMiddleware.validate(
       isAgent ? sessionWorkspaceDiffSchema : chatSessionWorkspaceDiffSchema,
       { stripUnknown: true },
@@ -549,6 +569,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/workspace/files`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     controller.requireOwner,
     ValidationMiddleware.validate(
       isAgent ? sessionWorkspaceFilesSchema : chatSessionWorkspaceFilesSchema,
@@ -573,6 +594,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/workspace/file`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     controller.requireOwner,
     ValidationMiddleware.validate(
       isAgent ? sessionWorkspaceFileSchema : chatSessionWorkspaceFileSchema,
@@ -584,6 +606,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/workspace/archive`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     controller.requireOwner,
     ValidationMiddleware.validate(
       isAgent
@@ -622,6 +645,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/repository`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     controller.requireOwner,
     ValidationMiddleware.validate(
       isAgent ? sessionSandboxSchema : chatSessionSandboxSchema,
@@ -633,6 +657,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/repository`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireUnlimitedKnowledge,
     controller.requireOwner,
     ValidationMiddleware.validate(
       isAgent ? putSessionRepositorySchema : putChatSessionRepositorySchema,
@@ -644,6 +669,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/repository`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireUnlimitedKnowledge,
     controller.requireOwner,
     ValidationMiddleware.validate(
       isAgent ? sessionSandboxSchema : chatSessionSandboxSchema,
@@ -655,6 +681,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/sandbox`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     controller.requireOwner,
     ValidationMiddleware.validate(
       isAgent ? sessionSandboxSchema : chatSessionSandboxSchema,
@@ -689,6 +716,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/interactions/:interactionId/decision`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireUnlimitedKnowledge,
     requireIdentifiedCaller,
     ValidationMiddleware.validate(
       isAgent
@@ -702,6 +730,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/interactions/decisions`,
     auth.authenticate,
     requireScopes(executeScope),
+    requireUnlimitedKnowledge,
     requireIdentifiedCaller,
     ValidationMiddleware.validate(
       isAgent
@@ -718,6 +747,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/brief`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     ValidationMiddleware.validate(runParams, { stripUnknown: true }),
     background.brief,
   );
@@ -726,6 +756,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/brief/history`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     ValidationMiddleware.validate(runParams, { stripUnknown: true }),
     background.briefHistory,
   );
@@ -733,6 +764,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/runs/:runId/jobs`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     ValidationMiddleware.validate(runParams, { stripUnknown: true }),
     background.requestJobs,
   );
@@ -749,6 +781,7 @@ function createHarnessSessionRouter(
     `${sessionPath}/grants`,
     auth.authenticate,
     requireScopes(readScope),
+    requireUnlimitedKnowledge,
     ValidationMiddleware.validate(
       isAgent ? sessionGrantsSchema : chatSessionGrantsSchema,
       { stripUnknown: true },

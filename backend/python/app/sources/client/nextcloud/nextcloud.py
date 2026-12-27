@@ -21,6 +21,7 @@ from app.sources.client.http.http_resilient_transport import ResilientHTTPTransp
 from app.sources.client.iclient import IClient
 from app.sources.client.resilience import ResiliencePolicy
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 from app.utils.url_fetcher import (
     PRIVATE_ADDRESS_SWITCH_ENV,
     FetchError,
@@ -78,7 +79,7 @@ def check_nextcloud_base_url(base_url: str, *, public_only: bool = False) -> str
 
 def nextcloud_address_rule(*, public_only: bool = False) -> str:
     if public_only:
-        return "it must be a public address; a private network address needs a team connector set up by an admin"
+        return "it must be a public address this server can reach; a private network address is not supported"
     rule = "it must not point to this server (loopback), a link-local or a cloud metadata address"
     if private_addresses_blocked():
         rule += f", or a private network address ({PRIVATE_ADDRESS_SWITCH_ENV} is on)"
@@ -317,7 +318,7 @@ class NextcloudClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Nextcloud client from services: {str(e)}")
+            logger.error(f"Failed to build Nextcloud client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -329,5 +330,5 @@ class NextcloudClient(IClient):
         except SecretUnavailable:
             raise
         except Exception as e:
-            logger.error(f"Failed to get Nextcloud connector config: {e}")
+            logger.error(f"Failed to get Nextcloud connector config: {error_text(e)}")
             return {}

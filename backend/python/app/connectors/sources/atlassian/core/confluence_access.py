@@ -244,7 +244,7 @@ async def inherit_page_access(processor: DataSourceEntitiesProcessor, record: Re
     """Replace a stored file's or comment's own grants with its page's access, through inheritance."""
     record.inherit_permissions = True
     record.rewrite_permissions = True
-    await processor.on_updated_record_permissions(record, [])
+    await processor.on_updated_record_permissions(record, [], read_at_source=False)
 
 
 async def apply_page_access_to_dependents(

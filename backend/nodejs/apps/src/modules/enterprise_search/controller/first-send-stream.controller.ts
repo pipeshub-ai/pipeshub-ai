@@ -34,9 +34,11 @@ import {
 import { AGUI_PROTOCOL, AGUIEventType, frameAGUI } from '../utils/agui';
 import { startAIStream } from '../utils/ai-stream';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { userFacingChatError } from '../utils/chat-error-messages';
 import { emitTurnStarted } from '../utils/compare-turn';
 import { createFirstTurn } from '../utils/first-turn';
+import { requireUsableAgent } from '../utils/agent-turn-access';
 import {
   aiRequestBody,
   FollowUpBody,
@@ -60,9 +62,11 @@ import {
 import {
   conversationForViewer,
   extractModelInfo,
+  aliveDuring,
   keepRunAlive,
   streamFrameOf,
 } from '../utils/utils';
+import { liveSourcesFor } from '../utils/own-answers';
 import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
 
@@ -100,6 +104,14 @@ export const firstSendStream = (
       kind === 'agent'
         ? { kind: 'agent', agentKey: agentKey as string }
         : { kind: 'assistant' };
+    // Before anything is stored: an agent the caller cannot run gets no conversation.
+    await requireUsableAgent(
+      req,
+      target,
+      { userId: String(userId), orgId: String(orgId) },
+      appConfig,
+      deps.agentAccess,
+    );
 
     // The heartbeat and the client's close can fire before the pump exists, so they reach it through this holder.
     const live: { pump?: TurnStreamPump; lost: boolean } = { lost: false };
@@ -211,6 +223,15 @@ export const firstSendStream = (
         extension: turns.streamFor(req, deps),
         question: turn.userRow,
         frame: streamFrameOf(req),
+        liveSources: liveSourcesFor(
+          appConfig,
+          viewerOf(
+            userId,
+            orgId,
+            'user' in req ? connectionLimitOf(req.user) : undefined,
+          ),
+          String(conversation._id),
+        ),
         // Provenance (Author, Last modified by) is never stored, so the first answer's citations get the caller's as a
         // fetch and a follow-up's final frame give them.
         finalView: (saved, answerId) =>
@@ -245,7 +266,13 @@ export const firstSendStream = (
           isNewConversation: true,
           extraPayload: turns.aiPayloadFields(conversation),
           project: link.project,
+          inProject: link.projectId != null,
           guestAgent: responder.respondingAgentKey !== undefined,
+          measurementFrames:
+            body.includeRetrievalContext === true &&
+            (await mayReceiveMeasurementFrames(
+              'user' in req ? req.user : undefined,
+            )),
         },
       );
       if (link.projectId) {
@@ -269,8 +296,8 @@ export const firstSendStream = (
       };
 
       // Opening failed: no stream will ever close the detached cap, so it is ended here (a scheduled turn's).
-      const stream = await streamRun
-        .open(() =>
+      const stream = await aliveDuring(
+        streamRun.open(() =>
           startAIStream(
             aiCommandOptions,
             responder.target.kind === 'agent'
@@ -278,11 +305,14 @@ export const firstSendStream = (
               : 'Chat Stream',
             upstreamAbort.signal,
           ),
-        )
-        .catch((error: unknown) => {
-          upstreamAbort.dispose();
-          throw error;
-        });
+        ),
+        conversation._id,
+        undefined,
+        gate.lease,
+      ).catch((error: unknown) => {
+        upstreamAbort.dispose();
+        throw error;
+      });
       if (!stream) {
         upstreamAbort.dispose();
         // The lost-lease or abandon path already ended the turn.

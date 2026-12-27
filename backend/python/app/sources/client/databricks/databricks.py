@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -149,7 +150,7 @@ class DatabricksSDKClient:
                     api_client.close()
             except Exception as e:
                 logger.warning(
-                    f"Failed to close Databricks client gracefully: {e}"
+                    f"Failed to close Databricks client gracefully: {error_text(e)}"
                 )
             finally:
                 self._workspace_client = None
@@ -485,13 +486,13 @@ class DatabricksClient(IClient):
             return cls(client=sdk_client)
 
         except ValidationError as e:
-            logger.error(f"Invalid Databricks connector configuration: {e}")
+            logger.error(f"Invalid Databricks connector configuration: {error_text(e)}")
             raise ValueError(
                 "Invalid Databricks connector configuration"
             ) from e
         except Exception as e:
             logger.error(
-                f"Failed to build Databricks client from services: {str(e)}"
+                f"Failed to build Databricks client from services: {error_text(e)}"
             )
             raise
 
@@ -533,7 +534,7 @@ class DatabricksClient(IClient):
                 )
             return config
         except Exception as e:
-            logger.error(f"Failed to get Databricks connector config: {e}")
+            logger.error(f"Failed to get Databricks connector config: {error_text(e)}")
             raise ValueError(
                 f"Failed to get Databricks connector configuration{instance_msg}"
             ) from e

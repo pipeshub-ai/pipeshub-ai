@@ -27,16 +27,18 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.modules.indexing import replay_set
+from app.modules.indexing.parse_now_marker import store_only_active
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.connector_off import ConnectorOffResult
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
-from app.utils.user_errors import CONNECTOR_OFF
+from app.utils.user_errors import CONNECTOR_OFF, INDEXING_STOPPED
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from logging import Logger
 
+    from app.models.entities import Record
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.services.messaging.config import StreamMessage
 
@@ -76,6 +78,10 @@ class RecordHeldForDelete(RequeueWithoutAttempt):
 
     counts_toward_backstop = False
     pauses_consumer = False
+
+
+class RecordOnHold(RecordHeldForDelete):
+    """The record's organisation or connector is on hold (``services/messaging/work_hold.py``): handed back the same way."""
 
 
 # How long a same-bytes update whose skip could not finish waits before it is delivered again.
@@ -194,6 +200,16 @@ def already_indexed(event_type: str, payload: Mapping[str, Any], record: Mapping
     return event_type == EventTypes.UPDATE_RECORD.value and revision_indexed(payload, record)
 
 
+def indexing_stopped(payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """The event was queued before its record was stopped by hand, whatever kind of index event it is. A reindex asked
+    for later never looks like this: every one sets the record NOT_STARTED before it publishes."""
+    return (
+        record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value
+        and record.get("reason") == INDEXING_STOPPED
+        and not payload.get("vectorDbOnly")
+    )
+
+
 def auto_indexing_turned_off(
     event_type: str, payload: Mapping[str, Any], record: Mapping[str, Any], *, held_for_manual: bool = False,
 ) -> bool:
@@ -309,6 +325,8 @@ def read_time_outcome(
     """
     if not connector_gated_event(event_type, payload):
         return ReadTimeOutcome.PASS
+    if payload.get("parseNow") is True:      # the handler also writes the outcome a parse-now reader waits for
+        return ReadTimeOutcome.PASS
     if record is None:
         # The handler acknowledges a missing record either way; settling it
         # here is kept to removed connectors, whose records are deleted with
@@ -319,6 +337,8 @@ def read_time_outcome(
     if not is_live_record(record):
         return ReadTimeOutcome.SETTLE
     if clears_embeddings_first(event_type, payload) or already_indexed(event_type, payload, record):
+        return ReadTimeOutcome.PASS
+    if indexing_stopped(payload, record):     # the handler keeps its reason; CONNECTOR_OFF would have it indexed at the turn-on
         return ReadTimeOutcome.PASS
     connector_id = gating_connector_id(record)
     if connector_id is None:
@@ -527,9 +547,9 @@ class GraphConnectorOffFilter:
         hold the status the batch read saw, in one conditional statement.
 
         The filter does not hold the record's lease, so a record another
-        delivery has moved on since (IN_PROGRESS, COMPLETED) is left exactly as
-        that delivery left it. Returns the ids written; any other id goes
-        through the normal path.
+        delivery has moved on since (IN_PROGRESS, COMPLETED), or that was moved
+        to another connector, is left exactly as that write left it. Returns the
+        ids written; any other id goes through the normal path.
         """
         if not record_ids:
             return set()
@@ -537,7 +557,8 @@ class GraphConnectorOffFilter:
             (
                 record_id,
                 connector_off_updates(records[record_id]),
-                {"indexingStatus": records[record_id]["indexingStatus"]},
+                # the connector the batch judged, too: a record moved to another connector is that one's to settle
+                {field: records[record_id].get(field) for field in ("indexingStatus", "connectorId", "origin")},
             )
             for record_id in sorted(record_ids)
         ]
@@ -618,9 +639,43 @@ class GraphConnectorOffFilter:
 _run_revision: ContextVar[tuple[str, str | None] | None] = ContextVar("indexed_revision_run", default=None)
 
 
+# The checksum of the bytes a run indexes, for the write that ends it. Filled in by the duplicate check, so it is a holder: what a
+# task the run started puts in it is seen by the run.
+_run_checksum: ContextVar[dict[str, str | None] | None] = ContextVar("indexed_checksum_run", default=None)
+
+
 def begin_run_revision(record: Mapping[str, Any]) -> None:
     record_id = record.get("_key") or record.get("id")
     _run_revision.set((str(record_id), record.get("externalRevisionId")) if record_id else None)
+    _run_checksum.set({})
+
+
+def note_run_checksum(record_id: str | None, md5_checksum: str | None) -> None:
+    """The checksum the run's own bytes have (None: they hold nothing to compare)."""
+    holder = _run_checksum.get()
+    if holder is not None and record_id:
+        holder[record_id] = md5_checksum
+
+
+def stamp_run_checksum(record: Record) -> None:
+    """For the write of the stored copy: give the record this run stores the checksum of the bytes it indexed, when it hashed them.
+
+    The record is read from the graph after the hashing, so a save made in between leaves newer content's checksum on it."""
+    holder = _run_checksum.get()
+    if holder is not None and record.id in holder:
+        record.md5_hash = holder[record.id]
+
+
+def indexed_checksum_fields(record_id: str) -> dict[str, str | None]:
+    """The field the write that ends a run stores beside COMPLETED or EMPTY, when this run hashed its bytes; nothing otherwise.
+
+    A save made while the run worked stores the checksum of newer content. Left beside this run's result it would say that
+    the result is of that content, and the copies waiting for that content would be given it. The save's own event indexes
+    the newer content and stores its checksum again."""
+    holder = _run_checksum.get()
+    if holder is None or record_id not in holder or store_only_active():
+        return {}
+    return {"md5Checksum": holder[record_id]}
 
 
 def indexed_revision_fields(record_id: str) -> dict[str, Any]:

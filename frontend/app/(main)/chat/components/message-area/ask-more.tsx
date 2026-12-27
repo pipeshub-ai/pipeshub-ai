@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { Flex, Box, Text, IconButton } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { pressable } from '@/app/components/ui/pressable';
 import { ChatStarIcon } from '@/app/components/ui/chat-star-icon';
 
 /** The beat between one conversation entrance and the next in a list. */
@@ -52,7 +53,7 @@ export function AskMore({ questions, onQuestionClick }: AskMoreProps) {
             key={index}
             align="center"
             justify="between"
-            onClick={() => onQuestionClick(question)}
+            {...pressable(() => onQuestionClick(question))}
             onMouseEnter={() => setHoveredIndex(index)}
             onMouseLeave={() => setHoveredIndex(null)}
             className="conversation-fade-in"
@@ -80,6 +81,8 @@ export function AskMore({ questions, onQuestionClick }: AskMoreProps) {
 
             {/* Assistant icon */}
             <IconButton
+              asChild
+              aria-hidden
               size="1"
               variant="soft"
               style={{
@@ -89,10 +92,12 @@ export function AskMore({ questions, onQuestionClick }: AskMoreProps) {
                 flexShrink: 0,
               }}
             >
-              <ChatStarIcon
-                size={16}
-                color="var(--text-secondary)"
-              />
+              <span>
+                <ChatStarIcon
+                  size={16}
+                  color="var(--text-secondary)"
+                />
+              </span>
             </IconButton>
           </Flex>
         ))}

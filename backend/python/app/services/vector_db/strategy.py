@@ -27,7 +27,11 @@ from enum import Enum
 from typing import Any, ClassVar
 
 from app.services.vector_db.collection_manifest import ManagedCollection
-from app.services.vector_db.collections import CollectionType, sanitize_collection_name
+from app.services.vector_db.collections import (
+    FIXED_NAME_TYPES,
+    CollectionType,
+    sanitize_collection_name,
+)
 
 
 class DeleteAction(Enum):
@@ -170,6 +174,13 @@ class CollectionStrategy(ABC):
     def strategy_name(self) -> str:
         """Persist-safe identifier, e.g. 'single', 'per_connector_type'."""
 
+    def fixed_collection_name(self, collection_type: CollectionType) -> str:
+        """The one collection of a type in ``FIXED_NAME_TYPES``, for writes and reads alike: the type's own name.
+
+        Not resolved from a context: such a type has none of the axes a records strategy names by.
+        """
+        return collection_type.value
+
     @property
     def required_axes(self) -> frozenset[ContextAxis]:
         """Context fields ``resolve_write_collection`` actually reads.
@@ -233,6 +244,8 @@ def resolve_write_collection_name(
     answers matching, so two spellings of this sequence is one bug away from
     silently dropping a record's vectors.
     """
+    if ctx.collection_type in FIXED_NAME_TYPES:
+        return sanitize_collection_name(strategy.fixed_collection_name(ctx.collection_type))
     missing = sorted(
         axis.value
         for axis in strategy.required_axes

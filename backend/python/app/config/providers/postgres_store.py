@@ -23,6 +23,7 @@ from app.config.key_value_store import (
 )
 from app.core.db import notify
 from app.services.pg_runtime import KV_CHANNEL, PgListener, RuntimeDb, listen_dsn
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 logger = create_logger("postgres_store")
@@ -51,6 +52,8 @@ UPDATE platform.kv_entries SET value = $2, updated_at = now(),
 WHERE key = $1 AND (expires_at IS NULL OR expires_at > now()) RETURNING true"""
 _GET = """/* pipeshub:kv.get */
 SELECT value FROM platform.kv_entries WHERE key = $1 AND (expires_at IS NULL OR expires_at > now())"""
+_GET_MANY = """/* pipeshub:kv.get_many */
+SELECT key, value FROM platform.kv_entries WHERE key = ANY($1::text[]) AND (expires_at IS NULL OR expires_at > now())"""
 _GET_RAW = """/* pipeshub:kv.getraw */
 SELECT value FROM platform.kv_entries WHERE key = $1 AND (expires_at IS NULL OR expires_at > now())"""
 # Swap only while the stored bytes still equal $2. expires_at is left alone, as Redis KEEPTTL does.
@@ -127,7 +130,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
                     is True
                 )
         except Exception as e:
-            logger.error("PostgreSQL KV health check failed: %s", e)
+            logger.error("PostgreSQL KV health check failed: %s", error_text(e))
             return False
 
     async def wait_for_connection(self, timeout: float = 60.0) -> bool:
@@ -150,7 +153,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
                 async with db.runtime_uow(write=True) as tx:
                     await tx.execute(_PURGE)
             except Exception as e:
-                logger.warning("PostgreSQL KV expired-row purge failed: %s", e)
+                logger.warning("PostgreSQL KV expired-row purge failed: %s", error_text(e))
         return res
 
     async def create_key(
@@ -200,6 +203,32 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
             if raise_on_error:
                 raise StoredValueUnreadable("Failed to get key: stored value could not be decoded") from e
             return None
+
+    async def get_keys(self, keys: list[str]) -> dict[str, T | None]:
+        """One read per org binding (``kv_key_binds_org``) for all of ``keys``."""
+        found: dict[str, T | None] = dict.fromkeys(keys)
+        by_binding: dict[bool, list[str]] = {}
+        for key in found:
+            by_binding.setdefault(edition.kv_key_binds_org(key), []).append(key)
+        rows = []
+        try:
+            db = await self._rt.db()
+            for group in by_binding.values():
+                rows += await self._get_many(db, group[0], group)
+        except Exception as e:
+            raise ConnectionError(f"Failed to get keys: {e}") from e
+        for row in rows:
+            try:
+                found[row["key"]] = self.deserializer(bytes(row["value"]))
+            except json.JSONDecodeError:
+                found[row["key"]] = None
+        return found
+
+    @staticmethod
+    async def _get_many(db: Any, key: str, group: list[str]) -> list[Any]:  # noqa: ANN401
+        """The rows of ``group``, read on the org binding of ``key``, which every key of the group shares."""
+        async with db.runtime_uow(org=edition.kv_key_binds_org(key)) as tx:
+            return await tx.fetch(_GET_MANY, group)
 
     async def get_raw(self, key: str) -> bytes | None:
         try:
@@ -293,7 +322,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
             try:
                 callback(value)
             except Exception as e:
-                logger.error("Error in watcher callback: %s", e)
+                logger.error("Error in watcher callback: %s", error_text(e))
 
     async def watch_key(
         self,
@@ -342,7 +371,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
             async with db.runtime_uow(write=True) as tx:
                 await notify(tx, KV_CHANNEL, payload)
         except Exception as e:
-            logger.error("Failed to publish change for %s: %s", key, e)
+            logger.error("Failed to publish change for %s: %s", key, error_text(e))
 
     async def unsubscribe_changes(self, handle: Any) -> None:  # noqa: ANN401
         lst = self._listeners.pop(id(handle), None)

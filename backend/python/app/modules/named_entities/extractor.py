@@ -23,7 +23,10 @@ from app.modules.named_entities.domain.models import (
 from app.modules.named_entities.guardrails import apply_caps
 from app.modules.named_entities.merge import mentions_to_entities, resolve_overlaps
 from app.modules.named_entities.normalizers import normalize_value
-from app.modules.named_entities.normalizers.dates import NormalizationContext
+from app.modules.named_entities.normalizers.dates import (
+    NormalizationContext,
+    writes_day_first,
+)
 from app.modules.named_entities.recognizers.pattern import PatternRecognizer
 from app.modules.named_entities.recognizers.values import ValueCandidateRecognizer
 from app.modules.named_entities.strategies.agentic import AgenticExtractionStrategy
@@ -118,7 +121,11 @@ class NamedEntityExtractor:
         units, chars_truncated = _cap_units(text_units_from_blocks(request.blocks))
         enabled = request.enabled if request.enabled is not None else default_enabled_kinds()
         budgets = request.budgets or NamedEntityBudgets()
-        norm = NormalizationContext(reference_time_ms=request.reference_time_ms, tz=request.tz or "UTC")
+        norm = NormalizationContext(
+            reference_time_ms=request.reference_time_ms,
+            tz=request.tz or "UTC",
+            day_first=await asyncio.to_thread(writes_day_first, [unit.text for unit in units]),
+        )
         if not units:
             return NamedEntityExtraction(
                 strategy="deterministic",
@@ -227,7 +234,10 @@ async def indexing_llm(
     configuration = (config or {}).get("configuration") or {}
     model = str(configuration.get("model") or (config or {}).get("modelKey") or "indexing")
     # The transport records a refused cache parameter under this same name.
-    cache = family_cache_strategy(llm, family=PROMPT_FAMILY, org_id=org_id, shard_key=shard_key, model_name=model)
+    # tail: each turn of the agent over one record reads the previous turn's request back from the cache.
+    cache = family_cache_strategy(
+        llm, family=PROMPT_FAMILY, org_id=org_id, shard_key=shard_key, model_name=model, tail=True,
+    )
     transport = LangChainTransport(llm, model_name=model, cache_strategy=cache)
     return llm, SlottedTransport(transport), provider, model
 

@@ -400,6 +400,60 @@ class TestDeltaCheckpoints:
         link = stored_link(checkpoints)
         assert link.get("deltaLink") == delta_url("d1") or link.get("nextLink") == delta_url("p2")
 
+    async def test_a_resumed_full_listing_still_removes_what_was_deleted_at_the_source(
+        self, connector, api, db, checkpoints
+    ) -> None:
+        """Graph refuses the token (410), page 1 of the full listing is stored and page 2 fails. The next run resumes
+        at page 2, and a file deleted before the listing began, which delta never reports, still goes."""
+        pages = {
+            None: page([file_item("i1", "plan.pdf"), file_item("gone", "old.pdf")], delta_link=delta_url("d1")),
+            "d1": graph_error(410, "resyncRequired"),
+            "p2": graph_error(500, "generalException"),
+            "d2": page([], delta_link=delta_url("d3")),
+        }
+        delta_pages(api, pages)
+        for item_id in ("i1", "i2", "gone"):
+            serve_item(api, item_id, [])
+        await sync_site(connector)
+        assert set(db.records) == {"i1", "gone"}
+
+        api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/gone", graph_error(404, "itemNotFound"))
+        pages[None] = page([file_item("i1", "plan.pdf")], next_link=delta_url("p2"))
+        await sync_site(connector)
+        assert stored_link(checkpoints)["nextLink"] == delta_url("p2"), "stopped after page 1"
+        assert "gone" in db.records, "a listing that did not finish removes nothing"
+
+        pages["p2"] = page([file_item("i2", "budget.pdf")], delta_link=delta_url("d2"))
+        await sync_site(connector)
+
+        assert set(db.records) == {"i1", "i2"}, "i1 was on page 1 only, and Graph still has it"
+        link = stored_link(checkpoints)
+        assert link["deltaLink"] == delta_url("d2") and not link.get("fullListing")
+
+        probes = len(api.calls("GET", f"/v1.0/drives/{DRIVE_ID}/items/i1"))
+        await sync_site(connector)
+        assert len(api.calls("GET", f"/v1.0/drives/{DRIVE_ID}/items/i1")) == probes, "an incremental run asks nothing"
+
+    async def test_a_resumed_first_sync_does_not_ask_graph_about_the_items_it_listed_before(
+        self, connector, api, db, checkpoints
+    ) -> None:
+        pages = {
+            None: page([file_item("i1", "plan.pdf")], next_link=delta_url("p2")),
+            "p2": graph_error(500, "generalException"),
+        }
+        delta_pages(api, pages)
+        serve_item(api, "i1", [])
+        serve_item(api, "i2", [])
+        await sync_site(connector)
+        assert stored_link(checkpoints)["nextLink"] == delta_url("p2")
+        reads = len(api.calls("GET", f"/v1.0/drives/{DRIVE_ID}/items/i1"))
+
+        pages["p2"] = page([file_item("i2", "budget.pdf")], delta_link=delta_url("d1"))
+        await sync_site(connector)
+
+        assert set(db.records) == {"i1", "i2"}
+        assert len(api.calls("GET", f"/v1.0/drives/{DRIVE_ID}/items/i1")) == reads
+
     async def test_a_saved_link_for_another_host_is_discarded_and_the_library_is_read_from_the_start(
         self, connector, api, db, checkpoints
     ) -> None:
@@ -690,7 +744,13 @@ class TestSiteAccess:
         rest_calls = [r for r in api.requests if r.url.host == SP_HOST]
         assert rest_calls and all(bearer(r).startswith("Bearer fake-graph-token-") for r in rest_calls)
 
-    async def test_a_failed_site_access_read_keeps_the_stored_access(self, connector, api, db) -> None:
+    @pytest.mark.parametrize(("confirmed_hours_ago", "kept"), [(1.5, ["stored-grant"]), (2.5, []), (None, [])])
+    async def test_a_failed_site_access_read_keeps_the_stored_access_inside_the_bound(
+        self, connector, api, db, confirmed_hours_ago: float | None, kept: list[str]
+    ) -> None:
+        """The site stays stored either way; access never confirmed counts as past the bound."""
+        if confirmed_hours_ago is not None:
+            await TestTheFreshnessBound.confirmed_hours_ago(connector, confirmed_hours_ago)
         serve_site(api)
         api.on("GET", "/v1.0/users", page([]))
         api.on("GET", GROUPS_DELTA, page([], delta_link=groups_delta_url("D1")))
@@ -702,7 +762,8 @@ class TestSiteAccess:
         with pytest.raises(SharePointSyncIncomplete, match="permissions of site"):
             await connector.run_sync()
 
-        assert db.record_group_permissions[SITE_ID] == ["stored-grant"]
+        assert SITE_ID in db.record_groups
+        assert db.record_group_permissions[SITE_ID] == kept
 
 
 class TestSiteGroups:
@@ -1265,6 +1326,17 @@ class TestUniquePermissions:
 
         assert page_record.inherit_permissions is stored_inherits
 
+    async def test_a_reindexed_page_of_a_site_without_a_name_is_titled_with_its_web_address(
+        self, connector, api, db
+    ) -> None:
+        stored = seed_page(db, connector, HOME_PAGE_ID, "Home", etag="pe1")
+        api.on("GET", f"{PAGES}/{HOME_PAGE_ID}", site_page(HOME_PAGE_ID, "Home", etag="pe2"))
+        api.on("GET", f"/v1.0/sites/{SITE_ID}", {**site_payload(), "name": "", "displayName": ""})
+
+        page_record, _ = await connector._check_and_fetch_updated_page_record(stored)
+
+        assert page_record.record_name == "Home - eng"
+
     async def test_unique_permissions_are_read_once_per_library_per_run(self, connector, api, db) -> None:
         serve_library_permissions(api, unique_items=((7, ADMIN_FOLDER_ID),))
         delta_pages(api, {None: page([
@@ -1441,6 +1513,59 @@ class TestPrincipalMapping:
         await connector._sync_user_groups()
 
         assert db.user_groups[f"{SITE_ID}-3"] == ["root@contoso.com"]
+
+    async def test_a_directory_role_whose_type_cannot_be_read_keeps_the_stored_members(self, connector, api, db) -> None:
+        """Taken for a group, the role is answered 404 and would be saved as a deleted group: with nobody in it."""
+        serve_site(api)
+        api.on("GET", GROUPS_DELTA, page([], delta_link=groups_delta_url("D1")))
+        api.on("GET", "/v1.0/groups", page([]))
+        api.on("GET", f"/v1.0/directoryObjects/{ADMIN_ROLE_ID}", graph_error(500, "generalException"))
+        api.on("GET", f"/v1.0/groups/{ADMIN_ROLE_ID}/transitiveMembers", graph_error(404, "Request_ResourceNotFound"))
+        api.on("GET", f"{SITE_REST}/sitegroups", rest_users({"Id": 3, "Title": "Site Owners"}))
+        api.on("GET", f"{SITE_REST}/sitegroups/GetById(3)/users", rest_users(
+            {"LoginName": f"c:0t.c|tenant|{ADMIN_ROLE_ID}", "Title": "Global Administrator", "PrincipalType": 4}))
+        db.user_groups[f"{SITE_ID}-3"] = ["root@contoso.com"]
+
+        await connector._sync_user_groups()
+
+        assert db.user_groups[f"{SITE_ID}-3"] == ["root@contoso.com"]
+        assert not connector._health.complete, "the run says the group's members were not read"
+
+    async def test_a_failed_directory_type_lookup_leaves_the_grants_unknown_and_is_not_remembered(
+        self, connector, api
+    ) -> None:
+        serve_site(api)
+        await connector._get_all_sites()
+        api.on("GET", f"/v1.0/directoryObjects/{ADMIN_ROLE_ID}", graph_error(500, "generalException"))
+        api.on("GET", f"/v1.0/directoryRoles/{ADMIN_ROLE_ID}/members", page([user_member("u-admin", "root@contoso.com")]))
+        api.on("GET", f"{SITE_REST}/roleassignments", rest_users(
+            role_assignment({"LoginName": f"c:0t.c|tenant|{ADMIN_ROLE_ID}", "Title": "Global Administrator",
+                             "PrincipalType": 4}, "Edit")))
+
+        assert await connector._get_site_permissions(SITE_ID) is None, "None keeps the stored grants"
+
+        api.on("GET", f"/v1.0/directoryObjects/{ADMIN_ROLE_ID}",
+               {"@odata.type": "#microsoft.graph.directoryRole", "id": ADMIN_ROLE_ID})
+        permissions = await connector._get_site_permissions(SITE_ID)
+
+        assert mapped(permissions) == {(EntityType.USER, "u-admin", PermissionType.WRITE)}
+
+    async def test_a_security_group_is_still_read_when_the_app_may_not_look_up_directory_objects(
+        self, connector, api, db
+    ) -> None:
+        serve_site(api)
+        api.on("GET", GROUPS_DELTA, page([], delta_link=groups_delta_url("D1")))
+        api.on("GET", "/v1.0/groups", page([]))
+        api.on("GET", f"/v1.0/directoryObjects/{SECURITY_GROUP_ID}", graph_error(403, "Authorization_RequestDenied"))
+        api.on("GET", f"/v1.0/groups/{SECURITY_GROUP_ID}/transitiveMembers", page([user_member("u1", "ana@contoso.com")]))
+        api.on("GET", f"{SITE_REST}/sitegroups", rest_users({"Id": 3, "Title": "Site Owners"}))
+        api.on("GET", f"{SITE_REST}/sitegroups/GetById(3)/users", rest_users(
+            {"LoginName": f"c:0t.c|tenant|{SECURITY_GROUP_ID}", "Title": "Finance", "PrincipalType": 4}))
+
+        await connector._sync_user_groups()
+
+        assert db.user_groups[f"{SITE_ID}-3"] == ["ana@contoso.com"]
+        assert connector._health.complete
 
 
 class TestGuests:
@@ -1727,9 +1852,9 @@ def serve_eng_and_ops(api) -> None:
 
     api.on("GET", drive_path(OPS_ID), page([drive_payload(OPS_DRIVE, "Ops Docs")]))
     api.on("GET", f"/v1.0/drives/{OPS_DRIVE}/root", ops_root_item())
-    serve_library_permissions(api, drive_id=OPS_DRIVE)
+    serve_library_permissions(api, drive_id=OPS_DRIVE, name="Ops Docs")
     api.on("GET", delta_path(OPS_DRIVE, OPS_ID), page([ops_root_item(), ops_file("o1", "ops.pdf")],
-                                                      delta_link=delta_url("o1", OPS_DRIVE)))
+                                                      delta_link=delta_url("o1", OPS_DRIVE, OPS_ID)))
     serve_item(api, "o1", [], drive_id=OPS_DRIVE)
     api.on("GET", f"/v1.0/sites/{OPS_ID}/pages", page([]))
 
@@ -1825,6 +1950,8 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
             "app.connectors.sources.microsoft.sharepoint_online.connector.KEPT_RECORDS_PAGE_SIZE", 1,
         )
         api.on("GET", drive_path(OPS_ID), page([]))
+        # Not readable, so kept as stored: a library Graph answers for is read like a listed one.
+        api.on("GET", f"/v1.0/drives/{OPS_DRIVE}", graph_error(403, "accessDenied"))
         assert len([r for r in db.records.values() if r.external_record_group_id == OPS_DRIVE]) > 1, (
             "more than one page at a page size of 1"
         )
@@ -2091,14 +2218,39 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         assert unlinked == self.REALLY_GONE
         assert seeded.full_sync_coverage().complete is True, "a page that is not a 404 is not a failed listing"
 
-    async def test_a_site_without_a_name_keeps_its_links(self, seeded, api, db, checkpoints) -> None:
+    async def test_a_site_without_a_name_is_synced_under_its_web_address(self, connector, api, db) -> None:
+        serve_eng_and_ops(api)
+        api.on("GET", "/v1.0/sites", page([{**site_payload(OPS_ID, OPS_URL, "ops"), "name": "", "displayName": ""}]))
+
+        await connector.run_sync()
+
+        assert db.record_groups[OPS_ID].name == "ops"
+        assert self.OPS_SITE <= stored_nodes(db), "its library, file and site group are synced"
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_stored_site_that_lost_its_name_keeps_its_links(self, seeded, api, db, checkpoints) -> None:
         nameless = {**site_payload(OPS_ID, OPS_URL, "ops"), "name": "", "displayName": ""}
         api.on("GET", "/v1.0/sites", page([nameless]))
 
         unlinked = await run_full_sync(seeded, db, checkpoints)
 
-        assert unlinked - self.REALLY_GONE == set()
-        assert unlinked & self.REALLY_GONE == self.REALLY_GONE
+        assert unlinked == self.REALLY_GONE
+        assert seeded.full_sync_coverage().complete is True
+
+    async def test_a_stored_site_without_a_name_or_address_is_kept_and_reported(
+        self, seeded, api, db, checkpoints
+    ) -> None:
+        nameless = {**site_payload(OPS_ID, "", "ops"), "name": "", "displayName": ""}
+        api.on("GET", "/v1.0/sites", page([nameless]))
+
+        unlinked = await run_full_sync(seeded, db, checkpoints)
+        await asyncio.gather(*seeded._background_tasks)
+
+        assert OPS_ID in db.kept_record_groups
+        assert seeded.full_sync_coverage().complete is False
+        assert seeded._health.error_class == "unavailable", "the source's answer was the problem, not a fault of ours"
+        assert unlinked == {f"{RECORDS}/i-old", f"{RECORDS}/pg-old"}, "only Graph's 404s; the sweep does not run"
+        assert [n["title"] for n in seeded._notification_service.sent] == ["SharePoint sync could not read everything"]
 
     async def test_a_site_the_site_filter_now_excludes_is_not_kept(self, seeded, api, db, checkpoints) -> None:
         seeded.config_service.config["filters"] = {"sync": {"values": {
@@ -2195,14 +2347,17 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         assert OPS_ID in await ContainerTracker(seeded.drive_delta_sync_point, "sharepoint-known-sites").known()
         assert self.OPS_SITE <= stored_nodes(db), "still there at the source: nothing of it is deleted"
 
-    async def test_a_site_with_no_name_not_stored_notes_nothing(self, connector, api, db, checkpoints) -> None:
+    async def test_a_site_with_no_name_or_address_not_stored_notes_nothing(
+        self, connector, api, db, checkpoints
+    ) -> None:
         serve_eng_and_ops(api)
-        api.on("GET", "/v1.0/sites", page([{**site_payload(OPS_ID, OPS_URL, "ops"), "name": "", "displayName": ""}]))
+        api.on("GET", "/v1.0/sites", page([{**site_payload(OPS_ID, "", "ops"), "name": "", "displayName": ""}]))
 
         await run_full_sync(connector, db, checkpoints)
 
         assert db.kept_record_groups == []
-        assert connector.full_sync_coverage().complete is True
+        assert OPS_ID not in db.record_groups
+        assert connector.full_sync_coverage().complete is False, "the site was left out, and the run says so"
 
     async def test_a_site_group_whose_members_fail_to_read_keeps_its_members_and_links(
         self, seeded, api, db, checkpoints
@@ -2353,8 +2508,8 @@ class TestIndexingSwitchesReachUnchangedRecords:
 
 class TestTheFreshnessBound:
     """A site PipesHub cannot read keeps its access only inside two re-scan intervals from the start of
-    the last run that confirmed every item; a chosen site Graph answers 403 or 404 for is withdrawn at once. The
-    first sync stores Eng and Ops and confirms them."""
+    the last run that confirmed every item. A chosen site Graph answers 403 for loses it at once and stays stored; one
+    it answers 404 for is deleted. The first sync stores Eng and Ops and confirms them."""
 
     @pytest.fixture(autouse=True)
     def hourly(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2417,8 +2572,17 @@ class TestTheFreshnessBound:
         with contextlib.suppress(SharePointSyncIncomplete):  # the run may fail; what it keeps is the point
             await synced.run_sync()
 
-        assert OPS_ID in removed and f"{RECORD_GROUPS}/{OPS_ID}" not in stored_nodes(db)
-        assert f"{RECORDS}/i1" in stored_nodes(db)
+        assert OPS_ID not in removed
+        self.assert_ops_closed(db)
+        assert db.inherit_edges["i1"] is True
+
+    @staticmethod
+    def assert_ops_closed(db) -> None:
+        """Ops with its library and file is stored, and nobody reaches it."""
+        assert {f"{RECORD_GROUPS}/{OPS_ID}", f"{RECORD_GROUPS}/{OPS_DRIVE}", f"{RECORDS}/o1"} <= stored_nodes(db)
+        for group_id in (OPS_ID, OPS_DRIVE):
+            assert not db.record_groups[group_id].inherit_permissions and db.record_group_permissions[group_id] == []
+        assert (db.inherit_edges["o1"], db.record_permissions["o1"]) == (False, [])
 
     async def test_a_run_that_could_not_read_a_site_confirms_nothing(self, synced, api, checkpoints) -> None:
         self.ops_unreadable(api, 429)
@@ -2430,7 +2594,7 @@ class TestTheFreshnessBound:
         assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before
 
     @pytest.mark.parametrize("status", [403, 404])
-    async def test_a_chosen_site_answering_403_or_404_is_withdrawn_at_once(
+    async def test_a_chosen_site_answering_403_loses_its_access_and_one_answering_404_is_deleted(
         self, synced, api, db, removed, status: int
     ) -> None:
         synced.config_service.config["filters"] = {"sync": {"values": {
@@ -2441,13 +2605,35 @@ class TestTheFreshnessBound:
 
         await synced.run_sync()
 
-        assert OPS_ID in removed and f"{RECORD_GROUPS}/{OPS_ID}" not in stored_nodes(db)
+        assert (OPS_ID in removed) is (status == 404)
+        if status == 403:
+            self.assert_ops_closed(db)
+        else:
+            assert f"{RECORD_GROUPS}/{OPS_ID}" not in stored_nodes(db)
         assert f"{RECORDS}/i1" in stored_nodes(db)
+
+    async def test_a_chosen_site_has_its_access_back_once_it_reads(self, synced, api, db) -> None:
+        synced.config_service.config["filters"] = {"sync": {"values": {
+            "site_ids": {"operator": "in", "value": [SITE_ID, OPS_ID], "type": "multiselect"},
+        }}}
+        eng_unchanged = {"d1": page([], delta_link=delta_url("d1"))}
+        api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(403, "accessDenied"))
+        delta_pages(api, eng_unchanged)
+        await synced.run_sync()
+        self.assert_ops_closed(db)
+
+        serve_eng_and_ops(api)
+        delta_pages(api, eng_unchanged)
+        await synced.run_sync()
+
+        assert db.record_group_permissions[OPS_ID] and db.record_groups[OPS_DRIVE].inherit_permissions
+        assert db.inherit_edges["o1"] is True
 
     async def test_a_site_taken_out_of_the_filter_goes_while_another_chosen_site_is_unread(
         self, synced, api, db, removed
     ) -> None:
-        """In [Eng, a site that times out]; Ops was taken out and its grant withdrawn."""
+        """In [Eng, a site that times out]; Ops was taken out and its grant withdrawn. The filter holds, so Ops is not
+        removed yet; it cannot be read either, so its access goes."""
         unread = f"{SP_HOST},{'7' * 32},{'8' * 32}"
         synced.config_service.config["filters"] = {"sync": {"values": {
             "site_ids": {"operator": "in", "value": [SITE_ID, unread], "type": "multiselect"},
@@ -2458,7 +2644,8 @@ class TestTheFreshnessBound:
         with contextlib.suppress(SharePointSyncIncomplete):  # the run may fail; what it keeps is the point
             await synced.run_sync()
 
-        assert OPS_ID in removed and f"{RECORD_GROUPS}/{OPS_ID}" not in stored_nodes(db)
+        assert OPS_ID not in removed
+        self.assert_ops_closed(db)
 
     @pytest.mark.parametrize(("hours", "members"), [(1.5, ["ana@contoso.com"]), (2.5, [])])
     async def test_a_site_group_whose_members_fail_to_read_keeps_them_only_inside_the_bound(

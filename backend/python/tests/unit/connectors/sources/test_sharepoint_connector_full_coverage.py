@@ -2011,6 +2011,7 @@ class TestTestConnectionAndAccess:
     @pytest.mark.asyncio
     async def test_sharepoint_rest_failure_returns_false(self):
         connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(return_value=None)  # no stored filters: the root site is tested
         connector.client = MagicMock()
         connector.client.sites.by_site_id.return_value.get = AsyncMock(
             return_value=MagicMock(web_url="https://contoso.sharepoint.com")
@@ -2018,7 +2019,7 @@ class TestTestConnectionAndAccess:
         connector.client.sites.get = AsyncMock(return_value=MagicMock(value=[]))
 
         async def rest_pages(url, **_kwargs) -> AsyncIterator[None]:
-            raise RuntimeError("SharePoint REST answered 403")
+            raise RuntimeError("SharePoint REST answered 404")
             yield
 
         connector._sharepoint_rest_pages = rest_pages

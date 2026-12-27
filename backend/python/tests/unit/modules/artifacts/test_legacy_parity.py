@@ -31,6 +31,7 @@ from app.modules.artifacts.writer import ArtifactWriter, canonical_json
 from app.modules.pipeline.stages.record_io import NAMED_ENTITIES_SECTION
 from app.modules.transformers.blob_storage import clean_stored_record
 from app.modules.transformers.stored_write import write_id
+from app.utils import citation_fields
 from app.utils.chat_helpers import (
     CitationRefMapper,
     build_message_content_array,
@@ -279,6 +280,9 @@ async def test_reader_matches_the_stored_record(
 ) -> None:
     golden = _load(case)
     records = {golden["record"]["virtual_record_id"]: golden["record"]}
+    # Each turn stamps when it read the record (`fetchedAt`, MEM-V2-CIT-1b): one clock for both turns, so the two
+    # are compared on everything, the stamp included, and differ only by reader.
+    monkeypatch.setattr(citation_fields, "read_time", lambda: "2026-12-17T10:00:00.000Z")
 
     expected = await _answer_turn(case, _GoldenReader(records), monkeypatch)
     reader = make_reader(copy.deepcopy(records))
@@ -288,6 +292,9 @@ async def test_reader_matches_the_stored_record(
 
     for part in expected:
         assert actual[part] == expected[part], part
+    assert expected["citations"] and all(
+        c["metadata"].get("fetchedAt") == "2026-12-17T10:00:00.000Z" for c in actual["citations"]
+    ), "every citation of a record read for the answer says when it was read"
 
 
 def test_corpus_covers_the_stored_shapes() -> None:

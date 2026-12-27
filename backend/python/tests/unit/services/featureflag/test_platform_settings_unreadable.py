@@ -166,6 +166,13 @@ async def test_a_page_gate_re_raises_a_raw_connection_error_as_503() -> None:
         await is_mcp_enabled(service, on_unreadable="raise")
 
 
+@pytest.mark.parametrize(("on_unreadable", "use_cache"), [("raise", False), ("safe", True)])
+async def test_a_page_gate_asks_the_store_and_enforcement_may_use_the_cache(on_unreadable: str, use_cache: bool) -> None:
+    service = MagicMock(get_config=AsyncMock(return_value={}))
+    await is_mcp_enabled(service, on_unreadable=on_unreadable)
+    assert service.get_config.await_args.kwargs["use_cache"] is use_cache
+
+
 async def test_enforcement_still_answers_the_safe_value_while_the_store_is_down() -> None:
     # The agent runtime must never turn MCP back on for an org that turned it off.
     assert await is_mcp_enabled(_store_down()) is False

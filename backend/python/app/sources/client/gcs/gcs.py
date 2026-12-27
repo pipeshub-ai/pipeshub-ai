@@ -25,6 +25,7 @@ except ImportError:
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.address_guard import AddressGuardAdapter, check_url_allowed
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 
 @dataclass
@@ -284,7 +285,7 @@ class GCSClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build GCS client from services: {str(e)}")
+            logger.error(f"Failed to build GCS client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -305,7 +306,7 @@ class GCSClient(IClient):
                 )
             return config
         except Exception as e:
-            logger.error(f"Failed to get GCS connector config: {e}")
+            logger.error(f"Failed to get GCS connector config: {error_text(e)}")
             raise ValueError(
                 f"Failed to get GCS connector configuration for instance "
                 f"{connector_instance_id}"

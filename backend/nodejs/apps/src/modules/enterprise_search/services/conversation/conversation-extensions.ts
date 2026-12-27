@@ -1,5 +1,6 @@
 import { RequestHandler, Router } from 'express';
 import { Container } from 'inversify';
+import { ownersFailures } from '../../../../libs/repositories/conversation/chat-files';
 import type { SessionRoleLookup } from '../../../agent-harness/ports/session-roles';
 import { z, ZodRawShape } from 'zod';
 import { AuthenticatedUserRequest } from '../../../../libs/middlewares/types';
@@ -61,6 +62,8 @@ export interface ConversationViewExtension {
     viewerId?: string,
     ownerId?: string,
   ): T;
+  /** Whether a tool the edition adds brings a run nothing but what every reader of its chat sees. Left out, none does. */
+  readsNothing?(tool: string): boolean;
   /** A stored conversation, without its messages, as `viewerId` may see it; left out, as anyone may. */
   viewConversation<T extends object>(conversation: T, viewerId?: string): T;
   /**
@@ -91,6 +94,27 @@ export interface ConversationViewExtension {
    * it is.
    */
   viewOthersRow<T extends object>(view: T, row: object): T;
+  /**
+   * What the run of each of `rows` read, as it is stored (`sourcesRead`), one for one: undefined for a row that says
+   * nothing of it. For the check of a reader alone, never part of a view. Left out, what the rows carry.
+   */
+  runReads(rows: readonly object[], orgId: string): Promise<unknown[]>;
+  /** The words of a message someone added to their run, as another reader is given them. Left out, as written. */
+  addedText(text: string): string;
+  /**
+   * What the runs of these messages read (`sourcesRead`), by message id, for a store whose rows come without it. Asked
+   * for the asker's own rows that keep answers an ended run gave; a failure fails the check. Left out, as on the row.
+   */
+  readsOfRows?(
+    orgId: string,
+    messageIds: string[],
+  ): Promise<ReadonlyMap<string, unknown>>;
+  /**
+   * A row as an answer to `viewerId` carries it, once every check that needs its writer is made: whether it names who
+   * wrote or asked for it (`authorUserId`, `requestedBy`). Left out, only to that person; who sent a collaborator's
+   * turn (`senderId`) stays, which the page shows.
+   */
+  viewWriter<T extends object>(row: T, viewerId: string): T;
 }
 
 /** What a conversation list adds to, or takes from, its rows. */
@@ -418,11 +442,28 @@ const idText = (value: unknown): string | undefined => {
   return text === '' || text === '[object Object]' ? undefined : text;
 };
 
+/** `row` without those of `fields` that name someone other than `viewerId`. */
+const withoutPeople = <T extends object>(
+  row: T,
+  fields: readonly string[],
+  viewerId: string,
+): T => {
+  const others = fields.filter((field) => {
+    const id = idText((row as Record<string, unknown>)[field]);
+    return id !== undefined && id !== viewerId;
+  });
+  if (others.length === 0) return row;
+  return Object.fromEntries(
+    Object.entries(row).filter(([field]) => !others.includes(field)),
+  ) as T;
+};
+
 /**
  * A chat's own copy of why its runs failed, as one viewer may see it. Only the owner's own runs copy their reason onto
  * the chat (`failReason`, `conversationErrors`: `failsOnConversation`, and the harness's writer alike), so those go to
- * the owner alone; whose run failed (`failedRunBy`) goes to that person alone. Anyone else reads a failed run as its
- * error row tells them, which says only that it failed. With no viewer named, as stored.
+ * the owner alone, and only what names them (`ownersFailures`); whose run failed (`failedRunBy`) goes to that person
+ * alone. Anyone else reads a failed run as its error row tells them, which says only that it failed. With no viewer
+ * named, as stored.
  */
 export const ownersRunFailures = <T extends object>(
   conversation: T,
@@ -440,16 +481,20 @@ export const ownersRunFailures = <T extends object>(
   const owner = idText(fields.userId) ?? idText(fields.initiator);
   const ownsChat = owner !== undefined && owner === viewerId;
   const ranIt = idText(fields.failedRunBy) === viewerId;
-  const hidesReason =
-    !ownsChat && ('failReason' in fields || 'conversationErrors' in fields);
   const hidesAsker = !ranIt && 'failedRunBy' in fields;
-  if (!hidesReason && !hidesAsker) return conversation;
-  // A copy without them, the rest in the order it has.
+  const saysWhy = 'failReason' in fields || 'conversationErrors' in fields;
+  if (!hidesAsker && !saysWhy) return conversation;
+  const errors = fields.conversationErrors;
+  const theirs = ownersFailures(
+    ownsChat ? viewerId : undefined,
+    Array.isArray(errors) ? (errors as object[]) : [],
+    fields.failReason,
+  );
+  // A copy without the others', the rest in the order it has.
   const shown: Record<string, unknown> = { ...fields };
-  if (hidesReason) {
-    delete shown['failReason'];
-    delete shown['conversationErrors'];
-  }
+  if (theirs.failReason === undefined) delete shown['failReason'];
+  if (!ownsChat) delete shown['conversationErrors'];
+  else if (Array.isArray(errors)) shown['conversationErrors'] = theirs.errors;
   if (hidesAsker) delete shown['failedRunBy'];
   return shown as T;
 };
@@ -482,6 +527,13 @@ const defaults = (): ConversationExtensions => ({
     viewSources: (rows) => Promise.resolve(rows),
     rowShownTo: () => Promise.resolve(true),
     viewOthersRow: (view) => view,
+    viewWriter: (row, viewerId) =>
+      withoutPeople(row, ['authorUserId', 'requestedBy'], viewerId),
+    runReads: (rows) =>
+      Promise.resolve(
+        rows.map((row) => (row as { sourcesRead?: unknown }).sourcesRead),
+      ),
+    addedText: (text) => text,
   },
   lists: {
     select: () => defaultListSelect(schemaExtensions),
@@ -583,3 +635,10 @@ export const viewMessages = <T extends object>(
       conversationExtensions().views.viewMessage(m, viewerId, ownerId),
     ),
   );
+
+/** An answer's rows, each naming its writer to `viewerId` only as the edition lets it (`viewWriter`). */
+export const viewWriters = <T extends object>(
+  rows: readonly T[],
+  viewerId: string,
+): T[] =>
+  rows.map((row) => conversationExtensions().views.viewWriter(row, viewerId));

@@ -43,6 +43,7 @@ def _make_connector(*, return_dep: bool = False):
     dep.org_id = "org-sp-1"
     dep.on_new_app_users = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
+    dep.get_all_user_groups = AsyncMock(return_value=[])
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
@@ -323,6 +324,7 @@ class TestSharePointTestConnection:
     async def test_connection_returns_false_when_reads_fail(self):
         """test_connection_and_access really reads the sites, so a client that can't returns False."""
         c = _make_connector()
+        c.config_service.get_config = AsyncMock(return_value=None)  # no stored filters: the root site is tested
         c.client = MagicMock()
         result = await c.test_connection_and_access()
         assert result is False
@@ -1001,6 +1003,7 @@ class TestSharePointSyncAzureAdGroups:
         c.user_group_sync_point.update_sync_point = AsyncMock()
         c._get_initial_delta_link = AsyncMock(return_value="https://delta")
         c._perform_initial_full_sync = AsyncMock()
+        c.msgraph_client = MagicMock()
         await c._sync_azure_ad_groups()
         c._perform_initial_full_sync.assert_awaited_once()
         c.user_group_sync_point.update_sync_point.assert_awaited_once()

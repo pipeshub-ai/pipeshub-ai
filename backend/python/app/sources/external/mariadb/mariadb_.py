@@ -22,6 +22,7 @@ from app.connectors.core.sql.key_flags import (
 )
 from app.sources.client.mariadb.mariadb import MariaDBClient, MariaDBResponse
 from app.sources.external.mariadb.innodb import decode_innodb_name
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -239,9 +240,9 @@ class MariaDBDataSource:
         Args:
             client: MariaDBClient instance with configured authentication
         """
-        logger.debug("🔧 [MariaDBDataSource] __init__ called")
+        logger.debug("[MariaDBDataSource] __init__ called")
         self._client = client
-        logger.info("🔧 [MariaDBDataSource] Initialized successfully")
+        logger.info("[MariaDBDataSource] Initialized successfully")
 
     def get_data_source(self) -> "MariaDBDataSource":
         """Return the data source instance."""
@@ -257,7 +258,7 @@ class MariaDBDataSource:
         Returns:
             MariaDBResponse with list of databases
         """
-        logger.debug("🔧 [MariaDBDataSource] list_databases called")
+        logger.debug("[MariaDBDataSource] list_databases called")
 
         query = """
             SELECT
@@ -274,7 +275,7 @@ class MariaDBDataSource:
         try:
             results = await self._client.execute_query(query)
             databases = [DatabaseInfo.model_validate(row) for row in results]
-            logger.debug(f"🔧 [MariaDBDataSource] Found {len(databases)} databases")
+            logger.debug(f"[MariaDBDataSource] Found {len(databases)} databases")
 
             return MariaDBResponse(
                 success=True,
@@ -282,7 +283,7 @@ class MariaDBDataSource:
                 message=f"Successfully listed {len(databases)} databases"
             )
         except Exception as e:
-            logger.error(f"🔧 [MariaDBDataSource] list_databases failed: {e}")
+            logger.error(f"[MariaDBDataSource] list_databases failed: {error_text(e)}")
             return MariaDBResponse(
                 success=False,
                 error=str(e),
@@ -299,7 +300,7 @@ class MariaDBDataSource:
             MariaDBResponse with list of tables
         """
         database = database or self._client.database
-        logger.debug(f"🔧 [MariaDBDataSource] list_tables called for database: {database}")
+        logger.debug(f"[MariaDBDataSource] list_tables called for database: {database}")
 
         query = """
             SELECT
@@ -315,7 +316,7 @@ class MariaDBDataSource:
         try:
             results = await self._client.execute_query(query, (database,))
             tables = [TableListEntry.model_validate(row) for row in results]
-            logger.debug(f"🔧 [MariaDBDataSource] Found {len(tables)} tables")
+            logger.debug(f"[MariaDBDataSource] Found {len(tables)} tables")
 
             return MariaDBResponse(
                 success=True,
@@ -323,7 +324,7 @@ class MariaDBDataSource:
                 message=f"Successfully listed {len(tables)} tables"
             )
         except Exception as e:
-            logger.error(f"🔧 [MariaDBDataSource] list_tables failed: {e}")
+            logger.error(f"[MariaDBDataSource] list_tables failed: {error_text(e)}")
             return MariaDBResponse(
                 success=False,
                 error=str(e),
@@ -343,7 +344,7 @@ class MariaDBDataSource:
         """
         database = database or self._client.database
         logger.debug(
-            f"🔧 [MariaDBDataSource] get_table_info called for {database}.{table}"
+            f"[MariaDBDataSource] get_table_info called for {database}.{table}"
         )
 
         table_query = """
@@ -405,7 +406,7 @@ class MariaDBDataSource:
                 'check_constraints': check_constraints,
             })
 
-            logger.debug(f"🔧 [MariaDBDataSource] Table has {len(columns)} columns")
+            logger.debug(f"[MariaDBDataSource] Table has {len(columns)} columns")
 
             return MariaDBResponse(
                 success=True,
@@ -413,7 +414,7 @@ class MariaDBDataSource:
                 message=f"Successfully retrieved table info for {database}.{table}"
             )
         except Exception as e:
-            logger.error(f"🔧 [MariaDBDataSource] get_table_info failed: {e}")
+            logger.error(f"[MariaDBDataSource] get_table_info failed: {error_text(e)}")
             return MariaDBResponse(
                 success=False,
                 error=str(e),
@@ -430,7 +431,7 @@ class MariaDBDataSource:
             MariaDBResponse with list of views
         """
         database = database or self._client.database
-        logger.debug(f"🔧 [MariaDBDataSource] list_views called for database: {database}")
+        logger.debug(f"[MariaDBDataSource] list_views called for database: {database}")
 
         query = """
             SELECT
@@ -445,7 +446,7 @@ class MariaDBDataSource:
         try:
             results = await self._client.execute_query(query, (database,))
             views = [ViewInfo.model_validate(row) for row in results]
-            logger.debug(f"🔧 [MariaDBDataSource] Found {len(views)} views")
+            logger.debug(f"[MariaDBDataSource] Found {len(views)} views")
 
             return MariaDBResponse(
                 success=True,
@@ -453,7 +454,7 @@ class MariaDBDataSource:
                 message=f"Successfully listed {len(views)} views"
             )
         except Exception as e:
-            logger.error(f"🔧 [MariaDBDataSource] list_views failed: {e}")
+            logger.error(f"[MariaDBDataSource] list_views failed: {error_text(e)}")
             return MariaDBResponse(
                 success=False,
                 error=str(e),
@@ -472,7 +473,7 @@ class MariaDBDataSource:
         """
         database = database or self._client.database
         logger.debug(
-            f"🔧 [MariaDBDataSource] get_foreign_keys called for {database}.{table}"
+            f"[MariaDBDataSource] get_foreign_keys called for {database}.{table}"
         )
 
         query = """
@@ -492,7 +493,7 @@ class MariaDBDataSource:
         try:
             results = await self._client.execute_query(query, (database, table))
             foreign_keys = [ForeignKeyInfo.model_validate(row) for row in results]
-            logger.debug(f"🔧 [MariaDBDataSource] Found {len(foreign_keys)} foreign keys")
+            logger.debug(f"[MariaDBDataSource] Found {len(foreign_keys)} foreign keys")
 
             return MariaDBResponse(
                 success=True,
@@ -500,7 +501,7 @@ class MariaDBDataSource:
                 message=f"Successfully retrieved foreign keys for {database}.{table}"
             )
         except Exception as e:
-            logger.error(f"🔧 [MariaDBDataSource] get_foreign_keys failed: {e}")
+            logger.error(f"[MariaDBDataSource] get_foreign_keys failed: {error_text(e)}")
             return MariaDBResponse(
                 success=False,
                 error=str(e),
@@ -631,14 +632,14 @@ class MariaDBDataSource:
         """
         database = database or self._client.database
         logger.debug(
-            f"🔧 [MariaDBDataSource] get_primary_keys called for {database}.{table}"
+            f"[MariaDBDataSource] get_primary_keys called for {database}.{table}"
         )
 
         try:
             keys = await self.key_definitions(table, database)
             primary_keys = [PrimaryKeyInfo(column_name=name) for name in primary_key_columns(keys)]
             logger.debug(
-                f"🔧 [MariaDBDataSource] Found {len(primary_keys)} primary key columns"
+                f"[MariaDBDataSource] Found {len(primary_keys)} primary key columns"
             )
 
             return MariaDBResponse(
@@ -647,7 +648,7 @@ class MariaDBDataSource:
                 message=f"Successfully retrieved primary keys for {database}.{table}"
             )
         except Exception as e:
-            logger.error(f"🔧 [MariaDBDataSource] get_primary_keys failed: {e}")
+            logger.error(f"[MariaDBDataSource] get_primary_keys failed: {error_text(e)}")
             return MariaDBResponse(
                 success=False,
                 error=str(e),
@@ -669,7 +670,7 @@ class MariaDBDataSource:
         """
         database = database or self._client.database
         logger.debug(
-            f"🔧 [MariaDBDataSource] get_table_ddl called for {database}.{table}"
+            f"[MariaDBDataSource] get_table_ddl called for {database}.{table}"
         )
 
         safe_database = database.replace('`', '``')
@@ -695,7 +696,7 @@ class MariaDBDataSource:
                 message=f"Successfully retrieved DDL for {database}.{table}"
             )
         except Exception as e:
-            logger.error(f"🔧 [MariaDBDataSource] get_table_ddl failed: {e}")
+            logger.error(f"[MariaDBDataSource] get_table_ddl failed: {error_text(e)}")
             return MariaDBResponse(
                 success=False,
                 error=str(e),
@@ -708,7 +709,7 @@ class MariaDBDataSource:
         Returns:
             MariaDBResponse with connection test result
         """
-        logger.debug("🔧 [MariaDBDataSource] test_connection called")
+        logger.debug("[MariaDBDataSource] test_connection called")
 
         query = """
             SELECT
@@ -719,7 +720,7 @@ class MariaDBDataSource:
 
         try:
             results = await self._client.execute_query(query)
-            logger.info("🔧 [MariaDBDataSource] Connection test successful")
+            logger.info("[MariaDBDataSource] Connection test successful")
 
             conn_info = ConnectionTestResult.model_validate(results[0]) if results else ConnectionTestResult()
             return MariaDBResponse(
@@ -728,7 +729,7 @@ class MariaDBDataSource:
                 message="Connection successful"
             )
         except Exception as e:
-            logger.error(f"🔧 [MariaDBDataSource] Connection test failed: {e}")
+            logger.error(f"[MariaDBDataSource] Connection test failed: {error_text(e)}")
             return MariaDBResponse(
                 success=False,
                 error=str(e),
@@ -753,13 +754,13 @@ class MariaDBDataSource:
         Returns:
             MariaDBResponse with query results
         """
-        logger.debug("🔧 [MariaDBDataSource] execute_query called")
+        logger.debug("[MariaDBDataSource] execute_query called")
 
         try:
             results = await self._client.execute_query(
                 query, params, read_only=read_only, timeout_s=timeout_s, max_rows=max_rows
             )
-            logger.debug(f"🔧 [MariaDBDataSource] Query returned {len(results)} rows")
+            logger.debug(f"[MariaDBDataSource] Query returned {len(results)} rows")
 
             return MariaDBResponse(
                 success=True,
@@ -767,7 +768,7 @@ class MariaDBDataSource:
                 message=f"Query executed successfully, {len(results)} rows returned"
             )
         except Exception as e:
-            logger.error(f"🔧 [MariaDBDataSource] Query execution failed: {e}")
+            logger.error(f"[MariaDBDataSource] Query execution failed: {error_text(e)}")
             return MariaDBResponse(
                 success=False,
                 error=str(e),
@@ -875,7 +876,7 @@ class MariaDBDataSource:
             - last_updated: Last modification time (may be NULL for InnoDB)
             - auto_increment: Current auto-increment value
         """
-        logger.debug("🔧 [MariaDBDataSource] get_table_stats called")
+        logger.debug("[MariaDBDataSource] get_table_stats called")
 
         query = """
             SELECT
@@ -904,7 +905,7 @@ class MariaDBDataSource:
             results = await self._client.execute_query(query, params)
             stats = [TableStatsEntry.model_validate(row) for row in results]
             logger.debug(
-                f"🔧 [MariaDBDataSource] Found stats for {len(stats)} tables"
+                f"[MariaDBDataSource] Found stats for {len(stats)} tables"
             )
 
             return MariaDBResponse(
@@ -913,7 +914,7 @@ class MariaDBDataSource:
                 message=f"Successfully retrieved stats for {len(stats)} tables"
             )
         except Exception as e:
-            logger.error(f"🔧 [MariaDBDataSource] get_table_stats failed: {e}")
+            logger.error(f"[MariaDBDataSource] get_table_stats failed: {error_text(e)}")
             return MariaDBResponse(
                 success=False,
                 error=str(e),

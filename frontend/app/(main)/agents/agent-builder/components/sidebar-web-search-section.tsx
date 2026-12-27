@@ -69,7 +69,7 @@ export function AgentBuilderWebSearchSection({
 }: AgentBuilderWebSearchSectionProps) {
   const { t } = useTranslation();
   const { isOpen, toggle } = useSearchAwareExpanded(search.trim() !== '');
-  const expanded = isOpen('web-search', true);
+  const expanded = isOpen('web-search', false);
   const [configurePanel, setConfigurePanel] = useState<{
     provider: ConfigurableProvider;
     meta: WebSearchProviderMeta;
@@ -95,7 +95,7 @@ export function AgentBuilderWebSearchSection({
     t(meta.descriptionKey),
   ]);
 
-  const handleToggle = useCallback(() => toggle('web-search', true), [toggle]);
+  const handleToggle = useCallback(() => toggle('web-search', false), [toggle]);
 
   const handleConfigureClick = useCallback(
     (meta: WebSearchProviderMeta) => {
@@ -152,7 +152,6 @@ export function AgentBuilderWebSearchSection({
             style={{
               color: 'var(--slate-11)',
               padding: '4px 8px',
-              fontStyle: 'italic',
             }}
           >
             {loading
@@ -264,9 +263,10 @@ function ProviderRow({
             e.dataTransfer.setData(k, v);
           });
         }}
+        // Height from `.agent-builder-draggable-row` (36px, 44px on phones), as every other palette row: an inline
+        // 32px here made these rows shorter and, on phones, smaller than a touch target.
         style={{
-          minHeight: 32,
-          borderRadius: 'var(--radius-1)',
+          borderRadius: 'var(--radius-2)',
           userSelect: 'none',
           cursor: dragBlocked
             ? isAttached

@@ -157,22 +157,24 @@ class ReadOnlyGuard:
         yield since
         self.raise_if_refused(since)
 
-    def httpx_transport(self, inner: httpx.AsyncBaseTransport | None = None, *,
-                        http2: bool = False) -> httpx.AsyncBaseTransport:
-        return _ReadOnlyTransport(self, inner or httpx.AsyncHTTPTransport(http2=http2))
+    def httpx_transport(self, inner: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncBaseTransport:
+        return _ReadOnlyTransport(self, inner or httpx.AsyncHTTPTransport())
 
-    def httpx_client(self, *, http2: bool = False, **kwargs: object) -> httpx.AsyncClient:
+    def httpx_client(self, *, limits: httpx.Limits = httpx.Limits(max_connections=100, max_keepalive_connections=20),
+                     **kwargs: object) -> httpx.AsyncClient:
         """An ``httpx.AsyncClient`` whose every request passes this guard, by its pool or by the proxy the environment
         names (HTTPS_PROXY, NO_PROXY): httpx reads those only when it builds the transport itself, so the proxy
-        transports are built here, each behind the guard. ``proxy``, ``mounts`` and ``transport`` would put a
+        transports are built here, each behind the guard, over HTTP/1.1 and with ``limits`` (httpx's own by default,
+        and ignored by a client given a transport, so they go to each one). ``proxy``, ``mounts`` and ``transport`` would put a
         transport of httpx's own in front of the guard, so they are refused."""
         unguarded = {"proxy", "proxies", "mounts", "transport", "app"} & kwargs.keys()
         if unguarded:
             raise TypeError(f"a read-only client builds its own transports; not allowed: {sorted(unguarded)}")
         proxies = get_environment_proxies() if kwargs.get("trust_env", True) else {}
-        mounts = {pattern: None if url is None else self.httpx_transport(httpx.AsyncHTTPTransport(proxy=url, http2=http2))
+        mounts = {pattern: None if url is None else self.httpx_transport(httpx.AsyncHTTPTransport(proxy=url, limits=limits))
                   for pattern, url in proxies.items()}
-        return httpx.AsyncClient(transport=self.httpx_transport(http2=http2), mounts=mounts, **kwargs)  # type: ignore[arg-type]
+        direct = self.httpx_transport(httpx.AsyncHTTPTransport(limits=limits))
+        return httpx.AsyncClient(transport=direct, mounts=mounts, **kwargs)  # type: ignore[arg-type]
 
     def aiohttp_middleware(self) -> ReadOnlyMiddleware:
         """An aiohttp client middleware (``ClientSession(middlewares=...)``) that checks each request, redirects

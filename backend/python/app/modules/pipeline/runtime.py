@@ -22,6 +22,7 @@ from app.modules.pipeline.followers import (
     FollowerPublisher,
     FollowerSweep,
     RepresentativePicker,
+    may_run_for_followers,
 )
 from app.modules.pipeline.followers_io import GraphFollowerIO
 from app.modules.pipeline.ingress import EMBED, StageIngress
@@ -134,7 +135,8 @@ def build_pipeline_runtime(
     use_service = _use_extraction_service() and extraction_client is not None
 
     async def default_classifier(
-        blocks: BlocksContainer, org_id: str, departments: list[str], record_name: str, record_type: str
+        blocks: BlocksContainer, org_id: str, departments: list[str], record_name: str, record_type: str,
+        record_id: str,
     ) -> SemanticMetadata | None:
         if use_service and extraction_client is not None:
             return await extraction_client.classify(
@@ -143,9 +145,11 @@ def build_pipeline_runtime(
                 departments=departments,
                 record_name=record_name,
                 record_type=record_type,
+                record_id=record_id,
             )
         return await document_extraction.classify(
-            blocks.blocks, org_id, departments, record_name, record_type, block_groups=blocks.block_groups
+            blocks.blocks, org_id, departments, record_name, record_type, block_groups=blocks.block_groups,
+            shard_key=record_id,
         )
 
     classify = classifier or default_classifier
@@ -173,6 +177,7 @@ def build_pipeline_runtime(
         policy_for=ai_mode_gate.dispatch_policy if ai_mode_gate is not None else lambda _org: DEFAULT_POLICY,
         logger=logger,
         pause_store=pause_store, followers=follower_publisher,
+        may_run_for_followers=lambda: may_run_for_followers(graph, logger),
     )
 
     def io_for(job: StageJob, deadline: Deadline) -> StageIO:

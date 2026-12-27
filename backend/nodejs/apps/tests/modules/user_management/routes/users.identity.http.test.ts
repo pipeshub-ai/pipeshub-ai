@@ -78,9 +78,11 @@ describe('User routes over HTTP: sign-in address and admin role need an interact
   let server: Server;
   let baseUrl: string;
   let reached: string[];
+  let counts: Map<string, number>;
 
   beforeEach(async () => {
     reached = [];
+    counts = new Map();
     sinon.stub(Users, 'findOne').callsFake(((q: { _id?: unknown }) =>
       chain({
         _id: q._id,
@@ -157,6 +159,13 @@ describe('User routes over HTTP: sign-in address and admin role need an interact
             ? controller
             : id === 'Logger'
               ? logger
+              : id === 'RedisService'
+                ? {
+                    increment: async (key: string) => {
+                      counts.set(key, (counts.get(key) ?? 0) + 1);
+                      return counts.get(key);
+                    },
+                  }
               : id === 'AppConfig'
                 ? {
                     cmBackend: 'http://127.0.0.1:1',
@@ -256,6 +265,63 @@ describe('User routes over HTTP: sign-in address and admin role need an interact
       });
       expect(r.status, r.text).to.equal(200);
       expect(reached).to.deep.equal(['updateUser']);
+    });
+  });
+
+  describe('asking for a new address, and names', () => {
+    const saved = process.env.ADDRESS_RATE_LIMIT_PER_MINUTE;
+    before(() => {
+      process.env.ADDRESS_RATE_LIMIT_PER_MINUTE = '2';
+    });
+    after(() => {
+      if (saved === undefined) delete process.env.ADDRESS_RATE_LIMIT_PER_MINUTE;
+      else process.env.ADDRESS_RATE_LIMIT_PER_MINUTE = saved;
+    });
+    beforeEach(() => {
+      // Fixed 20 s into a minute: the count is per clock minute.
+      sinon.useFakeTimers({
+        now: Math.floor(Date.now() / 60_000) * 60_000 + 20_000,
+        toFake: ['Date'],
+      });
+      sinon
+        .stub(ConfigurationManagerServiceCommand.prototype, 'execute')
+        .resolves({
+          statusCode: 200,
+          data: { host: 'smtp.example.invalid', port: 587, fromEmail: 'a@example.invalid' },
+        } as never);
+    });
+
+    it('limits the requests that mail a new address, over both routes together', async () => {
+      const mine = session(MEMBER, 'member');
+      const patch = (email: string) =>
+        call('PATCH', `/users/${MEMBER}/email`, mine, { email });
+      const put = (body: unknown) => call('PUT', `/users/${MEMBER}`, mine, body);
+
+      expect((await patch('new@example.invalid')).status).to.equal(200);
+      expect((await put({ email: 'NEW@example.invalid' })).status).to.equal(200);
+      expect((await patch('new@example.invalid')).status).to.equal(429);
+      expect((await put({ email: 'new@example.invalid' })).status).to.equal(429);
+      expect(reached).to.deep.equal(['updateEmail', 'updateUser']);
+
+      // Another address, and a save that keeps the address, are not held up.
+      expect((await patch('other@example.invalid')).status).to.equal(200);
+      for (let i = 0; i < 4; i++) {
+        const kept = await put({ email: `${MEMBER}@example.invalid`, fullName: 'Ada' });
+        expect(kept.status, kept.text).to.equal(200);
+      }
+    });
+
+    it('refuses a blank name and one over 100 characters on PUT and PATCH', async () => {
+      const mine = session(MEMBER, 'member');
+      for (const fullName of ['', '   ', 'x'.repeat(101)]) {
+        const put = await call('PUT', `/users/${MEMBER}`, mine, { fullName });
+        expect(put.status, put.text).to.equal(400);
+        const patch = await call('PATCH', `/users/${MEMBER}/fullname`, mine, { fullName });
+        expect(patch.status, patch.text).to.equal(400);
+      }
+      expect(reached).to.deep.equal([]);
+      const ok = await call('PUT', `/users/${MEMBER}`, mine, { fullName: 'x'.repeat(100) });
+      expect(ok.status, ok.text).to.equal(200);
     });
   });
 

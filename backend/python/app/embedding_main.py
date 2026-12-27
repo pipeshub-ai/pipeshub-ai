@@ -82,6 +82,7 @@ from app.utils.embedding_precision import (
 )
 from app.utils.encryption.secret_key_ring import deployment_embedding_server_key
 from app.utils.env_utils import bind_host, bind_port, env_positive_int, hf_hub_offline
+from app.utils.error_class import error_text
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import create_logger, install_log_redaction
 from app.utils.process_hardening import mark_process_non_dumpable
@@ -101,6 +102,9 @@ if TYPE_CHECKING:
 logger = create_logger("embedding_service")
 
 DEFAULT_DEVICE = os.getenv("EMBEDDING_SERVER_DEVICE", "cpu")
+# Texts of one batch are padded to its longest. A processor computes that padding like real text (a graphics card
+# hides it), so on "cpu" the length-sorted texts go in small batches: less work, the same vectors.
+CPU_ENCODE_BATCH = 4
 DEFAULT_NORMALIZE = os.getenv("EMBEDDING_SERVER_NORMALIZE", "true").lower() in (
     "1",
     "true",
@@ -1381,6 +1385,7 @@ class ModelManager:
                 # for every call while its logger is at INFO.
                 embeddings = model.encode(
                     texts,
+                    **({"batch_size": CPU_ENCODE_BATCH} if self._device == "cpu" else {}),
                     normalize_embeddings=self._normalize,
                     convert_to_numpy=True,
                     show_progress_bar=False,
@@ -1479,7 +1484,7 @@ async def _local_model_in_use(config_service: ConfigurationService | None) -> bo
             config_node_constants.AI_MODELS.value, use_cache=False, raise_on_error=True
         )
     except Exception as exc:
-        logger.warning("Could not read AI model settings; skipping warm-up: %s", exc)
+        logger.warning("Could not read AI model settings; skipping warm-up: %s", error_text(exc))
         return False
     return embedder_in_use(ai_models)[0] in _LOCAL_EMBEDDING_PROVIDERS
 
@@ -1545,7 +1550,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             key_value_store=EncryptedKeyValueStore(logger=logger),
         )
     except Exception as exc:
-        logger.warning("Failed to create configuration service: %s", exc)
+        logger.warning("Failed to create configuration service: %s", error_text(exc))
 
     # Alongside the embedding model's warm-up; uvicorn binds the port only after both.
     reranker_warm = spawn_detached(_warm_local_reranker(), name="reranker-warm")
@@ -1556,7 +1561,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as exc:
             logger.error(
                 "Failed to warm up default embedding model (will retry on first request): %s",
-                exc,
+                error_text(exc),
             )
     else:
         logger.info(
@@ -1585,7 +1590,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             await config_service.close()
         except Exception as exc:
-            logger.error("Error closing configuration service: %s", exc)
+            logger.error("Error closing configuration service: %s", error_text(exc))
 
 
 from app.api.middlewares.request_context import RequestContextMiddleware

@@ -12,11 +12,20 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import AccessLimit
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES
-from app.services.graph_db.postgres.base import _pgbool
+from app.services.graph_db.common.app_opens import app_opens
+from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
+from app.services.graph_db.postgres.base import _doc, _pgbool
 from app.services.graph_db.postgres.kg.reader import seeks
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+    from collections.abc import (
+        AsyncIterator,
+        Awaitable,
+        Callable,
+        Iterable,
+        Mapping,
+        Sequence,
+    )
 
     from app.core.db import Tx
 
@@ -48,6 +57,11 @@ SOURCE_ACCOUNT_COLLS = ("users", "sourceAccounts")
 HOLDER_COLLS = [*PRINCIPALS, "sourceAccounts"]
 
 
+def app_of_no_other_org(a: str, org: str) -> str:
+    """App ``a``, which ``org`` links, does not name another org. An org's links are in its own partition here, so one that names none is ``org``'s."""
+    return f"coalesce({a}.doc->>'orgId', '') IN ('', {org})"
+
+
 def app_of_org(a: str, org: str) -> str:
     """Whether app ``a`` (alias of a graph.nodes row) is org ``org``'s: its orgId names that org, or it has none (one the orgId backfill could
     not stamp) and that org links it (an orgAppRelation edge), as the connector list reads it. An orgId naming another org never is. The
@@ -57,16 +71,32 @@ def app_of_org(a: str, org: str) -> str:
             f" AND kh_oa.to_coll = 'apps' AND kh_oa.to_id = {a}.id)))")
 
 
+def _creator_limit_admits(a: str, user_id: str) -> str:
+    return f"({a}.doc->>'accessLimit' = '{AccessLimit.CREATOR.value}' AND {a}.doc->>'createdBy' = {user_id})"
+
+
+def links_count(a: str, user_id: str) -> str:
+    """Whether the user's (SQL ``user_id``, a ``userId``) links to app ``a`` count at the connector gate: it is not limited, or it is limited to its
+    creator and the user is that creator. The limit takes everyone else out and adds nobody: a creator without a link stays out. As ArangoDB's
+    ``_aql_links_count`` and Neo4j's ``_cypher_links_count``."""
+    return f"({a}.doc->>'accessLimit' IS NULL OR {_creator_limit_admits(a, user_id)})"
+
+
 def limit_admits(a: str, org: str, user_id: str, user_key: str) -> str:
-    """Whether a limited app (alias ``a``, ``accessLimit`` not null) lets the user through, whatever edges exist: CREATOR only the user whose ``userId``
-    (SQL ``user_id``) is the app's ``createdBy``, ORG every member of the app's own org (the user, node id ``user_key``, has a belongsTo edge of entityType
-    ORGANIZATION to the organization whose id is the app's ``orgId``). Any other value lets nobody through; so does a NULL comparison. A cleared limit is
-    stored null or removed, and ``->>`` reads both as NULL. The one definition, as ArangoDB's ``_aql_limit_admits`` and Neo4j's ``_cypher_limit_admits``."""
-    return (f"(({a}.doc->>'accessLimit' = '{AccessLimit.CREATOR.value}' AND {a}.doc->>'createdBy' = {user_id})"
-            f" OR ({a}.doc->>'accessLimit' = '{AccessLimit.ORG.value}' AND EXISTS (SELECT 1 FROM graph.edges lb"
+    """Whether the limit of a limited app (alias ``a``, ``accessLimit`` not null) names the user: CREATOR only the user whose ``userId`` (SQL ``user_id``)
+    is the app's ``createdBy``, ORG as ``org_limit_admits``. Any other value names nobody; so does a NULL comparison. A cleared limit is stored null or
+    removed, and ``->>`` reads both as NULL. It decides who is shown the connector itself; its content is behind the gate, where a creator also needs a
+    link (``links_count``). As ArangoDB's ``_aql_limit_admits`` and Neo4j's ``_cypher_limit_admits``."""
+    return f"({_creator_limit_admits(a, user_id)} OR {org_limit_admits(a, org, user_key)})"
+
+
+def org_limit_admits(a: str, org: str, user_key: str) -> str:
+    """Whether app ``a``, limited to ORG, lets the user through, whatever links exist: every member of the app's own org (the user, node id ``user_key``,
+    has a belongsTo edge of entityType ORGANIZATION to the organization whose id is the app's ``orgId``)."""
+    return (f"({a}.doc->>'accessLimit' = '{AccessLimit.ORG.value}' AND EXISTS (SELECT 1 FROM graph.edges lb"
             f" JOIN graph.nodes lo ON lo.org_id = lb.org_id AND lo.coll = 'organizations' AND lo.id = lb.to_id"
             f" WHERE lb.org_id = {org} AND lb.coll = 'belongsTo' AND lb.from_coll = 'users' AND lb.from_id = {user_key} AND lb.to_coll = 'organizations'"
-            f" AND lb.to_id = {a}.doc->>'orgId' AND lb.doc->>'entityType' = 'ORGANIZATION')))")
+            f" AND lb.to_id = {a}.doc->>'orgId' AND lb.doc->>'entityType' = 'ORGANIZATION'))")
 
 
 _DECLARED_BOUND = 100000        # the rows of graph.declared_record_groups: a read that reaches it may be partial
@@ -84,9 +114,14 @@ async def _declared_groups(tx: Tx, org: str, app_id: str) -> list[str]:
         AND doc->>'connectorId' = $2 AND doc->>'permissionModel' = 'RECORD_GROUP_LEVEL' AND NOT coalesce((doc->>'isDeleted')::boolean, false)""", org, app_id)]
 
 
-_VRID_SQL = "/* pipeshub:graph.records_by_virtual_id */ SELECT node_id, doc, doc->>'connectorId' AS app_id FROM graph.records_by_virtual_id($1::text[])"       # the vetted read of graph_0004
+# The access check reads these keys of a target's document, and only these: the statements below send them, not the whole document, which Python would decode
+_VRID_SQL = ("/* pipeshub:graph.records_by_virtual_id */ SELECT node_id, jsonb_build_object('accessRule', doc->'accessRule', 'connectorId', doc->'connectorId', 'isDeleted', doc->'isDeleted', 'isDeletedAtSource', doc->'isDeletedAtSource', 'isPlaceholder', doc->'isPlaceholder', 'origin', doc->'origin', 'virtualRecordId', doc->'virtualRecordId', 'indexingStatus', doc->'indexingStatus', 'hasIndexedCopy', doc->'hasIndexedCopy', 'isInternal', doc->'isInternal', 'connectorName', doc->'connectorName', 'recordType', doc->'recordType') AS doc, doc->>'connectorId' AS app_id, "
+             "ARRAY(SELECT e.to_id FROM graph.edges e WHERE e.org_id = $2 AND e.coll = 'belongsTo' AND e.from_coll = 'records' AND e.from_id = r.node_id AND e.to_coll = 'recordGroups') AS groups "
+             "FROM graph.records_by_virtual_id($1::text[]) r")       # the vetted read of graph_0004
 _VRID_PAGE = 5000
 _VRID_IDS = 1000        # the most ids the vetted read takes in one call
+
+_VRID_IDS_SQL = "/* pipeshub:graph.records_by_virtual_id */ SELECT node_id FROM graph.records_by_virtual_id($1::text[])"     # the ids alone
 
 
 async def record_ids_by_virtual_id(tx: Tx, vrids: Sequence[str]) -> list[str] | None:
@@ -97,20 +132,24 @@ async def record_ids_by_virtual_id(tx: Tx, vrids: Sequence[str]) -> list[str] | 
         return None
     ids: set[str] = set()
     for k in range(0, len(uniq), _VRID_IDS):
-        raw = await tx.fetch(_VRID_SQL, uniq[k:k + _VRID_IDS])
+        raw = await tx.fetch(_VRID_IDS_SQL, uniq[k:k + _VRID_IDS])
         if len(raw) >= _VRID_PAGE:
             return None
         ids.update(r["node_id"] for r in raw)
     return sorted(ids)
 
 
-_TARGETS_SQL = """/* pipeshub:graph.access_targets */ SELECT t.coll, t.id, t.doc, CASE WHEN t.coll = 'apps' THEN t.id ELSE t.doc->>'connectorId' END AS app_id
+_TARGETS_SQL = """/* pipeshub:graph.access_targets */ SELECT t.coll, t.id, jsonb_build_object('accessRule', t.doc->'accessRule', 'connectorId', t.doc->'connectorId', 'isDeleted', t.doc->'isDeleted', 'isPlaceholder', t.doc->'isPlaceholder', 'origin', t.doc->'origin', 'virtualRecordId', t.doc->'virtualRecordId', 'indexingStatus', t.doc->'indexingStatus', 'hasIndexedCopy', t.doc->'hasIndexedCopy', 'isInternal', t.doc->'isInternal', 'connectorName', t.doc->'connectorName', 'recordType', t.doc->'recordType') AS doc, CASE WHEN t.coll = 'apps' THEN t.id ELSE t.doc->>'connectorId' END AS app_id__GROUPS__
     FROM graph.nodes t
     WHERE t.org_id = $1 AND t.doc->>'orgId' = $1 AND NOT coalesce((t.doc->>'isDeleted')::boolean, false)
       AND (NOT coalesce((t.doc->>'isPlaceholder')::boolean, false) OR t.id = ANY($2::text[]))
       AND NOT coalesce((t.doc->>'isDeletedAtSource')::boolean, false)
       AND t.coll IN ('records', 'recordGroups', 'apps') AND t.id = ANY($2::text[])"""
-_HIER_TYPES = ["PARENT_CHILD", "ATTACHMENT"]
+# the same with each target's record groups (what ``shape`` reads), for targets that are admitted already
+_ADMITTED_SQL = _TARGETS_SQL.replace("access_targets */", "access_admitted */").replace("__GROUPS__", """,
+    ARRAY(SELECT e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = t.coll AND e.from_id = t.id AND e.to_coll = 'recordGroups') AS groups""")
+_TARGETS_SQL = _TARGETS_SQL.replace("__GROUPS__", "")
+_HIER_TYPES = list(CONTAINMENT_RELATIONS)
 _CHUNK = 10_000
 
 
@@ -174,12 +213,22 @@ async def _prefetch(tx: Tx, org: str, starts: list[Node], holders: list[str] | N
     return pf
 
 
+_NODE_INFO_COLUMNS = """n.doc->>'connectorId' AS cid,
+    coalesce((n.doc->>'isDeleted')::boolean, false) OR coalesce((n.doc->>'isDeletedAtSource')::boolean, false) AS deleted,
+    coalesce(n.doc->>'accessRule', 'OPEN') AS rule, n.doc->>'permissionModel' AS model"""
 # connectorId, deletion and access rule of nodes, every collection in one statement: each node by its primary key (LATERAL ... OFFSET 0), read under kg.reader.seeks: on a leaf
 # whose statistics do not know the org, the planner otherwise scans the whole leaf once per node.
-NODE_INFO = """/* pipeshub:graph.access_node_info */ SELECT k.c AS coll, n.id, n.doc->>'connectorId' AS cid,
-    coalesce((n.doc->>'isDeleted')::boolean, false) OR coalesce((n.doc->>'isDeletedAtSource')::boolean, false) AS deleted,
-    coalesce(n.doc->>'accessRule', 'OPEN') AS rule, n.doc->>'permissionModel' AS model
-    FROM unnest($2::text[], $3::text[]) AS k(c, i) CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = k.c AND n.id = k.i OFFSET 0) n"""
+NODE_INFO = """/* pipeshub:graph.access_node_info */ SELECT k.c AS coll, n.id, __COLUMNS__
+    FROM unnest($2::text[], $3::text[]) AS k(c, i) CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = k.c AND n.id = k.i OFFSET 0) n""".replace("__COLUMNS__", _NODE_INFO_COLUMNS)
+
+
+# The permission edges from ``$3`` (of the collections ``$4``) to the nodes ``$2``. The second form also reads each node granted, as ``NODE_INFO`` does (``rule`` NULL: not in the
+# graph): for a unit that already runs under kg.reader.seeks, so no plan of it depends on statistics.
+GRANTS_OF = """/* pipeshub:graph.access_grants_of */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, e.doc->>'type' AS t FROM graph.edges e
+    WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_id = ANY($2::text[]) AND e.from_id = ANY($3::text[]) AND e.from_coll = ANY($4::text[])
+      AND e.to_coll IN ('records', 'recordGroups')"""
+GRANTS_OF_INFO = GRANTS_OF.replace(" AS t FROM graph.edges e", """ AS t, i.cid, i.deleted, i.rule, i.model FROM graph.edges e
+    LEFT JOIN LATERAL (SELECT __COLUMNS__ FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.to_coll AND n.id = e.to_id OFFSET 0) i ON true""").replace("__COLUMNS__", _NODE_INFO_COLUMNS)
 
 
 def _known(tx: Tx) -> dict[Node, dict[str, Any] | None] | None:
@@ -253,10 +302,15 @@ class Grants(set):
         if pf is not None and pf.holders == holders:
             edges += [{"from_coll": fc, "from_id": fi, "to_coll": tc, "to_id": ti, "t": t} for i in new if i in pf.grants for fc, fi, tc, ti, t in pf.grants[i]]
             new = [i for i in new if i not in pf.grants]
+        known, with_info = _known(tx), getattr(tx, "seeks_held", False)
+        if known is None and with_info:
+            known = {}
         for k in range(0, len(new), _CHUNK):
-            edges += await tx.fetch("""/* pipeshub:graph.access_grants_of */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, e.doc->>'type' AS t FROM graph.edges e
-                WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_id = ANY($2::text[]) AND e.from_id = ANY($3::text[]) AND e.from_coll = ANY($4::text[])
-                  AND e.to_coll IN ('records', 'recordGroups')""", org, new[k:k + _CHUNK], holders, HOLDER_COLLS)
+            got = await tx.fetch(GRANTS_OF_INFO if with_info else GRANTS_OF, org, new[k:k + _CHUNK], holders, HOLDER_COLLS)
+            if with_info:
+                known.update({(r["to_coll"], r["to_id"]): None if r["rule"] is None else {"coll": r["to_coll"], "cid": r["cid"], "deleted": r["deleted"], "rule": r["rule"],
+                                                                                          "model": r["model"]} for r in got})
+            edges += got
         for r in edges:
             org_edge = r["from_coll"] == "organizations"
             cids = hits.setdefault((r["to_coll"], r["to_id"]), set())
@@ -265,7 +319,7 @@ class Grants(set):
                 cids |= self._gated
             if not org_edge:
                 cids |= {c for c, hs in self._linked.items() if (r["from_coll"], r["from_id"]) in hs}
-        for (_, i), v in (await _info(tx, org, [n for n, cids in hits.items() if cids])).items():
+        for (_, i), v in (await _info(tx, org, [n for n, cids in hits.items() if cids], known)).items():
             if v["cid"] and not v["deleted"] and v["cid"] in hits[(v["coll"], i)]:
                 self.add(i)
 
@@ -775,6 +829,30 @@ async def probe_grants(tx: Tx, org: str, probe: dict[str, Any], cross: list[str]
     return out
 
 
+async def vrid_rows(tx: Tx, org: str, vrids: list[str], asked: set[str]) -> list[dict[str, Any]] | None:
+    """The records that carry these virtual record ids, as targets: a deleted one is left out, and a placeholder unless it is in ``asked`` (asked by node id too). None when the
+    vetted read cannot answer (an id over 200 characters, or a page reaching 5000 records)."""
+    uniq = list(dict.fromkeys(vrids))
+    if not all(0 < len(v) <= 200 for v in uniq):      # the vetted read of graph_0004, a page of ids per call: the deleted and placeholder records are dropped here
+        return None
+    # The statement below (in ``accessible_rows``) cannot use the key's index under row security (`->>` is not leakproof) and reads the whole org at any size;
+    # the vetted read probes the index once per id, so a batch of any size costs its ids.
+    found: list[dict[str, Any]] = []
+    taken: set[str] = set()
+    for k in range(0, len(uniq), _VRID_IDS):
+        raw = await tx.fetch(_VRID_SQL, uniq[k:k + _VRID_IDS], org)
+        if len(raw) >= _VRID_PAGE:
+            return None
+        for r in raw:
+            if r["node_id"] in taken:      # a record whose virtual record id moved between two pages (read committed) matches both
+                continue
+            d = _doc(r["doc"])
+            if not _pgbool(d.get("isDeleted")) and (not _pgbool(d.get("isPlaceholder")) or r["node_id"] in asked):
+                found.append({"coll": "records", "id": r["node_id"], "doc": d, "app_id": r["app_id"], "groups": r["groups"]})      # the doc decoded once; the id in PostgreSQL's text, as the other arms compare it
+                taken.add(r["node_id"])
+    return found
+
+
 async def accessible_rows(tx: Tx, org: str, node_ids: list[str], vrids: list[str], access: dict[str, Any]) -> list[dict[str, Any]]:
     if access.get("probe"):      # a browse that tests grants from the node: its grants are read here, by the test Neo4j makes on the node
         access = {**access, "by_connector": await probe_grants(tx, org, access["probe"], access.get("cross"))}
@@ -784,44 +862,22 @@ async def accessible_rows(tx: Tx, org: str, node_ids: list[str], vrids: list[str
     rows = await tx.fetch(_TARGETS_SQL, org, node_ids)
     if vrids:
         seen_ids = {r["id"] for r in rows}
-        found = None
-        uniq = list(dict.fromkeys(vrids))
-        if all(0 < len(v) <= 200 for v in uniq):      # the vetted read of graph_0004, a page of ids per call: the deleted and placeholder records are dropped here
-            # The statement below cannot use the key's index under row security (`->>` is not leakproof) and reads the whole org at any size;
-            # the vetted read probes the index once per id, so a batch of any size costs its ids.
-            asked = set(node_ids)
-            found = []
-            taken: set[str] = set()
-            for k in range(0, len(uniq), _VRID_IDS):
-                raw = await tx.fetch(_VRID_SQL, uniq[k:k + _VRID_IDS])
-                if len(raw) >= _VRID_PAGE:
-                    found = None
-                    break
-                for r in raw:
-                    if r["node_id"] in taken:      # a record whose virtual record id moved between two pages (read committed) matches both
-                        continue
-                    d = json.loads(r["doc"]) if isinstance(r["doc"], str) else r["doc"]
-                    if not _pgbool(d.get("isDeleted")) and (not _pgbool(d.get("isPlaceholder")) or r["node_id"] in asked):
-                        found.append({"coll": "records", "id": r["node_id"], "doc": r["doc"], "app_id": r["app_id"]})      # PostgreSQL's text of the id, as the other arms compare it
-                        taken.add(r["node_id"])
+        found = await vrid_rows(tx, org, vrids, set(node_ids))
         if found is None:      # shortcut: reads the whole org; only for an id over 200 characters or a page reaching 5000 records, split the page if those occur
-            found = await tx.fetch("""/* pipeshub:graph.access_targets_vrid */ SELECT t.coll, t.id, t.doc, CASE WHEN t.coll = 'apps' THEN t.id ELSE t.doc->>'connectorId' END AS app_id
+            found = await tx.fetch("""/* pipeshub:graph.access_targets_vrid */ SELECT t.coll, t.id, jsonb_build_object('accessRule', t.doc->'accessRule', 'connectorId', t.doc->'connectorId', 'isDeleted', t.doc->'isDeleted', 'isPlaceholder', t.doc->'isPlaceholder', 'origin', t.doc->'origin', 'virtualRecordId', t.doc->'virtualRecordId', 'indexingStatus', t.doc->'indexingStatus', 'hasIndexedCopy', t.doc->'hasIndexedCopy', 'isInternal', t.doc->'isInternal', 'connectorName', t.doc->'connectorName', 'recordType', t.doc->'recordType') AS doc, CASE WHEN t.coll = 'apps' THEN t.id ELSE t.doc->>'connectorId' END AS app_id
             FROM graph.nodes t
             WHERE t.org_id = $1 AND t.doc->>'orgId' = $1 AND NOT coalesce((t.doc->>'isDeleted')::boolean, false)
               AND (NOT coalesce((t.doc->>'isPlaceholder')::boolean, false) OR t.id = ANY($2::text[]))
               AND t.coll = 'records' AND t.doc->>'virtualRecordId' = ANY($3::text[])""", org, node_ids, vrids)
         rows = [*rows, *(r for r in found if r["id"] not in seen_ids)]
-    targets = []
-    for r in rows:
-        doc = json.loads(r["doc"]) if isinstance(r["doc"], str) else dict(r["doc"])
-        targets.append((r["coll"], r["id"], doc, r["app_id"]))
+    targets = [(r["coll"], r["id"], _doc(r["doc"]), r["app_id"]) for r in rows]
     await granted.see(tx, org, [t[1] for t in targets])
     apps = {}
     if gated:
-        for a in await tx.fetch("/* pipeshub:graph.access_apps */ SELECT id, doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])",
+        for a in await tx.fetch("/* pipeshub:graph.access_apps */ SELECT id, jsonb_build_object('permissionModel', doc->'permissionModel', 'type', doc->'type', 'accessLimit', doc->'accessLimit') AS doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])",
                                 org, sorted(gated)):
-            d = json.loads(a["doc"]) if isinstance(a["doc"], str) else dict(a["doc"])
-            apps[a["id"]] = d.get("permissionModel") == "APP_LEVEL" or d.get("type") == "KB"
+            d = _doc(a["doc"])
+            apps[a["id"]] = app_opens(d)
     ok: set[str] = set()
     pending = []  # gated targets no direct arm admitted
     for coll, nid, doc, app_id in targets:
@@ -904,6 +960,7 @@ async def _decide_pending(tx: Tx, org: str, pending: list[tuple[str, str, dict[s
 async def _finish(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any], str | None]], ok: set[str], access: dict[str, Any]) -> list[dict[str, Any]]:
     # a record outside every app (a chat attachment): only a grant on the record itself opens it
     orphan = [(c, i, d) for c, i, d, a in targets if i not in ok and c == "records" and d.get("origin") not in (None, "CONNECTOR")]
+    outside: set[str] = set()
     if orphan and access["grantee_ids"]:
         known = {r["id"] for r in await tx.fetch("/* pipeshub:graph.access_orphan_apps */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])",
                                                  org, sorted({d.get("connectorId") for _, _, d in orphan if d.get("connectorId")}))}
@@ -914,20 +971,26 @@ async def _finish(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any]
                   AND e.from_coll = ANY($5::text[])      -- the grantees' collections: a SourceAccount sharing a grantee's id holds nothing
                   AND (e.from_coll <> 'organizations' OR e.doc->>'type' = ANY($4::text[]))""", org, cand, access["grantee_ids"], list(ORG_SHARE_PERMISSION_TYPES), PRINCIPALS):
                 ok.add(r["to_id"])
-    return await _shape(tx, org, targets, ok)
+                outside.add(r["to_id"])
+    chat_files = {i for _, i, d in orphan if i in outside and (d.get("connectorName") == "ATTACHMENTS" or d.get("recordType") == "ARTIFACT")}
+    return [{**row, "chatFile": row["id"] in chat_files} for row in await shape(tx, org, targets, ok)]
 
 
 async def admitted_rows(tx: Tx, org: str, ids: list[str]) -> list[dict[str, Any]]:
     """The rows ``accessible_rows`` returns for ids that something else (the typed graph) has already admitted: read by the same statement, so a node the walk would not even look at
     (another org's document, a deleted one) is dropped here too, and shaped the same way."""
-    targets = [(r["coll"], r["id"], json.loads(r["doc"]) if isinstance(r["doc"], str) else dict(r["doc"]), r["app_id"]) for r in await tx.fetch(_TARGETS_SQL, org, ids)]
-    return await _shape(tx, org, targets, {t[1] for t in targets})
+    rows = await tx.fetch(_ADMITTED_SQL, org, ids)
+    targets = [(r["coll"], r["id"], _doc(r["doc"]), r["app_id"]) for r in rows]
+    return await shape(tx, org, targets, {t[1] for t in targets}, {(r["coll"], r["id"]): r["groups"] for r in rows})
 
 
-async def _shape(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any], str | None]], ok: set[str]) -> list[dict[str, Any]]:
+async def shape(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any], str | None]], ok: set[str],
+                read: Mapping[Node, list[str]] | None = None) -> list[dict[str, Any]]:
+    """The rows of the admitted targets. ``read``: the record groups of targets whose statement read them already. ``chatFile`` is false here: only a record outside every App can be a
+    chat's file, and ``_finish`` marks those."""
     out = []
-    groups: dict[tuple[str, str], list[str]] = {}
-    admitted = [(c, i) for c, i, d, a in targets if i in ok]
+    groups: dict[tuple[str, str], list[str]] = {k: list(g) for k, g in (read or {}).items()}
+    admitted = [(c, i) for c, i, d, a in targets if i in ok and (c, i) not in groups]
     if admitted:
         for r in await tx.fetch("/* pipeshub:graph.access_groups */ SELECT e.from_coll, e.from_id, array_agg(e.to_id) AS g FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.to_coll = 'recordGroups' AND e.from_id = ANY($2::text[]) GROUP BY e.from_coll, e.from_id",
                                 org, [i for _, i in admitted]):
@@ -935,5 +998,5 @@ async def _shape(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any],
     for c, i, d, _a in targets:
         if i in ok:
             out.append({"id": i, "vrid": d.get("virtualRecordId"), "connectorId": d.get("connectorId"), "indexingStatus": d.get("indexingStatus"),
-                        "hasIndexedCopy": bool(d.get("hasIndexedCopy")), "isInternal": bool(d.get("isInternal")), "isPlaceholder": bool(d.get("isPlaceholder")), "groupIds": groups.get((c, i), [])})
+                        "hasIndexedCopy": bool(d.get("hasIndexedCopy")), "isInternal": bool(d.get("isInternal")), "isPlaceholder": bool(d.get("isPlaceholder")), "groupIds": groups.get((c, i), []), "chatFile": False})
     return out

@@ -7,6 +7,7 @@ from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 
 class BitbucketRESTClientViaBasicAuth(HTTPClient):
@@ -177,7 +178,7 @@ class BitbucketClient(IClient):
             return cls.build_with_config(config)
 
         except Exception as e:
-            logger.error(f"Failed to build Bitbucket client from services: {str(e)}")
+            logger.error(f"Failed to build Bitbucket client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -189,5 +190,5 @@ class BitbucketClient(IClient):
         except SecretUnavailable:
             raise
         except Exception as e:
-            logger.error(f"Failed to get Bitbucket connector config: {e}")
+            logger.error(f"Failed to get Bitbucket connector config: {error_text(e)}")
             return {}

@@ -8,13 +8,20 @@ caller and their admin role come from the credential (and Node's live role), nev
 from __future__ import annotations
 
 import logging
-from typing import Annotated, Literal
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.middlewares.auth import require_scopes
+from app.api.connection_limit import (
+    connector_outside_connection,
+    groups_outside_limit,
+)
+from app.api.middlewares.auth import connection_limit, require_scopes
 from app.api.middlewares.caller_role import fetch_caller_role
+from app.config.constants.arangodb import CollectionNames
+from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
 from app.harness.knowledge.directory import PublicationStoreError
 from app.harness.knowledge.graph import doc, text
@@ -24,13 +31,16 @@ from app.harness.knowledge.service import (
     KnowledgePublications,
     container_id,
 )
-from harness_core.knowledge.errors import PublicationRefused
+from harness_core.knowledge.errors import PublicationNotFound, PublicationRefused
 from harness_core.knowledge.publications import (
     MAX_AUDIENCE_ENTRIES,
     Audience,
     Publication,
     PublicationDraft,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +121,64 @@ async def _context(request: Request) -> tuple[KnowledgePublications, Caller]:
     return KnowledgePublications(graph_provider, config_service), Caller(user_id, org_id, is_admin=role.is_admin)
 
 
+@contextmanager
+def _limit_reads() -> Iterator[None]:
+    """A limit that could not be checked answers like every other failed read here, and nothing is done."""
+    try:
+        yield
+    except HTTPException as error:
+        if error.status_code != HttpStatusCode.SERVICE_UNAVAILABLE.value:
+            raise
+        raise PublicationStoreError("the limit was not checked") from error
+    except Exception as error:
+        raise PublicationStoreError("the limit was not checked") from error
+
+
+async def _container_outside_limit(
+    request: Request, publications: KnowledgePublications, caller: Caller, qualified: str,
+) -> bool:
+    """Whether the calling app's limit leaves the container out: a knowledge base it does not name whole, as on the
+    connector routes, or a record group it does not cover by where it sits. Whether the caller may act on the group is
+    ``KnowledgePublications``'s own check: an org admin may without a grant on it."""
+    collection, _, key = qualified.partition("/")
+    if collection == CollectionNames.APPS.value:
+        return connector_outside_connection(request, key)
+    group = await publications.container(caller.org_id, qualified)
+    if group is None:
+        return True
+    graph_provider = await request.app.container.graph_provider()
+    return bool(await groups_outside_limit(
+        request, graph_provider, caller.org_id, caller.user_id, {key: group.connector_id},
+    ))
+
+
+async def _keep_container_inside_limit(
+    request: Request, publications: KnowledgePublications, caller: Caller, qualified: str,
+) -> None:
+    """A container outside the calling app's limit answers as one that does not exist."""
+    if connection_limit(request.state.user) is None:
+        return
+    await publications.require_enabled()
+    with _limit_reads():
+        outside = await _container_outside_limit(request, publications, caller, qualified)
+    if outside:
+        raise PublicationNotFound("no such container in this org")
+
+
+async def _keep_publication_inside_limit(
+    request: Request, publications: KnowledgePublications, caller: Caller, publication_id: str,
+) -> None:
+    """A publication of a container outside the calling app's limit answers as one that does not exist."""
+    if connection_limit(request.state.user) is None:
+        return
+    await publications.require_enabled()
+    with _limit_reads():
+        found = await publications.directory.get(caller.org_id, publication_id)
+        outside = found is not None and await _container_outside_limit(request, publications, caller, found.container_id)
+    if outside:
+        raise PublicationNotFound("no such publication in this org")
+
+
 def _http(error: Exception) -> HTTPException:
     if isinstance(error, PublicationRefused):
         logger.warning("publications.refused reason=%s", error.reason_code)
@@ -139,6 +207,7 @@ async def create_publication(request: Request, body: CreatePublicationBody) -> P
         expires_at_ms=body.expires_at,
     )
     try:
+        await _keep_container_inside_limit(request, publications, caller, draft.container_id)
         return view(await publications.create(caller, draft))
     except (PublicationRefused, PublicationStoreError) as error:
         raise _http(error) from error
@@ -154,9 +223,11 @@ async def list_publications(
     container_key: Annotated[str, Query(alias="containerId", min_length=1, max_length=256)],
 ) -> PublicationList:
     publications, caller = await _context(request)
+    qualified = container_id(container_kind, container_key)
     try:
-        found = await publications.list_for_container(caller, container_id(container_kind, container_key))
-    except PublicationRefused as error:
+        await _keep_container_inside_limit(request, publications, caller, qualified)
+        found = await publications.list_for_container(caller, qualified)
+    except (PublicationRefused, PublicationStoreError) as error:
         raise _http(error) from error
     return PublicationList(publications=[view(p) for p in found])
 
@@ -168,6 +239,7 @@ async def list_publications(
 async def revoke_publication(request: Request, publication_id: str) -> PublicationView:
     publications, caller = await _context(request)
     try:
+        await _keep_publication_inside_limit(request, publications, caller, publication_id)
         return view(await publications.revoke(caller, publication_id))
     except (PublicationRefused, PublicationStoreError) as error:
         raise _http(error) from error

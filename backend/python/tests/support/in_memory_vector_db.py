@@ -21,7 +21,10 @@ from __future__ import annotations
 import copy
 import math
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
 
 from app.services.permissions.scope_fields import SCOPE_FENCE_FIELD
 from app.services.vector_db.errors import OrgRequired
@@ -32,6 +35,7 @@ from app.services.vector_db.filters import (
     forbid_org_in_payload,
     is_missing,
     keep_org_in_overwrite,
+    nested_payload_parts,
     require_filter_org,
     split_metadata_keys,
 )
@@ -72,31 +76,51 @@ def _conditions(filters: dict[str, FilterValue]) -> list[FieldCondition]:
     return conditions
 
 
-def _lookup(payload: dict[str, Any], dotted: str) -> object:
-    node: object = payload
-    for part in dotted.split("."):
-        if not isinstance(node, dict) or part not in node:
-            return _ABSENT
-        node = node[part]
-    return node
+def _reader(dotted: str) -> Callable[[dict[str, Any]], object]:
+    parts = dotted.split(".")
+
+    def read(payload: dict[str, Any]) -> object:
+        node: object = payload
+        for part in parts:
+            if not isinstance(node, dict) or part not in node:
+                return _ABSENT
+            node = node[part]
+        return node
+
+    return read
 
 
-def _matches(payload: dict[str, Any], condition: FieldCondition) -> bool:
-    found = _lookup(payload, condition.key)
-    if condition.values_count_lte is not None:
-        # A single value counts as one, as every provider counts it.
-        count_ok = found is _ABSENT or found is None or (
-            (len(found) if isinstance(found, list) else 1) <= condition.values_count_lte
-        )
-        if not count_ok:
-            return False
-        if condition.value is None and condition.values is None:
-            return True
-    if found is _ABSENT or found is None:
-        return False
+def _matcher(condition: FieldCondition) -> Callable[[dict[str, Any]], bool]:
+    """The condition as a check of one payload; what depends on the condition alone is worked out once."""
+    read = _reader(condition.key)
+    if condition.is_range():
+        gte, lt = condition.gte, condition.lt
+
+        def in_range(payload: dict[str, Any]) -> bool:
+            # Closed-open, integers only, as every provider reads it; a point without the field is outside.
+            found = read(payload)
+            return type(found) is int and (gte is None or found >= gte) and (lt is None or found < lt)
+
+        return in_range
+    most = condition.values_count_lte
+    count_only = most is not None and condition.value is None and condition.values is None
     wanted = condition.values if condition.values is not None else [condition.value]
-    present = found if isinstance(found, list) else [found]
-    return any(item in wanted for item in present)
+
+    def matches(payload: dict[str, Any]) -> bool:
+        found = read(payload)
+        absent = found is _ABSENT or found is None
+        # A single value counts as one, as every provider counts it.
+        if most is not None and not absent and (len(found) if isinstance(found, list) else 1) > most:
+            return False
+        if count_only:
+            return True
+        if absent:
+            return False
+        if isinstance(found, list):
+            return any(item in wanted for item in found)
+        return found in wanted
+
+    return matches
 
 
 def _project(payload: dict[str, Any], fields: list[str] | None) -> dict[str, Any]:
@@ -118,21 +142,26 @@ def _project(payload: dict[str, Any], fields: list[str] | None) -> dict[str, Any
     return out
 
 
-def _passes(payload: dict[str, Any], expr: FilterExpression | None) -> bool:
+def _selector(expr: FilterExpression | None) -> Callable[[dict[str, Any]], bool]:
+    """The filter as a check of one payload, prepared once for all points of a read: a purge reads the whole collection per record."""
     if expr is None:
-        return True
-    if not all(_matches(payload, c) for c in expr.must):
-        return False
-    if any(_matches(payload, c) for c in expr.must_not):
-        return False
-    if expr.should:
-        # Qdrant's reading: at least one SHOULD must match even beside MUST.
-        # OpenSearch makes SHOULD optional with min_should_match=0 and Redis
-        # rejects the argument, so this is the strictest common behaviour.
-        needed = expr.min_should_match or 1
-        if sum(_matches(payload, c) for c in expr.should) < needed:
-            return False
-    return True
+        return lambda _payload: True
+    must, must_not, should = ([_matcher(c) for c in cs] for cs in (expr.must, expr.must_not, expr.should))
+    # Qdrant's reading: at least one SHOULD must match even beside MUST.
+    # OpenSearch makes SHOULD optional with min_should_match=0 and Redis
+    # rejects the argument, so this is the strictest common behaviour.
+    needed = expr.min_should_match or 1
+
+    def passes(payload: dict[str, Any]) -> bool:
+        for match in must:
+            if not match(payload):
+                return False
+        for match in must_not:
+            if match(payload):
+                return False
+        return not should or sum(match(payload) for match in should) >= needed
+
+    return passes
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -223,12 +252,13 @@ class InMemoryVectorDBService(IVectorDBService):
         must_not: dict[str, FilterValue] | None = None,
         min_should_match: int | None = None,
         max_values: dict[str, int] | None = None,
+        ranges: Mapping[str, tuple[int | None, int | None]] | None = None,
         **filters: FilterValue,
     ) -> FilterExpression:
         return build_filter_expression(
             filter_mode,
             must=must, should=should, must_not=must_not,
-            min_should_match=min_should_match, max_values=max_values,
+            min_should_match=min_should_match, max_values=max_values, ranges=ranges,
             extra_kwargs=filters, build_conditions=_conditions,
         )
 
@@ -247,8 +277,9 @@ class InMemoryVectorDBService(IVectorDBService):
         offset: str | None = None,
         with_payload: list[str] | None = None,
     ) -> ScrollResult:
+        passes = _selector(scroll_filter)
         matching = sorted(
-            (p for p in self._points(collection_name).values() if _passes(p.payload, scroll_filter)),
+            (p for p in self._points(collection_name).values() if passes(p.payload)),
             key=lambda p: p.id,
         )
         if offset is not None:
@@ -301,7 +332,8 @@ class InMemoryVectorDBService(IVectorDBService):
                 points[point_id].payload.setdefault("metadata", {}).update(nested)
 
     async def count_points(self, collection_name: str, count_filter: FilterExpression) -> int:
-        return sum(_passes(p.payload, count_filter) for p in self._points(collection_name).values())
+        passes = _selector(count_filter)
+        return sum(passes(p.payload) for p in self._points(collection_name).values())
 
     async def query_nearest_points(
         self, collection_name: str, requests: list[HybridSearchRequest],
@@ -323,9 +355,8 @@ class InMemoryVectorDBService(IVectorDBService):
                 f"query vector dimension {len(request.dense_query)} does not match "
                 f"the collection's {config.embedding_size}"
             )
-        candidates = [
-            p for p in self._points(collection_name).values() if _passes(p.payload, request.filter)
-        ]
+        passes = _selector(request.filter)
+        candidates = [p for p in self._points(collection_name).values() if passes(p.payload)]
         fused: dict[str, float] = {}
         if request.dense_query is not None:
             ranked = sorted(
@@ -382,7 +413,8 @@ class InMemoryVectorDBService(IVectorDBService):
             raise ValueError("refusing to delete with a filter that matches no value")
         require_filter_org(filter)
         stored = self._points(collection_name)
-        for point_id in [i for i, p in stored.items() if _passes(p.payload, filter)]:
+        passes = _selector(filter)
+        for point_id in [i for i, p in stored.items() if passes(p.payload)]:
             del stored[point_id]
 
     async def overwrite_payload(self, collection_name: str, payload: dict, points: FilterExpression) -> None:
@@ -390,8 +422,9 @@ class InMemoryVectorDBService(IVectorDBService):
             raise ValueError("refusing to overwrite payload with an empty filter")
         require_filter_org(points)
         keep_org_in_overwrite(payload, points)
+        passes = _selector(points)
         for point in self._points(collection_name).values():
-            if _passes(point.payload, points):
+            if passes(point.payload):
                 point.payload = copy.deepcopy(payload)
 
     async def set_payload(
@@ -401,6 +434,12 @@ class InMemoryVectorDBService(IVectorDBService):
             raise ValueError("refusing to set payload with an empty filter")
         require_filter_org(filter)
         forbid_org_in_payload(payload)
+        passes = _selector(filter)
         for point in self._points(collection_name).values():
-            if _passes(point.payload, filter):
-                point.payload.update(copy.deepcopy(payload))
+            if passes(point.payload):
+                # A dotted key is a path, merged into the object it names, as on the real stores.
+                for parent, part in nested_payload_parts(copy.deepcopy(payload)):
+                    target = point.payload
+                    for key in (parent.split(".") if parent else ()):
+                        target = target.setdefault(key, {})
+                    target.update(part)

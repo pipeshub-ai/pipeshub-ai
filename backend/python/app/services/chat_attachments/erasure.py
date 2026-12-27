@@ -7,7 +7,8 @@ upload's pipeline is sink-only). Node names the attachments its messages
 carry, each with the message's sender; the record ids come from a client's
 message, so one is erased only if it is the org's, an upload, and that
 sender's: the uploader its record names (QA-15G), or for an upload written
-before uploaders were recorded, the holder of its OWNER edge. The bytes go
+before uploaders were recorded, the holder of its OWNER edge, unless another
+message still shows it (``only_if_recorded``). The bytes go
 first and the RECORDS node last, so a crash part-way leaves the record to find
 again: every call is idempotent and resumable.
 """
@@ -59,6 +60,8 @@ class AttachmentBlobs(BlobPurger, Protocol):
 class AttachmentRef:
     record_id: str
     owner_id: str
+    only_if_recorded: bool = False
+    """Another message still shows it as put there by somebody else: its record has to name the uploader."""
 
 
 @dataclass(frozen=True)
@@ -67,7 +70,8 @@ class AttachmentErasureReport:
     blobs: int
     refused: int
     unrecorded: int
-    """Of the refused, uploads that name no uploader and whose OWNER edge the sender does not hold."""
+    """Of the refused, uploads that name no uploader and whose OWNER edge the sender does not hold, or which another
+    message still shows."""
     removed: tuple[str, ...]
     """The named record ids no record holds any more: erased by this call or before it."""
 
@@ -113,7 +117,10 @@ class AttachmentEraser:
         attachments = blobs = refused = unrecorded = 0
         removed: list[str] = []
         for ref in refs:
-            record: dict[str, Any] | None = await self._graph.get_document(ref.record_id, CollectionNames.RECORDS.value)
+            # A failed read raises: answered as "gone", the caller would drop the messages that name the file.
+            record: dict[str, Any] | None = await self._graph.get_document(
+                ref.record_id, CollectionNames.RECORDS.value, raise_on_error=True,
+            )
             if record is None:
                 removed.append(ref.record_id)
                 continue
@@ -183,6 +190,9 @@ class AttachmentEraser:
         return UploadSweepReport(attachments, blobs, remaining=len(records) > self._page)
 
     async def _refusal(self, org_id: str, ref: AttachmentRef, record: dict[str, Any]) -> str | None:
+        # The id comes from a client's message, and a store may read one that is not a plain key as another record's.
+        if _record_key(record) != ref.record_id:
+            return "other_record"
         if org_of(record) != org_id:
             return "foreign_org"
         if record.get("connectorName") != Connectors.ATTACHMENTS.value:
@@ -192,7 +202,7 @@ class AttachmentEraser:
         uploader = recorded_uploader(record)
         if uploader is not None:
             return None if uploader == ref.owner_id else "not_uploader"
-        if ref.record_id in await self._owned_by(ref.owner_id, [ref.record_id]):
+        if not ref.only_if_recorded and ref.record_id in await self._owned_by(ref.owner_id, [ref.record_id]):
             return None
         return "uploader_unrecorded"
 

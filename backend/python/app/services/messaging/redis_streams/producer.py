@@ -12,6 +12,7 @@ from app.services.messaging.config import RedisStreamsConfig
 from app.services.messaging.interface.producer import IMessagingProducer
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.error_class import error_text
 from app.utils.loop_bridge import run_on_loop
 from app.utils.request_context import inject_envelope
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -86,7 +87,7 @@ class RedisStreamsProducer(IMessagingProducer):
             except Exception as e:
                 self.redis = None
                 self._owner_loop = None
-                self.logger.error("Failed to initialize Redis Streams producer: %s", e)
+                self.logger.error("Failed to initialize Redis Streams producer: %s", error_text(e))
                 raise
 
     @override
@@ -99,7 +100,7 @@ class RedisStreamsProducer(IMessagingProducer):
                     self._owner_loop = None
                     self.logger.info("Redis Streams producer stopped successfully")
                 except Exception as e:
-                    self.logger.error("Error stopping Redis Streams producer: %s", e)
+                    self.logger.error("Error stopping Redis Streams producer: %s", error_text(e))
 
     @override
     async def start(self) -> None:
@@ -151,7 +152,7 @@ class RedisStreamsProducer(IMessagingProducer):
 
         except Exception as e:
             broker_events.published("redis", topic, message, ok=False, started=started)
-            self.logger.error("Failed to send message to Redis stream: %s", e)
+            self.logger.error("Failed to send message to Redis stream: %s", error_text(e))
             raise
 
     @override
@@ -173,7 +174,7 @@ class RedisStreamsProducer(IMessagingProducer):
             return await run_on_loop(self._owner_loop, self._send_messages(topic, stamped))
         except Exception as e:
             self.logger.error(
-                "Failed to publish %d message(s) to Redis stream %s: %s", len(messages), topic, e
+                "Failed to publish %d message(s) to Redis stream %s: %s", len(messages), topic, error_text(e)
             )
             return [False] * len(messages)
 
@@ -215,7 +216,7 @@ class RedisStreamsProducer(IMessagingProducer):
                 "the whole batch as unsent: %s",
                 len(messages),
                 topic,
-                e,
+                error_text(e),
             )
             for _key, message in messages:
                 broker_events.published("redis", topic, message, ok=False, started=started)

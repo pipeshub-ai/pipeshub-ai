@@ -4,6 +4,7 @@ from typing import Dict, Optional
 
 from app.sources.client.discord.discord import DiscordClient, DiscordResponse
 from app.sources.client.http.http_request import HTTPRequest
+from app.utils.error_class import error_text
 
 # Set up logger
 logger = logging.getLogger(__name__)
@@ -62,7 +63,7 @@ class DiscordDataSource:
             response = await self.http.execute(request)
             return DiscordResponse(success=True, data=response.json())
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))
 
     async def get_guild(
@@ -101,7 +102,7 @@ class DiscordDataSource:
             response = await self.http.execute(request)
             return DiscordResponse(success=True, data=response.json())
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))
 
     async def get_channels(
@@ -148,7 +149,7 @@ class DiscordDataSource:
 
             return DiscordResponse(success=True, data=channels)
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))
 
     async def get_channel(self, channel_id: int) -> DiscordResponse:
@@ -176,7 +177,7 @@ class DiscordDataSource:
             response = await self.http.execute(request)
             return DiscordResponse(success=True, data=response.json())
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))
 
     async def get_messages(
@@ -224,7 +225,7 @@ class DiscordDataSource:
             response = await self.http.execute(request)
             return DiscordResponse(success=True, data=response.json())
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))
 
     async def get_members(self, guild_id: int, limit: int = 100) -> DiscordResponse:
@@ -261,7 +262,7 @@ class DiscordDataSource:
             response = await self.http.execute(request)
             return DiscordResponse(success=True, data=response.json())
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))
 
     async def get_member(self, guild_id: int, user_id: int) -> DiscordResponse:
@@ -290,7 +291,7 @@ class DiscordDataSource:
             response = await self.http.execute(request)
             return DiscordResponse(success=True, data=response.json())
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))
 
     async def get_user(self, user_id: int) -> DiscordResponse:
@@ -318,7 +319,7 @@ class DiscordDataSource:
             response = await self.http.execute(request)
             return DiscordResponse(success=True, data=response.json())
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))
 
     async def get_guild_roles(self, guild_id: int) -> DiscordResponse:
@@ -346,7 +347,7 @@ class DiscordDataSource:
             response = await self.http.execute(request)
             return DiscordResponse(success=True, data=response.json())
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))
 
     async def send_message(self, channel_id: int, content: str) -> DiscordResponse:
@@ -383,7 +384,7 @@ class DiscordDataSource:
             response = await self.http.execute(request)
             return DiscordResponse(success=True, data=response.json())
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))
 
     async def create_channel(
@@ -434,7 +435,7 @@ class DiscordDataSource:
             response = await self.http.execute(request)
             return DiscordResponse(success=True, data=response.json())
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))
 
     async def delete_channel(self, channel_id: int) -> DiscordResponse:
@@ -464,7 +465,7 @@ class DiscordDataSource:
             response = await self.http.execute(request)
             return DiscordResponse(success=True, data=response.json())
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))
 
     async def create_role(self, guild_id: int, name: str) -> DiscordResponse:
@@ -501,7 +502,7 @@ class DiscordDataSource:
             response = await self.http.execute(request)
             return DiscordResponse(success=True, data=response.json())
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))
 
     async def send_dm(self, user_id: int, content: str) -> DiscordResponse:
@@ -563,5 +564,5 @@ class DiscordDataSource:
             message_response = await self.http.execute(send_message_request)
             return DiscordResponse(success=True, data=message_response.json())
         except Exception as e:
-            logger.error(f"Discord API error: {str(e)}")
+            logger.error(f"Discord API error: {error_text(e)}")
             return DiscordResponse(success=False, error=str(e))

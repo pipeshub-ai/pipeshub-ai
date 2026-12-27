@@ -61,6 +61,7 @@ def _make_mock_deps():
     dep.org_id = "org-sp-cov"
     dep.on_new_app_users = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
+    dep.get_all_user_groups = AsyncMock(return_value=[])
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
     dep.on_record_deleted = AsyncMock()
@@ -959,6 +960,7 @@ class TestProcessDriveItem:
         assert result.metadata_changed is True
         assert result.is_updated is True
         assert result.record.inherit_permissions is True
+        assert result.record.adds_permissions is True, "its stored grants were not read: they stay, whichever way it is saved"
         c.data_entities_processor.inheritance_when_unreadable.assert_awaited_once_with(
             CollectionNames.RECORDS.value, "rec-1"
         )
@@ -1414,7 +1416,8 @@ class TestProcessSiteDrives:
         drives_resp.value = [drive]
         drives_resp.odata_next_link = None
         c._graph_read = AsyncMock(return_value=drives_resp)
-        c.data_entities_processor.on_record_group_deleted = AsyncMock()
+        c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=MagicMock())
+        c.data_entities_processor.on_record_group_deleted = AsyncMock(return_value=True)
 
         items = []
         async for item in c._process_site_drives("site-1", "rg-1"):
@@ -1578,6 +1581,7 @@ class TestProcessSitePages:
         assert items[0][2].is_updated is True
         assert items[0][2].content_changed is True
         assert page_record.inherit_permissions is True
+        assert page_record.adds_permissions is True
         c.data_entities_processor.inheritance_when_unreadable.assert_awaited_once_with(
             CollectionNames.RECORDS.value, "rec-page-1"
         )
@@ -2068,6 +2072,7 @@ class TestSyncAzureAdGroups:
         c.user_group_sync_point.update_sync_point = AsyncMock()
         c._get_initial_delta_link = AsyncMock(return_value="https://graph.microsoft.com/delta?token=xxx")
         c._perform_initial_full_sync = AsyncMock()
+        c.msgraph_client = MagicMock()
 
         await c._sync_azure_ad_groups()
         c._perform_initial_full_sync.assert_called_once()
@@ -2661,7 +2666,8 @@ class TestRunSync:
             ]
         )
 
-        c.data_entities_processor.on_record_group_deleted = AsyncMock()
+        c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=MagicMock())
+        c.data_entities_processor.on_record_group_deleted = AsyncMock(return_value=True)
 
         with patch(f"{MODULE}.load_connector_filters", new_callable=AsyncMock) as mock_filters:
             mock_filters.return_value = (site_ids_filters, FilterCollection())
@@ -2672,7 +2678,30 @@ class TestRunSync:
         c.data_entities_processor.on_record_group_deleted.assert_awaited_once_with(discovered_site_id, c.connector_id)
 
     @pytest.mark.asyncio
-    async def test_site_with_no_name_skipped(self):
+    async def test_site_with_no_name_is_synced_under_its_web_address(self):
+        c = _make_connector()
+        c._reinitialize_credential_if_needed = AsyncMock()
+        _mock_run_sync_state(c)
+        c.msgraph_client = MagicMock()
+        c._sync_users = AsyncMock()  # the users are not what this run test is about
+        c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
+        c._sync_user_groups = AsyncMock()
+        c._pass_site_ids_filters = MagicMock(return_value=True)
+        c._get_site_permissions = AsyncMock(return_value=[])
+        c._sync_site_content = AsyncMock()
+
+        site = _make_site(name=None, display_name=None, web_url="https://contoso.sharepoint.com/sites/test")
+        c._get_all_sites = AsyncMock(return_value=[site])
+
+        with patch(f"{MODULE}.load_connector_filters", new_callable=AsyncMock) as mock_filters:
+            mock_filters.return_value = (FilterCollection(), FilterCollection())
+            await c.run_sync()
+        c._sync_site_content.assert_awaited_once()
+        assert c._sync_site_content.await_args.args[0].name == "test"
+        c.notify.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_site_with_no_name_or_address_is_reported(self) -> None:
         c = _make_connector()
         c._reinitialize_credential_if_needed = AsyncMock()
         _mock_run_sync_state(c)
@@ -2682,15 +2711,16 @@ class TestRunSync:
         c._sync_user_groups = AsyncMock()
         c._pass_site_ids_filters = MagicMock(return_value=True)
 
-        site = _make_site()
-        site.name = None
-        site.display_name = None
+        site = _make_site(name=None, display_name=None, web_url=None)
         c._get_all_sites = AsyncMock(return_value=[site])
 
         with patch(f"{MODULE}.load_connector_filters", new_callable=AsyncMock) as mock_filters:
             mock_filters.return_value = (FilterCollection(), FilterCollection())
-            await c.run_sync()
+            with pytest.raises(SharePointSyncIncomplete, match="neither its name nor its web address"):
+                await c.run_sync()
         c.data_entities_processor.on_new_record_groups.assert_not_called()
+        c.notify.assert_awaited_once()
+        assert site.id in c.notify.await_args.kwargs["message"]
 
     @pytest.mark.asyncio
     async def test_critical_error_raises(self):

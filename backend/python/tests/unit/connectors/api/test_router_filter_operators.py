@@ -74,6 +74,35 @@ async def test_a_rule_saved_before_never_blocks_a_save_that_keeps_it() -> None:
     await _save(PERSONAL_FIELDS, "Outlook Personal", _config(shared_mailboxes=("not_in", ["helpdesk@contoso.com"])), stored)
 
 
+@pytest.mark.parametrize("entry", [
+    {"value": ["101"]},
+    {"operator": "in", "value": ["101"]},
+    {"operator": "in", "type": "x", "value": ["101"]},
+    {"operator": "", "type": "list", "value": ["101"]},
+    {"operator": "in", "type": "list", "value": {"id": "101"}},
+    ["101"],
+])
+async def test_a_filter_the_sync_cannot_read_is_a_400(entry: object) -> None:
+    """Stored, it would be skipped and the next sync would take everything."""
+    config = {"filters": {"sync": {"values": {"folder_ids": entry}}}}
+    with pytest.raises(HTTPException) as exc_info:
+        await _save(BOX_FIELDS, "Box", config)
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == (
+        'Folders was not saved because it can\'t be read. Send it with "type": "list", an "operator" (one of: in, not_in) and a "value".'
+    )
+    # A save that leaves an entry stored before as it is still goes through.
+    await _save(BOX_FIELDS, "Box", config, {"folder_ids": entry})
+
+
+async def test_an_unset_filter_without_a_rule_is_saved() -> None:
+    await _save(BOX_FIELDS, "Box", {"filters": {"sync": {"values": {
+        "folder_ids": {"value": []},
+        "modified": {"operator": "", "type": "datetime", "value": {"start": None, "end": None}},
+    }}}})
+
+
 async def test_enabling_does_not_judge_the_rule() -> None:
     await _validate_sync_filter_selections(
         _registry(BOX_FIELDS), "Box", _config(folder_ids=("contains", ["101"])), "enabling this connector",

@@ -22,6 +22,8 @@ import ipaddress
 import os
 import socket
 import ssl
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
@@ -31,11 +33,13 @@ from aiohttp.helpers import strip_auth_from_url
 from aiohttp.resolver import DefaultResolver
 from yarl import URL
 
+from app.agents.mcp.url_guard import PROXY_ALLOWED_HOSTS_ENV, proxy_sends_name
 from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
     check_url_allowed,
 )
 from app.utils.http_client_events import aiohttp_tracing
+from app.utils.outbound_proxy import managed
 from app.utils.url_fetcher import (
     FetchError,
     IPAddress,
@@ -43,6 +47,7 @@ from app.utils.url_fetcher import (
     _hostname_is_blocked,
     _ip_is_blocked,
     is_never_allowed_address,
+    private_addresses_blocked,
     resolve_public_http_target,
 )
 from app.utils.web_fetch_proxy import (
@@ -55,7 +60,7 @@ from app.utils.web_fetch_proxy import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable, Iterator
 
     from aiohttp import (
         ClientHandlerType,
@@ -67,6 +72,38 @@ if TYPE_CHECKING:
 
 ALLOWED_HOSTS_ENV = "WEB_CONNECTOR_ALLOWED_HOSTS"
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+@dataclass
+class Reached:
+    """Where the guarded requests made inside ``addresses_reached`` went, every redirect included."""
+
+    # As the URL named them.
+    hosts: set[str] = field(default_factory=set)
+    # Or may have gone: every address a host resolved to at the lookup its connection used.
+    addresses: set[str] = field(default_factory=set)
+
+
+_reached: ContextVar[Reached | None] = ContextVar("web_addresses_reached", default=None)
+
+
+@contextlib.contextmanager
+def addresses_reached() -> Iterator[Reached]:
+    """The hosts and addresses the guarded requests made inside were sent to (``Reached``)."""
+    seen = Reached()
+    token = _reached.set(seen)
+    try:
+        yield seen
+    finally:
+        _reached.reset(token)
+
+
+def _note_reached(addresses: Iterable[object] = (), *, host: str | None = None) -> None:
+    seen = _reached.get()
+    if seen is not None:
+        seen.addresses.update(str(address) for address in addresses)
+        if host:
+            seen.hosts.add(host)
 
 
 class UnsafeAddressError(aiohttp.ClientConnectionError):
@@ -113,6 +150,12 @@ async def resolve_target(url: str, *, operator_hosts: bool = True) -> PublicTarg
     Raises:
         UnsafeAddressError: if the URL can't be fetched or any address it resolves to is blocked.
     """
+    target = await _checked_target(url, operator_hosts=operator_hosts)
+    _note_reached(target.addresses if target is not None else (), host=urlsplit(url).hostname)
+    return target
+
+
+async def _checked_target(url: str, *, operator_hosts: bool) -> PublicTarget | None:
     try:
         parts = urlsplit(url)
         allowed = operator_hosts and parts.scheme in _DEFAULT_PORTS and _host_allowed(parts.hostname)
@@ -200,6 +243,7 @@ class GuardedResolver(AbstractResolver):
             return results
         for result in results:
             _check(host, result["host"], allow_private=self._allow_private, allowed_hosts=self._allowed_hosts)
+        _note_reached(result["host"] for result in results)
         return results
 
     async def close(self) -> None:
@@ -248,6 +292,7 @@ async def _guard_request(
     if (public_https_only or https_only) and parts.scheme != "https":
         # A 307 keeps the POST body, which can carry the client secret and a code or token.
         raise UnsafeAddressError(f"Only https URLs can be fetched here, not {parts.scheme!r}")
+    _note_reached(host=parts.hostname)
     proxy = web_fetch_proxy(str(request.url)) if via_proxy else None
     try:
         ipaddress.ip_address(parts.hostname)
@@ -266,14 +311,31 @@ async def _guard_request(
         allow_private=allow_private,
         allowed_hosts=operator_hosts and not public_https_only,
     )
+    _note_reached([parts.hostname])
     if proxy is not None:
         _route_through_proxy(request, proxy)
     return await handler(request)
 
 
+def _check_listed_hop(url: str, host: str) -> None:
+    """A WEB_CONNECTOR_ALLOWED_HOSTS host about to go to the proxy. Unlike ``check_proxied_target``,
+    a host that doesn't resolve here is refused unless the proxy may resolve it: unresolved, it could
+    be a cloud metadata address."""
+    try:
+        _resolve_allowed_host(url)
+    except socket.gaierror as e:
+        if not proxy_sends_name(host):
+            raise UnsafeAddressError(
+                f"{host!r} can't be looked up on this server. To let the proxy look it up, add it to "
+                f"{PROXY_ALLOWED_HOSTS_ENV}."
+            ) from e
+    except ValueError as e:
+        raise UnsafeAddressError(f"{url!r} has an invalid port or address") from e
+
+
 async def _check_proxied_hop(
     request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType, *, public_only: bool,
-    guard: aiohttp.ClientMiddlewareType,
+    operator_hosts: bool, guard: aiohttp.ClientMiddlewareType,
 ) -> aiohttp.ClientResponse:
     """A request sent through HTTP(S)_PROXY names its host to the proxy, so the session's resolver
     never sees it: check that host here, by the endpoint's own rule, on every hop, redirects included.
@@ -284,7 +346,13 @@ async def _check_proxied_hop(
     host = (request.url.host or "").lower().removesuffix(".")
     if request.proxy is not None or host in env_proxy_hosts():
         try:
-            await asyncio.to_thread(check_url_allowed, str(request.url), allow_private=False if public_only else None)
+            # Only under a PIPESHUB_* proxy: standard variables alone keep the rule they had.
+            if operator_hosts and is_allowed_host(host) and managed(os.environ):
+                await asyncio.to_thread(_check_listed_hop, str(request.url), host)
+            else:
+                await asyncio.to_thread(
+                    check_url_allowed, str(request.url), allow_private=False if public_only else None,
+                )
         except AddressNotAllowedError as e:
             raise UnsafeAddressError(str(e)) from e
     return await guard(request, handler)
@@ -298,6 +366,7 @@ def guarded_session_kwargs(
     https_only: bool = False,
     operator_hosts: bool = True,
     trusted_proxy_hosts: frozenset[str] = frozenset(),
+    operator_proxy: bool = False,
     connector_class: Callable[..., aiohttp.TCPConnector] = aiohttp.TCPConnector,
 ) -> dict[str, object]:
     """The ``aiohttp.ClientSession`` arguments that keep its requests, and the redirects it
@@ -326,6 +395,9 @@ def guarded_session_kwargs(
     ``trusted_proxy_hosts`` are proxy hosts the resolver never refuses, for a session whose own
     proxy settings send it through them; the hosts sent through the proxy are the caller's to check.
 
+    ``operator_proxy`` sends the requests through the deployment's ``PIPESHUB_*`` proxy (``NO_PROXY``
+    honoured), for endpoints an admin configured. Each proxied hop is checked by name, not pinned.
+
     ``connector_class`` builds the session's connector (a read-only connector's, which checks each request).
     """
     allow_private = allow_private and not public_https_only
@@ -336,7 +408,11 @@ def guarded_session_kwargs(
         ca_file = proxy_ca_file()
         if ca_file:
             connector_kwargs["ssl"] = ssl.create_default_context(cafile=ca_file)
-    return {
+    # Without a PIPESHUB_* proxy these sessions connect directly, standard variables or not.
+    operator_proxy = operator_proxy and managed(os.environ)
+    if operator_proxy:
+        trusted_proxy_hosts |= env_proxy_hosts()
+    kwargs: dict[str, object] = {
         "connector": connector_class(
             resolver=GuardedResolver(
                 allow_private=allow_private,
@@ -356,16 +432,28 @@ def guarded_session_kwargs(
             ),
         ),
     }
+    if operator_proxy:
+        kwargs["trust_env"] = True
+        # A caller that asks for public addresses while the deployment allows private ones keeps its rule.
+        public_only = public_https_only or not operator_hosts or not (allow_private or private_addresses_blocked())
+        kwargs["middlewares"] = tuple(
+            functools.partial(
+                _check_proxied_hop, public_only=public_only, operator_hosts=use_operator_hosts, guard=guard,
+            )
+            for guard in kwargs["middlewares"]  # type: ignore[attr-defined]
+        )
+    return kwargs
 
 
 def create_guarded_session(
     *, allow_private: bool = False, via_proxy: bool = False, operator_hosts: bool = True,
-    middlewares: tuple[ClientMiddlewareType, ...] = (),
+    operator_proxy: bool = False, middlewares: tuple[ClientMiddlewareType, ...] = (),
     connector_class: Callable[..., aiohttp.TCPConnector] = aiohttp.TCPConnector, **kwargs: object,
 ) -> aiohttp.ClientSession:
     """An aiohttp session built with ``guarded_session_kwargs``; ``middlewares`` run after the address guard's."""
     session_kwargs = guarded_session_kwargs(
-        allow_private=allow_private, via_proxy=via_proxy, operator_hosts=operator_hosts, connector_class=connector_class,
+        allow_private=allow_private, via_proxy=via_proxy, operator_hosts=operator_hosts, operator_proxy=operator_proxy,
+        connector_class=connector_class,
     )
     session_kwargs["middlewares"] = (*session_kwargs["middlewares"], *middlewares)  # type: ignore[misc]
     return aiohttp.ClientSession(

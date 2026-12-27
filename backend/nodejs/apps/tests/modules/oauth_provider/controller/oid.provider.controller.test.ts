@@ -64,7 +64,12 @@ describe('OIDCProviderController', () => {
       expect(config.authorization_endpoint).to.include('/authorize')
       expect(config.token_endpoint).to.include('/token')
       expect(config.userinfo_endpoint).to.include('/userinfo')
-      expect(config.claims_supported).to.include.members(['sub', 'user_id'])
+      // Only what userinfo gives.
+      expect(config.claims_supported).to.have.members([
+        'sub', 'user_id', 'name', 'given_name', 'family_name', 'updated_at', 'email', 'email_verified',
+      ])
+      // The MCP SDK's client refuses a discovery document without it.
+      expect(config.id_token_signing_alg_values_supported).to.be.an('array').that.is.not.empty
       expect(config.response_types_supported).to.deep.equal(['code'])
       expect(config.grant_types_supported).to.include('authorization_code')
       // Advertised where delegation exists.

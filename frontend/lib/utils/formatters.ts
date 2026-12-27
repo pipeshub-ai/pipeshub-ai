@@ -1,10 +1,11 @@
+import { appLocale } from './app-locale';
 import { localDaysBetween } from './local-day';
 
 /**
  * Format file size in bytes to human readable format
  */
 export function formatSize(bytes?: number): string {
-  if (!bytes) return '-';
+  if (!bytes) return '—';
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -15,6 +16,10 @@ export function formatSize(bytes?: number): string {
  */
 export function formatDate(dateString: string | number): string {
   const date = new Date(dateString);
+  const locale = appLocale();
+  if (locale && !locale.startsWith('en')) {
+    return date.toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' });
+  }
   const day = date.getDate();
   const month = date.toLocaleDateString('en-US', { month: 'short' });
   const year = date.getFullYear();
@@ -23,7 +28,7 @@ export function formatDate(dateString: string | number): string {
 
 export function formatDateTime(dateString: string | number): string {
   const date = new Date(dateString);
-  const time = date.toLocaleTimeString(undefined, {
+  const time = date.toLocaleTimeString(appLocale(), {
     hour: 'numeric',
     minute: '2-digit',
   });
@@ -50,7 +55,7 @@ export function formatConversationDateForSearch(createdAt: string, updatedAt: st
     (updated.getMonth() - created.getMonth());
 
   const target = monthsDiff > 1 ? updated : created;
-  return target.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  return target.toLocaleDateString(appLocale() ?? 'en-US', { month: 'long', year: 'numeric' });
 }
 
 /**
@@ -153,14 +158,14 @@ export function answerSearchSource(parts?: ToolActivityPart[] | null): AnswerSea
  * e.g. "Just now", "3 minutes ago", "2 hours ago", "5 days ago", "3 Nov 2025"
  */
 export function formatRelativeTime(timestamp?: number | null): string {
-  if (!timestamp) return '-';
+  if (!timestamp) return '—';
   const now = Date.now();
   const diff = now - timestamp;
   const seconds = Math.floor(diff / 1000);
   const minutes = Math.floor(diff / 60000);
   const hours = Math.floor(diff / 3600000);
 
-  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+  const rtf = new Intl.RelativeTimeFormat(appLocale(), { numeric: 'auto' });
 
   if (seconds < 60) return rtf.format(-seconds, 'second');
   if (minutes < 60) return rtf.format(-minutes, 'minute');
@@ -174,7 +179,7 @@ export function formatRelativeTime(timestamp?: number | null): string {
   if (weeks < 4) return rtf.format(-weeks, 'week');
 
   const date = new Date(timestamp);
-  return date.toLocaleDateString(undefined, {
+  return date.toLocaleDateString(appLocale(), {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
@@ -188,7 +193,7 @@ export function formatRelativeTime(timestamp?: number | null): string {
 export function formatEnabledDate(timestamp?: number): string {
   if (!timestamp) return '';
   const date = new Date(timestamp);
-  return date.toLocaleDateString(undefined, {
+  return date.toLocaleDateString(appLocale(), {
     month: 'short',
     day: 'numeric',
   });

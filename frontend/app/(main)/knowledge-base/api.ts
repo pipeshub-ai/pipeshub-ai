@@ -47,6 +47,8 @@ function quietListingRefusals(cursor: string | null | undefined, quietBadRequest
 export const BUSY_RETRIES = 3;
 const DEFAULT_BUSY_WAIT_S = 5;
 const DOWNLOAD_LINK_TIMEOUT_MS = 15_000;
+/** Every delete is a transaction of its own: a large selection sent at once would keep everyone else waiting. */
+const BULK_DELETE_CONCURRENCY = 5;
 
 /**
  * A Knowledge Hub read that the server answers 503 is asked again by itself, after the seconds its Retry-After asked for,
@@ -223,7 +225,7 @@ export const KnowledgeHubApi = {
     nodeId: string,
     params?: Partial<KnowledgeHubQueryParams>,
     /** `background`: a refresh nobody asked for; it shows no error and is not retried here (its caller asks again later). */
-    options?: { suppressErrorToast?: boolean; quietRefusals?: boolean; quietBadRequest?: boolean; background?: boolean; signal?: AbortSignal }
+    options?: { quietRefusals?: boolean; quietBadRequest?: boolean; background?: boolean; signal?: AbortSignal }
   ) {
     const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes/${nodeType}/${nodeId}`,
@@ -235,9 +237,9 @@ export const KnowledgeHubApi = {
           ...params,
         },
         signal: options?.signal,
-        suppressErrorToast: options?.background ||
-          (options?.suppressErrorToast ||
-          options?.quietRefusals ? quietListingRefusals(params?.cursor, options.quietBadRequest) : quietRejectedCursor(params?.cursor)),
+        // A 404 (deleted, or access removed) is told by the page in its own words.
+        suppressErrorToast: options?.background || ((e: ProcessedError) => e.statusCode === 404 ||
+          (options?.quietRefusals ? quietListingRefusals(params?.cursor, options.quietBadRequest) : quietRejectedCursor(params?.cursor))(e)),
       },
       // The All Records table counts a 503 down on screen and asks again itself.
       options?.quietRefusals || options?.background ? 0 : BUSY_RETRIES
@@ -1075,22 +1077,23 @@ export const KnowledgeBaseApi = {
   },
 
   /**
-   * Bulk delete multiple items
+   * Bulk delete multiple items, at most BULK_DELETE_CONCURRENCY at a time
    * @param items - Array of items with id, nodeType, and optional kbId
    * @returns Promise.allSettled results for each delete operation
    */
   async bulkDelete(
     items: Array<{ id: string; nodeType: 'kb' | 'app' | 'folder' | 'record'; kbId?: string }>
   ) {
-    const results = await Promise.allSettled(
-      items.map(item =>
-        this.deleteNode({
-          nodeId: item.id,
-          nodeType: item.nodeType,
-          rootKbId: item.kbId,
-        })
-      )
-    );
+    const results: PromiseSettledResult<unknown>[] = [];
+    let next = 0;
+    const deleteTheRest = async () => {
+      while (next < items.length) {
+        const index = next++;
+        const { id: nodeId, nodeType, kbId: rootKbId } = items[index];
+        [results[index]] = await Promise.allSettled([this.deleteNode({ nodeId, nodeType, rootKbId })]);
+      }
+    };
+    await Promise.all(Array.from({ length: BULK_DELETE_CONCURRENCY }, deleteTheRest));
     return results;
   },
 
@@ -1099,8 +1102,8 @@ export const KnowledgeBaseApi = {
    * @param kbId - Knowledge base collection ID
    * @returns Promise with connector stats response
    */
-  async getCollectionStats(kbId: string) {
-    return ConnectorsApi.getConnectorStats(kbId);
+  async getCollectionStats(kbId: string, options?: { suppressErrorToast?: boolean }) {
+    return ConnectorsApi.getConnectorStats(kbId, options);
   },
 };
 

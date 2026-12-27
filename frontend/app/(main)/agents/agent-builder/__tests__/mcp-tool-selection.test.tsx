@@ -27,6 +27,7 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 vi.mock('../components/node-handles', () => ({ NodeHandles: () => null }));
 
 import { handleFlowCanvasDrop } from '../components/canvas-drop-handler';
+import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { McpFlowNode } from '../components/mcp-flow-node';
 import { McpLiveServersContext } from '../mcp-live-servers';
 import { AgentBuilderMcpSection } from '../components/sidebar-mcp-section';
@@ -255,6 +256,14 @@ describe('McpFlowNode with the live server', () => {
     renderLive({ allTools: true, tools: [LIST] }, []);
     expect(screen.getByText('Not available')).toBeTruthy();
     expect(screen.getByText(/isn't among your MCP servers/)).toBeTruthy();
+  });
+
+  it('with MCP off, says that instead of "deleted or not shared"', () => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_MCP: false } });
+    renderLive({ allTools: true, tools: [LIST] }, []);
+    expect(screen.getByText('MCP is turned off for your organization')).toBeTruthy();
+    expect(screen.queryByText(/isn't among your MCP servers/)).toBeNull();
+    useFeatureFlagsStore.setState({ flags: null });
   });
 
   it("shows a server's state when it isn't ready, and keeps the saved tools", () => {

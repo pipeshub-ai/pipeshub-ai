@@ -24,6 +24,7 @@ from app.connectors.core.registry.oauth_config_registry import (
 from app.core.org_context import for_org, system
 from app.migrations.guarded_save import save_if_unchanged
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -99,14 +100,14 @@ class ConnectorOAuthToolsetFieldsRepair:
         except SecretUnavailable:
             raise
         except Exception as e:
-            self.logger.debug(f"Unable to read the connector OAuth repair flag (assuming not done): {e}")
+            self.logger.debug(f"Unable to read the connector OAuth repair flag (assuming not done): {error_text(e)}")
             return False
 
     async def _mark_done(self, apps_repaired: int) -> None:
         try:
             saved = await self.config_service.update_config(MIGRATION_FLAG_KEY, lambda _current: {"done": True, "apps_repaired": apps_repaired})
         except Exception as e:
-            self.logger.debug(f"Unable to save the connector OAuth repair flag: {e}")
+            self.logger.debug(f"Unable to save the connector OAuth repair flag: {error_text(e)}")
             saved = False
         if not saved:
             self.logger.warning(
@@ -152,7 +153,7 @@ class ConnectorOAuthToolsetFieldsRepair:
             except Exception as e:
                 failed += 1
                 self.logger.error(
-                    f"Connector OAuth app repair: could not repair {connector_type} app {app_id}: {e}"
+                    f"Connector OAuth app repair: could not repair {connector_type} app {app_id}: {error_text(e)}"
                 )
 
         if not repaired_ids:
@@ -191,7 +192,7 @@ class ConnectorOAuthToolsetFieldsRepair:
                         repaired, failed = await self._repair_type(connector_type)
                     except Exception as e:
                         self.logger.error(
-                            f"Connector OAuth app repair: could not check the {connector_type} apps: {e}"
+                            f"Connector OAuth app repair: could not check the {connector_type} apps: {error_text(e)}"
                         )
                         repaired, failed = 0, 1
                     apps_repaired += repaired

@@ -886,13 +886,13 @@ class TestUnlisted:
     ) -> None:
         await sync(connector)
         connector._created_by = scope_of(BOB, operator="not_in").located(USERS)
-        assert await connector._probe_unlisted_drive_item(DRIVE_ID, "b1") is Unlisted.OUT_OF_SCOPE
-        assert await connector._probe_unlisted_drive_item(DRIVE_ID, "a1") is Unlisted.KEPT
-        assert await connector._probe_unlisted_drive_item(DRIVE_ID, "n1") is Unlisted.KEPT
+        assert await connector._probe_unlisted_drive_item(SITE_ID, DRIVE_ID, "b1") is Unlisted.OUT_OF_SCOPE
+        assert await connector._probe_unlisted_drive_item(SITE_ID, DRIVE_ID, "a1") is Unlisted.KEPT
+        assert await connector._probe_unlisted_drive_item(SITE_ID, DRIVE_ID, "n1") is Unlisted.KEPT
 
         connector._created_by = scope_of(ANA, "carol@contoso.com").located(USERS)
         assert connector._created_by.held
-        assert await connector._probe_unlisted_drive_item(DRIVE_ID, "b1") is Unlisted.KEPT
+        assert await connector._probe_unlisted_drive_item(SITE_ID, DRIVE_ID, "b1") is Unlisted.KEPT
 
 
 class TestReindexMore:
@@ -966,7 +966,7 @@ class TestReindexMore:
         assert "a1" in published(db)
 
 
-# ---- a value keeps what it resolved to (D-11, D-14) ------------------------------------------------------------------
+# ---- a value keeps what it resolved to ------------------------------------------------------------------
 
 ANA_FILES = {"a1", "a3", "x1"}
 RESOLVED = f"/services/connectors/{CONNECTOR_ID}/sharepoint/created_by_resolved"

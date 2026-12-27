@@ -17,6 +17,7 @@ from app.models.blocks import BlocksContainer
 from app.modules.parsers.pdf.untrusted_pdf import inspect_untrusted_pdf
 from app.services.parsing.interface import ParseResult, ParserProvider
 from app.services.parsing.providers.smart_pdf_parser import SmartPDFParser
+from tests.support.page_ocr_fixtures import build
 from tests.support.pdf_samples import blank_pdf, broken_xref_pdf, text_pdf
 
 if TYPE_CHECKING:
@@ -78,6 +79,25 @@ class TestInProcessIndexing:
         processor.process_pdf_document_with_ocr.assert_called_once()
         processor.process_pdf_with_docling.assert_not_called()
         processor.process_pdf_with_pdf_plumber.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("kind", "parser"),
+        [("raster", "layout"), ("dense", "docling"), ("blank", "docling"), ("text", "docling")],
+    )
+    async def test_only_a_scanned_page_moves_a_short_text_pdf_to_the_layout_parser(self, kind: str, parser: str) -> None:
+        """The layout parser reads a scan with page OCR; Docling keeps it as a picture without its text."""
+        processor = await _dispatch(build(["text", "text", kind, "text"]))
+
+        assert processor.process_pdf_with_docling.call_count == (parser == "docling")
+        assert processor.process_pdf_with_pdf_plumber.call_count == (parser == "layout")
+        processor.process_pdf_document_with_ocr.assert_not_called()
+
+    async def test_a_scanned_page_stays_with_docling_when_page_ocr_is_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PDF_PAGE_OCR_MAX_PAGES", "0")
+
+        processor = await _dispatch(build(["text", "raster", "text"]))
+
+        processor.process_pdf_with_docling.assert_called_once()
 
     async def test_the_limit_follows_the_setting(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("PDF_DOCLING_MAX_PAGES", "5")

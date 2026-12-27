@@ -6,6 +6,7 @@ from langchain_core.runnables import RunnablePassthrough
 from pydantic import BaseModel, Field
 
 from app.utils.aimodels import coerce_message_content_to_text
+from app.utils.error_class import error_text
 
 MIN_DECOMPOSE_AND_EXPAND_QUERIES = 1
 MAX_DECOMPOSE_AND_EXPAND_QUERIES = 5
@@ -215,10 +216,10 @@ class QueryDecompositionExpansionService:
             return parsed_json
 
         except json.JSONDecodeError as e:
-            self.logger.error(f"JSON parsing error: {str(e)}, Response: {json_str[:200]}...")
+            self.logger.error(f"JSON parsing error: {error_text(e)}, Response: {json_str[:200]}...")
             return {"error": f"JSON parsing failed: {str(e)}"}
         except Exception as e:
-            self.logger.error(f"Response parsing error: {str(e)}")
+            self.logger.error(f"Response parsing error: {error_text(e)}")
             return {"error": f"Response parsing failed: {str(e)}"}
 
     async def transform_query(self, query: str) -> Dict[str, Any]:
@@ -235,7 +236,7 @@ class QueryDecompositionExpansionService:
             try:
                 self.llm.with_structured_output(DecomposedQueries)
             except NotImplementedError as e:
-                self.logger.warning(f"LLM provider or api does not support structured output: {e}")
+                self.logger.warning(f"LLM provider or api does not support structured output: {error_text(e)}")
 
             # Create the processing chain
             decomposition_chain = (
@@ -262,7 +263,7 @@ class QueryDecompositionExpansionService:
             return result
 
         except Exception as e:
-            self.logger.error(f"Query processing exception: {str(e)}")
+            self.logger.error(f"Query processing exception: {error_text(e)}")
             return {
                 "queries": [{"query": query, "confidence": "Very High"}],
                 "reason": f"Error during LLM processing: {str(e)}. Using original query.",
@@ -376,7 +377,7 @@ class QueryDecompositionExpansionService:
 
             return await analysis_chain.ainvoke(query)
         except Exception as e:
-            self.logger.error(f"Query analysis failed: {str(e)}")
+            self.logger.error(f"Query analysis failed: {error_text(e)}")
             return {
                 "error": str(e),
                 "complexity": "unknown",

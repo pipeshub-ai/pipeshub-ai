@@ -20,6 +20,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.linkedin.linkedin import LinkedInClient
 from app.sources.external.linkedin.linkedin import LinkedInDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +153,7 @@ class LinkedIn:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"LinkedIn shutdown encountered an issue: {exc}")
+            logger.warning(f"LinkedIn shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(
         self,
@@ -178,7 +179,7 @@ class LinkedIn:
                     "data": response
                 })
         except Exception as e:
-            logger.error(f"Error handling response: {e}")
+            logger.error(f"Error handling response: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -194,7 +195,7 @@ class LinkedIn:
             response = self.client.get_userinfo()
             return self._handle_response(response, "User information retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting user info: {e}")
+            logger.error(f"Error getting user info: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -244,7 +245,7 @@ class LinkedIn:
             )
             return self._handle_response(response, "Post created successfully")
         except Exception as e:
-            logger.error(f"Error creating post: {e}")
+            logger.error(f"Error creating post: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -266,7 +267,7 @@ class LinkedIn:
             response = self.client.get_post(post_id=post_id)
             return self._handle_response(response, "Post retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting post: {e}")
+            logger.error(f"Error getting post: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -308,7 +309,7 @@ class LinkedIn:
             )
             return self._handle_response(response, "Post updated successfully")
         except Exception as e:
-            logger.error(f"Error updating post: {e}")
+            logger.error(f"Error updating post: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -330,7 +331,7 @@ class LinkedIn:
             response = self.client.delete_post(post_id=post_id)
             return self._handle_response(response, "Post deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting post: {e}")
+            logger.error(f"Error deleting post: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -375,5 +376,5 @@ class LinkedIn:
             )
             return self._handle_response(response, "People search completed successfully")
         except Exception as e:
-            logger.error(f"Error searching people: {e}")
+            logger.error(f"Error searching people: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

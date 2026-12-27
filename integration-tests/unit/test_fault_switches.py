@@ -50,11 +50,24 @@ def test_provider_hosts_add_the_configured_azure_endpoint_once() -> None:
     assert ai_provider_hosts({"TEST_AZURE_OPENAI_ENDPOINT": "acme-ai.openai.azure.com"}) == expected
 
 
+def test_provider_hosts_add_the_configured_openai_compatible_endpoint() -> None:
+    expected = [*PUBLIC_PROVIDERS, "gateway.example.com"]
+    assert ai_provider_hosts({"TEST_OPENAI_COMPATIBLE_ENDPOINT": "https://gateway.example.com/v1"}) == expected
+
+
 def test_blocking_refuses_bad_host_names() -> None:
     with pytest.raises(ValueError):
         block_hosts_script(["api.openai.com; rm -rf /"])
     with pytest.raises(ValueError):
         block_hosts_script([])
+
+
+@pytest.mark.parametrize("name", ["TEST_AZURE_OPENAI_ENDPOINT", "TEST_OPENAI_COMPATIBLE_ENDPOINT"])
+@pytest.mark.parametrize(("endpoint", "address"), [("http://10.0.0.5:8000/v1", "10.0.0.5"), ("http://[fd00::5]:8000/v1", "fd00::5")])
+def test_provider_hosts_refuse_an_ip_address_and_name_the_setting(name: str, endpoint: str, address: str) -> None:
+    """A hosts file maps names only, so the provider would stay reachable and the outage test would prove nothing."""
+    with pytest.raises(ValueError, match=f"{name} uses the IP address {address}"):
+        ai_provider_hosts({name: endpoint})
 
 
 def test_hosts_are_blocked_and_restored_byte_for_byte(tmp_path: Path) -> None:

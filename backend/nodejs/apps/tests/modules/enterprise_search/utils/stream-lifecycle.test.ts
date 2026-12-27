@@ -92,6 +92,26 @@ describe('stream-lifecycle', () => {
       expect(onAbandon.calledOnce).to.be.true
     })
 
+    it('a client that left before the watch began (during an awaited check) counts as gone and gets the cap', () => {
+      // Node does not replay 'close' to a listener added after it fired; the response then reads as destroyed.
+      const clock = sinon.useFakeTimers()
+      const res = Object.assign(createMockRes(), { destroyed: true })
+      const onAbandon = sinon.stub()
+      const handle = attachUpstreamAbort(res, onAbandon, CAP_MS)
+      handle.bindStream(new Readable({ read() {} }))
+      expect(handle.isClientDisconnected()).to.be.true
+      clock.tick(CAP_MS)
+      expect(handle.isAborted()).to.be.true
+      expect(onAbandon.calledOnce).to.be.true
+    })
+
+    it('a response we already ended is not a client that left, even when destroyed', () => {
+      const res = Object.assign(createMockRes(), { destroyed: true })
+      res.finish()
+      const handle = attachUpstreamAbort(res, sinon.stub(), CAP_MS)
+      expect(handle.isClientDisconnected()).to.be.false
+    })
+
     it('a run no browser watches (a schedule\'s turn) is detached from the start and stopped at its cap', () => {
       const clock = sinon.useFakeTimers()
       const res = createMockRes()

@@ -36,7 +36,8 @@ import type { RecordDetailsResponse } from '@/knowledge-base/types';
 import type { PreviewCitation } from '@/app/components/file-preview/types';
 import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
 import type { AgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
-import type { ProjectSummary } from './project-types';
+import { isHiddenSource, type ProjectSummary } from './project-types';
+import { BELOW_APP_KEYS, openSources } from './utils/tree-selection';
 import type { ProjectConversationSection } from './project-api';
 import type { AgentGates } from '@/app/(main)/agents/agent-gates';
 import type { AgentChatUnusableMcpServer } from '@/app/(main)/agents/api';
@@ -59,6 +60,8 @@ function lsGetAgentCapabilities(agentId?: string): AgentCapabilities {
     return {
       internalSearch: typeof parsed.internalSearch === 'boolean' ? parsed.internalSearch : true,
       webSearch: typeof parsed.webSearch === 'boolean' ? parsed.webSearch : true,
+      // Saved before the Actions switch existed: absent, so on.
+      ...(typeof parsed.actions === 'boolean' ? { actions: parsed.actions } : {}),
     };
   } catch {
     return { ...DEFAULT_AGENT_CAPABILITIES };
@@ -74,12 +77,21 @@ export function projectCapabilitiesKey(projectId: string): string {
   return `project:${projectId}`;
 }
 
-/** The capabilities a project chat sends: its own choice, else everything on. */
-export function projectAgentCapabilities(
-  scoped: Record<string, AgentCapabilities>,
-  projectId: string,
-): AgentCapabilities {
-  return scoped[projectCapabilitiesKey(projectId)] ?? { ...DEFAULT_AGENT_CAPABILITIES };
+/**
+ * The actions left on for an assistant question: the project's own pick in a project chat, else the assistant's.
+ * `null` is all of them and `[]` none. A pick counts only for the project it was made in; until that project is
+ * known, nothing was taken off.
+ */
+export function assistantStreamTools(
+  state: Pick<
+    ChatState,
+    'projectScope' | 'projectKnowledgeScopeRestoredFor' | 'projectStreamTools' | 'universalAgentStreamTools'
+  >,
+  projectId: string | null,
+): string[] | null {
+  if (!projectId) return state.universalAgentStreamTools;
+  const pickedIn = state.projectScope?.projectId ?? state.projectKnowledgeScopeRestoredFor;
+  return pickedIn === projectId ? state.projectStreamTools : null;
 }
 
 function lsSetAgentCapabilities(caps: AgentCapabilities, agentId?: string): void {
@@ -248,6 +260,8 @@ export interface ChatPreviewFile {
    * able to save the file locally.
    */
   showDownload?: boolean;
+  /** Downloads the stored file; without it the header button saves the previewed bytes, which may be a conversion. */
+  onDownload?: () => void;
   /**
    * Artifact registry version currently loaded into `url`/`blob`. Undefined
    * for previews that aren't version-tracked artifacts (citations, plain KB
@@ -369,7 +383,59 @@ function startedInProject(slot: ChatSlot): string | null {
   return slot.projectId ?? null;
 }
 
-/** The slots of `conversationId`, known to be in `projectId` (null for none) during open `open`. */
+type SlotPlace = Pick<Partial<ChatSlot>, 'convId' | 'projectId' | 'conversationProjectId'>;
+
+/** The chat is known to be in no project, whatever the page still holds of one it was in. */
+export function inNoProject(slot: SlotPlace | null | undefined): boolean {
+  return Boolean(slot?.convId && !slot.projectId && slot.conversationProjectId === null);
+}
+
+/** The project a chat asks in: its own, else the one the page has loaded, unless the chat is known to be in none. */
+export function projectOfChat(
+  state: { projectScope: Pick<ProjectChatScope, 'projectId'> | null },
+  slot: SlotPlace | null | undefined,
+): string | null {
+  return slot?.projectId ?? (inNoProject(slot) ? null : state.projectScope?.projectId ?? null);
+}
+
+/**
+ * The project whose saved switches a chat uses: `projectOfChat`, else, before a chat has a slot or while where it is
+ * could not be read, the one the address names. For the switches only: an address can name any project.
+ */
+function projectOfSwitches(
+  state: { projectScope: Pick<ProjectChatScope, 'projectId'> | null; addressProjectId: string | null },
+  slot: SlotPlace | null | undefined,
+): string | null {
+  const unknown = !slot || Boolean(slot.convId && slot.conversationProjectId === undefined);
+  return projectOfChat(state, slot) ?? (unknown ? state.addressProjectId : null);
+}
+
+type SwitchesState = Parameters<typeof projectOfSwitches>[0];
+
+/** What a chat's switches are saved under: its agent, else its project; null for the general ones. */
+export function chatSwitchesKey(state: SwitchesState, slot: SlotPlace | null | undefined, agentId?: string | null): string | null {
+  if (agentId) return agentId;
+  const projectId = projectOfSwitches(state, slot);
+  return projectId ? projectCapabilitiesKey(projectId) : null;
+}
+
+/**
+ * A chat's Internal search, Web search and Actions switches. The message box shows these and every question,
+ * Regenerate and edit carries them, so what is shown is what is sent. Read from storage while the page has not yet: a
+ * question can be sent before the project's details have loaded.
+ */
+export function chatSwitches(
+  state: SwitchesState & {
+    scopedAgentCapabilities: Record<string, AgentCapabilities>;
+    settings: Pick<ChatSettings, 'agentCapabilities'>;
+  },
+  slot: SlotPlace | null | undefined,
+  agentId?: string | null,
+): AgentCapabilities {
+  const key = chatSwitchesKey(state, slot, agentId);
+  return key ? state.scopedAgentCapabilities[key] ?? lsGetAgentCapabilities(key) : state.settings.agentCapabilities;
+}
+
 let whereTicks = 0;
 /** Chats moved in this tab, and when (a `whereAsked` tick): an answer about where a chat is asked before a move is out of date. */
 const movedHere = new Map<string, number>();
@@ -385,6 +451,7 @@ export function movedSince(conversationId: string, asked: number): boolean {
   return (movedHere.get(conversationId) ?? 0) > asked;
 }
 
+/** The slots of `conversationId`, known to be in `projectId` (null for none) during open `open`. */
 function withChatProject(
   slots: Record<string, ChatSlot>,
   conversationId: string,
@@ -394,7 +461,7 @@ function withChatProject(
   let next = slots;
   for (const [id, slot] of Object.entries(slots)) {
     if (slot.convId !== conversationId) continue;
-    next = { ...next, [id]: { ...slot, conversationProjectId: projectId, conversationProjectOpen: open } };
+    next = { ...next, [id]: { ...slot, projectId, conversationProjectId: projectId, conversationProjectOpen: open } };
   }
   return next;
 }
@@ -446,6 +513,12 @@ function createDefaultSlot(convId: string | null): ChatSlot {
     sharedWith: isNew ? [] : null,
     ...chatExtension.slot.defaults(isNew),
   };
+}
+
+/** The slots once the open chat is left: its failed regenerate was read there, so it is not said again on the way back. */
+function leftSlots({ slots, activeSlotId }: Pick<ChatState, 'slots' | 'activeSlotId'>): ChatState['slots'] {
+  const left = activeSlotId ? slots[activeSlotId] : undefined;
+  return activeSlotId && left?.regenerateFailure ? { ...slots, [activeSlotId]: { ...left, regenerateFailure: null } } : slots;
 }
 
 /** Whose saved unread chats are in memory; null until the first hydrate. */
@@ -561,6 +634,8 @@ interface ChatState {
   projectsLoadedAt: number | null;
   /** `projectId` currently open in the workspace (`/chat?projectId=…`), or null. */
   activeProjectId: string | null;
+  /** The project the address names, shown or not: `activeProjectId` stays null while a chat in it could not be read. */
+  addressProjectId: string | null;
   /** The last project rail shown: kept after it leaves, so coming back to that project lists its chats at once. */
   projectRail: ProjectRail | null;
   /**
@@ -663,8 +738,13 @@ interface ChatState {
   projectScope: ProjectChatScope | null;
   /** Per-turn narrowing of `projectScope.knowledgeDefaults`; `null` = whole project scope. */
   projectKnowledgeScope: ChatKnowledgeFilters | null;
-  /** Project whose reopened conversation set `projectKnowledgeScope` before that project's scope loaded. */
+  /**
+   * Project whose reopened conversation, or whose own page, set `projectKnowledgeScope` before that project's scope
+   * loaded.
+   */
   projectKnowledgeScopeRestoredFor: string | null;
+  /** Whether that scope is known to be narrowed, also when it is all of the project's sources the person can open. */
+  projectKnowledgeScopeRestoredNarrowed: boolean;
   /** Per-turn narrowing of `projectScope.toolCatalogFullNames`; `null` = all project tools. */
   projectStreamTools: string[] | null;
 
@@ -935,8 +1015,16 @@ interface ChatState {
    */
   setProjectScope: (scope: ProjectChatScope | null, options?: { checkedSince?: number }) => void;
   setProjectKnowledgeScope: (scope: ChatKnowledgeFilters | null) => void;
-  /** A reopened project conversation's last scope; survives that project's first `setProjectScope`. */
-  restoreProjectKnowledgeScope: (projectId: string, scope: ChatKnowledgeFilters) => void;
+  /**
+   * A reopened project conversation's last scope, or what the project page's composer had narrowed (`tools` too);
+   * survives that project's first `setProjectScope`. `narrowed`: it is known to be a narrowing of the project's sources.
+   */
+  restoreProjectKnowledgeScope: (
+    projectId: string,
+    scope: ChatKnowledgeFilters | null,
+    tools?: string[] | null,
+    narrowed?: boolean
+  ) => void;
   setProjectStreamTools: (tools: string[] | null) => void;
   setAgentContextDisplayName: (name: string | null) => void;
   setAgentContextAccess: (access: AgentSidebarRowMenuAccess | null) => void;
@@ -1023,6 +1111,8 @@ interface ChatState {
    */
   scopedAgentCapabilities: Record<string, import('./types').AgentCapabilities>;
   setScopedAgentCapabilities: (agentId: string, caps: Partial<import('./types').AgentCapabilities>) => void;
+  /** Loads an agent's or project's saved "+" menu choices into the store, once per page load. */
+  restoreScopedAgentCapabilities: (agentId: string) => void;
 
   // ── Search actions ──
   setSearchResults: (
@@ -1216,6 +1306,7 @@ const initialState = {
   projectsVersion: 0,
   projectsLoadedAt: null as number | null,
   activeProjectId: null as string | null,
+  addressProjectId: null as string | null,
   projectRail: null as ProjectRail | null,
   onlyMeChatIn: null as string | null,
   addressAsk: null as { convId: string; n: number } | null,
@@ -1266,6 +1357,7 @@ const initialState = {
   projectScope: null as ProjectChatScope | null,
   projectKnowledgeScope: null as ChatKnowledgeFilters | null,
   projectKnowledgeScopeRestoredFor: null as string | null,
+  projectKnowledgeScopeRestoredNarrowed: false,
   projectStreamTools: null as string[] | null,
 
   regenTargetMessageId: null as string | null,
@@ -1393,7 +1485,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setTemporaryChat: (slotId, value) => {
     const slot = get().slots[slotId];
-    if (!slot || slot.messages.length > 0 || slot.isStreaming) return;
+    if (!slot || slot.messages.length > 0 || slot.isStreaming || slot.sendPending) return;
     get().updateSlot(slotId, { isTemporaryChat: value });
   },
 
@@ -1430,7 +1522,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         activeSlotId: slotId,
         onlyMeChatIn: null,
         slots: {
-          ...state.slots,
+          ...(state.activeSlotId === slotId ? state.slots : leftSlots(state)),
           [slotId]: { ...existing, lastAccessedAt: Date.now() },
         },
         // Opening a chat is what reads it, whichever sidebar row the user used.
@@ -1502,6 +1594,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     for (const [slotId, slot] of Object.entries(slots)) {
       if (slot.convId !== convId) continue;
       if (chatExtension.slot.isRetired(slot)) continue;
+      // It stays only until a waiting Stop is sent; opened again, the chat is asked for anew.
+      if (slot.temporaryChatDeleted) continue;
       if (opts === undefined) {
         return { slotId, slot };
       }
@@ -1518,7 +1612,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setPendingCodingEngine: (choice) => set({ pendingCodingEngine: choice }),
 
   // Leaving for another new chat lets a held `/engine` choice go with the chat it was made in.
-  clearActiveSlot: () => set({ activeSlotId: null, pendingCodingEngine: null, onlyMeChatIn: null }),
+  clearActiveSlot: () =>
+    set((state) => ({ slots: leftSlots(state), activeSlotId: null, pendingCodingEngine: null, onlyMeChatIn: null })),
 
   askAddressAgain: (convId) => set((state) => ({ addressAsk: { convId, n: (state.addressAsk?.n ?? 0) + 1 } })),
 
@@ -1861,31 +1956,50 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const restored = state.projectKnowledgeScopeRestoredFor === scope.projectId;
       let projectKnowledgeScope: ChatKnowledgeFilters | null = null;
       let projectStreamTools: string[] | null = null;
-      const narrowedBelowApps =
-        Boolean(state.projectKnowledgeScope?.recordGroups?.length) ||
-        Boolean(state.projectKnowledgeScope?.records?.length);
-      const knowledgeUnchanged =
-        sameProject && sameKnowledgeFilters(state.projectScope!.knowledgeDefaults, scope.knowledgeDefaults);
-      if (restored && state.projectKnowledgeScope) {
-        // The server bounds the nodes to the project; a scope equal to the project's own is no narrowing.
-        projectKnowledgeScope = sameKnowledgeFilters(state.projectKnowledgeScope, scope.knowledgeDefaults)
-          ? null
-          : state.projectKnowledgeScope;
-      } else if (sameProject && state.projectKnowledgeScope && narrowedBelowApps) {
-        // Folders and records may sit under a source the project dropped; the server
-        // bounds them otherwise, so only a changed project scope starts again.
-        projectKnowledgeScope = knowledgeUnchanged ? state.projectKnowledgeScope : null;
-      } else if (sameProject && state.projectKnowledgeScope) {
-        const apps = new Set(scope.knowledgeDefaults.apps);
-        const kb = new Set(scope.knowledgeDefaults.kb);
-        projectKnowledgeScope = {
-          apps: state.projectKnowledgeScope.apps.filter((id) => apps.has(id)),
-          kb: state.projectKnowledgeScope.kb.filter((id) => kb.has(id)),
-        };
+      const defaults = scope.knowledgeDefaults;
+      const pick = state.projectKnowledgeScope;
+      const openPick = pick && openSources(pick);
+      const narrowedBelowApps = BELOW_APP_KEYS.some((key) => Boolean(openPick?.[key]?.length));
+      // The stand-ins of the sources the person can't open: a selection keeps only those the project still sends.
+      const standInsOf = (filters: ChatKnowledgeFilters) => (filters.records ?? []).filter(isHiddenSource);
+      const standIns = new Set(standInsOf(defaults));
+      if (restored && pick && openPick) {
+        // The server bounds the nodes to the project; a scope equal to the project's own is no narrowing. A question
+        // is stored without stand-ins: while there are any, the selection is kept, as those may have been left out. One
+        // known to be narrowed stays so too.
+        const whole =
+          !state.projectKnowledgeScopeRestoredNarrowed && standIns.size === 0 && sameKnowledgeFilters(openPick, defaults);
+        projectKnowledgeScope = whole ? null : pick;
+      } else if (sameProject && pick) {
+        const before = state.projectScope!.knowledgeDefaults;
+        const standInsBefore = standInsOf(before);
+        const standInsChanged =
+          standInsBefore.length !== standIns.size || standInsBefore.some((id) => !standIns.has(id));
+        const keptStandIns = standInsOf(pick).filter((id) => standIns.has(id));
+        if (standInsChanged) {
+          // Which sources can be opened changed (or could not be checked), not the project: what was taken off stays off.
+          projectKnowledgeScope = { ...pick, records: [...(openPick?.records ?? []), ...keptStandIns] };
+        } else if (narrowedBelowApps) {
+          // Folders and records may sit under a source the project dropped; the server
+          // bounds them otherwise, so only a changed project scope starts again.
+          projectKnowledgeScope = sameKnowledgeFilters(before, defaults) ? pick : null;
+        } else {
+          const apps = new Set(defaults.apps);
+          const kb = new Set(defaults.kb);
+          // Beside a stand-in, a selected source that was not listed before either is closed for now, not dropped.
+          const closed = (id: string, listedBefore: string[]) => standIns.size > 0 && !listedBefore.includes(id);
+          projectKnowledgeScope = {
+            apps: pick.apps.filter((id) => apps.has(id) || closed(id, before.apps)),
+            kb: pick.kb.filter((id) => kb.has(id) || closed(id, before.kb)),
+            ...(keptStandIns.length ? { records: keptStandIns } : {}),
+          };
+        }
       }
-      if (sameProject && state.projectStreamTools) {
+      if ((sameProject || restored) && state.projectStreamTools) {
         const catalog = new Set(scope.toolCatalogFullNames);
-        projectStreamTools = state.projectStreamTools.filter((fn) => catalog.has(fn));
+        // An empty catalog has not arrived yet: nothing to check the picked tools against.
+        projectStreamTools =
+          catalog.size > 0 ? state.projectStreamTools.filter((fn) => catalog.has(fn)) : state.projectStreamTools;
       }
       return {
         projectScope: scope,
@@ -1899,11 +2013,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setProjectKnowledgeScope: (scope) => set({ projectKnowledgeScope: scope }),
 
-  restoreProjectKnowledgeScope: (projectId, scope) =>
-    set((state) => ({
-      projectKnowledgeScope: scope,
-      projectKnowledgeScopeRestoredFor: state.projectScope?.projectId === projectId ? null : projectId,
-    })),
+  restoreProjectKnowledgeScope: (projectId, scope, tools, narrowed = false) =>
+    set((state) => {
+      const loaded = state.projectScope?.projectId === projectId;
+      return {
+        projectKnowledgeScope: scope,
+        projectKnowledgeScopeRestoredFor: loaded ? null : projectId,
+        projectKnowledgeScopeRestoredNarrowed: narrowed,
+        // Unsaid, this project's stay, loaded or handed over ahead of it; another project's never carry over.
+        projectStreamTools:
+          tools !== undefined
+            ? tools
+            : loaded || state.projectKnowledgeScopeRestoredFor === projectId
+              ? state.projectStreamTools
+              : null,
+      };
+    }),
 
   setProjectStreamTools: (tools) => set({ projectStreamTools: tools }),
 
@@ -2474,6 +2599,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
     lsSetAgentCapabilities(next);
     return { settings: { ...state.settings, agentCapabilities: next } };
   }),
+
+  restoreScopedAgentCapabilities: (agentId) => set((state) =>
+    state.scopedAgentCapabilities[agentId]
+      ? state
+      : { scopedAgentCapabilities: { ...state.scopedAgentCapabilities, [agentId]: lsGetAgentCapabilities(agentId) } },
+  ),
 
   setScopedAgentCapabilities: (agentId, caps) => set((state) => {
     const current: AgentCapabilities = state.scopedAgentCapabilities[agentId]

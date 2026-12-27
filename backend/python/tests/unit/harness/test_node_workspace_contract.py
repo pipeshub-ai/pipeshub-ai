@@ -25,6 +25,7 @@ from app.harness.workspace.node_store import (
 from harness_core.contracts import dump_contract
 from harness_core.journal.children import ChildRequest
 from harness_core.journal.types import AttemptToken
+from harness_core.logs import HarnessLog
 from harness_core.testing.contracts.workspace import (
     KeyProviderContract,
     WorkspaceStoreContract,
@@ -436,3 +437,15 @@ class TestNodeChildWorkspacesContract(ChildWorkspacesContract):
     @pytest.fixture
     async def harness(self, world: _World) -> _ChildHarness:  # type: ignore[override]
         return _ChildHarness(world, await world.attempt("run-cw-parent", ORG))
+
+
+def test_a_root_held_for_its_new_owner_is_an_access_refusal_to_the_worker(caplog: pytest.LogCaptureFixture) -> None:
+    response = httpx.Response(
+        409,
+        json={"error": {"code": "HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING", "message": "held"}},
+        request=httpx.Request("GET", "http://node/workspaces/ws%3As1"),
+    )
+    with caplog.at_level(logging.INFO, logger="app.harness.workspace"):
+        error = node_store._refusal(response, HarnessLog.named("app.harness.workspace"), "workspace.head")
+    assert isinstance(error, WorkspaceAccessDenied)
+    assert [r.getMessage().split()[0] for r in caplog.records] == ["workspace.refused"]

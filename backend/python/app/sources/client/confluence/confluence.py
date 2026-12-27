@@ -22,6 +22,7 @@ from app.sources.external.common.atlassian import (
     resolve_preferred_site_with_fallback,
 )
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import error_text
 from app.utils.oauth_config import fetch_toolset_oauth_config_by_id
 
 
@@ -549,7 +550,7 @@ class ConfluenceClient(IClient):
         except ClientConfigError:
             raise
         except Exception as e:
-            logger.error(f"Failed to build Confluence client from toolset config: {str(e)}")
+            logger.error(f"Failed to build Confluence client from toolset config: {error_text(e)}")
             raise
 
     @staticmethod
@@ -561,5 +562,5 @@ class ConfluenceClient(IClient):
                 raise ValueError(f"Failed to get Confluence connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get Confluence connector config: {e}")
+            logger.error(f"Failed to get Confluence connector config: {error_text(e)}")
             raise ValueError(f"Failed to get Confluence connector configuration for instance {connector_instance_id}")

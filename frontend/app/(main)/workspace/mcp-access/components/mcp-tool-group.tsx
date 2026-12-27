@@ -4,6 +4,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Switch, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import type { ToolGroup } from '../tool-groups';
 
 export interface McpToolGroupProps {
@@ -81,7 +82,9 @@ export function McpToolGroup({
           style={{ flexShrink: 0, cursor: switchDisabled ? 'default' : 'pointer' }}
         />
       </Flex>
-      {open && <Box id={bodyId}>{children}</Box>}
+      <Fold open={open}>
+        <Box id={bodyId}>{children}</Box>
+      </Fold>
     </Box>
   );
 }

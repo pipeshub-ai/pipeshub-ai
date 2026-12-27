@@ -11,6 +11,7 @@ from app.agents.toolset_store import (
     AddressNotAllowedError,
     assert_public_addresses,
     find_personal_instance,
+    is_personal,
 )
 from app.api.middlewares.auth import confirmed_role
 from app.api.middlewares.caller_role import fetch_caller_role
@@ -23,6 +24,7 @@ from app.config.redaction import (
 )
 from app.config.replace_unreadable import read_for_save
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 from app.utils.user_lookup import raise_if_unavailable
 
 logger = logging.getLogger(__name__)
@@ -69,7 +71,9 @@ async def get_oauth_credentials_for_toolset(
 
     if not oauth_config_id and instance_id:
         if logger:
-            logger.warning(
+            # A personal sign-in never stores one (the OAuth callback); an org sign-in should have it.
+            log = logger.info if is_personal(toolset_config) else logger.warning
+            log(
                 "No oauthConfigId in the user's toolset config: reading the instance's (an admin may have changed it)",
                 extra={"toolset_id": instance_id},
             )
@@ -94,7 +98,7 @@ async def get_oauth_credentials_for_toolset(
             raise
         except Exception as e:
             if logger:
-                logger.warning(f"Could not fetch instance to get oauthConfigId: {e}")
+                logger.warning(f"Could not fetch instance to get oauthConfigId: {error_text(e)}")
 
     if not oauth_config_id:
         raise ValueError(
@@ -169,13 +173,13 @@ async def get_toolset_by_id(
             # Checked again on every use, not only when saved: a name can start resolving elsewhere.
             await assert_public_addresses(personal.get("auth") or {})
         except AddressNotAllowedError as e:
-            logger.warning(f"Not using personal toolset instance {instance_id}: {e}")
+            logger.warning(f"Not using personal toolset instance {instance_id}: {error_text(e)}")
             return None
         return personal
     except SecretUnavailable:
         raise
     except Exception as e:
-        logger.error(f"Failed to fetch toolset instance '{instance_id}': {e}", exc_info=True)
+        logger.error(f"Failed to fetch toolset instance '{instance_id}': {error_text(e)}", exc_info=True)
         return None
 
 

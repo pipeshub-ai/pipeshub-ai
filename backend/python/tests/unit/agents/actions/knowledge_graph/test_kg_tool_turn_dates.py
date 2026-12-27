@@ -12,6 +12,7 @@ store's date filter follows); the stores themselves are tested in ``tests/integr
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -38,6 +39,7 @@ from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 from app.agents.actions.knowledge_graph.ops.people import execute_find_records_by_person
 from app.agents.actions.knowledge_graph.ops.scope import KnowledgeScope
 from app.modules.retrieval.entity_permissions import EntityAccessContext
+from app.modules.retrieval.listing_cursor import BAD_CURSOR_MSG
 from app.modules.retrieval.turn_filters import (
     TURN_DATES_NOTE,
     TURN_TIME_RANGE_STATE_KEY,
@@ -47,6 +49,7 @@ from app.services.graph_db.common.utils import KH_DATES_RECORDS_ONLY as RECORDS_
 from app.services.graph_db.common.utils import EntityCandidateRows
 from app.services.graph_db.dated_scope import DatedRow, row_in_time_range
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.cursor_config import cursor_config
 from tests.support.record_access import InMemoryRecordAccess
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 from tests.unit.modules.retrieval.entity_access_fakes import entity_graph
@@ -102,7 +105,8 @@ def _entity_state(candidates: dict[str, list[dict]], *, users: list[dict] = (), 
         u for u in users if query.casefold() in (u["email"].casefold(), u["fullName"].casefold())
     ])
     graph.find_people = AsyncMock(return_value=[])
-    state = {"org_id": "org-1", "user_id": "user-1", "user_email": "me@x.io", "graph_provider": graph}
+    state = {"org_id": "org-1", "user_id": "user-1", "user_email": "me@x.io", "graph_provider": graph,
+             "config_service": cursor_config()}
     if turn is not None:
         state[TURN_TIME_RANGE_STATE_KEY] = turn
     return state
@@ -210,7 +214,7 @@ async def _find(tool: str, state: dict, **kwargs: object) -> tuple[bool, str]:
 
 @pytest.mark.parametrize("tool", ["person", "entity"])
 class TestCursorsKeepTheirDates:
-    """A person or entity cursor is an offset into the records of one window: in another it would skip some."""
+    """A person or entity cursor continues only under the dates it was printed for."""
 
     async def test_a_cursor_resumes_in_the_window_it_was_issued_for(self, tool: str) -> None:
         ok, first = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=TURN), limit=1)
@@ -221,16 +225,15 @@ class TestCursorsKeepTheirDates:
     async def test_a_cursor_from_other_dates_is_refused(self, tool: str) -> None:
         _, first = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=OTHER_TURN), limit=1)
         ok, text = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=TURN), limit=1, cursor=_cursor_of(first))
-        assert not ok and "other dates" in text and "record_id" not in text
+        assert (ok, text) == (False, BAD_CURSOR_MSG)
 
     async def test_a_cursor_from_an_undated_turn_is_refused_in_a_dated_one_and_back(self, tool: str) -> None:
         _, undated = await _find(tool, _entity_state(MANY, users=[PRIYA]), limit=1)
-        assert _cursor_of(undated).isdigit()        # an undated turn prints the cursor it printed before
         ok, text = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=TURN), limit=1, cursor=_cursor_of(undated))
-        assert not ok and "other dates" in text
+        assert (ok, text) == (False, BAD_CURSOR_MSG)
         _, dated = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=TURN), limit=1)
         ok, text = await _find(tool, _entity_state(MANY, users=[PRIYA]), limit=1, cursor=_cursor_of(dated))
-        assert not ok and "other dates" in text
+        assert (ok, text) == (False, BAD_CURSOR_MSG)
 
 
 class TestIsolation:
@@ -360,6 +363,8 @@ def _nav_state(turn: dict | None = None) -> dict:
     gp.get_selection_nodes = AsyncMock(return_value={"groups": [], "records": []})
     gp.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
     gp.get_knowledge_hub_node_access = AsyncMock(return_value={"nodeType": "recordGroup", "name": "Space"})
+    # The nodes these listings open (the space, its apps) are org-1's record groups: the date gate keeps them.
+    gp.org_node_kinds = AsyncMock(side_effect=lambda org, ids: dict.fromkeys(ids, "recordGroups") if org == "org-1" else {})
     state = {"org_id": "org-1", "user_id": "user-1", "graph_provider": gp, "logger": MagicMock(),
              "agent_knowledge": [{"connectorId": "conn-jira", "type": "JIRA"}]}
     if turn is not None:
@@ -737,23 +742,9 @@ class TestValueCursorsKeepTheirDates:
         load.assert_not_awaited()
 
 
-class TestCursorTags:
-    def test_a_json_cursor_holding_a_tilde_is_kept_on_an_undated_turn(self) -> None:
-        cursor = '{"offset":1,"label":"~"}'
-        assert entity_filters.undated_cursor(cursor, CONTEXT) == cursor
-        assert entity_filters.offset_of(cursor) == cursor
-
-    def test_an_untagged_cursor_is_passed_on_as_given_on_an_undated_turn(self) -> None:
-        assert entity_filters.undated_cursor(" ", CONTEXT) == " "
-
-    async def test_a_blank_cursor_is_still_refused_on_an_undated_turn(self) -> None:
-        ok, text = await execute_find_records_by_entity(_entity_state(TOPIC), "t1", entity_type="topic", cursor=" ")
-        assert not ok and "cursor" in text.lower()
-
-    def test_a_tag_is_taken_only_from_the_end(self) -> None:
-        ctx = replace(CONTEXT, time_range=TURN)
-        printed = entity_filters.dated_cursor('{"offset":1,"label":"~"}', ctx)
-        assert entity_filters.undated_cursor(printed, ctx) == '{"offset":1,"label":"~"}'
+async def test_a_blank_cursor_is_refused_on_an_undated_turn() -> None:
+    ok, text = await execute_find_records_by_entity(_entity_state(TOPIC), "t1", entity_type="topic", cursor=" ")
+    assert (ok, text) == (False, BAD_CURSOR_MSG)
 
 
 class TestSelectedRecords:
@@ -920,13 +911,17 @@ class TestSelectedNodesUnderDates:
         nodes = [
             # No source date: the listing dates it by when it was synced.
             NamedNode("records", "r-synced", {"recordName": "Synced", "createdAtTimestamp": D15}),
-            # A collection item: the listing dates it by when it was added, not the file's own date.
+            # A collection item is dated by the file's own date first, as any record: added in range, dated out of it.
             NamedNode("records", "r-kb", {"recordName": "Added", "connectorName": "KB",
                                           "sourceCreatedAtTimestamp": D30, "createdAtTimestamp": D15}),
+            # Added out of range, the file dated in range: kept.
+            NamedNode("records", "r-kb-file-in", {"recordName": "File", "connectorName": "KB",
+                                                  "sourceCreatedAtTimestamp": D15, "createdAtTimestamp": D30}),
             NamedNode("records", "r-none", {"recordName": "Undated"}),
         ]
         text = await self._list(monkeypatch, nodes, TURN)
-        assert text and "id=r-synced" in text and "id=r-kb" in text and "id=r-none" not in text
+        assert text and "id=r-synced" in text and "id=r-kb-file-in" in text
+        assert not re.search(r"id=r-kb\b(?!-)", text) and "id=r-none" not in text
 
     async def test_on_postgresql_a_selected_record_is_dated_as_its_listing_dates_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """PostgreSQL's listing dates every row by ``listing_ts`` (its own date first, a collection item too): the selection
@@ -934,9 +929,9 @@ class TestSelectedNodesUnderDates:
         from app.modules.retrieval.selection_scope import NamedNode
         from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
-        assert PostgresGraphProvider.kh_collection_dated_by_ingest is False
+        assert PostgresGraphProvider.kh_dates_non_numbers_as_zero is False
         graph = MagicMock()
-        graph.kh_collection_dated_by_ingest = False
+        graph.kh_dates_non_numbers_as_zero = False
         nodes = [
             # File dated outside, added inside: the PostgreSQL listing drops it.
             NamedNode("records", "r-kb-out", {"recordName": "File old", "connectorName": "KB",
@@ -951,9 +946,9 @@ class TestSelectedNodesUnderDates:
         text = await self._list(monkeypatch, nodes, TURN, graph=graph)
         assert text and "id=r-kb-in" in text and "id=r-synced" in text
         assert "id=r-kb-out" not in text and "id=r-text" not in text
-        # The same selection on a store that dates a collection item by when it was added.
+        # Neo4j and ArangoDB date a collection item the same way: by its own date first.
         text = await self._list(monkeypatch, nodes, TURN)
-        assert text and "id=r-kb-out" in text and "id=r-kb-in" not in text
+        assert text and "id=r-kb-in" in text and "id=r-kb-out" not in text
 
     async def test_a_missing_or_zero_date_reads_as_zero_as_in_the_listing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.modules.retrieval.selection_scope import NamedNode

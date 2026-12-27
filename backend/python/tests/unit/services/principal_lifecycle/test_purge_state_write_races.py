@@ -17,6 +17,7 @@ from app.services.principal_lifecycle.org_purge import _settle, indexing_wait_ke
 from app.services.principal_lifecycle.user_handover import handover_key, record_handover
 from app.services.vector_db.collection_epoch import sweep_window_seconds
 from app.utils.encryption.encryption_service import EncryptionService
+from tests.unit.services.principal_lifecycle.support import FakeGraph
 
 log = logging.getLogger("test-purge-state-write-races")
 ORG = "o1"
@@ -94,7 +95,7 @@ async def test_two_hand_overs_recorded_at_once_keep_both_items() -> None:
     first, second = _service(inner), _service(inner)
 
     async def record(service: ConfigurationService, item_id: str) -> None:
-        await record_handover(service, ORG, "u1", heir_user_id="admin1", heir_key="hk", items=[{"c": "apps", "id": item_id}])
+        await record_handover(FakeGraph(), service, ORG, "u1", heir_user_id="admin1", heir_key="hk", items=[{"c": "apps", "id": item_id}])
 
     await asyncio.gather(record(first, "kb-1"), record(second, "kb-2"))
 

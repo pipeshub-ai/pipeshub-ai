@@ -1,8 +1,8 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
-import '@/lib/__tests__/test-i18n';
+import { en } from '@/lib/__tests__/test-i18n';
 import { useChatStore } from '@/chat/store';
 import { buildAgentChatMcpGroups } from '@/app/(main)/agents/api';
 import type { AgentDetail } from '@/app/(main)/agents/types';
@@ -173,6 +173,23 @@ describe('Project chat sources panel: sources with no name, or that cannot be op
     for (const id of IDS) expect(connectors + collections, id).not.toContain(id);
   });
 
+  it('says that no source is searched for a selection of closed sources only, not for the project\'s own', () => {
+    const hidden = { apps: [], kb: [], records: ['hidden-1'] };
+    useChatStore.setState((s) => ({
+      projectScope: { ...s.projectScope!, connectors: [], knowledgeCollectionRows: [], knowledgeDefaults: hidden },
+      projectKnowledgeScope: null,
+    }));
+    renderProjectPanel();
+    // Nothing narrowed: the server searches what the project stores.
+    expect(screen.queryByText(en.chat.agentResources.knowledgeScopeClearedWarning)).toBeNull();
+
+    act(() => useChatStore.setState({ projectKnowledgeScope: hidden }));
+    expect(screen.getByText(en.chat.agentResources.knowledgeScopeClearedWarning)).toBeTruthy();
+
+    act(() => useChatStore.setState({ projectKnowledgeScope: { apps: [], kb: [] } }));
+    expect(screen.getByText(en.chat.agentResources.knowledgeScopeClearedWarning)).toBeTruthy();
+  });
+
   it('does not find a source that cannot be opened by a name known before', () => {
     renderProjectPanel();
     fireEvent.click(screen.getByRole('tab', { name: /collections/i }));
@@ -206,5 +223,29 @@ describe('Agent chat MCP tab', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
     expect(screen.getAllByRole('img', { name: 'atlassian icon' })).toHaveLength(2);
+  });
+});
+
+describe('Agent chat Actions and MCP tabs follow the "+" menu Actions switch', () => {
+  it('turns both tabs off while Actions is off for this agent', () => {
+    useChatStore.setState({ scopedAgentCapabilities: { 'agent-1': { internalSearch: true, webSearch: true, actions: false } } });
+    renderPanel();
+    expect(screen.getByRole('tab', { name: 'MCP' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('tab', { name: 'Actions' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  it('keeps both tabs on by default', () => {
+    useChatStore.setState({ scopedAgentCapabilities: {} });
+    renderPanel();
+    expect(screen.getByRole('tab', { name: 'MCP' }).hasAttribute('disabled')).toBe(false);
+    expect(screen.getByRole('tab', { name: 'Actions' }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('says why, instead of a disabled tab\'s list, when Internal search and Actions are both off', () => {
+    useChatStore.setState({ scopedAgentCapabilities: { 'agent-1': { internalSearch: false, webSearch: true, actions: false } } });
+    renderPanel();
+    expect(screen.getByRole('note').textContent).toBe(en.chat.agentResources.allTabsOff);
+    expect(screen.queryByPlaceholderText(/search/i)?.closest('[style*="display: none"]')).toBeTruthy();
   });
 });

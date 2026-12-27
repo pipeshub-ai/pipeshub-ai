@@ -30,6 +30,7 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.config import Topic
 from app.services.principal_lifecycle.purge_results import org_purge_requested
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -333,7 +334,7 @@ async def _requeue(record: dict[str, Any], run: _Pass) -> bool:
             [key], ProgressStatus.COMPLETED.value, ProgressStatus.QUEUED.value
         )
     except Exception as exc:
-        logger.warning("points_repair: re-index of %s published but not marked QUEUED: %s", key, exc)
+        logger.warning("points_repair: re-index of %s published but not marked QUEUED: %s", key, error_text(exc))
     _ = run.tried.pop(key, None)
     run.reported.pop(key, None)
     run.tried[key] = _rev(fresh)

@@ -80,6 +80,20 @@ describe('the toast title', () => {
     expect(errorToast.mock.calls[0][0]).toBe('Server error');
   });
 
+  it.each([
+    'unreachable', 'timeout', 'refused', 'error', 'auth_expired', 'dcr_failed', 'sign_in_address_invalid', 'pkce_unsupported',
+  ])('names the connected service for a 400 whose reason is %s', (reasonCode) => {
+    showErrorToast(serverError({ type: ErrorType.VALIDATION_ERROR, statusCode: 400, requestId: 'ref-5', reasonCode }));
+
+    expect(errorToast.mock.calls[0][0]).toBe('Problem with a connected service');
+  });
+
+  it.each([undefined, 'NAME_TAKEN'])('calls any other 400 an invalid request (reason %s)', (reasonCode) => {
+    showErrorToast(serverError({ type: ErrorType.VALIDATION_ERROR, statusCode: 400, reasonCode }));
+
+    expect(errorToast.mock.calls[0][0]).toBe('Invalid request');
+  });
+
   it('asks for a retry when the server is busy', () => {
     showErrorToast(serverError({ statusCode: 503 }));
 

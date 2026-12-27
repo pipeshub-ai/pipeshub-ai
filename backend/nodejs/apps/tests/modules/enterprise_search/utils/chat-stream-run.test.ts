@@ -267,6 +267,17 @@ describe('ChatStreamRun', () => {
       expect(onlyEnd().meta).to.include({ reason: 'upstream_error', error_class: 'unavailable' })
     })
 
+    it('a stream cut before its last chunk (a parser error with no code) is INFO upstream_error', () => {
+      const run = new ChatStreamRun(req, makeRes())
+      const cause = Object.assign(new Error('Response does not match the HTTP/1.1 protocol (Invalid EOF state)'), {
+        name: 'HTTPParserError',
+      })
+      run.end({ kind: 'failed', error: Object.assign(new TypeError('terminated'), { cause }), fromStream: true })
+      expect(onlyEnd().level).to.equal('info')
+      expect(onlyEnd().meta).to.include({ reason: 'upstream_error', error_class: 'unavailable' })
+      expect(onlyEnd().meta).to.not.have.property('error')
+    })
+
     it("the open's own failure (class internal) is ERROR internal_error with the error", async () => {
       const run = new ChatStreamRun(req, makeRes())
       const error = new InternalServerError('Blocked URL')
@@ -344,6 +355,14 @@ describe('ChatStreamRun', () => {
       run.end({ kind: 'answered' })
       expect(onlyEnd().level).to.equal('warn')
       expect(onlyEnd().meta).to.include({ reason: 'client_disconnect', outcome: 'failure', code: 'llm_config' })
+    })
+
+    it('a browser that left before the run was made (its close already fired) makes the reason client_disconnect', () => {
+      const res = Object.assign(makeRes(), { destroyed: true })
+      const run = new ChatStreamRun(req, res)
+      run.sawResult(answer())
+      run.end({ kind: 'answered' })
+      expect(onlyEnd().meta.reason).to.equal('client_disconnect')
     })
 
     it('a close after the response ended is not the client leaving', () => {

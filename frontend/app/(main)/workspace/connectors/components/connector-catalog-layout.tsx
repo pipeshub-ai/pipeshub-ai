@@ -11,6 +11,7 @@ import { ConnectorCard } from './connector-card';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { PAGE_PADDING_TOP, usePagePaddingTop } from '@/app/(main)/workspace/components/settings-page-container';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 
 // ========================================
@@ -59,6 +60,8 @@ interface ConnectorCatalogLayoutProps {
   onCardClick?: (connector: Connector) => void;
   /** Whether data is loading. */
   isLoading?: boolean;
+  /** Set when a list could not be read: then an empty grid says so instead of "none found". */
+  onRetry?: () => void;
   /** Override tab counts for tabs whose content is externally managed. */
   extraTabCounts?: Record<string, number>;
   /** Custom content for a tab, replacing the default connector card grid. */
@@ -90,6 +93,7 @@ export function ConnectorCatalogLayout({
   setupPermissionDenied = false,
   onCardClick,
   isLoading = false,
+  onRetry,
   footer,
   extraTabCounts,
   tabContent,
@@ -249,7 +253,7 @@ export function ConnectorCatalogLayout({
           <SegmentedTabs
             value={activeTab}
             onValueChange={(value) => onTabChange(value)}
-            items={tabs.map((tab) => ({ value: tab.value, label: `${tab.label} (${tabCounts[tab.value] ?? 0})` }))}
+            items={tabs.map((tab) => ({ value: tab.value, label: onRetry ? tab.label : `${tab.label} (${tabCounts[tab.value] ?? 0})` }))}
             style={{ minWidth: 'max-content' }}
           />
         </Box>
@@ -259,6 +263,8 @@ export function ConnectorCatalogLayout({
       {/* ── Connector grid (or custom tab content) ── */}
       {tabContent ? tabContent : isLoading ? (
         <CardGridSkeleton columns={{ initial: '1', sm: '2', md: '3', lg: '3' }}  label={t('workspace.connectors.loadingConnectors')} />
+      ) : filtered.length === 0 && onRetry ? (
+        <LoadFailed onRetry={onRetry} />
       ) : filtered.length === 0 ? (
         <Flex
           direction="column"

@@ -78,7 +78,7 @@ test('CF-07-PH: a tool call through ph from the engine’s shell asks, runs once
   const { approvals } = await jobTimeline(apiContext, agent, conversationId, jobRunId);
   expect(approvals.map((a) => a.status)).toEqual(['approved']);
 
-  const download = page.getByRole('button', { name: 'Download artifact' });
+  const download = page.getByRole('button', { name: `Download ${file}` });
   await expect(download.first()).toBeVisible({ timeout: 60_000 });
   const [saved] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), download.last().click()]);
   const text = fs.readFileSync(await saved.path(), 'utf8');
@@ -190,7 +190,7 @@ test('J-03-XLSX: the engine loads the xlsx skill and the person downloads the wo
   const wrote = steps.findIndex((step) => step.startsWith('command:') && step.includes('mkdir -p out'));
   expect(wrote, `the engine wrote the file after loading the skill: ${JSON.stringify(steps)}`).toBeGreaterThan(loaded);
   expect((await model.sightings()).length, 'the skill’s instructions reached the engine’s model').toBeGreaterThan(0);
-  const download = page.getByRole('button', { name: 'Download artifact' });
+  const download = page.getByRole('button', { name: `Download ${file}` });
   await expect(download).toHaveCount(1, { timeout: 60_000 });
   const [saved] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), download.click()]);
   expect(saved.suggestedFilename()).toBe(file);

@@ -81,8 +81,6 @@ const EXEMPT: readonly Exempt[] = [
     near: ".rt-SwitchRoot.rt-variant-surface[data-state='unchecked']",
     why: 'line, fill or focus ring: no text',
   },
-  { file: 'app/globals.css', line: '--text-field-focus-color: var(--gray-9)', why: 'line, fill or focus ring: no text' },
-  { file: 'app/globals.css', line: 'color-mix(in srgb, var(--gray-9) 18%, transparent)', why: 'line, fill or focus ring: no text' },
   { file: 'app/components/upload-progress-tracker.tsx', line: "borderTopColor: 'var(--slate-10)'", why: 'line, fill or focus ring: no text' },
   { file: 'app/(main)/workspace/general/data-collection/use-general-data-collection.tsx', line: "backgroundColor: 'var(--slate-9)'", why: 'line, fill or focus ring: no text' },
   {
@@ -95,7 +93,6 @@ const EXEMPT: readonly Exempt[] = [
     line: "border: `1px dashed ${isDragOver ? 'var(--accent-9)' : 'var(--slate-9)'}`",
     why: 'line, fill or focus ring: no text',
   },
-  { file: 'app/(main)/workspace/actions/components/action-card.tsx', line: "color: cta === 'unavailable' ? 'var(--gray-9)'", why: 'disabled control' },
   {
     file: 'app/(main)/workspace/schedules/components/schedule-drawer.tsx',
     line: "style={blocked === null ? undefined : { color: 'var(--slate-10)' }}",
@@ -104,13 +101,6 @@ const EXEMPT: readonly Exempt[] = [
   {
     file: 'app/(main)/chat/components/message-area/sandbox-result-rows.tsx',
     line: "color: choice.available ? undefined : 'var(--gray-10)'",
-    why: 'disabled control',
-  },
-  { file: 'app/(main)/onboarding/onboardingPage.tsx', line: "color: isMiddleNextEnabled ? 'white' : 'var(--gray-9)'", why: 'disabled control' },
-  {
-    file: 'app/(main)/onboarding/components/step-org-profile.tsx',
-    line: "? 'var(--gray-9)'",
-    near: '!isFormValid || submitting || savedSuccessfully',
     why: 'disabled control',
   },
   {
@@ -147,7 +137,6 @@ const EXEMPT: readonly Exempt[] = [
     line: "const DOT_COLOR: Record<'needsYou' | 'finished', string> = { needsYou: 'var(--amber-9)'",
     why: 'line, fill or focus ring: no text',
   },
-  { file: 'app/components/upload-progress-tracker.tsx', line: "? 'var(--slate-1)'", near: 'color: isActive', why: 'text on a solid fill' },
   {
     file: 'app/(main)/chat/components/message-area/message-actions.tsx',
     line: '<MaterialIcon name="arrow_upward" size={14} color="var(--gray-1)" />',
@@ -159,12 +148,7 @@ const EXEMPT: readonly Exempt[] = [
     line: '<MaterialIcon name="close" size={14} color="var(--gray-1)" />',
     why: 'text on a solid fill',
   },
-  { file: 'app/components/ui/segmented-tabs.tsx', line: "color: item.disabled ? 'var(--gray-7)'", why: 'disabled control' },
-  {
-    file: 'app/(main)/chat/components/chat-panel/expansion-panels/agent-scoped-resources-panel.tsx',
-    line: "color: isDisabled ? 'var(--gray-7)'",
-    why: 'disabled control',
-  },
+  { file: 'app/globals.css', line: 'color: var(--gray-7);', near: '.segmented-tab:disabled', why: 'disabled control' },
   { file: 'app/(main)/knowledge-base/components/dialogs/move-folder-sidebar.tsx', line: "if (isDisabled) return 'var(--slate-8)'", why: 'disabled control' },
   { file: 'app/(main)/knowledge-base/components/dialogs/move-folder-sidebar.tsx', line: "color={isDisabled ? 'var(--slate-8)'", why: 'disabled control' },
   { file: 'app/(main)/chat/components/chat-panel/plus-menu-button.tsx', line: "color={disabled ? 'var(--slate-5)'", why: 'disabled control' },

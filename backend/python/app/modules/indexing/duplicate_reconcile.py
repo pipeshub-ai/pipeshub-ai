@@ -23,6 +23,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_PENDING_FIELD,
     DUPLICATE_RECONCILE_TOKEN_FIELD,
 )
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -152,7 +153,7 @@ class DuplicateReconciler:
         except Exception as e:
             self.logger.warning(
                 "Failed to reconcile promoted duplicates for record %s (vrid=%s): %s",
-                record_id, virtual_record_id, e,
+                record_id, virtual_record_id, error_text(e),
             )
             return False
 

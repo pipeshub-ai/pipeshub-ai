@@ -150,7 +150,7 @@ describe('admission faults: a store or setting that cannot be read', () => {
     const passing: unknown[] = [];
     const w = world({
       turnLabels: {
-        passingTurns: async (...args: unknown[]) => {
+        passingAnswers: async (...args: unknown[]) => {
           passing.push(args);
           return [];
         },

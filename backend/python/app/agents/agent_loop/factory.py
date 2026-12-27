@@ -84,16 +84,14 @@ from app.agent_loop_lib.transport.registry import TransportRegistry
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
 from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
+from app.agents.agent_loop.agent_call_events import ModelCallRequest, principal_key
 from app.agents.agent_loop.artifact_store import build_artifact_store
 from app.agents.agent_loop.cancellation_transport import with_cancellation
 from app.agents.agent_loop.compact_prompt import (
     CompactPromptBuilder,
     grant_profile_tools,
 )
-from app.agents.agent_loop.direct_transport import (
-    build_direct_transport,
-    meters_spend_through_callbacks,
-)
+from app.agents.agent_loop.direct_transport import build_direct_transport
 from app.agents.agent_loop.domain_agents import (
     plan_domain_agents,
     register_domain_agents,
@@ -197,7 +195,10 @@ from app.agents.agent_loop.private_turn import (
     shown_record_ids,
     turn_profile,
 )
-from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
+from app.agents.agent_loop.prompt_builder import (
+    PipesHubPromptBuilder,
+    with_member_lookup,
+)
 from app.agents.agent_loop.prompt_cache import cache_strategy_for
 from app.agents.agent_loop.protocol.agui_emitter import AGUIEventEmitter
 from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
@@ -259,6 +260,7 @@ from app.modules.agents.privacy.ledger import (
     note_tool_finished,
     note_tool_started,
 )
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.privacy.transport import with_ledger
 from app.services.featureflag.platform_settings import (
     is_agent_harness_on,
@@ -418,18 +420,6 @@ def _transport_provider() -> str:
         log_event(logger, "agent_transport.unknown", level=logging.WARNING, using=LANGCHAIN_TRANSPORT)
     return LANGCHAIN_TRANSPORT
 
-def _direct_skipped_for_metering(llm: Any) -> bool:  # noqa: ANN401
-    """True when `llm` has a callback that must see every call (`meters_spend_through_callbacks`),
-    which the direct transport would skip: the call then goes through LangChain, and the log says why once."""
-    if not meters_spend_through_callbacks(llm):
-        return False
-    if log_once("agent_wiring.direct_transport_metered"):
-        log_event(
-            logger, "agent_transport.direct_skipped", level=logging.WARNING,
-            reason="model_usage_metered_by_langchain_callbacks", using=LANGCHAIN_TRANSPORT,
-        )
-    return True
-
 
 # Phase-1 auto-compact (gentle): protects up to 70% of budget in the tail,
 # summarizes only the oldest portion. Phase-2 (aggressive): if still over
@@ -542,6 +532,16 @@ def session_tool_grant(tool_names: list[str], context: "AgentContext", registry:
     return [*names, _FETCH_FULL_RECORD_TOOL_NAME]
 
 
+def cache_scope_for(context: "AgentContext") -> CacheScope:
+    """Whose provider prompt caches this run may share: its org and the
+    authenticated caller (`AgentContext.cache_principal_id`), never `user_id`,
+    which for a service agent is the identity it runs as and is shared by every caller."""
+    return CacheScope(
+        context.org_id, context.conversation_id,
+        principal_id=context.cache_principal_id or f"user:{context.user_id}",
+    )
+
+
 def _turn_window(profile: "ChatProfile", configured: int | None, model_window: int | None) -> int | None:
     if not profile.private:
         return configured
@@ -606,7 +606,7 @@ class PipesHubAgentFactory:
 
         output_cap = max_turn_output_chars()
         cache_settings = PromptCacheSettings.from_env()
-        cache_scope = CacheScope(context.org_id, context.conversation_id)
+        cache_scope = cache_scope_for(context)
 
         chat_profile = turn_profile(context)
         # A Private turn is shaped for its profile's window whatever the caller passed (a saved agent passes the
@@ -635,6 +635,13 @@ class PipesHubAgentFactory:
         # Every agent of this request resolves its model from this registry, so
         # its transports are where each call's usage is counted and logged.
         usage_sink = context.usage_ledger.add
+        # What each model call announces (platform events). One object for both registrations below: a request whose
+        # main calls use both still opens its conversation once.
+        model_calls = ModelCallRequest(
+            conversation_id=context.conversation_id,
+            principal_key=principal_key(context.org_id, context.cache_principal_id or f"user:{context.user_id}"),
+            opening=not context.previous_conversations,
+        )
         # And each call's prompt is observed for the answer's label.
         label_ledger = current_ledger()
         transport_registry = TransportRegistry()
@@ -647,7 +654,7 @@ class PipesHubAgentFactory:
                 lambda: _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)),
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
+            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
         )
         # Same model as "langchain" above, reached through the provider's own
         # SDK instead. LangChain builds an AIMessageChunk per streamed token and
@@ -667,7 +674,7 @@ class PipesHubAgentFactory:
         # any LLMTransport, only build_langchain_opik_callbacks is LangChain-
         # specific, so leaving this bare simply lost the spans.
         def _direct_or_langchain() -> "LLMTransport":
-            direct = None if _direct_skipped_for_metering(llm) else build_direct_transport(
+            direct = build_direct_transport(
                 llm, model_name=model_name, model_key=model_key,
                 cache_settings=cache_settings, cache_scope=cache_scope,
             )
@@ -693,7 +700,7 @@ class PipesHubAgentFactory:
                 _direct_or_langchain,
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
+            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
         )
 
         # Gate on the SAME resolution the legacy LangGraph path uses
@@ -1048,7 +1055,7 @@ class PipesHubAgentFactory:
                     provider=_transport_provider(), model_name=model_name,
                     default_tool_names=_initial_entity_tool_grant(composed_names, context),
                     context=context, context_window=configured_window,
-                    grant=lambda names: session_tool_grant(names, context, tool_registry),
+                    grant=lambda names: with_member_lookup(session_tool_grant(names, context, tool_registry), tool_registry),
                 )
             elif mode.loop_kind == "plan_execute":
                 # `composition_plan` was snapshotted by `plan_domain_agents()`
@@ -1072,7 +1079,7 @@ class PipesHubAgentFactory:
                     context,
                 ),
                 context=context, context_window=configured_window,
-                grant=lambda names: session_tool_grant(names, context, tool_registry),
+                grant=lambda names: with_member_lookup(session_tool_grant(names, context, tool_registry), tool_registry),
             )
 
         # `run_code`'s own description (see `CodingSandboxTool.description`)
@@ -1271,6 +1278,7 @@ class PipesHubAgentFactory:
             emitter = AGUIEventEmitter(
                 context.event_sink, thread_id=context.conversation_id or "",
                 text_filter=lambda text, final: private_stream_text(context, text, final=final),
+                read_so_far=lambda: sources_read_of_state(context.tool_state),
             )
             collector = TranscriptCollector(ref_to_url=context.citation_ref_to_url)
             context.transcript_collector = collector
@@ -1398,7 +1406,7 @@ class PipesHubAgentFactory:
         # After visibility mutations — prompt builder reads bound_tool_names.
         hooks.on(HookEvent.PRE_TURN).use(sync_visible_tools_for_prompt(context))
 
-        # Recovers from empty model responses (no text, no tool calls).
+        # Recovers from replies that end the run with no answer: empty, or only "I am searching ...".
         hooks.on(HookEvent.POST_MODEL).use(completion_gate(context))
         from app import edition_services
 
@@ -1879,7 +1887,8 @@ def _resume_result(answers: str, *, typed: bool, files: str = "") -> dict[str, s
     if _NO_PREFERENCE in answers:
         next_step += (
             f" Where the answer is {_NO_PREFERENCE}, the user skipped it: use your best guess "
-            "and say in one line which you chose."
+            "and say in one line which you chose. Not for who a write goes to: a skip does not confirm a person or "
+            "an address, so do not write to them."
         )
     return {"status": "answered", "answers": answers, "next": next_step}
 

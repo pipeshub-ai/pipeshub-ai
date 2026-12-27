@@ -49,7 +49,7 @@ def _no_dead_ref(text: str) -> None:
 @NORMALIZERS
 def test_a_real_result_cited_without_its_scheme_becomes_its_link(normalize) -> None:
     text, cites = _run(normalize, f"Treatment takes months [NIAID]({REAL_1}.xyz).")
-    assert text == f"Treatment takes months NIAID [1]({NIAID})."
+    assert text == f"Treatment takes months (NIAID) [1]({NIAID})."
     assert [c["citationType"] for c in cites] == ["web|url"]
 
 
@@ -61,8 +61,8 @@ def test_real_citations_stay_and_an_invented_one_goes(normalize) -> None:
         f"Vaccination is recommended [vaccine guidance]({NEVER_MINTED}.xyz)."
     )
     text, cites = _run(normalize, answer)
-    assert f"NIAID [1]({NIAID})" in text
-    assert f"PubMed/NIH [2]({PUBMED})" in text
+    assert f"(NIAID) [1]({NIAID})" in text
+    assert f"(PubMed/NIH) [2]({PUBMED})" in text
     assert "Vaccination is recommended vaccine guidance." in text
     assert len(cites) == 2
     _no_dead_ref(text)

@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -46,9 +46,8 @@ def _outage() -> ProviderUnavailableError:
 async def test_a_failed_csv_table_summary_falls_back_with_one_text_free_line(caplog, error, error_class, level) -> None:
     caplog.set_level(logging.DEBUG)
     parser = CSVParser(config_service=None)
-    parser._call_llm = AsyncMock(side_effect=error())
-
-    summary = await parser.get_table_summary(MagicMock(), [{"name": "a"}])
+    with patch("app.services.paid_calls.table_sites.call_summary_model", AsyncMock(side_effect=error())):
+        summary = await parser.get_table_summary(MagicMock(), [{"name": "a"}])
 
     assert summary == fallback_table_summary(["name"], 1)
     assert failure_line(caplog.records, "table_summary.failed", error_class, level, *SENTINELS)["parser"] == "csv"
@@ -60,9 +59,8 @@ async def test_a_failed_excel_table_summary_falls_back_with_one_text_free_line(c
     caplog.set_level(logging.DEBUG)
     parser = ExcelParser(logging.getLogger("test.excel"), None)
     parser.llm = MagicMock()
-    parser._call_llm = AsyncMock(side_effect=error())
-
-    summary = await parser.get_table_summary({"headers": ["name"], "data": [[{"header": "name", "value": "a"}]]})
+    with patch("app.services.paid_calls.table_sites.call_summary_model", AsyncMock(side_effect=error())):
+        summary = await parser.get_table_summary({"headers": ["name"], "data": [[{"header": "name", "value": "a"}]]})
 
     assert summary == fallback_table_summary(["name"], 1)
     assert failure_line(caplog.records, "table_summary.failed", error_class, level, *SENTINELS)["parser"] == "excel"
@@ -72,10 +70,11 @@ async def test_a_failed_excel_table_summary_falls_back_with_one_text_free_line(c
 async def test_a_refused_key_alerts_once_and_its_repeated_table_summaries_warn(caplog) -> None:
     caplog.set_level(logging.DEBUG)
     parser = CSVParser(config_service=None)
-    parser._call_llm = AsyncMock(side_effect=[openai_error(401), openai_error(401)])  # one error per call, as in use
+    refused = AsyncMock(side_effect=[openai_error(401), openai_error(401)])  # one error per call, as in use
 
-    for _ in range(2):
-        await parser.get_table_summary(MagicMock(), [{"name": "a"}])
+    with patch("app.services.paid_calls.table_sites.call_summary_model", refused):
+        for _ in range(2):
+            await parser.get_table_summary(MagicMock(), [{"name": "a"}])
 
     lines = [r for r in caplog.records if r.getMessage() == "table_summary.failed"]
     assert [(r.error_class, r.levelno) for r in lines] == [("misconfigured", logging.ERROR), ("misconfigured", logging.WARNING)]

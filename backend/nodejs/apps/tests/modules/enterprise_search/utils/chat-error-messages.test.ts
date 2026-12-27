@@ -6,7 +6,7 @@ import {
   userFacingAIResponseError,
   userFacingStatusError,
 } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
-import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
+import { handleBackendError, SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
 import {
   BadRequestError,
   InternalServerError,
@@ -84,6 +84,13 @@ describe('enterprise_search/utils/chat-error-messages', () => {
         CHAT_ERROR_MESSAGES.brieflyUnavailable,
       )
       expect(CHAT_ERROR_MESSAGES.brieflyUnavailable).to.not.match(/couldn't be reached|may be restarting|unreachable/)
+    })
+
+    it('tells a person refused by a full worker that PipesHub is busy, not that a service is away', () => {
+      const busy = 'PipesHub is answering a lot of questions right now. Please try again in a minute.'
+      const answer = { status: 503, data: { detail: busy } }
+      expect(userFacingChatError(handleBackendError({ response: answer }, 'Chat Stream'))).to.equal(busy)
+      expect(userFacingAIResponseError({ statusCode: 503, data: answer.data })).to.equal(busy)
     })
 
     it('keeps a deliberate 4xx message, which already speaks to the user', () => {

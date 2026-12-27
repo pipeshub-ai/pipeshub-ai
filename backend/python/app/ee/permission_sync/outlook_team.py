@@ -33,6 +33,7 @@ from app.connectors.sources.microsoft.common.exchange_admin import (
 from app.connectors.sources.microsoft.common.msgraph_client import EmptyGraphAnswer
 from app.connectors.sources.microsoft.common.outlook_constants import OutlookAPIFields
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.error_class import error_text
 
 _TRANSLATE_BATCH = 1000
 # Outlook opens another person's Inbox on its own ("Open Other User's Folder"); every other folder is reached by
@@ -258,7 +259,7 @@ class OutlookPermissionsMixin:
             return response.data.value if response.data.value else []
 
         except Exception as e:
-            self.logger.error(f"Error getting user groups for {user_id}: {e}")
+            self.logger.error(f"Error getting user groups for {user_id}: {error_text(e)}")
             return []
 
 

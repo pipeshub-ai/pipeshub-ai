@@ -47,6 +47,12 @@ class ReconnectRequiredError(Exception):
     re-raise it: no later call in the run can succeed."""
 
 
+class ProductAccessLostError(ReconnectRequiredError):
+    """The source still accepts the sign-in, but says the account it signs in as has lost access to the product, so
+    every read answers as for an anonymous visitor (lists come back empty, nothing is refused). Not a rejected token:
+    it never counts towards switching the connector off, and it is classified as a permission problem."""
+
+
 class RenewalUnavailableError(RuntimeError):
     """Renewing the sign-in failed for a reason that may pass. ``str(error)`` holds no provider text."""
 

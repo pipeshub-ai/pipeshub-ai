@@ -15,9 +15,17 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.routes import records as route
+from app.core.org_context import OrgContext, bind
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.blocks import BlockType
+from app.modules.authz import chat_content_access
 from app.modules.demo_data import access as demo_access
+from app.utils import mail_thread as mail_thread_module
+from app.utils.fetch_full_record import STORAGE_ERROR, UNAVAILABLE
+from app.utils.user_messages import DATABASE_UNREACHABLE
+from tests.support import mail_threads
 from tests.support.record_access import InMemoryRecordAccess
+from tests.unit.services.artifact_registry.fakes import stored_provenance
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
@@ -64,7 +72,9 @@ async def _read(request: SimpleNamespace, record_id: str = "r-1", **params: obje
     defaults = {
         "mode": "record", "query": None, "start_block": None, "start_record": 0, "max_chars": 40_000, "extract": False,
     }
-    return await route.read_record_content(record_id, request, **{**defaults, **params})
+    user = request.state.user
+    with bind(OrgContext(user["orgId"], user["userId"], "user", "jwt", "req-1")):  # as the auth middleware does
+        return await route.read_record_content(record_id, request, **{**defaults, **params})
 
 
 class _no_scope:
@@ -104,6 +114,14 @@ class TestAccess:
         graph.check_access.assert_awaited_once()
         assert fetch.await_args.kwargs["accessible"] == {"r-1"}
 
+    async def test_a_store_that_failed_mid_read_is_a_503_not_no_record(self) -> None:
+        request, _, _ = _request()
+        failed = {"ok": False, "not_available_ids": ["r-1"], "unavailable_reasons": {"r-1": "storage_error"}}
+        with patch.object(route, "_fetch_multiple_records_impl", AsyncMock(return_value=failed)), \
+                pytest.raises(HTTPException) as err:
+            await _read(request)
+        assert (err.value.status_code, err.value.headers) == (503, {"Retry-After": "5"})
+
     async def test_no_access_to_the_thread_record_is_the_same_404(self) -> None:
         request, _, _ = _request(access=False)
         thread = AsyncMock()
@@ -118,6 +136,74 @@ class TestAccess:
                 pytest.raises(HTTPException) as err:
             await _read(request)
         assert err.value.status_code == 404
+
+
+class TestChatFiles:
+    """A chat's file is the installed chat access's to open, whatever the graph says of it alone."""
+
+    FILES = (
+        {"connectorId": "attachments_o-1", "connectorName": "ATTACHMENTS", "recordType": "FILE"},
+        {"connectorId": "sandbox", "connectorName": "CODING_SANDBOX", "recordType": "ARTIFACT"},
+    )
+
+    @staticmethod
+    def _installed(monkeypatch: pytest.MonkeyPatch, *, opens: bool) -> AsyncMock:
+        access = MagicMock(graph_grants_chat_content=False, can_read_chat_content=AsyncMock(return_value=opens))
+        monkeypatch.setattr(chat_content_access, "get_chat_content_access", lambda: access)
+        return access.can_read_chat_content
+
+    @staticmethod
+    def _made_from(graph: MagicMock, *versions: list[str] | None) -> None:
+        """What each version of the file is known to be made from; the reader is not its owner."""
+        graph.get_edge = AsyncMock(return_value=None)
+        graph.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "r-1", "provenance": stored_provenance(*versions)}])
+
+    async def test_a_made_file_needs_what_it_was_made_from_to_be_known(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        request, graph, _ = _request(access=False)
+        graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **self.FILES[1]})
+        self._made_from(graph, None)
+        self._installed(monkeypatch, opens=True)
+        fetch = AsyncMock()
+        with patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+            await _read(request)
+        assert (err.value.status_code, err.value.detail) == (404, "Record not found")
+        fetch.assert_not_awaited()
+
+    @pytest.mark.parametrize("doc", FILES)
+    async def test_a_file_the_chat_opens_is_read_without_a_graph_grant(
+        self, monkeypatch: pytest.MonkeyPatch, doc: dict[str, str],
+    ) -> None:
+        request, graph, _ = _request(access=False)
+        graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **doc})
+        self._made_from(graph, [])
+        asked = self._installed(monkeypatch, opens=True)
+        fetch = AsyncMock(return_value={"ok": True, "records": [_record("r-1", "in the file")]})
+        with patch.object(route, "_fetch_multiple_records_impl", fetch):
+            body = await _read(request)
+        assert "in the file" in body["content"]
+        assert fetch.await_args.kwargs["accessible"] == {"r-1"}
+        assert (asked.await_args.kwargs["user_id"], asked.await_args.kwargs["org_id"]) == ("u-1", "o-1")
+
+    @pytest.mark.parametrize("doc", FILES)
+    async def test_a_file_the_chat_does_not_open_is_the_same_404(
+        self, monkeypatch: pytest.MonkeyPatch, doc: dict[str, str],
+    ) -> None:
+        request, graph, _ = _request(access=False)
+        graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **doc})
+        self._installed(monkeypatch, opens=False)
+        fetch = AsyncMock()
+        with patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+            await _read(request)
+        assert (err.value.status_code, err.value.detail) == (404, "Record not found")
+        fetch.assert_not_awaited()
+
+    async def test_a_check_that_cannot_be_made_is_a_503(self) -> None:
+        request, graph, _ = _request()
+        graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **self.FILES[0]})
+        InMemoryRecordAccess().fail_with(PermissionVerificationUnavailableError()).serve(graph)
+        with pytest.raises(HTTPException) as err:
+            await _read(request)
+        assert (err.value.status_code, err.value.headers) == (503, {"Retry-After": "5"})
 
 
 class TestRecordMode:
@@ -257,6 +343,29 @@ class TestRecordMode:
 
         assert "preparing" not in body
 
+    async def test_a_store_that_failed_with_no_records_is_the_503_with_the_outage_sentence(self) -> None:
+        """The reader answers a failed graph or blob read with a reason, not an exception: it is still an outage."""
+        request, _, _ = _request()
+        fetch = AsyncMock(return_value={
+            "ok": False, "records": [], "not_indexed_records": {}, "unavailable_reasons": {"r-1": STORAGE_ERROR},
+        })
+
+        with patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+            await _read(request)
+
+        assert (err.value.status_code, err.value.detail) == (503, DATABASE_UNREACHABLE)
+
+    async def test_a_record_that_is_not_there_still_reads_no_record_found(self) -> None:
+        request, _, _ = _request()
+        fetch = AsyncMock(return_value={
+            "ok": False, "records": [], "not_indexed_records": {}, "unavailable_reasons": {"r-1": UNAVAILABLE},
+        })
+
+        with patch.object(route, "_fetch_multiple_records_impl", fetch):
+            body = await _read(request)
+
+        assert body["content"] == "No record found"
+
     async def test_the_first_page_may_start_a_parse_and_a_later_page_never_does(self) -> None:
         request, _, _ = _request()
         fetch = AsyncMock(return_value={"ok": False, "not_indexed_records": {}})
@@ -336,15 +445,16 @@ class TestThreadMode:
         assert err.value.status_code == 500
         assert resolve.await_args.kwargs["raise_on_error"] is True
 
-    async def test_a_record_not_from_slack_is_a_422_that_says_why(self) -> None:
-        request, _, _ = _request()
+    async def test_a_record_in_no_thread_is_a_422_that_says_why(self) -> None:
+        request, graph, _ = _request()
+        graph.get_document = AsyncMock(return_value=None)  # not a mail either
         with patch.object(route, "_resolve_thread_record_group", AsyncMock(return_value=None)), \
                 patch.object(route, "_resolve_slack_channel_record", AsyncMock(return_value=None)), \
                 pytest.raises(HTTPException) as err:
             await _read(request, mode="thread")
         assert err.value.status_code == 422
-        assert "not part of a Slack thread" in err.value.detail
-        assert "Slack records only" in err.value.detail
+        assert "not part of a Slack or email thread" in err.value.detail
+        assert "without thread mode" in err.value.detail
 
     async def test_a_failed_channel_lookup_is_a_500(self) -> None:
         request, _, _ = _request()
@@ -409,6 +519,96 @@ class TestThreadMode:
         assert body["threads"] == [] and body["threadsNotRead"] == 0
 
 
+class TestMailThreadMode:
+    """`mode=thread` on a mail: the mails of its thread that the caller may open, oldest first, a page at a time."""
+
+    @pytest.fixture(autouse=True)
+    def _not_from_slack(self) -> Iterator[None]:
+        with patch.object(route, "_resolve_thread_record_group", AsyncMock(return_value=None)), \
+                patch.object(route, "_resolve_slack_channel_record", AsyncMock(return_value=None)):
+            yield
+
+    @staticmethod
+    def _thread(mails: int) -> mail_threads.MailGraph:
+        graph = mail_threads.MailGraph()
+        for i in range(mails):
+            graph.add(f"m{i}", 100 + i, index=mail_threads.ROOT + "B" * i)
+        return graph
+
+    @staticmethod
+    async def _read_mail(
+        graph: mail_threads.MailGraph, record_id: str, *, unreadable: tuple[str, ...] = (), **params: object,
+    ) -> tuple[dict, list[str]]:
+        """The response, and the ids whose content was loaded for it."""
+        request, _, _ = _request()
+        request.app.container.graph_provider = AsyncMock(return_value=graph)
+        request.state.user = {"userId": mail_threads.USER, "orgId": mail_threads.ORG}
+
+        async def load(record_ids: list[str], accessible: set[str], **_: object) -> dict:
+            assert accessible == set(record_ids), "the thread's own access check is not made twice"
+            records = [_record(i, f"text of {i}") for i in record_ids if i not in unreadable]
+            return {"ok": bool(records), "records": records}
+
+        fetch = AsyncMock(side_effect=load)
+        with patch.object(route, "_fetch_multiple_records_impl", fetch):
+            body = await _read(request, record_id=record_id, mode="thread", **params)
+        return body, fetch.await_args.kwargs["record_ids"]
+
+    async def test_the_whole_thread_comes_back_in_the_order_it_was_sent(self) -> None:
+        graph = self._thread(3)
+        graph.add("private", 101, readable=False)
+        body, _ = await self._read_mail(graph, "m1")
+        assert [r["recordId"] for r in body["records"]] == ["m0", "m1", "m2"]
+        assert body["threadRecordCount"] == 3 and body["complete"] is True and body["nextStartRecord"] is None
+        assert "private" not in str(body)
+        assert "Email thread:" not in body["content"], "a thread read does not point at itself"
+
+    async def test_a_long_thread_is_loaded_a_page_at_a_time_and_each_mail_is_read_once(self) -> None:
+        graph = self._thread(5)
+        read: list[str] = []
+        cursor = {"start_record": 0, "start_block": None}
+        with patch.object(route, "_MAIL_THREAD_PAGE", 2):
+            for _ in range(5):
+                body, loaded = await self._read_mail(graph, "m3", **cursor)
+                assert len(loaded) <= 2 and body["threadRecordCount"] == 5
+                read += [r["recordId"] for r in body["records"]]
+                if body["complete"]:
+                    break
+                cursor = {"start_record": body["nextStartRecord"], "start_block": body["nextStartBlock"]}
+        assert read == ["m0", "m1", "m2", "m3", "m4"] and body["complete"] is True
+
+    async def test_mails_that_cannot_be_loaded_are_named_and_the_read_goes_on(self) -> None:
+        graph = self._thread(4)
+        with patch.object(route, "_MAIL_THREAD_PAGE", 2):
+            body, _ = await self._read_mail(graph, "m0", unreadable=("m0", "m1"))
+            assert body["records"] == [] and body["unreadableRecordIds"] == ["m0", "m1"]
+            assert body["complete"] is False and body["nextStartRecord"] == 2, "the next page, not the same one again"
+            body, _ = await self._read_mail(graph, "m0", unreadable=("m3",), start_record=2)
+        assert [r["recordId"] for r in body["records"]] == ["m2"] and body["unreadableRecordIds"] == ["m3"]
+        assert body["complete"] is True
+
+    async def test_a_cursor_past_the_end_says_so(self) -> None:
+        body, loaded = await self._read_mail(self._thread(2), "m0", start_record=9)
+        assert loaded == [] and "this thread has 2" in body["content"] and body["complete"] is True
+
+    async def test_mails_outside_a_connected_apps_limit_are_left_out(self) -> None:
+        with patch.object(route, "ids_outside_connection", AsyncMock(return_value={"m1"})):
+            body, loaded = await self._read_mail(self._thread(3), "m0")
+        assert loaded == ["m0", "m2"] and body["threadRecordCount"] == 2
+
+    async def test_a_thread_past_the_limit_is_a_422(self) -> None:
+        with patch.object(mail_thread_module, "MAX_THREAD_MAILS", 2), pytest.raises(HTTPException) as err:
+            await self._read_mail(self._thread(3), "m0")
+        assert err.value.status_code == 422
+
+    async def test_a_thread_that_cannot_be_read_is_a_500_not_a_claim_about_the_mail(self) -> None:
+        graph = self._thread(2)
+        graph.get_documents_paginated = AsyncMock(side_effect=RuntimeError("graph down"))  # type: ignore[method-assign]
+        with pytest.raises(HTTPException) as err:
+            await self._read_mail(graph, "m0")
+        assert err.value.status_code == 500
+
+
 class TestOverHttp:
     """Parameter names and bounds as the API gateway sends them."""
 
@@ -453,3 +653,24 @@ class TestOverHttp:
         user = {**USER, "isOAuth": True, "oauthScopes": ["semantic:write"]}
         client = self._client(user, request.app.container)
         assert client.get("/api/v1/records/r-1/read").status_code == 403
+
+
+def test_the_spec_documents_both_answers_of_a_record_without_content() -> None:
+    """The spec names the retryable 503 of a failed store read on both record routes (Node keeps an upstream 503 and its
+    Retry-After), and keeps the 200 `No record found` of an indexed record with no stored content: clients, the MCP
+    tool among them, key on that literal."""
+    from pathlib import Path
+
+    import yaml
+
+    spec = yaml.safe_load(
+        (Path(__file__).resolve().parents[5] / "nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml").read_text()
+    )
+    content = spec["paths"]["/connectors/record/{recordId}/content"]["get"]["responses"]
+    assert "No record found" in content["200"]["description"]
+    assert "failed in a store" in content["503"]["description"] and "Retry-After" in content["503"]["headers"]
+    assert "502" not in content
+    schema = spec["components"]["schemas"]["GetRecordContentResponseSchema"]["description"]
+    assert "No record found" in schema and "`503`" in schema
+    blocks = spec["paths"]["/connectors/record/{recordId}/blocks/{blockIndex}"]["get"]["responses"]
+    assert "a store failed" in blocks["503"]["description"] and "502" not in blocks

@@ -6,7 +6,8 @@ inside an explicit transaction, for the system role or failing, takes the walk. 
 
 - a row with no class (refused by the compiler), a placeholder, a record of no connector (``r13`` true or not yet stamped: NULL), a row with no ``path`` (not stamped, a cycle or a chain
   too deep), a hidden row (``fence_job``), an id kg does not hold and an id held in two collections;
-- every virtual record id (kg has no index for them yet);
+- a virtual record id the vetted read cannot resolve (``access.vrid_rows``), or one of whose records kg leaves to the walk (kg has no index for virtual record ids: their
+  records are read from the graph, in the check's snapshot, and decided here as any asked node);
 - a node whose class names a literal that kg itself cannot vouch for (see :func:`class_verdicts`).
 
 The viewer is the walk's own description (``get_knowledge_hub_access_v3``: the principals, the gated connectors and the grants per connector, or a gate whose grants are read per node:
@@ -28,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from app import platform_events
 from app.services.graph_db.postgres import access as access_sql
+from app.services.graph_db.postgres.base import _pgbool
 from app.services.graph_db.postgres.kg import drainer, flush, net
 from app.services.graph_db.postgres.kg.listing import held_elsewhere
 from app.utils.env_utils import env_int
@@ -82,9 +84,8 @@ LITERALS = """/* pipeshub:kg.read_literals */ SELECT coalesce(array_agg(r.sk), '
         (SELECT true FROM (SELECT l.parent_sk, l.kind FROM kg.links l WHERE l.org_id = r.org_id AND (l.parent_sk, l.kind) >= (r.sk, 1) ORDER BY l.parent_sk, l.kind LIMIT 1) x
             WHERE x.parent_sk = r.sk AND x.kind = 1), false))
       AND NOT """ + held_elsewhere("r")
-# The org's kg write epoch (kg_0034): the sum of its write marks, the kg.counts rows under app_sk 0 and facet 0 (marks, not counts: no connector has key 0). Two snapshots that
-# read the same sum saw the same committed writes to kg.records and kg.links, which is all :data:`LITERALS` reads. Each chunk of the literals carries the epoch of its own snapshot.
-EPOCH_SQL = "(SELECT coalesce(sum(m.n), 0)::bigint FROM kg.counts m WHERE m.org_id = $1 AND m.app_sk = 0 AND m.facet = 0)"
+# The org's kg write epoch covers all that :data:`LITERALS` reads (kg.records and kg.links). Each chunk of the literals carries the epoch of its own snapshot.
+EPOCH_SQL = drainer.EPOCH_SQL
 EPOCH = f"/* pipeshub:kg.read_epoch */ SELECT {EPOCH_SQL}"
 LITERALS = LITERALS.replace(" FROM unnest($2::bigint[]) AS q(sk)", f", {EPOCH_SQL} AS epoch FROM unnest($2::bigint[]) AS q(sk)", 1)
 # The connector's classes, one line each (its id, a space, its clauses as JSON), beside how many there are and the epoch of the same snapshot (what :func:`connector_classes`
@@ -107,7 +108,8 @@ SORTS_OFF = """/* pipeshub:kg.read_sorts_off */ WITH s AS MATERIALIZED (SELECT c
 SORTS_BACK = "/* pipeshub:kg.read_sorts_back */ SELECT set_config('enable_sort', $1, true)"
 # JIT is off as well: the planner's estimate of a seek per asked id passes jit_above_cost at about 9,500 ids (a CHUNK), and compiling the statement then costs more than reading it.
 PROFILE = """/* pipeshub:kg.read_profile */ SELECT set_config('enable_bitmapscan', 'off', true), set_config('enable_sort', 'off', true), set_config('lock_timeout', '200ms', true),
-    set_config('statement_timeout', '2s', true), set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true)"""
+    set_config('statement_timeout', '2s', true), set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_custom_plan', true),
+    set_config('enable_incremental_sort', 'off', true), set_config('enable_seqscan', 'off', true)"""      # with the first two, every setting of reader.SEEK_ON
 
 
 def enabled() -> bool:
@@ -158,12 +160,32 @@ _READING: dict[tuple[int, str, int], list[tuple[frozenset[int], asyncio.Event, d
 SHARED_WAIT_S = 10.0
 
 
+async def _epoch(tx: Tx, org: str) -> int:
+    """The org's kg write epoch as this unit sees it: a snapshot unit that asked who serves (``drainer.STATE``) has read it already."""
+    epoch = getattr(tx, "kg_epoch", None)
+    return epoch if epoch is not None else await tx.fetchval(EPOCH, org)
+
+
+async def _classes(tx: Tx, org: str, ids: list[int]) -> dict[int, list[list[Any]]]:
+    """The clauses of these classes (:data:`CLASSES`; a class that is not there is left out). In a snapshot unit whose epoch is known they are kept for the epoch beside the
+    literals' answers, under ``("class", id)``: a snapshot of an epoch holds every class a row of that epoch names, and a class never changes (:class:`ClassIndex`)."""
+    epoch = getattr(tx, "kg_epoch", None)
+    kept = LITERALS_KEPT.at(org, epoch) if epoch is not None else {}
+    out = {i: kept[("class", i)] for i in ids if ("class", i) in kept}
+    if need := [i for i in ids if i not in out]:
+        read = {c["id"]: (json.loads(c["clauses"]) if isinstance(c["clauses"], str) else list(c["clauses"])) for c in await tx.fetch(CLASSES, org, need)}
+        if epoch is not None:
+            LITERALS_KEPT.keep(org, epoch, {("class", i): cl for i, cl in read.items()})
+        out.update(read)
+    return out
+
+
 async def literals(tx: Tx, org: str, lits: list[Any], *, epoch: int | None = None, epochs: set[int] | None = None) -> dict[int, tuple[str, bool] | None]:
     """:data:`LITERALS`' answer for each of ``lits`` (sks): the kept ones for the epoch this unit reads (after waiting for a read of them at that epoch in progress), the rest read
     (and kept when their read saw that epoch). ``epoch``: the epoch the caller's unit read just before (not read again). ``epochs`` receives the epoch of every statement
     whose answers were read here: when it holds ``epoch`` alone every answer is of that epoch."""
     if epoch is None:
-        epoch = await tx.fetchval(EPOCH, org)
+        epoch = await _epoch(tx, org)
     key = (id(asyncio.get_running_loop()), org, epoch)
     kept = LITERALS_KEPT.at(org, epoch)
     out = {sk: kept[sk] for sk in lits if sk in kept}
@@ -467,7 +489,7 @@ async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_
     """The index of the connector's classes at the epoch this unit reads: kept from an earlier unit of that epoch, built by one this unit waited for, or read
     (:data:`CLASSES_AT` and the literals they name) and built. None when the connector has more than ``bound`` classes (that count is kept for the epoch too: :class:`OverBound`).
     ``sorts_off_held``: the caller's unit already reads with sorts off. ``evict=False`` (a warm-up): the index is kept only in the room the cache has left."""
-    epoch = await tx.fetchval(EPOCH, org)
+    epoch = await _epoch(tx, org)
     # a count kept for a lower bound than this caller's says nothing of this one: read again
     if (ix := CLASSES_KEPT.at((org, app_sk), epoch)) is not None and (ix.n > bound or not isinstance(ix, OverBound)):
         platform_events.emit("knowledge_graph.class_cache.looked_up", result="hit")
@@ -530,7 +552,13 @@ async def _build(tx: Tx, org: str, app_sk: int, bound: int, epoch: int, out: lis
 
 async def serves(tx: Tx, org: str, app: str) -> bool:
     """Whether kg answers access for the connector's rows: ``drainer.serves`` and not distrusted by this process (:mod:`net`). Every reader that decides access from kg asks this."""
-    return not (net.DISTRUSTED and await net.distrusted(tx, org, app)) and await drainer.serves(tx, org, app)
+    return app in await serving(tx, org, {app})
+
+
+async def serving(tx: Tx, org: str, apps: set[str]) -> set[str]:
+    """Of ``apps``, the connectors :func:`serves` holds, read once for all of them."""
+    trusted = [a for a in sorted(apps) if not (net.DISTRUSTED and await net.distrusted(tx, org, a))]
+    return await drainer.serving_apps(tx, org, trusted) if trusted else set()
 
 
 async def decide(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> Decision:
@@ -543,7 +571,7 @@ async def decide(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> De
     for i in range(0, len(ids), CHUNK):
         for r in await tx.fetch(BY_ID, org, ids[i:i + CHUNK]):
             by_id.setdefault(r["id"], []).append(r)
-    served: dict[str, bool] = {}
+    served = await serving(tx, org, {rs[0]["app_id"] for rs in by_id.values() if len(rs) == 1 and rs[0]["app_id"] is not None})
 
     def to_walk(i: str, reason: str) -> None:
         platform_events.emit("knowledge_graph.access.fell_back", reason=reason)
@@ -565,8 +593,6 @@ async def decide(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> De
             to_walk(i, "no_app")
             continue
         if app not in served:
-            served[app] = await serves(tx, org, app)
-        if not served[app]:
             to_walk(i, "not_current")
         elif r["deleted"]:
             verdict[i] = False
@@ -581,7 +607,7 @@ async def decide(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> De
         else:
             need[i] = r["class_id"]
     if need:
-        classes = {c["id"]: (json.loads(c["clauses"]) if isinstance(c["clauses"], str) else list(c["clauses"])) for c in await tx.fetch(CLASSES, org, sorted(set(need.values())))}
+        classes = await _classes(tx, org, sorted(set(need.values())))
         # under PROFILE (``accessible_rows``' unit), whose sorts are off already; the rows' own grants are read with the literals'
         by_class = await class_verdicts(tx, org, classes, granted, sorts_off_held=True, see=need)
         for i, c in need.items():
@@ -600,24 +626,36 @@ async def decide(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> De
     return d
 
 
-async def _read(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> tuple[Decision, list[dict[str, Any]]]:
-    d = await decide(tx, org, ids, access)
-    return d, (await access_sql.admitted_rows(tx, org, sorted(d.admit)) if d.admit else [])
-
-
-class _Kept(Exception):
-    def __init__(self, value: object) -> None:
-        self.value = value
+async def _read(tx: Tx, org: str, ids: list[str], vrids: list[str], access: dict[str, Any]) -> tuple[Decision, list[dict[str, Any]], list[str]]:
+    """The decision on the asked nodes and on the records of the asked virtual record ids, the rows of those admitted, and the virtual record ids left to the walk."""
+    asked = set(ids)
+    found = await access_sql.vrid_rows(tx, org, vrids, asked) if vrids else []
+    unread = found is None
+    # a record the source deleted: the walk refuses it and kg does not tell it apart (``listing_flags``), so the walk answers for its virtual record id
+    gone = {r["id"] for r in found or [] if _pgbool(r["doc"].get("isDeletedAtSource"))}
+    by_vrid = [(r["coll"], r["id"], r["doc"], r["app_id"]) for r in found or [] if r["id"] not in gone]
+    groups = {(r["coll"], r["id"]): r["groups"] for r in found or []}
+    d = await decide(tx, org, list(dict.fromkeys([*ids, *(t[1] for t in by_vrid)])), access)
+    rows = await access_sql.admitted_rows(tx, org, sorted(d.admit & asked)) if d.admit & asked else []
+    if any(t[1] in d.admit for t in by_vrid):
+        rows += await access_sql.shape(tx, org, by_vrid, d.admit, groups)
+    walk = set(d.walk)
+    by_vrid += [(r["coll"], r["id"], r["doc"], r["app_id"]) for r in found or [] if r["id"] in gone]
+    walk |= gone
+    d.walk = [i for i in d.walk if i in asked]
+    return d, rows, list(vrids) if unread else list(dict.fromkeys(t[2]["virtualRecordId"] for t in by_vrid if t[1] in walk))
 
 
 async def in_savepoint(tx: Tx, fn: Callable[[Tx], Awaitable[Any]], *, profiled: bool = False) -> Any:  # noqa: ANN401
     """``fn`` inside a longer read-only transaction, in a savepoint that is always rolled back: the settings it makes (:data:`PROFILE`) end with it, and a statement
     of it that fails (its own timeout) leaves the transaction usable. ``profiled``: ``fn`` runs under :data:`PROFILE`, set in the savepoint's own round trip."""
+    held = getattr(tx, "seeks_held", False)
     try:
-        async with tx.savepoint("kg_read", prelude=PROFILE if profiled else None):
-            raise _Kept(await fn(tx))
-    except _Kept as k:
-        return k.value
+        async with tx.savepoint("kg_read", prelude=PROFILE if profiled else None, discard=True):
+            tx.seeks_held = held or profiled       # what ``fn`` reads under reader.seeks need not switch the settings on and off again
+            return await fn(tx)
+    finally:
+        tx.seeks_held = held
 
 
 async def accessible_rows(run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaitable[Any]], org: str, ids: list[str], vrids: list[str], access: dict[str, Any],
@@ -630,17 +668,17 @@ async def accessible_rows(run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaita
     if access.get("probe"):                                            # grants tested from the node: the walk reads them (access.probe_grants)
         return await walk(ids, vrids, access)
     try:
-        d, shaped = await run(lambda tx: _read(tx, org, ids, access))
+        d, shaped, left = await run(lambda tx: _read(tx, org, ids, vrids, access))
     except Exception:
         logger.warning("kg access check failed; the walk answers", exc_info=True)
         platform_events.emit("knowledge_graph.access.fell_back", reason="error")
         return await walk(ids, vrids, access)
     rows = {r["id"]: r for r in shaped}
-    if d.walk or vrids:
-        for r in await walk(d.walk, vrids, access):
+    if d.walk or left:
+        for r in await walk(d.walk, left, access):
             rows.setdefault(r["id"], r)
     platform_events.emit("knowledge_graph.access.decided", answer="kg", count=len(d.admit) + d.denied)
-    platform_events.emit("knowledge_graph.access.decided", answer="walk", count=len(d.walk))
+    platform_events.emit("knowledge_graph.access.decided", answer="walk", count=len(d.walk) + len(left))
     if db is not None and (d.admit or d.denied):
         net.maybe_sample(sample_run or run, db, org, d.admit | d.deny, access)
     return list(rows.values())

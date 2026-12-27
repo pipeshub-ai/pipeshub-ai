@@ -636,6 +636,12 @@ describe('/upload (SB2)', () => {
     expect(uploadRefusalKey('HTTP_AGENT_HARNESS_INVALID_REQUEST')).toBe('slashCommands.result.upload.failed');
   });
 
+  it("an upload while the chat's files are being prepared for its new owner says to wait, not that they are someone else's", () => {
+    expect(uploadRefusalKey('HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING')).toBe(
+      'slashCommands.result.upload.ownerChanging',
+    );
+  });
+
   it('a closed picker does nothing; a busy writer says to wait', async () => {
     await runBuiltin(findBuiltin('upload')!, '', deps({ pickFiles: async () => [] }));
     expect(rows()).toEqual([]);

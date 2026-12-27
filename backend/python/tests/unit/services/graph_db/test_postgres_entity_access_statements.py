@@ -1,9 +1,12 @@
-"""The module-level statements of the PostgreSQL entity access reads (``get_record_ids_matching``): built once from
+"""The module-level statements of the PostgreSQL entity access reads (``get_record_ids_matching``, ``get_entity_candidate_records``): built once from
 constants, so the string-building lint cannot see into them and these pins hold them instead. Each starts with its tag, holds no unfilled placeholder or brace, uses exactly the
 parameters its call binds (read from the call itself), and binds every org-partitioned table to the org."""
 from __future__ import annotations
 
+import ast
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,6 +16,7 @@ from app.services.graph_db.postgres import entity_access as ea
 
 STATEMENTS = {
     "get_record_ids_matching": ea._RECORD_IDS_MATCHING_SQL,
+    "get_entity_candidate_records": ea._CANDIDATES_SQL,
 }
 
 
@@ -39,8 +43,9 @@ async def _bound_calls() -> dict[str, tuple[str, tuple]]:
         await provider.get_record_ids_matching(
             ["r1"], "o1", people=[{"roles": ["author"], "ids": ["u1"]}],
         )
-    (first,) = provider.tx.calls
-    return {"get_record_ids_matching": first}
+        await provider.get_entity_candidate_records([{"id": "t1", "type": "topic", "connectorIds": ["c1"]}], "o1")
+    first, second = provider.tx.calls
+    return {"get_record_ids_matching": first, "get_entity_candidate_records": second}
 
 
 @pytest.mark.parametrize("name", sorted(STATEMENTS))
@@ -84,3 +89,54 @@ def test_a_statement_without_the_indexing_gate_is_refused_at_build_time() -> Non
     twice = f"/* pipeshub:graph.get_entity_candidate_records_person_any */ {ea._INDEXED_RECORD} {ea._INDEXED_RECORD}"
     with pytest.raises(AssertionError):
         ea._listed_variant(twice, "person_any")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("limit", "per_statement"), [(None, 1), (40, 25), (4000, 2)])
+async def test_entities_of_one_type_share_a_statement_and_keep_their_own_rows(limit, per_statement) -> None:
+    """One statement per type and per as many entities as keep its rows within one entity's capped scan (at most ``_SCAN_BATCH``): a capped scan
+    (``limit`` None) reads one entity per statement, the first ``limit`` in any order share one. Each row goes to the entity its ``n`` names, an entity
+    with none stays empty."""
+    class Tx(_Tx):
+        async def fetch(self, sql: str, *args: Any) -> list:  # noqa: ANN401
+            self.calls.append((sql, args))
+            return [{"n": n, "id": f"rec-of-{i}" if i != "t1" else None, "doc": "{}", "scanned": 1} for n, i in enumerate(args[9], 1)]
+
+    provider = _Provider()
+    provider.tx = Tx()
+    topics = [f"t{i}" for i in range(ea._SCAN_BATCH + 2)]
+    refs = [{"id": t, "type": "topic", "connectorIds": ["c1"]} for t in topics] + [{"id": "l1", "type": "language", "connectorIds": ["c2"]}]
+    with org_context.for_org("o1", job="test"):
+        if limit is None:
+            found = await provider.get_entity_candidate_records(refs, "o1")
+        else:
+            await provider._scan(provider.tx, "o1", "o1", "topic", refs[:-1], None, None, 0, limit, any_order=True)
+            found = None
+
+    sizes = [len(args[9]) for _, args in provider.tx.calls]
+    assert sizes == [per_statement] * (len(topics) // per_statement) + ([len(topics) % per_statement] if len(topics) % per_statement else []) + (
+        [1] if limit is None else [])
+    if found is None:
+        return
+    assert {key: [row["_key"] for row in rows] for key, rows in found.items()} == {
+        **{("topic", t): [f"rec-of-{t}"] if t != "t1" else [] for t in topics}, ("language", "l1"): ["rec-of-l1"],
+    }
+
+
+
+ROW_SECURITY_LIST = (Path(__file__).parents[3] / "integration" / "graph_db" / "postgres" / "row_security_index_use.json")
+TAG = re.compile(r"/\*\s*pipeshub:([A-Za-z0-9_.]+)\s*\*/")
+# Planned by the row-security check though it reads no table past an index today (so it is not listed): a change that makes it do so must fail there.
+HARVESTED = ("_PERSON_ANY_ORDER_SQL",)
+
+
+def test_the_statements_the_row_security_check_plans_are_constants_it_can_read() -> None:
+    """``test_row_security_index_use`` plans the tagged statements it finds as string constants in the source. A statement built at run time
+    (an f-string, a ``replace``) drops out of that check without a word, and a listed one fails only as gone, behind any other finding."""
+    constants = {node.value for node in ast.walk(ast.parse(Path(ea.__file__).read_text(encoding="utf-8")))
+                 if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    listed = json.loads(ROW_SECURITY_LIST.read_text(encoding="utf-8"))
+    tagged = {name: v for name, v in vars(ea).items() if isinstance(v, str) and v.lstrip().startswith("/*") and TAG.search(v)}
+    held = {name for name, sql in tagged.items() if TAG.search(sql).group(1) in listed} | set(HARVESTED)
+    assert set(HARVESTED) <= set(tagged)
+    assert sorted(name for name in held if tagged[name] not in constants) == []

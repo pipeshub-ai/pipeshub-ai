@@ -40,12 +40,13 @@ vi.mock('../../../store', () => {
 });
 
 import { MessageActions } from '../message-actions';
+import { buildCitationMapsFromStreaming } from '../response-tabs/citations/utils';
 import { toast } from '@/lib/store/toast-store';
 
-const renderActions = () =>
+const renderActions = (props: Partial<React.ComponentProps<typeof MessageActions>> = {}) =>
   render(
     <Theme>
-      <MessageActions content="The roadmap has 3 themes." messageId="msg-2" isLastMessage />
+      <MessageActions content="The roadmap has 3 themes." messageId="msg-2" isLastMessage {...props} />
     </Theme>,
   );
 
@@ -135,6 +136,39 @@ describe('message actions copy answer', () => {
     expect(screen.queryByText('chat.copiedAsText')).toBeNull();
   });
 
+  it('takes every reply of the answer in order, each with its own sources', async () => {
+    const maps = (url: string, name: string) =>
+      buildCitationMapsFromStreaming([
+        { content: 'c', chunkIndex: 1, citationType: 'web|url', metadata: { recordId: url, recordName: name, webUrl: url } } as never,
+      ]);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { userAgent: 'test', clipboard: { writeText } });
+    renderActions({
+      content: 'Later [1].',
+      citationMaps: maps('https://b.example/late', 'Late'),
+      earlierAnswers: [{ text: 'First [1].', citationMaps: maps('https://a.example/early', 'Early') }],
+    });
+    const copy = async (item: string) => {
+      fireEvent.click(document.querySelector('[data-icon="content_copy"]')!.closest('button')!);
+      fireEvent.click(await screen.findByText(item));
+    };
+    await copy('chat.onlyTextWithoutCitations');
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('First.\n\nLater.'));
+    await copy('chat.markdownWithCitations');
+    await waitFor(() =>
+      expect(writeText).toHaveBeenLastCalledWith('First [Early](https://a.example/early).\n\nLater [Late](https://b.example/late).'),
+    );
+  });
+
+  it('keeps the empty line between two replies when the second starts with a source marker', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { userAgent: 'test', clipboard: { writeText } });
+    renderActions({ content: '[1] Second reply.', earlierAnswers: [{ text: 'First reply.' }] });
+    fireEvent.click(document.querySelector('[data-icon="content_copy"]')!.closest('button')!);
+    fireEvent.click(await screen.findByText('chat.onlyTextWithoutCitations'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('First reply.\n\nSecond reply.'));
+  });
+
   it('confirms a copy that worked, with no error', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { userAgent: 'test', clipboard: { writeText } });
@@ -142,6 +176,24 @@ describe('message actions copy answer', () => {
     expect((await screen.findAllByText('chat.copiedAsText')).length).toBeGreaterThan(0);
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("copies a source's link with this server's address in front, and a web link as it is", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { userAgent: 'test', clipboard: { writeText } });
+    const citationMaps = {
+      citationsOrder: { 1: 'c1', 2: 'c2' },
+      citations: {
+        c1: { recordName: 'handbook.pdf', webUrl: '/record/r-1' },
+        c2: { recordName: 'news.html', webUrl: 'https://example.com/news' },
+      },
+    } as never;
+    render(<Theme><MessageActions content="Economy only. [1][2]" messageId="msg-1" citationMaps={citationMaps} /></Theme>);
+    fireEvent.click(document.querySelector('[data-icon="content_copy"]')!.closest('button')!);
+    fireEvent.click(await screen.findByText('chat.markdownWithCitations'));
+    expect(writeText).toHaveBeenCalledWith(
+      `Economy only. [handbook](${window.location.origin}/record/r-1)[news](https://example.com/news)`,
+    );
   });
 });
 

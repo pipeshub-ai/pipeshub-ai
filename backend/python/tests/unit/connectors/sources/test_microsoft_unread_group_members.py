@@ -6,6 +6,7 @@ reading its mail, posts and files with no bound.
 """
 
 import contextlib
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -24,7 +25,11 @@ from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     SharePointConnector,
 )
+from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
+    SyncHealth,
+)
 from app.services.notification.types import NotificationOutcome
+from tests.support.log_capture import logged_line
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
     stub_source_accounts,
 )
@@ -43,7 +48,8 @@ class _SyncPoint:
         return dict(self.data.get(key, {}))
 
     async def update_sync_point(self, key: str, sync_point_data: dict[str, Any]) -> None:
-        self.data[key] = dict(sync_point_data)
+        # As the stores do: a write is merged into the stored point, and a field written as None goes.
+        self.data[key] = {k: v for k, v in {**self.data.get(key, {}), **sync_point_data}.items() if v is not None}
 
 
 def _odata(code: int) -> ODataError:
@@ -547,3 +553,225 @@ async def test_sharepoint_a_failed_write_of_re_read_closed_groups_still_syncs_th
     w.c._sync_site_groups.assert_awaited_once_with([])
     assert not w.c._health.complete and "re-read closed Entra groups" in w.c._health.summary()
     assert json.loads(w.c.user_sync_point.data[GROUP_CHECK_KEY]["streaks"]).get("g1", 0) >= N, "still counted"
+
+
+# The SharePoint freshness bound and the grace together (both group-sync sites) ------------------------------------------
+
+ANN = [{"id": "u-ann", "email": "ann@x.com", "name": "Ann"}]
+
+
+class _Bounded(SharePoint):
+    """``full``: the initial full sync, else the delta sync; ``stale``: past the freshness bound."""
+
+    def __init__(self, *, full: bool, stale: bool) -> None:
+        super().__init__()
+        self.full = full
+        self.c._permissions_stale = stale
+        self.c._health = SyncHealth()
+        self.results: list[bool] = []
+
+    async def sync(self) -> None:
+        g = self.c._group_grace
+        await g.load()
+        try:
+            if self.full:
+                self.results.append(await self.c._perform_initial_full_sync())
+            else:
+                self.results.append(await self.c._perform_delta_sync("https://graph/delta", "k"))
+            await self.c._reread_closed_groups()
+        finally:
+            await g.finish()
+
+
+UNREAD = {
+    "5xx": lambda: _odata(503),
+    "429": lambda: _odata(429),
+    "network": lambda: ConnectionError("reset"),
+    "timeout": lambda: TimeoutError("read timeout"),
+    "empty-body": lambda: EmptyGraphAnswer("none"),
+}
+SITES = pytest.mark.parametrize("full", [True, False], ids=["full", "delta"])
+
+
+@pytest.mark.asyncio
+@SITES
+@pytest.mark.parametrize("kind", list(UNREAD))
+async def test_past_the_bound_any_unread_group_loses_its_members_until_read_again(full: bool, kind: str) -> None:
+    w = _Bounded(full=full, stale=False)
+    await w.sync()
+    w.c._permissions_stale = True
+    w.answer = UNREAD[kind]()
+    await w.sync()
+    assert _written(w.proc, "g1")[-1] == [], "past the freshness bound an unread group is withdrawn"
+    assert w.results[-1] is False, "withdrawn for staleness, still incomplete: the next run reads it again"
+    w.answer = ANN
+    await w.sync()
+    assert _written(w.proc, "g1")[-1] == ["ann@x.com"], "the first good read writes the members back"
+    assert w.results[-1] is True
+
+
+@pytest.mark.asyncio
+@SITES
+@pytest.mark.parametrize("kind", list(UNREAD))
+async def test_inside_the_bound_one_failure_keeps_the_members_and_leaves_the_group_sync_incomplete(full: bool, kind: str) -> None:
+    w = _Bounded(full=full, stale=False)
+    await w.sync()
+    w.answer = UNREAD[kind]()
+    await w.sync()
+    assert _written(w.proc, "g1") == [["ann@x.com"]], "nothing withdrawn on one failure inside the bound"
+    assert w.results == [True, False]
+
+
+@pytest.mark.asyncio
+@SITES
+@pytest.mark.parametrize("stale", [False, True], ids=["fresh", "stale"])
+async def test_a_refusal_past_the_grace_withdraws_and_the_group_sync_stays_complete(full: bool, stale: bool) -> None:
+    w = _Bounded(full=full, stale=False)
+    await w.sync()
+    w.answer = _odata(403)
+    w.c._permissions_stale = stale
+    for _ in range(N - 1):
+        await w.sync()
+    if stale:
+        assert all(m == [] for m in _written(w.proc, "g1")[1:]), "past the bound, withdrawn from the first refusal"
+    else:
+        assert _written(w.proc, "g1") == [["ann@x.com"]], "kept within the grace"
+    assert w.results[1:] == [False] * (N - 1)
+    await w.sync()
+    assert _written(w.proc, "g1")[-1] == []
+    assert w.results[-1] is True, "refused past the grace: complete, the change page moves on"
+    w.c.notify_and_wait.assert_awaited_once()
+    await w.sync()  # read again by _reread_closed_groups, still refused: stays closed, no second notice
+    assert _written(w.proc, "g1")[-1] == []
+    w.c.notify_and_wait.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@SITES
+async def test_a_group_closed_and_told_is_settled_for_the_runs_health(full: bool) -> None:
+    """A group refused past the grace counts as a part the run could not read until its owner has been told; from the
+    next sync on it is settled, so it does not keep the run from confirming."""
+    w = _Bounded(full=full, stale=False)
+    w.answer = _odata(403)
+    healthy = []
+    for _ in range(N + 2):
+        w.c._health = SyncHealth()
+        await w.sync()
+        healthy.append(w.c._health.complete)
+    assert healthy == [False] * N + [True, True]
+    w.c.notify_and_wait.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_closed_group_whose_notice_is_not_delivered_keeps_the_run_incomplete() -> None:
+    w = _Bounded(full=False, stale=False)
+    w.c.notify_and_wait = AsyncMock(return_value=NotificationOutcome.FAILED)
+    w.answer = _odata(403)
+    for _ in range(N + 2):
+        w.c._health = SyncHealth()
+        await w.sync()
+        assert w.c._health.complete is False, "the owner has not been told: not settled"
+    assert _written(w.proc, "g1")[-1] == []
+
+
+@pytest.mark.asyncio
+@SITES
+async def test_an_unreadable_list_of_owed_notices_keeps_every_closed_group_owed(
+    full: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A told group is one whose close notice was delivered. A stored list of owed notices that does not parse says
+    nothing about that: every group past the grace stays owed (not settled), and it is logged once."""
+    w = _Bounded(full=full, stale=False)
+    w.c.notify_and_wait = AsyncMock(return_value=NotificationOutcome.FAILED)
+    w.answer = _odata(403)
+    for _ in range(N):
+        await w.sync()
+    w.c.user_sync_point.data[GROUP_CHECK_KEY]["pending_notice"] = "{not json"
+    w.c._health = SyncHealth()
+    with caplog.at_level(logging.WARNING):
+        await w.sync()
+    assert w.c._health.complete is False, "never delivered, so not settled"
+    assert "g1" in json.loads(w.c.user_sync_point.data[GROUP_CHECK_KEY]["pending_notice"])
+    logged_line(caplog.records, logging.WARNING, "owed group notices could not be read")
+
+
+def _group_reads(w: SharePoint, answers: list[object]) -> None:
+    """The group's own read (``GET /groups/{id}``) answers these in turn, then the group."""
+    def by_group_id(gid: str) -> MagicMock:
+        b = MagicMock()
+
+        async def get(*_a: object, **_k: object) -> MagicMock:
+            answer = answers.pop(0) if answers else _group(gid)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        b.get = get
+        return b
+
+    w.c.client.groups.by_group_id.side_effect = by_group_id
+
+
+async def _closed_and_off_the_change_page(w: _Bounded) -> None:
+    w.c.notify_and_wait = AsyncMock(return_value=NotificationOutcome.FAILED)  # its close notice stays owed
+    w.answer = _odata(403)
+    for _ in range(N):
+        await w.sync()
+    assert _written(w.proc, "g1")[-1] == []
+    # The change page no longer lists it: only the re-read of closed groups reads it.
+    w.c.msgraph_client.get_groups_delta_response = AsyncMock(return_value={"groups": [], "delta_link": "x"})
+
+
+def _state(w: SharePoint) -> tuple[dict, list]:
+    held = w.c.user_sync_point.data[GROUP_CHECK_KEY]
+    return json.loads(held["streaks"]), json.loads(held["pending_notice"])
+
+
+@pytest.mark.asyncio
+async def test_one_404_on_a_closed_group_keeps_its_count_and_its_owed_notice() -> None:
+    """A group Graph answers 404 for once (a replica behind, a brief outage) may still be there: its count and its
+    owed close notice stay, and the next read finds it still refused."""
+    w = _Bounded(full=False, stale=False)
+    await _closed_and_off_the_change_page(w)
+    _group_reads(w, [_odata(404)])
+    w.c._health = SyncHealth()
+    await w.sync()
+    assert w.c._health.complete is False, "a first 404 is a part this run could not read: it confirms nothing"
+    streaks, pending = _state(w)
+    assert streaks.get("g1", 0) >= N and pending == ["g1"]
+    await w.sync()  # there again, still refused: stays closed and owed
+    streaks, pending = _state(w)
+    assert streaks.get("g1", 0) >= N and pending == ["g1"]
+    assert _written(w.proc, "g1")[-1] == []
+
+
+@pytest.mark.asyncio
+async def test_a_404_a_read_and_another_404_are_not_two_in_a_row() -> None:
+    """The read between them clears the stored 404: the second one is again a first, and the group's count and owed
+    close notice stay."""
+    w = _Bounded(full=False, stale=False)
+    await _closed_and_off_the_change_page(w)
+    _group_reads(w, [_odata(404), _group("g1"), _odata(404)])
+    for _ in range(3):
+        w.c._health = SyncHealth()
+        await w.sync()
+        assert w.c._health.complete is False
+        streaks, pending = _state(w)
+        assert streaks.get("g1", 0) >= N and pending == ["g1"]
+
+
+@pytest.mark.asyncio
+async def test_two_404s_in_a_row_on_a_closed_group_confirm_it_is_gone(caplog: pytest.LogCaptureFixture) -> None:
+    """Its owed close notice goes with it, at WARNING: a group that still exists but answered 404 twice in a row keeps
+    no access (fails closed), and an operator can see that its close was never told."""
+    w = _Bounded(full=False, stale=False)
+    await _closed_and_off_the_change_page(w)
+    _group_reads(w, [_odata(404), _odata(404)])
+    await w.sync()
+    assert "g1" in _state(w)[0], "one 404 confirms nothing"
+    with caplog.at_level(logging.WARNING, logger="t"):
+        await w.sync()
+    streaks, pending = _state(w)
+    assert "g1" not in streaks and pending == [], "gone: its count and owed notice go with it"
+    logged_line(caplog.records, logging.WARNING, "g1", "notice")
+

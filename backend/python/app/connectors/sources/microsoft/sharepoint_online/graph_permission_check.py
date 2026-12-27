@@ -82,9 +82,11 @@ def permissions_stale(*, confirmed_at_ms: int | None, now_ms: int) -> bool:
 
 async def graph_sites_fullcontrol_missing(credential: "AsyncTokenCredential") -> bool | None:
     """True when the app's Graph token does not carry the permission, False when it does, None when the token could
-    not be read. The token is the one PipesHub was just given by Microsoft, so its signature is not checked here."""
+    not be read. The token comes from Microsoft Entra over TLS and may be cached for its lifetime; Microsoft documents
+    Graph tokens as opaque to clients, so its signature is not checked here and the claim is only a hint."""
     try:
-        token = (await credential.get_token(GRAPH_SCOPE)).token
+        # The token the Graph client sends: it asks for a CAE token, which is cached apart from a plain one.
+        token = (await credential.get_token(GRAPH_SCOPE, enable_cae=True)).token
         roles = jwt.decode(token, options={"verify_signature": False}).get("roles")
     except Exception:
         return None

@@ -52,6 +52,7 @@ async def run_scenario(provider: Any, org: str) -> None:  # noqa: ANN401
         got = sorted((r["id"], r["relationshipType"]) for r in rows)
         assert got == [(f"{org}-other", LINKED_TO), (f"{org}-project", BLOCKS), (f"{org}-project", LINKED_TO)], got
         assert {r["name"] for r in rows} == {"other", "project"}, rows
+        assert {r.get("connectorId") for r in rows} == {f"{org}-conn"}, "each row names its record's app (the link rule reads it)"
 
         # A date bound takes the store's dated statement, which must hold the same rule.
         dated = await provider.get_linked_records(f"{org}-issue", org, "user", relations, limit=10, created_at={"gte": 0})

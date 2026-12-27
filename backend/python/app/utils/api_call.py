@@ -15,6 +15,7 @@ from tenacity import (  # type: ignore
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.error.stream_errors import (
+    SOURCE_OUTAGE_HEADER,
     SOURCE_PAUSED_SCOPE_CONNECTOR,
     SOURCE_PAUSED_SCOPE_HEADER,
     SOURCE_REFUSAL_HEADER,
@@ -170,6 +171,8 @@ class ApiCallError(Exception):
     (``SOURCE_REFUSAL_HEADER``): its detail, written for people.
     ``connector_paused`` is set when the answer said the wait holds for the
     whole connector (``SOURCE_PAUSED_SCOPE_HEADER``), not this item alone.
+    ``source_outage`` is set when the answer said the source itself failed or
+    did not answer (``SOURCE_OUTAGE_HEADER``), not one of PipesHub's services.
     """
 
     def __init__(
@@ -180,12 +183,14 @@ class ApiCallError(Exception):
         source_reason: str | None = None,
         *,
         connector_paused: bool = False,
+        source_outage: bool = False,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.retry_after_seconds = retry_after_seconds
         self.source_reason = source_reason
         self.connector_paused = connector_paused
+        self.source_outage = source_outage
 
 
 class ApiCallTimedOut(ApiCallError):
@@ -213,6 +218,10 @@ def _connector_paused(headers: object) -> bool:
     return hasattr(headers, "get") and headers.get(SOURCE_PAUSED_SCOPE_HEADER) == SOURCE_PAUSED_SCOPE_CONNECTOR
 
 
+def _source_outage(headers: object) -> bool:
+    return hasattr(headers, "get") and headers.get(SOURCE_OUTAGE_HEADER) == "1"
+
+
 def _should_retry(exc: BaseException) -> bool:
     # A truncated/half-written chunked response is an upstream application
     # bug, not a transient transport error — retrying it just multiplies
@@ -224,12 +233,6 @@ def _should_retry(exc: BaseException) -> bool:
     if isinstance(exc, ApiCallError):
         status = exc.status_code
         if status is None:
-            # A call that timed out waiting for the answer (the session's 300 s) is not tried again here: the next
-            # attempt waits it out too, and three of them held an indexing slot for 15 minutes per delivery. The
-            # caller's own retry, with its backoff, is the retry. A connect that timed out is still retried.
-            cause = exc.__cause__
-            if isinstance(cause, TimeoutError) and not isinstance(cause, aiohttp.ConnectionTimeoutError):
-                return False
             # Transport-level failure with no HTTP status — treat as transient.
             return True
         if 400 <= status < 500 and status not in _RETRYABLE_4XX_STATUSES:
@@ -324,6 +327,7 @@ async def _call_once(
                             retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
                             source_reason=_source_reason(response.headers, error_text),
                             connector_paused=_connector_paused(response.headers),
+                            source_outage=_source_outage(response.headers),
                         )
 
                     content_type = response.headers.get("Content-Type", "").lower()
@@ -427,6 +431,7 @@ async def relay_stored_file(
                 retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
                 source_reason=_source_reason(response.headers, error_text),
                 connector_paused=_connector_paused(response.headers),
+                source_outage=_source_outage(response.headers),
             )
         declared = _decoded_length(response.headers)
         if max_bytes is not None and declared is not None and declared > max_bytes:
@@ -475,6 +480,20 @@ async def relay_stored_file(
     if declared is not None:
         out["Content-Length"] = str(declared)
     return _RelayResponse(body(), close_upstream, media_type=media_type, headers=out)
+
+
+def spooled_response(handle: SpoolHandle, *, media_type: str, headers: Mapping[str, str]) -> StreamingResponse:
+    """The file in the spool, handed on in chunks. The answer owns *handle*: it is released however the answer ends."""
+
+    async def body() -> AsyncIterator[bytes]:
+        with await asyncio.to_thread(open, handle.path, "rb") as f:
+            while chunk := await asyncio.to_thread(f.read, _RELAY_CHUNK):
+                yield chunk
+
+    async def release() -> None:
+        handle.release()
+
+    return _RelayResponse(body(), release, media_type=media_type, headers={**headers, "Content-Length": str(handle.size)})
 
 
 class _RelayResponse(StreamingResponse):

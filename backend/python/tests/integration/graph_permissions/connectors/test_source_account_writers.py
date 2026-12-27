@@ -100,13 +100,13 @@ async def test_deleting_the_connector_removes_its_accounts(world: World) -> None
     assert accounts == [] and [link for link in links if link.get("connectorId") == world.connector_id] == []
 
 
-async def test_an_address_passed_to_a_new_account_links_it_once_the_old_one_is_withdrawn(world: World) -> None:
-    """The old account keeps its grants; while both are stored the address links neither, and the new holder never reads the old grants."""
+async def test_an_address_passed_to_a_new_account_never_opens_the_old_ones_grants(world: World) -> None:
+    """The old account keeps its grants, and the new holder never reads them: not when the address passes on, nor after the withdrawal."""
     await scenario.enable(world.processor, world.connector_id)
     records = await world.write()
     newcomer = scenario.account(world.connector_id, world.emails, "s-ana-new", "ana")
     await world.processor.on_new_app_users([newcomer])
-    assert (await world.readers(records))["by-id"] == set(), "two stored accounts hold ana's address: neither is linked"
+    assert (await world.readers(records))["by-id"] == set(), "ana's address links the new account, which has no grant yet"
 
     old = scenario.account(world.connector_id, world.emails, "s-ana").model_copy(update={"id": world.users["ana"]})
     await world.processor.withdraw_app_user_access(world.connector_id, [old])
@@ -175,6 +175,24 @@ async def test_a_mail_thread_owned_by_a_linked_account_is_the_users(world: World
     assert await world.backend.provider.update_node(account_node_id(ORG, world.connector_id, "s-cal"), CollectionNames.SOURCE_ACCOUNTS.value,
                                                     {"state": "withdrawn"})
     assert await world.backend.provider.get_record_by_conversation_index(world.connector_id, mail.conversation_index, "t1", ORG, ids["cal"]) is None
+
+
+async def test_credentials_moved_to_another_account_remove_the_link_and_what_it_read(world: World) -> None:
+    await scenario.enable(world.processor, world.connector_id)
+    records = await world.write()
+    await scenario.credentials_moved_unlink(world.processor, world.connector_id, world.creator, world.readers, records)
+
+
+async def test_the_linked_account_lookup_answers_only_for_this_connectors_account_under_its_key(world: World) -> None:
+    await scenario.enable(world.processor, world.connector_id)
+    await world.write()
+    await scenario.linked_account_edges(world.processor, world.backend.provider, world.connector_id, ORG, world.users, world.creator)
+
+
+async def test_the_linked_account_id_is_read_from_the_source_account_the_sign_in_names(world: World) -> None:
+    await scenario.enable(world.processor, world.connector_id)
+    await world.write()
+    await scenario.linked_account_reads(world.processor, world.backend.provider, world.connector_id, ORG, world.users, world.creator)
 
 
 async def test_the_authenticator_link_survives_every_relink_of_its_pair(world: World) -> None:

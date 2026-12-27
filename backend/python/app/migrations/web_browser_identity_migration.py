@@ -27,8 +27,9 @@ from app.connectors.sources.web.connector import (
 )
 from app.core.org_jobs import for_each_org
 from app.migrations.guarded_save import save_if_unchanged
-from app.services.graph_db.common.utils import org_id_from_app_edge
+from app.services.graph_db.common.utils import run_org_from_app_edge
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 # v2: also fills Maximum pages and clamps the numeric settings; v1 did the identity alone.
 MIGRATION_FLAG_KEY = "/migrations/web_sync_settings_backfill_v2"
@@ -104,7 +105,7 @@ class WebBrowserIdentityBackfill:
         except SecretUnavailable:
             raise
         except Exception as e:
-            self.logger.debug(f"Unable to read the Web settings backfill flag (assuming not done): {e}")
+            self.logger.debug(f"Unable to read the Web settings backfill flag (assuming not done): {error_text(e)}")
             return False
 
     async def _backfill(self, connector_id: str, org_id: str | None) -> bool:
@@ -137,9 +138,7 @@ class WebBrowserIdentityBackfill:
                     continue
                 try:
                     # Apps saved before they stored ``orgId`` have their org only on the org-app edge.
-                    org_id = app.get("orgId") or await org_id_from_app_edge(
-                        self.graph_provider, connector_id, raise_on_error=True
-                    )
+                    org_id = app.get("orgId") or await run_org_from_app_edge(self.graph_provider, connector_id)
                     if not org_id:
                         # No org owns it, so no org's settings can be read for it; it does not hold the flag back.
                         self.logger.warning(f"Web settings backfill: connector {connector_id} has no org; skipped")
@@ -149,7 +148,7 @@ class WebBrowserIdentityBackfill:
                     updated += await self._backfill(connector_id, org_id)
                 except Exception as e:
                     failures += 1
-                    self.logger.error(f"Web settings backfill: could not update connector {connector_id}: {e}")
+                    self.logger.error(f"Web settings backfill: could not update connector {connector_id}: {error_text(e)}")
 
         # A failed org list raises to the caller, which logs it; the flag stays unset.
         failed_orgs = await for_each_org(
@@ -162,7 +161,7 @@ class WebBrowserIdentityBackfill:
             try:
                 await self.config_service.update_config(MIGRATION_FLAG_KEY, lambda _current: {"done": True, "connectors_updated": updated})
             except Exception as e:
-                self.logger.warning(f"Web settings backfill finished but its flag was not saved; it runs again: {e}")
+                self.logger.warning(f"Web settings backfill finished but its flag was not saved; it runs again: {error_text(e)}")
         return {"success": failures == 0, "skipped": False, "connectors_updated": updated, "failures": failures}
 
 

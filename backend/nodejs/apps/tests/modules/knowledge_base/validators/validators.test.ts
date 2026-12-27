@@ -64,6 +64,15 @@ describe('knowledge_base/validators/validators', () => {
       expect(result.success).to.be.true;
     });
 
+    it('should refuse a name longer than 255 characters', () => {
+      const named = (length: number) =>
+        updateRecordSchema.safeParse({
+          body: { recordName: 'n'.repeat(length) },
+          params: { recordId: 'rec-123' },
+        }).success;
+      expect([named(255), named(256)]).to.deep.equal([true, false]);
+    });
+
     it('should accept with optional fileBuffer', () => {
       const data = {
         body: { fileBuffer: Buffer.from('test'), recordName: 'test' },

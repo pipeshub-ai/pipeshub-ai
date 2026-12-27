@@ -15,6 +15,7 @@ from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.snowflake.snowflake import SnowflakeClient, SnowflakeResponse
 from app.sources.external.snowflake.identifiers import quote_literal, stage_reference
+from app.utils.error_class import error_text
 from app.utils.http_client_events import aiohttp_tracing
 
 logger = logging.getLogger(__name__)
@@ -40,18 +41,18 @@ class SnowflakeDataSource:
         Args:
             client: SnowflakeClient instance with configured authentication
         """
-        logger.debug(f"🔧 [SnowflakeDataSource] __init__ called")
+        logger.debug(f"[SnowflakeDataSource] __init__ called")
         self._client = client
         self.http = client.get_client()
-        logger.debug(f"🔧 [SnowflakeDataSource] http client type: {type(self.http).__name__}")
+        logger.debug(f"[SnowflakeDataSource] http client type: {type(self.http).__name__}")
         if self.http is None:
             raise ValueError('HTTP client is not initialized')
         try:
             self.base_url = self.http.get_base_url().rstrip('/')
-            logger.debug(f"🔧 [SnowflakeDataSource] base_url set to: '{self.base_url}'")
-            logger.info(f"🔧 [SnowflakeDataSource] Initialized successfully with base_url: '{self.base_url}'")
+            logger.debug(f"[SnowflakeDataSource] base_url set to: '{self.base_url}'")
+            logger.info(f"[SnowflakeDataSource] Initialized successfully with base_url: '{self.base_url}'")
         except AttributeError as exc:
-            logger.error(f"🔧 [SnowflakeDataSource] Failed to get base_url: {exc}")
+            logger.error(f"[SnowflakeDataSource] Failed to get base_url: {error_text(exc)}")
             raise ValueError('HTTP client does not have get_base_url method') from exc
 
     def get_data_source(self) -> 'SnowflakeDataSource':
@@ -82,9 +83,9 @@ class SnowflakeDataSource:
         Returns:
             SnowflakeResponse with operation result
         """
-        logger.debug(f"🔧 [SnowflakeDataSource] list_databases called")
-        logger.debug(f"🔧 [SnowflakeDataSource] Parameters: like={like}, starts_with={starts_with}, show_limit={show_limit}, from_name={from_name}, history={history}")
-        logger.debug(f"🔧 [SnowflakeDataSource] base_url: '{self.base_url}'")
+        logger.debug(f"[SnowflakeDataSource] list_databases called")
+        logger.debug(f"[SnowflakeDataSource] Parameters: like={like}, starts_with={starts_with}, show_limit={show_limit}, from_name={from_name}, history={history}")
+        logger.debug(f"[SnowflakeDataSource] base_url: '{self.base_url}'")
         
         query_params = []
         if like is not None:
@@ -115,18 +116,18 @@ class SnowflakeDataSource:
         )
 
         try:
-            logger.debug(f"🔧 [SnowflakeDataSource] Executing HTTP request...")
+            logger.debug(f"[SnowflakeDataSource] Executing HTTP request...")
             response = await self.http.execute(request)
-            logger.debug(f"🔧 [SnowflakeDataSource] Response status: {response.status}")
-            logger.debug(f"🔧 [SnowflakeDataSource] Response text (first 500 chars): {response.text()[:500] if response.text() else 'Empty'}")
+            logger.debug(f"[SnowflakeDataSource] Response status: {response.status}")
+            logger.debug(f"[SnowflakeDataSource] Response text (first 500 chars): {response.text()[:500] if response.text() else 'Empty'}")
             
             response_data = response.json() if response.text() else None
             success = response.status < ERROR_STATUS_CODE
             
-            logger.debug(f"🔧 [SnowflakeDataSource] list_databases success: {success}")
+            logger.debug(f"[SnowflakeDataSource] list_databases success: {success}")
             if not success:
-                logger.error(f"🔧 [SnowflakeDataSource] list_databases FAILED with status {response.status}")
-                logger.error(f"🔧 [SnowflakeDataSource] Response data: {response_data}")
+                logger.error(f"[SnowflakeDataSource] list_databases FAILED with status {response.status}")
+                logger.error(f"[SnowflakeDataSource] Response data: {response_data}")
             
             return SnowflakeResponse(
                 success=success,
@@ -134,8 +135,8 @@ class SnowflakeDataSource:
                 message="Successfully executed list_databases" if success else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.error(f"🔧 [SnowflakeDataSource] list_databases exception: {str(e)}")
-            logger.error(f"🔧 [SnowflakeDataSource] Traceback: {traceback.format_exc()}")
+            logger.error(f"[SnowflakeDataSource] list_databases exception: {error_text(e)}")
+            logger.error(f"[SnowflakeDataSource] Traceback: {traceback.format_exc()}")
             return SnowflakeResponse(success=False, error=str(e), message="Failed to execute list_databases")
 
     async def create_database(

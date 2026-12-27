@@ -126,13 +126,15 @@ class PermissionModel(Enum):
 
 
 class AccessLimit(Enum):
-    """Who reaches a connector while it is limited, whatever links exist: the
-    App's ``accessLimit``. Absent means no limit. While it is set the App's
-    ``permissionModel`` is written ``APP_LEVEL``, so whoever reaches the
-    connector reads every record of it.
+    """Who may still reach a connector while it is limited: the App's
+    ``accessLimit``. Absent means no limit.
 
-    ``CREATOR``: only the user in the App's ``createdBy``.
-    ``ORG``: every user of the App's org.
+    ``CREATOR``: only the user in the App's ``createdBy``, and only what they
+    could already read: they still need a link to the connector, and its
+    ``permissionModel`` stays its type's, so each record is checked as before.
+    ``ORG``: every user of the App's org, whatever links exist. The App's
+    ``permissionModel`` is written ``APP_LEVEL`` with it, so they read every
+    record. Nothing in the product sets it.
     """
 
     CREATOR = "CREATOR"
@@ -323,6 +325,11 @@ class CollectionNames(Enum):
     # Storage mappings
     VIRTUAL_RECORD_TO_DOC_ID_MAPPING = "virtualRecordToDocIdMapping"
     STAGE_STATES = "stageStates"
+    # Link keys: the key nodes references and targets meet at, each holder's link state, and the edges between
+    # records and key nodes (kinds REFERS_TO, LIVES_AT, LIVED_AT). Written and read by the connectors service only.
+    LINK_KEYS = "linkKeys"
+    LINK_STATES = "linkStates"
+    LINK_REFS = "linkRefs"
     # Agent Builder collections
     AGENT_TEMPLATES = "agentTemplates"
     AGENT_INSTANCES = "agentInstances"
@@ -383,6 +390,10 @@ class ExtensionTypes(Enum):
     JPEG = "jpeg"
     WEBP = "webp"
     SVG = "svg"
+    GIF = "gif"
+    BMP = "bmp"
+    TIFF = "tiff"
+    TIF = "tif"
     HEIC = "heic"
     HEIF = "heif"
     EPUB = "epub"
@@ -417,6 +428,8 @@ class ExtensionTypes(Enum):
     SH = "sh"
     BASH = "bash"
     PYI = "pyi"
+    PYX = "pyx"
+    PXD = "pxd"
     MTS = "mts"
     CTS = "cts"
     SCALA = "scala"
@@ -429,6 +442,7 @@ class ExtensionTypes(Enum):
     YAML = "yaml"
     YML = "yml"
     MSG = "msg"
+    EML = "eml"
     ODT = "odt"
     RTF = "rtf"
     XLSM = "xlsm"
@@ -482,6 +496,8 @@ class MimeTypes(Enum):
     HEIF = "image/heif"
     ZIP = "application/zip"
     GIF = "image/gif"
+    BMP = "image/bmp"
+    TIFF = "image/tiff"
     EPUB = "application/epub+zip"
     PYTHON = "text/x-python"
     PYTHON_SCRIPT = "text/x-python-script"
@@ -507,6 +523,7 @@ class MimeTypes(Enum):
     SQL_VIEW = "application/vnd.sql.view"  
     SQL_COLUMN = "application/vnd.sql.column"
     MSG = "application/vnd.ms-outlook"
+    EML = "message/rfc822"
     ODT = "application/vnd.oasis.opendocument.text"
     RTF = "application/rtf"
     XLSM = "application/vnd.ms-excel.sheet.macroEnabled.12"
@@ -680,6 +697,22 @@ class ProgressStatus(Enum):
     # The file needs a password to open. Terminal: only a new version of the
     # file (or, later, a password) changes the outcome, so nothing retries it.
     PASSWORD_PROTECTED = "PASSWORD_PROTECTED"
+
+
+# Where indexing leaves a record it has finished with: every status but the ones still waiting or running, and FAILED,
+# which the pipeline may take up again.
+INDEXING_SETTLED_STATUSES = [
+    status.value
+    for status in ProgressStatus
+    if status
+    not in (
+        ProgressStatus.NOT_STARTED,
+        ProgressStatus.QUEUED,
+        ProgressStatus.PAUSED,
+        ProgressStatus.IN_PROGRESS,
+        ProgressStatus.FAILED,
+    )
+]
 
 
 class DeleteSource(str, Enum):

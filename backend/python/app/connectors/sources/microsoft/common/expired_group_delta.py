@@ -29,6 +29,10 @@ _OBJECT_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNOREC
 _NOT_FOUND = 404
 
 
+def is_entra_group_id(stored_group_id: str | None) -> bool:
+    return bool(stored_group_id and _OBJECT_ID.fullmatch(stored_group_id))
+
+
 async def remove_groups_gone_from_directory(
     processor: DataSourceEntitiesProcessor, connector_id: str, graph: MSGraphClient,
     delete: Callable[[str], Awaitable[bool]], logger: Logger,
@@ -41,8 +45,7 @@ async def remove_groups_gone_from_directory(
     """
     stored = await processor.get_all_user_groups(connector_id, raise_on_error=True)
     candidates = {
-        g.source_user_group_id for g in stored
-        if g.source_user_group_id and _OBJECT_ID.fullmatch(g.source_user_group_id)
+        g.source_user_group_id for g in stored if is_entra_group_id(g.source_user_group_id)
     }
     if candidates:
         candidates -= {g.id for g in await graph.get_all_user_groups()}
@@ -55,7 +58,7 @@ async def remove_groups_gone_from_directory(
             continue
         except ODataError as e:
             if e.response_status_code != _NOT_FOUND:
-                logger.error(
+                logger.warning(
                     "Entra group %s could not be looked up (status %s, %s: %s); it is kept and looked up again "
                     "on the next run",
                     group_id, e.response_status_code,

@@ -23,6 +23,7 @@ from app.agents.actions.util.attachment_upload import (
 )
 from app.agents.actions.util.blob_staging import DEFAULT_MAX_STAGE_BYTES
 from app.services.record_content.models import ResolvedRecordContent
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +122,7 @@ class SalesforceAttachmentUploader:
                 if records:
                     content_document_id = records[0].get("ContentDocumentId")
         except Exception as exc:
-            logger.warning("SalesforceAttachmentUploader: failed to resolve ContentDocumentId: %s", exc)
+            logger.warning("SalesforceAttachmentUploader: failed to resolve ContentDocumentId: %s", error_text(exc))
 
         if link_to_id and not content_document_id:
             # The file exists in Salesforce but could not be attached as asked: saying it

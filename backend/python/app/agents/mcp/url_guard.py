@@ -41,12 +41,14 @@ from app.agents.mcp import wire
 from app.agents.mcp.errors import MCPUrlBlockedError
 from app.harness.mcp_hub.ssrf import address_rule
 from app.utils.env_utils import env_bool
+from app.utils.error_class import error_text
 from app.utils.public_http import UnsafeUrlError, plan_hop
 from app.utils.url_fetcher import (
     BlockedAddressError,
     FetchError,
     PublicTarget,
     UnresolvableHostError,
+    announce_refused,
     check_http_url_without_resolving,
     resolve_public_http_target,
 )
@@ -214,7 +216,7 @@ async def assert_mcp_url_allowed(url: str, *, allow_private: bool) -> PublicTarg
     except UnresolvableHostError as e:
         # Still an `MCPUrlBlockedError`, whose callers read this cause (a proxy may resolve the name),
         # but neither logged nor worded as a refusal: nothing was refused, the lookup failed.
-        logger.info("Outbound request to %s not sent: %s", redact_url(url), e)
+        logger.info("Outbound request to %s not sent: %s", redact_url(url), error_text(e))
         raise MCPUrlBlockedError(_HOST_NOT_FOUND) from e
     except FetchError as e:
         raise _blocked(url, str(e), _ADDRESS_NOT_ALLOWED[allow_private]) from e
@@ -222,6 +224,7 @@ async def assert_mcp_url_allowed(url: str, *, allow_private: bool) -> PublicTarg
     # PIPESHUB_BLOCK_PRIVATE_ADDRESSES / MCP_PRIVATE_NETWORKS allow it.
     rule = address_rule()
     if rule.pinned and (refused := next((ip for ip in target.addresses if rule.refuses(ip)), None)) is not None:
+        announce_refused(refused)
         # A refused address like the static check's: `refused_address` reads the cause to say so.
         raise _blocked(url, f"{refused} is refused with MCP_HUB on", _ADDRESS_NOT_ALLOWED[allow_private]) from BlockedAddressError(
             f"Blocked unsafe URL address: {refused}",

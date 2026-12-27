@@ -6,6 +6,7 @@ streaming logic.
 """
 
 import json
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,6 +14,13 @@ from fastapi import HTTPException
 
 from tests.support.agent_versions import versions_beside
 from tests.support.ai_mode_config import resolver_ready
+from tests.support.bound_org import bind_test_org
+
+
+@pytest.fixture
+def _caller_org_bound() -> Iterator[str]:
+    """``authMiddleware`` binds the caller's org (``org-1`` here); these tests call the route functions directly."""
+    yield from bind_test_org("org-1")
 
 
 @pytest.fixture(autouse=True)
@@ -739,6 +747,52 @@ class TestChatStreamWithPlaceholder:
 
             mock_get_assistant.assert_called_once()
 
+    @staticmethod
+    async def _assistant_call_kwargs(body: bytes) -> dict:
+        from app.api.routes.agent import chat_stream
+
+        services = {
+            "graph_provider": AsyncMock(),
+            "retrieval_service": MagicMock(),
+            "reranker_service": MagicMock(),
+            "config_service": resolver_ready(AsyncMock()),
+            "logger": MagicMock(),
+            "llm": MagicMock(),
+            "entity_vector_store": None,
+        }
+        request = MagicMock()
+        request.body = AsyncMock(return_value=body)
+        request.app.state.toolset_registry = MagicMock()
+        with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+             patch("app.api.routes.agent._get_user_context", return_value={"userId": "u1", "orgId": "o1"}), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"email": "a@b.com", "_key": "k1"}), \
+             patch("app.api.routes.agent._enrich_user_info", new_callable=AsyncMock, return_value={"userId": "u1", "orgId": "o1"}), \
+             patch("app.api.routes.agent._get_org_info", new_callable=AsyncMock, return_value={"orgId": "o1", "accountType": "enterprise"}), \
+             patch("app.api.routes.agent.get_assistant_agent", new_callable=AsyncMock) as mock_get_assistant, \
+             patch("app.api.routes.agent.get_llm_for_chat", new_callable=AsyncMock, return_value=(MagicMock(), {"isReasoning": True}, {})):
+            mock_get_assistant.return_value = ({
+                "name": "assistant", "knowledge": [], "toolsets": [], "models": [], "systemPrompt": "Test",
+            }, {})
+            with _stub_agent_loop():
+                await _drain(await chat_stream(request, "agentIdPlaceholder"))
+        mock_get_assistant.assert_called_once()
+        return mock_get_assistant.call_args.kwargs
+
+    @pytest.mark.asyncio
+    async def test_actions_off_builds_the_assistant_without_tools_or_their_credentials(self) -> None:
+        kwargs = await self._assistant_call_kwargs(b'{"query":"q","agentCapabilities":{"actions":false}}')
+        assert kwargs["actions_enabled"] is False
+        assert kwargs["mcp_enabled"] is False
+        assert kwargs["mcp_prefetch"] is None
+        assert kwargs["api_toolsets"] is False
+
+    @pytest.mark.asyncio
+    async def test_actions_on_leaves_the_assistant_to_the_org_flags(self) -> None:
+        kwargs = await self._assistant_call_kwargs(b'{"query":"q","agentCapabilities":{"actions":true}}')
+        assert kwargs["actions_enabled"] is not False
+        assert kwargs["mcp_enabled"] is not False
+        assert kwargs["api_toolsets"] is True
+
     @pytest.mark.asyncio
     async def test_response_is_returned_before_the_config_fan_out_runs(self) -> None:
         """The expensive half must not delay the response headers.
@@ -1419,6 +1473,7 @@ class TestGetWebSearchProviderUsage:
 # =============================================================================
 
 
+@pytest.mark.usefixtures("_caller_org_bound")
 class TestAgentCreatedByMongoId:
     @pytest.mark.asyncio
     async def test_get_agent_maps_graph_created_by_to_mongo_user_id(self) -> None:

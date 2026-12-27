@@ -4,7 +4,7 @@ import React from 'react';
 import { Flex, Box, Text } from '@radix-ui/themes';
 
 export interface SettingsSectionProps {
-  title?: string;
+  title?: React.ReactNode;
   description?: string;
   rightAction?: React.ReactNode;
   children: React.ReactNode;

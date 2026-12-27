@@ -36,6 +36,7 @@ from redis.exceptions import ResponseError
 
 from app.services.messaging.config import MessageBrokerType, Topic
 from app.services.redis.lease_outcome import LeaseOutcome
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -225,7 +226,7 @@ class ExternalStreamAges:
         try:
             self._last = external_streams(await load_retention_settings(await self._settings_config()))
         except Exception as e:
-            logging.getLogger(__name__).debug("Stream age limits unchanged: settings unreadable: %s", e)
+            logging.getLogger(__name__).debug("Stream age limits unchanged: settings unreadable: %s", error_text(e))
         return self._last
 
 
@@ -451,7 +452,7 @@ class StreamRetention:
                     if not self._limit_unsupported:
                         self._logger.error(
                             "XTRIM ... LIMIT failed (%s). Trimming goes on one call per stream and pass, "
-                            "which keeps up with about %d entries per interval only.", e, TRIM_LIMIT,
+                            "which keeps up with about %d entries per interval only.", error_text(e), TRIM_LIMIT,
                         )
                     self._limit_unsupported = True
                     return _text(kind), int(removed), False
@@ -459,7 +460,7 @@ class StreamRetention:
             self._logger.error(
                 "XTRIM MINID failed (%s). Redis 6.2 or newer is required to trim streams behind "
                 "consumers; trimming is disabled until restart and streams will grow without bound.",
-                e,
+                error_text(e),
             )
             return "minid", 0, False
 

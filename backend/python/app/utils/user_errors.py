@@ -37,6 +37,10 @@ from app.modules.parsers.worker_deaths import is_retrying_death
 from app.services.base_client import ServiceCallError
 from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.parsing.interface import ParseErrorCode
+from app.services.vector_db.embedder_fingerprint import (
+    EmbedderLabelMissingError,
+    EmbedderMismatchError,
+)
 from app.utils.api_call import ApiCallError
 from app.utils.embedding_retry import is_quota_exhausted
 
@@ -72,6 +76,11 @@ FILE_TOO_LARGE = "This file is too large to index. Split it into smaller files a
 SOURCE_FILE_TOO_LARGE = (
     "This file is over its connector's size limit, so its content is not indexed. It can still be found by its name."
 )
+# The connector's source failed or did not answer on every try. ``for_synced_item`` names the source.
+SOURCE_UNAVAILABLE = (
+    "The source this file comes from could not be reached or did not respond properly, so the file isn't "
+    "searchable. Try Reindex later; if it keeps failing, ask your admin for help."
+)
 PROCESSING_TIMED_OUT = (
     "This file took too long to process. Try Reindex; if it keeps failing, split it "
     "into smaller files and upload them."
@@ -89,10 +98,22 @@ EMBEDDING_UNAVAILABLE = (
     "Try Reindex; if it keeps failing, an admin can check the embedding model in "
     "Workspace → AI Models."
 )
+# The write was refused because the search index's entry names no embedding model (EmbedderLabelMissingError).
+INDEX_MODEL_LABEL_MISSING = (
+    "This file wasn't indexed because the search index is missing its embedding-model label. "
+    "An admin can restore the label, then Reindex the file."
+)
+# The write was refused because the index holds vectors of another embedding model (EmbedderMismatchError).
+INDEX_BUILT_WITH_ANOTHER_MODEL = (
+    "This file wasn't indexed because the knowledge base was indexed with a different embedding model than the one "
+    "now configured. An admin can switch back to that model, or reindex."
+)
 CONNECTOR_OFF = (
     "This file's connector is turned off, so it wasn't indexed. Turn the connector on "
     "again (or ask your admin to), and the file will be indexed."
 )
+# The reason of a record whose indexing was stopped by hand (AUTO_INDEX_OFF). Its queued messages are then skipped.
+INDEXING_STOPPED = "Indexing of this file was stopped by an administrator. Reindex it to start again."
 CONNECTOR_REMOVED = "The connector this file came from was removed, so the file won't be indexed."
 ENRICHMENT_STOPPED_CONNECTOR_OFF = (
     "This file is searchable, but its connector was turned off before PipesHub finished "
@@ -322,6 +343,21 @@ def is_page_detection_failed_note(value: object) -> bool:
     return value == _PAGE_DETECTION_FAILED_NOTE
 
 
+_IMAGES_WITHOUT_ADDRESS_NOTE = (
+    "Some images could not be read because their full web address (starting with https://) is not given, "
+    "so they are missing from search and chat."
+)
+
+
+def images_without_address_note() -> str:
+    """The note on a record whose images were left out because it does not say where on the web they are."""
+    return _IMAGES_WITHOUT_ADDRESS_NOTE
+
+
+def is_images_without_address_note(value: object) -> bool:
+    return value == _IMAGES_WITHOUT_ADDRESS_NOTE
+
+
 def is_unreadable_pages_note(value: object) -> bool:
     return isinstance(value, str) and value.endswith(_UNREADABLE_PAGES_SUFFIX)
 
@@ -458,17 +494,28 @@ _CODE_REPO_CONNECTORS = frozenset({
 
 def for_synced_item(
     reason: str, record_type: str | None, source: str | None, connector: str | None = None,
+    *, has_indexed_copy: bool = False,
 ) -> str:
     """``reason`` for an item a connector synced from ``source``.
 
     The reasons below tell someone to upload the file again, which they never
-    did and can't do for a synced item. Any other reason is returned as it is.
+    did and can't do for a synced item, or leave out which source failed. Any
+    other reason is returned as it is.
     ``connector`` is the record's connector type, which decides whether the
     item can be reindexed on its own.
+    ``has_indexed_copy``: a version indexed before is still searchable, so an
+    outage at the source does not say the item isn't.
     """
     src = source or "the source"
     code_repo = (connector or "").strip().upper() in _CODE_REPO_CONNECTORS
     retry = "Reindex the whole repository from the knowledge hub" if code_repo else "Try Reindex"
+    if reason == SOURCE_UNAVAILABLE:
+        what = "file" if record_type in _SYNCED_FILE_TYPES else _SYNCED_ITEM_KINDS.get(record_type or "", "item")
+        effect = "search still uses the copy indexed earlier" if has_indexed_copy else "it isn't searchable"
+        return (
+            f"PipesHub couldn't get this {what} from {src}, which could not be reached or did not respond "
+            f"properly, so {effect}. {retry} later; if it keeps failing, ask your admin for help."
+        )
     if record_type in _SYNCED_FILE_TYPES:
         return {
             UNREADABLE_FILE: (
@@ -886,6 +933,16 @@ def provider_response_status(exc: BaseException) -> int | None:
     return next((status for e in _chain(exc) if not _ours(e) and (status := _status_code(e)) is not None), None)
 
 
+def provider_denied_model(exc: BaseException) -> bool:
+    """A gateway's 403 for a model this key may not call, or has no model by that name.
+
+    LiteLLM marks it ``key_model_access_denied`` (``team_``, ``user_``, ``org_`` for the other scopes).
+    """
+    return any(
+        not _ours(e) and str(getattr(e, "type", "") or "").endswith("model_access_denied") for e in _chain(exc)
+    )
+
+
 def _llm_not_configured(exc: BaseException) -> bool:
     try:
         from app.utils.llm import LLMNotConfiguredError
@@ -951,6 +1008,7 @@ def to_user_reason(
             record_type if isinstance(record_type, str) else None,
             source,
             connector if isinstance(connector, str) else None,
+            has_indexed_copy=record.get("hasIndexedCopy") is True,
         )
         return f"{synced} PipesHub stores at most {limit} of indexed content for one item." if limit else synced
     return stored_content_too_large(limit) if refusal is not None else reason
@@ -991,6 +1049,8 @@ def _reason(exc: BaseException | None) -> str:
         # The source refused the item, and the connector said why in its own words.
         if isinstance(e, ApiCallError) and e.source_reason:
             return e.source_reason
+        if isinstance(e, ApiCallError) and e.source_outage:
+            return SOURCE_UNAVAILABLE
         if isinstance(e, PasswordProtectedError):
             return PASSWORD_PROTECTED
         # ParseError raised in-process, or ParsingClientError carrying the
@@ -1012,6 +1072,10 @@ def _reason(exc: BaseException | None) -> str:
             return e.args[0]
         if isinstance(e, EmbeddingNotConfiguredError):
             return EMBEDDING_NOT_CONFIGURED
+        if isinstance(e, EmbedderLabelMissingError):
+            return INDEX_MODEL_LABEL_MISSING
+        if isinstance(e, EmbedderMismatchError):
+            return INDEX_BUILT_WITH_ANOTHER_MODEL
         if isinstance(e, MultimodalModelNotConfiguredError):
             return SCANNED_DOCUMENT_NEEDS_OCR
         if isinstance(e, AISettingsUnavailableError):

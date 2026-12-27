@@ -1226,6 +1226,7 @@ class TestTestConnectionAndAccess:
     @pytest.mark.asyncio
     async def test_returns_false_when_sites_unreadable(self):
         c = _make_connector()
+        c.config_service.get_config = AsyncMock(return_value=None)  # no stored filters: the root site is tested
         c.client = MagicMock()
         root_site = MagicMock()
         root_site.web_url = "https://contoso.sharepoint.com"

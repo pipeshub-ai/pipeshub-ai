@@ -158,7 +158,6 @@ export function ConnectorDetailsLayout({
             margin: 0,
             padding: 0,
             border: 'none',
-            outline: 'none',
             background: 'none',
             cursor: 'pointer',
             display: 'flex',

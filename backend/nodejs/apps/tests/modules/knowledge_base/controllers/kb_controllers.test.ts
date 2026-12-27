@@ -364,6 +364,15 @@ describe('Knowledge Base Controller', () => {
       }
     })
 
+    it('kbIds refused with the parameter to use instead, never ignored', () => {
+      const refused = knowledgeHubNodesSchema.safeParse({ query: { kbIds: 'kb-1' } })
+      expect(refused.success).to.be.false
+      expect(refused.error?.issues[0]?.message).to.equal(
+        'kbIds is not a filter here. Send the collection ids in connectorIds.',
+      )
+      expect(knowledgeHubNodesSchema.safeParse({ query: { connectorIds: 'kb-1' } }).success).to.be.true
+    })
+
     describe('with a read service', () => {
       const READ = 'http://localhost:8089'
       const refused = (): Error =>
@@ -1909,6 +1918,26 @@ describe('Knowledge Base Controller', () => {
   })
 
   describe('getRecordById (happy path)', () => {
+    for (const kind of ['fileRecord', 'mailRecord', 'ticketRecord']) {
+      it(`leaves the storage fields out of ${kind}`, async () => {
+        const handler = getRecordById(createMockAppConfig())
+        sinon.stub(ConnectorServiceCommand.prototype, 'execute').resolves({
+          statusCode: 200,
+          data: {
+            record: {
+              id: 'r1',
+              [kind]: { _id: 'c/r1', _key: 'r1', _rev: '1', id: 'r1', kept: 'yes' },
+            },
+          },
+        })
+        const res = createMockResponse()
+
+        await handler(createMockRequest({ params: { recordId: 'r1' } }), res, createMockNext())
+
+        expect(res.json.firstCall.args[0].record[kind]).to.deep.equal({ id: 'r1', kept: 'yes' })
+      })
+    }
+
     it('should get record by ID successfully', async () => {
       const handler = getRecordById(createMockAppConfig())
       sinon.stub(ConnectorServiceCommand.prototype, 'execute').resolves({

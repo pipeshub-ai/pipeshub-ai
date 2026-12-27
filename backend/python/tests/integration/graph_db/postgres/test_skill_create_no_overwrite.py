@@ -97,7 +97,7 @@ async def test_n_parallel_creates_have_exactly_one_winner(pg_provider, org, org_
     assert doc["createdBy"] == winners[0] and f"marker-{winners[0]}" in doc["content"], SEED
 
 
-async def test_owner_lifecycle_and_moderation(pg_provider, org, org_ctx) -> None:
+async def test_owner_lifecycle_and_an_admin_refused(pg_provider, org, org_ctx) -> None:
     with org_ctx(org):
         owner = _store(pg_provider, org, "user-a")
         await owner.create_skill("life", _md("life", "v1"))
@@ -108,9 +108,13 @@ async def test_owner_lifecycle_and_moderation(pg_provider, org, org_ctx) -> None
         with pytest.raises(SkillPermissionError):
             await _store(pg_provider, org, "user-b", scoped=False).update_skill("life", _md("life", "changed"))
         admin = _store(pg_provider, org, "admin-1", scoped=False, admin=True)
+        before = await pg_provider.get_document(f"{org}_life", "agentSkills")
         with pytest.raises(SkillPermissionError):
             await admin.update_skill("life", _md("life", "admin-edit"))
-        assert await admin.delete_skill("life") is True
+        with pytest.raises(SkillPermissionError):
+            await admin.delete_skill("life")
+        assert await pg_provider.get_document(f"{org}_life", "agentSkills") == before
+        assert await owner.delete_skill("life") is True
         assert await pg_provider.get_document(f"{org}_life", "agentSkills") is None
 
 

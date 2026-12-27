@@ -5,6 +5,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.core.org_jobs import for_each_org, of_org
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # The @ConnectorBuilder name, which an app document stores as its type.
@@ -42,7 +43,7 @@ class NextcloudUserAppEdgesMigrationService:
         except SecretUnavailable:
             raise
         except Exception as e:
-            self.logger.debug(f"Unable to read migration flag (assuming not done): {e}")
+            self.logger.debug(f"Unable to read migration flag (assuming not done): {error_text(e)}")
             return False
 
     async def _creator_key(self, app: dict) -> str | None:
@@ -88,7 +89,7 @@ class NextcloudUserAppEdgesMigrationService:
                 self.graph_provider, "nextcloud_user_app_edges_migration", migrate_org, self.logger, raise_on_error=True,
             )
         except Exception as e:
-            self.logger.error(f"❌ Nextcloud user-app edges migration failed: {e}", exc_info=True)
+            self.logger.error(f"Nextcloud user-app edges migration failed: {error_text(e)}", exc_info=True)
             return {"success": False, "removed": removed, "error": str(e)}
         if failed:
             self.logger.error(f"Nextcloud user-app edges migration failed for {len(failed)} org(s); it runs again next startup")
@@ -105,7 +106,7 @@ class NextcloudUserAppEdgesMigrationService:
         try:
             await self.config_service.update_config(self.MIGRATION_FLAG_KEY, lambda _current: {"done": True, "removed": removed, "timestamp": get_epoch_timestamp_in_ms()})
         except Exception as e:
-            self.logger.warning(f"⚠️ Failed to set the Nextcloud user-app edges flag: {e}; it will re-run (harmlessly)")
+            self.logger.warning(f"Failed to set the Nextcloud user-app edges flag: {error_text(e)}; it will re-run (harmlessly)")
         return {"success": True, "removed": removed}
 
 

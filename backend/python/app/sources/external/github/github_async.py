@@ -34,6 +34,7 @@ from app.sources.client.github.github import (
     github_retry_after_seconds,
     is_github_rate_limit,
 )
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Generator, Mapping
@@ -845,7 +846,7 @@ class GitHubAsyncDataSource:
                 diff_lines.append(line)
             return "".join(diff_lines)
         except Exception as e:
-            logger.debug("Could not generate full diff for %s: %s", filename, e)
+            logger.debug("Could not generate full diff for %s: %s", filename, error_text(e))
             return None
 
     async def _text_content_at_ref(self, owner: str, repo: str, path: str, ref: str) -> str:
@@ -859,7 +860,7 @@ class GitHubAsyncDataSource:
                 "utf-8", errors="replace",
             )
         except Exception as e:
-            logger.debug("Could not fetch %s at %s: %s", path, ref, e)
+            logger.debug("Could not fetch %s at %s: %s", path, ref, error_text(e))
             return ""
 
     # ------------------------------------------------------------------

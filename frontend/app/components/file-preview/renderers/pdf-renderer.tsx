@@ -37,6 +37,10 @@ const RANGE_MODE_URL = 'record-range:';
 
 const PDF_WORKER_SRC = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
 
+// Longer than OwnedPdfLoader's WORKER_GRACE_MS (1 s): by then the closed document's worker has ended, so no page
+// fetch can still be answered.
+const VIEWER_RELEASE_TIMEOUT_MS = 2000;
+
 type PdfJsViewer = {
   currentPageNumber: number;
   currentScaleValue: string;
@@ -83,6 +87,27 @@ class CopyablePdfHighlighter extends PdfHighlighter<IHighlight> {
     linkService.setViewer(this.viewer);
     this.viewer.setDocument(pdfDocument);
     this.attachRef(eventBus);
+  }
+
+  componentWillUnmount() {
+    super.componentWillUnmount();
+    // pdf.js removes the viewer's `document` copy listener only on a reset; without one, every closed preview keeps
+    // all its page views alive. The reset waits for the viewer's page fetches, as one answered after it throws.
+    const { viewer } = this;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, VIEWER_RELEASE_TIMEOUT_MS);
+    });
+    // A first page that failed to load rejects pagesPromise for good; the viewer is still released.
+    void Promise.race([viewer?.pagesPromise?.catch(() => undefined), timeout]).then(() => {
+      clearTimeout(timer);
+      // Mounted again (React Strict Mode): the viewer is in use.
+      if (this.containerNodeRef.current) return;
+      // The library never unmounts its per-page highlight roots, and one that renders after the reset throws.
+      for (const { reactRoot } of Object.values(this.highlightRoots)) reactRoot.unmount();
+      this.highlightRoots = {};
+      viewer?.setDocument(null);
+    });
   }
 }
 

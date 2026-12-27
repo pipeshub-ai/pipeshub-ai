@@ -1,4 +1,5 @@
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
+import { requireUsableAgent } from '../utils/agent-turn-access';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
 import { NextFunction, Response } from 'express';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
@@ -22,6 +23,7 @@ import { refuseIfDraining } from '../../../libs/repositories/drain';
 import { refuseRunWhileShuttingDown } from '../utils/active-runs';
 import { StoredId, TurnSession } from '../types/conversation.interfaces';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import {
   ClientLeftError,
   completeTurn,
@@ -59,6 +61,7 @@ import {
   holdLease,
   openTurnGate,
   outcomeForError,
+  reservedOrBesideGate,
   TurnGate,
   unleasedGate,
 } from '../services/conversation/turn/turn-gate';
@@ -127,6 +130,14 @@ const nonStreamingTurn =
       const target = targetOf(req);
       let preparation: FirstSendPreparation | undefined;
       if (mode === 'create') {
+        // Before anything is stored: an agent the caller cannot run gets no conversation.
+        await requireUsableAgent(
+          req,
+          target,
+          { userId: String(userId), orgId: String(orgId) },
+          appConfig,
+          deps.agentAccess,
+        );
         preparation = await turns.prepareFirstSend({
           req: req,
           deps,
@@ -146,6 +157,15 @@ const nonStreamingTurn =
       };
       if (mode !== 'create') {
         gate = openTurnGate(req, onLost);
+        if (!gate.lease) {
+          gate = await reservedOrBesideGate(
+            target.kind === 'agent'
+              ? { kind: 'agent', agentKey: target.agentKey }
+              : { kind: 'chat' },
+            String(req.params.conversationId),
+            { orgId: String(orgId), userId: String(userId) },
+          );
+        }
       }
       const { attachments } = body as FollowUpBody;
 
@@ -212,12 +232,15 @@ const nonStreamingTurn =
         outcome = 'failed';
         run = turn.run;
         conversation = turn.conversation;
+        const context = await followUpContext(req, turn, deps);
         ({
           previousConversations,
           project,
           aiPayload,
           historyLabel: previousLabel,
-        } = await followUpContext(req, turn, deps));
+        } = context);
+        if (context.sourcesGiven !== undefined)
+          run = { ...run, sourcesGiven: context.sourcesGiven };
         // Given what earlier turns' tools returned: the rows this turn writes say so.
         if (
           givesEarlierResults(
@@ -247,13 +270,22 @@ const nonStreamingTurn =
             ...(previousLabel !== undefined
               ? { historyLabel: previousLabel }
               : {}),
+            ...(mode !== 'create' && run.sourcesGiven !== undefined
+              ? { sourcesGiven: run.sourcesGiven }
+              : {}),
             isNewConversation: mode === 'create',
             extraPayload: {
               ...turns.aiPayloadFields(conversation),
               ...aiPayload,
             },
             project,
+            inProject: conversation.projectId != null,
             guestAgent: responder.respondingAgentKey !== undefined,
+            measurementFrames:
+              body.includeRetrievalContext === true &&
+              (await mayReceiveMeasurementFrames(
+                'user' in req ? req.user : undefined,
+              )),
           },
         ),
         headers: await resolvedProxyHeaders(req, {
