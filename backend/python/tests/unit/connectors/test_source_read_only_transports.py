@@ -551,8 +551,9 @@ def test_module_level_clients_in_box_personal() -> None:
 
 
 # ==== 8. What the guarded clients keep of their unguarded selves ===================================================
-def test_the_guarded_graph_client_keeps_kiota_s_timeouts_and_http2(guard) -> None:
-    """A large Graph read must not time out at httpx's 5 s default because the client is built on the guard."""
+def test_the_guarded_graph_client_keeps_kiota_s_timeouts_and_speaks_http1(guard) -> None:
+    """A large Graph read must not time out at httpx's 5 s default because the client is built on the guard. Microsoft
+    closes a shared HTTP/2 connection after 20 to 30 s, so every open request has a connection of its own."""
     from kiota_http.kiota_client_factory import (
         DEFAULT_CONNECTION_TIMEOUT,
         DEFAULT_REQUEST_TIMEOUT,
@@ -560,8 +561,9 @@ def test_the_guarded_graph_client_keeps_kiota_s_timeouts_and_http2(guard) -> Non
 
     client = credential_graph_adapter(_Cred(), read_only=guard)._http_client  # type: ignore[arg-type]
     assert client.timeout == httpx.Timeout(DEFAULT_REQUEST_TIMEOUT, connect=DEFAULT_CONNECTION_TIMEOUT)
-    pool = client._transport.pipeline._transport._inner
-    assert pool._pool._http2 is True
+    pool = client._transport.pipeline._transport._inner._pool
+    assert pool._http2 is False
+    assert (pool._max_connections, pool._max_keepalive_connections) == (100, 100)
 
 
 async def test_the_census_fails_a_stream_session_without_the_guard_s_connector(guard, monkeypatch) -> None:
