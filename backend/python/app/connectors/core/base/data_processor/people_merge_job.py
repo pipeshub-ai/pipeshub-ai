@@ -62,6 +62,9 @@ RUN_TIME_LIMIT_S = 120.0
 MERGE_DELETE_GRACE_S = 3600
 # Off until the merge's three-store contract tests have passed on real stores: the job deletes person nodes, and
 # a sync leaves duplicate nodes per account when it does not run, which loses no record and grants nothing.
+# And off until promoting a person to a user (``migrate_person_to_user``) first takes over the links of the people folded
+# into them, on all three stores: a record that a save held at the merge keeps its link on the folded person until the next
+# run, and once the promotion has deleted the person they were folded into, no run moves it.
 PEOPLE_MERGE_ENABLED = False
 _NEVER = float("inf")
 
