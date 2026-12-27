@@ -100,6 +100,8 @@ export interface SamlRelayState {
 export interface SamlStartedRequest {
   orgId: string;
   sessionToken: string;
+  /** The address typed on the sign-in page: the response may only sign in that one. */
+  email?: string;
   client?: 'web' | 'desktop';
   state?: string;
   codeChallenge?: string;
@@ -364,9 +366,12 @@ export class SamlController {
         );
       }
 
-      const { state, code_challenge: codeChallenge } = req.query;
+      const { email, state, code_challenge: codeChallenge } = req.query;
       const claimedClient = req.query.client;
       const started: SamlStartedRequest = { orgId, sessionToken };
+      if (typeof email === 'string' && email.trim() !== '') {
+        started.email = email.trim();
+      }
       const relayStateObj: SamlRelayState = {};
       if (claimedClient === 'web' || claimedClient === 'desktop') {
         started.client = claimedClient;
