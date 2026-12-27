@@ -1,8 +1,9 @@
 """The memory projector's host in the harness worker (MEM-V2 V1.3): the wake-up consumer and the reconcile round.
 
 Why the worker: memory is a harness feature, the worker already holds the worker credential its authority reads Node
-with, and its PostgreSQL login (connectors) already has the watermark keys. It connects the vector store and the
-embedding model only when it first has an org to project, as a run's first need does (P0.9).
+with, and its PostgreSQL login (connectors) already has the watermark keys. On pgvector its vector store connects as the
+indexing login (``process_monitor.sh``, ``use_indexing_vector_login``): the vector store's write functions admit that one writer
+role. It connects the vector store and the embedding model only when it first has an org to project, as a run's first need does (P0.9).
 
 Only orgs whose agent harness is on (the server switch and the org's Labs flag) are projected: a wake-up of another org
 is acknowledged and dropped, and the round skips it. The index is the deployment's one memory collection, embedded with

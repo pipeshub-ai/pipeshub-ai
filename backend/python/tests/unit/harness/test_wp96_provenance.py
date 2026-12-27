@@ -144,10 +144,10 @@ async def test_wp96_port_1b_a_connector_call_that_went_out_and_failed_says_so_an
         return data["rule"], provenance_from_wire(data["provenance"])
 
     assert rule(ToolExecution("ok", "found")) == ("connector", ResultProvenance("unknown", "first_party", ()))
-    for failed in (ToolExecution("error", "Bad credentials", error_code="failed"), ToolExecution("timeout", "late", error_code="timeout")):
+    for failed in (ToolExecution("error", "Bad credentials", error_code="failed"), ToolExecution("timeout", "late", error_code="timeout"), ToolExecution("error", "no code")):
         assert rule(failed) == ("connector_failed", ResultProvenance("public", "first_party", ()))
-    # Refused before it went out: it has no error code.
-    assert rule(ToolExecution("error", "not approved")) == ("connector_refused", ResultProvenance("public", "first_party", ()))
+    # Refused before it went out: it says so.
+    assert rule(ToolExecution("error", "not approved", refused=True)) == ("connector_refused", ResultProvenance("public", "first_party", ()))
     # An MCP server's errors are not known already.
     assert rule(ToolExecution("error", "no", error_code="failed"), "mcp__get")[0] == "mcp"
 
