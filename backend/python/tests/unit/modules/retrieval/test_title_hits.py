@@ -233,6 +233,10 @@ class TestRelevance:
     async def test_a_shared_word_alone_does_not_pass(self) -> None:
         assert await self._find("PLANNING notes", 0.35) == []
 
+    @pytest.mark.asyncio
+    async def test_a_part_of_the_name_passes_whatever_the_model_makes_of_it(self) -> None:
+        assert await self._find("PLANNING", 0.2) == ["r1"]
+
 
 class TestTheTitleBlock:
     def _matches(self, count: int) -> list[UnindexedMatch]:
@@ -421,7 +425,7 @@ class TestARecordNamedExactlyAsTheQuery:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("query", "stored"), [
-        ("ferry", "Ferry timetable"), ("Ferry timetable for May", "Ferry timetable"),
+        ("Ferry timetable for May", "Ferry timetable"), ("ferr", "Ferry timetable"), ("timetable ferry", "Ferry timetable"),
         ("report.pdf", "report.docx"), ("release 1.2", "release 1"), ("", ""),
         ("report v1.2b", "report v1"), ("report v1", "report v1.2b"), ("node", "node.js"),
         (".pdf", ""), ("", ".pdf"), (".pdf", ".docx"),
@@ -440,6 +444,19 @@ class TestARecordNamedExactlyAsTheQuery:
         self, query: str, stored: str, mime: str | None, same: bool,
     ) -> None:
         assert await self._exact(query, mime, r1=stored) == (("v-r1",) if same else ())
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("query", ["harbor", "HARBOR 77", "protocol harbor", "77", "protocol harbor 77", "Protocol_Harbor", "protocol-harbor"])
+    @pytest.mark.parametrize("stored", ["Protocol_Harbor_77", "Protocol Harbor (77).pdf", "protocol-harbor.77"])
+    async def test_a_part_of_a_name_finds_it_however_the_name_joins_its_words(self, query: str, stored: str) -> None:
+        assert await self._exact(query, other="Bus timetable", r1=stored) == ("v-r1",)
+
+    @pytest.mark.asyncio
+    async def test_a_part_that_many_names_have_is_left_to_the_ranking_and_a_whole_name_goes_before_a_part(self) -> None:
+        few = {f"r{n}": f"contract_{n}" for n in range(MAX_EXACT_NAMES)}
+        assert await self._exact("contract", **few) == tuple(f"v-r{n}" for n in range(MAX_EXACT_NAMES))
+        assert await self._exact("contract", **few, one_more="Contract Harbor") == ()
+        assert await self._exact("contract", **few, one_more="Contract Harbor", whole="contract") == ("v-whole",)
 
     @pytest.mark.asyncio
     async def test_the_list_is_bounded_and_in_a_fixed_order(self) -> None:

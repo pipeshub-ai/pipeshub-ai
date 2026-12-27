@@ -1245,7 +1245,8 @@ class EntityVectorStore:
     async def _embed_sparse(self, texts: list[str]) -> list[Any]:
         if not self._sparse_embedder:
             return [None] * len(texts)
-        return await self._sparse_embedder.embed_documents(texts)
+        # File names join their words with underscores, which the embedder takes for letters: "Protocol_Harbor_77" would be one word.
+        return await self._sparse_embedder.embed_documents([text.replace("_", " ") for text in texts])
 
     # ------------------------------------------------------------------
     # Public API — upsert
@@ -2604,10 +2605,7 @@ class EntityVectorStore:
             # The model is built without SDK retries (it is shared with indexing): a remote provider's transient failure is
             # repeated by the gateway, the one retry layer, instead of escaping from the first 503.
             dense_vec = await get_embedding_gateway().call(lambda: asyncio.to_thread(embeddings.embed_query, text))
-        sparse_vec = None
-        if self._sparse_embedder:
-            sparse_results = await self._sparse_embedder.embed_documents([query])
-            sparse_vec = sparse_results[0] if sparse_results else None
+        [sparse_vec] = await self._embed_sparse([query])
         if generation != self._generation:
             # The store reset while this was in flight: the vector is the old
             # model's, and cached it would fail every later search for the text.
