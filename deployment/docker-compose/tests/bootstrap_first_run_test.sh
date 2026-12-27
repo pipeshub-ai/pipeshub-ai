@@ -453,7 +453,7 @@ if grep -q "PATH=/api/v1/auth/token/switch" "$CURL_LOG" || grep -q "PATH=/api/v1
 else
   pass "a session token from sign-in is used as it is (no token switch)"
 fi
-if grep -A3 'METHOD=POST PATH=/api/v1/configurationManager/ai-models/providers' "$CURL_LOG" | grep -q '^AUTH=header = "Authorization: Bearer jwt_test_access"'; then
+if grep -A3 'METHOD=POST PATH=/api/v1/configurationManager/ai-models/providers' "$CURL_LOG" | grep '^AUTH=header = "Authorization: Bearer jwt_test_access"' >/dev/null; then
   pass "LLM added with the sign-in token"
 else
   fail "LLM added with the sign-in token"
@@ -474,8 +474,8 @@ for mode in email-verified email-verified-no-org; do
     fail "$mode: exit 0"
     cat "$out"
   fi
-  if grep -A3 'METHOD=POST PATH=/api/v1/auth/token/switch' "$CURL_LOG" | grep -q '^BODY={"orgId":"org1"}' \
-     && grep -A3 'METHOD=POST PATH=/api/v1/auth/token/switch' "$CURL_LOG" | grep -qF "AUTH=header = \"Authorization: Bearer $FIXTURE_EMAIL_JWT\""; then
+  if grep -A3 'METHOD=POST PATH=/api/v1/auth/token/switch' "$CURL_LOG" | grep '^BODY={"orgId":"org1"}' >/dev/null \
+     && grep -A3 'METHOD=POST PATH=/api/v1/auth/token/switch' "$CURL_LOG" | grep -F "AUTH=header = \"Authorization: Bearer $FIXTURE_EMAIL_JWT\"" >/dev/null; then
     pass "$mode: switched into org1 with the email-verified token"
   else
     fail "$mode: switched into org1 with the email-verified token"
@@ -496,8 +496,8 @@ for mode in email-verified email-verified-no-org; do
   calls="$(printf '%s\n' "$after_switch" | grep -c '^METHOD=' || true)"
   with_org_token="$(printf '%s\n' "$after_switch" | grep -cxF "AUTH=header = \"Authorization: Bearer $FIXTURE_ORG_JWT\"" || true)"
   if [[ "$calls" -gt 0 && "$with_org_token" == "$calls" ]] \
-     && printf '%s\n' "$after_switch" | grep -q '^METHOD=POST PATH=/api/v1/configurationManager/ai-models/providers' \
-     && printf '%s\n' "$after_switch" | grep -q '^METHOD=POST PATH=/api/v1/personal-access-tokens'; then
+     && printf '%s\n' "$after_switch" | grep '^METHOD=POST PATH=/api/v1/configurationManager/ai-models/providers' >/dev/null \
+     && printf '%s\n' "$after_switch" | grep '^METHOD=POST PATH=/api/v1/personal-access-tokens' >/dev/null; then
     pass "$mode: LLM, PAT and the rest use the organization's token"
   else
     fail "$mode: LLM, PAT and the rest use the organization's token"
@@ -507,7 +507,7 @@ for mode in email-verified email-verified-no-org; do
   else
     fail "$mode: PAT written"
   fi
-  if grep -qF -e "$FIXTURE_EMAIL_JWT" -e "$FIXTURE_ORG_JWT" "$out" || grep '^ARGS=' "$CURL_LOG" | grep -qF -e "$FIXTURE_EMAIL_JWT" -e "$FIXTURE_ORG_JWT"; then
+  if grep -qF -e "$FIXTURE_EMAIL_JWT" -e "$FIXTURE_ORG_JWT" "$out" || grep '^ARGS=' "$CURL_LOG" | grep -F -e "$FIXTURE_EMAIL_JWT" -e "$FIXTURE_ORG_JWT" >/dev/null; then
     fail "$mode: sign-in tokens stay off the output and curl argv"
   else
     pass "$mode: sign-in tokens stay off the output and curl argv"
@@ -528,7 +528,7 @@ else
   cat "$TMP_ROOT/mixed.out"
 fi
 for call in configurationManager/ai-models/providers personal-access-tokens; do
-  if grep -A3 "^METHOD=POST PATH=/api/v1/$call\$" "$mixed_log" | grep -qxF "AUTH=header = \"Authorization: Bearer $FIXTURE_MIXED_JWT\""; then
+  if grep -A3 "^METHOD=POST PATH=/api/v1/$call\$" "$mixed_log" | grep -xF "AUTH=header = \"Authorization: Bearer $FIXTURE_MIXED_JWT\"" >/dev/null; then
     pass "a token with more scopes: POST /api/v1/$call carries the sign-in token"
   else
     fail "a token with more scopes: POST /api/v1/$call carries the sign-in token"
