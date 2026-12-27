@@ -260,6 +260,13 @@ export function ManageOAuthApplicationPanel({
   );
   const [chosenServiceAccountId, setChosenServiceAccountId] = useState<string>('');
   const [bindingIdentity, setBindingIdentity] = useState(false);
+  // Counts each opening on an app, so an answer that comes after the panel has moved on changes nothing in it.
+  const openingRef = useRef(0);
+  useEffect(() => {
+    openingRef.current += 1;
+    setBindingIdentity(false);
+    setChosenServiceAccountId('');
+  }, [open, clientId]);
   const [grantTypes, setGrantTypes] = useState<Set<OAuthGrantTypeValue>>(
     () => new Set()
   );
@@ -386,6 +393,7 @@ export function ManageOAuthApplicationPanel({
 
   const bindServiceAccount = useCallback(async () => {
     if (!clientId || !chosenServiceAccountId) return;
+    const opening = openingRef.current;
     setBindingIdentity(true);
     try {
       const updated = await Oauth2Api.setOAuthClientTokenIdentity(
@@ -394,8 +402,10 @@ export function ManageOAuthApplicationPanel({
       );
       // Read from the response, not from what we sent: the server is what
       // decides, and a fallback here would hide it failing to come back.
-      setTokenIdentityUserId(updated.tokenIdentityUserId ?? '');
-      setChosenServiceAccountId('');
+      if (openingRef.current === opening) {
+        setTokenIdentityUserId(updated.tokenIdentityUserId ?? '');
+        setChosenServiceAccountId('');
+      }
       addToast({
         variant: 'success',
         title: t('workspace.oauth2.manageApplication.identityBound'),
@@ -404,7 +414,7 @@ export function ManageOAuthApplicationPanel({
     } catch (err: unknown) {
       toastApiFailure(err, t('workspace.oauth2.manageApplication.identityBindFailed'));
     } finally {
-      setBindingIdentity(false);
+      if (openingRef.current === opening) setBindingIdentity(false);
     }
   }, [clientId, chosenServiceAccountId, addToast, t, onSaved]);
 

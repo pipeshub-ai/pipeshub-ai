@@ -38871,7 +38871,9 @@ paths:
           description: >-
             The request sends `knowledgeLimit` or `allowedGrantTypes`, and the app's limit, or
             whether it allows `client_credentials`, changed after this request read it (another
-            edit saved first). Nothing was saved. Reload the app and save again.
+            edit saved first). Also returned when the request adds `client_credentials` and the
+            service account the app acts as changed meanwhile. Nothing was saved. Reload the app
+            and save again.
           content:
             application/json:
               schema:
@@ -45191,6 +45193,14 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: No such application in this organisation, or no such service account in it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            Whether the application allows `client_credentials` changed after this request read
+            it (another edit saved first). Nothing was saved. Reload the application and save again.
           content:
             application/json:
               schema:

@@ -469,10 +469,18 @@ export class OAuthAppService {
     }
 
     // Writes name the app's creator as its owner; the caller may be an administrator.
-    const ownerId = idOf(app.createdBy);
-    const updated = await repo.updateOwned(orgId, ownerId, appId, {
-      tokenIdentityUserId: newIdentity,
-    });
+    // Saved only beside the grant it was judged with: the creator may be
+    // editing the grants meanwhile.
+    const hadClientCredentials = app.allowedGrantTypes.includes(
+      OAuthGrantType.CLIENT_CREDENTIALS,
+    );
+    const updated = await repo.updateOwned(
+      orgId,
+      idOf(app.createdBy),
+      appId,
+      { tokenIdentityUserId: newIdentity },
+      { overClientCredentials: hadClientCredentials },
+    );
     if (!updated) {
       throw new NotFoundError('OAuth app not found');
     }
@@ -493,9 +501,28 @@ export class OAuthAppService {
       // still carries the old one. Putting the identity back leaves the
       // application as it was rather than half-changed, and the caller is
       // told the change did not happen.
-      await repo.updateOwned(orgId, ownerId, appId, {
-        tokenIdentityUserId: previousIdentity,
-      });
+      //
+      // Only while the app still acts as what this request saved: a choice
+      // made since stands. And an app that had no account and no
+      // client_credentials is not left without an account once an edit has
+      // given it that grant, or its tokens would act as its creator. The
+      // owner is read again: the app may have passed to somebody else.
+      const current = await repo.findInOrg(orgId, appId);
+      if (current) {
+        await repo.updateOwned(
+          orgId,
+          idOf(current.createdBy),
+          appId,
+          { tokenIdentityUserId: previousIdentity },
+          {
+            overTokenIdentityUserId: newIdentity ?? null,
+            ...(!previousIdentity && !hadClientCredentials
+              ? { overClientCredentials: false }
+              : {}),
+            ignoreStale: true,
+          },
+        );
+      }
       throw error;
     }
 
@@ -909,6 +936,14 @@ export class OAuthAppService {
         ? {
             overKnowledgeLimit: previousStoredLimit ?? null,
             overClientCredentials: hadClientCredentials,
+            // The grant is gained on the strength of this account.
+            ...(hasClientCredentials && !hadClientCredentials
+              ? {
+                  overTokenIdentityUserId: app.tokenIdentityUserId
+                    ? idOf(app.tokenIdentityUserId)
+                    : null,
+                }
+              : {}),
           }
         : undefined,
     );

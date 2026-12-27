@@ -4,7 +4,7 @@
  */
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { OAuthGrantType, type OAuthAppRepository } from '../../../src/libs/repositories/oauth-app';
+import { OAuthGrantType, getOAuthAppRepository, type OAuthAppRepository } from '../../../src/libs/repositories/oauth-app';
 import { getUserRepository } from '../../../src/libs/repositories/user';
 import { OAuthAppService } from '../../../src/modules/oauth_provider/services/oauth.app.service';
 import { createMockLogger } from '../../helpers/mock-logger';
@@ -38,7 +38,7 @@ export function describeTokenIdentityOwnership(o: {
     });
     afterEach(() => sinon.restore());
 
-    const make = () =>
+    const make = (allowedGrantTypes = [OAuthGrantType.CLIENT_CREDENTIALS]) =>
       o.inOrg(org, () =>
         o.repo.create({
           clientId: `ti-${o.newId()}`,
@@ -47,7 +47,7 @@ export function describeTokenIdentityOwnership(o: {
           orgId: org,
           createdBy: creator,
           redirectUris: [],
-          allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+          allowedGrantTypes,
           allowedScopes: ['a'],
           isConfidential: true,
         }),
@@ -128,6 +128,81 @@ export function describeTokenIdentityOwnership(o: {
       expect(await failure(choose(app._id, org, other, true))).to.equal('token store down');
 
       expect(String((await stored(app._id))?.tokenIdentityUserId)).to.equal(first);
+    });
+
+    it('leaves a later choice alone when an earlier one fails to revoke the tokens', async () => {
+      const app = await make();
+      await choose(app._id, org, creator, false);
+      const later = o.newId();
+      // The first administrator's revocation fails only after a second one has chosen another account.
+      revoke.onCall(1).callsFake(async () => {
+        account = later;
+        await choose(app._id, org, creator, false);
+        throw new Error('token store down');
+      });
+      account = o.newId();
+
+      expect(await failure(choose(app._id, org, other, true))).to.equal('token store down');
+
+      expect(revoke.callCount).to.equal(3);
+      expect(String((await stored(app._id))?.tokenIdentityUserId)).to.equal(later);
+    });
+
+    it('keeps the account when the application was given client_credentials before the revocation failed', async () => {
+      const app = await make([OAuthGrantType.AUTHORIZATION_CODE]);
+      const grants = [OAuthGrantType.AUTHORIZATION_CODE, OAuthGrantType.CLIENT_CREDENTIALS];
+      revoke.callsFake(async () => {
+        await o.repo.updateOwned(org, creator, app._id, { allowedGrantTypes: grants });
+        throw new Error('token store down');
+      });
+
+      expect(await failure(choose(app._id, org, other, true))).to.equal('token store down');
+
+      expect(String((await stored(app._id))?.tokenIdentityUserId)).to.equal(account);
+    });
+
+    it('does not give client_credentials to an application that lost its account meanwhile', async () => {
+      const app = await make([OAuthGrantType.AUTHORIZATION_CODE]);
+      await choose(app._id, org, creator, false);
+      const used = getOAuthAppRepository();
+      const read = used.findOwned.bind(used);
+      sinon.stub(used, 'findOwned').callsFake(async (...args) => {
+        const found = await read(...args);
+        await o.repo.updateOwned(org, creator, app._id, { tokenIdentityUserId: undefined });
+        return found;
+      });
+
+      const edit = o.inOrg(org, () =>
+        service.updateApp(app._id, org, creator, true, { allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS] }),
+      );
+
+      expect(await failure(edit)).to.contain('changed while you were editing');
+      expect((await stored(app._id))?.allowedGrantTypes).to.deep.equal([OAuthGrantType.AUTHORIZATION_CODE]);
+    });
+
+    it('puts the previous account back on an application that has a new owner', async () => {
+      const app = await make();
+      await choose(app._id, org, creator, false);
+      const first = account;
+      account = o.newId();
+      revoke.callsFake(async () => {
+        await o.repo.transferCreatedBy(org, creator, other);
+        throw new Error('token store down');
+      });
+
+      expect(await failure(choose(app._id, org, other, true))).to.equal('token store down');
+
+      const after = await stored(app._id);
+      expect([String(after?.createdBy), String(after?.tokenIdentityUserId)]).to.deep.equal([other, first]);
+    });
+
+    it('takes the account off again when the revocation fails and the application had none', async () => {
+      const app = await make([OAuthGrantType.AUTHORIZATION_CODE]);
+      revoke.rejects(new Error('token store down'));
+
+      expect(await failure(choose(app._id, org, other, true))).to.equal('token store down');
+
+      expect((await stored(app._id))?.tokenIdentityUserId ?? undefined).to.equal(undefined);
     });
   });
 }

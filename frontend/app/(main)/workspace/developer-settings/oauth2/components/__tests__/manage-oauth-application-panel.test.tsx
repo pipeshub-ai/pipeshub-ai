@@ -159,6 +159,52 @@ describe('ManageOAuthApplicationPanel, an admin and an app of another person wit
   });
 });
 
+describe('ManageOAuthApplicationPanel, an account chosen for an app that is closed before the answer', () => {
+  const manage = text.manageApplication;
+
+  afterEach(() => {
+    cleanup();
+    setOAuthClientTokenIdentity.mockReset();
+    listServiceAccounts.mockReset().mockResolvedValue({ serviceAccounts: [] });
+    useUserStore.setState({ profile: null });
+  });
+
+  it.each([['closed first', true], ['switched straight to it', false]])('changes nothing in the app opened next, %s', async (_name, closes) => {
+    listServiceAccounts.mockResolvedValue({
+      serviceAccounts: [{ id: 's1', fullName: 'Export robot', email: 'robot@example.com', isDisabled: false }],
+    });
+    await openPanelFor(SOMEONE_ELSE);
+    cleanup();
+    const unbound = { ...app(SOMEONE_ELSE), allowedGrantTypes: ['client_credentials'] };
+    getOAuthClient.mockImplementation(async (id: string) =>
+      id === 'a1' ? unbound : { ...unbound, id: 'a2', clientId: 'cid2', name: 'Docs' },
+    );
+    let answer: (client: OAuthClient) => void = () => {};
+    setOAuthClientTokenIdentity.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const onSaved = vi.fn();
+    const panel = (open: boolean, id: string) => (
+      <ManageOAuthApplicationPanel open={open} onOpenChange={() => {}} clientId={id} onSaved={onSaved} />
+    );
+    const view = renderInTheme(panel(true, 'a1'));
+    fireEvent.keyDown(await screen.findByRole('combobox'), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: /Export robot/ }));
+    fireEvent.click(screen.getByRole('button', { name: manage.identityBindAction }));
+    await waitFor(() => expect(setOAuthClientTokenIdentity).toHaveBeenCalledWith('a1', 's1'));
+
+    if (closes) view.rerender(<Theme>{panel(false, 'a1')}</Theme>);
+    view.rerender(<Theme>{panel(true, 'a2')}</Theme>);
+    await screen.findByDisplayValue('Docs');
+    await screen.findByRole('combobox');
+    answer({ ...unbound, tokenIdentityUserId: 's1' });
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+
+    expect(screen.getByRole('combobox')).toBeTruthy();
+    expect(screen.queryByText(manage.identityBoundNote)).toBeNull();
+    // The next app's own choice is free to be made.
+    expect(screen.getByRole('combobox').matches(':disabled')).toBe(false);
+  });
+});
+
 describe('ManageOAuthApplicationPanel, a creator who is not an admin', () => {
   afterEach(() => {
     cleanup();
