@@ -45,14 +45,17 @@ describe('MongoPartRegistry on a standalone server (review of #8109)', () => {
     expect(await run(1)).to.equal(2);
   });
 
-  it('a current holder whose content went missing gets its content back, and its holder is not written', async () => {
+  it('a current holder whose content went missing gets its content back, and its holder is rewritten by revision', async () => {
     const stored = { ...item.holder, contentKey: item.part.contentKey };
     const bulk = sinon.stub(AgentMemoryPartModel, 'bulkWrite').resolves({} as never);
     sinon.stub(AgentMemoryPartModel, 'find').returns(lean([]) as never); // its content row is gone
-    const replace = sinon.stub(AgentMemoryPartHolderModel, 'findOneAndReplace');
+    const replace = sinon.stub(AgentMemoryPartHolderModel, 'findOneAndReplace').returns(lean(stored) as never);
     await new MongoPartRegistry().putHolders('o', [item], [stored]);
-    expect(replace.called, 'the holder, possibly replaced since by a newer registration, is left alone').to.equal(false);
-    expect(bulk.calledOnce).to.equal(true);
+    // The rewrite drops a concurrent repair's claim, so that repair cannot delete the holder whose content came back;
+    // guarded by revision, it never overwrites a newer registration.
+    expect(replace.calledOnce).to.equal(true);
+    expect(replace.firstCall.args[0]).to.deep.include({ contentRev: { $lte: item.holder.contentRev } });
+    expect(bulk.called).to.equal(true);
   });
 
   it('a removal cleans the content the deleted holder names now, not the one it named when read', async () => {

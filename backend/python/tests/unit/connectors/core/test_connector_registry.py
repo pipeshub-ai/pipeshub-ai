@@ -1,6 +1,7 @@
 """Tests for app.connectors.core.registry.connector_registry."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
 
 import pytest
 from fastapi import HTTPException
@@ -15,7 +16,6 @@ from app.connectors.core.registry.connector_registry import (
 )
 from app.models.entities import RecordType
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -25,8 +25,8 @@ def _make_container():
     """Build a minimal mock ConnectorAppContainer."""
     container = MagicMock()
     container.logger.return_value = MagicMock()
-    # No licence key in the config store, which counts as licensed.
-    container.config_service.return_value.get_config = AsyncMock(return_value=None)
+    # A licence is in force.
+    container.config_service.return_value.get_config = AsyncMock(return_value={"allowed": True})
     return container
 
 
@@ -1881,6 +1881,15 @@ class TestCreateConnectorInstanceGivesItAQueueLane:
         data_store.graph_provider = gp
         container.data_store = AsyncMock(return_value=data_store)
         return registry
+
+    @pytest.mark.asyncio
+    async def test_the_id_it_mints_is_a_uuid(self):
+        """Person source keys start with a connector id, and ``~`` is kept for the internal ones (``identity.py``)."""
+        registry = self._created()
+        made = await registry._create_connector_instance(
+            "Gmail", "My Gmail", registry._connectors["Gmail"], "personal", "user-1", "org-1", selected_auth_type="OAUTH",
+        )
+        assert str(UUID(made["_key"])) == made["_key"]
 
     @pytest.mark.asyncio
     async def test_the_new_connector_is_placed_with_its_type_scope_and_org(self) -> None:

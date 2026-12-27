@@ -22,6 +22,19 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
+@pytest.fixture(autouse=True)
+def _no_claim_outlives_its_test() -> Iterator[None]:
+    """A cache lease is a process-wide count (``access._LEASES``): each test starts with none, and one a test never gives back
+    (a test killed at its time limit, say) fails that test instead of every later test on the same worker."""
+    from app.connectors.core.base.content_cache import access as cache_access
+
+    cache_access._LEASES.clear()
+    yield
+    leaked = {path: count for path, count in cache_access._LEASES.items() if count}
+    cache_access._LEASES.clear()
+    assert not leaked, f"a test left cache leases held: {leaked}"
+
+
 def make_mock_connector() -> MagicMock:
     """Build a fully-mocked GitHubTeamsConnector-shaped object.
 

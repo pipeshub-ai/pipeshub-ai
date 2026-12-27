@@ -41,7 +41,7 @@ from app.modules.indexing.record_progress import (
 from app.modules.parse_engine import wiring
 from app.modules.pipeline.leases import run_holding_record_lease
 from app.services.distributed.interface import IDistributedLeaseManager, IRetryTracker
-from app.services.messaging import broker_events, record_budget
+from app.services.messaging import broker_events, dead_letters, record_budget
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging.backpressure import BackpressureEpisode
 from app.services.messaging.config import (
@@ -591,6 +591,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         # refreshed by __refresh_queue_age and read, without blocking, by queue_age().
         # Tasks spawned and not yet admitted at the index gate: (stream, id) -> when the event first queued (ms).
         self._dispatched: dict[tuple[str, str], float] = {}
+        # Of those, the ones sleeping out a retry delay in their task: (stream, id) -> when it ends (epoch seconds).
+        self._dispatched_not_before: dict[tuple[str, str], float] = {}
         self._queue_age_bad_env_warned = False
         self._queue_age_by_lane: dict[str, float] = {}
         self._queue_age_read_at = 0.0
@@ -1262,9 +1264,13 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             except Exception as e:
                 self.logger.warning("Task errored during shutdown: %s", error_text(e))
 
+        # Expected on a planned stop: release() cancels the task and its entry is redelivered. Without a running
+        # loop release() cannot do that and says nothing, so this line is the only sign.
+        loop = self.worker_loop
+        level = logging.INFO if loop is not None and loop.is_running() else logging.WARNING
         for _ in not_done:
-            self.logger.warning("Task timed out during shutdown")
-        self._record_tasks.release(self.worker_loop, not_done, self.logger)
+            self.logger.log(level, "Task timed out during shutdown")
+        self._record_tasks.release(loop, not_done, self.logger)
 
     def _get_active_task_count(self) -> int:
         with self._futures_lock:
@@ -1319,7 +1325,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
         A connector counts as waiting in two cases. Its next buffered record
         could be dispatched now (``can_dispatch`` is the dispatch phase's own
-        check): one whose head is waiting out a retry backoff cannot take a
+        check): one with only records waiting out a retry backoff cannot take a
         slot, so it must not shrink anyone else's share. Or it has a
         dispatched record that has not reached the gate yet (``started`` but
         not ``admitted``, counted by ``SlotShare.plan``): that record holds
@@ -1913,6 +1919,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 return False
             if failure_count >= max_attempts:
                 return await self._abandon_or_leave_pending(
+                    topic,
                     message_id,
                     tracking_id,
                     parsed_message,
@@ -1951,6 +1958,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             if record_id and self._is_record_in_flight(str(record_id)):
                 return False
             return await self._abandon_or_leave_pending(
+                topic,
                 message_id,
                 tracking_id,
                 parsed_message,
@@ -1969,6 +1977,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
     async def _abandon_or_leave_pending(
         self,
+        topic: str,
         message_id: str,
         tracking_id: str,
         parsed_message: StreamMessage | None,
@@ -1988,7 +1997,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         """
         try:
             await self._abandon_message(
-                message_id, tracking_id, parsed_message, reason=reason, attempts=attempts, ack=ack,
+                topic, message_id, tracking_id, parsed_message, reason=reason, attempts=attempts, ack=ack,
             )
         except Exception as e:
             self.logger.error(
@@ -1999,6 +2008,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
     async def _abandon_message(
         self,
+        topic: str,
         message_id: str,
         tracking_id: str,
         parsed_message: StreamMessage | None,
@@ -2016,6 +2026,10 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         to hold, which no recovery sweep revisits, and the log names only a
         stream id that no longer resolves to anything.
 
+        A message about anything but one record's indexing is kept between the two
+        (``dead_letters``); one that cannot be kept is treated as one that could
+        not be acknowledged, and stays pending.
+
         ``ack`` is supplied by the caller because acknowledging is loop-bound:
         the drain loop owns ``self.redis`` directly, while the processing
         wrapper runs on the worker loop and has to bridge back (see
@@ -2030,6 +2044,12 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             user_reason=user_reason,
         )
         try:
+            try:
+                await dead_letters.keep_message(
+                    topic, self.config.group_id, tracking_id, parsed_message, reason=reason, attempts=attempts
+                )
+            except Exception as e:
+                raise RedisAcknowledgementError("message could not be kept") from e
             await ack()
         except Exception as e:
             # Still pending: the next delivery decides again. index.end keeps the record's own exception, so the ack's
@@ -3455,6 +3475,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             key,
             (stream_name, message_id, fields, parsed, time.monotonic()),
             not_before=not_before,
+            order_key=concurrency.work_key(parsed.payload, "") or None,
         )
         if result == EnqueueResult.ACCEPTED:
             self._held_entries.add((stream_name, message_id))
@@ -3547,6 +3568,17 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             raise first_error
         return combined
 
+    def __log_backpressure(self, waiting: str, *, saturated: bool, buffer_full: bool = False) -> None:
+        """Say what stopped the reads, as the Kafka consumer does. With every index permit out nobody has to be waiting,
+        so the waiter counts alone would read as an idle queue."""
+        if saturated:
+            reason = "both index pools saturated (no permit free to start another record)"
+        elif buffer_full:
+            reason = "fair-scheduling buffer full"
+        else:
+            reason = "too many tasks waiting for indexing admission"
+        self.logger.warning("Backpressure engaged: %s; tasks waiting for indexing admission %s", reason, waiting)
+
     async def __read_phase(self) -> None:
         """Read a batch and enqueue each entry into the DRR scheduler."""
         budget = self._dispatch_budget()
@@ -3568,14 +3600,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         if budget.blocked or saturated or scheduler_full:
             self._backpressure_active = True
             if self._backpressure_episode.engaged():
-                self.logger.warning(
-                    "Backpressure engaged: tasks waiting for indexing "
-                    "admission %s (index gates saturated: %s, scheduler "
-                    "buffer full: %s)",
-                    budget.describe(),
-                    saturated,
-                    scheduler_full,
-                )
+                self.__log_backpressure(budget.describe(), saturated=saturated, buffer_full=scheduler_full)
             await self.__wait_for_finish(_BACKPRESSURE_WAIT_SECONDS)
             return
         self._backpressure_active = False
@@ -3927,7 +3952,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         Not started means published and either unread by the group, held in this process's buffer, queued at
         the index gate, or waiting for its record; an event that is running is not counted, and one handed back keeps the time it first
         queued. A lane with none is absent. Over ``INDEXING_QUEUE_AGE_WARN_SECONDS`` (300) it logs one WARNING
-        (``indexing.queue_age_high``) a minute. Never raises.
+        (``indexing.queue_age_high``) a minute; ``oldest_in_retry_delay=yes`` says that event waits for its own next
+        attempt, not for room. Never raises.
         """
         now = time.monotonic()
         if self.redis is None or now - self._queue_age_read_at < _QUEUE_AGE_REFRESH_SECONDS:
@@ -3936,21 +3962,33 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         try:
             wall_ms = time.time() * 1000.0
             ages: dict[str, float] = {}
+            retrying: set[str] = set()  # lanes whose oldest event waits out a retry delay of its own
 
-            def note(lane: str, enqueued_ms: float) -> None:
-                ages[lane] = max(ages.get(lane, 0.0), max(0.0, (wall_ms - enqueued_ms) / 1000.0))
+            def note(lane: str, enqueued_ms: float, not_before: object = None) -> None:
+                age = max(0.0, (wall_ms - enqueued_ms) / 1000.0)
+                if lane in ages and age <= ages[lane]:
+                    return
+                ages[lane] = age
+                if _number(not_before, 0.0) * 1000.0 > wall_ms:
+                    retrying.add(lane)
+                else:
+                    retrying.discard(lane)
 
             scheduler = self._scheduler
             if scheduler is not None and scheduler.pending_count:
                 def look(item: tuple[str, str, dict[str, str], StreamMessage, float]) -> bool:
-                    note(item[0], self._enqueued_ms(item[1], item[3].payload))
+                    note(item[0], self._enqueued_ms(item[1], item[3].payload), item[3].payload.get("_retry_not_before"))
                     return False
 
                 scheduler.purge(look)  # removes nothing: it only visits each buffered entry
             for (stream, message_id), carried in tuple(self._dispatched.items()):
-                note(stream, carried if carried else self._enqueued_ms(message_id, {}))
+                note(
+                    stream, carried if carried else self._enqueued_ms(message_id, {}),
+                    self._dispatched_not_before.get((stream, message_id)),
+                )
             for parked in tuple(self._deferred_entries):  # delivered, not started: parked for want of room in its lane
-                note(parked[0], self._enqueued_ms(parked[1], parked[3].payload if parked[3] is not None else {}))
+                payload = parked[3].payload if parked[3] is not None else {}
+                note(parked[0], self._enqueued_ms(parked[1], payload), payload.get("_retry_not_before"))
             with self._in_flight_lock:  # delivered, not started: waiting for its record (its dispatch tracking ended with the refusal)
                 record_waits = [(stream, wait.enqueued_ms) for (stream, _id), wait in self._record_waits.items() if not wait.running]
             for stream, enqueued_ms in record_waits:
@@ -3964,7 +4002,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     continue
                 last = _text(info.get("last-delivered-id", info.get(b"last-delivered-id")) or "0-0")
                 for entry_id, fields in await self.redis.xrange(stream, min=f"({last}", max="+", count=_QUEUE_AGE_UNREAD_SCAN):
-                    note(stream, self._enqueued_ms(_text(entry_id), _payload_of(fields)))
+                    payload = _payload_of(fields)
+                    note(stream, self._enqueued_ms(_text(entry_id), payload), payload.get("_retry_not_before"))
             self._queue_age_by_lane = ages
         except asyncio.CancelledError:
             raise
@@ -3978,8 +4017,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         if oldest >= threshold and now - self._queue_age_warned_at >= _QUEUE_AGE_WARN_EVERY_SECONDS:
             self._queue_age_warned_at = now
             self.logger.warning(
-                "indexing.queue_age_high | lane=%s oldest_not_started_s=%.0f threshold_s=%.0f heavy_waiters=%d lanes_waiting=%d",
-                lane, oldest, threshold, self._heavy_gate_waiters(), len(ages),
+                "indexing.queue_age_high | lane=%s oldest_not_started_s=%.0f threshold_s=%.0f heavy_waiters=%d lanes_waiting=%d "
+                "oldest_in_retry_delay=%s",
+                lane, oldest, threshold, self._heavy_gate_waiters(), len(ages), "yes" if lane in retrying else "no",
             )
 
     def queue_age(self) -> dict[str, Any]:
@@ -4269,12 +4309,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     if not self.__fifo_admission_open(budget=budget, saturated=saturated):
                         self._backpressure_active = True
                         if self._backpressure_episode.engaged():
-                            self.logger.warning(
-                                "Backpressure engaged: tasks waiting for "
-                                "indexing admission %s (index gates saturated: %s)",
-                                budget.describe(),
-                                saturated,
-                            )
+                            self.__log_backpressure(budget.describe(), saturated=saturated)
                         await self.__wait_for_finish(_BACKPRESSURE_WAIT_SECONDS)
                         continue
                     self._backpressure_active = False
@@ -4397,6 +4432,10 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 )
             except EnvelopeRejected as e:
                 self.logger.error("Envelope rejected for %s on %s: %s", message_id, stream_name, e.describe())
+                # The caller acknowledges what this answers None for. A failure to keep it raises: the entry is read again.
+                await dead_letters.keep_value(
+                    stream_name, self.config.group_id, message_id, value_str, reason="envelope_rejected", attempts=1,
+                )
             except (json.JSONDecodeError, ValidationError, TypeError) as e:
                 # The type only: a ValidationError's text quotes the payload's values. The cause names nesting or a
                 # too-long number behind a JSONDecodeError (decode_json).
@@ -4451,6 +4490,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             )
             self._heavy_free_dirty = True  # a task queued at the gate: one permit fewer to offer
             self._dispatched[(stream_name, message_id)] = self._enqueued_ms(message_id, parsed_message.payload if parsed_message else {})
+            not_before = self.__retry_not_before(parsed_message) if parsed_message is not None else None
+            if not_before is not None:
+                self._dispatched_not_before[(stream_name, message_id)] = not_before
             processing_coro = self._process_message_wrapper(
                 stream_name,
                 message_id,
@@ -4464,6 +4506,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             )
         except BaseException:
             self._dispatched.pop((stream_name, message_id), None)
+            self._dispatched_not_before.pop((stream_name, message_id), None)
             if processing_coro is not None:
                 processing_coro.close()
             self._unmark_in_flight(message_id, stream_name)
@@ -4478,6 +4521,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         def on_future_done(f: Future[bool]) -> None:
             self._heavy_free_dirty = True  # a permit is back
             self._dispatched.pop((stream_name, message_id), None)
+            self._dispatched_not_before.pop((stream_name, message_id), None)
             self._unmark_in_flight(message_id, stream_name)
             if slot_share is not None:
                 slot_share.finished((stream_name, message_id))
@@ -4946,6 +4990,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             await release_own_record_lease()
             try:
                 await self._abandon_message(
+                    stream_name,
                     message_id,
                     stable_message_id,
                     parsed_message,
@@ -4985,6 +5030,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 waiter_token.admit()
             self._heavy_free_dirty = True  # the permit is taken
             self._dispatched.pop((stream_name, message_id), None)  # running now, no longer waiting to start
+            self._dispatched_not_before.pop((stream_name, message_id), None)
 
             if self.concurrency_manager is not None:
                 # Taken only once the local permit is held: stale-record
@@ -5340,13 +5386,15 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     # A clean run that found a dependency down, not a crash loop: its
                     # growing delay bounds how often it returns while the outage lasts.
                     if not e.keeps_delivery_count:
-                        await concurrency.clear_delivery_count(self, stable_message_id)
+                        with timing.cancel_noted():
+                            await concurrency.clear_delivery_count(self, stable_message_id)
                 else:
                     # Each re-queue is a fresh stream entry with a failure count of
                     # zero; only this counter stops it coming back for ever.
-                    cycles, backstop_tripped = await concurrency.record_delivery(
-                        self, stable_message_id
-                    )
+                    with timing.cancel_noted():
+                        cycles, backstop_tripped = await concurrency.record_delivery(
+                            self, stable_message_id
+                        )
                     if backstop_tripped:
                         timing.note(reason="backstop")
                         await give_up(
@@ -5356,12 +5404,13 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                         )
                         return False
                 try:
-                    await self._requeue_message(
-                        stream_name, parsed_message, stable_message_id, retry_count=0, delay_s=e.delay_s,
-                        **concurrency.first_admission_kwargs(e), drop_outage=parse_returned,
-                    )
-                    await self._ack_message(stream_name, message_id)
-                    acked = True
+                    with timing.cancel_noted():
+                        await self._requeue_message(
+                            stream_name, parsed_message, stable_message_id, retry_count=0, delay_s=e.delay_s,
+                            **concurrency.first_admission_kwargs(e), drop_outage=parse_returned,
+                        )
+                        await self._ack_message(stream_name, message_id)
+                        acked = True
                 except Exception as requeue_error:
                     # Stays in the PEL.
                     step = _requeue_step(requeue_error)
@@ -5404,6 +5453,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 # raised before it ever ran (a malformed envelope, a missing
                 # orgId) leaves no trace at all otherwise.
                 await self._abandon_message(
+                    stream_name,
                     message_id,
                     stable_message_id,
                     parsed_message,
@@ -5427,6 +5477,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     timing.note(reason="attempts_exhausted", attempt=failure_count)
                     await release_own_record_lease()
                     await self._abandon_message(
+                        stream_name,
                         message_id,
                         stable_message_id,
                         parsed_message,

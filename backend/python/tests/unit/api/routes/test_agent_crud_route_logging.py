@@ -451,6 +451,8 @@ def test_a_rollback_that_fails_after_a_failed_save_is_its_own_line(graph: InMemo
 
 
 def test_a_cleanup_that_fails_after_a_failed_save_is_its_own_line(graph: InMemoryGraph, caplog) -> None:
+    # Only a store whose rollback undoes nothing leaves something to clean up.
+    graph.rollback_undoes_writes = graph.honours_explicit = False
     _tools_fail(graph)
     graph.fail("delete_nodes", ConnectionError(SENTINEL))
 
@@ -504,6 +506,7 @@ def test_a_service_agents_credentials_that_cannot_be_removed_leave_the_delete_do
 
 def test_a_knowledge_limit_that_cannot_be_sized_does_not_block_the_create(graph: InMemoryGraph, caplog) -> None:
     graph.add_apps("c1")
+    graph.let_open("alice", "r1")
     graph.get_selection_nodes = AsyncMock(side_effect=ConnectionError(SENTINEL))
 
     response = _client(graph).post(f"{BASE}/create", headers=as_user("alice"), json={

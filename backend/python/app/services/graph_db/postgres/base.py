@@ -13,6 +13,7 @@ from app.core.db.errors import DbTimeout, FailedTransaction, LockTimeout
 from app.core.db.uow import QUERY_LOG_SKIP
 from app.core.org_context import current_or_system, current_org_id, spawn_in_request
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
+from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
 from app.services.graph_db.common.grant_locks import lock_targets
 from app.utils.db_query_log import CALLER_FRAME, caller_origin
 
@@ -23,7 +24,7 @@ if TYPE_CHECKING:
     from app.core.db import KernelDB, Tx
     from app.core.org_context import OrgContext
 
-_HIER = ("PARENT_CHILD", "ATTACHMENT")
+_HIER = CONTAINMENT_RELATIONS
 _IN_FAILED_TRANSACTION = "25P02"      # a statement sent after an earlier one aborted the transaction
 _VALIDATOR = NodeSchemaValidator()
 # The bound of the vetted lookups of graph_0007 and graph_0008 (value mentions: one more): a read that returns that many rows may be partial, and the caller reads with its own statement.
@@ -266,6 +267,10 @@ class _Rollback(Exception):
 
 
 class PgBase:
+    # Every graph write is checked with this. A provider whose build adds node fields (an App's access settings) names the
+    # validator of its own registry here, as the Neo4j provider's ``validator``; the shared check would refuse those fields.
+    _validator: NodeSchemaValidator = _VALIDATOR
+
     def __init__(self, logger: Logger, db: KernelDB, config_service: Any = None) -> None:  # noqa: ANN401
         self.logger, self._db = logger, db
         from app.services.graph_db.postgres.kg.flush import install as install_kg
@@ -299,7 +304,7 @@ class PgBase:
             merged[key] = {**merged.get(key, {}), **d}
         lacking = {}
         for key, d in merged.items():
-            if missing := _VALIDATOR.validate_node_upsert(collection, d):
+            if missing := self._validator.validate_node_upsert(collection, d):
                 if not isinstance(key, str):
                     raise SchemaValidationError(collection, f"a document without an id lacks required fields {missing}")
                 lacking[key] = missing
@@ -422,6 +427,11 @@ def _field(name: str) -> str:
     return "id" if name == "_key" else name
 
 
+def _expected(expected: dict) -> dict:
+    """What a conditional write compares, by its stored field names."""
+    return {_field(name): value for name, value in expected.items()}
+
+
 def _match(filters: dict | None, in_filters: dict | None, first: int, n: str = "n") -> tuple[str, list]:
     """Equality and membership predicates on ``{n}.doc`` as SQL using parameters ``$first``... and their values."""
     sql, args = "", []
@@ -494,8 +504,8 @@ def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] |
     f = filters or {}
     if not 0 < len(f) <= 32 or not all(0 < len(k) <= 200 for k in f):
         return None
-    rec, conn, name, path, group, key, parent = (f.get(k) if isinstance(f.get(k), str) else "" for k in (
-        "recordId", "connectorId", "nameFolded", "filePath", "recordGroupId", "repoKey", "parentExternalGroupId"))
+    rec, conn, name, path, group, key, parent, thread = (f.get(k) if isinstance(f.get(k), str) else "" for k in (
+        "recordId", "connectorId", "nameFolded", "filePath", "recordGroupId", "repoKey", "parentExternalGroupId", "threadId"))
     if collection == "blocks" and 0 < len(rec) <= 200:
         return "blocks_by_record", (rec,)
     if collection == "blocks" and 0 < len(conn) <= 200 and 0 < len(name) <= 1000:
@@ -508,6 +518,8 @@ def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] |
         return "record_groups_by_repo_key", (key,)
     if collection == "recordGroups" and 0 < len(conn) <= 200 and 0 < len(parent) <= 1000:
         return "record_groups_by_parent", (conn, parent)
+    if collection == "mails" and 0 < len(thread) <= 1000:       # graph_0052
+        return "mails_by_thread", (thread,)
     return None
 
 

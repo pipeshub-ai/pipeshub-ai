@@ -49,6 +49,7 @@ import psycopg
 from sqlalchemy import Connection, create_engine
 from sqlalchemy.exc import InterfaceError, OperationalError
 
+from db import tls
 from db.lib import fold, kg_stats, partitions, placement, upkeep
 from db.migrate import (
     EXIT_CONFIG,
@@ -92,6 +93,7 @@ def _jobs_url() -> str:
     raw = os.environ.get("PG_JOBS_URL", "").replace("postgresql+psycopg://", "postgresql://")
     if not raw:
         raise RunnerError(EXIT_CONFIG, "PG_JOBS_URL is not set (the jobs role, direct address)")
+    tls.note_plaintext("PG_JOBS_URL", raw)
     return raw
 
 

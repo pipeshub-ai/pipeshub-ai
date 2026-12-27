@@ -64,6 +64,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
+from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts
 from app.connectors.sources.atlassian.core.apps import ConfluenceDataCenterApp
 from app.connectors.sources.atlassian.core.confluence_access import (
     ChildrenUnreadable,
@@ -590,7 +591,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         # unreconciled (metadata + permissions only; they remain non-indexed stubs).
         await self._sweep_placeholder_records(org_id)
 
-        self.logger.info("✅ Confluence sync completed successfully")
+        log_sync_finished(self.logger, "✅ Confluence")
 
     # Bound the per-level source fanout; Confluence is rate-limited.
     _PLACEHOLDER_SWEEP_CONCURRENCY = 5
@@ -704,6 +705,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     )
                     # A run that linked nobody for a transient reason must not unlink everyone.
                     self._sync_read_incomplete = True
+                    note_unread_parts()
                     return
                 # /rest/api/user/list returns "Disabled users" too, and its Person entries carry no documented status
                 # (https://developer.atlassian.com/server/confluence/rest/v1110/api-group-user/). Data Center allows
@@ -724,6 +726,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     if can_use is None:
                         # Neither link a user it can't check nor drop one it can't prove lost "Can use".
                         self._sync_read_incomplete = True
+                        note_unread_parts()
                         return
             # Pagination variables
             batch_size = 200 if USE_DATA_CENTER_APIS else 100
@@ -917,6 +920,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             # ids, the stand-in the connector's creator is linked with. The 9.3-10.0 docs list no fields for an entry:
             # one without a key could be a linked user, so then nobody is withdrawn rather than everyone the list
             # seems to leave out.
+            if not read_complete:
+                note_unread_parts()
             withdraws = (active_list or can_use is not None) and read_complete and listed and not keyless
             if withdraws and not self._authenticated_source_user_id:
                 # Without this run's account its exemption below can't hold, and the list may leave it out (a reindex,
@@ -1102,6 +1107,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             self.logger.info(f"✅ Space sync complete. Spaces: {total_spaces_synced}, Permissions: {total_permissions_synced}")
             if not self._space_listing_complete:
                 self._sync_read_incomplete = True
+                note_unread_parts()
 
             return record_groups
 
@@ -1694,6 +1700,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         repeated by the next sync. An item that failed to save holds it too, for
         at most ``MAX_FAILED_PAGE_ATTEMPTS`` syncs before it is given up on.
         """
+        self.progress.set_units("space", 0, len(spaces))
         for space in spaces:
             self.logger.info(f"Syncing space: {space.name} ({space.short_name})")
             for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
@@ -1707,6 +1714,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 if not listing.complete or not listing.full:
                     self._sync_read_incomplete = True
                 if not listing.complete:
+                    note_unread_parts()
                     continue
                 content_type = "page" if record_type == RecordType.CONFLUENCE_PAGE else "blogpost"
                 if not settled:
@@ -1719,6 +1727,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     dict(listing.given_up or {}), content_type, space.short_name,
                     synced_any=listing.synced_any, hold=not settled,
                 )
+            self.progress.advance_units("space")
 
     async def _sync_content_by_ids(self, space: RecordGroup, record_type: RecordType, ids: list[str]) -> bool:
         result = await self._sync_content(space.short_name, record_type, defer_checkpoint=True, only_ids=ids)

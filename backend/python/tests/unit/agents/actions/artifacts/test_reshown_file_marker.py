@@ -60,7 +60,7 @@ def _metadata(version: int = 2) -> SimpleNamespace:
 def _registry(*, authorize: AsyncMock, document: AsyncMock | None = None) -> ArtifactRegistryService:
     """The real registry, its access check and graph read stubbed."""
     service = ArtifactRegistryService.__new__(ArtifactRegistryService)
-    service._access = SimpleNamespace(authorize_version=authorize, opens_every_version=AsyncMock(return_value=False))
+    service._access = SimpleNamespace(authorize_version=authorize)
     service._graph_provider = SimpleNamespace(get_document=document or AsyncMock(return_value=dict(DOC)))
     service._blob_store = SimpleNamespace(get_record_stream_url=AsyncMock(return_value="/stream/art-report"))
     return service

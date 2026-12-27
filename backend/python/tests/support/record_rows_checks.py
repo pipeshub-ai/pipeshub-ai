@@ -45,9 +45,11 @@ def oracle_docs(graph: RowsGraph, user: str, body: dict[str, Any]) -> dict[str, 
 def oracle_docs_in(graph: dict[str, Any], user_key: str, org_id: str, body: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """``oracle_docs`` over a compiled graph (as a store holds it)."""
     filters = body.get("filters") or {}
-    # unscoped reads every app of the org: a record in no app of the org (an upload filed nowhere) is never a row
-    scope = frozenset(filters.get("apps") or ()) or frozenset(
-        n["id"] for n in graph["nodes"] if n["kind"] == "App" and n["props"].get("orgId") == org_id)
+    # unscoped reads every app of the org: a record in no app of the org (an upload filed nowhere) is never a row. Nor is a record of an
+    # asked app the world does not hold (the ArangoDB schema refuses an app whose access limit it does not know, ``layers.arango_graph``)
+    apps = {n["id"]: n["props"].get("orgId") for n in graph["nodes"] if n["kind"] == "App"}
+    asked = filters.get("apps")
+    scope = frozenset(a for a in asked if a in apps) if asked else frozenset(a for a, org in apps.items() if org == org_id)
     docs = expected(graph, user_key, org_id, scope=scope)
     mimes, after = filters.get("mimeTypes"), filters.get("updatedAfterMs")
     return {v: d for v, d in docs.items()
@@ -61,10 +63,14 @@ def expected_rows(graph: dict[str, Any], docs: dict[str, dict[str, Any]], body: 
     """The rows ``body`` must answer over ``docs``, every page joined, written from the contract rather than the engine:
     the asked columns plus ``recordId``, in the asked order (no value last, record id ascending on ties)."""
     apps = {n["id"]: n["props"].get("name") for n in graph["nodes"] if n["kind"] == "App"}
+    types = {n["id"]: n["props"].get("type") for n in graph["nodes"] if n["kind"] == "App"}
 
     def value(d: dict[str, Any], column: str) -> Any:  # noqa: ANN401
         if column == "connector":
             return {"id": d["connectorId"], "name": apps.get(d["connectorId"])} if d.get("connectorId") else None
+        if column == "webUrl":  # the source's link only when the record's app is of the source the record names, and that source keeps links
+            keeps = d["connectorName"] == types.get(d.get("connectorId")) == "DRIVE"
+            return d["webUrl"] if keeps else f"/record/{d['_key']}"
         if column == "updatedAt":
             return d.get("sourceLastModifiedTimestamp") or d.get("updatedAtTimestamp")
         if column == "createdAt":

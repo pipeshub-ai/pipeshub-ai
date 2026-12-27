@@ -4,6 +4,7 @@ points Node at it only then, and starts nothing for it at 0."""
 import pathlib
 import subprocess
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -11,8 +12,12 @@ SCRIPT = pathlib.Path(__file__).resolve().parents[5] / "deployment" / "process_m
 
 
 def _run(tmp_path: pathlib.Path, count: str, env: dict[str, str] | None = None, *, kh_read_exits: bool = False,
-         connector_healthy: bool = True, seconds: float = 5) -> tuple[int, list[str], str]:
-    """Run the real script against stub python/node/curl; return (exit code, events in order, log)."""
+         connector_healthy: bool = True, seconds: float = 5,
+         until: Callable[[list[str], str], bool] | None = None) -> tuple[int, list[str], str]:
+    """Run the real script against stub python/node/curl; return (exit code, events in order, log).
+
+    With ``until``, the run ends as soon as it holds for (events, log) or the script exits, and ``seconds`` is only the
+    bound: a slow machine waits longer instead of failing, and a fast one does not sample before startup is done."""
     app = tmp_path / "app"
     (app / "python").mkdir(parents=True)
     (app / "backend").mkdir()
@@ -45,7 +50,15 @@ def _run(tmp_path: pathlib.Path, count: str, env: dict[str, str] | None = None, 
                  **(env or {})},
             stdout=sink, stderr=subprocess.STDOUT, text=True,
         )
-        time.sleep(seconds)
+        if until is None:
+            time.sleep(seconds)
+        else:
+            deadline = time.monotonic() + seconds
+            while proc.poll() is None and time.monotonic() < deadline:
+                seen = events.read_text().splitlines() if events.exists() else []
+                if until(seen, log.read_text()):
+                    break
+                time.sleep(0.05)
         code = proc.poll()
         if code is None:
             proc.terminate()  # the script's own trap stops its children
@@ -71,7 +84,8 @@ def test_workers_start_after_the_connector_is_healthy_and_node_is_pointed_at_the
     code, lines, out = _run(tmp_path, "2")
     assert code == -1, out
     assert _kh_read_starts(lines) == ["2|kh_read|||6"]
-    assert lines[0] == "start node KH_READ_BACKEND=http://localhost:8089"
+    # Not necessarily the first line: node is started in the background, beside the health checks that log theirs.
+    assert "start node KH_READ_BACKEND=http://localhost:8089" in lines
     connector_healthy = next(i for i, ln in enumerate(lines) if ln.startswith("healthy") and "8088/health" in ln)
     kh_read = next(i for i, ln in enumerate(lines) if ln.startswith("start kh_read"))
     assert kh_read > connector_healthy

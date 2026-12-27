@@ -124,6 +124,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     MailThreadRef,
     OutlookFolderInventoryMixin,
     cap_attachment_indexing,
+    cap_mailbox_calls,
     close_graph_client,
     graph_stream_error,
     iter_graph_stream,
@@ -440,6 +441,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     mode=GraphMode.APP,
                     resilience=self.resilience,
                 ))
+                cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
             except ValueError as e:
                 # azure-identity rejects a malformed tenant id or an empty secret before any request.
                 raise ConnectorInitError(
@@ -487,6 +489,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             mode=GraphMode.APP,
             resilience=self.resilience,
         ))
+        cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
         self.external_outlook_client = OutlookCalendarContactsDataSource(self.external_client)
         self.external_users_client = UsersGroupsDataSource(self.external_client)
 
@@ -632,6 +635,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # full_sync_coverage.
             self._full_sync_incomplete = False
             self._skipped = {"mailboxes": 0, "shared mailboxes": 0, "folders": 0, "groups": 0, "mails": 0}
+            self._changes_to_retry = 0
 
             # Recover from an idle-closed HTTP transport before the first Graph call.
             await self._reinitialize_client_if_needed()
@@ -672,7 +676,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             if users_to_sync and self._skipped["mailboxes"] == len(users_to_sync):
                 raise Exception(f"All {len(users_to_sync)} mailboxes failed to sync")
 
-            self.logger.info("Outlook sync completed successfully")
+            self._log_sync_end("Outlook")
             await notify_sync_outcome(self, None, self._skipped)
 
         except Exception as e:
@@ -1872,6 +1876,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
     async def _process_users(self, org_id: str, users: list[AppUser]) -> AsyncGenerator[str, None]:
         """Process users sequentially."""
+        self.progress.set_units("mailbox", 0, len(users))
         for i, user in enumerate(users):
             self.logger.debug(f"Processing user {i+1}/{len(users)}: {user.email}")
             try:
@@ -1886,6 +1891,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 self._full_sync_incomplete = True
                 self._skipped["mailboxes"] += 1
                 yield f"User {i+1}/{len(users)}: Failed - {str(e)}"
+            self.progress.advance_units("mailbox")
 
     def _keeps_stored_access(self) -> bool:
         """Whether mailboxes keep their stored grants this run: Exchange can be read, but the user listing may be
@@ -2742,7 +2748,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     received_before_dt = datetime.strptime(received_before_iso, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
                     self.logger.debug(f"Will apply received date filter (client-side): receivedDateTime before {received_before_iso}")
 
-            def fetch_page(url: str | None) -> Awaitable[object]:
+            def fetch_page(url: str | None, headers: dict[str, str] | None = None) -> Awaitable[object]:
                 return self.external_outlook_client.users_user_mail_folders_mail_folder_messages_delta(
                     user_id=user_id,
                     mailFolder_id=folder_id,
@@ -2751,9 +2757,12 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     filter=filter_string,
                     select=OutlookAPIFields.MESSAGE_SELECT_FIELDS,
                     expand=list(source_metadata().mail_expand()) or None,
+                    headers=headers,
                 )
 
-            async for page_messages, new_delta_link, full_read in read_delta_pages(fetch_page, delta_link, folder_id, self.logger):
+            async for page_messages, new_delta_link, full_read in read_delta_pages(
+                fetch_page, delta_link, folder_id, self.logger, shared_mailbox=user_id in self._shared_mailbox_ids,
+            ):
                 messages = page_messages
                 # Apply client-side filtering for IS_BEFORE if needed
                 if received_before_dt is not None and messages:
@@ -2825,10 +2834,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             email_update = await self._process_single_email_with_folder(
                 org_id, user.email, message, folder_id, folder_name, metadata_read=metadata_read
             )
-            if email_update and not email_update.is_new and not email_update.is_updated and not self._full_sync_running():
-                # Same content, same folder (a read or flag change): nothing to write and no
-                # attachment listing. A full sync still writes it, so it counts as seen.
-                email_update = None
+            if email_update and await self._nothing_to_write(email_update):
+                email_update = None  # and no attachment listing
             if email_update:
                 updates.append(email_update)
 
@@ -2900,6 +2907,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     metadata_changed = True
                     is_updated = True
                     self.logger.debug(f"Email {message_id} moved from folder {existing_folder_id} to {current_folder_id}")
+
+                if message.web_link and message.web_link != existing_record.weburl:  # one that could not be read before
+                    metadata_changed = True
+                    is_updated = True
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
 
@@ -3038,9 +3049,6 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
         attachment_record_id = existing_record.id if existing_record else str(uuid.uuid4())
         revision = attachment.last_modified_date_time.isoformat() if attachment.last_modified_date_time else None
-
-        if not parent_weburl:
-            self.logger.warning(f"No parent weburl found for attachment id {attachment_id}, file name {file_name}, with parent message id {message_id}")
 
         attachment_record = FileRecord(
             id=attachment_record_id,
@@ -4306,6 +4314,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             if not message:
                 self.logger.warning(f"Email {message_id} not found at source, may have been deleted")
                 return None
+            message.web_link = record.weburl  # as the sync linked it (_use_regular_links)
 
             folder_id = record.external_record_group_id or ""
             folder_name = OutlookDefaults.UNKNOWN_FOLDER_LABEL
@@ -4344,6 +4353,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             if not message:
                 self.logger.warning(f"Parent message {parent_message_id} not found at source")
                 return None
+            message.web_link = record.weburl  # as the sync linked it (_use_regular_links)
 
             # attachments are Pydantic Attachment objects from _get_message_attachments_external
             attachments = await self._get_message_attachments_external(user_id, parent_message_id)

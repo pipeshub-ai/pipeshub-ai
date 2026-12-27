@@ -44,6 +44,7 @@ class TestSettings:
             monkeypatch.delenv(name, raising=False)
         settings = PromptCacheSettings.from_env()
         assert settings == PromptCacheSettings()
+        assert settings.openai_retention is None
         assert settings.breakpoint == {"type": "ephemeral"}
 
     @pytest.mark.parametrize(("env", "expected"), [

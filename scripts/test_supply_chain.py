@@ -16,6 +16,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -254,6 +255,23 @@ class TestSecSc07HashedPythonLocks(SupplyChainCase):
             line = next(line for line in text.splitlines() if target in line)
             self.assertIn("--require-hashes", line)
         self.assertIn("--no-deps", text)
+
+    def test_sec_sc_07_install_sh_gets_uv_from_its_hashed_entry_and_refuses_what_it_cannot_honour(self) -> None:
+        script = REAL_REPO / "backend/python/requirements/install.sh"
+        text = script.read_text(encoding="utf-8")
+        line = next(line for line in text.splitlines() if '"$uv_dir/uv.lock"' in line and "pip_install" in line)
+        self.assertIn("--require-hashes", line)
+        self.assertIn("--no-config --no-deps", text)
+        entry = re.search(r"^uv==.*\\\n(?:    --hash=sha256:[0-9a-f]{64}(?: \\)?\n)+",
+                          (REAL_REPO / "backend/python/requirements/tools.lock").read_text(encoding="utf-8"), re.M)
+        self.assertIsNotNone(entry, "tools.lock has no hashed uv entry for install.sh to install")
+        fake = Path(self._tmp.name) / "python"
+        fake.write_text("#!/bin/sh\nexit 0\n")
+        fake.chmod(0o755)
+        for how, args in (("conda", []), ("uv", ["--", "--dry-run"])):
+            r = subprocess.run(["sh", str(script), "dev", *args], capture_output=True, text=True, check=False,
+                               env={**os.environ, "PYTHON": str(fake), "INSTALL_WITH": how})
+            self.assertEqual(r.returncode, 2, r.stderr)
 
     def test_sec_sc_07_git_requirements_are_split_out_of_the_resolver_output(self) -> None:
         body, vcs = sc._split_vcs(
@@ -1726,7 +1744,8 @@ class TestThisRepository(unittest.TestCase):
 
     def test_every_image_copies_npm_from_a_stage_that_replaced_its_bundled_tar(self) -> None:
         # CVE-2026-140242: npm's bundled tar is swapped in the node-runtime stage, so each image that copies npm
-        # from it (and the root Dockerfile, which copies npm again over the base) gets the fixed copy.
+        # from it (and the root Dockerfile, which copies npm again over the base) gets the fixed copy, and the stage
+        # proves npm still packs and installs with it.
         copy = "COPY --from=node-runtime /usr/local/lib/node_modules/npm "
         dockerfiles = [p for p in sc._walk(REAL_REPO, pattern=re.compile(r"^Dockerfile"), skip_top=("docs",))
                        if copy in p.read_text(encoding="utf-8")]
@@ -1735,14 +1754,20 @@ class TestThisRepository(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             stage = re.search(r"^FROM [^\n]* AS node-runtime\n(.*?)(?=^FROM )", text, re.M | re.S)
             self.assertIsNotNone(stage, path)
-            self.assertIn("npm pack --silent tar@7.5.24", stage.group(1), path)
-            self.assertIn("node_modules/npm/node_modules/tar", stage.group(1), path)
+            # Instructions only: the commands must run, not appear in a comment.
+            run = "\n".join(line for line in stage.group(1).splitlines() if not line.lstrip().startswith("#"))
+            self.assertIn("npm pack --silent tar@7.5.24", run, path)
+            self.assertIn("node_modules/npm/node_modules/tar", run, path)
+            self.assertIn("npm ci --ignore-scripts --offline", run, path)
 
     def test_sec_sc_07_the_runtime_lock_keeps_the_existing_pins(self) -> None:
         locks, _ = sc.load_locks(REAL_REPO)
         runtime = {(e.key, e.version) for e in locks["runtime"].entries}
         # WP-106: main's opik 2.2.119 caps litellm below 1.106 and main moved torch to 2.13.0 (#4868, #4889).
+        # litellm 1.105.x declares filelock<4.0 and filelock is only fixed from 4.3.0: the one [tool.uv] override (below)
+        # keeps both.
         self.assertIn(("litellm", "1.105.7"), runtime)
+        self.assertIn(("filelock", "4.3.0"), runtime)
         self.assertIn(("torch", "2.13.0+cpu"), runtime)
         # R15-SC-4: round 14's direct pin (WP-66's tokenizer) is the version the lock installs.
         self.assertIn(("tiktoken", "0.14.0"), runtime)
@@ -1751,6 +1776,16 @@ class TestThisRepository(unittest.TestCase):
         self.assertGreaterEqual(tuple(map(int, versions["oauthlib"].split("."))), (4, 0, 1))
         self.assertGreaterEqual(tuple(map(int, versions["pyasn1"].split("."))), (0, 6, 5))
         self.assertFalse([k for k, _ in runtime if k.startswith("nvidia-")], "no CUDA libraries in the lock")
+
+    def test_sec_sc_07_filelock_is_the_only_override(self) -> None:
+        # An override drops a dependency's own requirement on that package, so the list stays this one documented
+        # entry: litellm 1.104 to 1.105.x declare filelock<4.0, every filelock advisory is fixed only in 4.3.0, and
+        # litellm's FileLock(path, timeout=..., mode=...) and Timeout calls work unchanged on 4.x. integration-tests
+        # installs the backend and uv applies only the root project's overrides, so it carries the same one.
+        for rel in ("backend/python/pyproject.toml", "integration-tests/pyproject.toml"):
+            with self.subTest(rel):
+                manifest = tomllib.loads((REAL_REPO / rel).read_text(encoding="utf-8"))
+                self.assertEqual(manifest["tool"]["uv"].get("override-dependencies"), ["filelock>=4.3.0"])
 
 
 if __name__ == "__main__":

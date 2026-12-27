@@ -1423,7 +1423,7 @@
   ],
   "closures": {
    "verdict": "visible",
-   "basis": "label"
+   "basis": "asker"
   },
   "walk": {
    "verdict": "unchecked",

@@ -134,8 +134,8 @@ def _plain_if_empty(conn: Connection, table: str, plain: str) -> bool:
 LOCK_WAIT = "1s"
 
 
-# Set by db.migrate around its online steps: a function (conn, step) that retries ``step``'s lock timeouts to the run's deadline instead
-# of ``attempts`` times, and names who held the lock.
+# Set by db.migrate around its online steps: a function (conn, step) that retries ``step``'s lock timeouts (and lost deadlocks) to the
+# run's deadline instead of ``attempts`` times, and names who held the lock.
 LOCK_RETRY: contextvars.ContextVar[Callable | None] = contextvars.ContextVar("ddl_lock_retry", default=None)
 
 

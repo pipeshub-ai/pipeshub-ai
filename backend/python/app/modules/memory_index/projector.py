@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from app.modules.memory_index.items import MemoryItem, PartitionKey
     from app.modules.memory_index.watermarks import ProjectionWatermarks
     from app.services.vector_db.collection_epoch import Fence
+    from app.services.vector_db.models import SparseVector
 
 DEFAULT_RECONCILE_PERIOD_SECONDS = 86400.0  # design 10.1 N3: daily by default, configurable
 _LIST_PAGE = 1000
@@ -44,6 +45,15 @@ class MemoryEmbedder(Protocol):
     dimension: int
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
+
+    # A search's question, embedded as a query: a local embedding server encodes it ahead of indexing batches.
+    async def embed_query(self, text: str) -> list[float]: ...
+
+
+class SparseMemoryEmbedder(Protocol):
+    async def embed_documents(self, texts: list[str]) -> list[SparseVector]: ...
+
+    async def embed_query(self, text: str) -> SparseVector: ...
 
 
 @dataclass(frozen=True)
@@ -78,6 +88,7 @@ class MemoryProjector:
         *,
         period_seconds: float = DEFAULT_RECONCILE_PERIOD_SECONDS,
         clock: Callable[[], float] = time.time,
+        sparse: SparseMemoryEmbedder | None = None,
     ) -> None:
         self._index = index
         self._authority = authority
@@ -86,15 +97,24 @@ class MemoryProjector:
         self._logger = logger
         self._period = period_seconds
         self._clock = clock
+        self._sparse = sparse if getattr(index, "keeps_sparse", False) else None
 
     # -- one wake-up -----------------------------------------------------------------------------------------
 
     async def catch_up(self, org_id: str, partition: PartitionKey) -> PassResult:
-        """Bring one partition up to the authority's current ``seq``: the changes since its watermark, or a full pass."""
+        """Bring one partition up to the authority's current ``seq``: the changes since its watermark, or a full pass.
+
+        A wake-up is a hint (unsigned while ENVELOPE_SIGN is off): a partition without a watermark that the authority never
+        marked (``seq`` 0) gets no pass and no state, so a forged key cannot make one. Node marks a partition before it sends
+        its first wake-up. Points held under such a key are the round's sweep's."""
+        mark = await self._watermarks.get(self._index.collection, org_id, partition)
+        if mark is None:
+            first = await self._authority.changes_since(org_id, partition, 0)
+            if first is not None and first.seq == 0:
+                return PassResult(complete=True)
         await self._index.ensure(org_id, self._embedder.dimension, self._embedder.model)
         fence = await self._index.fence()
         generation = await self._index.generation(org_id)
-        mark = await self._watermarks.get(self._index.collection, org_id, partition)
         if mark is None or mark.epoch != fence.token or mark.generation != generation:
             return await self.reconcile(org_id, partition)
         feed = await self._authority.changes_since(org_id, partition, mark.seq)
@@ -143,8 +163,10 @@ class MemoryProjector:
         written: dict[str, MemoryItem] = {}
         for start in range(0, len(items), _EMBED_BATCH):
             batch = items[start:start + _EMBED_BATCH]
-            vectors = await self._embedder.embed([item.canonical_line[a:b] for item in batch for a, b in item.point_spans()])
-            await self._index.upsert(org_id, batch, vectors, fence, self._embedder.model, generation)
+            texts = [item.canonical_line[a:b] for item in batch for a, b in item.point_spans()]
+            vectors = await self._embedder.embed(texts)
+            sparse = await self._sparse.embed_documents(texts) if self._sparse is not None else None
+            await self._index.upsert(org_id, batch, vectors, fence, self._embedder.model, generation, sparse)
             written.update((item.item_id, item) for item in batch)
         return written
 

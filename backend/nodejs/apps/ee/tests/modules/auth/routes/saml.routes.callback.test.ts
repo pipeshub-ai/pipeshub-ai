@@ -213,9 +213,10 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
     user: Record<string, unknown> = { email: 'ada@orga.com', orgId: ORG },
     session: Record<string, unknown> = {},
     samlIdp?: Record<string, unknown>,
+    record: Record<string, unknown> = {},
   ) {
     const orgId = user.orgId ?? ORG;
-    startedHere('_req', { orgId });
+    startedHere('_req', { orgId, ...record });
     sessionService.getSession.resolves({
       token: 'sess',
       orgId,
@@ -381,6 +382,39 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
       expect(cookie).to.equal(undefined);
     });
 
+    it('is refused when the assertion names another address than the one it was started for, and issues nothing', async () => {
+      const { redirect, token } = await startedCallback(undefined, { email: 'mallory@orga.com' });
+      expect(redirect).to.equal('http://frontend/login?saml_error=account_changed');
+      expect(token).to.equal(null);
+      expect(sessionService.completeAuthentication.called).to.equal(false);
+      expect(jitService.provisionUser.called).to.equal(false);
+    });
+
+    it('is refused too when that address came with the start and the session has none, as from the sign-in page', async () => {
+      const { redirect, token } = await startedCallback(
+        undefined,
+        { email: '' },
+        undefined,
+        { email: 'mallory@orga.com' },
+      );
+      expect(redirect).to.equal('http://frontend/login?saml_error=account_changed');
+      expect(token).to.equal(null);
+      expect(jitService.provisionUser.called).to.equal(false);
+      handoff.issue.resetHistory();
+      const same = await startedCallback(undefined, { email: '' }, undefined, {
+        email: 'ADA@orga.com',
+      });
+      expect(same.token).to.include({ orgId: ORG, userId: MEMBER_ID });
+    });
+
+    it('signs in when the assertion names the address it was started for, in any case, or none was given', async () => {
+      for (const email of [' Ada@OrgA.com ', '', undefined]) {
+        const { token } = await startedCallback(undefined, { email });
+        expect(token, String(email)).to.include({ orgId: ORG, userId: MEMBER_ID });
+        handoff.issue.resetHistory();
+      }
+    });
+
     it('restarts when its sign-in session has ended', async () => {
       startedHere('_gone');
       const { redirect } = await callback({
@@ -495,6 +529,7 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
         orgId: ORG,
         userId,
         currentStep: 1,
+        sst: Date.now(),
         authConfig: [step(1, 'password'), step(2, 'samlSso')],
       });
       sessionService.getSession.resolves(at2(MEMBER_ID));
@@ -520,6 +555,25 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
         'http://frontend/login?saml_error=account_changed',
       );
       expect(token).to.equal(null);
+    });
+
+    it('asks to sign in again when the first step carries no start', async () => {
+      startedHere('_s4');
+      sessionService.getSession.resolves({
+        token: 'sess',
+        orgId: ORG,
+        userId: MEMBER_ID,
+        currentStep: 1,
+        authConfig: [step(1, 'password'), step(2, 'samlSso')],
+      });
+      const { redirect, token } = await callback({
+        email: 'ada@orga.com',
+        orgId: ORG,
+        inResponseTo: '_s4',
+      });
+      expect(token).to.equal(null);
+      expect(redirect).to.include('saml_error=unknown');
+      expect(sessionService.completeAuthentication.called).to.equal(false);
     });
 
     it('provisions an account the session marked as not found, only when SAML JIT is on for it', async () => {
@@ -565,7 +619,8 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
         (l: any) =>
           l.route?.path === '/signIn/callback' && l.route.methods.post,
       );
-      return layer.route.stack[0].handle;
+      // the first layer only takes the start of the session
+      return layer.route.stack[1].handle;
     }
 
     function run(req: Record<string, unknown>, headersSent = false) {

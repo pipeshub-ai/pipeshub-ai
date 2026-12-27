@@ -87,7 +87,7 @@ def listings(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         keys = sorted(graph.mentions.get(entity_id, {}))
         shown = keys[: min(limit, state["cap"])]
         rows = [{"_key": k, "virtualRecordId": f"v-{k}"} for k in shown]
-        return EntityRecordPage(records=rows, next_cursor="more" if len(keys) > len(shown) else None)
+        return EntityRecordPage(records=rows, next_offset=1 if len(keys) > len(shown) else None)
 
     monkeypatch.setattr(records_module, "list_accessible_entity_records", _list)
     return state

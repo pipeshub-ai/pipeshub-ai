@@ -570,15 +570,17 @@ export abstract class BaseRedisStreamsConsumerConnection implements IMessageCons
     message: StreamMessage<T>,
     handler: (message: StreamMessage<T>) => Promise<void>,
   ): Promise<void> {
-    // Claimed again by this consumer with JUSTID: its idle time starts over and its delivery count does not move.
+    // Claimed again by this consumer with JUSTID: its idle time starts over and its delivery count does not move. Only
+    // while it still owns the entry: an XCLAIM at idle 0 takes the entry from whoever holds it, so a consumer that
+    // paused past the claim time would pull it back from the one that reclaimed it.
     const beat = async (): Promise<void> => {
-      await this.ackRedis.xclaim(
+      await this.ackRedis.eval(
+        RENEW_OWN_CLAIM,
+        1,
         stream,
         this.groupId,
         this.consumerId,
-        0,
         entryId,
-        'JUSTID',
       );
     };
     try {
@@ -988,6 +990,11 @@ export abstract class BaseRedisStreamsConsumerConnection implements IMessageCons
  * expires a group). It starts after the last entry of the stream; what was
  * published while the process was not running is not replayed.
  */
+/** XCLAIM (JUSTID, idle 0) of ARGV[3] by ARGV[2] in group ARGV[1], only if ARGV[2] owns it now. 1 if renewed. */
+export const RENEW_OWN_CLAIM = `if #redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1, ARGV[2]) == 0 then return 0 end
+redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, ARGV[3], 'JUSTID')
+return 1`;
+
 export class RedisStreamsBroadcastConsumer extends BaseRedisStreamsConsumerConnection {
   private readonly positions = new Map<string, string>();
 

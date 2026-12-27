@@ -3,7 +3,7 @@ import {
   JournalEvent,
   PreparedJournalAppend,
 } from '../domain/journal';
-import { JournalStore } from '../ports/journal-store';
+import { JournalStore, RunReadOptions } from '../ports/journal-store';
 import type {
   SandboxSnapshotIndex,
   StoredSandboxSnapshot,
@@ -83,7 +83,8 @@ export class SnapshotRecordingJournalStore<Tx> implements JournalStore<Tx> {
     runId: string,
     afterSeq: number,
     limit: number,
+    options?: RunReadOptions<Tx>,
   ): Promise<JournalEvent[]> {
-    return this.inner.readRun(orgId, runId, afterSeq, limit);
+    return this.inner.readRun(orgId, runId, afterSeq, limit, options);
   }
 }

@@ -18,6 +18,7 @@ from tests.integration.graph_permissions.conftest import (  # noqa: F401
 )
 
 from .layers import GraphCheckLayer, arango_layer, neo4j_layer
+from .log_capture import caplog  # noqa: F401  (works under permission-conformance.yml's `-p no:logging`)
 
 
 @pytest.fixture(scope="module")

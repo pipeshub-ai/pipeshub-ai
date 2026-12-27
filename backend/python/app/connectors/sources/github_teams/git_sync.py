@@ -178,6 +178,8 @@ _TERMINAL_UNKNOWN_TOTAL: Final = 100_000
 # 0.28, linux 0.52, flask 1.15 B per KB; a prior like the others, replaced by what the account's listings show.
 _PRIOR_LISTING_BYTES_PER_KB: Final = 2.0
 _PRIOR_LISTING_BYTES_PER_UNIT: Final = 64.0  # a tree-only listing is about 35 bytes a path (linux, chromium); until one is seen
+# Syncs running in which the host stalled a chunk until it was deferred, after which that repository's held files go per file.
+STALLED_SYNCS_TO_REST: Final = 3
 _MAX_STALL_FACTOR: Final = float(2**20)  # overflow guard only: fetch_limits bounds the effect
 # The most a read waits for its blobs to be fetched from git, and the limit of that fetch, before it goes to REST: fixed, not
 # learned (the sync's stall factor can grow a chunk's limits without bound), and well under the 300 s the indexing side's
@@ -407,6 +409,9 @@ class GitSync:
         self._owed_mine: dict[RepoKey, int] = {}
         self._top_folders: dict[RepoKey, int] = {}
         self._deferrals: dict[RepoKey, int] = {}
+        # syncs running whose chunks were deferred for a stall (not memory, not a stop); saved with the learned rates, so a
+        # rebuilt connector instance or a restart continues the count
+        self._stalled_syncs: dict[RepoKey, int] = {}
         self._kill_bps: dict[str, float] = {}  # per fetch kind: the rate of the last kill, until its stall is learned
         self._retry_bps: dict[str, float] = {}  # per fetch kind: the rate its retry is priced at, until a fetch finishes
         self._held_listing: dict[RepoKey, FetchObservation] = {}
@@ -543,7 +548,7 @@ class GitSync:
             self._learned_for = account
             return
         rates, rss = await learned.load(
-            kv, str(self.c.data_entities_processor.org_id), account, self._rss_bootstrap, self.host.connector_type
+            kv, str(self.c.data_entities_processor.org_id), account, self._rss_bootstrap, self.host.connector_type,
         )
         # What this process saw before the load was observed first-hand: it goes on top of the saved history.
         for kind, values in self.rates.to_dict().items():
@@ -551,6 +556,21 @@ class GitSync:
                 rates.observe(kind, value)
         self.rates, self.rss = rates, rss
         self._learned_for = account  # only after the load: a load that was cancelled leaves the next sync to do it
+
+    async def _load_stalled(self, key: RepoKey) -> None:
+        """The repository's stalled-sync count as stored now: another worker's sync of it may have counted or ended it since
+        this instance last did. Without a saved record (or a readable store) the count this instance kept stands."""
+        kv = getattr(self.c, "config_service", None)
+        if kv is None or self._learned_for is None:
+            return
+        n = await learned.stalled_syncs(
+            kv, str(self.c.data_entities_processor.org_id), self._learned_for, self.host.connector_type,
+            connector_id=str(self.c.connector_id), repo_id=key.repo_id,
+        )
+        if n:
+            self._stalled_syncs[key] = n
+        elif n == 0:
+            self._stalled_syncs.pop(key, None)
 
     async def _lease(self, key: RepoKey) -> Lease | None:
         """The one gate in front of every way into git (listing, history, blob reads, content fetches, tree diffs): a lease on
@@ -627,11 +647,13 @@ class GitSync:
         logger.warning("github.git_sync.cache_dropped kind=%s detail=%s", failure.kind, failure.detail)
         await asyncio.to_thread(CacheAccess(self.cache_root, _HEARTBEATS).drop_repo, key)
 
-    async def _save_learned(self) -> None:
+    async def _save_learned(self, key: RepoKey) -> None:
+        """Saves the account's rates and ``key``'s stalled-sync count alone (the sync that just ran is the only one it knows)."""
         kv = getattr(self.c, "config_service", None)
         if kv is not None and self._learned_for is not None:
             await learned.save(
-                kv, str(self.c.data_entities_processor.org_id), self._learned_for, self.rates, self.rss, self.host.connector_type
+                kv, str(self.c.data_entities_processor.org_id), self._learned_for, self.rates, self.rss, self.host.connector_type,
+                connector_id=str(self.c.connector_id), stalled={key.repo_id: self._stalled_syncs.get(key, 0)},
             )
 
     def _hold_listing(self, key: RepoKey, fetch: FetchObservation) -> None:
@@ -742,10 +764,14 @@ class GitSync:
     def _chunk_limits(self, plan: ChunkPlan) -> Limits:
         blob_bytes = chunk_expected_bytes(self.rates, plan.known, plan.unknown, BOOTSTRAP_P99)
         expected = blob_bytes * git_rates(self.rates).want_factor
-        return fetch_limits(
+        limits = fetch_limits(
             self.rates, units=len(plan.shas), expected_bytes=expected, key="run_bps", factor=self._stall_factor.get("chunk", 1.0),
-            kill_bps=self._retry_bps.get("chunk"),
+            kill_bps=self._retry_bps.get("chunk"), kind="chunk",
         )
+        # kills grow the first-byte wait, never past SLACK squared times what this chunk is priced at: a silent host costs a
+        # bounded wait per kill (the listing's cap is the same pattern)
+        cap = SLACK * SLACK * first_byte_limit_s(self.rates, len(plan.shas), kind="chunk")
+        return limits._replace(first_byte_s=min(limits.first_byte_s, cap))
 
     def _learn_from_stall(self, kind: str) -> None:
         """A fetch of ``kind`` was killed for waiting too long for its first byte: the limit was too early for this host or
@@ -1023,7 +1049,8 @@ class GitSync:
         leaves their links alone. A record written as well is noted twice, which does no harm."""
         processor = self.c.data_entities_processor
         for ids in index.stored_record_ids(kept_only=kept_only):
-            processor.note_kept_records(self.c.connector_id, ids)
+            # Read through the repository, whose access is written every sync: a file has no grant of its own.
+            processor.note_kept_records(self.c.connector_id, ids, access_read=True)
 
     async def _full_sync_once(self, repo: GhObject, head_sha: str) -> bool | None | object:
         if not await self.enabled():
@@ -1033,6 +1060,7 @@ class GitSync:
             return None  # its git host was dead on the first listing: the REST path, git again on the exponential spacing
         self._note_sync(key)
         await self._ensure_learned()
+        await self._load_stalled(key)
         lease = await self._lease(key)
         if lease is None:
             return None
@@ -1065,7 +1093,7 @@ class GitSync:
         finally:
             self._finish(run)
             lease.release()  # before the drop: a repository in use is not dropped
-            await self._save_learned()
+            await self._save_learned(key)
             await self._drop_if_refused(key, refused)
 
     async def _full_sync(
@@ -1124,6 +1152,8 @@ class GitSync:
                 await r._refuse(repo, head_sha, why)
                 return False  # nothing is written for files nor pruned, and the checkpoint stays
             self._note_kept(index, kept_only=True)  # every stored record the listing still has is covered, whatever happens next
+            for ids in index.unchanged_record_ids():  # most of them are not written, and the page would say they were not found
+                self.c.progress.note_unchanged(ids)
             await self._evict_terminal(key, index)
             classified_at = time.monotonic()
             ok = await self._classify_and_persist(repo, head_sha, key, index, run, watchdog, code_on=code_on, tests_on=tests_on)
@@ -1175,11 +1205,12 @@ class GitSync:
                     if external.startswith(tree_prefix):
                         folders[path] = rec.id
                         continue
-                    rows.append(
-                        StoredRow.from_record(
-                            rec, path.encode("utf-8"), org_id=org, external_id=blob_external_id(repo.id, path)
-                        )
-                    )
+                    row = StoredRow.from_record(rec, path.encode("utf-8"), org_id=org, external_id=blob_external_id(repo.id, path))
+                    if getattr(rec, "size_in_bytes", None) is None:
+                        # An unchanged file is not saved, so one stored without its size would never get it. With no stored sha to
+                        # match it is saved once more; ``revision`` still matches, so it is not indexed again.
+                        row = dataclasses.replace(row, sha=None)
+                    rows.append(row)
                 index.add_stored(rows)
                 if len(page) < 500:
                     break
@@ -1231,31 +1262,50 @@ class GitSync:
         build = self._incoming(repo, head_sha, code_on=code_on, tests_on=tests_on)
         now: list[KeptEntry] = []
         ok = True
+        walked = False
+
+        async def measure() -> None:
+            """The sizes from the Trees API, asked for at most once. A git fetch measures what it brings; a file that no fetch
+            brings would be stored without a size."""
+            nonlocal walked
+            if not walked:
+                walked = True
+                await self._size_walk(repo, head_sha, index, run, watchdog)
+
+        async def save_now() -> bool:
+            await measure()
+            await self._gate(run, watchdog)
+            sizes = index.sizes([k.sha for k in now])
+            return await r._process_records([build(k, sizes.get(k.sha)) for k in now])
+
         for decision, item in index.classify(would_publish_for(build)):
             if decision is Decision.PERSIST_NOW:
                 assert isinstance(item, KeptEntry)
                 now.append(item)
                 if len(now) >= self.c.batch_size * 4:
-                    await self._gate(run, watchdog)
-                    ok = await r._process_records([build(k) for k in now]) and ok
+                    ok = await save_now() and ok
                     now = []
         if now:
-            await self._gate(run, watchdog)
-            ok = await r._process_records([build(k) for k in now]) and ok
+            ok = await save_now() and ok
         n_need, n_known, known_bytes = index.held_stats()
         if n_need == 0:
+            self._stalled_syncs.pop(key, None)  # a sync with no stall ends the run, as in _git_content
             return ok
-        if n_need > n_known and await self._size_walk_pays(n_need - n_known, self._top_folders.get(key, 1)):
-            await self._size_walk(repo, head_sha, index, run, watchdog)
+        if n_need > n_known and not walked and await self._size_walk_pays(n_need - n_known, self._top_folders.get(key, 1)):
+            await measure()
             n_need, n_known, known_bytes = index.held_stats()
         source = await self._choose(repo, key, index, n_need, n_known, known_bytes)
         self.stats.source = source
         logger.debug("github.git_sync.content_source source=%s held=%d", source, n_need)
         if source == "api":
+            if n_need > n_known:
+                await measure()
             for batch in index.iter_held_paths():
                 await self._gate(run, watchdog)
                 ok = await r._process_records(self._held_records(build, batch)) and ok
             await self._owed(repo, key, n_need, persisted=True)
+            if ok:
+                self._stalled_syncs.pop(key, None)
             return ok
         return await self._git_content(repo, head_sha, key, index, run, watchdog, code_on=code_on, tests_on=tests_on) and ok
 
@@ -1282,7 +1332,7 @@ class GitSync:
         started = time.monotonic()
         oversize_bytes = 0
         call_blobs: set[str] = set()
-        deferred_any = False
+        deferred_any = stalled_any = False
         deferred: Counter[str] = Counter()
         steps = content_steps(
             self.content, key, index.held(), measure=lambda: self._measure(sample=True),
@@ -1300,6 +1350,9 @@ class GitSync:
                     deferred[f"{step.reason}/{step.failure}" if step.failure else step.reason] += len(step.shas)
                     complete = False
                     deferred_any = True
+                    if step.failure.startswith("stalled:"):
+                        stalled_any = True
+                        self._stall_factor.pop("chunk", None)  # the plan gave up on the host: the next one starts at its own price
                     continue
                 if step.kind is StepKind.REST:
                     self.stats.rest += len(step.shas)
@@ -1332,6 +1385,10 @@ class GitSync:
         self.rates.observe("sync_s", elapsed)
         if call_blobs:  # the distinct blobs of this call, not the records persisted over every call so far
             self.rates.observe("oversize_per_blob_bytes", oversize_bytes / len(call_blobs))
+        if stalled_any:
+            self._stalled_syncs[key] = self._stalled_syncs.get(key, 0) + 1
+        else:
+            self._stalled_syncs.pop(key, None)  # a sync with no stall ends the run
         if complete:
             self._deferrals.pop(key, None)
         elif deferred_any:
@@ -1355,6 +1412,15 @@ class GitSync:
         return choose_source(inputs, self._mode())
 
     async def _choose(self, repo: GhObject, key: RepoKey, index: RepoIndex, n_need: int, n_known: int, known: int) -> str:
+        if self._stalled_syncs.get(key, 0) >= STALLED_SYNCS_TO_REST:
+            # the host stalled every chunk of this repository so many syncs running: its files are read per file this once
+            # (persisted, they leave the held set; a file that changes later tries git again)
+            # the streak stays until those reads are saved: a sync that cannot save them all reads per file again
+            logger.warning("github.git_sync.decision source=api reason=stalled_syncs syncs=%d", self._stalled_syncs[key])
+            # index-time reads of these files go to REST too, not to the silent host first (the listing cleared the back-off)
+            self._back_off(key)
+            await self._owed(repo, key, n_need, persisted=False)
+            return "api"
         decision = await self._price(n_need, n_known, known)
         logger.debug(
             "github.git_sync.decision source=%s reason=%s t_git_s=%.1f t_api_s=%.1f chunks=%d",
@@ -1660,6 +1726,8 @@ class GitSync:
             async with contextlib.aclosing(steps):
                 async for step in steps:
                     await self._gate(run, watchdog)
+                    if step.kind is StepKind.DEFERRED and step.failure.startswith("stalled:"):
+                        self._stall_factor.pop("chunk", None)  # as in a full sync: the next plan starts at its own price
                     for sha, size in step.sizes.items():
                         for path in by_sha[sha]:
                             sizes[path] = size
@@ -1721,7 +1789,7 @@ class GitSync:
             if key not in self._reading:
                 # the drain holds the lease until its last batch has been fetched, also when this read gives up or is cancelled
                 drain = spawn_detached(self._drain_reads(key, lease), name="github-git-read-fetch")
-                drain.add_done_callback(lambda _task, held=lease: held.release())  # also when it is cancelled before its first step
+                drain.add_done_callback(lambda task, held=lease: self._drain_ended(key, task, held))
                 self._reading[key] = drain
                 lease = None
             try:
@@ -1732,6 +1800,16 @@ class GitSync:
         finally:
             if lease is not None:
                 lease.release()
+
+    def _drain_ended(self, key: RepoKey, drain: asyncio.Future[None], lease: Lease) -> None:
+        """What ``_drain_reads``' own ``finally`` does, also for a drain cancelled before its first step (its body never ran):
+        the lease goes back, and the reads waiting on its batch go to REST at once instead of after ``READ_FETCH_S``."""
+        lease.release()
+        if self._reading.get(key) is drain:
+            self._reading.pop(key)
+            left = self._next_read.pop(key, None)
+            if left is not None and not left.done.done():
+                left.done.set_result(False)
 
     def _backing_off(self, key: RepoKey) -> bool:
         backoff = self._read_backoff.get(key)

@@ -101,9 +101,9 @@ docstore() {
   # `run -v` is a new global volume, and one that does not exist yet must not be created here.
   local vol="${PROJECT:-pipeshub-ai}_postgres_data" mount=()
   docker volume inspect "$vol" >/dev/null 2>&1 && mount=(-v "$vol:/pgdata:ro" -e PG_DATA_DIR=/pgdata)
-  PG_IMPORT_URL="postgresql://pipeshub_import:$(env_get PG_IMPORT_PASSWORD)@postgres:5432/pipeshub" \
-  PG_MIGRATE_URL="postgresql://pipeshub_migrate:$(env_get PG_MIGRATE_PASSWORD)@postgres:5432/pipeshub" \
-  PG_NODE_URL="postgresql://pipeshub_node_login:$(env_get PG_NODE_PASSWORD)@pgbouncer:6432/pipeshub" \
+  PG_IMPORT_URL="postgresql://pipeshub_import:$(env_get PG_IMPORT_PASSWORD)@postgres:5432/pipeshub?sslmode=disable" \
+  PG_MIGRATE_URL="postgresql://pipeshub_migrate:$(env_get PG_MIGRATE_PASSWORD)@postgres:5432/pipeshub?sslmode=disable" \
+  PG_NODE_URL="postgresql://pipeshub_node_login:$(env_get PG_NODE_PASSWORD)@pgbouncer:6432/pipeshub?sslmode=disable" \
   MIGRATE_SCHEMA_COMMAND=none MIGRATE_MONGO_URI="${MIGRATE_MONGO_URI:-$(mongo_admin_uri)}" \
     "${DC[@]}" run --rm --no-deps -e PG_IMPORT_URL -e PG_MIGRATE_URL -e PG_NODE_URL -e MIGRATE_SCHEMA_COMMAND -e MIGRATE_MONGO_URI \
       ${mount[@]+"${mount[@]}"} --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai node /app/backend/dist/scripts/docstore-migrate.js "$@"

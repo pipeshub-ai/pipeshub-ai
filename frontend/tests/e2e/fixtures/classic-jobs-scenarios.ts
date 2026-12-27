@@ -167,6 +167,13 @@ export function loopHeld(tag: string): JobScenario {
   };
 }
 
+/** A loop sub-agent that is held working, then answers without calling a tool (the shared viewer). */
+export function loopWithoutTools(tag: string): JobScenario {
+  const goal = `Say hello to the team ${tag}.`;
+  const answer = `Hello from the team ${tag}.`;
+  return { stack: 'loop', goal, answer, prompt: turn(goal, 'hold', `say ${answer}`) };
+}
+
 /** CJ-E2 (loop): a loop sub-agent's write asks the person; Needs you, the badge and the dot follow it. */
 export function loopApproval(tag: string): JobScenario {
   const ticket = `CJ5 loop ${tag}`;

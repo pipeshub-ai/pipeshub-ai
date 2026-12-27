@@ -9,11 +9,13 @@ from logging import Logger
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
     CollectionNames,
     Connectors,
     OriginTypes,
     RecordRelations,
 )
+from app.core.org_context import org_of
 from app.models.source_dates import (
     DATE_ONLY_FIELDS,
     SOURCE_VERSION_TIME_FIELD,
@@ -26,6 +28,7 @@ from app.modules.retrieval.record_fields import (
     PERSON_EDGES_FROM_PERSON,
     PERSON_EDGES_TO_PERSON,
 )
+from app.services.graph_db.attr_rev import without_store_set
 from app.services.graph_db.taxonomy import TAXONOMY_ENTITY_TYPE_BY_COLLECTION
 from app.utils.error_class import error_text
 
@@ -593,8 +596,7 @@ def dedupe_agents_by_id(rows: Optional[List[Dict[str, Any]]]) -> List[str]:
     Collapse a list of ``{agentId, agentName}`` rows into a list of agent names,
     deduped by ``agentId``.
 
-    Used by ``check_toolset_instance_in_use`` and ``check_connector_in_use`` on
-    both Arango and Neo4j providers. Dedupe must happen by id, not by name —
+    Used by ``check_toolset_instance_in_use`` on both Arango and Neo4j providers. Dedupe must happen by id, not by name —
     two distinct agents can legitimately share a display name, and collapsing
     them would under-report the true blocker count in 409 messages.
 
@@ -623,6 +625,22 @@ def dedupe_agents_by_id(rows: Optional[List[Dict[str, Any]]]) -> List[str]:
     return names
 
 
+def agents_using_by_id(rows: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """The agents ``check_connector_in_use`` answers, from its rows: one per agent id, first occurrence first."""
+    agents: dict[str, dict[str, Any]] = {}
+    for r in rows or []:
+        aid = r.get("agentId") if isinstance(r, dict) else None
+        if aid:
+            agents.setdefault(str(aid), {
+                "id": str(aid),
+                "name": str(r.get("agentName") or "Unknown"),
+                "createdBy": r.get("createdBy"),
+                "isServiceAccount": r.get("isServiceAccount") is True,
+                "serviceAccountUserId": r.get("serviceAccountUserId"),
+            })
+    return list(agents.values())
+
+
 def agent_refs_by_id(rows: list[dict[str, Any]] | None) -> list[dict[str, str]]:
     """``{agentId, agentName}`` rows as ``{"id", "name"}`` references, one per agent id, first occurrence first."""
     seen: set[str] = set()
@@ -645,6 +663,22 @@ def record_status_field(name: str) -> str:
     return name
 
 
+# Statuses whose stored ``reason`` the stats group by, so people see why
+# records are not searchable. Reasons are the fixed sentences of
+# app.utils.user_errors, so the groups stay few.
+STATS_REASONED_STATUSES = (
+    "FAILED",
+    "AUTO_INDEX_OFF",
+    "FILE_TYPE_NOT_SUPPORTED",
+    "EMPTY",
+    "ENABLE_MULTIMODAL_MODELS",
+    "SKIPPED",
+    "PAUSED",
+    "PASSWORD_PROTECTED",
+)
+STATS_REASON_GROUPS = 20
+
+
 def file_extension_key(extension: object) -> str:
     """A stored file extension as the knowledge-base duplicate-name check compares it: no leading dot, lower case,
     "" for none. A file's name is stored without its extension, and some extensions share a MIME type (.ts and .tsx,
@@ -658,6 +692,7 @@ def build_connector_stats_response(
     org_id: str,
     connector_id: str,
     origin: str = "CONNECTOR",
+    reasons: list[dict[str, Any]] | None = None,
 ) -> Dict[str, Any]:
     """
     Build connector stats response from aggregated query rows.
@@ -673,6 +708,8 @@ def build_connector_stats_response(
         org_id: Organization ID
         connector_id: Connector ID
         origin: Origin type ("CONNECTOR" or "COLLECTION"), defaults to "CONNECTOR"
+        reasons: indexingStatus, reason, cnt rows to group ``byReason`` by, for
+            counts that keep no reason (PostgreSQL's stored counts); None: each row's own.
 
     Returns:
         Formatted stats response dictionary
@@ -681,12 +718,15 @@ def build_connector_stats_response(
     extraction_status_counts = dict.fromkeys(statuses, 0)
     entities_status_counts = dict.fromkeys(statuses, 0)
     record_type_counts: Dict[str, Dict[str, Any]] = {}
+    by_reason: dict[tuple, int] = {}
     total = 0
 
     for row in rows:
         cnt = row.get("cnt", 0)
         total += cnt
         st = row.get("indexingStatus")
+        if st in STATS_REASONED_STATUSES and reasons is None:
+            by_reason[(st, row.get("reason"))] = by_reason.get((st, row.get("reason")), 0) + cnt
         if st in indexing_status_counts:
             indexing_status_counts[st] += cnt
         ex = row.get("extractionStatus")
@@ -713,6 +753,11 @@ def build_connector_stats_response(
             if en in statuses:
                 record_type_counts[rt]["entitiesStatus"][en] += cnt
 
+    for row in reasons or []:
+        st = row.get("indexingStatus")
+        if st in STATS_REASONED_STATUSES:
+            by_reason[(st, row.get("reason"))] = by_reason.get((st, row.get("reason")), 0) + row.get("cnt", 0)
+
     return {
         "orgId": org_id,
         "connectorId": connector_id,
@@ -724,6 +769,11 @@ def build_connector_stats_response(
             "entitiesStatus": entities_status_counts,
         },
         "byRecordType": list(record_type_counts.values()),
+        # Why records are not searchable, largest groups first.
+        "byReason": [
+            {"indexingStatus": st, "reason": reason, "count": count}
+            for (st, reason), count in sorted(by_reason.items(), key=lambda item: -item[1])[:STATS_REASON_GROUPS]
+        ],
     }
 
 
@@ -842,6 +892,9 @@ def record_insert_doc(doc: dict[str, Any]) -> dict[str, Any]:
 # schema rejects fields it does not list, so the endpoint leaves these out.
 # `deletedByUserId` predates the trash and is documented, so it stays in.
 INTERNAL_RECORD_FIELDS = frozenset({
+    "linkKeysDigest",       # link keys: what the record lives at and refers to, and a probe still joining its referrers
+    "linkRefsDigest",
+    "linksJoinPending",
     "waitingMarker",         # the waiting marker the ArangoDB provider keeps on a record (WAITING_MARKER_FIELD)
     "deferralPending",      # the stranded sweep's seeks are keyed on these two: a wait that is pending, an upload it may re-send
     "strandRepublish",
@@ -906,6 +959,26 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "sourceVersionPendingAt",
     "statedDocumentDateBy",      # who stated a knowledge-base document date: kept for the record, never answered to readers
     "statedDocumentTimestamp",   # a stored date-only value: answered as its YYYY-MM-DD day instead (DATE_ONLY_FIELDS)
+    # claim maps hold every field the source sent, some under field grants the reader may lack: values reach a
+    # reader only through the record query planner, per visible key
+    "sourceAttributes",
+    "extractedAttributes",
+    "valuesAsOf",
+    "sourceVersion",
+    "attrRev",
+    "changedAt",
+    # resolved values on a Neo4j record node (attr_rev.RESOLVED_VALUE_PROPERTIES): restricted values, by attribute key
+    "rv_kw",
+    "rv_nk",
+    "rv_nv",
+    "rv_dk",
+    "rv_dv",
+    "rv_unknown",
+    "rv_draft",
+    "rv_extracted",
+    "rv_corrected",
+    "rvFence",
+    "rvHash",
 })
 
 #: A projected property value on a Neo4j record node (``p_<name>``); never part of a record the API returns.
@@ -916,12 +989,22 @@ def api_record(record: dict[str, Any], *, keep: Collection[str] = ()) -> dict[st
     """The stored record as the record endpoint returns it, without ``INTERNAL_RECORD_FIELDS``.
 
     ``keep`` names fields a response documents although they are internal elsewhere (the trash
-    fields on the record update response); only those are left in.
+    fields on the record update response); only those are left in. Its source metadata fields are those
+    a reader is shown (``SourceMetadataReader.shown_fields``, for the record's own org).
     """
     out = {
         key: value for key, value in record.items()
         if (key not in INTERNAL_RECORD_FIELDS or key in keep) and not _PROJECTED_PROPERTY_KEY.match(key)
     }
+    if out.get("editionFields"):
+        # Imported here: every store imports this module early, before the record models and the readers they load.
+        from app.connectors.core.base.source_metadata import shown_edition_fields
+        from app.core.org_context import org_of
+        from app.models.entities import EDITION_FIELDS_KEY, clean_edition_fields
+
+        fields = clean_edition_fields(out[EDITION_FIELDS_KEY])
+        if (shown := shown_edition_fields(fields, org_of(record))) != fields:
+            out[EDITION_FIELDS_KEY] = shown
     # A date-only value is answered as its day, formatted in UTC here at the edge, never as the stored epoch ms.
     for field in DATE_ONLY_FIELDS:
         if (ms := stated_day_ms(record.get(field))) is not None:
@@ -943,6 +1026,25 @@ def api_records(records: list[object] | dict[str, object]) -> list[object] | dic
     return [api_record(value) if isinstance(value, dict) else value for value in records]
 
 
+async def _source_metadata_ready(records: Iterable[object]) -> None:
+    """``prepare_shown_fields``, imported late as in ``api_record``."""
+    from app.connectors.core.base.source_metadata import prepare_shown_fields
+
+    await prepare_shown_fields(records)
+
+
+async def shown_api_record(record: dict[str, Any], *, keep: Collection[str] = ()) -> dict[str, Any]:
+    """``api_record`` for a response: the reader is ready for the record's org before it is asked what to show."""
+    await _source_metadata_ready((record,))
+    return api_record(record, keep=keep)
+
+
+async def shown_api_records(records: list[object] | dict[str, object]) -> list[object] | dict[str, object]:
+    """``api_records`` for a response, the reader ready for every org the records name."""
+    await _source_metadata_ready(records.values() if isinstance(records, dict) else records)
+    return api_records(records)
+
+
 # A Recently deleted row for a multi-select delete names this many of its other items.
 TRASH_LIST_OTHER_ROOT_NAMES = 3
 
@@ -961,8 +1063,12 @@ WAITING_MARKER_FIELD = "waitingMarker"
 
 
 def waiting_marked(collection: str, fields: dict[str, Any]) -> dict[str, Any]:
-    """``fields`` with the waiting marker of a record write that carries ``indexingStatus``: true for a status the stranded sweep reads, ``None`` for any other. Other
-    collections and writes without a status are returned as given."""
+    """``fields`` with the waiting marker of a record write that carries ``indexingStatus``: true for a status the stranded sweep reads, ``None`` for any other,
+    and without the store-set ``attrRev``/``changedAt`` of a record. Other collections and writes without a status are returned as given."""
+    if collection == "records":
+        # Every ArangoDB record write passes here; a document read and written back would carry the attrRev it was read
+        # at, which the store's computed value would count on from (attr_rev.py).
+        fields = without_store_set(fields)
     status = fields.get("indexingStatus")
     if collection != "records" or not isinstance(status, str):
         return fields
@@ -998,6 +1104,18 @@ def restore_items(
     return items, reclaims
 
 
+def counted_in_stats(record: dict[str, Any]) -> bool:
+    """Whether the connector's record counts take in this stored record: the filter of ``get_connector_stats``.
+
+    The delete methods say it of every record they remove, so a sync can count what left those counts. A removal
+    also reaches folders, internal records (a table's columns) and records already in the trash, which the counts
+    never held."""
+    return not (
+        record.get("isInternal") or record.get("isPlaceholder") or record.get("isDeleted")
+        or (record.get("mimeType") or "") in FOLDER_MIME_TYPES
+    )
+
+
 def empty_soft_delete_result(batch_id: str) -> dict[str, Any]:
     return soft_delete_result([], [], [], batch_id)
 
@@ -1020,7 +1138,8 @@ def soft_delete_result(
     return {
         "success": True,
         "soft_deleted_records": [
-            {"record_id": m["id"], "name": m.get("name") or "Unknown", "virtual_record_id": m.get("vrid")}
+            {"record_id": m["id"], "name": m.get("name") or "Unknown", "virtual_record_id": m.get("vrid"),
+             "counted": counted_in_stats(m)}
             for m in marked
         ],
         "failed_records": failed,
@@ -1181,15 +1300,13 @@ def jira_issue_browse_url_regex(issue_key: str) -> str:
     return f".*{re.escape(f'/browse/{issue_key}')}(?:[/?#].*)?$"
 
 
-async def org_id_from_app_edge(
-    graph_provider: "IGraphDBProvider", app_id: str, *, raise_on_error: bool = False
-) -> str | None:
-    """The org an app belongs to, from its org-app edge.
+async def app_linking_orgs(
+    graph_provider: "IGraphDBProvider", app_id: str, *, raise_on_error: bool = True
+) -> list[str]:
+    """The orgs whose org-app edge leads to the app, each once, in the store's order.
 
-    Connector apps created before ``orgId`` was stored on the document have
-    their org only on this edge. Neo4j returns a bare id in ``from_id``;
-    Arango a document handle in ``_from`` ("organizations/<key>").
-    ``raise_on_error=True`` raises a failed edge read instead of answering None.
+    Neo4j returns a bare id in ``from_id``; Arango a document handle in ``_from`` ("organizations/<key>"). A store that
+    scopes reads by org tells only the bound org's edge. ``raise_on_error=False`` answers a failed read with no org.
     """
     node_id = f"{CollectionNames.APPS.value}/{app_id}"
     # Only passed when set, so the default call is unchanged for every caller and test double.
@@ -1197,10 +1314,47 @@ async def org_id_from_app_edge(
         edges = await graph_provider.get_edges_to_node(node_id, CollectionNames.ORG_APP_RELATION.value, raise_on_error=True)
     else:
         edges = await graph_provider.get_edges_to_node(node_id, CollectionNames.ORG_APP_RELATION.value)
-    for edge in edges or []:
-        if not isinstance(edge, dict):
-            continue
-        source = edge.get("from_id") or edge.get("_from")
-        if source:
-            return str(source).rsplit("/", 1)[-1]
-    return None
+    sources = [e.get("from_id") or e.get("_from") for e in edges or [] if isinstance(e, dict)]
+    return list(dict.fromkeys(str(source).rsplit("/", 1)[-1] for source in sources if source))
+
+
+async def org_id_from_app_edge(
+    graph_provider: "IGraphDBProvider", app_id: str, *, raise_on_error: bool = False
+) -> str | None:
+    """The org an app that stores no ``orgId`` belongs to: the one org that links it, None when none or several do.
+
+    ``raise_on_error=True`` raises a failed edge read instead of answering None.
+    """
+    orgs = await app_linking_orgs(graph_provider, app_id, raise_on_error=raise_on_error)
+    return orgs[0] if len(orgs) == 1 else None
+
+
+#: The ``orgId`` of an app whose organisation is not certain: no organisation has it, so the app is in nobody's list and
+#: nobody runs or deletes it. An operator who knows the owner writes the owner's id instead.
+NOBODYS_ORG = "nobody"
+
+
+async def run_org_from_app_edge(graph_provider: "IGraphDBProvider", app_id: str) -> str | None:
+    """The org a schedule, a sync or a settings upgrade of an app that stores no ``orgId`` runs under: the one that links
+    it. None when none does and ``NOBODYS_ORG`` when several do: it runs for no org then. Raises a failed read."""
+    orgs = await app_linking_orgs(graph_provider, app_id)
+    return NOBODYS_ORG if len(orgs) > 1 else next(iter(orgs), None)
+
+
+async def runs_for_org(graph_provider: "IGraphDBProvider", app_id: str, app: dict[str, Any], org_id: str) -> bool:
+    """Whether the app is ``org_id``'s to sync: it names that org, or names none and that org alone links it. An app that no
+    org links is nobody's to sync, though its delete may still be finished (``held_by_another_org``). Raises a failed read."""
+    return (org_of(app) or await run_org_from_app_edge(graph_provider, app_id)) == org_id
+
+
+async def held_by_another_org(graph_provider: "IGraphDBProvider", app_id: str, app: dict[str, Any], org_id: str) -> bool:
+    """Whether the app is not ``org_id``'s to switch off or delete: it names another org, or it names none and another
+    org links it. Asked by whatever does either for an org: a store that does not scope reads by org answers an app for
+    any caller.
+
+    An app that names no org and that no org links is not another's: a delete that stopped part way may have removed the
+    link already. Raises when the links cannot be read, so nothing is deleted on a guess.
+    """
+    if owner := org_of(app):
+        return owner != org_id
+    return any(org != org_id for org in await app_linking_orgs(graph_provider, app_id))

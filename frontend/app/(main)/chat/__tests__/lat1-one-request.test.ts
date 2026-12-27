@@ -222,10 +222,11 @@ const ASSISTANT_BODY = {
   agentCapabilities: { internalSearch: true, webSearch: true, deepSearch: false },
 };
 // A project turn sends that project's own capabilities (main #4615's per-project defaults), not the composer's,
-// and no source: the server expands the project's own. The question still shows them.
+// and no source: the server expands the project's own. The question still shows them, and says that nobody narrowed
+// them: without that, a reopened chat reads the list as a choice and leaves out a source the project adds later.
 const PROJECT_KNOWLEDGE = {
   agentCapabilities: { internalSearch: true, webSearch: true },
-  appliedFilters: { apps: [{ id: 'app-1', name: 'Slack', nodeType: 'app', connector: 'SLACK', mentioned: false }], kb: [] },
+  appliedFilters: { apps: [{ id: 'app-1', name: 'Slack', nodeType: 'app', connector: 'SLACK', mentioned: false }], kb: [], narrowed: false },
 };
 const AGENT_BODY = {
   ...SENT,

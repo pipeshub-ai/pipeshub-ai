@@ -88,8 +88,18 @@ MCP_RULE: Final = Fixed("mcp", _UNKNOWN_EXTERNAL, _UNKNOWN_EXTERNAL)
 # (approvals follow main #4313) is that toolset writes run and the flow guard is unchanged, so a connector
 # read must not make the Rule of Two ask on a later write. Outsider-written items it cites (KN-08) still taint.
 CONNECTOR_RULE: Final = Fixed("connector", ResultProvenance("unknown", "first_party", ()))
+# What the record of a connector's call that went out and failed names as its rule. What approvals read of it is
+# unchanged; for what a run read, the call counts as one that names nothing.
+CONNECTOR_FAILED: Final = "connector_failed"
+# The same for one that was refused before it went out: it read nothing.
+CONNECTOR_REFUSED: Final = "connector_refused"
 # The platform's own tool whose result the platform cannot name (code a sandbox ran, a toolset tool no table names).
 OPAQUE_RULE: Final = Fixed("opaque", ResultProvenance("unknown", "first_party", ()))
+# The same of a platform tool's call whose result the platform cannot name: one that ran and failed. What approvals read
+# of it is unchanged; for what a run read, the call counts as one that names nothing.
+OPAQUE_FAILED: Final = "opaque_failed"
+# The same for one that never ran: refused, or called in a way it does not take.
+OPAQUE_REFUSED: Final = "opaque_refused"
 # A repository the worker fetched: outsiders write it; public only by the fetch's own claim (WP-83 D1, D4).
 REPOSITORY_RULE: Final = HostClaim("repository", _UNKNOWN_EXTERNAL)
 
@@ -100,6 +110,22 @@ RULES: Final[Mapping[str, ProvenanceRule]] = {
         REPOSITORY_RULE,
     )
 }
+
+
+def is_failed_connector_call(data: Mapping[str, object]) -> bool:
+    """Whether a provenance record (its wire form) is of a connector's call that went out and failed. A worker from
+    before it told such a call from a refused one recorded both by the plain rule, naming readers: only an answered call
+    has none."""
+    provenance = data.get("provenance")
+    readers = provenance.get("readers") if isinstance(provenance, dict) else None  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+    return data.get("rule") == CONNECTOR_FAILED or (data.get("rule") == CONNECTOR_RULE.name and readers != "unknown")
+
+
+def is_failed_opaque_call(data: Mapping[str, object]) -> bool:
+    """As ``is_failed_connector_call``, of a platform tool's call whose result the platform cannot name."""
+    provenance = data.get("provenance")
+    readers = provenance.get("readers") if isinstance(provenance, dict) else None  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+    return data.get("rule") == OPAQUE_FAILED or (data.get("rule") == OPAQUE_RULE.name and readers != "unknown")
 
 
 class UndeclaredProvenance(ValueError):
@@ -120,11 +146,15 @@ def require_rules(names: Iterable[str], rules: Mapping[str, ProvenanceRule | Non
 
 
 __all__ = [
+    "CONNECTOR_FAILED",
+    "CONNECTOR_REFUSED",
     "CONNECTOR_RULE",
     "DELEGATE_RULE",
     "DERIVED_RULE",
     "MCP_RULE",
     "NO_CONTENT_RULE",
+    "OPAQUE_FAILED",
+    "OPAQUE_REFUSED",
     "OPAQUE_RULE",
     "RECORDS_RULE",
     "REPOSITORY_RULE",
@@ -135,5 +165,7 @@ __all__ = [
     "ProvenanceRule",
     "ResultFacts",
     "UndeclaredProvenance",
+    "is_failed_connector_call",
+    "is_failed_opaque_call",
     "require_rules",
 ]

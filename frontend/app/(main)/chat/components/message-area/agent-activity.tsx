@@ -29,10 +29,11 @@ import { LoaderMark } from '@/app/components/ui/loader-mark';
 import { markdownUrlTransform } from '@/lib/utils/image-url-policy';
 import { TOOL_PROGRESS_STATUS, type MessagePart, type SSEPlanEvent, type SSEPlanStep, type StatusMessage } from '../../types';
 import { stripAnswerMarkers } from '../../utils/parse-download-markers';
-import type { CitationMaps, CitationCallbacks } from './response-tabs/citations';
+import { type CitationMaps, type CitationCallbacks } from './response-tabs/citations';
 import { createMarkdownComponents } from './answer-content';
 import { McpUnavailableNotices, mcpHeldTools, mcpUnusedGroups } from './mcp-unavailable-notices';
 import { jobClock } from '@/lib/harness-jobs/jobs';
+import { CONFIDENCE_TRAILER_RE, citedEarlierReplies, earlierReplies, isRowless } from '../../utils/earlier-replies';
 import { processMarkdownContent } from '../../utils/process-markdown-content';
 import {
   extractToolsetLabel,
@@ -170,6 +171,8 @@ export function holdsLiveText(parts: MessagePart[] | undefined, isStreaming: boo
   return false;
 }
 
+export { citedEarlierReplies, earlierReplies };
+
 /**
  * Root-level text filtering:
  * - The one part marked `isFinal` (the actual answer, mirrors Python's
@@ -179,16 +182,20 @@ export function holdsLiveText(parts: MessagePart[] | undefined, isStreaming: boo
  *   (`agui-event-handler.ts`'s `LivePartsBuilder.settleLastRootText()`,
  *   called the moment a tool call, reasoning block, or new text turn
  *   proves the text wasn't the final answer).
+ * - An answer the run gave before it took a message sent to it is no step:
+ *   `ChatResponse` draws it and the message (`earlierReplies`).
  * - Text still being written is never shown here. It waits
  *   (`holdsLiveText`), before the run's first step as after one, until it
  *   is known to be narration, and joins the trail, or the answer, and
  *   streams into `AnswerContent`.
  */
 function filterRootParts(parts: MessagePart[], isStreaming: boolean): MessagePart[] {
+  const earlier = new Set(earlierReplies(parts));
   return withEngineSteps(parts, !isStreaming).filter((part) => {
+    if (earlier.has(part)) return false;
     // Parts that paint no row must not count as activity, or the caller draws a header over an empty list.
     // The answer shows its notices above its steps, never folded away with them (`RunNotices`).
-    if (part.type === 'plan' || part.type === 'notice' || part.type === 'context_compacted') return false;
+    if (isRowless(part)) return false;
     if (part.type === 'reasoning') return !!part.content?.trim();
     // The reply's sign-in card, drawn under the answer (`McpSignInCard`).
     if (part.type === 'mcp_sign_in') return false;
@@ -968,7 +975,7 @@ export function SteeringMessage({ part, queuedNote }: { part: MessagePart; queue
       }}
     >
       <Text as="div" size="1" style={{ color: 'var(--slate-11)', marginBottom: 2 }}>
-        {t('chat.steering.you')}
+        {part.askedByOther === true ? t('chat.steering.asker') : t('chat.steering.you')}
       </Text>
       <Text as="div" size="2" style={{ color: 'var(--slate-12)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
         {part.content ?? ''}
@@ -1007,7 +1014,6 @@ export function SteeringMessage({ part, queuedNote }: { part: MessagePart; queue
 // Backend appends "---\nConfidence: High" to raw LLM output then strips it
 // via normalizedAnswer, but narration parts (flushed before a tool call) keep
 // the raw text. Strip the trailer here so it doesn't render as prose.
-const CONFIDENCE_TRAILER_RE = /(?:\n*-{3,}\s*\n)?\s*Confidence:\s*(?:Very High|High|Medium|Low)\s*$/i;
 
 // Hoisted so react-markdown sees a stable `remarkPlugins` reference across
 // renders instead of a fresh array literal each time (see the equivalent

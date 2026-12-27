@@ -30,7 +30,12 @@ from app.agents.chat_modes.private_mode import side_call_allowed, side_call_labe
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
-from app.models.entities import USER_EMAIL_PLACEHOLDER, shown_weburl, substitute_user_email
+from app.models.entities import (
+    USER_EMAIL_PLACEHOLDER,
+    answered_link,
+    learn_app_types,
+    substitute_user_email,
+)
 from app.models.source_dates import (
     DATED_ONLY_TIME_RANGE_KEY,
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
@@ -2465,6 +2470,7 @@ async def merge_pattern_match_results(
     graph_by_key: dict[str, dict] = {
         r.get("_key") or r.get("id", ""): r for r in batch_records
     }
+    await learn_app_types(graph_provider, [r.get("connectorId") for r in batch_records])
     graph_by_vrid: dict[str, dict] = {}
     for rec in accessible_records:
         vrid = rec["virtual_record_id"]
@@ -2559,13 +2565,14 @@ async def _caller_admits(
     graph_provider: IGraphDBProvider, org_id: str, user_id: str, caller_user_id: str, record_ids: list[str],
     *, publications: "PublicationReads | None",
 ) -> set[str]:
-    """The ids the read gate lets a search by *user_id* on behalf of *caller_user_id* show; raises when it cannot say."""
+    """The ids the read gate lets a search by *user_id* on behalf of *caller_user_id* show, without those nobody could
+    decide on; raises when it can say nothing."""
     from app.harness.knowledge.read_gate import RecordReadGate
     from harness_core.knowledge.publications import permits
 
     gate = RecordReadGate(graph_provider, org_id, user_id, caller_user_id=caller_user_id, publications=publications)
-    decisions = await gate.decide_many(record_ids)
-    return {rid for rid, decision in decisions.items() if permits(decision, "answer")}
+    grants = await gate.decide_grants(record_ids)
+    return {rid for rid, grant in grants.items() if permits(grant.decision, "answer")}
 
 
 async def _viewer_email_for(
@@ -2760,7 +2767,8 @@ def _render_graph_record_metadata(graph_rec: dict[str, Any]) -> str:
         f"External ID: {external_id}", f"Connector ID: {connector_id}",
     ]
     mime_type = graph_rec.get("mimeType")
-    web_url = shown_weburl(graph_rec)
+    web_url = answered_link(graph_rec.get("webUrl"), graph_rec.get("hideWeburl"), graph_rec.get("connectorName"),
+                            graph_rec.get("id") or graph_rec.get("_key"), connector_id=graph_rec.get("connectorId"))
     if mime_type:
         lines.append(f"MIME Type: {mime_type}")
     if web_url:

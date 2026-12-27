@@ -48,7 +48,7 @@ from app.core.org_context import (
     spawn_in_request,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import resolve_weburl
+from app.models.entities import learn_app_types, shown_web_url
 from app.models.source_dates import RecordDates
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.retrieval.allowed_scope import is_record_level
@@ -58,6 +58,7 @@ from app.modules.retrieval.entity_permissions import (
     list_accessible_entity_records,
 )
 from app.modules.retrieval.filter_schema import validate_request_filters
+from app.modules.retrieval.listing_cursor import ListingCursor
 from app.modules.retrieval.retrieval_service import (
     RetrievalService,  # noqa: TC001 - FastAPI reads the annotation
 )
@@ -465,7 +466,9 @@ async def grep(
             if not total and not _matches_any(compiled, graph_rec.get("recordName"), preview):
                 return None  # grep only picked it as worth reading: nothing in it matches
             record_id = graph_rec.get("_key") or graph_rec.get("id")
-            url = None if graph_rec.get("hideWeburl") else resolve_weburl(graph_rec.get("webUrl"), frontend_url)
+            await learn_app_types(graph_provider, [graph_rec.get("connectorId")])
+            url = shown_web_url(graph_rec.get("webUrl"), graph_rec.get("hideWeburl"), graph_rec.get("connectorName"),
+                                record_id, frontend_url, connector_id=graph_rec.get("connectorId"))
             for m in matches:
                 m["citation"] = {"recordId": record_id, "blockIndex": m.pop("blockIndex"), "line": m["line"]}
             item: dict[str, Any] = {
@@ -685,11 +688,17 @@ async def entity_neighbors(
     frontend_url = await resolve_frontend_url(state["config_service"])
     try:
         context = await load_entity_access_context(state)
+        record_types = [t.strip().upper() for t in body.recordTypes or [] if t.strip()] or None
+        cursors = ListingCursor.of_entity(
+            state["config_service"], context,
+            entity_id=body.entityId, entity_type=body.entityType, record_types=record_types,
+        )
         page = await list_accessible_entity_records(
             graph_provider, context, entity_id=body.entityId, entity_type=body.entityType,
-            record_types=[t.strip().upper() for t in body.recordTypes or [] if t.strip()] or None,
-            limit=body.recordLimit, cursor=body.cursor, allowed_types=policy.entity_types,
+            record_types=record_types,
+            limit=body.recordLimit, offset=await cursors.open(body.cursor), allowed_types=policy.entity_types,
         )
+        next_cursor = await cursors.seal(page.next_offset)
         keys = [r["_key"] for r in page.records if r.get("_key")]
         related, relations = (
             await _related_entities(graph_provider, keys, body.entityId, named_enabled=named_enabled, limit=body.relatedLimit)
@@ -700,12 +709,14 @@ async def entity_neighbors(
     except EntityAccessError as exc:
         logger.warning("entity neighbors failed", exc_info=True)
         raise HTTPException(status_code=503, detail="Entity lookup failed - try again.") from exc
+    await learn_app_types(graph_provider, [r.get("connectorId") for r in page.records])
     records = [{
         "recordId": r["_key"],
         "recordName": r.get("recordName"),
         "recordType": r.get("recordType"),
         "app": context.app_names.get(r.get("connectorId")),
-        "webUrl": None if r.get("hideWeburl") else resolve_weburl(r.get("webUrl"), frontend_url),
+        "webUrl": shown_web_url(r.get("webUrl"), r.get("hideWeburl"), r.get("connectorName"), r["_key"], frontend_url,
+                                connector_id=r.get("connectorId")),
         **_listing_date(r),
     } for r in page.records]
     return JSONResponse(content={
@@ -715,8 +726,8 @@ async def entity_neighbors(
         "records": records,
         "relatedEntities": related,
         "relationTypes": relations,
-        **({"nextCursor": page.next_cursor} if page.next_cursor else {}),
+        **({"nextCursor": next_cursor} if next_cursor else {}),
         **({"note": "This entity has more records than one listing can scan; these are the newest of a sample."} if page.capped else {}),
-        **({"relatedNote": "Related entities are counted over the records listed here, not the whole entity."} if page.next_cursor else {}),
+        **({"relatedNote": "Related entities are counted over the records listed here, not the whole entity."} if next_cursor else {}),
     })
 

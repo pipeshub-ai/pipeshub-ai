@@ -31,6 +31,13 @@ ENV_TEMPLATE = COMPOSE_DIR / "env.template"
 PRODUCT_FILES = (MAIN, COMPOSE_DIR / "docker-compose.prod-legacy.yml", COMPOSE_DIR / "docker-compose.build.neo4j.yml")
 # The two that still refuse to render without a store credential (MAIN falls back, R51-COMPAT).
 REQUIRING_FILES = PRODUCT_FILES[1:]
+# The stacks the test suites start on a developer's machine or a runner.
+TEST_STACK_FILES = (
+    REPO / "integration-tests" / "harness" / "fault" / "docker-compose.yml",
+    REPO / "backend" / "python" / "tests" / "integration" / "graph_permissions" / "docker-compose.yml",
+    *(COMPOSE_DIR / "integration" / f"docker-compose.integration.{stack}.yml"
+      for stack in ("arango", "neo4j", "graph-db", "kv", "messaging", "redis-cluster", "vector-db")),
+)
 # A store's credential the stores read from the environment on every start (none kept on a volume).
 REQUIRED = ("REDIS_PASSWORD", "QDRANT_API_KEY", "MONGO_PASSWORD", "KAFKA_PASSWORD")
 # The ones that live on the store's volume: never regenerated over data.
@@ -266,7 +273,7 @@ def test_heal_generates_only_what_is_missing_and_never_prints_a_value(tmp_path: 
         "info() { printf 'INFO %s\\n' \"$*\"; }",
         _install_function(
             "gen_secret", "env_assignments", "get_existing_val", "_unquote", "env_unquoted", "env_copy_left",
-            "persist_env_var", "heal_regenerable_credentials",
+            "write_env_file", "persist_env_var", "heal_regenerable_credentials",
         ),
         _regenerable(),
         "heal_regenerable_credentials",
@@ -300,6 +307,15 @@ def test_no_product_file_publishes_a_port_on_every_interface(path: Path) -> None
             local = host.startswith(("127.0.0.1", "${APP_BIND_ADDRESS:-127.0.0.1}")) \
                 or re.match(r"\$\{[A-Z0-9_]+:-127\.0\.0\.1\}:", spec)
             assert local, f"{path.name} {name} publishes {spec}"
+
+
+@pytest.mark.parametrize("path", TEST_STACK_FILES, ids=lambda p: str(p.relative_to(REPO)))
+def test_no_test_stack_publishes_a_port_on_every_interface(path: Path) -> None:
+    """Their stores run with a password from the repository or none, so only the machine that runs them may connect."""
+    published = [(name, str(port)) for name, svc in _services(path).items() for port in svc.get("ports") or []]
+    assert published, f"{path.name} publishes nothing: drop it from TEST_STACK_FILES"
+    local = ("127.0.0.1:", "${APP_BIND_ADDRESS:-127.0.0.1}:")
+    assert [(name, spec) for name, spec in published if not spec.startswith(local)] == []
 
 
 def test_the_app_port_takes_the_bind_address() -> None:
@@ -355,3 +371,79 @@ def test_the_installer_no_longer_claims_local_only_without_checking() -> None:
     text = INSTALL.read_text(encoding="utf-8")
     assert "local access only" not in text
     assert "APP_BIND_ADDRESS=${APP_BIND_ADDRESS}" in text
+
+
+# --- A new install with no profile chosen gets no open store ----------------------------------------------------
+
+
+def _store_start(store: str, data: Path, keyfile: Path) -> str:
+    """The store's own start script from the main file, run against ``data`` instead of its volume, ending at the
+    image entrypoint (which only reports that it was reached)."""
+    services = _services()
+    if store == "mongodb":
+        script = str(services["mongodb"]["entrypoint"][2])
+        script = script.replace("/data/db", str(data)).replace("/mongodb-keyfile/keyfile", str(keyfile))
+        script = script.replace('chown 999:999 "$$key"', ":")
+        script = script.replace('exec docker-entrypoint.sh "$$@"', "echo STARTED; exit 0")
+    else:
+        command = str(services["redis"]["command"])
+        script = command[command.index("'") + 1 : command.rindex("'")]
+        script = script.replace("ls -A /data ", f"ls -A {data} ")
+        script = script.replace("exec docker-entrypoint.sh redis-server", "echo STARTED; exit 0; :")
+    return script.replace("$$", "$")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not on PATH")
+@pytest.mark.parametrize("store", ["mongodb", "redis"])
+@pytest.mark.parametrize(
+    ("hardened", "check", "has_data", "starts"),
+    [
+        ("", "", False, False),  # a new install that chose no profile
+        ("", "", True, True),  # an existing store keeps running open, as before
+        ("", "warn", False, True),  # the operator asked to start anyway
+        (" False ", "", False, True),  # the compatibility profile, chosen
+        ("true", "", True, False),  # hardened refuses, data or not
+        ("true", "warn", False, True),
+    ],
+)
+def test_an_open_store_starts_only_over_existing_data_or_by_choice(
+    tmp_path: Path, store: str, hardened: str, check: str, has_data: bool, starts: bool
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    if has_data:
+        (data / ("WiredTiger" if store == "mongodb" else "appendonlydir")).write_text("x")
+    keyfile = tmp_path / "keyfile"
+    keyfile.write_text("k" * 32)
+    result = _bash(
+        _store_start(store, data, keyfile),
+        PIPESHUB_HARDENED=hardened, STORE_AUTH_CHECK=check, MONGO_INITDB_ROOT_PASSWORD="", REDIS_PASSWORD="",
+    )
+    assert ("STARTED" in result.stdout) is starts, result.stderr
+    assert (result.returncode == 0) is starts, result.stderr
+    if not starts:
+        assert "will not start" in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not on PATH")
+@pytest.mark.parametrize("store", ["mongodb", "redis"])
+def test_a_fresh_disk_with_only_lost_and_found_is_a_new_install(tmp_path: Path, store: str) -> None:
+    """A volume bind-mounted on the root of a new ext4 disk holds only lost+found: still no store data."""
+    data = tmp_path / "data"
+    (data / "lost+found").mkdir(parents=True)
+    keyfile = tmp_path / "keyfile"
+    keyfile.write_text("k" * 32)
+    result = _bash(_store_start(store, data, keyfile), MONGO_INITDB_ROOT_PASSWORD="", REDIS_PASSWORD="")
+    assert "STARTED" not in result.stdout and result.returncode != 0, result.stdout
+    assert "will not start" in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not on PATH")
+@pytest.mark.parametrize("store", ["mongodb", "redis"])
+def test_a_store_with_its_credential_starts_on_a_new_install(tmp_path: Path, store: str) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    keyfile = tmp_path / "keyfile"
+    keyfile.write_text("k" * 32)
+    result = _bash(_store_start(store, data, keyfile), MONGO_INITDB_ROOT_PASSWORD="pw", REDIS_PASSWORD="pw")
+    assert "STARTED" in result.stdout and result.returncode == 0, result.stderr

@@ -71,9 +71,9 @@ async def test_the_registry_creates_the_scope_indexes_only_while_scope_fields_ar
     )
 
     if on:
-        monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+        monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     else:
-        monkeypatch.delenv("ACL_SCOPE_FIELDS", raising=False)
+        monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     svc = MagicMock()
     svc.create_index = AsyncMock()
     svc.existing_payload_indexes = AsyncMock(return_value=None)

@@ -35,6 +35,7 @@ export type DocumentPatch = Partial<
     | 'sizeInBytes'
     | 's3'
     | 'azureBlob'
+    | 'gcs'
     | 'local'
     | 'isDeleted'
     | 'deletedByUserId'
@@ -411,6 +412,9 @@ export interface DocumentRepository {
   >;
   /** Only the write state (the re-read of a verified pass). */
   peekWriteState(orgId: string, id: string): Promise<FingerprintState | null>;
-  /** The store's clock in epoch ms. Throws `ServerClockUnavailable`. */
-  serverClockMs(): Promise<number>;
+  /**
+   * The store's clock in epoch ms. Throws `ServerClockUnavailable`. With `fresh` it is read from the store during the call,
+   * never worked out from an earlier answer.
+   */
+  serverClockMs(options?: { fresh?: boolean }): Promise<number>;
 }

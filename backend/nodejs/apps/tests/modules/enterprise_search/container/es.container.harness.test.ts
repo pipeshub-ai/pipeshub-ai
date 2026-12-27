@@ -8,11 +8,14 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { Container } from 'inversify';
 import { EnterpriseSearchAgentContainer } from '../../../../src/modules/enterprise_search/container/es.container';
+import { broughtWithQuestion } from '../../../../src/modules/enterprise_search/utils/stored-scope';
 import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service';
+import { forgetChatContainer } from '../../../helpers/forget-chat-container';
 import * as composition from '../../../../src/modules/agent-harness/composition';
 import * as controlPlaneEvents from '../../../../src/modules/agent-harness/adapters/messaging/control-plane-event-broker';
 import * as redisProviders from '../../../../src/libs/services/redis/connectionProviderFactory';
 import * as messageBroker from '../../../../src/libs/services/message-broker.factory';
+import * as citationTriggers from '../../../../src/modules/enterprise_search/services/citation-verification-triggers';
 import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum';
 import jwt from 'jsonwebtoken';
 import { InMemoryLiveBus } from '../../../../src/modules/agent-harness/adapters/in-memory-live-bus';
@@ -39,6 +42,7 @@ import {
   ERASURE_STEPS,
   erasureBackoffMs,
 } from '../../../../src/modules/agent-harness/domain/session-erasure';
+import type { ConversationTurnDeps } from '../../../../src/modules/enterprise_search/services/conversation/turn/turn-deps';
 import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types';
 import {
   admittedWithoutCheck,
@@ -86,9 +90,9 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     sinon.stub(process, 'env').value(env);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await forgetChatContainer();
     sinon.restore();
-    setInstance(undefined);
   });
 
   it('composes the harness, starts session erasure, and opens no Redis while the harness is off', async () => {
@@ -118,6 +122,15 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     expect(EnterpriseSearchAgentContainer.getInstance()).to.equal(container);
   });
 
+  it("gives the turn handlers the journal of the runs that wrote a chat's answers, with the harness off too", async () => {
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(fakeKv() as never);
+    sinon.stub(composition, 'startSessionErasureServices').resolves();
+    const container = await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+    const deps = container.get<ConversationTurnDeps>(CONVERSATION_TYPES.ConversationTurnDeps);
+    expect(deps.runJournal?.()?.readRun).to.be.a('function');
+    expect(deps.runJournal?.()?.hasRun).to.be.a('function');
+  });
+
   it("hands the harness adapters that read the app config when used, so a refreshed config reaches them", async () => {
     const config = {
       jwtSecret: 'jwt-1',
@@ -137,6 +150,9 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     const createConsumer = sinon
       .stub(messageBroker, 'createDedicatedMessageConsumer')
       .returns(consumer as never);
+    const citationConsumer = sinon
+      .stub(messageBroker, 'createCitationVerifyMessageConsumer')
+      .returns({ connect: () => new Promise(() => undefined) } as never);
     const bind = sinon.spy(composition, 'bindAgentHarness');
 
     await EnterpriseSearchAgentContainer.initialize(cmConfig, config as never);
@@ -154,6 +170,8 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     const fresh = { aiBackend: 'http://query-2:8000', jwtSecret: 'jwt-2', scopedJwtSecret: 'scoped-2' };
 
     expect(deps.inlineClaimer!()).to.equal('http://query-2:8000');
+    // What an agent's asker brings with a question: a file the agent makes asks its reader for these too.
+    expect(deps.questionSources).to.equal(broughtWithQuestion);
     for (const adapter of [deps.agentAccess, deps.recordAccess, deps.artifactAccess, deps.publications!.authority]) {
       expect(reader(adapter, 'aiBackend')()).to.equal('http://query-2:8000');
     }
@@ -176,7 +194,7 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
       'agent-harness-triggers',
       'agent-harness-triggers',
     ]);
-    // QA-P3-1b: the parts registry's consumers retry by default on every broker: Kafka commits an offset only after
+    // the parts registry's consumers retry by default on every broker: Kafka commits an offset only after
     // the change was applied (manualCommit), and Redis keeps bringing a change back for about an hour.
     expect(deps.memoryParts!.consumer(3)).to.equal(consumer);
     const [, , clientId, groupId, tuning] = createConsumer.secondCall.args;
@@ -186,6 +204,40 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
       redis: { maxDeliveries: 120, readCount: 1 },
       postgresOwnGroup: true,
     });
+    // MEM-V2-CIT-3b: the recordIndexed subscriber reads in a work-queue group of its own, started with the switch on.
+    expect(citationConsumer.calledOnce).to.equal(true);
+  });
+
+  it('MEM-V2-CIT-3b: initializing again stops the recordIndexed subscriber the last start began, and quiesce stops the last', async () => {
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(fakeKv() as never);
+    sinon.stub(composition, 'startSessionErasureServices').resolves();
+    sinon.stub(messageBroker, 'createCitationVerifyMessageConsumer').throws(new Error('no broker here'));
+    sinon.stub(citationTriggers.RecordIndexedSubscriber.prototype, 'startWithRetry').resolves();
+    const stop = sinon.spy(citationTriggers.RecordIndexedSubscriber.prototype, 'stop');
+    const started = citationTriggers.RecordIndexedSubscriber.prototype.startWithRetry as sinon.SinonStub;
+
+    await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+    await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+    expect(started.callCount).to.equal(2);
+    expect(stop.thisValues, 'the first subscriber is stopped').to.include(started.thisValues[0]);
+    expect(stop.thisValues, 'the running one is kept').to.not.include(started.thisValues[1]);
+
+    setInstance(undefined);
+    await EnterpriseSearchAgentContainer.quiesce();
+    expect(stop.thisValues).to.include(started.thisValues[1]);
+  });
+
+  it('MEM-V2-CIT-3b: switched off, no recordIndexed consumer starts and its group is dropped', async () => {
+    (process.env as Record<string, string>)['AGENT_HARNESS_WORKER_ENABLED'] = 'false';
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(fakeKv() as never);
+    sinon.stub(composition, 'startSessionErasureServices').resolves();
+    const citationConsumer = sinon.stub(messageBroker, 'createCitationVerifyMessageConsumer');
+    const drop = sinon.stub(citationTriggers, 'dropCitationVerifyGroup').resolves();
+
+    await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+
+    expect(citationConsumer.called).to.equal(false);
+    expect(drop.calledOnce).to.equal(true);
   });
 
   it('asks the guards bound when a change is sent who of the people it reached can read the chat', async () => {
@@ -291,10 +343,10 @@ describe('EnterpriseSearchAgentContainer: live streams and erasure, with and wit
     redisProviders.resetRedisProviderRegistry();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await forgetChatContainer();
     sinon.restore();
     redisProviders.resetRedisProviderRegistry();
-    setInstance(undefined);
   });
 
   /** What the container hands the harness, with the harness's infrastructure on and its services left stopped. */

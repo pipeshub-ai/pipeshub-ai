@@ -17,6 +17,7 @@ import bisect
 import importlib
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -47,7 +48,7 @@ from app.utils.env_config import env_int
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from tree_sitter import Node, Parser
+    from tree_sitter import Node, Parser, Tree
 
 __all__ = ["LINE_LANGUAGES", "LINE_SPAN_MAX_LINES", "MAX_FILE_SIZE_BYTES", "decode_source", "parse_code"]
 
@@ -62,6 +63,10 @@ DEFAULT_MAX_FILE_SIZE_MB = 5
 # One limit for everything read as code or as plain text out of a repository:
 # the tree-sitter parse here and the text fallback for files with no grammar.
 MAX_FILE_SIZE_BYTES = max(1, env_int("CODE_FILE_MAX_SIZE_MB", DEFAULT_MAX_FILE_SIZE_MB)) * 1024 * 1024
+
+# A real file takes well under a second, one of MAX_FILE_SIZE_BYTES a few; only syntax the grammar cannot recover from takes longer.
+MAX_GRAMMAR_SECONDS = 10.0
+_PIECE_BYTES = 4096
 
 # Names that would otherwise bind a call to a user symbol of the same name.
 _BUILTIN_GLOBALS: dict[str, frozenset[str]] = {
@@ -165,6 +170,33 @@ def _get_parser(cfg: LanguageConfig) -> Parser:
             language = Language(getattr(module, cfg.ts_language_fn)())
             _PARSER_CACHE[cfg.name] = language
     return Parser(language)
+
+
+class _ParseTookTooLong(Exception):
+    """The grammar did not get through the file within ``MAX_GRAMMAR_SECONDS``."""
+
+
+def _grammar_tree(cfg: LanguageConfig, src: bytes) -> Tree:
+    """Read *src* with its grammar, within ``MAX_GRAMMAR_SECONDS`` of this thread's own CPU time (so a busy machine does
+    not shorten it): recovering from broken syntax can take far longer than linear time, in one call nothing can stop.
+
+    The grammar is handed the source a piece at a time. Past the limit the next piece is an end of file, which ends the
+    parse there. Asking for a piece also lets other threads run, which a parse of plain bytes never does. (The binding's
+    own ``progress_callback`` crashes the process when it cancels.)
+    """
+    parser = _get_parser(cfg)
+    deadline = time.thread_time() + MAX_GRAMMAR_SECONDS
+    late = False
+
+    def piece(offset: int, _point: object) -> bytes:
+        nonlocal late
+        late = late or time.thread_time() > deadline
+        return b"" if late else src[offset:offset + _PIECE_BYTES]
+
+    tree = parser.parse(piece)
+    if late:
+        raise _ParseTookTooLong
+    return tree
 
 
 def decode_source(raw: bytes) -> bytes:
@@ -1062,7 +1094,9 @@ def _extends_all(stmt: Node, src: bytes) -> bool:
     return False
 
 
-_PY_SIMPLE_EXPR = re.compile(r"[A-Za-z_][\w.]*(\(.*\))?(\.[A-Za-z_]\w*(\(.*\))?)*", re.S)
+# A name, or one that is called and maybe read from: `a.b`, `a(…)`, `a(…).b.c`. The parentheses are matched once, from the
+# first to the last: a group for each call of a chain could be split in 2^n ways when the text does not match.
+_PY_SIMPLE_EXPR = re.compile(r"[A-Za-z_][\w.]*(?:\(.*\)(?:\.[A-Za-z_]\w*)*)?", re.S)
 
 
 def _py_value(node: Node | None, src: bytes) -> str | None:
@@ -3504,16 +3538,17 @@ def parse_code(source: bytes, language: str, *, cython_source: bool = False) -> 
 
     src = decode_source(source)
     try:
-        parser = _get_parser(cfg)
+        tree = _grammar_tree(cfg, src)
+        if cython_source and cfg.name == "python" and tree.root_node.has_error:
+            # Its Cython statements are masked in place; the walker still reads names and text from the file's
+            # bytes, at the same offsets.
+            masked = cython.mask(src)
+            if masked != src:
+                tree = _grammar_tree(cfg, masked)
     except ImportError:
         return ParsedFile(language=cfg.name, skipped_reason="grammar_unavailable")
-    tree = parser.parse(src)
-    if cython_source and cfg.name == "python" and tree.root_node.has_error:
-        # Its Cython statements are masked in place; the walker still reads names and text from the file's
-        # bytes, at the same offsets.
-        masked = cython.mask(src)
-        if masked != src:
-            tree = parser.parse(masked)
+    except _ParseTookTooLong:
+        return ParsedFile(language=cfg.name, skipped_reason="too_slow")  # read as plain text instead
 
     walker = _Walker(src, cfg)
     parsed = walker.walk(tree.root_node)

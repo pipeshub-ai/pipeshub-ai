@@ -215,6 +215,7 @@ export const licenseErrorReasons = [
   'ADDRESS_REQUIRED',
   'WRONG_ADDRESS',
   'WRONG_INSTALL',
+  'CLOCK_AHEAD',
 ] as const;
 export type LicenseErrorReason = (typeof licenseErrorReasons)[number];
 

@@ -58,7 +58,12 @@ from app.exceptions.graph_db_exceptions import (
     is_out_of_memory,
     listing_busy,
 )
-from app.models.entities import RecordType, shown_weburl, substitute_user_email
+from app.models.entities import (
+    RecordType,
+    answered_link,
+    learn_app_types,
+    substitute_user_email,
+)
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.retrieval.result_provenance import people_view, read_people
 from app.modules.retrieval.selection_scope import NamedNode
@@ -76,6 +81,7 @@ from app.utils.kh_cursor import (
     derive_cursor_secret,
     encode,
 )
+from app.utils.request_deadline import seconds_left
 from app.utils.user_lookup import get_caller_user
 from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 
@@ -579,6 +585,7 @@ class KnowledgeHubService:
             prev_cursor=prev_cursor,
             total_capped=total_capped,
             scan_cursor=(next_cursor if direction == "next" else prev_cursor) if not rows and resume else None,
+            cursor_after=lambda count: issue(rows[count - 1], "next", seen_before + count),
         )
 
     async def root_gate(
@@ -641,10 +648,10 @@ class KnowledgeHubService:
     ) -> RootGate | None:
         """The root gate of a root search for ``user_id`` (None when the viewer is unknown), settled as ``get_nodes`` settles it:
         the same reads in the same order, ``root_gate`` and then ``flatten_gate``."""
-        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        user = await self._viewer(user_id, org_id)
         if not user:
             return None
-        excluded = await self._excluded_apps(user_id, org_id)
+        excluded = await self._in_time(self._excluded_apps(user_id, org_id))
         gate = await self.root_gate(
             user_key=user.get("_key"), org_id=org_id, excluded=excluded, parent_id=None,
             within_app_ids=within_app_ids, connector_ids=connector_ids,
@@ -845,6 +852,7 @@ class KnowledgeHubService:
         """The listing rows of a provider page as response items: collection roles, the item, its people and the viewer's own web address. One place, so a row the listing
         builds anywhere is the row ``get_nodes`` builds."""
         await self._stamp_collection_roles(rows, user_key, org_id)
+        await learn_app_types(self.graph_provider, [row.get("connectorId") for row in rows])
         items = [self._doc_to_node_item(row) for row in rows]
         await self.attach_people(items, org_id, user_key)
         user_email = user.get('email')
@@ -867,7 +875,7 @@ class KnowledgeHubService:
         ids = sorted(set(app_ids) & set(gate.access.get("gated_app_ids") or ()))
         if not ids:
             return []
-        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        user = await self._viewer(user_id, org_id)
         if not user:
             return []
         user_key = user.get("_key")
@@ -890,7 +898,7 @@ class KnowledgeHubService:
         """
         if secret is not None:
             return page
-        return replace(page, next_cursor=None, prev_cursor=None)
+        return replace(page, next_cursor=None, prev_cursor=None, cursor_after=None)
 
     def _to_current_node(self, crumb: dict[str, Any] | None) -> CurrentNode | None:
         if not crumb or not crumb.get('id'):
@@ -907,7 +915,7 @@ class KnowledgeHubService:
         drop the answers: the database plans a statement the first time it sees
         it (seconds for the listing and the access check) and again when its
         statistics move, and this takes that cost off a person's click. The grants
-        read of a flat listing and the check of opening a record, which no browse
+        reads of a flat listing and the check of opening a record, which no browse
         makes, are run beside them (``kh_warm_flat_reads``,
         ``check_record_access_with_details``). Returns how many browses were made."""
         sample, user_id, org_id = None, "", ""
@@ -940,9 +948,17 @@ class KnowledgeHubService:
                 error_class.log_failure(self.logger, "kh_plan_keeper.record_open_failed", exc, level=logging.WARNING, include_error_text=False)
         full = ["counts", "permissions", "breadcrumbs", "availableFilters"]
         main = {"limit": 50, "sort_by": "updatedAt", "sort_order": "desc", "include": full}
+        # Each set of filters, with or without counts, is a statement of its own to plan. The filters' values are parameters:
+        # one origin plans for the other.
+        root = {"limit": 20, "sort_by": "updatedAt", "sort_order": "desc"}
+        collections = {"node_types": [NodeType.APP.value], "origins": [OriginType.COLLECTION.value], "flattened": False}
         requests: list[dict[str, Any]] = [
             main,
-            {"limit": 20, "sort_by": "updatedAt", "sort_order": "desc", "include": ["counts"]},
+            {**root, "include": ["counts"]},
+            root,  # the chat's mention menu
+            {**root, **collections},  # the chat's collections and connectors tabs
+            {**root, **collections, "include": ["counts"]},  # the collections page
+            {**root, "origins": [OriginType.CONNECTOR.value], "flattened": False},  # the agent builder
         ]
         for parent_type, key in (("app", "appId"), ("recordGroup", "groupId"), ("record", "recordId")):
             if sample.get(key) is None:  # a collection's sample has no record group
@@ -982,6 +998,23 @@ class KnowledgeHubService:
         collection = CollectionNames.RECORD_GROUPS.value if node_type == "recordGroup" else CollectionNames.RECORDS.value
         doc = await self.graph_provider.get_document(node_id, collection)
         return bool(doc) and doc.get("connectorId") in app_ids
+
+    @staticmethod
+    async def _in_time(read: Awaitable[_T]) -> _T:
+        """``read``, answered busy at the request's deadline: a store that hangs would hold it until the gateway gives up."""
+        left = seconds_left()
+        if left is None:
+            return await read
+        try:
+            return await asyncio.wait_for(read, max(left, 0))
+        except TimeoutError:
+            if (seconds_left() or 0) > 0:
+                raise  # the store's own
+            raise KnowledgeHubListingBusy(timed_out=True) from None
+
+    async def _viewer(self, user_id: str, org_id: str) -> dict[str, Any] | None:
+        """The graph user of this request, read once for the requests of one click and within the request's deadline."""
+        return await self._shared(("user", user_id, org_id), lambda: self._in_time(self._resolve_user(user_id, org_id)))
 
     async def _resolve_user(self, user_id: str, org_id: str) -> Any | None:
         """Resolve the graph user node from the external userId, in the request's org: a person in two orgs has one
@@ -1075,7 +1108,7 @@ class KnowledgeHubService:
             limit = min(max(1, limit), 200)  # Max 200
 
             # Get user key
-            user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+            user = await self._viewer(user_id, org_id)
             if not user:
                 return KnowledgeHubNodesResponse(
                     success=False,
@@ -1092,7 +1125,7 @@ class KnowledgeHubService:
             user_key = user.get('_key')
             # Switched-off demo data leaves the gate, so a deep link into it
             # answers like a missing node, in any mode.
-            excluded = await self._excluded_apps(user_id, org_id)
+            excluded = await self._in_time(self._excluded_apps(user_id, org_id))
 
             # `flattened`, when explicitly passed by the caller, always wins.
             # Otherwise fall back to computing it from which filters are present
@@ -1257,6 +1290,8 @@ class KnowledgeHubService:
                 ),
                 filters=filters_info,
             )
+
+            response.offer_cursors(page_result.cursor_after)
 
             # Fetch typed records if requested (for LLM context enrichment)
             if page_result.not_ready:
@@ -1566,7 +1601,7 @@ class KnowledgeHubService:
     async def named_node_items(self, user_id: str, org_id: str, nodes: Iterable[NamedNode]) -> list[NodeItem]:
         """The record groups, folders and files among ``nodes`` as listing rows.
         Apps are left out: the root listing reads them with their grants."""
-        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        user = await self._viewer(user_id, org_id)
         user_email = (user or {}).get("email")
         rows: list[dict[str, Any]] = []
         extras: list[Mapping[str, Any]] = []
@@ -1581,6 +1616,7 @@ class KnowledgeHubService:
                 "nodeType": node.node_type,
                 "origin": "COLLECTION" if node.in_collection else "CONNECTOR",
                 "connector": doc.get("connectorName"),
+                "connectorName": doc.get("connectorName"),
                 "connectorId": doc.get("connectorId"),
                 "recordType": doc.get("recordType"),
                 "recordGroupType": doc.get("groupType"),
@@ -1594,13 +1630,15 @@ class KnowledgeHubService:
                 "sizeInBytes": doc.get("sizeInBytes"),
                 "mimeType": doc.get("mimeType"),
                 "extension": doc.get("extension"),
-                "webUrl": shown_weburl(doc),
+                "webUrl": doc.get("webUrl"),
+                "hideWeburl": doc.get("hideWeburl"),
                 # A container opens whether or not it holds anything; a file is
                 # listed without the extra read that would tell.
                 "hasChildren": node.node_type in ("recordGroup", "folder"),
             })
         if user and user.get("_key"):
             await self._stamp_collection_roles(rows, user["_key"], org_id)
+        await learn_app_types(self.graph_provider, [row.get("connectorId") for row in rows])
         items = [self._doc_to_node_item(row) for row in rows]
         for item, extra in zip(items, extras, strict=True):
             # Set after the row is built, and never over a field the row has: a node cannot change what the listing says of it.
@@ -1616,7 +1654,7 @@ class KnowledgeHubService:
     async def apply_named_fields(self, items: list[NodeItem], fields: Mapping[str, Mapping[str, Any]], user_id: str, org_id: str) -> None:
         """The fields a listing row carries beyond the document of its node (the connector, the size and extension, the parent it is listed under), set on the rows of a page assembled
         outside :meth:`get_nodes`, as the providers' own rows hold them."""
-        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        user = await self._viewer(user_id, org_id)
         user_email = (user or {}).get("email")
         for item in items:
             row = fields.get(item.id)
@@ -1635,7 +1673,7 @@ class KnowledgeHubService:
 
     async def attach_people_for_user(self, items: list[NodeItem], user_id: str, org_id: str) -> None:
         """:meth:`attach_people` for a page assembled outside :meth:`get_nodes`, by the token's ``userId``."""
-        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        user = await self._viewer(user_id, org_id)
         await self.attach_people(items, org_id, (user or {}).get("_key"))
 
     async def attach_people(self, items: list[NodeItem], org_id: str, user_key: str | None) -> None:
@@ -1655,6 +1693,18 @@ class KnowledgeHubService:
             view = people_view(people.get(item.id), viewer)
             item.author = PersonRef(**view["author"]) if view["author"] else None
             item.lastModifiedBy = PersonRef(**view["lastModifiedBy"]) if view["lastModifiedBy"] else None
+
+    @staticmethod
+    def _shown_web_url(doc: dict[str, Any], doc_id: str, node_type: NodeType) -> str | None:
+        """A node's link: none when it hides it; for a source whose links spell folders, a record's own page (none for
+        a group); an App's own page, which the listing builds from its id and no source ever stores."""
+        if node_type == NodeType.APP:
+            url = doc.get('webUrl')
+            return url if isinstance(url, str) and url == f"/app/{doc_id}" else None
+        return answered_link(
+            doc.get('webUrl'), doc.get('hideWeburl'), doc.get('connectorName'), doc_id or None,
+            connector_id=doc.get('connectorId'), is_record=node_type in (NodeType.RECORD, NodeType.FOLDER),
+        )
 
     def _doc_to_node_item(self, doc: dict[str, Any]) -> NodeItem:
         """Convert a database document to a NodeItem"""
@@ -1724,7 +1774,7 @@ class KnowledgeHubService:
             sizeInBytes=doc.get('sizeInBytes'),
             mimeType=doc.get('mimeType'),
             extension=doc.get('extension'),
-            webUrl=doc.get('webUrl'),
+            webUrl=self._shown_web_url(doc, doc_id, node_type),
             hasChildren=doc.get('hasChildren', False),
             previewRenderable=doc.get('previewRenderable'),
             permission=permission,

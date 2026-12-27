@@ -311,13 +311,16 @@ marker, when a shard list and the job matrix disagree, when the `demo` job and
 well past the others. The measurements
 live in `scripts/shard_durations.json`; refresh them from a recent nightly's
 `reports-neo4j-<shard>` and `reports-arango-<shard>` artifacts (`*-results.xml`) when they look stale. The same
-check runs in CI through `python3 -m unittest discover -s scripts`.
+check runs in CI through `python3 scripts/run_script_tests.py`.
 
 Some suites are in no shard and run only when you pick their marker in *Run workflow*
-(`HELD_OUT_CONNECTORS` in `scripts/shard_balance.py`, left out of `core` by name). Four of them, `servicenow`,
-`gitlab`, `zendesk` and `google_drive_individual`, test against a live vendor account, and one that lapses fails
-every test of the suite with no change of ours. The nightly covers the first three against simulators instead
-(`servicenow_sim`, `gitlab_sim`, `zendesk_sim`); run the live ones by hand when you change how we call the vendor.
+(`HELD_OUT_CONNECTORS` in `scripts/shard_balance.py`, left out of `core` by name). Eight of them, `servicenow`,
+`gitlab`, `zendesk`, `github`, `github_teams`, `linear`, `sharepoint` and `google_drive_individual`, test against a
+live vendor account, and one that lapses fails every test of the suite with no change of ours. The nightly covers all
+but the last against simulators instead (`servicenow_sim`, `gitlab_sim`, `zendesk_sim`, `linear_sim`,
+`sharepoint_sim`, and `github_teams_sim` for both GitHub connectors); run the live ones by hand when you change how we
+call the vendor. Only they notice what the vendor changes on its side: a retired endpoint, a renamed scope, a sign-in
+rule.
 A connector whose only suite is held out counts as uncovered in `scripts/connector_coverage.py`, today Google
 Drive personal.
 
@@ -353,6 +356,9 @@ and then dispatches the workflow on that exact commit:
 ```bash
 gh workflow run integration-tests.yml -f commit_hash=<full 40-character SHA you reviewed> -f connectors=integration
 ```
+
+That runs every shard. A suite that runs by hand only (see above) is in none of them, so it
+needs its own dispatch on the same commit, with `-f connectors=<marker>`.
 
 The environment approval still applies. `commit_hash` must be a full SHA, so the
 run cannot pick up a commit pushed after the review. Review everything that runs,
@@ -450,6 +456,24 @@ To run against your **local backend** (e.g. `localhost:3000`):
 5. **Auth:** Either set `CLIENT_ID` and `CLIENT_SECRET` in `.env.local`, or leave them empty and set `PIPESHUB_TEST_USER_EMAIL` and `PIPESHUB_TEST_USER_PASSWORD`; the suite signs in as that user.
 
 Run: `pytest -m integration -v` (same command; `.env` with `PIPESHUB_TEST_ENV=local` selects local).
+
+### The licence
+
+The licence is always enforced: without one, a company-wide connector is limited to the person who created it. The
+integration stacks (`docker-compose.integration.neo4j.yml` and `.arango.yml`) trust the key behind
+[`helper/test_license.json`](helper/test_license.json), and the suite installs that licence at the start of a local run
+that has `PIPESHUB_TEST_USER_EMAIL` and `PIPESHUB_TEST_USER_PASSWORD`. A run with only `CLIENT_ID` and `CLIENT_SECRET` uses
+the licence its stack already has. The test licence turns on permission sync only, not SAML sign-in or live updates.
+
+To use it in a stack built from source (`docker-compose.build.neo4j.yml`, or the API run on its own), set the same public
+key in that stack's environment, start it again (with Compose, `docker compose ... up -d`; `restart` keeps the old
+environment), and paste the file's contents on **Workspace > License**:
+
+```bash
+PIPESHUB_LICENSE_PUBLIC_KEY=MCowBQYDK2VwAyEA0ZrEl5svKHzCtKDRh2JQBkOCI4kphPYVe0w+M+RYu5U=
+```
+
+Release images ignore this variable: they accept only keys from PipesHub.
 
 ---
 

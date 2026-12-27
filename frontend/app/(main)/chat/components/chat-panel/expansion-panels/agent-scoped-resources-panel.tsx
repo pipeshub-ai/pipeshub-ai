@@ -14,11 +14,12 @@ import {
   TextField,
 } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { Fold } from '@/app/components/ui/fold';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
-import { projectCapabilitiesKey, useChatStore, type ScopedRowSource } from '@/chat/store';
+import { chatSwitches, useChatStore, type ScopedRowSource } from '@/chat/store';
 import { bareToolFullName } from '@/chat/tool-groups';
 import { McpServerIcon } from '@/app/(main)/workspace/mcp-servers/components';
 import {
@@ -37,10 +38,11 @@ import {
 import { CollectionLeadingIcon } from './connectors-collections/collection-row';
 import { MAX_TOOLSETS_LIST_LIMIT, ToolsetsApi, type BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import { ToolsetConnectRows, actionName, actionsToConnect } from './toolset-connect-rows';
-import { hasAnyFilter, sameSelection } from '@/chat/utils/tree-selection';
+import { hasAnyFilter, openSources, sameSelection } from '@/chat/utils/tree-selection';
+import { isHiddenSource } from '@/chat/project-types';
 import { sourceDisplayName } from '@/chat/utils/source-display-name';
 import { AgentMcpTabNotice, AgentPanelFooterExtras } from '@/config';
-import type { AgentCapabilities, ChatKnowledgeFilters } from '@/chat/types';
+import type { ChatKnowledgeFilters } from '@/chat/types';
 
 type ExpansionViewMode = 'inline' | 'overlay';
 
@@ -102,8 +104,6 @@ function connectorIconHint(row: { connectorKind?: string; label: string }): stri
   return `${row.connectorKind ?? ''} ${row.label}`.trim();
 }
 
-/** Stable fallback so the Zustand selector always returns the same reference when no scoped caps exist. */
-const DEFAULT_AGENT_CAPS: AgentCapabilities = { internalSearch: true, webSearch: true };
 const EMPTY_STRINGS: string[] = [];
 const EMPTY_ROWS: never[] = [];
 const EMPTY_KNOWLEDGE = { apps: EMPTY_STRINGS, kb: EMPTY_STRINGS };
@@ -135,14 +135,12 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
   const setAgentKnowledgeScope = useChatStore((s) => s.setAgentKnowledgeScope);
   const setAgentStreamTools = useChatStore((s) => s.setAgentStreamTools);
   const agentId = useChatStore((s) => s.agentSidebarAgentId);
-  const scopedCaps = useChatStore((s) =>
-    agentId ? (s.scopedAgentCapabilities[agentId] ?? DEFAULT_AGENT_CAPS) : DEFAULT_AGENT_CAPS
+  // What the next question is sent with (`chatSwitches`), so the panel never shows another choice.
+  const switches = useChatStore(
+    useShallow((s) => chatSwitches(s, s.activeSlotId ? s.slots[s.activeSlotId] : undefined, isProject ? null : agentId))
   );
 
   const projectScope = useChatStore((s) => s.projectScope);
-  const projectCaps = useChatStore((s) =>
-    s.projectScope ? s.scopedAgentCapabilities[projectCapabilitiesKey(s.projectScope.projectId)] : undefined
-  );
   const projectKnowledgeScope = useChatStore((s) => s.projectKnowledgeScope);
   const projectSelectedTools = useChatStore((s) => s.projectStreamTools);
   const setProjectKnowledgeScope = useChatStore((s) => s.setProjectKnowledgeScope);
@@ -168,7 +166,7 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
       setTools: setProjectStreamTools,
       getToolCatalog: getProjectToolCatalog,
       internalSearchEnabled: hasAnyFilter(defaults) || Boolean(projectScope?.linkedKnowledgeBaseId),
-      actionsOn: projectCaps?.actions !== false,
+      actionsOn: switches.actions !== false,
     };
   }
 
@@ -184,8 +182,8 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
     setKnowledgeScope: setAgentKnowledgeScope,
     setTools: setAgentStreamTools,
     getToolCatalog: getAgentToolCatalog,
-    internalSearchEnabled: agentHasInternalSearch ? scopedCaps.internalSearch : false,
-    actionsOn: scopedCaps.actions !== false,
+    internalSearchEnabled: agentHasInternalSearch ? switches.internalSearch : false,
+    actionsOn: switches.actions !== false,
   };
 }
 
@@ -387,8 +385,10 @@ export function AgentScopedResourcesPanel({
    * Omit when the agent never had knowledge (tools-only / retrieval-less agents).
    */
   const showKnowledgeClearedWarning = useMemo(
-    () => !hasAnyFilter(eff) && hasAnyFilter(defaults),
-    [eff, defaults]
+    // Only for a selection: with nothing narrowed the server searches the stored sources, also those shown here as
+    // ones that can't be opened. In a selection such a source leaves nothing to search, though it is still on.
+    () => scope !== null && !hasAnyFilter(openSources(scope)) && hasAnyFilter(defaults),
+    [scope, defaults]
   );
 
   /** A selection equal to the defaults is stored as "nothing narrowed". */
@@ -553,7 +553,10 @@ export function AgentScopedResourcesPanel({
   const serverQuery = useDebouncedSearch(search.trim(), 300);
   const knowledgeTabRows = tab === 'collections' ? collectionRows : tab === 'connectors' ? connectors : EMPTY_ROWS;
   const searchRoots = useMemo(
-    () => knowledgeTabRows.map((row) => ({ id: row.id, nodeType: row.nodeType ?? 'app' })),
+    () =>
+      knowledgeTabRows
+        .filter((row) => !isHiddenSource(row.id))
+        .map((row) => ({ id: row.id, nodeType: row.nodeType ?? 'app' })),
     [knowledgeTabRows]
   );
   const listedIds = useMemo(() => new Set(knowledgeTabRows.map((row) => row.id)), [knowledgeTabRows]);
@@ -757,6 +760,7 @@ export function AgentScopedResourcesPanel({
                   >
                     <Checkbox
                       size="1"
+                      aria-label={subtitle ? `${group.label}, ${subtitle}` : group.label}
                       checked={checkState}
                       onCheckedChange={(v) => {
                         setGroupToolsEnabled(group.fullNames, v === true);
@@ -835,6 +839,7 @@ export function AgentScopedResourcesPanel({
                       <span style={CHECKBOX_ALIGN}>
                         <Checkbox
                           size="1"
+                          aria-label={short}
                           checked={isToolOn(fullName)}
                           onCheckedChange={() => toggleTool(fullName)}
                           onClick={(e) => e.stopPropagation()}
@@ -986,7 +991,7 @@ export function AgentScopedResourcesPanel({
                 name: labelOf(c.id, c.label),
                 nodeType: c.nodeType ?? 'app',
                 connector: connectorIconHint(c),
-                hasChildren: true,
+                hasChildren: !isHiddenSource(c.id),
                 ancestorIds: [],
               }))
             )}

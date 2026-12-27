@@ -12,12 +12,11 @@ import { SettingsPageContainer } from '@/app/(main)/workspace/components/setting
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { LicenseApi, licenseErrorReason } from './api';
 import type { InstallResult, LicenseStatusView, LicenseView } from './types';
-import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow } from './procurement-flows';
-import { installErrorMessage, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
+import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow, type RefusedSeats, type UnpaidSeats } from './procurement-flows';
+import { installErrorMessage, SALES_EMAIL, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
 import { ShimmerBar, SrLabel } from '@/app/components/data-display/page-skeletons';
 
 /** Where an admin asks for more time on a key: sales can issue one for any term. */
-const SALES_EMAIL = 'sales@pipeshub.com';
 
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -49,7 +48,11 @@ function LicenseDetails({ view, license, pending = false }: { view: LicenseStatu
       </Detail>
       <Detail label={t('workspace.license.fields.licensee')}>{license.licensee}</Detail>
       <Detail label={t('workspace.license.fields.seats')}>
-        {license.seats === 'unlimited' ? t('workspace.license.unlimitedSeats') : license.seats}
+        {license.seats === 'unlimited'
+          ? t('workspace.license.unlimitedSeats')
+          : !pending && view.seatLimit
+            ? t('workspace.license.seatsInUse', { used: view.seatLimit.used, seats: license.seats })
+            : license.seats}
       </Detail>
       <Detail label={t('workspace.license.fields.endDate')}>{date(license.endDate)}</Detail>
       {(view.status === 'grace' || view.status === 'expiring') && (
@@ -77,6 +80,9 @@ export default function LicensePage() {
   const [installError, setInstallError] = useState<string | null>(null);
   // Set by the subscription panel: the key whose subscription it read as ended, so Buy can come back in that key's grace.
   const [endedLicenseId, setEndedLicenseId] = useState<string | null>(null);
+  // A seat change refused as the count paid for had changed, for the subscription panel the newer key opens anew.
+  const [refusedSeats, setRefusedSeats] = useState<RefusedSeats>();
+  const [unpaidSeats, setUnpaidSeats] = useState<UnpaidSeats | null>(null);
   // Bumped by every edit and file pick, so a file read that finishes late never replaces newer input.
   const inputGeneration = useRef(0);
 
@@ -113,6 +119,7 @@ export default function LicensePage() {
   const installed = (result: InstallResult, title: string) => {
     shown.current += 1;
     setView(result.status);
+    setRefusedSeats(undefined);
     // A key is in: a first load that failed no longer applies.
     setLoadFailed(false);
     // From the second install on, an earlier one may have answered last: ask the server what is in force now.
@@ -122,7 +129,8 @@ export default function LicensePage() {
   };
 
   // Reading the subscription installed a newer key (a renewal or a seat change made elsewhere).
-  const renewed = () => {
+  const renewed = (refused?: RefusedSeats) => {
+    setRefusedSeats(refused);
     void load();
     keyChanged();
   };
@@ -145,9 +153,10 @@ export default function LicensePage() {
         result.alreadyInstalled ? t('workspace.license.toasts.alreadyInstalled') : t('workspace.license.toasts.installed'),
       );
     } catch (error) {
-      setInstallError(
-        installErrorMessage(t, licenseErrorReason(error), (error as { message?: string })?.message ?? ''),
-      );
+      const reason = licenseErrorReason(error);
+      setInstallError(installErrorMessage(t, reason, (error as { message?: string })?.message ?? ''));
+      // Its message asks for the installation ID, which the refusal may just have given this install.
+      if (reason === 'LICENSE_WRONG_INSTALL') void load();
     } finally {
       setInstalling(false);
     }
@@ -254,9 +263,14 @@ export default function LicensePage() {
             <SettingsSection
               title={t('workspace.license.statusTitle')}
               rightAction={
-                <Badge color={STATUS_COLOR[view.status] ?? 'gray'} variant="soft">
-                  {statusLabel(t, view.status)}
-                </Badge>
+                // The key itself is still active, but over its seats for too long nothing it pays for works.
+                view.seatLimit?.refusing ? (
+                  <Badge color="red" variant="soft">{t('workspace.license.status.overSeats')}</Badge>
+                ) : (
+                  <Badge color={STATUS_COLOR[view.status] ?? 'gray'} variant="soft">
+                    {statusLabel(t, view.status)}
+                  </Badge>
+                )
               }
             >
               {view.license ? (
@@ -264,11 +278,15 @@ export default function LicensePage() {
               ) : (
                 view.upcoming && <LicenseDetails view={view} license={view.upcoming} pending />
               )}
-              <Detail label={t('workspace.license.fields.permissionSync')}>
-                {syncOff ? t('workspace.license.off') : t('workspace.license.on')}
-              </Detail>
-              {!view.permissionSync && (
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>{t('workspace.license.notEnforced')}</Text>
+              {view.permissionSync && (
+                <Detail label={t('workspace.license.fields.permissionSync')}>
+                  {syncOff ? t('workspace.license.off') : t('workspace.license.on')}
+                </Detail>
+              )}
+              {view.installId && (
+                <Detail label={t('workspace.license.fields.installId')}>
+                  <Text size="1" style={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>{view.installId}</Text>
+                </Detail>
               )}
               {(view.status === 'expiring' || view.status === 'grace' || view.status === 'expired') && (
                 <Text size="2" style={{ color: 'var(--slate-11)' }}>
@@ -285,8 +303,13 @@ export default function LicensePage() {
           {purchased && (
             <SubscriptionPanel
               key={view?.license?.licenseId}
+              keyEnded={!inForce || view?.status === 'grace'}
+              seatsUsed={view?.seatLimit?.used}
               onInstalled={installed}
+              refused={refusedSeats}
               onKeyUpdated={renewed}
+              unpaid={unpaidSeats}
+              onUnpaid={setUnpaidSeats}
               onEnded={(ended) => setEndedLicenseId(ended ? (view?.license?.licenseId ?? null) : null)}
             />
           )}
@@ -294,7 +317,9 @@ export default function LicensePage() {
           {neverHadKey && <TrialFlow onInstalled={installed} />}
 
           {/* Hidden while a bought key runs; back in its grace once the subscription is read as ended, not while it may renew. */}
-          {view && !(inForce && purchased && !(view.status === 'grace' && !!view.license && endedLicenseId === view.license.licenseId)) && <BuyFlow />}
+          {view && !(inForce && purchased && !(view.status === 'grace' && !!view.license && endedLicenseId === view.license.licenseId)) && (
+            <BuyFlow boughtBefore={view.hadPurchasedKey} />
+          )}
 
           {view && !noDevelopmentKey && <DevelopmentFlow onInstalled={installed} />}
 
@@ -318,7 +343,12 @@ export default function LicensePage() {
                 accept=".json,.lic,.txt,application/json,text/plain"
                 hidden
                 data-testid="license-file-input"
-                onChange={(e) => void readFile(e.target.files?.[0])}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  // Cleared, so choosing the same file again after a fix is a change too.
+                  e.target.value = '';
+                  void readFile(file);
+                }}
               />
               {installError && (
                 <Callout.Root color="red" role="alert">

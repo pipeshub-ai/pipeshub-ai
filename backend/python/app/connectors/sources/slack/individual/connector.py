@@ -811,6 +811,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         channels = await self._sync_channels()
 
         # Phase 3 — Messages per channel (per-RecordGroup sync point)
+        self.progress.set_units("channel", 0, sum(1 for rg in channels if rg.external_group_id))
         for rg in channels:
             if rg.external_group_id:
                 try:
@@ -821,6 +822,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                         self.logger, exc, f"Channel message sync failed for "
                         f"{rg.external_group_id}: {exc}",
                     )
+                self.progress.advance_units("channel")
 
         await self._keep_unread_channels()
 
@@ -2682,7 +2684,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 org_id=self.data_entities_processor.org_id,
                 record_name=unfurl.get("title") or url[:100],
                 record_type=RecordType.LINK,
-                external_record_id=hashlib.md5(url.encode()).hexdigest(),
+                external_record_id=hashlib.md5(url.encode(), usedforsecurity=False).hexdigest(),
                 # A link in a thread reply sits in the thread group with its message.
                 external_record_group_id=parent.external_record_group_id or ctx.channel_id,
                 record_group_id=parent.record_group_id or ctx.channel_groups_map.get(ctx.channel_id),

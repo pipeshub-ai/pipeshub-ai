@@ -25,6 +25,7 @@ from app.models.blocks import (
     TableMetadata,
 )
 from app.modules.parsers.link_text import link_destination_end
+from app.modules.parsers.markdown.inline_html import with_linear_inline_html
 from app.modules.parsers.markdown.linear_image_search import (
     HTML_IMG_ALT,
     MD_IMAGE_NESTED,
@@ -209,7 +210,7 @@ class MarkdownToBlocksConverter:
     """Convert Markdown content directly into BlocksContainer without Docling."""
 
     def __init__(self) -> None:
-        self._md = MarkdownIt("commonmark").enable("table")
+        self._md = with_linear_inline_html(MarkdownIt("commonmark").enable("table"))
 
     def convert(
         self,
@@ -341,9 +342,9 @@ class _TokenWalker:
         turned out not to be a paragraph."""
         if self._pending_heading is None:
             return
-        _level, inline_token = self._pending_heading
+        level, inline_token = self._pending_heading
         self._pending_heading = None
-        self._add_text_blocks_from_inline(inline_token, BlockSubType.HEADING)
+        self._add_heading(level, inline_token)
 
     # ---------------------------------------------------------- token dispatch
 
@@ -367,7 +368,7 @@ class _TokenWalker:
                 if next_idx is not None and tokens[next_idx].type == "paragraph_open":
                     self._pending_heading = (heading_level, inline_token)
                     return end_idx - 1
-                self._add_text_blocks_from_inline(inline_token, BlockSubType.HEADING)
+                self._add_heading(heading_level, inline_token)
                 return index + 2
             return index + 1
 
@@ -634,6 +635,14 @@ class _TokenWalker:
             segments=_split_raw_markdown_into_segments(content),
         )
         self._close_group()
+
+    def _add_heading(self, level: int, inline_token: Token) -> None:
+        """A heading on its own block (no paragraph follows): its level goes in the block, not in its text."""
+        start = len(self.blocks)
+        self._add_text_blocks_from_inline(inline_token, BlockSubType.HEADING)
+        for block in self.blocks[start:]:
+            if block.type == BlockType.TEXT:
+                block.heading_level = level
 
     def _add_text_blocks_from_inline(
         self,

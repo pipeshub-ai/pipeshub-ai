@@ -11,10 +11,7 @@ CREATE SCHEMA IF NOT EXISTS migration;
 CREATE SEQUENCE migration.capture_seq AS bigint CACHE 1;
 
 -- A writer never chooses a row's position, transaction or time: this stamps all three on insert, whatever the statement said.
--- The restore role is the one exception for the position: it may only insert (catalog check 28), so it holds no privilege on the
--- sequence, and a load keeps the exported positions; the sequence is owned by graph_capture.seq so the restore's `sequences` step
--- moves it past them before any writer runs again. Its transaction and time are still stamped: a restored row then sorts after
--- every cursor, and the copy reads it as a new intent (re-reading a key is idempotent).
+-- migration_0003 replaces it: a row only while capture is armed at its epoch, and none from the restore role.
 CREATE FUNCTION migration.capture_stamp() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, migration, pg_temp AS $fn$
 BEGIN
@@ -145,7 +142,8 @@ GRANT SELECT, INSERT ON migration.graph_capture, migration.capture_marker TO pip
 GRANT SELECT ON migration.capture_control TO pipeshub_connectors, pipeshub_indexing, pipeshub_query, pipeshub_import;
 GRANT SELECT, INSERT, UPDATE, DELETE ON migration.capture_heartbeat TO pipeshub_connectors, pipeshub_indexing, pipeshub_query;
 GRANT SELECT ON migration.capture_heartbeat TO pipeshub_import;
--- The copy reads everything and keeps its cursor; nothing is deleted before the move is retired (the owner truncates then).
+-- The copy reads everything; nothing is deleted before the move is retired (the owner truncates then). Since migration_0003 the
+-- migrate role alone writes the cursor and no service deletes a heartbeat row.
 GRANT SELECT ON migration.graph_capture, migration.capture_marker TO pipeshub_import;
 GRANT SELECT, INSERT, UPDATE ON migration.capture_cursor TO pipeshub_import;
 GRANT EXECUTE ON FUNCTION migration.capture_backlog(bigint, bigint) TO pipeshub_import;

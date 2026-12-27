@@ -41,104 +41,79 @@ export const fake = <T, A = undefined>(page: Page, fn: (f: Fake, arg: A) => T, a
 /** The file (0 to 79) a block id belongs to: 25 blocks a file. */
 export const fileOfId = (id: string) => Math.floor(Number(id.replace('block:b', '')) / 25);
 
+/** The name the fake gives a function's block id. */
+export const nameOfId = (id: string) => `fn_${Number(id.replace('block:b', ''))}`;
+
 /** The badge on the centre row, read from the product's own English strings so a rewording cannot break the specs. */
 export const FOCUS_BADGE: string = en.graph.ui.table.focus;
 /** The explorer's own words for its controls, so a rewording cannot break the specs. */
 export const UI = {
-  title: en.graph.title,
-  beta: en.common.beta.label,
+  title: en.graph.knowledgeTitle,
   open: en.graph.ui.open,
   expand: en.graph.ui.expand,
-  more: en.graph.ui.moreRow,
+  more: en.graph.ui.loadMore,
+  findCode: en.graph.code.searchTitle,
   showList: en.graph.ui.showTable,
   showGraph: en.graph.ui.showGraph,
+  zoomOut: en.dataExplorer.canvas.zoomOut,
+  showDetails: en.graph.ui.showDetails,
+  caption: en.graph.ui.table.caption,
+  notAvailable: en.graph.error.notAvailable,
   usedBy: en.graph.ui.direction.inbound,
   uses: en.graph.ui.direction.outbound,
 };
-/** Group headings and "more" rows are drawn on the canvas too; they are not nodes. */
-const isNode = (id: string) => !id.startsWith('group-');
-
-/**
- * The Cytoscape instance the engine keeps on its container (read only). Each helper below finds it inside its own
- * page function and takes what it needs as an argument: nothing is spliced into code that runs in the page.
- */
-type CyHandle = {
-  nodes: (selector?: string) => { map: <T>(fn: (n: { id: () => string }) => T) => T[] };
-  edges: () => { length: number };
-  getElementById: (id: string) => { length: number; renderedPosition: () => { x: number; y: number } };
-  container: () => Element;
+/** What the harness's Sigma wrapper (harness/stubs/sigma.ts) tells about the picture on screen. */
+type Picture = {
+  created: () => number;
+  nodeIds: () => string[];
+  edgeTypes: () => string[];
+  selected: () => string[];
+  nodePoint: (id: string) => { x: number; y: number } | null;
+  edgePoint: (type: string) => { x: number; y: number; id: string } | null;
+  zoom: () => number;
 };
 
-export const cyNodeIds = (page: Page): Promise<string[]> =>
-  page.evaluate(() => {
-    const host = [...document.querySelectorAll('div')].find((x) => (x as unknown as { _cyreg?: unknown })._cyreg);
-    const cy = host && (host as unknown as { _cyreg: { cy: CyHandle } })._cyreg.cy;
-    return cy ? cy.nodes().map((n) => n.id()) : [];
-  }).then((ids) => ids.filter(isNode));
+/** Ask the picture, once one was drawn: before that an empty answer would say nothing. */
+async function picture<K extends Exclude<keyof Picture, 'created'>>(page: Page, what: K, ...args: Parameters<Picture[K]>): Promise<ReturnType<Picture[K]>> {
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __picture?: Picture }).__picture?.created() ?? 0), { message: 'a picture was drawn' }).toBeGreaterThan(0);
+  return page.evaluate(
+    ([name, given]) => (window as unknown as { __picture: Record<string, (...a: string[]) => unknown> }).__picture[name](...given),
+    [what, args] as [string, string[]],
+  ) as Promise<ReturnType<Picture[K]>>;
+}
 
-/** The group headings and "more" rows drawn, by element id. */
-export const cyDecorations = (page: Page): Promise<string[]> =>
-  page.evaluate(() => {
-    const host = [...document.querySelectorAll('div')].find((x) => (x as unknown as { _cyreg?: unknown })._cyreg);
-    const cy = host && (host as unknown as { _cyreg: { cy: CyHandle } })._cyreg.cy;
-    return cy ? cy.nodes().map((n) => n.id()) : [];
-  }).then((ids) => ids.filter((id) => !isNode(id)));
-
-type EdgeHandle = { id: () => string; data: (k: string) => string; renderedMidpoint: () => { x: number; y: number } };
-type EdgeCy = { edges: () => EdgeHandle[]; container: () => Element };
+export const drawnNodeIds = (page: Page) => picture(page, 'nodeIds');
 
 /** The edge types drawn, one entry per edge. */
-export const cyEdgeTypes = (page: Page): Promise<string[]> =>
-  page.evaluate(() => {
-    const host = [...document.querySelectorAll('div')].find((x) => (x as unknown as { _cyreg?: unknown })._cyreg);
-    const cy = host && (host as unknown as { _cyreg: { cy: EdgeCy } })._cyreg.cy;
-    return cy ? [...cy.edges()].map((e) => e.data('type')) : [];
-  });
+export const drawnEdgeTypes = (page: Page) => picture(page, 'edgeTypes');
 
-/** Where the first edge of `type` is drawn (its middle), in page pixels. */
-export const cyEdgePoint = (page: Page, type: string): Promise<{ x: number; y: number; id: string } | null> =>
-  page.evaluate((wanted) => {
-    const host = [...document.querySelectorAll('div')].find((x) => (x as unknown as { _cyreg?: unknown })._cyreg);
-    const cy = host && (host as unknown as { _cyreg: { cy: EdgeCy } })._cyreg.cy;
-    if (!cy) return null;
-    const edge = [...cy.edges()].find((e) => e.data('type') === wanted);
-    if (!edge) return null;
-    const box = cy.container().getBoundingClientRect();
-    const at = edge.renderedMidpoint();
-    return { x: box.left + at.x, y: box.top + at.y, id: edge.id() };
-  }, type);
+/** The node drawn as selected. */
+export const drawnSelected = (page: Page) => picture(page, 'selected');
 
-export const cyEdgeCount = (page: Page): Promise<number> =>
-  page.evaluate(() => {
-    const host = [...document.querySelectorAll('div')].find((x) => (x as unknown as { _cyreg?: unknown })._cyreg);
-    const cy = host && (host as unknown as { _cyreg: { cy: CyHandle } })._cyreg.cy;
-    return cy ? cy.edges().length : 0;
-  });
+export const drawnZoom = (page: Page) => picture(page, 'zoom');
 
-export const cySelected = (page: Page): Promise<string[]> =>
-  page.evaluate(() => {
-    const host = [...document.querySelectorAll('div')].find((x) => (x as unknown as { _cyreg?: unknown })._cyreg);
-    const cy = host && (host as unknown as { _cyreg: { cy: CyHandle } })._cyreg.cy;
-    return cy ? cy.nodes(':selected').map((n) => n.id()) : [];
-  });
+/** A place in the picture once it stopped moving: new nodes spring into place and the camera glides after them. */
+async function settled<T extends { x: number; y: number } | null>(page: Page, read: () => Promise<T>): Promise<T> {
+  let last = await read();
+  await expect.poll(async () => {
+    const before = last;
+    await page.waitForTimeout(150);
+    last = await read();
+    return before && last ? Math.hypot(before.x - last.x, before.y - last.y) : before === last ? 0 : Infinity;
+  }, { message: 'the picture came to rest', timeout: 15_000 }).toBeLessThan(0.5);
+  return last;
+}
 
 /** Where a node is drawn, in page pixels, for clicking exactly on it. */
-export const cyNodePoint = (page: Page, id: string): Promise<{ x: number; y: number } | null> =>
-  page.evaluate((nodeId) => {
-    const host = [...document.querySelectorAll('div')].find((x) => (x as unknown as { _cyreg?: unknown })._cyreg);
-    const cy = host && (host as unknown as { _cyreg: { cy: CyHandle } })._cyreg.cy;
-    if (!cy) return null;
-    const node = cy.getElementById(nodeId);
-    if (!node.length) return null;
-    const box = cy.container().getBoundingClientRect();
-    const at = node.renderedPosition();
-    return { x: box.left + at.x, y: box.top + at.y };
-  }, id);
+export const nodePoint = (page: Page, id: string) => settled(page, () => picture(page, 'nodePoint', id));
+
+/** Where an edge of `type` is drawn (its middle), in page pixels. */
+export const edgePoint = (page: Page, type: string) => settled(page, () => picture(page, 'edgePoint', type));
 
 export const urlParams = (page: Page) => new URL(page.url()).searchParams;
 
 /** Wait until the picture holds at least `n` nodes. */
-export const waitForNodes = (page: Page, n = 1) => expect.poll(async () => (await cyNodeIds(page)).length, { timeout: 15_000 }).toBeGreaterThanOrEqual(n);
+export const waitForNodes = (page: Page, n = 1) => expect.poll(async () => (await drawnNodeIds(page)).length, { timeout: 15_000 }).toBeGreaterThanOrEqual(n);
 
 /** The labels listed in the table view (switch to it first): each row's name, without its badge or file. */
 export async function tableLabels(page: Page): Promise<string[]> {

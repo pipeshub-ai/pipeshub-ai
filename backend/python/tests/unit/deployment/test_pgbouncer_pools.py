@@ -36,7 +36,7 @@ def test_the_read_alias_is_the_same_database() -> None:
 def test_the_read_service_reaches_the_alias_as_the_connectors_login() -> None:
     for name in ("docker-compose.postgres-only.yml", "docker-compose.postgres-docstore.yml"):
         text = (ROOT / name).read_text()
-        kh = re.search(r"- PG_CORE_KH_READ_URL=postgresql://([a-z_]+):\$\{PG_CONNECTORS_PASSWORD:\?[^}]*\}@pgbouncer:6432/(\w+)$", text, re.M)
+        kh = re.search(r"- PG_CORE_KH_READ_URL=postgresql://([a-z_]+):\$\{PG_CONNECTORS_PASSWORD:\?[^}]*\}@pgbouncer:6432/(\w+)\?sslmode=disable$", text, re.M)
         assert kh, name
         assert kh.groups() == ("pipeshub_connectors_login", "pipeshub_kh"), name
 

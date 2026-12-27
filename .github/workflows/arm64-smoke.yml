@@ -20,6 +20,7 @@ on:
     # dependency manifests they install from.
     paths:
       - 'Dockerfile'
+      - 'contracts/supply-chain/release-bases.json'
       - 'scripts/check_image_git_floor.py'
       - 'scripts/check_image_docling_models.py'
       - 'backend/python/app/modules/parsers/pdf/docling_models.py'
@@ -81,10 +82,10 @@ jobs:
       - name: Pull pre-built base images
         run: |
           for pair in PYTHON_DEPS_IMAGE=python-deps-slim RUNTIME_BASE_IMAGE=runtime; do
-            image="ghcr.io/pipeshub-ai/pipeshub-ai-base:${pair#*=}"
+            image="$(python3 -I scripts/base_ref.py "${pair#*=}" --repository ghcr.io/pipeshub-ai/pipeshub-ai-base)"
             if ! docker pull "$image"; then
-              hub="pipeshubai/pipeshub-ai-base:${pair#*=}"
-              echo "::warning::Could not pull ${image} (missing, or the package is not public yet), so this run uses ${hub} from Docker Hub. See the header of .github/workflows/base-images.yml to fix it."
+              hub="$(python3 -I scripts/base_ref.py "${pair#*=}")"
+              echo "::warning::Could not pull ${image} (missing, or the package is not public yet), so this run uses ${hub}, from the repository release-bases.json names. See the header of .github/workflows/base-images.yml to fix it."
               image="$hub"
               docker pull "$image" || true
             fi

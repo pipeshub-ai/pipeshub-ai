@@ -12,7 +12,7 @@ import { JournalCapability } from '../../../../modules/agent-harness/config';
 import { AgentRunModel } from '../execution/schema/execution.schema';
 import { HARNESS_MIGRATIONS, migrateHarnessIndexes } from '../migrations/mongo';
 import type { HarnessMigration } from '../../../utils/mongo-index-migration';
-import { mongoHello } from '../../mongo';
+import { mongoHello, mongoReplicaSetConfig } from '../../mongo';
 import { docStore } from '../../store-select';
 
 /** The pre-P0.6 idempotency namespace; admission receipts replaced it. */
@@ -149,11 +149,54 @@ export async function migrateHarnessStore(
   return { droppedIndexes, createdIndexes, orphanedDispatchRows };
 }
 
+interface ReplicaSetMember {
+  arbiterOnly?: boolean;
+  votes?: number;
+}
+
+/**
+ * Whether the set lacks a spare vote: a data member that cannot vote (or, from
+ * `hello`, cannot be elected) while fewer than three data members vote. One
+ * member down may then leave no primary.
+ *
+ * `replSetGetConfig` gives the exact votes. When the server refuses it (a
+ * login without the privilege gets `Unauthorized`; a MongoDB-compatible
+ * service may not offer it) or its reply has no member list, `hello` decides:
+ * `hello.hosts` lists the members that can be elected, each of which votes,
+ * so three of them prove three voters; `hello.passives` lists the data
+ * members with priority 0. It cannot show votes, so two electable members
+ * plus a priority-0 member that votes is refused there too, and a hidden
+ * member without a vote is not seen. Only an error that is not the server's
+ * answer (the network) fails the probe.
+ */
+async function lacksSpareVote(db: Db, hello: Record<string, unknown>): Promise<boolean> {
+  let members: unknown;
+  try {
+    const reply = await mongoReplicaSetConfig(db);
+    members = (reply['config'] as { members?: unknown } | undefined)?.members;
+  } catch (error) {
+    if (!(error instanceof MongoServerError)) throw error;
+  }
+  if (!Array.isArray(members)) {
+    const count = (key: string): number => {
+      const hosts = hello[key] as unknown;
+      return Array.isArray(hosts) ? hosts.length : 0;
+    };
+    return count('passives') > 0 && count('hosts') < 3;
+  }
+  const data = (members as ReplicaSetMember[]).filter((m) => m.arbiterOnly !== true);
+  const voting = data.filter((m) => (m.votes ?? 1) > 0).length;
+  return voting < data.length && voting < 3;
+}
+
 /**
  * Whether journal commits can be majority-acknowledged here. A standalone
  * server has no majority; a set with an arbiter (PSA) acknowledges w:1 by
  * default and blocks majority writes when its secondary is down, so both
- * report `durable: false` and the harness stays off [R-4, R-7].
+ * report `durable: false` and the harness stays off [R-4, R-7]. So does a set
+ * with a data member that cannot vote and fewer than three that can
+ * (`lacksSpareVote`): one member down may leave no primary at all. A member
+ * the image adds without a vote until it has synced shows this while it joins.
  */
 export async function probeJournalDurability(
   db: Db = database(),
@@ -166,6 +209,9 @@ export async function probeJournalDurability(
   const arbiters = hello['arbiters'] as unknown;
   if (Array.isArray(arbiters) && arbiters.length > 0) {
     return { durable: false, reason: 'arbiter' };
+  }
+  if (await lacksSpareVote(db, hello)) {
+    return { durable: false, reason: 'passive_member' };
   }
   try {
     await db

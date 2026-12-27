@@ -20,6 +20,7 @@ from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     RecordVisibility,
     indexed_copy_fields,
+    reference_still_stands,
 )
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_ATTEMPTS_FIELD,
@@ -34,7 +35,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     next_reconcile_token,
     other_owed_marker,
 )
-from app.services.graph_db.postgres.base import _VALIDATOR, PgBase, _arango, _doc, _j
+from app.services.graph_db.postgres.base import PgBase, _arango, _doc, _j
 from app.services.graph_db.postgres.records import _vis
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -79,7 +80,7 @@ class SyncStateMixin(PgBase):
         if org_id != org:
             return None
         change = {"syncState": state, "lastSyncUpdate": get_epoch_timestamp_in_ms()}
-        _VALIDATOR.validate_edge_update(CollectionNames.USER_APP_RELATION.value, change)
+        self._validator.validate_edge_update(CollectionNames.USER_APP_RELATION.value, change)
         try:
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.update_user_sync_state */ UPDATE graph.edges e SET doc = e.doc || $4::jsonb FROM graph.nodes u, graph.nodes a
                 WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.to_coll = 'apps' AND e.ekey = ''
@@ -177,7 +178,7 @@ class SyncStateMixin(PgBase):
         included = [s for s in (only_statuses or []) if isinstance(s, str) and s]
         if only_statuses is not None and not included:
             return
-        _VALIDATOR.validate_node_update(CollectionNames.RECORDS.value, {"indexingStatus": status, **({"reason": reason} if reason is not None else {})})
+        self._validator.validate_node_update(CollectionNames.RECORDS.value, {"indexingStatus": status, **({"reason": reason} if reason is not None else {})})
         try:
             run = sql_patch("n.doc", WriteKind.STATUS_VAR, now="$8::bigint", status="$3::text")
             await self._q(lambda tx: tx.execute(with_run_patch("""/* pipeshub:graph.reset_indexing_status_for_connector */ UPDATE graph.nodes n
@@ -192,18 +193,19 @@ class SyncStateMixin(PgBase):
 
     async def _promote_queued_copies(self, updates: list[dict], transaction: str | None,
                                      promoted_ids: list[str] | None = None) -> int:
-        """Write each copy's new status only while it is still QUEUED and holds no Force reindex request, in the statement that
-        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written;
-        ``promoted_ids``, when given, gets their ids."""
+        """Write each copy's new status only while it is still QUEUED, has the ``md5Checksum`` its update names and holds no
+        Force reindex request, in the statement that checks it (what was stored after the copies were read is not
+        overwritten). Returns how many copies were written; ``promoted_ids``, when given, gets their ids."""
         org = current_org_id()
         items = [{"id": u["id"], "doc": {f: v for f, v in u.items() if f != "id"}} for u in updates]
         for it in items:
-            _VALIDATOR.validate_node_update("records", it["doc"])
+            self._validator.validate_node_update("records", it["doc"])
         if not items:
             return 0
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.promote_queued_copies */ UPDATE graph.nodes n SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || x.doc) AS _nv WHERE _nv.value <> 'null'::jsonb)
             FROM jsonb_to_recordset($2::jsonb) AS x(id text, doc jsonb)
             WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = x.id AND n.doc->>'indexingStatus' = 'QUEUED' AND n.doc->>'refreshIntentId' IS NULL
+              AND n.doc->>'md5Checksum' = x.doc->>'md5Checksum'
             RETURNING n.id""", org, _j(items)), transaction, write=True)
         written = rows or []
         if promoted_ids is not None:
@@ -212,17 +214,19 @@ class SyncStateMixin(PgBase):
 
     async def update_queued_duplicates_status(self, record_id: str, new_indexing_status: str, virtual_record_id: str | None = None,
                                               transaction: str | None = None, reason: str | None = None, *, entities_owed: bool = False,
-                                              promoted_ids: list[str] | None = None) -> int:
+                                              promoted_ids: list[str] | None = None, run_md5: str | None = None) -> int:
         """Give the QUEUED live records of the same org with the reference record's md5 (and size, when it has one) its new status. One statement
         writes the status, the vrid and ``copy_enrichment_fields`` (the owed markers and due times) of every promoted copy, so a copy never holds
         COMPLETED without the markers of the enrichment it still owes. The count updated; -1 on a failure; 0 when the reference record has no md5
-        or org. ``promoted_ids``, when given, gets the ids of the records updated."""
+        or org, or no longer holds the content of ``run_md5``. ``promoted_ids``, when given, gets the ids of the records updated."""
         org = current_org_id()
         try:
             ref = await self._one("/* pipeshub:graph.queued_duplicates_ref */ SELECT doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2"
                                   " AND coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb", org, record_id, transaction=transaction)
             if not ref or not ref.get("md5Checksum") or not ref.get(_ORG_FIELD):
                 return 0      # a record without a checksum has nothing waiting on it; one without an org matches no one (fails closed, as dedup does)
+            if not reference_still_stands(ref, new_indexing_status, virtual_record_id, run_md5):
+                return 0
             ids = await self._md5_candidates(ref["md5Checksum"], transaction)
             if ids is not None and not ids:
                 return 0
@@ -249,7 +253,7 @@ class SyncStateMixin(PgBase):
                 return 0
             enrichment = copy_enrichment_fields(new_indexing_status, _arango(ref, "records"), now, entities_owed=entities_owed)
             updates = [{"id": r["id"], "indexingStatus": new_indexing_status, **indexed_copy_fields(new_indexing_status), "lastIndexTimestamp": now,
-                        "isDirty": False, "virtualRecordId": virtual_record_id, **enrichment, **({"reason": reason} if reason else {}),
+                        "isDirty": False, "virtualRecordId": virtual_record_id, "md5Checksum": ref["md5Checksum"], **enrichment, **({"reason": reason} if reason else {}),
                         **reference({}, WriteKind.STATUS_VAR, now, status=new_indexing_status), **(plan or {}).get(r["id"], {})}
                        for r in rows]
             if new_indexing_status in _RECONCILED_STATUSES:     # first: a crash between the writes leaves a marker that finds no copies, never promoted copies with nothing to trigger their taxonomy
@@ -330,7 +334,7 @@ class SyncStateMixin(PgBase):
                                expected_due_ms: int | None = None, fence_due: bool = False) -> bool:
         org = current_org_id()
         marker, due = self._owed(stage)
-        _VALIDATOR.validate_node_update("records", fields)
+        self._validator.validate_node_update("records", fields)
         dropped = [due] if keep_marker else [marker, due]
         # owedSince leaves with the last marker: when this one goes and the other stage's is absent.
         since = "" if keep_marker else OWED_SINCE_FIELD

@@ -85,13 +85,13 @@ def test_the_chat_blocks_hold_as_many_pictures_as_the_indexing_blocks() -> None:
 
 
 def test_indexing_reads_the_deck_as_it_did_before_chat_could() -> None:
-    """A golden copy of indexing's blocks for the deck: chat's slide labels and notes prefix must stay out of them. The
-    chart's table follows its image, and the diagram's nodes come last on their slide."""
+    """A golden copy of indexing's blocks for the deck: chat's slide labels must stay out of them (the slide is
+    on each block). The chart's table follows its image, and the diagram's nodes come last on their slide."""
     assert _indexing_blocks(decks.fidelity_deck()) == [
         ("text", 1, "Quarterly review TITLE-ONE"),
         ("text", 1, "Revenue grew BULLET-A"),
         ("text", 1, "Costs fell BULLET-B"),
-        ("text", 1, f"Mention the {decks.NOTE_SENTINEL} to the board"),
+        ("text", 1, f"Speaker notes: Mention the {decks.NOTE_SENTINEL} to the board"),
         ("text", 2, "Numbers TITLE-TWO"),
         ("table_row", 2, "Column_1: CELL-R0C0, Column_2: CELL-R0C1"),
         ("table_row", 2, "Column_1: CELL-R1C0, Column_2: CELL-R1C1"),

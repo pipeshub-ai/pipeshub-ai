@@ -132,6 +132,9 @@ class BuildState(NamedTuple):
     owed_attempts: int = 0
     # Times in a row a build found no memory or scratch disk: its own count, so waiting never stretches the retry gap of left-out files.
     waited_attempts: int = 0
+    # When the last build that ran to the end started, including one that found nothing new and so kept the watermark
+    # (``last_build``) where it was: the graph has seen every change made before this time.
+    last_check: int | None = None
 
 
 class PendingBuild(NamedTuple):
@@ -274,7 +277,7 @@ _STATE_FIELDS = (
     "edgeBuildLastError", "edgeBuildLeaseToken", "lastFullEdgeBuildAt", "edgeBuildVersion",
     "edgeBuildSelection", "edgeBuildSkipped", "edgeBuildFullDurationMs", "edgeBuildIncDurationMs",
     "edgeBuildIncRecords", "edgeBuildGeneration", "edgeBuildOwedAttempts",
-    "edgeBuildWaitedAttempts",
+    "edgeBuildWaitedAttempts", "lastEdgeCheckAt",
 )
 
 
@@ -308,6 +311,7 @@ def _state_from_row(row: dict[str, Any]) -> BuildState:
         _ms_or_none(row.get("edgeBuildGeneration")) or 0,
         _ms_or_none(row.get("edgeBuildOwedAttempts")) or 0,
         _ms_or_none(row.get("edgeBuildWaitedAttempts")) or 0,
+        _ms_or_none(row.get("lastEdgeCheckAt")),
     )
 
 
@@ -521,6 +525,8 @@ class BuildStateStore:
             }
             if skipped is not None:
                 out["edgeBuildSkipped"] = list(owed_files) or None
+            # Also when the watermark stays: a check that found nothing new still saw every change made before it began.
+            out["lastEdgeCheckAt"] = started_at_ms
             if advance_watermark:
                 out["lastEdgeBuildAt"] = started_at_ms
                 if full:

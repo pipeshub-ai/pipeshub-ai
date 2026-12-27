@@ -175,7 +175,8 @@ describe('middleware WARN/ERROR lines never log a path segment that is not an id
     app.get('/api/v1/users/:id', (_req, res) => res.json({}))
     const port = await listen(app)
     const r = await send(port, 'GET', `/api/v1/users/${EMAIL}`)
-    expect(r.status).to.equal(200)
+    // What could not be checked is refused.
+    expect(r.status).to.equal(400)
     expect(carriers(r.lines, EMAIL)).to.deep.equal([])
     expect(pathOf(line(r, 'XSS sanitization middleware error'))).to.equal(`/api/v1/users/${MASK}`)
   })

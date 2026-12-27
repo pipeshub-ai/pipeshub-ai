@@ -13,6 +13,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
 from app.connectors.core.address_policy import connector_public_only
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.read_gate import RecordReadGate
 from app.models.entities import (
@@ -20,6 +21,7 @@ from app.models.entities import (
     Record,
     RecordType,
     TicketRecord,
+    learn_app_types,
     substitute_user_email,
 )
 from app.modules.authz.chat_content_access import is_chat_content
@@ -62,6 +64,7 @@ from harness_core.knowledge.publications import ReadGrant
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
+    from app.harness.knowledge.read_gate import AskerUploads
     from app.modules.pipeline.parse_now import ParseNow
     from app.utils.chat_helpers import AdmitIds
 
@@ -143,6 +146,8 @@ async def _apply_live_ticket_context_metadata(
     if not isinstance(record_instance, TicketRecord):
         return
 
+    issue_ids_named: set[str] = set()
+
     async def readable_issue_ids(connector_id: str, issue_ids: set[str]) -> set[str]:
         """External ids of the issues this user may read; none if that cannot be checked."""
         if not graph_provider or not issue_ids:
@@ -166,6 +171,7 @@ async def _apply_live_ticket_context_metadata(
             except Exception:
                 logger.warning("Could not check the people for the issues related to %s", record_key, exc_info=True)
                 return set()
+        issue_ids_named.update(ok)
         return {key_to_ext[k] for k in ok}
 
     live = await record_instance.to_llm_context_with_live_fields(
@@ -181,7 +187,10 @@ async def _apply_live_ticket_context_metadata(
         live = "\n".join(
             line for line in live.split("\n") if not line.lstrip().startswith(_LIVE_LINES_NAMING_OTHERS)
         )
+        issue_ids_named.clear()
     record["context_metadata"] = live
+    # The records of the issues that text names, for the list of what the answer read (``note_read_neighbours``).
+    record["live_issue_ids"] = sorted(issue_ids_named)
 
 
 async def _enrich_sql_table_with_fk_relations(
@@ -226,7 +235,7 @@ async def _enrich_sql_table_with_fk_relations(
     except Exception as e:
         logger.warning("Could not fetch parent record IDs for %s: %s", record_id, error_text(e))
 
-    # A related table's id is shown only to a user who may open it, and only while
+    # A related table's id is shown only to a user who may open it (nobody may open a placeholder), and only while
     # it is live: the trash keeps a dropped table's node and FK edges until the
     # purge, so the edge reads still return it.
     def fk_id(entry: dict[str, Any] | str) -> str | None:
@@ -234,7 +243,7 @@ async def _enrich_sql_table_with_fk_relations(
 
     related = {fk_id(e) for e in fk_child_ids + fk_parent_ids} - {None}
     try:
-        allowed = await accessible_node_ids(graph_provider, related, user_id, org_id, with_placeholders=True)
+        allowed = await accessible_node_ids(graph_provider, related, user_id, org_id)
     except PermissionVerificationUnavailableError:
         # The related tables are extra context: the record itself is still shown.
         logger.warning("Could not check access to the tables related to %s", record_id, exc_info=True)
@@ -372,7 +381,8 @@ class _RecordResolver:
             self._decided = known | (await self._gate.decide_grants(rest) if rest else {})
         except Exception as exc:
             logger.warning("Access check failed for %d record(s)", len(record_ids), exc_info=True)
-            self._decided = exc
+            # The caller's own records stay decided; the others are asked again one by one, and fail as unread.
+            self._decided = known or exc
 
     async def _grant(self, record_id: str) -> ReadGrant:
         decided = self._decided
@@ -443,7 +453,7 @@ class _RecordResolver:
             return record_id, None, STORAGE_ERROR
         decision = grant.decision
         if decision == "denied":
-            return record_id, None, UNAVAILABLE
+            return record_id, None, STORAGE_ERROR if grant.undecided else UNAVAILABLE
         if decision == "published_answer_only":
             logger.warning(
                 "publications.raw_read_refused reason=%s surface=fetch_full_record publicationId=%s",
@@ -600,7 +610,7 @@ class _RecordResolver:
             log_failure(logger, "fetch_record.access_recheck_failed", exc, include_error_text=False, record_id=record_id)
             return record_id, None, STORAGE_ERROR
         if grant.decision == "denied":
-            return record_id, None, UNAVAILABLE
+            return record_id, None, STORAGE_ERROR if grant.undecided else UNAVAILABLE
         if grant.decision == "published_answer_only":
             return record_id, None, PUBLICATION_ANSWER_ONLY
         if outcome == READY:
@@ -624,9 +634,11 @@ class _RecordResolver:
             await self._ensure_frontend_url(await self._ensure_blob_store())
         except Exception:
             logger.debug("Could not resolve the frontend URL", exc_info=True)
+        await learn_app_types(self._graph_provider, [graph_record.get("connectorId")])
         try:
             typed = await self._graph_provider.get_record_by_id(record_id)
             if isinstance(typed, Record) and typed.id == record_id:
+                await prepare_shown_fields([typed])
                 return typed.to_llm_context(frontend_url=self._frontend_url)
         except Exception:
             logger.debug("Typed record unavailable for %s", record_id, exc_info=True)
@@ -650,7 +662,7 @@ class _RecordResolver:
         try:
             await get_record(
                 vrid, self._map, blob_store, self._org_id, {vrid: graph_record},
-                self._graph_provider, self._frontend_url,
+                self._graph_provider, self._frontend_url, user_id=self._user_id,
             )
         except StorageDocumentNotFoundError as exc:
             # The store answered that the mapped document is gone (after the reader's own relookup): the record has
@@ -724,6 +736,7 @@ async def _fetch_multiple_records_impl(
     caller_user_id: str | None = None,
     gate: RecordReadGate | None = None,
     admit_ids: AdmitIds | None = None,
+    asker_uploads: AskerUploads | None = None,
 ) -> dict[str, Any]:
     """
     Fetch multiple complete records at once.
@@ -733,7 +746,8 @@ async def _fetch_multiple_records_impl(
     For SQL_TABLE records, also enriches with FK parent/child record IDs.
 
     Every id is first checked in one batch with ``RecordReadGate`` (the check
-    retrieval applies; ``caller_user_id`` is a service-account agent's caller),
+    retrieval applies; ``caller_user_id`` is a service-account agent's caller,
+    ``asker_uploads`` names the files read as the person asking it),
     the ids already in the map too. If a record_id is not found in the map, it
     then attempts to:
     1. Fetch the Record from graph_provider to get virtual_record_id
@@ -777,7 +791,9 @@ async def _fetch_multiple_records_impl(
     config_service = graph_provider.config_service if graph_provider else None
 
     if gate is None and graph_provider is not None and org_id and user_id:
-        gate = RecordReadGate(graph_provider, org_id, user_id, caller_user_id=caller_user_id)
+        gate = RecordReadGate(
+            graph_provider, org_id, user_id, caller_user_id=caller_user_id, asker_uploads=asker_uploads,
+        )
 
     wait_seconds = await parse_now_wait_seconds(parse_now.config_service) if parse_now is not None else 0
     if not wait_seconds:
@@ -900,6 +916,7 @@ def create_fetch_full_record_tool(
     parse_now: ParseNow | None = None,
     caller_user_id: str | None = None,
     admit_ids: AdmitIds | None = None,
+    asker_uploads: AskerUploads | None = None,
 ) -> Callable:
     """
     Factory function to create the tool with runtime dependencies injected.
@@ -914,6 +931,8 @@ def create_fetch_full_record_tool(
                  see `_fetch_multiple_records_impl`
         caller_user_id: A service-account agent's caller, whose access bounds
                  its creator's
+        asker_uploads: In a service agent's run, which of the ids are the asker's
+                 own uploads to the chat, read as the asker
         parse_now: Asks indexing to parse a record that is not indexed and waits
                    for it; None reads what is indexed and nothing more
     """
@@ -972,6 +991,7 @@ def create_fetch_full_record_tool(
                 parse_now=parse_now,
                 caller_user_id=caller_user_id,
                 admit_ids=admit_ids,
+                asker_uploads=asker_uploads,
             )
         except Exception as e:
             # Return error as dict

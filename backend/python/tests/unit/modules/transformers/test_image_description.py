@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.models.blocks import (
     Block,
     BlocksContainer,
@@ -28,6 +29,8 @@ from app.modules.transformers.image_description import (
     ImageDescriber,
     harvest_descriptions,
 )
+from app.utils.llm import LLMUnavailableError
+from tests.support.log_capture import failure_line
 from tests.support.loop_clock import virtual_loop_time
 
 
@@ -54,13 +57,13 @@ def _container(*blocks: Block) -> BlocksContainer:
 
 
 def _describer(response: str = "A bar chart of Q3 revenue", *, multimodal: bool = True) -> tuple:
-    """Returns (describer, vlm_mock) with the indexing model stubbed."""
+    """Returns (describer, vlm_mock) with the model that reads images stubbed (none when not *multimodal*)."""
     vlm = MagicMock()
     vlm.ainvoke = AsyncMock(return_value=MagicMock(content=response))
     describer = ImageDescriber(logging.getLogger("test"), MagicMock())
     patcher = patch(
-        "app.utils.llm.get_llm_for_role",
-        new=AsyncMock(return_value=(vlm, {"isMultimodal": multimodal})),
+        "app.utils.llm.get_vision_llm",
+        new=AsyncMock(return_value=(vlm, {"isMultimodal": True}) if multimodal else None),
     )
     return describer, vlm, patcher
 
@@ -134,10 +137,58 @@ class TestAnnotate:
         container = _container(_image_block(0))
 
         with patch(
-            "app.utils.llm.get_llm_for_role",
+            "app.utils.llm.get_vision_llm",
             new=AsyncMock(side_effect=RuntimeError("no model configured")),
         ):
             assert await describer.annotate(container) == 0
+
+    async def test_unreadable_ai_settings_fail_the_record_for_a_retry(self) -> None:
+        """An outage is not "no model reads images": the record must not be stored without its image text."""
+        describer = ImageDescriber(logging.getLogger("test"), MagicMock())
+        container = _container(_image_block(0))
+
+        with patch(
+            "app.utils.llm.get_vision_llm",
+            new=AsyncMock(side_effect=AISettingsUnavailableError("settings store down")),
+        ), pytest.raises(AISettingsUnavailableError):
+            await describer.annotate(container)
+
+        assert container.blocks[0].image_metadata is None
+
+    async def test_a_model_provider_outage_fails_the_record_for_a_retry(self) -> None:
+        """A provider that cannot be reached is an outage too, not "no model reads images"."""
+        describer = ImageDescriber(logging.getLogger("test"), MagicMock())
+        container = _container(_image_block(0))
+
+        with patch(
+            "app.utils.llm.get_vision_llm", new=AsyncMock(side_effect=LLMUnavailableError("provider down")),
+        ), pytest.raises(LLMUnavailableError):
+            await describer.annotate(container)
+
+        assert container.blocks[0].image_metadata is None
+
+    async def test_a_model_that_cannot_be_built_is_logged_once_without_its_text(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        describer = ImageDescriber(logging.getLogger("test.describer"), MagicMock())
+        with patch(
+            "app.utils.llm.get_vision_llm", new=AsyncMock(side_effect=RuntimeError("key sk-secret-123 rejected")),
+        ), caplog.at_level(logging.DEBUG, logger="test.describer"):
+            assert await describer.annotate(_container(_image_block(0))) == 0
+
+        failure_line(caplog.records, "image_describer.vision_model_unresolved", "internal", logging.WARNING,
+                     "sk-secret-123")
+
+    async def test_unreadable_ai_settings_reach_the_describer_from_the_settings_read(self) -> None:
+        """The same outage raised where it starts, the settings read under the vision-model rule."""
+        describer = ImageDescriber(logging.getLogger("test"), MagicMock())
+        container = _container(_image_block(0))
+
+        with patch(
+            "app.utils.llm.get_llm_for_role",
+            new=AsyncMock(side_effect=AISettingsUnavailableError("settings store down")),
+        ), pytest.raises(AISettingsUnavailableError):
+            await describer.annotate(container)
 
     async def test_an_open_circuit_makes_the_record_wait_instead_of_completing_without_words(self) -> None:
         """Nothing was sent: the provider is out, not the image at fault. Indexed now, the image's words could not be found."""

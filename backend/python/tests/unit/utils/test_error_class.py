@@ -859,3 +859,48 @@ class TestAttemptEach:
             with pytest.raises(ValueError) as caught:
                 await EC.attempt_each(["a", "b"], self._failing(errors, []), "keys")
             assert caught.value is bug
+
+
+
+class TestGrpcStatus:
+    """Qdrant's default transport is gRPC: a status is classed as the HTTP status it stands for, so a store's outage is
+    classed as it would be over HTTP."""
+
+    @pytest.mark.parametrize(
+        ("code", "cls"),
+        [
+            ("UNAVAILABLE", "unavailable"),
+            ("DEADLINE_EXCEEDED", "timeout"),
+            ("RESOURCE_EXHAUSTED", "rate_limited"),
+            ("NOT_FOUND", "not_found"),
+            ("PERMISSION_DENIED", "internal"),
+            ("UNAUTHENTICATED", "internal"),
+            ("INVALID_ARGUMENT", "bad_request"),
+            ("INTERNAL", "upstream_5xx"),
+            ("CANCELLED", "unavailable"),
+        ],
+    )
+    def test_a_status_is_classed_as_its_http_status(self, code: str, cls: str) -> None:
+        grpc = pytest.importorskip("grpc")
+        assert EC.classify_error(grpc.aio.AioRpcError(getattr(grpc.StatusCode, code), details="10.0.0.9")) == cls
+
+    def test_a_status_with_no_http_meaning_is_left_to_the_chain(self) -> None:
+        grpc = pytest.importorskip("grpc")
+        unknown = grpc.aio.AioRpcError(grpc.StatusCode.UNKNOWN, details="?")
+        assert EC.classify_error(unknown) == EC.classify_error(RuntimeError("?"))
+        try:
+            raise RuntimeError("wrapped") from grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, details="down")
+        except RuntimeError as e:
+            assert EC.classify_error(e) == "unavailable"
+
+    def test_a_cancel_from_the_other_side_is_not_one_of_ours(self) -> None:
+        """grpc.aio raises our own cancellation as asyncio.CancelledError; a CANCELLED status is the store or a proxy
+        resetting the call, so a record lost to it is still a failure someone sees, not a quiet cancellation."""
+        grpc = pytest.importorskip("grpc")
+        reset = grpc.aio.AioRpcError(grpc.StatusCode.CANCELLED, details="Received RST_STREAM with error code 8")
+        assert EC.classify_error(reset) == "unavailable"
+        assert EC.classify_error(asyncio.CancelledError()) == "cancelled"
+
+    def test_an_outage_over_grpc_is_one_to_retry_later(self) -> None:
+        grpc = pytest.importorskip("grpc")
+        assert EC.retry_later(grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, details="down")) is True

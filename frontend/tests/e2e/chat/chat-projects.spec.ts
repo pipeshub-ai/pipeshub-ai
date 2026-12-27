@@ -300,7 +300,7 @@ test.describe('Projects — nav + list + workspace (mocked backend)', () => {
     await page.waitForSelector('[data-testid="chat-composer"]', { timeout: 15_000 });
     // ProjectConversationsSidebar ("New chat" + empty-state copy), not
     // ProjectsSidebar's "All projects" list header.
-    await expect(page.getByText('No chats yet in this project')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Your chats will appear here')).toBeVisible({ timeout: 10_000 });
   });
 
   test('`/chat/?projectId=…` with no conversationId is the project\'s new-chat view', async ({
@@ -311,7 +311,7 @@ test.describe('Projects — nav + list + workspace (mocked backend)', () => {
     await page.goto(`/chat/?projectId=${PROJECT_ID}`);
     await page.waitForSelector('[data-testid="chat-composer"]', { timeout: 15_000 });
     await expect(page).toHaveURL(new RegExp(`/chat/\\?projectId=${PROJECT_ID}$`));
-    await expect(page.getByText('No chats yet in this project')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Your chats will appear here')).toBeVisible({ timeout: 10_000 });
   });
 });
 

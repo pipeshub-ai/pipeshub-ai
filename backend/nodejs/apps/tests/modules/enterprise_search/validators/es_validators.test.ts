@@ -20,6 +20,7 @@ import {
   forkAgentConversationParamsSchema,
   messageIdParamsSchema,
   enterpriseSearchSearchSchema,
+  enterpriseSearchRetrieveSchema,
   REQUEST_FILTER_KEYS,
   searchIdParamsSchema,
   agentConversationParamsSchema,
@@ -807,6 +808,14 @@ describe('enterprise_search/validators/es_validators', () => {
     })
   })
 
+  it('replaces half an emoji in a question, and keeps a whole one', () => {
+    for (const schema of [enterpriseSearchSearchSchema, enterpriseSearchRetrieveSchema, enterpriseSearchCreateSchema]) {
+      const query = (sent: string) => (schema.parse({ body: { query: sent } }).body as { query: string }).query
+      expect(query('contratto \ud83d scaduto')).to.equal('contratto \ufffd scaduto')
+      expect(query('contratto \ud83d\ude00 è')).to.equal('contratto \ud83d\ude00 è')
+    }
+  })
+
   describe('enterpriseSearchSearchSchema', () => {
     it('should accept valid search body', () => {
       const data = { body: { query: 'test query' } }
@@ -1216,6 +1225,26 @@ describe('enterprise_search/validators/es_validators', () => {
   })
 
   describe('addMessageParamsSchema', () => {
+    it('should keep whether the question’s project chat was narrowed', () => {
+      const appliedFilters = { apps: [], kb: [], narrowed: false }
+      const result = addMessageParamsSchema.safeParse({
+        params: { conversationId: '507f1f77bcf86cd799439011' },
+        body: { query: 'follow up', appliedFilters },
+      })
+      expect(result.success).to.be.true
+      if (result.success) expect(result.data.body.appliedFilters).to.deep.equal(appliedFilters)
+    })
+
+    it('should keep which sources named with @ were picked for the chat too', () => {
+      const appliedFilters = { apps: [{ id: 'a1', mentioned: true, picked: true }], kb: [] }
+      const result = addMessageParamsSchema.safeParse({
+        params: { conversationId: '507f1f77bcf86cd799439011' },
+        body: { query: 'follow up', appliedFilters },
+      })
+      expect(result.success).to.be.true
+      if (result.success) expect(result.data.body.appliedFilters).to.deep.equal(appliedFilters)
+    })
+
     it('should accept attachments and chatMode with query', () => {
       const data = {
         params: { conversationId: '507f1f77bcf86cd799439011' },

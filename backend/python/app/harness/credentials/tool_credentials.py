@@ -55,8 +55,11 @@ def credential_reference(kind: str, instance_id: str, owner: str) -> dict[str, A
     return {REF_KEY: {"kind": kind, "name": f"{instance_id}/{owner}"}, "isAuthenticated": True}
 
 
-def toolset_reference(instance_id: str, owner: str) -> dict[str, Any]:
-    return credential_reference(TOOLSET_KIND, instance_id, owner)
+def toolset_reference(instance_id: str, owner: str, *, personal: bool = False) -> dict[str, Any]:
+    """``personal``: the instance is the person's own, so the approval gate applies their tool rules to it
+    (``ToolInstanceCreator.instance_is_personal`` reads the mark)."""
+    reference = credential_reference(TOOLSET_KIND, instance_id, owner)
+    return {**reference, "scope": "personal"} if personal else reference
 
 
 def unavailable_reference(item: str) -> dict[str, Any]:

@@ -26,6 +26,8 @@ import { createOrgDeletedAnnouncer } from '../../../libs/repositories/agent-harn
 import { MailService as AuthMailService } from '../../auth/services/mail.service';
 import { Logger } from '../../../libs/services/logger.service';
 import { redactRunConversationFor } from '../utils/utils';
+import { sourcesForCopier } from '../utils/fork-conversation';
+import { askedAgainFor } from '../utils/question-asked-again';
 import { ConfigurationManagerConfig } from '../../configuration_manager/config/config';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
@@ -40,9 +42,12 @@ import {
   harnessOrgStops,
   prepareAgentHarnessAuthority,
   prepareAgentHarnessStore,
+  runMemoryCheck,
+  sharedCitations,
   startAgentHarnessBackgroundServices,
   startSessionErasureServices,
   startScheduleServices,
+  runJournal,
   stopAgentHarnessBackgroundServices,
 } from '../../agent-harness/composition';
 import {
@@ -78,11 +83,16 @@ import {
   PlatformScheduledRuns,
 } from '../../agent-harness/adapters/configuration/platform-rollout-settings';
 import { ConnectorPersonalInstanceEraser } from '../../agent-harness/adapters/connector-personal-instances';
+import { ConnectorChatNodes } from '../../agent-harness/adapters/connector-chat-nodes';
 import { ConnectorRepositoryToolsets } from '../../agent-harness/adapters/connector-repository-toolsets';
 import { ConnectorToolRuleWriter } from '../../agent-harness/adapters/connector-tool-rule-writer';
 import { QueryPublicationAuthority } from '../../agent-harness/adapters/query-publication-authority';
 import { recordEventStreams } from '../../agent-harness/adapters/messaging/broker-trigger-source';
-import { createDedicatedMessageConsumer } from '../../../libs/services/message-broker.factory';
+import { IDLE_GROUP_S } from '../../../libs/services/pg-queue.service';
+import {
+  createCitationVerifyMessageConsumer,
+  createDedicatedMessageConsumer,
+} from '../../../libs/services/message-broker.factory';
 import { isRedisBroker, laneCount } from '../../../libs/utils/lane.utils';
 import {
   createGatewayTokenStores,
@@ -106,10 +116,19 @@ import { preparePolicyStore } from '../../agent-harness/adapters/configuration/p
 import { HarnessApproverDirectory } from '../../../libs/repositories/agent-harness/approver-directory/mongo';
 import { createApproverPeople } from '../../../libs/repositories/agent-harness/approver-directory';
 import {
+  agentHarnessSwitchedOn,
   isAgentHarnessInfrastructureReady,
   recordOrgHarnessReader,
   recordOrgSchedulesReader,
 } from '../../agent-harness/config';
+import { classifyError } from '../../../libs/utils/error-class';
+import { QueryCitationVerifier } from '../adapters/query-citation-verifier';
+import {
+  configureCitationTriggers,
+  dropCitationVerifyGroup,
+  KeyValueParkedRecords,
+  RecordIndexedSubscriber,
+} from '../services/citation-verification-triggers';
 import { sandboxBrokerEndpoint } from '../../agent-harness/adapters/configuration/sandbox-broker-endpoint';
 import { RedisLiveBus } from '../../agent-harness/adapters/redis/redis-live-bus';
 import {
@@ -134,6 +153,8 @@ import { HarnessAgentDeletionLookup } from '../adapters/harness-agent-deletions'
 import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { createAttachmentCarriers } from '../../../libs/repositories/agent-harness/attachment-carriers';
 import { HarnessArtifactCopier } from '../adapters/harness-artifact-copier';
+import { answersShownTo, countedAnswers } from '../adapters/shown-answers';
+import { broughtWithQuestion } from '../utils/stored-scope';
 import { createSessionForkStore } from '../../../libs/repositories/agent-harness/session-forks';
 import {
   StorageObjectPurger,
@@ -159,6 +180,7 @@ import { useChatReaders } from '../utils/chat-section-change';
 import { RepositoryConversationHistory } from '../services/conversation/persistence/message-history';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { configureVisibility } from '../services/conversation/privacy/visibility';
+import { configureHeldSources } from '../utils/viewer-redaction';
 
 const loggerConfig = {
   service: 'Enterprise Search Service',
@@ -167,6 +189,8 @@ const loggerConfig = {
 export class EnterpriseSearchAgentContainer {
   protected static instance: Container | null = null;
   protected static logger: Logger = Logger.getInstance(loggerConfig);
+  /** MEM-V2-CIT-3b: re-checks a record's memory citations once it is indexed; null with the harness switched off. */
+  protected static citationEvents: RecordIndexedSubscriber | null = null;
 
   static async initialize(
     configurationManagerConfig: ConfigurationManagerConfig,
@@ -192,6 +216,18 @@ export class EnterpriseSearchAgentContainer {
     configureVisibility({
       appConfig: () => container.get<AppConfig>('AppConfig'),
     });
+    configureHeldSources(
+      async (reader, memoryIds, deadline) => {
+        const citations = sharedCitations(container);
+        if (citations === undefined) throw new Error('not_configured');
+        return citations.heldSources(reader, memoryIds, deadline);
+      },
+      async (orgId, runId) => {
+        const check = runMemoryCheck(container);
+        if (check === undefined) throw new Error('not_configured');
+        return check(orgId, runId);
+      },
+    );
     // Initialize and bind services
     await this.initializeServices(container, appConfig);
 
@@ -259,6 +295,7 @@ export class EnterpriseSearchAgentContainer {
           feed: new RepositoryConversationHistory(),
           users: new MongoUserDirectory(),
           appConfig,
+          runJournal: () => runJournal(container),
         });
       // The Redis the workers stream token deltas to (REPORT 6.2.4); only
       // touched when the deployment asked for the harness.
@@ -316,6 +353,43 @@ export class EnterpriseSearchAgentContainer {
         jwtSecret: appConfig.jwtSecret,
         scopedJwtSecret: appConfig.scopedJwtSecret,
       }));
+      // MEM-V2-CIT-3b: citation checks ask the query service's verifier; they run only for orgs with the harness and memory on.
+      const citationVerifier = new QueryCitationVerifier(() => ({
+        aiBackend: appConfig.aiBackend,
+        jwtSecret: appConfig.jwtSecret,
+        scopedJwtSecret: appConfig.scopedJwtSecret,
+      }));
+      configureCitationTriggers({
+        verifier: citationVerifier,
+        // MEM-V2-CIT-5: the backfill of older answer citations' block references reads through the same client.
+        locator: citationVerifier,
+        parking: new KeyValueParkedRecords(keyValueStoreService),
+      });
+      // Initialized again, the subscriber the last start began would keep retrying and consuming beside the new one.
+      await this.citationEvents?.stop();
+      this.citationEvents = null;
+      if (agentHarnessSwitchedOn()) {
+        const citationEvents = new RecordIndexedSubscriber(() =>
+          createCitationVerifyMessageConsumer(
+            appConfig,
+            container.get<Logger>('Logger'),
+          ),
+        );
+        this.citationEvents = citationEvents;
+        void citationEvents.startWithRetry();
+      } else {
+        // Switched off, no consumer here reads the group: on PostgreSQL its durable rows would keep collecting a delivery
+        // per event. Dropped once idle; tried again after the idle window, when a process just stopped may have left it.
+        const drop = (): void => {
+          dropCitationVerifyGroup().catch((error: unknown) => {
+            this.logger.warn('citation_verify.group_not_dropped', {
+              error_class: classifyError(error),
+            });
+          });
+        };
+        drop();
+        setTimeout(drop, (IDLE_GROUP_S + 60) * 1000).unref();
+      }
       const modelAccountVault = createModelAccountVault(keyValueStoreService);
       const queryServiceEraser = new HarnessArtifactEraser(() => ({
         aiBackend: appConfig.aiBackend,
@@ -390,6 +464,8 @@ export class EnterpriseSearchAgentContainer {
         ),
         roles: createSessionRoles(),
         collaboratorTurns: createCollaboratorTurns(keyValueStoreService),
+        countedAnswers,
+        questionSources: broughtWithQuestion,
         liveBus: liveBus,
         liveFrames,
         activity: {
@@ -416,7 +492,7 @@ export class EnterpriseSearchAgentContainer {
         },
         // G-41: who may use the harness, engines and models, by the org's user groups, read live.
         groupMembership: createGroupMembership(),
-        memory: { choices: personalChoices },
+        memory: { choices: personalChoices, optIns: personalChoices },
         sandboxBrokerEndpoint: () =>
           sandboxBrokerEndpoint(keyValueStoreService),
         modelAccounts: modelAccountVault,
@@ -483,6 +559,7 @@ export class EnterpriseSearchAgentContainer {
             streams: () => recordEventStreams(isRedisBroker(), laneCount()),
           },
         },
+        askedAgain: askedAgainFor,
         // MEM-V2 V1.1: the parts registry reads conversation changes in its own group, trimmed behind on Redis.
         memoryParts: {
           consumer: (index) =>
@@ -494,9 +571,17 @@ export class EnterpriseSearchAgentContainer {
               PART_CONSUMER_TUNING,
             ),
           concurrency: partConsumerCount(),
+          // MEM-V2 CHAT-3: memory's chat-record nodes, in the graph the connectors service holds.
+          chatNodes: new ConnectorChatNodes(() => ({
+            connectorBackend: appConfig.connectorBackend,
+            jwtSecret: appConfig.jwtSecret,
+            scopedJwtSecret: appConfig.scopedJwtSecret,
+          })),
         },
         forks: {
           store: createSessionForkStore(),
+          sources: sourcesForCopier,
+          shown: answersShownTo(() => appConfig),
           artifacts: new HarnessArtifactCopier(() => ({
             aiBackend: appConfig.aiBackend,
             jwtSecret: appConfig.jwtSecret,
@@ -620,12 +705,16 @@ export class EnterpriseSearchAgentContainer {
 
   /** Stops the background loops and gives up their leader leases, ahead of the disposal that closes the stores. */
   static async quiesce(): Promise<void> {
+    await this.citationEvents?.stop();
+    this.citationEvents = null;
     if (this.instance) await stopAgentHarnessBackgroundServices(this.instance);
   }
 
   static async dispose(): Promise<void> {
     if (!this.instance) return;
     try {
+      await this.citationEvents?.stop();
+      this.citationEvents = null;
       await stopAgentHarnessBackgroundServices(this.instance);
       // Get only services that need to be disconnected
       const keyValueStoreService = this.instance.isBound('KeyValueStoreService')

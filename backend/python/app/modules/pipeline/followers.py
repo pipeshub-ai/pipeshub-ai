@@ -70,6 +70,8 @@ from app.services.messaging.config import (
     StreamMessage,
 )
 from app.services.messaging.precision_flip import PrecisionFlip
+from app.utils.error_class import log_failure
+from app.utils.logging_fields import log_once
 from app.utils.user_errors import CONNECTOR_OFF, ENRICHMENT_FAILED
 
 FOLLOWER_TOPIC = "pipeline-followers"
@@ -82,6 +84,8 @@ FOLLOWER_STAGES: tuple[str, ...] = ("classify", "entities")
 FOLLOWER_PAGE = 64
 #: Copies one sweep pass reads per stage.
 SWEEP_PAGE = 500
+#: Failed visits in a row that end an org's sweep pass: the stores are down then, and every further visit would wait for its timeouts too.
+SWEEP_FAILURES_IN_A_ROW = 5
 
 #: Why a copy of a revision with no source was finalised without its enrichment.
 NO_ENRICHMENT_SOURCE = "no_enrichment_source"
@@ -739,27 +743,31 @@ class FollowerEnrichment:
         return now + min(max(DUPLICATE_RECONCILE_GRACE_MS, owed_for), OWED_RETRY_CAP_MS)
 
     async def _restart_retry_clock(self, row: Mapping[str, Any], stage: str) -> Mapping[str, Any]:
-        """A copy with no due time was waiting on a stage that carries it (its due time was removed): that wait is not retry history. Its
-        retries start now, fenced on it still waiting on this revision; one that moved meanwhile is left to the fenced due-time write."""
+        """A copy with no due time was waiting on a stage that carries it (its due time was removed), one long past its due time on a sweep
+        that did not reach it: that wait is not retry history. Its retries start now, fenced on it still waiting on this revision; one that
+        moved meanwhile is left to the fenced due-time write."""
         marker, due_field = OWED_FIELDS[stage]
         now = self._clock_ms()
-        expected = {marker: True, due_field: None, "contentRev": row.get("contentRev")}
+        expected = {marker: True, due_field: _due_of(row, stage), "contentRev": row.get("contentRev")}
         key = str(row.get("id") or row.get("_key") or "")
         _ = await self._graph.update_node_fields_if_match(key, CollectionNames.RECORDS.value, {OWED_SINCE_FIELD: now}, expected)
         return {**row, OWED_SINCE_FIELD: now}
 
     async def retry_later(
-        self, row: Mapping[str, Any], stage: str, result: SettleResult, *, fence_due: bool = False
+        self, row: Mapping[str, Any], stage: str, result: SettleResult, *, fence_due: bool = False, give_up: bool = True
     ) -> SettleResult:
         """Read the copy again at ``retry_due`` (fenced on the due time the caller read, when asked), or give it up. A classification given
         up ends SKIPPED (``OWED_UNSETTLED``) and is re-owed by the revision's next COMPLETED classification (``reowe_finalised_copies``); an
         entities give-up only removes the marker (the copy has no entity status to carry a reason, and nothing re-owes entities), so it is
-        final for the revision and logged with its reason."""
+        final for the revision and logged with its reason. ``give_up=False``: a copy past that time is read again after the longest wait."""
         copy_id = str(row.get("id") or row.get("_key") or "")
         rev = str(row.get("contentRev") or "")
-        if _due_of(row, stage) is None:
+        read_due = _due_of(row, stage)
+        if read_due is None or self._clock_ms() - read_due > OWED_RETRY_CAP_MS:
             row = await self._restart_retry_clock(row, stage)
         due = self.retry_due(row)
+        if due is None and not give_up:
+            due = self._clock_ms() + OWED_RETRY_CAP_MS
         if due is None:
             self.counters["owed_given_up"] += 1
             self._logger.warning(
@@ -801,7 +809,7 @@ class RepresentativePicker:
 
 class RevisionRedriver(Protocol):
     async def redrive_for_followers(
-        self, virtual_record_id: str, rev: str, stage: str, representative: Representative
+        self, virtual_record_id: str, rev: str, stage: str, representative: Representative, *, org_id: str
     ) -> FollowerRedrive: ...
 
     async def has_seen_revision(self, virtual_record_id: str, rev: str) -> bool: ...
@@ -934,7 +942,9 @@ class FollowerJobHandler:
         representative = await self._picker.pick(rows, job.rev)
         if representative is None:
             return
-        outcome = await self._redriver.redrive_for_followers(job.virtual_record_id, job.rev, job.stage, representative)
+        outcome = await self._redriver.redrive_for_followers(job.virtual_record_id, job.rev, job.stage, representative, org_id=job.org_id)
+        if outcome is FollowerRedrive.HELD:
+            return
         if outcome is FollowerRedrive.NOT_APPLICABLE:
             # An unregistered stage: nothing is owed.
             revision = RevisionState(state=None, recorded=False)
@@ -942,6 +952,31 @@ class FollowerJobHandler:
                 _ = await self._enrichment.settle_or_defer(row, job.stage, revision)
         self._enrichment.counters["redriven"] += int(outcome is FollowerRedrive.CLAIMED)
         self._logger.info("followers.redriven vrid=%s stage=%s outcome=%s", job.virtual_record_id, job.stage, outcome.value)
+
+
+#: The outcomes that leave durable work that settles the copies: a stage job (CLAIMED), a SKIPPED state whose follower settles them, or a
+#: stage that does not exist (NOT_APPLICABLE). REFUSED (another run owns the state, or it is not claimable) and UNRECORDED create none.
+_COVERS = frozenset({FollowerRedrive.CLAIMED, FollowerRedrive.SKIPPED, FollowerRedrive.NOT_APPLICABLE})
+
+
+async def may_run_for_followers(graph: IGraphDBProvider, logger: logging.Logger) -> bool:
+    """Whether a stage may be run again for copies: always on a store that keeps stage states by organization, elsewhere only with exactly
+    one organization, inactive ones counted. Read each time, as one can be added while the process runs; an unreadable count is a no."""
+    if graph.stage_states_by_org:
+        return True
+    try:
+        listed = await graph.get_all_orgs(active=False, raise_on_error=True)
+        # ArangoDB's listing leaves out one whose ``isExternal`` is stored as null.
+        unmarked = await graph.get_nodes_by_filters(CollectionNames.ORGS.value, {"isExternal": None}, raise_on_error=True)
+        return len({str(org.get("_key") or org.get("id")) for org in (*listed, *unmarked)}) == 1
+    except Exception as exc:
+        if log_once("followers:org_count_unread"):
+            log_failure(logger, "followers.org_count_unread", exc, level=logging.WARNING, include_error_text=False)
+        return False
+
+
+class _PassHeld(Exception):
+    """A copy needs a run this installation does not start (``FollowerRedrive.HELD``)."""
 
 
 class FollowerSweep:
@@ -974,8 +1009,13 @@ class FollowerSweep:
         self._page = page
 
     async def run_org(self, org_id: str) -> int:
-        """One pass for one org (the caller binds it): at most one page of due copies per stage. Returns visits."""
-        visits = 0
+        """One pass for one org (the caller binds it): at most one page of due copies per stage. Returns visits.
+        A revision whose visit fails keeps none of the others from theirs: it is logged, its copies get a later due time (they would
+        fill the next pass's page again) and the first failure is raised at the end, or after ``SWEEP_FAILURES_IN_A_ROW``.
+        A copy whose run is ``HELD`` ends the pass and stays due. Where no run may start for copies (``may_run_for_followers``), so does
+        a failed visit, at once: nothing of it is put off."""
+        visits = failed_in_a_row = 0
+        failure: Exception | None = None
         now = self._clock_ms()
         for stage in FOLLOWER_STAGES:
             rows = await self._graph.owed_copies_due(org_id, stage, now, None, self._page)
@@ -984,8 +1024,35 @@ class FollowerSweep:
                 groups.setdefault((str(row.get("virtualRecordId") or ""), str(row.get("contentRev") or "")), []).append(row)
             for (vrid, rev), members in groups.items():
                 visits += len(members)
-                await self._visit_group(org_id, stage, vrid, rev, members)
+                try:
+                    await self._visit_group(org_id, stage, vrid, rev, members)
+                    failed_in_a_row = 0
+                except _PassHeld:
+                    if failure is not None:
+                        raise failure from None
+                    return visits
+                except Exception as exc:
+                    if not await may_run_for_followers(self._graph, self._logger):
+                        raise
+                    log_failure(self._logger, "followers.visit_failed", exc, include_error_text=False, virtual_record_id=vrid, stage=stage)
+                    failure = failure or exc
+                    await self._defer_failed(stage, vrid, members)
+                    failed_in_a_row += 1
+                    if failed_in_a_row >= SWEEP_FAILURES_IN_A_ROW:
+                        raise failure from None
+        if failure is not None:
+            raise failure
         return visits
+
+    async def _defer_failed(self, stage: str, vrid: str, members: list[Mapping[str, Any]]) -> None:
+        """A later due time for the copies of a failed visit, fenced on the one this pass read: a copy the visit had already
+        settled or handed on keeps what it got. None is given up, however long it has owed: a failed visit looks the same when a
+        store is down. Never raises: a copy it cannot write stays due."""
+        try:
+            for row in members:
+                _ = await self._enrichment.retry_later(row, stage, SettleResult.SKIPPED_NOOP, fence_due=True, give_up=False)
+        except Exception as exc:
+            log_failure(self._logger, "followers.defer_failed", exc, include_error_text=False, virtual_record_id=vrid, stage=stage)
 
     async def settle_copy(self, copy_id: str, stage: str) -> SettleResult | None:
         """The attach path's inline settle of its own copy, right after its COMPLETED write. A stage still in flight, or a
@@ -1015,18 +1082,22 @@ class FollowerSweep:
             if stage == "classify" and self._enrichment.legacy_finalised() != finalised:
                 await self._enrichment.heal_after_legacy(org_id, vrid, rev)
             return
-        attempted = covered = False
+        attempted = False
+        outcome: FollowerRedrive | None = None
         for row in members:
             copy_id = str(row.get("id") or row.get("_key") or "")
             result = await self._enrichment.settle_or_defer(row, stage, revision)
             if result is SettleResult.REDRIVE and not attempted:
                 attempted = True
-                covered = await self._redrive(org_id, stage, vrid, rev, members, state)
+                outcome = await self._redrive(org_id, stage, vrid, rev, members, state)
+                if outcome is FollowerRedrive.HELD:
+                    raise _PassHeld
             if result in (SettleResult.IN_FLIGHT, SettleResult.REDRIVE):
                 # Visited at most once: the stage's terminal outcome (its follower) carries the copy from here. Where no stage took the copy
-                # (every candidate's lease is busy), the copy stays owed and is read again later (``retry_due``), or is given up.
-                if result is SettleResult.REDRIVE and not covered:
-                    _ = await self._enrichment.retry_later(row, stage, result, fence_due=True)
+                # (every candidate's lease is busy, or its connector is off), the copy stays owed and is read again later (``retry_due``),
+                # however long it has waited: nothing was tried for it.
+                if result is SettleResult.REDRIVE and outcome not in _COVERS:
+                    _ = await self._enrichment.retry_later(row, stage, result, fence_due=True, give_up=False)
                     continue
                 _ = await self._graph.set_owed_due_time(
                     copy_id, rev, stage, None, fence_due=True, expected_due_ms=_due_of(row, stage)
@@ -1034,17 +1105,14 @@ class FollowerSweep:
 
     async def _redrive(
         self, org_id: str, stage: str, vrid: str, rev: str, members: list[Mapping[str, Any]], state: StageState | None
-    ) -> bool:
-        """Whether a stage is now responsible for the copies: False where no representative could be picked (or the revision was never seen)."""
+    ) -> FollowerRedrive | None:
+        """What became of the copies' run: None where no representative could be picked (or the revision was never seen)."""
         if state is None and not await self._redriver.has_seen_revision(vrid, rev):
-            return False
+            return None
         representative = await self._picker.pick(members, rev)
         if representative is None:
-            return False
-        outcome = await self._redriver.redrive_for_followers(vrid, rev, stage, representative)
-        # Only these leave durable work that settles the copies: a stage job (CLAIMED), a SKIPPED state whose follower settles them, or
-        # a stage that does not exist (NOT_APPLICABLE). REFUSED (another run owns the state, or it is not claimable) and UNRECORDED create none.
-        return outcome in (FollowerRedrive.CLAIMED, FollowerRedrive.SKIPPED, FollowerRedrive.NOT_APPLICABLE)
+            return None
+        return await self._redriver.redrive_for_followers(vrid, rev, stage, representative, org_id=org_id)
 
 
 def _due_of(row: Mapping[str, Any], stage: str) -> int | None:
