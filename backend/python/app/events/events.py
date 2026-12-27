@@ -43,6 +43,7 @@ from app.exceptions.indexing_exceptions import (
     ProcessingError,
     RecordDeletedError,
 )
+from app.models.blocks import DataFormat
 from app.models.entities import Record
 from app.modules.code_graph.connectors import (
     is_catalog_or_metrics,
@@ -129,6 +130,7 @@ from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untruste
 from app.modules.parsers.plain_table_layout import is_row_cap_note, row_cap_note
 from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.signed_envelope import signed_content
+from app.modules.parsers.text.plain_text_parser import holds_plain_lines
 from app.modules.parsers.text.source_text import (
     is_document_name,
     is_repository_connector,
@@ -858,7 +860,7 @@ class EventProcessor:
                 return not parser_identity.is_source_text_key(twin_key)
             return parser_identity.twin_may_share(
                 parser_identity.source_text_key(doc.get("recordName")), twin, None,
-            ) or await self._finished_twin_was_read_as_lines(doc, twin)
+            ) or await self._finished_twin_holds_its_lines(doc, twin)
         if parser_identity.run_path_decided():
             # This record's own file path decides its parser and the graph holds no path: the graph keys cannot say whether
             # the copy is the same parser's, whatever they are.
@@ -880,20 +882,26 @@ class EventProcessor:
             )
         return shares
 
-    async def _finished_twin_was_read_as_lines(self, doc: Mapping[str, Any], twin: Mapping[str, Any]) -> bool:
-        """Whether an unlabelled, finished twin of a file that gets no points holds the file's lines, by its lack of points.
+    async def _finished_twin_holds_its_lines(self, doc: Mapping[str, Any], twin: Mapping[str, Any]) -> bool:
+        """Whether an unlabelled, finished twin of a file that gets no points holds the file's own lines, by its stored blocks.
 
-        Files were read as their own lines before catalogs and ``locale/`` text stopped getting points. So a copy from before
-        that change still has points and stays refused; one with none was built since, as lines.
+        Not by its lack of points: re-embedding an older copy, a Markdown rendering, takes its points away and leaves its
+        blocks as they were. A copy that cannot be read is not shared.
         """
-        return (
+        if not (
             twin.get("indexingStatus") == ProgressStatus.COMPLETED.value
             and parser_identity.known_identity(twin) is None
             and _has_no_points_at_all(doc) and _has_no_points_at_all(twin)
             and parser_identity.source_text_key(doc.get("recordName")) == parser_identity.source_text_key(twin.get("recordName"))
-            and not await self._vrid_has_points_in(
-                doc.get("orgId") or "", str(twin.get("virtualRecordId") or ""), self._resolve_write_collection(doc))
-        )
+        ):
+            return False
+        try:
+            stored = await self.processor.load_stored_blocks(str(twin.get("virtualRecordId") or ""), current_org_id())
+        except Exception as exc:
+            self.logger.warning("Stored copy of %s could not be read (%s); not sharing it", _record_key(twin), type(exc).__name__)
+            return False
+        return stored is not None and holds_plain_lines(
+            stored, DataFormat.CODE if packs_source_lines(doc.get("recordName")) else DataFormat.TXT)
 
     async def _skip_same_bytes(self, record: Mapping[str, Any], record_id: str, *, record_events: bool = False) -> bool:
         """Settle a same-bytes update without parsing or embedding; False when it must run in full.

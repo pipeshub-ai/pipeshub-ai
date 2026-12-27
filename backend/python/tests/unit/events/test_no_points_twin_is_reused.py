@@ -8,15 +8,20 @@ is one of them, since only text blocks are left without points there.
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
+from app.core.org_context import OrgContext, bind
 from app.events.dedup import DuplicateMatch
+from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
+from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
 from app.modules.pipeline import parser_identity as pi
 from tests.support.parser_identity_world import T0, World
 
 TWIN_VRID = "vr-twin"
+LINES = plain_text_to_blocks('msgid "a"\nmsgstr "b"\n')
+MARKDOWN = BlocksContainer(blocks=[Block(index=0, type=BlockType.TEXT, format=DataFormat.MARKDOWN, data='msgid "a" msgstr "b"')])
 REPO = {"connectorName": "GITHUB", "recordType": "FILE", "mimeType": "text/plain"}
 
 
@@ -131,27 +136,32 @@ async def test_a_twin_with_points_is_attached_with_the_check_after_the_membershi
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("name", "has_points", "twin_fields", "reused"),
+    ("name", "stored", "twin_fields", "reused"),
     [
-        ("django.po", False, {}, True),
-        ("notes.txt", False, {}, True),
-        ("django.po", True, {}, False),                              # a copy from before catalogs lost their points: another reading
-        ("django.po", False, {"recordName": "django.json"}, False),  # its lines are packed: another parser's copy
-        ("django.po", False, {pi.IDENTITY_FIELD: "inproc:txt@1", pi.IDENTITY_AT_FIELD: T0 + 7, pi.IDENTITY_VRID_FIELD: TWIN_VRID}, False),
+        ("django.po", LINES, {}, True),
+        ("notes.txt", LINES, {}, True),
+        ("django.po", MARKDOWN, {}, False),  # built before catalogs were read as lines; re-embedded, it has no points either
+        ("django.po", None, {}, False),
+        ("django.po", RuntimeError("storage is down"), {}, False),
+        ("django.po", LINES, {"recordName": "django.json"}, False),  # its lines are packed: another parser's copy
+        ("django.po", LINES, {pi.IDENTITY_FIELD: "inproc:txt@1", pi.IDENTITY_AT_FIELD: T0 + 7, pi.IDENTITY_VRID_FIELD: TWIN_VRID}, False),
     ],
-    ids=["catalog", "under-locale", "older-copy-with-points", "packed-lines", "labelled-as-another-parser"],
+    ids=["catalog", "under-locale", "older-rendering", "nothing-stored", "unreadable", "packed-lines", "labelled-as-another-parser"],
 )
-async def test_the_real_parser_check_shares_an_unlabelled_copy_only_when_it_has_no_points(
-    name: str, has_points: bool, twin_fields: dict[str, Any], reused: bool,
+async def test_the_real_parser_check_shares_an_unlabelled_copy_only_when_it_holds_the_files_lines(
+    name: str, stored: BlocksContainer | Exception | None, twin_fields: dict[str, Any], reused: bool,
 ) -> None:
-    """No label is written by default, so the check itself must let a copy without points through."""
+    """No label is written by default, so the check reads the stored copy; that it has no points says nothing."""
     world = _world(name, f"locale/fr/{name}", real_parser_check=True)
-    world.ep._resolve_write_collection = MagicMock(return_value="records")
-    world.ep._vrid_has_points_in = AsyncMock(return_value=has_points)
+    world.ep.processor.load_stored_blocks = AsyncMock(
+        **({"side_effect": stored} if isinstance(stored, Exception) else {"return_value": stored}))
 
-    decision = await world.ep._reuse_finished_duplicate(
-        world.state, _match({**_twin(name, f"locale/de/{name}"), **twin_fields}))
+    with bind(OrgContext("org-1", None, "service", "envelope", "-")):
+        decision = await world.ep._reuse_finished_duplicate(
+            world.state, _match({**_twin(name, f"locale/de/{name}"), **twin_fields}))
 
+    if stored is LINES and not twin_fields:
+        world.ep.processor.load_stored_blocks.assert_awaited_once_with(TWIN_VRID, "org-1")
     assert decision.skip_indexing is reused
 
 
