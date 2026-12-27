@@ -460,6 +460,18 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(moved.json.status.installId).to.equal(OTHER_INSTALL);
     });
 
+    it("keeps the ID an install has when another install's key is pasted, even with its registration lost", async () => {
+      await setInstallId(store, INSTALL);
+      await installed(signed());
+      replies['POST /v1/installs/register'] = registration(OTHER_INSTALL);
+      const answer = await serve((url) =>
+        send('POST', url, { license: signed({ installId: OTHER_INSTALL }) }),
+      );
+      expect(answer.json.code).to.equal('HTTP_LICENSE_WRONG_INSTALL');
+      expect(calls).to.deep.equal([]);
+      expect(await installId(store)).to.equal(INSTALL);
+    });
+
     it('answers 502 unreachable when the billing service is down or fails, and keeps nothing', async () => {
       process.env[BILLING_URL_ENV] = 'http://127.0.0.1:9/';
       const down = await route('trial/start', { email: 'li@globex.com' });
@@ -978,13 +990,17 @@ describe('licence: trial, development key, purchase and renewal through the bill
       replies['GET /v1/subscription'] = subscriptionAnswer(current);
       replies['POST /v1/subscription/seats'] = subscriptionAnswer(more, 30);
       replies['POST /v1/licenses/activate'] = { status: 200, body: {} };
-      const answer = await route('subscription/seats', { seats: 30 });
+      const answer = await route('subscription/seats', {
+        seats: 30,
+        paidSeats: 25,
+      });
       expect(answer.status).to.equal(200);
       expect(answer.json.subscription.seats).to.equal(30);
       expect(answer.json.status.license.seats).to.equal(30);
       expect(calls[1]?.body).to.deep.equal({
         registrationToken: REGISTRATION_TOKEN,
         seats: 30,
+        paidSeats: 25,
       });
       expect(keyIn(calls[1]?.authorization)).to.deep.equal(current);
     });
@@ -1058,11 +1074,30 @@ describe('licence: trial, development key, purchase and renewal through the bill
       };
       // With 22 people it is still let through, as any seats added are.
       calls = [];
-      await changeSeats(store, { seats: 20 }, async () => 22);
+      await changeSeats(store, { seats: 20, paidSeats: 10 }, async () => 22);
       expect(calls.map((c) => c.method)).to.deep.equal(['GET', 'POST']);
       expect(
-        (await route('subscription/seats', { seats: 30 })).status,
+        (await route('subscription/seats', { seats: 30, paidSeats: 10 }))
+          .status,
       ).to.equal(200);
+    });
+
+    it('leaves the count the admin was shown to the billing service to check, even for what looks like fewer', async () => {
+      const current = signed();
+      await installed(current);
+      // 25 were shown; a waiting decrease to 5 has started since, which only the billing service knows yet.
+      replies['GET /v1/subscription'] = subscriptionAnswer(current);
+      replies['POST /v1/subscription/seats'] = refusal(
+        409,
+        'PAID_SEATS_CHANGED',
+      );
+      const answer = await route('subscription/seats', {
+        seats: 10,
+        paidSeats: 25,
+      });
+      expect(answer.status).to.equal(409);
+      expect(answer.json.reasonCode).to.equal('paid_seats_changed');
+      expect(calls[1]?.body).to.include({ seats: 10, paidSeats: 25 });
     });
 
     it('keeps the seats paid for, to take a decrease back, with more people here than seats', async () => {
@@ -1080,7 +1115,10 @@ describe('licence: trial, development key, purchase and renewal through the bill
       await installed(signed());
       replies['GET /v1/subscription'] = subscriptionAnswer(signed());
       replies['POST /v1/subscription/seats'] = refusal(402, 'PAYMENT_FAILED');
-      const answer = await route('subscription/seats', { seats: 30 });
+      const answer = await route('subscription/seats', {
+        seats: 30,
+        paidSeats: 25,
+      });
       expect(answer.status).to.equal(402);
       expect(answer.json.reasonCode).to.equal('payment_failed');
     });
