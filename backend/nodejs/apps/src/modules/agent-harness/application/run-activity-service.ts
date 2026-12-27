@@ -36,7 +36,7 @@ import {
   stepDetail,
 } from '../projection/activity';
 import { SSE_HEARTBEAT } from '../projection/frames';
-import { watchRequestAgain } from '../projection/live-sources';
+import { LiveSources, watchRequestAgain } from '../projection/live-sources';
 import type { FrameSink } from '../projection/stream-service';
 import { foldTimeline, inlineContent } from '../projection/timeline';
 import { RunReader } from './harness-authority';
@@ -273,6 +273,9 @@ class ActivityStream implements ActivityStreamHandle {
   private hidden = false;
   /** The answer was judged after the run ended, which is the last time. */
   private endJudged = false;
+  /** A copy of the panel waits for a check; `hasMore`: more came since, so another is made after it. */
+  private isWaiting = false;
+  private hasMore = false;
   private resolveDone!: () => void;
   readonly done: Promise<void>;
 
@@ -522,7 +525,7 @@ class ActivityStream implements ActivityStreamHandle {
       this.journalSeq,
     );
     if (read.length === 0) return false;
-    // The panel does not wait for this: a loss takes what it shows back.
+    // What is shown next waits for this (`waits`).
     if (
       !this.hidden &&
       !this.endJudged &&
@@ -568,22 +571,70 @@ class ActivityStream implements ActivityStreamHandle {
     if (await this.readJournal()) this.snapshot();
   }
 
-  /** True when the snapshot has the run's end: `end` follows, and the stream closes. */
-  private snapshot(): boolean {
+  /** What the running answer rests on, asked about by the clock; none once the chat's verdict on it counts. */
+  private get asked(): LiveSources | undefined {
+    return this.endJudged ? undefined : this.sources?.live;
+  }
+
+  /**
+   * What anything made of the run now waits for, as its words in the chat do; undefined when it may go. It never fails:
+   * a check that does is one with no answer, and what waits goes on waiting.
+   */
+  private waits(): Promise<void> | undefined {
+    const { asked } = this;
+    if (asked === undefined) return undefined;
+    const { mark } = asked;
+    const ready = asked.ready();
+    return ready === undefined
+      ? asked.passes(mark)
+      : ready.then(() => asked.passes(mark));
+  }
+
+  /**
+   * Shows the panel as it is now, or, when that has to `wait` for a check, as a copy that goes once one answers. One
+   * copy waits at a time and what comes meanwhile is folded into the next, so no more is kept than two panels hold.
+   * True when it has the run's end: `end` follows, and the stream closes.
+   */
+  private snapshot(wait?: Promise<void>): boolean {
+    const asked = this.hidden ? undefined : this.asked;
+    if (this.isWaiting) this.hasMore = true;
+    // Lost: what `onLost` queued empties the panel.
+    if (asked !== undefined && (this.isWaiting || asked.silenced)) return false;
     const view = withoutHiddenOutput(
       mergeLive(
         this.fold.view(this.runStatus, this.followups),
         this.hidden ? emptyActivity(this.run.runId) : this.live,
       ),
     );
-    const owner = this.owner;
-    this.current =
-      owner === null
-        ? view
-        : { ...view, tools: view.tools.map((tool) => owner.tool(tool)) };
-    this.write('snapshot', this.current, true);
-    if (!ENDED.has(this.current.status)) return false;
-    this.write('end', { status: this.current.status }, true);
+    this.current = this.owned(view);
+    const open = asked === undefined ? undefined : (wait ?? this.waits());
+    if (open === undefined) return this.send(this.current);
+    this.isWaiting = true;
+    const copy = structuredClone(view);
+    void open.then(() => {
+      this.enqueue(() => {
+        const { hasMore } = this;
+        this.isWaiting = this.hasMore = false;
+        // A lost source drops the whole copy and empties the panel, whatever part of it named that source.
+        if (this.hidden || this.asked?.silenced === true) return;
+        if (!this.send(this.owned(copy)) && hasMore) this.snapshot();
+      });
+    });
+    return false;
+  }
+
+  /** `view` with no outcome of a step whose call read what its owner can't read now, while the run itself still shows. */
+  private owned(view: ActivityView): ActivityView {
+    const { owner } = this;
+    return owner === null
+      ? view
+      : { ...view, tools: view.tools.map((tool) => owner.tool(tool)) };
+  }
+
+  private send(view: ActivityView): boolean {
+    this.write('snapshot', view, true);
+    if (!ENDED.has(view.status)) return false;
+    this.write('end', { status: view.status }, true);
     this.sink.end();
     this.close('run_ended');
     return true;
@@ -597,11 +648,18 @@ class ActivityStream implements ActivityStreamHandle {
       frames.some((frame) => frame.kind === 'command_output')
     ) {
       await this.readJournal();
-      if (this.hidden) this.snapshot();
+      if ((this.hidden || this.endJudged) && this.snapshot()) return;
     }
-    if (this.hidden) {
+    const wait = this.hidden || this.isWaiting ? undefined : this.waits();
+    if (
+      this.hidden ||
+      this.isWaiting ||
+      wait !== undefined ||
+      this.asked?.silenced === true
+    ) {
       // Kept for when a check opens the run; no snapshot has it before.
       this.live = frames.reduce(applyLive, this.live);
+      if (!this.hidden) this.snapshot(wait);
       return;
     }
     for (const frame of frames) {

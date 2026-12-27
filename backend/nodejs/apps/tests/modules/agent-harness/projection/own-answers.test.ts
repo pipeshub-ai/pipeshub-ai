@@ -323,6 +323,8 @@ describe("a run still going, in its asker's views, once a source it rests on is 
   let closed: string[];
   let fails: boolean;
   let hangs: boolean;
+  /** How long the check takes. */
+  let takes: number;
   let asked: Array<Parameters<OwnSourceCheck>[0]>;
   /** What the asker brought to the chat; null: it can't be told. */
   let brought: string[] | null;
@@ -342,6 +344,7 @@ describe("a run still going, in its asker's views, once a source it rests on is 
     closed = [];
     fails = false;
     hangs = false;
+    takes = 0;
     asked = [];
     brought = [];
     shown = [];
@@ -358,6 +361,7 @@ describe("a run still going, in its asker's views, once a source it rests on is 
     asked.push(of);
     if (fails) throw new Error('down');
     if (hangs) await new Promise(() => undefined);
+    if (takes > 0) await new Promise((resolve) => setTimeout(resolve, takes));
     const denied = new Set(of.recordIds.filter((id) => closed.includes(id)));
     return { open: new Set(of.recordIds.filter((id) => !denied.has(id))), denied, deleted: new Set() };
   };
@@ -821,6 +825,127 @@ describe("a run still going, in its asker's views, once a source it rests on is 
       expect(snapshots().at(-1)).to.include(TITLE);
       handle.close();
       expect(clock.countTimers()).to.equal(0);
+    });
+
+    describe('what comes while it is open waits for the check as the words in the chat do', () => {
+      /** Watched with a live command, whose output comes by `says`. */
+      const withCommand = async () => {
+        let live: (frames: unknown[]) => void = () => undefined;
+        let n = 0;
+        const frame = (kind: string, data: Record<string, unknown>) => ({ runId: 'run-1', fence: 1, modelAttempt: 1, n: (n += 1), kind, data: { commandId: 'cmd-1', ...data } });
+        const seen = await watch({
+          read: async () => ({ deltas: [], cursor: '' }),
+          follow: (_run: string, _cursor: string, on: typeof live) => ((live = on), { close: () => undefined }),
+        });
+        live([frame('command_started', { command: 'ls' }), frame('command_output', { stream: 'stdout', text: 'EARLY' })]);
+        await settled();
+        const all = () => seen.sent.join('');
+        expect(all(), 'as it comes while all is open').to.include(TITLE).and.to.include('event: output').and.to.include('EARLY');
+        return { ...seen, all, says: (text: string) => live([frame('command_output', { stream: 'stdout', text })]) };
+      };
+      /** A step, a plan item, a command, a file's changes and work handed to a sub-agent. */
+      const works = (callId: string, recordIds: string[]) => {
+        const later = new ActivityJournal('run-1', 'ses-1', 'org-1');
+        reads(later, callId, recordIds);
+        later.add('task.created', { taskId: `t-${callId}`, title: `LATE-title-${callId}`, status: 'pending' });
+        later.add('x.pipeshub.engine.progress', { kind: 'command', text: 'LATE-cmd', data: { callId: `cmd-${callId}` } });
+        later.add('x.pipeshub.engine.progress', { kind: 'diff', text: 'plan.md', data: { change: 'modified', diff: 'LATE-diff' } });
+        later.turn(2, [{ callId: `s-${callId}`, name: 'spawn_agent', args: { role: 'reader', goal: 'LATE-goal' } }]);
+        later.add('child.spawned', { childRunId: 'run-2', invocationId: 't2.0' }, 'node');
+        events = [...events, ...later.events].map((e, at) => ({ ...e, seq: at + 1 }));
+        changed();
+      };
+      const ends = (type: string, status: HarnessRun['status']) => {
+        runs = [run('run-1', { status })];
+        events = [...events, { ...events[0]!, seq: events.length + 1, type, writer: 'node', data: { outcome: 'answered' } } as never];
+        changed();
+      };
+
+      for (const isOpen of [false, true]) {
+        it(`a new source, ${isOpen ? 'open: all of it goes once the check says so' : 'closed: none of it is ever sent'}`, async () => {
+          const { handle, says, all, snapshots } = await withCommand();
+          takes = 300;
+          if (!isOpen) closed = ['rec-3'];
+          works('c-2', ['rec-3']);
+          await settled(100);
+          says('LATE-output');
+          await settled(100);
+          expect(all()).to.not.include('LATE').and.to.not.include('c-2');
+          await settled(1000);
+          if (isOpen) for (const part of ['title', 'cmd', 'diff', 'goal', 'output']) expect(snapshots().at(-1)).to.include(`LATE-${part}`);
+          else {
+            expect(all()).to.not.include('LATE').and.to.not.include('c-2');
+            expect(snapshots().at(-1)).to.include('"status":"running"').and.to.not.include(TITLE).and.to.not.include('EARLY');
+          }
+          handle.close();
+          expect(clock.countTimers()).to.equal(0);
+        });
+      }
+
+      for (const isClosed of [false, true]) {
+        it(`no check answers while a command goes on: nothing is sent, however much it writes; then ${isClosed ? 'a source is closed: it all goes' : 'one copy has the last of it'}`, async () => {
+          const { handle, says, all, sent, snapshots } = await withCommand();
+          fails = true;
+          await settled(5000);
+          const before = sent.length;
+          for (let i = 0; i < 400; i += 1) says(`LATE-${i} ${'x'.repeat(1000)}`);
+          works('c-2', ['rec-3']);
+          await settled(60_000);
+          expect(sent.slice(before).filter((c) => c.startsWith('event:'))).to.deep.equal([]);
+          expect(all()).to.not.include('LATE');
+          fails = false;
+          if (isClosed) closed = ['rec-3'];
+          await settled(35_000);
+          const after = sent.slice(before).filter((c) => c.startsWith('event:'));
+          expect(after.length).to.be.lessThan(4);
+          expect(after.join('').length, 'the panel keeps the end of the output alone').to.be.lessThan(30_000);
+          expect(snapshots().at(-1)!.includes('LATE-399')).to.equal(!isClosed);
+          if (isClosed) expect(all()).to.not.include('LATE');
+          else {
+            says('LATE-live');
+            await settled();
+            expect(sent.at(-1)).to.include('event: output').and.to.include('LATE-live');
+          }
+          handle.close();
+          expect(clock.countTimers()).to.equal(0);
+        });
+      }
+
+      for (const [type, status] of [['run.completed', 'completed'], ['run.cancelled', 'cancelled']] as const) {
+        for (const isShown of [true, false]) {
+          it(`${type} while no check answers: it is told at once, as its answer in the chat is ${isShown ? 'shown' : 'hidden'}`, async () => {
+            const { handle, says, all, sent, snapshots } = await withCommand();
+            fails = true;
+            await settled(5000);
+            says('LATE-output');
+            works('c-2', ['rec-3']);
+            await settled(1000);
+            expect(all()).to.not.include('LATE');
+            shown = isShown ? ['run-1'] : [];
+            ends(type, status);
+            await settled();
+            await handle.done;
+            expect(sent.at(-1)).to.include('event: end').and.to.include(status);
+            expect(snapshots().at(-1)!.includes('LATE-title')).to.equal(isShown);
+            expect(clock.countTimers()).to.equal(0);
+          });
+        }
+      }
+
+      it('a run that rests on nothing recorded shows its steps and output at once, and nothing is asked', async () => {
+        events = [];
+        const written = new ActivityJournal('run-1', 'ses-1', 'org-1');
+        reads(written, 'c-1', []);
+        events = written.events;
+        fails = true;
+        const { handle, says, all } = await withCommand();
+        works('c-2', []);
+        says('LATE-output');
+        await settled();
+        expect(all()).to.include('LATE-title').and.to.include('LATE-output');
+        expect(asked).to.deep.equal([]);
+        handle.close();
+      });
     });
 
     it('of a job that goes on after its request ended, or is gone: as that answer shows', async () => {
