@@ -22,6 +22,7 @@ from app.connectors.core.base.data_processor.people_merge_job import (
 from app.connectors.core.base.data_store import graph_data_store
 from app.connectors.core.interfaces.connector.identity import ATLASSIAN_CLOUD
 from app.models.entities import Person
+from tests.support.eventually import until
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -432,9 +433,10 @@ async def check_concurrent_writers(store: Store, monkeypatch: pytest.MonkeyPatch
 async def meets_the_open_transaction(task: asyncio.Task[Any], blocked: Callable[[], Awaitable[int]], under_way: Callable[[], bool] = lambda: True) -> None:
     """Return while the caller's transaction is still open and ``task`` has met it: it waits for a lock (``blocked``, once the
     call under test is ``under_way``), or it has ended, refused or past the records held. Fails when neither happens."""
-    async with asyncio.timeout(20):
-        while not task.done() and not (under_way() and await blocked()):
-            await asyncio.sleep(0.05)
+    async def met() -> bool:
+        return task.done() or (under_way() and await blocked() > 0)
+
+    assert await until(met, 20), "the two did not meet"
 
 
 async def check_a_sync_and_a_drain_on_the_same_records(
