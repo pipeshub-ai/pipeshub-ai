@@ -315,6 +315,23 @@ test.describe('Classic jobs — the Jobs page, Needs you and the sidebar (CJ-4, 
   test('opening a chat sends one seen mark, and its finished mark is gone', async ({ page }) => {
     const w = world();
     await mockHarness(page, w);
+    // The chat's own read says its turns run on the harness (`durable`); a chat that does not has no mark to send.
+    await page.route(
+      (url) => url.pathname.replace(/\/$/, '') === '/api/v1/conversations/conv-done',
+      (route) =>
+        json(route, {
+          conversation: {
+            ...CONVERSATIONS.find((c) => c._id === 'conv-done'),
+            id: 'conv-done',
+            durable: true,
+            messages: [],
+            access: { isOwner: true, accessLevel: 'OWNER' },
+            pagination: { ...PAGE, totalCount: 0 },
+          },
+          filters: {},
+          meta: {},
+        }),
+    );
     await page.setViewportSize({ width: 1440, height: 960 });
     await page.goto('/chat/?conversationId=conv-done');
     await expect.poll(() => w.seen, { timeout: 30_000 }).toBe(1);
