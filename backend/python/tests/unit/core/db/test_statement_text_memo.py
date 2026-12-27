@@ -20,7 +20,7 @@ CASES = [
     ("/* pipeshub:kg.read */ SELECT 1 FROM graph.nodes WHERE org_id = $1", None, False, True, None, "kg.read", ()),
     ("SELECT set_config('app.org_id', $1, true)", REBIND, False, False, None, "untagged", ()),
     ("SELECT set_config('role', 'x', true)", REBIND, False, False, None, "untagged", ()),
-    ("DO $$BEGIN SET ROLE x; END$$", REBIND, False, False, None, "untagged", ()),
+    ("DO $$BEGIN SET ROLE x; END$$", REBIND, False, False, None, "untagged", True),
     ("EXECUTE 'SET LOCAL ROLE x'", REBIND, False, False, None, "untagged", ()),
     ("SELECT 1; COMMIT", TXN, False, False, None, "untagged", ()),
     ("rollback", TXN, False, False, None, "untagged", ()),
