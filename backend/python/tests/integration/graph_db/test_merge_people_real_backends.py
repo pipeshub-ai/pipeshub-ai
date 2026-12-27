@@ -236,10 +236,16 @@ async def _neo4j_blocked(graph: Neo4jProvider) -> int:
     return int(rows[0]["n"])
 
 
+async def _neo4j_waiting(graph: Neo4jProvider) -> int:
+    """Transactions inside a statement that waits for a lock. A closing one may be an earlier read on its way out, so it doesn't show a meeting."""
+    rows = await graph.client.execute_query("SHOW TRANSACTIONS YIELD status WHERE status STARTS WITH 'Blocked' RETURN count(*) AS n")
+    return int(rows[0]["n"])
+
+
 def _blocked(graph: Any) -> Callable[[], Awaitable[int]]:  # noqa: ANN401
     async def nobody() -> int:
         return 0      # ArangoDB refuses a second writer after a short wait: its writer ends
-    return (lambda: _neo4j_blocked(graph)) if isinstance(graph, Neo4jProvider) else nobody
+    return (lambda: _neo4j_waiting(graph)) if isinstance(graph, Neo4jProvider) else nobody
 
 
 async def _together(graph: Any, _org: str, folded: str, actors: list[Any]) -> list[Any]:  # noqa: ANN401

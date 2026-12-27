@@ -5614,7 +5614,7 @@ class IGraphDBProvider(ABC):
         self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
     ) -> list[dict[str, Any]]:
         """A page of the persons of ``org_id`` whose source key starts with ``prefix``, in source key order after
-        ``after_key``, at most ``limit``: ``{"id", "sourceKey", "email", "createdAtTimestamp",
+        ``after_key``, at most ``limit`` and any more that share the page's last key: ``{"id", "sourceKey", "email", "createdAtTimestamp",
         "updatedAtTimestamp"}`` each. A range read on the ``(orgId, sourceKey)`` index where the store has one, so a
         prefix that names nobody costs one index seek. For the people merge job. A failed read raises."""
         pass
