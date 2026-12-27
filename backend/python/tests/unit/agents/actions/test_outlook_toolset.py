@@ -620,6 +620,8 @@ class TestReplyTools:
         assert CY in err["error"]
         _assert_draft_dropped(ol)
 
+        _ok_tuple(await ol.reply_to_message("MSG1", "Thanks", [ANA, CY]))
+
     @pytest.mark.asyncio
     async def test_a_reply_that_only_goes_back_to_its_sender_is_not_sent(self) -> None:
         """Asked to answer "as the shared mailbox", the assistant replied to the person's own sent mail: from them, to
