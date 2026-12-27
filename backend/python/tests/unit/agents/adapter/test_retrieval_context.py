@@ -184,6 +184,51 @@ class TestLedger:
             "map-id", "Marie_Curie", "/record/map-id",
         )
 
+    @pytest.mark.parametrize(("connector", "link", "hide", "expected"), [
+        # A graph read's map holds the stored link: one that spells folders is the record's page.
+        ("ONEDRIVE", "https://contoso-my.sharepoint.com/personal/a/Documents/Board%20Only/plan.docx", False, "/record/r1"),
+        ("DROPBOX", "https://www.dropbox.com/home/Board%20Only/plan.docx", None, "/record/r1"),
+        (None, "https://contoso-my.sharepoint.com/Board%20Only/plan.docx", False, "/record/r1"),
+        # A link the record hides is never sent, whatever its source.
+        ("ONEDRIVE", "https://contoso-my.sharepoint.com/personal/a/Documents/Board%20Only/plan.docx", True, None),
+        ("DROPBOX", "https://www.dropbox.com/home/Board%20Only/plan.docx", True, None),
+        ("BOX", "https://app.box.com/file/123", True, None),
+        # A source whose links name only the item keeps it.
+        ("BOX", "https://app.box.com/file/123", False, "https://app.box.com/file/123"),
+    ])
+    def test_the_frame_gives_the_readers_link_never_the_stored_one(
+        self, connector: str | None, link: str, hide: bool | None, expected: str | None,
+    ) -> None:
+        from app.models.entities import remember_app_types
+
+        remember_app_types({"app-1": connector or "OneDrive"})     # the record's app, as retrieval read it
+        entry = {"id": "r1", "record_name": "plan.docx", "weburl": link, "hide_weburl": hide, "connector_name": connector,
+                 "connector_id": "app-1"}
+        state = _state(virtual_record_id_to_result={"vr1": entry})
+
+        assert RetrievalContextLedger().take_delta(state).records[0].webUrl == expected
+
+    def test_a_hit_without_a_map_entry_gives_its_link_by_the_same_rule(self) -> None:
+        block = {**_block("vr-1", 0, record_id="r1"), "metadata": {
+            "recordId": "r1", "webUrl": "https://www.dropbox.com/home/Board%20Only/a.docx", "connector": "DROPBOX",
+        }}
+
+        record = RetrievalContextLedger().take_delta(_state(final_results=[block])).records[0]
+
+        assert record.webUrl == "/record/r1"
+
+    @pytest.mark.parametrize("where", ["record_map", "metadata"])
+    def test_a_record_that_hides_its_source_link_is_reported_without_it(self, where: str) -> None:
+        block = _block("vr-1", 0)
+        record = {"id": "rec-1", "record_name": "item.pdf", "weburl": "https://console.example.com/bucket/item.pdf"}
+        if where == "record_map":
+            record["hide_weburl"] = True
+        else:
+            block["metadata"].update(webUrl="https://console.example.com/bucket/item.pdf", hideWeburl=True)
+        state = _state(final_results=[block], virtual_record_id_to_result={"vr-1": record})
+
+        assert RetrievalContextLedger().take_delta(state).records[0].webUrl is None
+
     def test_replaced_record_map_reports_records_without_blocks(self) -> None:
         ledger = RetrievalContextLedger()
         state = _state(final_results=[_block("vr-1", 0)])

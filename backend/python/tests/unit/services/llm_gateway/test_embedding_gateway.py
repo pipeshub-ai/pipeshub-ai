@@ -60,6 +60,16 @@ def test_a_failure_that_only_repeats_the_submitted_text_is_still_retried() -> No
     assert EmbeddingGateway.retry_kind(echoed) is RetryKind.TRANSIENT
 
 
+def test_a_provider_request_timeout_is_transient() -> None:
+    # A 408 from the provider (or the gateway in front of it) is a plain status error, not an SDK timeout.
+    response = httpx.Response(408, request=httpx.Request("POST", "http://x/v1/embeddings"))
+    exc = openai.APIStatusError(
+        "Error code: 408", response=response, body={"error": {"code": "Timeout", "message": "The operation was timeout."}},
+    )
+    assert EmbeddingGateway.retry_kind(exc) is RetryKind.TRANSIENT
+    assert EmbeddingGateway(retry_budget=RetryBudget()).decide(0, exc).retry
+
+
 @pytest.mark.parametrize(
     ("status", "message"),
     [
@@ -181,6 +191,29 @@ async def test_a_request_fault_is_sent_once(slept: list[float]) -> None:
     with pytest.raises(ValueError):
         await EmbeddingGateway(retry_budget=RetryBudget()).call(bad)
     assert calls == 1 and slept == []
+
+
+async def test_a_request_refused_by_the_jobs_send_allowance_is_not_repeated(slept: list[float]) -> None:
+    """The SDK reports the refusal as a connection error, which is transient by its class: but the request never left, and a
+    repeat in the same run is refused again. It is raised at once and spends no retry-budget token."""
+    from app.services.llm_gateway import wire
+
+    budget = RetryBudget()
+    before = budget.tokens
+    calls = 0
+
+    async def refused() -> None:
+        nonlocal calls
+        calls += 1
+        try:
+            wire.admit_request()
+        except wire.SendAllowanceSpent as spent:
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://x/v1/embeddings")) from spent
+
+    with wire.metered(wire.SendMeter(allowance=0)), pytest.raises(openai.APIConnectionError) as raised:
+        await EmbeddingGateway(retry_budget=budget).call(refused)
+    assert wire.refused_by_allowance(raised.value)
+    assert calls == 1 and slept == [] and budget.tokens == before
 
 
 async def test_a_retry_after_beyond_the_allowance_is_raised_not_slept(slept: list[float]) -> None:

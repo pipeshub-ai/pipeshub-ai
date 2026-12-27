@@ -1,9 +1,9 @@
 """The skills a run is offered (FIX-SKILLS, ADR-SKL-01): one rule for the chat loop and every engine.
 
 A run is offered the org's built-in packs and the skills its agent assigns. A run whose agent assigns none (the
-system assistant, or an agent without an assignment) is offered the person's own skills in their place. A disabled,
-deprecated or model-hidden skill is not offered (``is_advertised``, the loop catalog's own predicate), and nothing is
-when skills are off for the deployment or the org.
+system assistant, or an agent without an assignment) is offered the person's own skills, and those shared with them,
+in their place. A disabled, deprecated or model-hidden skill is not offered (``is_advertised``, the loop catalog's
+own predicate), and nothing is when skills are off for the deployment or the org.
 
 Admission pins the offer by content digest in the run spec (``x.pipeshub.skills``), so every attempt, resume and
 replay of the run mounts the same bundles, and the loop reads them through the same pins.
@@ -52,10 +52,13 @@ async def offered_skills(
 
     Builtins are seeded first when this process has not reconciled the org yet, so a fresh org's first run is
     offered them; the reconcile never raises."""
+    from app.agents.agent_loop.skills.graph_store import member_teams
     from app.agents.agent_loop.skills.manager_factory import reconcile_builtin_skills
     from app.edition_services import skill_offer_store
 
     await reconcile_builtin_skills(graph, org_id)
     names = frozenset(assigned)
-    store = await skill_offer_store(graph, org_id, tuple(viewers), names, agent_key)
+    viewers = tuple(viewers)
+    teams = await member_teams(graph, org_id, viewers)
+    store = await skill_offer_store(graph, org_id, viewers, names, agent_key, teams=teams)
     return tuple(sorted((m for m in await store.list_skills() if offered(m, names)), key=lambda m: m.name))

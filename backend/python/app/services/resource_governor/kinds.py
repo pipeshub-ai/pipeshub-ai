@@ -40,7 +40,8 @@ MIB = 2**20
 
 FALLBACK_LANE_GB = 1.25
 FALLBACK_PARENT_GB = 1.5
-PDF_LAYOUT_LANE_GB = 1.25
+# A PDF layout parse peaked at about 1.5 GiB resident measured in a running container; the charge had been 1.25.
+PDF_LAYOUT_LANE_GB = 1.5
 RENDER_LANE_GB = 0.65
 # An OCR engine job (OnnxTR or RapidOCR loads its model and reads the page images) peaks at about 1.06 GB measured.
 OCR_LANE_GB = 1.1
@@ -134,7 +135,7 @@ def explicit_lane_working_set_bytes(environ: dict[str, str] | None = None) -> in
 
 
 def _upper_bound(size: int) -> int:
-    return max(int(FALLBACK_LANE_GB * GIB) + max(0, size), excel_load_max_bytes())
+    return max(int(max(FALLBACK_LANE_GB, PDF_LAYOUT_LANE_GB) * GIB) + max(0, size), excel_load_max_bytes())
 
 
 def lane_charge_bytes(

@@ -48,6 +48,8 @@ if TYPE_CHECKING:
 
 _R = TypeVar("_R")
 
+_BAD_REQUEST = 400
+_REQUEST_TIMEOUT = 408
 _TOO_MANY_REQUESTS = 429
 _SERVER_ERROR = 500
 
@@ -149,6 +151,16 @@ class EmbeddingGateway:
         if status is None and _is_connection_failure(exc):
             return RetryKind.TRANSIENT
         return None
+
+    @classmethod
+    def is_refusal(cls, exc: BaseException) -> bool:
+        """Whether the provider answered that it will not serve this request (a 4xx: a rejected key, an unknown model, input
+        it does not take). Not a throttle or a timeout, which a later attempt can pass, nor an empty balance, which
+        ``is_quota_exhausted`` names."""
+        if is_quota_exhausted(exc) or cls.retry_kind(exc) is not None:
+            return False
+        status = _status_of(exc)
+        return status is not None and _BAD_REQUEST <= status < _SERVER_ERROR and status != _REQUEST_TIMEOUT
 
     def decide(self, attempt: int, exc: BaseException, *, slept_s: float = 0.0) -> RetryDecision:
         """After the failed attempt number ``attempt`` (0 for the first): send again, and after how long (full jitter, or
@@ -259,6 +271,10 @@ class EmbeddingGateway:
             except Exception as exc:
                 # What this attempt put on the wire failed: it counts against the stage job's sends, like a model call's.
                 wire.charge_failed_sends(seen.requests)
+                if seen.allowance_refused or wire.refused_by_allowance(exc):
+                    # The stage job has used its sends: this request never left and a repeat is refused the same way, so
+                    # none is made and no retry-budget token is spent. The refusal is the job's, as the caller gets it.
+                    raise
                 decision = self.decide(attempt, exc, slept_s=slept)
                 if not decision.retry:
                     limited = self.rate_limited(exc, decision)

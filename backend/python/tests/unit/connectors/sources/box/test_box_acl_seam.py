@@ -123,6 +123,7 @@ async def test_a_read_that_did_not_list_everything_never_writes_an_empty_list(st
     connector._should_include_file = MagicMock(return_value=True)
     connector._read_complete = True
     connector._arrived_at_write = set()
+    connector._filtered_files = set()
     connector.data_entities_processor = SimpleNamespace(
         org_id="org-1", get_record_by_external_id=AsyncMock(return_value=None),
     )

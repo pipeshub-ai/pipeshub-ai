@@ -32,6 +32,9 @@ GATE_RUNS: dict[str, str] = {
     "tests/integration/ai_mode/test_local_llama_live.py": (
         "local-ai live gate, by hand against a llama.cpp with the profile's flags (PIPESHUB_LIVE_LLAMA_URL)"
     ),
+    "tests/integration/graph_db/test_attr_rev_write_cost_real_backends.py": (
+        "attrRev write-cost gate, by hand on a quiet host before the release that turns attr_rev.ATTR_REV_WRITE on"
+    ),
     "tests/perf/test_local_cpu_models.py": "CPU model parity and rerank latency (local-cpu-models.yml: weekly and on a change)",
     "tests/perf/indexing_throughput/test_embed_throughput.py": "Embedding throughput cases against a fake provider (perf-embedding.yml: nightly and by hand)",
     "tests/perf/indexing_throughput/test_record_concurrency_tail.py": "Record-concurrency heavy-tail worlds over fresh seeds (perf-embedding.yml: nightly and by hand)",
@@ -45,6 +48,9 @@ GATE_RUNS: dict[str, str] = {
     "tests/unit/test_import_boundaries.py": "main's unit shards (unit-test.yml, no marker filter)",
     "tests/integration/graph_db/test_replace_edges_to_memory_real_neo4j.py": (
         "main's Neo4j memory-preset run, by hand against a neo4j at NEO4J_IT_PRESET=small (backend-matrix.yml skips it)"
+    ),
+    "tests/integration/vector_db/test_exact_search_real_backends.py": (
+        "backend-matrix.yml vector shards run the small-corpus gate; the at-cap rows by hand, one store at a time (EXACT_AT_CAP_GATE=1)"
     ),
     # The people filter's generated worlds: every run of the store jobs, PEOPLE_WORLD_SEEDS worlds (3 per pull request, 200 nightly).
     "tests/integration/graph_db/test_people_filter_real_backends.py": "backend-matrix.yml graph shards (no marker filter; nightly 200 worlds)",

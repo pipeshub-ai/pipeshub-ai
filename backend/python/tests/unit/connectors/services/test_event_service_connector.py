@@ -15,13 +15,15 @@ Covers:
 """
 
 import asyncio
+import contextlib
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.connector.connector_service import connector_sync_lock
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_coordinator import LocalSyncCoordinator
 from app.connectors.core.sync.task_manager import reindex_task_manager
@@ -30,11 +32,13 @@ from app.connectors.services.event_service import EventService, evict_cached_con
 from app.exceptions.non_retryable import NonRetryableError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.utils.logger import log_record_fields
+from tests.support.config_double import bridge_cas
 from tests.unit.connectors.services.coordinator_stub import (
     at_capacity,
     current,
     current_coordinator,
     declined,
+    held_elsewhere,
     installed_stub,
     spawned,
 )
@@ -74,7 +78,8 @@ def mock_graph_provider():
 @pytest.fixture
 def mock_container():
     container = MagicMock()
-    container.config_service.return_value = AsyncMock()
+    # update_config goes through the double's own set_config, so a test that makes set_config fail sees it.
+    container.config_service.return_value = bridge_cas(AsyncMock())
     container.messaging_producer = AsyncMock()
     container.messaging_producer.send_message = AsyncMock()
     return container
@@ -235,7 +240,7 @@ class TestReleaseFullSyncLock:
         gp = service.graph_provider
         _arango_conflicts(gp)
         gp.batch_upsert_nodes = AsyncMock(side_effect=[True, Exception(_ARANGO_WRITE_CONFLICT)])
-        gp.get_document = AsyncMock(side_effect=[None, {"id": "c1", "status": "FULL_SYNCING", "isLocked": True}])
+        gp.get_document = AsyncMock(side_effect=[None, None, {"id": "c1", "status": "FULL_SYNCING", "isLocked": True}])
         gp.update_node = AsyncMock(return_value=True)
         mock_conn = AsyncMock()
         with patch.object(service, "_ensure_connector", new_callable=AsyncMock, return_value=mock_conn), \
@@ -554,7 +559,7 @@ class TestEnsureConnector:
 
     @pytest.mark.asyncio
     async def test_init_success(self, service):
-        service.graph_provider.get_document = AsyncMock(return_value={"isActive": True})
+        service.graph_provider.get_document = AsyncMock(return_value={"orgId": "org1", "isActive": True})
         mock_conn = MagicMock()
         with patch.object(service, "_get_connector", return_value=None), \
              patch.object(service, "_store_connector") as mock_store, \
@@ -567,7 +572,7 @@ class TestEnsureConnector:
 
     @pytest.mark.asyncio
     async def test_init_failure(self, service):
-        service.graph_provider.get_document = AsyncMock(return_value={"isActive": True})
+        service.graph_provider.get_document = AsyncMock(return_value={"orgId": "org1", "isActive": True})
         with patch.object(service, "_get_connector", return_value=None), \
              patch("app.connectors.services.event_service.ConnectorFactory") as mock_factory, \
              patch("app.connectors.services.event_service.GraphDataStore"):
@@ -581,6 +586,74 @@ class TestEnsureConnector:
         with patch.object(service, "_get_connector", return_value=None):
             with pytest.raises(Exception, match="db fail"):
                 await service._ensure_connector("gmail", "conn1")
+
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("stored", "links", "built_for"), [
+        ({}, ["org2"], "org2"), ({}, [], None), ({}, ["org1", "org2"], None), ({"orgId": "nobody"}, ["org1"], None),
+    ])
+    async def test_a_connector_is_built_for_its_own_org_or_not_at_all(
+        self, service, stored: dict, links: list[str], built_for: str | None,
+    ) -> None:
+        """Without an org the factory would take the first one."""
+        service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "isActive": True, **stored})
+        service.graph_provider.get_edges_to_node = AsyncMock(return_value=[{"from_id": org} for org in links])
+        with patch.object(service, "_get_connector", return_value=None), patch.object(service, "_store_connector"), \
+             patch("app.connectors.services.event_service.ConnectorFactory") as mock_factory, \
+             patch("app.connectors.services.event_service.GraphDataStore"):
+            mock_factory.initialize_connector = AsyncMock(return_value=MagicMock())
+            if built_for:
+                await service._ensure_connector("gmail", "c1")
+                assert mock_factory.initialize_connector.await_args.kwargs["org_id"] == built_for
+            else:
+                with pytest.raises(ValueError, match="no organization's"):
+                    await service._ensure_connector("gmail", "c1")
+                mock_factory.initialize_connector.assert_not_awaited()
+
+
+class TestAnEventActsOnlyOnAConnectorOfItsOrg:
+    """An init or reindex event names an org and a connector; a sync's start is in ``TestHandleStartSync``."""
+
+    async def _handle(self, service, action: str) -> tuple[bool, AsyncMock]:
+        built = AsyncMock(return_value=None)
+        with patch("app.connectors.services.event_service.ConnectorFactory") as mock_factory, \
+             patch("app.connectors.services.event_service.GraphDataStore"), patch.object(service, "_ensure_connector", built):
+            mock_factory.create_connector = built
+            return await service.process_event(f"gmail.{action}", {"orgId": "org1", "connectorId": "c1"}), built
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("action", ["init", "reindex"])
+    @pytest.mark.parametrize(("stored", "links"), [({"orgId": "org2"}, []), ({"orgId": "nobody"}, ["org1"]), ({}, ["org1", "org2"]), ({}, ["org2"]), ({}, [])])
+    async def test_another_orgs_or_nobodys_is_not_built(self, service, action: str, stored: dict, links: list[str]) -> None:
+        service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "isActive": True, **stored})
+        service.graph_provider.get_edges_to_node = AsyncMock(return_value=[{"from_id": org} for org in links])
+        acked, built = await self._handle(service, action)
+        assert acked is True
+        built.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("action", ["init", "reindex"])
+    @pytest.mark.parametrize(("stored", "links"), [({"orgId": "org1"}, []), ({}, ["org1"])])
+    async def test_the_orgs_own_is_built(self, service, action: str, stored: dict, links: list[str]) -> None:
+        service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "isActive": True, **stored})
+        service.graph_provider.get_edges_to_node = AsyncMock(return_value=[{"from_id": org} for org in links])
+        _, built = await self._handle(service, action)
+        built.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("action", ["init", "reindex"])
+    @pytest.mark.parametrize("failing", ["get_document", "get_edges_to_node"])
+    async def test_a_failed_read_is_delivered_again(self, service, action: str, failing: str) -> None:
+        async def fail(*_a: object, raise_on_error: bool = False, **_k: object) -> None:
+            if raise_on_error:
+                raise RuntimeError("graph down")
+
+        service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "isActive": True})
+        setattr(service.graph_provider, failing, AsyncMock(side_effect=fail))
+        acked, built = await self._handle(service, action)
+        assert acked is False
+        built.assert_not_awaited()
+        service.logger.error.assert_not_called()      # the failed read is the event's one line, not "not found"
 
 
 class TestGetOrInitConnector:
@@ -673,7 +746,7 @@ class TestProcessEvent:
 
 
 class TestHandleInit:
-    _APP_DOC = {"_key": "c1", "scope": "personal", "createdBy": "user-1"}
+    _APP_DOC = {"_key": "c1", "orgId": "org1", "scope": "personal", "createdBy": "user-1"}
 
     @pytest.mark.asyncio
     async def test_success(self, service):
@@ -900,10 +973,9 @@ class TestHandleStartSync:
              patch.object(service, "_get_connector", return_value=None):
             result = await service._handle_start_sync("gmail", {"orgId": "org1", "connectorId": "c1"})
             assert result is False
-            service.graph_provider.get_document.assert_awaited_once_with(
-                document_key="c1",
-                collection=CollectionNames.APPS.value,
-            )
+            # Before the sync is admitted, and again once it is.
+            read = call(document_key="c1", collection=CollectionNames.APPS.value, raise_on_error=True)
+            assert service.graph_provider.get_document.await_args_list == [read, read]
 
     @pytest.mark.asyncio
     async def test_start_sync_skips_inactive_connector(self, service):
@@ -931,9 +1003,65 @@ class TestHandleStartSync:
             mock_ensure.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("stored", "links"), [({"orgId": "org2"}, []), ({"orgId": "nobody"}, ["org1"]), ({}, ["org1", "org2"]), ({}, ["org2"]), ({}, [])])
+    async def test_start_sync_skips_a_connector_that_is_not_the_orgs(self, service, stored: dict, links: list[str]) -> None:
+        service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", ConnectorStateKeys.IS_ACTIVE: True, **stored})
+        service.graph_provider.get_edges_to_node = AsyncMock(return_value=[{"from_id": org} for org in links])
+        with patch.object(service, "_ensure_connector", new_callable=AsyncMock) as mock_ensure:
+            assert await service._handle_start_sync("gmail", {"orgId": "org1", "connectorId": "c1"}) is True
+            mock_ensure.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("state", ["free", "at_capacity", "held_elsewhere"])
+    @pytest.mark.parametrize(("stored", "links", "dropped"), [
+        ({"orgId": "org2"}, [], False),                 # another org's: its queue entry is that org's own
+        ({}, ["org2"], False),
+        ({"orgId": "nobody"}, ["org1"], True),          # nobody's: no org may run it, and every drain would publish it again
+        ({}, ["org1", "org2"], True),
+        ({}, [], True),
+    ])
+    async def test_a_refused_sync_leaves_the_owners_queue_entry_alone(
+        self, service, state: str, stored: dict, links: list[str], dropped: bool,
+    ) -> None:
+        service.graph_provider.get_document = AsyncMock(return_value={
+            "_key": "c1", ConnectorStateKeys.IS_ACTIVE: True, "status": "QUEUED", ConnectorStateKeys.PENDING_RESYNC: True, **stored,
+        })
+        service.graph_provider.get_edges_to_node = AsyncMock(return_value=[{"from_id": org} for org in links])
+        service.graph_provider.update_node = AsyncMock()
+        admitted = {"free": contextlib.nullcontext, "at_capacity": at_capacity, "held_elsewhere": held_elsewhere}[state]
+        with admitted(), patch.object(service, "_ensure_connector", new_callable=AsyncMock) as mock_ensure:
+            assert await service._handle_start_sync("gmail", {"orgId": "org1", "connectorId": "c1", "fullSync": True}) is True
+            mock_ensure.assert_not_awaited()
+        written = [c.args[2] for c in service.graph_provider.update_node.await_args_list]
+        assert [(w.get("status"), w.get(ConnectorStateKeys.PENDING_RESYNC)) for w in written] == ([("IDLE", False)] if dropped else [])
+
+    @pytest.mark.asyncio
+    async def test_start_sync_runs_a_connector_that_only_the_org_links(self, service) -> None:
+        service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", ConnectorStateKeys.IS_ACTIVE: True})
+        service.graph_provider.get_edges_to_node = AsyncMock(return_value=[{"from_id": "org1"}])
+        with patch.object(service, "_ensure_connector", new_callable=AsyncMock, return_value=None) as mock_ensure:
+            await service._handle_start_sync("gmail", {"orgId": "org1", "connectorId": "c1"})
+            mock_ensure.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_connector_that_cannot_be_read_is_not_synced_and_the_event_is_delivered_again(self, service) -> None:
+        """A store answers a failed read with None unless it is asked to raise; None would skip the check of whose it is."""
+        async def read(*_a: object, raise_on_error: bool = False, **_k: object) -> None:
+            if raise_on_error:
+                raise RuntimeError("graph down")
+
+        service.graph_provider.get_document = AsyncMock(side_effect=read)
+        with patch.object(service, "_ensure_connector", new_callable=AsyncMock) as mock_ensure:
+            assert await service._handle_start_sync("gmail", {"orgId": "org1", "connectorId": "c1"}) is False
+            service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", ConnectorStateKeys.IS_ACTIVE: True})
+            service.graph_provider.get_edges_to_node = AsyncMock(side_effect=RuntimeError("graph down"))
+            assert await service._handle_start_sync("gmail", {"orgId": "org1", "connectorId": "c1"}) is False
+            mock_ensure.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_start_sync_proceeds_for_active_connector(self, service):
         service.graph_provider.get_document = AsyncMock(
-            return_value={"_key": "c1", ConnectorStateKeys.IS_ACTIVE: True, ConnectorStateKeys.IS_AUTHENTICATED: True}
+            return_value={"_key": "c1", "orgId": "org1", ConnectorStateKeys.IS_ACTIVE: True, ConnectorStateKeys.IS_AUTHENTICATED: True}
         )
         with patch.object(service, "_ensure_connector", new_callable=AsyncMock, return_value=None) as mock_ensure, \
              patch.object(service, "_get_connector", return_value=None):
@@ -951,6 +1079,7 @@ class TestHandleStartSync:
         # Mock connector document with pendingFullSync=True
         connector_doc = {
             "_key": "c1",
+            "orgId": "org1",
             ConnectorStateKeys.PENDING_FULL_SYNC: True
         }
         service.graph_provider.get_document = AsyncMock(return_value=connector_doc)
@@ -971,10 +1100,9 @@ class TestHandleStartSync:
             assert result is True
             
             # Verify get_document was called to fetch connector doc
-            service.graph_provider.get_document.assert_awaited_once_with(
-                document_key="c1",
-                collection=CollectionNames.APPS.value,
-            )
+            # Before the sync is admitted, and again once it is.
+            read = call(document_key="c1", collection=CollectionNames.APPS.value, raise_on_error=True)
+            assert service.graph_provider.get_document.await_args_list == [read, read]
             
             # Verify full sync path was taken (delete sync points called)
             service.graph_provider.delete_sync_points_by_connector_id.assert_awaited_once_with(
@@ -997,6 +1125,7 @@ class TestHandleStartSync:
 
         connector_doc = {
             "_key": "c1",
+            "orgId": "org1",
             ConnectorStateKeys.PENDING_FULL_SYNC: False,
         }
         service.graph_provider.get_document = AsyncMock(return_value=connector_doc)
@@ -1016,6 +1145,7 @@ class TestHandleStartSync:
             })
 
             assert result is True
+            mock_stm.spawn.assert_awaited_once()
             service.graph_provider.update_node.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1031,6 +1161,7 @@ class TestHandleStartSync:
         # Mock connector document with pendingFullSync=True
         connector_doc = {
             "_key": "c1",
+            "orgId": "org1",
             ConnectorStateKeys.PENDING_FULL_SYNC: True
         }
         service.graph_provider.get_document = AsyncMock(return_value=connector_doc)
@@ -1070,7 +1201,8 @@ class TestHandleStartSync:
         
         # Mock connector document without pendingFullSync
         connector_doc = {
-            "_key": "c1"
+            "_key": "c1",
+            "orgId": "org1",
         }
         service.graph_provider.get_document = AsyncMock(return_value=connector_doc)
         service.graph_provider.update_node = AsyncMock()
@@ -1087,6 +1219,7 @@ class TestHandleStartSync:
             })
             
             assert result is True
+            mock_stm.spawn.assert_awaited_once()
             
             # Verify normal sync path was taken (delete NOT called)
             service.graph_provider.delete_sync_points_by_connector_id.assert_not_awaited()
@@ -1425,6 +1558,7 @@ class TestHandleReindex:
         # A short batch ends the walk without a second fetch.
         assert service.graph_provider.get_records_by_status.await_count == 1
 
+
     @pytest.mark.asyncio
     async def test_run_reindex_stops_as_a_failure_when_a_page_cannot_be_read(self, service):
         """A failed page must not look like "reached the end".
@@ -1535,9 +1669,18 @@ class TestHandleDelete:
             result = await service._handle_delete("gmail", {
                 "orgId": "org1", "connectorId": "c1", "previousIsActive": True
             })
-            assert result is False
-            # Verify revert was attempted
+            # Put back and done: False would have the event delivered again and delete the connector that was kept.
+            assert result is True
             assert service.graph_provider.batch_upsert_nodes.await_count >= 1
+
+    @pytest.mark.asyncio
+    async def test_a_partial_delete_whose_next_read_fails_is_not_put_back(self, service) -> None:
+        app = {"_key": "c1", "status": "DELETING"}
+        service.graph_provider.get_document = AsyncMock(side_effect=[app, ConnectionError("store down"), app])
+        service.graph_provider.delete_connector_instance = AsyncMock(return_value={"success": False, "partial": True, "error": "x"})
+        with current_coordinator():
+            assert await service._handle_delete("gmail", {"orgId": "org1", "connectorId": "c1", "previousIsActive": True}) is False
+        service.graph_provider.batch_upsert_nodes.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_delete_event_naming_another_org_changes_nothing(self, service) -> None:
@@ -1577,8 +1720,8 @@ class TestHandleDelete:
             })
         assert result is True
         service.graph_provider.batch_upsert_nodes.assert_not_awaited()
-        # Its credentials and storage are left to the release its intent keeps.
-        config_svc.delete_config.assert_not_awaited()
+        # Its credentials and storage are left to the release its intent keeps: only the delete's own lease goes.
+        assert [c.args[0] for c in config_svc.delete_config.await_args_list] == ["/services/connectors/c1/deleteLease"]
 
     async def _delete_gone(self, service, pre_read: dict | None) -> tuple[bool, AsyncMock]:
         """The cascade's answer is lost and the connector then reads as gone; *pre_read* is the app read before it."""
@@ -1741,6 +1884,7 @@ class TestHandleDelete:
             return {"success": True, "virtual_record_ids": []}
 
         config_svc.set_config = AsyncMock(side_effect=record)
+        bridge_cas(config_svc)
         service.graph_provider.delete_connector_instance = AsyncMock(side_effect=delete_graph)
         service.app_container.config_service.return_value = config_svc
         with current_coordinator() as mock_stm:
@@ -1760,6 +1904,7 @@ class TestHandleDelete:
         config_svc = AsyncMock()
         config_svc.get_config = AsyncMock(return_value=None)
         config_svc.set_config = AsyncMock(side_effect=lambda key, value: written.__setitem__(key, value) or True)
+        bridge_cas(config_svc)
         service.graph_provider.get_nodes_by_filters = AsyncMock(return_value=[{"_key": "rg-1"}, {"_key": "rg-2"}])
         service.graph_provider.delete_connector_instance = AsyncMock(return_value={"success": True, "virtual_record_ids": []})
         service.app_container.config_service.return_value = config_svc
@@ -1778,12 +1923,13 @@ class TestHandleDelete:
         config_svc = AsyncMock()
         config_svc.get_config = AsyncMock(return_value=None)
         config_svc.set_config = AsyncMock(side_effect=lambda key, value: written.__setitem__(key, value) or True)
+        bridge_cas(config_svc)
         service.graph_provider.get_nodes_by_filters = AsyncMock(side_effect=RuntimeError("timeout"))
         service.graph_provider.delete_connector_instance = AsyncMock()
         service.app_container.config_service.return_value = config_svc
         with current_coordinator() as mock_stm:
             mock_stm.cancel_sync = AsyncMock()
-            assert await service._handle_delete("gmail", {"orgId": "org1", "connectorId": "c1"}) is False
+            assert await service._handle_delete("gmail", {"orgId": "org1", "connectorId": "c1"}) is True  # put back
 
         assert "/services/lateWriteSweep/pending/org1/c1/r" not in written
         service.graph_provider.delete_connector_instance.assert_not_awaited()
@@ -1793,6 +1939,7 @@ class TestHandleDelete:
         service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "DELETING"})
         config_svc = AsyncMock()
         config_svc.set_config = AsyncMock(return_value=False)
+        bridge_cas(config_svc)
         service.app_container.config_service.return_value = config_svc
         service.graph_provider.delete_connector_instance = AsyncMock()
         with current_coordinator() as mock_stm:
@@ -1800,7 +1947,7 @@ class TestHandleDelete:
             result = await service._handle_delete(
                 "gmail", {"orgId": "org1", "connectorId": "c1", "previousIsActive": True},
             )
-        assert result is False
+        assert result is True
         service.graph_provider.delete_connector_instance.assert_not_awaited()
         assert service.graph_provider.batch_upsert_nodes.await_count >= 1  # status reverted
 
@@ -1843,10 +1990,10 @@ class TestConfigServiceFor:
              patch("app.connectors.services.event_service.ConnectorFactory") as mock_factory, \
              patch("app.connectors.services.event_service.GraphDataStore"):
             mock_factory.create_connector = AsyncMock(return_value=mock_conn)
-            result = await service._handle_init("gmail", {"orgId": "org1", "connectorId": "c1"})
+            result = await service._handle_init("gmail", {"orgId": "org-doc", "connectorId": "c1"})
 
         assert result is True
-        config_for.assert_called_once_with("org1")
+        config_for.assert_called_once_with("org-doc")
         assert mock_factory.create_connector.await_args.kwargs["config_service"] is org_config
 
     @pytest.mark.asyncio
@@ -1867,7 +2014,8 @@ class TestConfigServiceFor:
         config_for.assert_called_once_with("org1")
         assert release.await_args.kwargs["org_config_service"] is org_config
         org_config.delete_config.assert_not_awaited()
-        service.app_container.config_service.return_value.delete_config.assert_not_awaited()
+        dropped = service.app_container.config_service.return_value.delete_config.await_args_list
+        assert [c.args[0] for c in dropped] == ["/services/connectors/c1/deleteLease"]  # the delete's lease, not the config
         # Cleanup intents are service-wide: the reconcilers read them back.
         written = [c.args[0] for c in service.app_container.config_service.return_value.set_config.await_args_list]
         assert written[:2] == ["/services/entityCleanup/pending/org1/c1/r", "/services/storageRelease/pending/org1/c1/r"]
@@ -2298,6 +2446,25 @@ class TestConnectorCacheIsBounded:
         assert "busy" in mock_container.connectors_map
 
     @pytest.mark.asyncio
+    async def test_a_connector_linking_a_new_user_is_not_evicted(
+        self, service, mock_container, monkeypatch
+    ) -> None:
+        """Linking a new user holds the connector's sync lock without being a sync."""
+        monkeypatch.setenv("CONNECTOR_CACHE_MAX", "1")
+        mock_container = self._with_cache(service)
+        linking = self._connector()
+
+        with current_coordinator() as stm:
+            stm.is_running_here.return_value = False
+            await service._store_connector("linking", linking)
+            async with connector_sync_lock("linking"):
+                await service._store_connector("other", self._connector())
+
+        await asyncio.sleep(0)
+        assert "linking" in mock_container.connectors_map
+        linking.cleanup.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_the_connector_just_stored_is_not_the_one_evicted(
         self, service, mock_container, monkeypatch
     ) -> None:
@@ -2372,7 +2539,8 @@ class TestSyncConcurrencyLimit:
     ) -> None:
         from app.config.constants.arangodb import AppStatus
 
-        service.graph_provider.update_node = AsyncMock()
+        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "orgId": "o1", "status": "IDLE", "isActive": True})
+        service.graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
 
         with at_capacity(), patch.object(
             current(), "spawn", new_callable=AsyncMock
@@ -2387,9 +2555,10 @@ class TestSyncConcurrencyLimit:
         spawn.assert_not_awaited()
         # The queue decision must come before the expensive connector build.
         ensure.assert_not_awaited()
-        args = service.graph_provider.update_node.await_args
+        args = service.graph_provider.update_node_fields_if_match.await_args
         assert args.args[2]["status"] == AppStatus.QUEUED.value
         assert args.args[2][ConnectorStateKeys.PENDING_RESYNC] is True
+        service.graph_provider.update_node.assert_not_awaited()  # a compare-and-set on the row as read, never a blind write
 
     @pytest.mark.asyncio
     async def test_no_lease_is_taken_when_there_is_no_room(
@@ -2457,7 +2626,8 @@ class TestSyncConcurrencyLimit:
     ) -> None:
         """The drain treats an unflagged QUEUED connector past a grace window as
         owed again. Without this stamp there is nothing to measure that against."""
-        service.graph_provider.update_node = AsyncMock()
+        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "orgId": "o1", "status": "IDLE", "isActive": True})
+        service.graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
 
         with at_capacity(), patch.object(current(), "spawn", new_callable=AsyncMock), \
              patch.object(service, "_ensure_connector", new_callable=AsyncMock):
@@ -2465,13 +2635,14 @@ class TestSyncConcurrencyLimit:
                 "gmail", {"orgId": "o1", "connectorId": "c1"}
             )
 
-        written = service.graph_provider.update_node.await_args.args[2]
+        written = service.graph_provider.update_node_fields_if_match.await_args.args[2]
         assert isinstance(written.get("updatedAtTimestamp"), int)
         assert written["updatedAtTimestamp"] > 0
 
     @pytest.mark.asyncio
     async def test_a_queued_full_sync_stays_a_full_sync(self, service) -> None:
-        service.graph_provider.update_node = AsyncMock()
+        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "orgId": "o1", "status": "IDLE", "isActive": True})
+        service.graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
 
         with at_capacity(), patch.object(current(), "spawn", new_callable=AsyncMock), \
              patch.object(service, "_ensure_connector", new_callable=AsyncMock):
@@ -2479,5 +2650,5 @@ class TestSyncConcurrencyLimit:
                 "gmail", {"orgId": "o1", "connectorId": "c1", "fullSync": True}
             )
 
-        written = service.graph_provider.update_node.await_args.args[2]
+        written = service.graph_provider.update_node_fields_if_match.await_args.args[2]
         assert written[ConnectorStateKeys.PENDING_FULL_SYNC] is True

@@ -204,7 +204,7 @@ function PersonalAccessTokensPageContent() {
             <Text size="2" style={{ color: 'var(--red-11)', textAlign: 'center' }}>
               {error}
             </Text>
-            <Button size="2" variant="soft" onClick={() => void fetchTokens()}>
+            <Button size="2" variant="soft" color="gray" onClick={() => void fetchTokens()}>
               {t('workspace.personalAccessTokens.retry')}
             </Button>
           </Flex>
@@ -242,6 +242,8 @@ function PersonalAccessTokensPageContent() {
               style={{
                 border: '1px solid var(--olive-3)',
                 borderRadius: 'var(--radius-3)',
+                // Keeps its full height, so the box around it scrolls instead of this one cutting rows off.
+                flexShrink: 0,
                 overflowX: 'auto',
                 overflowY: 'hidden',
               }}

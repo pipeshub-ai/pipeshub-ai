@@ -162,11 +162,16 @@ export class MongoJournalRecordIndex implements JournalRecordIndex<Tx> {
     orgId: string,
     streamId: string,
     runId: string,
+    txHandle?: Tx | ClientSession,
   ): Promise<void> {
+    const session =
+      txHandle === undefined ? undefined : asMongoSession(txHandle);
+    // In a transaction its writes take the transaction's concern; on their own, a majority's.
+    const write = session === undefined ? MAJORITY_WRITE : { session };
     const [top] = await SessionEventModel.collection
       .find(
         { orgId, runId, rev: { $exists: true } },
-        { projection: { _id: 0, rev: 1 } },
+        { projection: { _id: 0, rev: 1 }, ...(session ? { session } : {}) },
       )
       .sort({ rev: -1 })
       .limit(1)
@@ -183,13 +188,13 @@ export class MongoJournalRecordIndex implements JournalRecordIndex<Tx> {
             },
           },
         ],
-        { returnDocument: 'after', ...MAJORITY_WRITE },
+        { returnDocument: 'after', ...write },
       )) as { rev?: number } | null;
     if (typeof counter?.rev !== 'number') return;
     await SessionEventModel.collection.updateMany(
       { orgId, runId },
       [{ $set: { rev: { $max: [{ $ifNull: ['$rev', 0] }, counter.rev] } } }],
-      MAJORITY_WRITE,
+      write,
     );
   }
 

@@ -22,6 +22,7 @@ from app.connectors.core.registry.types import DocumentationLink
 from app.connectors.sources.google.common.scopes import GOOGLE_TOOLSET_SCOPES
 from app.sources.client.google.google import GoogleClient
 from app.sources.client.google.serialized_execute import SerializedExecute
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +232,7 @@ class GoogleDocs:
             try:
                 await self._batch_update(document_id, [{"insertText": {"location": {"index": 1}, "text": text}}])
             except Exception as e:
-                logger.error("Created document %s but could not add its text: %s", document_id, e)
+                logger.error("Created document %s but could not add its text: %s", document_id, error_text(e))
                 reason = google_error_message(e, "add the starting text", _DOCS_WORDING)
                 return False, json.dumps({
                     **created,

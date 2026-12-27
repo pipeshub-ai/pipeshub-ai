@@ -14,7 +14,13 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from neo4j.exceptions import ClientError, ServiceUnavailable
+from neo4j.exceptions import (
+    ClientError,
+    DatabaseUnavailable,
+    Neo4jError,
+    NotALeader,
+    ServiceUnavailable,
+)
 
 from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
 from app.exceptions.indexing_exceptions import DocumentProcessingError
@@ -309,6 +315,43 @@ class TestReconnect:
         assert rows == [{"ok": True}]
         assert len(built) == 1
         built[0].close.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("code", "kind"), [
+        ("Neo.ClientError.Cluster.NotALeader", NotALeader),
+        ("Neo.TransientError.General.DatabaseUnavailable", DatabaseUnavailable),
+    ])
+    async def test_a_leader_change_is_retried_once(self, ensure_db, code, kind) -> None:
+        refused = Neo4jError._hydrate_neo4j(code=code, message="refused")
+        assert isinstance(refused, kind)
+        outcomes: list = [refused]
+        built: list = []
+
+        def factory(*a, **kw) -> MagicMock:
+            built.append(_driver(outcomes))
+            return built[-1]
+
+        with patch("app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver", side_effect=factory):
+            client = _client()
+            await client.connect()
+            rows = await client.execute_query("RETURN 1")
+
+        assert rows == [{"ok": True}]
+        assert len(built) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_batched_statement_refused_by_a_leader_change_is_not_rerun(self, ensure_db) -> None:
+        refused = Neo4jError._hydrate_neo4j(code="Neo.ClientError.Cluster.NotALeader", message="refused")
+        query = "MATCH (n) CALL (n) { SET n.v = n.v + 1 } IN TRANSACTIONS OF 1 ROWS"
+
+        with patch("app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver",
+                   side_effect=lambda *a, **kw: _driver([refused])):
+            client = _client()
+            await client.connect()
+            with pytest.raises(NotALeader):
+                await client.execute_query(query)
+
+        assert [q for s in client.driver.sessions for q in s.ran] == [query]
 
     @pytest.mark.asyncio
     async def test_a_reachable_driver_is_kept_after_two_failures(self, ensure_db) -> None:
@@ -966,3 +1009,67 @@ class TestAQueryInFlightDuringAFailedRebuild:
         else:
             assert isinstance(outcome, Neo4jUnavailableError), outcome
             assert TestAServerThatStaysDownIsATypedOutage._retried(outcome)
+
+
+class TestRepeatedFailedConnectsPause:
+    """A server that refuses at once was dialled, and logged, by every query of an outage."""
+
+    @staticmethod
+    def _dialling(built: list, *, up: list[bool]):  # noqa: ANN205
+        return patch(
+            "app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver",
+            side_effect=lambda *a, **kw: built.append(_driver([], reachable=up[0])) or built[-1],
+        )
+
+    async def test_queries_of_an_outage_fail_at_once_as_the_retryable_error_after_two_connects(self, ensure_db) -> None:
+        built: list = []
+        with self._dialling(built, up=[False]):
+            client = _client()
+            for _ in range(6):  # one after the other: none of them waited on another's connect
+                with pytest.raises(Neo4jUnavailableError):
+                    await client.execute_query("RETURN 1")
+
+        assert len(built) == 2
+
+    async def test_the_first_query_after_the_pause_connects_and_a_success_ends_the_run_of_failures(self, ensure_db) -> None:
+        built: list = []
+        up = [False]
+        with self._dialling(built, up=up):
+            client = _client(connect_cooldown=60)
+            assert [await client.connect(), await client.connect()] == [False, False]
+            up[0] = True
+            assert await client.connect() is False, "still inside the pause"
+            loop = asyncio.get_running_loop()
+            failed, at = client._connect_down[loop]
+            client._connect_down[loop] = (failed, at - 60)
+            assert await client.execute_query("RETURN 1") == [{"ok": True}]
+            assert len(built) == 3
+
+            up[0] = False
+            await client._close_driver_safely()
+            assert await client.connect() is False
+            up[0] = True
+            assert await client.connect() is True, "one failure after a success does not pause"
+
+    async def test_a_client_connected_again_after_a_disconnect_does_not_wait_out_the_pause(self, ensure_db) -> None:
+        built: list = []
+        up = [False]
+        with self._dialling(built, up=up):
+            client = _client(connect_cooldown=60)
+            assert [await client.connect(), await client.connect()] == [False, False]
+            await client.disconnect()
+            up[0] = True
+            assert await client.connect() is True
+
+        assert len(built) == 3
+
+    async def test_the_pause_is_the_failing_loops_own(self, ensure_db) -> None:
+        built: list = []
+        up = [False]
+        with self._dialling(built, up=up):
+            client = _client(connect_cooldown=60)
+            assert [await client.connect(), await client.connect()] == [False, False]
+            up[0] = True
+            assert await asyncio.to_thread(lambda: asyncio.run(client.connect())) is True
+
+        assert len(built) == 3

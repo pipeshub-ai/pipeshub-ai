@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { isProcessedError } from '@/lib/api/api-error';
+import { isGoneError, isProcessedError } from '@/lib/api/api-error';
 import { asSentence, describeFailure } from '@/lib/api/error-description';
 import { i18n } from '@/lib/i18n';
 import {
@@ -197,6 +197,8 @@ export function useAgentBuilderData(editingAgentKey: string | null) {
   const [mcpServersLoaded, setMcpServersLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadedAgent, setLoadedAgent] = useState<AgentDetail | null>(null);
+  /** The server said the agent is not there or not the person's to open (403/404), not that the load failed. */
+  const [agentGone, setAgentGone] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // R30-LAT-FU-1: the org's catalogs a page at a time; the agent's own grants come named in its answer.
@@ -323,9 +325,15 @@ export function useAgentBuilderData(editingAgentKey: string | null) {
       try {
         setLoading(true);
         setError(null);
+        setAgentGone(false);
 
         const agentRead = editingAgentKey
-          ? AgentsApi.getAgent(editingAgentKey, { quiet: true }).then((r) => r.agent).catch(() => null)
+          ? AgentsApi.getAgent(editingAgentKey, { quiet: true })
+              .then((r) => r.agent)
+              .catch((err) => {
+                if (!cancelled && isGoneError(err)) setAgentGone(true);
+                return null;
+              })
           : Promise.resolve(null);
         if (!staticResourcesLoadedRef.current) {
           const [staticRes, agentDetails] = await Promise.all([
@@ -395,6 +403,7 @@ export function useAgentBuilderData(editingAgentKey: string | null) {
     mcpServersLoaded,
     loading,
     loadedAgent,
+    agentGone,
     retryLoad,
     error,
     setError,

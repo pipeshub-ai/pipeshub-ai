@@ -58,6 +58,10 @@ describe('HTTP_STATUS', () => {
       expect(HTTP_STATUS.METHOD_NOT_ALLOWED).to.equal(405);
     });
 
+    it('should have REQUEST_TIMEOUT as 408', () => {
+      expect(HTTP_STATUS.REQUEST_TIMEOUT).to.equal(408);
+    });
+
     it('should have CONFLICT as 409', () => {
       expect(HTTP_STATUS.CONFLICT).to.equal(409);
     });
@@ -112,8 +116,8 @@ describe('HTTP_STATUS', () => {
 
   // Structural tests
   describe('structural checks', () => {
-    it('should have exactly 24 status codes', () => {
-      expect(Object.keys(HTTP_STATUS)).to.have.lengthOf(24);
+    it('should have exactly 25 status codes', () => {
+      expect(Object.keys(HTTP_STATUS)).to.have.lengthOf(25);
     });
 
     it('should contain only the expected keys', () => {
@@ -130,6 +134,7 @@ describe('HTTP_STATUS', () => {
         'FORBIDDEN',
         'NOT_FOUND',
         'METHOD_NOT_ALLOWED',
+        'REQUEST_TIMEOUT',
         'CONFLICT',
         'GONE',
         'PAYLOAD_TOO_LARGE',

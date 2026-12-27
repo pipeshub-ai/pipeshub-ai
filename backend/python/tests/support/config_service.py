@@ -54,6 +54,7 @@ RIG_PLATFORM_FLAGS: dict[str, bool] = {
     # Off, as it ships: a rig's tool list has no schedule_create unless a case turns scheduled runs on.
     CONFIG.ENABLE_SCHEDULED_RUNS: False,
     CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW: False,
+    CONFIG.ENABLE_SEARCH_RERANK: False,
 }
 
 
@@ -85,6 +86,8 @@ class FakeConfigurationService:
             config_node_constants.ENDPOINTS.value: {},
             # No AI mode chosen: the AI-mode resolver reads the AI models document and finds none, a cloud install.
             config_node_constants.AI_MODELS.value: None,
+            # A licence is in force, as the Node backend publishes it.
+            "/services/licence/permissionSync": {"allowed": True},
             **rig_config_nodes_extra(),
             **(nodes or {}),
         }
@@ -140,6 +143,7 @@ class FakeConfigurationService:
 
     async def set_config(
         self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True,  # noqa: ANN401
+        raise_on_error: bool = False,
     ) -> bool:
         self._nodes[key] = copy.deepcopy(value)
         return True
@@ -151,6 +155,12 @@ class FakeConfigurationService:
         if key in self._nodes:
             return False
         return await self.set_config(key, value)
+
+    async def compare_and_set_config(self, key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+        """``ConfigurationService.compare_and_set_config``: None expects the key absent."""
+        if self._nodes.get(key) != expected:
+            return False
+        return await self.set_config(key, new)
 
     async def delete_config(self, key: str) -> bool:
         return self._nodes.pop(key, None) is not None

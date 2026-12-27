@@ -165,17 +165,24 @@ async def get_repo(rest: GitHubAsyncRESTClient, owner: str, repo: str) -> dict[s
     )
 
 
+async def list_issues_and_pulls(
+    rest: GitHubAsyncRESTClient, owner: str, repo: str, *, state: str = "all", per_page: int = 100,
+) -> list[dict[str, Any]]:
+    """GitHub's /issues listing as it is: every issue, and a stub of every pull request."""
+    return await _walk_pages(
+        rest, f"/repos/{owner}/{repo}/issues",
+        params={"state": state}, per_page=per_page,
+        context=f"list_issues {owner}/{repo}",
+    )
+
+
 async def list_issues(
     rest: GitHubAsyncRESTClient, owner: str, repo: str, *, state: str = "all", per_page: int = 100,
 ) -> list[dict[str, Any]]:
     """Issues only — GitHub's /issues listing includes PR stubs, which we drop the
     same way the connector does (``issues.py``: skip anything whose html_url
     contains ``/pull/``)."""
-    rows = await _walk_pages(
-        rest, f"/repos/{owner}/{repo}/issues",
-        params={"state": state}, per_page=per_page,
-        context=f"list_issues {owner}/{repo}",
-    )
+    rows = await list_issues_and_pulls(rest, owner, repo, state=state, per_page=per_page)
     return [r for r in rows if "/pull/" not in (r.get("html_url") or "")]
 
 

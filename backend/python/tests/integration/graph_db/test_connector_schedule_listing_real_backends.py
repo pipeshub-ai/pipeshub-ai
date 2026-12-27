@@ -75,8 +75,10 @@ def _request(graph: IGraphDBProvider) -> MagicMock:
     """The request the schedule sweep sends: this provider, and every connector's settings say SCHEDULED."""
     request = MagicMock()
     request.app.container.logger.return_value = logger
-    request.app.container.config_service.return_value = MagicMock(get_config=AsyncMock(
+    config = MagicMock(get_config=AsyncMock(
         return_value={"sync": {"selectedStrategy": "SCHEDULED", "scheduledConfig": {"intervalMinutes": 30}}}))
+    config.get_raw_service.return_value = config  # the service a connector's own org reads through, as the real one answers
+    request.app.container.config_service.return_value = config
     request.app.state.graph_provider = graph
     return request
 

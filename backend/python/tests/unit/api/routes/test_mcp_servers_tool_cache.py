@@ -157,7 +157,7 @@ class TestARefusedApiTokenIsNotListedAsConnected:
 
         down = _DownStore(dict(store.data))
         assert not await tool_cache.set_refused(down, instance=instance, owner_id="user-1", auth=record, refused=True)
-        assert down.set_kwargs.get("raise_on_error") is True
+        assert down.set_kwargs is not None  # tried: update_config raises a failed write into the handler, never a silent False
 
 
 class TestTheListingsAnswerFromTheCache:

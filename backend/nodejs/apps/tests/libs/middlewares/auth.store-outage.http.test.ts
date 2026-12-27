@@ -30,7 +30,8 @@ import { mapPgStoreError } from '../../../src/libs/repositories/pg'
 import { ConnectionLost, DbReadOnly, DbTimeout } from '../../../src/libs/db/errors'
 import { ExpiredTokenError } from '../../../src/libs/errors/oauth.errors'
 import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../src/libs/errors/backend-error'
-import { AUTH_ATTEMPTS_METRIC } from '../../../src/libs/services/telemetry/modules/auth-metrics'
+import { AUTH_ATTEMPTS_METRIC } from '../../../src/plugins/telemetry/modules/auth-metrics'
+import { useTelemetryPlugin } from '../../helpers/telemetry-plugin'
 import { sampleValue } from '../../helpers/metric-samples'
 
 const ISSUER = 'https://pipeshub.test'
@@ -123,6 +124,7 @@ const SITE_TITLE: Record<Site, string> = {
 interface Answer { status: number; body: any; wwwAuthenticate: string | null; retryAfter: string | null }
 
 describe('AuthMiddleware: a store read that fails while checking a token is not a 401', () => {
+  useTelemetryPlugin()
   let logger: sinon.SinonStubbedInstance<Logger>
   let verifyAccessToken: sinon.SinonStub
   let oauthConfigured: boolean

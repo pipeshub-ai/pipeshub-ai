@@ -127,12 +127,12 @@ class TestOAuthCodeSkipFetchToken:
             patch("app.sources.client.box.box.BoxSDKClient") as mock_sdk,
         ):
             result = await client.create_client()
-            mock_oauth.assert_called_once_with(
-                client_id="cid",
-                client_secret="csec",
-                access_token="already-have-token",
-                refresh_token="already-have-refresh",
-            )
+            # BoxOAuth takes one OAuthConfig, with the token pair in its storage.
+            mock_oauth.assert_called_once()
+            config = mock_oauth.call_args.kwargs["config"]
+            assert (config.client_id, config.client_secret) == ("cid", "csec")
+            stored = config.token_storage.get()
+            assert (stored.access_token, stored.refresh_token) == ("already-have-token", "already-have-refresh")
             assert result is mock_sdk.return_value
 
 

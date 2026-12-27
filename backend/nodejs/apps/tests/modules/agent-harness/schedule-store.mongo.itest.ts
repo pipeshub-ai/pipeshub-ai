@@ -11,6 +11,7 @@ import {
   AgentScheduleCounterModel,
   AgentScheduleFiringModel,
   AgentScheduleModel,
+  COUNTERS_EXPIRY_INDEX,
 } from '../../../src/libs/repositories/agent-harness/schedules/schema/schedules.schema';
 import { RunInputSeal } from '../../../src/modules/agent-harness/application/run-input-seal';
 import { testCipher } from './support/data-protection';
@@ -33,6 +34,8 @@ registerHarnessModels([
 describe('P8a schedules on a MongoDB replica set', function () {
   this.timeout(120_000);
   before(connectHarnessMongo);
+  // The cases date their counters in the past, so MongoDB's TTL pass could remove one between two calls of a case.
+  before(() => AgentScheduleCounterModel.collection.dropIndex(COUNTERS_EXPIRY_INDEX));
   after(disconnectHarnessMongo);
   beforeEach(resetHarnessMongo);
 

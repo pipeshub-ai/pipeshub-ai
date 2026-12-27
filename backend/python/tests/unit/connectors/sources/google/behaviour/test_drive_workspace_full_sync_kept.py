@@ -576,7 +576,7 @@ async def test_the_kept_user_groups_are_noted_once_per_run(ws: Workspace, monkey
     connector = await ws.connector_()
     notes: list[list[str]] = []
 
-    def note_kept_user_groups(connector_id: str, groups: list[Any]) -> None:
+    def note_kept_user_groups(connector_id: str, groups: list[Any], *, access_read: bool = False) -> None:
         notes.append([g.source_user_group_id for g in groups])
 
     monkeypatch.setattr(ws.records, "note_kept_user_groups", note_kept_user_groups)

@@ -31,6 +31,7 @@ from app.core.org_context import spawn_detached
 from app.services.resource_governor.models import ResourceSnapshot
 from app.services.resource_governor.probe import ResourceProbe, build_probe
 from app.utils.env_config import env_int
+from app.utils.playwright_env import install_clean_driver_env
 
 T = TypeVar("T")
 
@@ -411,6 +412,9 @@ for (const p of __panels) {
         self._supervisors_lock: asyncio.Lock | None = None
         self._proxy: asyncio.Server | None = None
         self._proxy_url: str | None = None
+        # The same guard without WEB_CONNECTOR_ALLOWED_HOSTS, for pages a personal connector loads.
+        self._public_proxy: asyncio.Server | None = None
+        self._public_proxy_url: str | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
 
@@ -436,7 +440,12 @@ for (const p of __panels) {
             self._thread = threading.Thread(target=_run_loop, daemon=True, name="crawl4ai-browser")
             self._thread.start()
             started.wait()
-            await self._run_in_browser_thread(self._start_proxy())
+            try:
+                await self._run_in_browser_thread(self._start_proxy())
+            except BaseException:
+                # A half-started fetcher keeps its loop, so a retry would skip the proxies: unwind it.
+                await self.close()
+                raise
         await self._run_in_browser_thread(self._supervisor_for(browser_like=browser_like))
 
     async def _start_proxy(self) -> None:
@@ -444,6 +453,8 @@ for (const p of __panels) {
         self._proxy = await start_guard_proxy()
         proxy_port = self._proxy.sockets[0].getsockname()[1]
         self._proxy_url = f"http://127.0.0.1:{proxy_port}"
+        self._public_proxy = await start_guard_proxy(operator_hosts=False)
+        self._public_proxy_url = f"http://127.0.0.1:{self._public_proxy.sockets[0].getsockname()[1]}"
         # Playwright also sends loopback through the proxy (<-loopback>), so the proxy refuses it.
         for config in self._browser_configs.values():
             config.proxy_config = ProxyConfig(server=self._proxy_url)
@@ -473,6 +484,8 @@ for (const p of __panels) {
         else:
             strategy = AsyncPlaywrightCrawlerStrategy(browser_config=config)
         strategy.set_hook("on_page_context_created", _route_page)
+        # The browser-like identity runs on patchright, the standard one on playwright.
+        install_clean_driver_env("patchright" if browser_like else "playwright")
         crawler = AsyncWebCrawler(crawler_strategy=strategy)
         await crawler.start()
         return crawler
@@ -482,6 +495,9 @@ for (const p of __panels) {
         assert self._proxy is not None
         self._proxy.close()
         self._proxy = None
+        if self._public_proxy is not None:
+            self._public_proxy.close()
+            self._public_proxy = None
         relays = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
         for relay in relays:
             relay.cancel()
@@ -533,6 +549,7 @@ for (const p of __panels) {
         wait_for: str | None = None,
         js_code: str | list[str] | None = None,
         js_code_before_wait: str | list[str] | None = None,
+        operator_hosts: bool = True,
     ) -> CrawlerRunConfig:
         if not self._loop:
             raise RuntimeError("Fetcher not started. Use 'async with' or call start().")
@@ -545,10 +562,14 @@ for (const p of __panels) {
             overrides["js_code"] = js_code
         if js_code_before_wait is not None:
             overrides["js_code_before_wait"] = js_code_before_wait
-        if context_key:
+        if context_key or not operator_hosts:
             # crawl4ai shares one context (cookies, storage, cache) per run-config signature, and the
             # proxy credentials are part of it; the guard proxy never asks for them, so they only key the context.
-            overrides["proxy_config"] = ProxyConfig(server=self._proxy_url, username=context_key, password="-")
+            # The proxy is the context's, so a personal connector's pages never use the operator's hosts.
+            overrides["proxy_config"] = ProxyConfig(
+                server=self._proxy_url if operator_hosts else self._public_proxy_url,
+                username=context_key or "-", password="-",
+            )
         config = self._run_configs[browser_like]
         return config.clone(**overrides) if overrides else config
 
@@ -562,16 +583,18 @@ for (const p of __panels) {
         wait_for: str | None = None,
         js_code: str | list[str] | None = None,
         js_code_before_wait: str | list[str] | None = None,
+        operator_hosts: bool = True,
     ) -> FetchResult:
         """Fetch a single URL, returning rendered HTML.
 
         ``browser_like=False`` loads it as PipesHub (its own User-Agent, no evasion). Pages that pass
         the same ``context_key`` share cookies and storage, and no other pages do; pages fetched without
-        one all share a single context.
+        one all share a single context. ``operator_hosts=False`` (a personal connector) loads the page
+        through the guard proxy that ignores ``WEB_CONNECTOR_ALLOWED_HOSTS``.
         """
         config = self._config_for(
             browser_like=browser_like, context_key=context_key, wait_until=wait_until, wait_for=wait_for,
-            js_code=js_code, js_code_before_wait=js_code_before_wait,
+            js_code=js_code, js_code_before_wait=js_code_before_wait, operator_hosts=operator_hosts,
         )
         return (await self._run_in_browser_thread(self._fetch_with_recovery([url], config, browser_like=browser_like)))[0]
 
@@ -584,10 +607,12 @@ for (const p of __panels) {
         wait_for: str | None = None,
         js_code: str | list[str] | None = None,
         js_code_before_wait: str | list[str] | None = None,
+        operator_hosts: bool = True,
     ) -> list[FetchResult]:
         """Fetch several URLs concurrently, one result per URL in order; see ``fetch``."""
         config = self._config_for(
-            browser_like=browser_like, context_key=context_key, wait_for=wait_for, js_code=js_code, js_code_before_wait=js_code_before_wait,
+            browser_like=browser_like, context_key=context_key, wait_for=wait_for, js_code=js_code,
+            js_code_before_wait=js_code_before_wait, operator_hosts=operator_hosts,
         )
         return await self._run_in_browser_thread(self._fetch_with_recovery(urls, config, browser_like=browser_like))
 

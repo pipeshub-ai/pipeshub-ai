@@ -16,6 +16,7 @@ import shutil
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote
 
 import pytest
 
@@ -29,6 +30,7 @@ from app.sandbox.docker_proxy import (
     ENV_CALLER_TOKEN,
     INSTANCE_LABEL,
     MANAGED_LABEL,
+    Absent,
     DockerApiPolicy,
     DockerSocketProxy,
     PolicyDenied,
@@ -235,6 +237,7 @@ BROKER_CALLS: dict[str, tuple[str, str]] = {
     "create_volume": ("POST", "/volumes/create"),
     "volumes": ("GET", "/volumes"),
     "remove_volume": ("DELETE", "/volumes/x"),
+    "inspect_volume": ("GET", "/volumes/x"),
     "networks": ("GET", "/networks"),
     "inspect_network": ("GET", "/networks/x"),
     "create_network": ("POST", "/networks/create"),
@@ -249,9 +252,10 @@ BROKER_CALLS: dict[str, tuple[str, str]] = {
     "create": ("POST", "/networks/create"),
     "remove": ("DELETE", "/networks/x"),
 }
-# Builders that send nothing (they shape a request body), and the client's own lifecycle.
+# Builders that send nothing (they shape a request body), and the client's own lifecycle: `base_url`, `get_adapter` and `mount`
+# set the size of its HTTP connection pool (#9111).
 _NOT_CALLS = {"create_host_config", "create_networking_config", "create_endpoint_config", "headers", "close", "attrs",
-              "id", "api"}
+              "id", "api", "base_url", "get_adapter", "mount"}
 # The modules the broker process runs Docker calls from.
 BROKER_MODULES = ("harness/sandbox/docker_broker.py", "harness/sandbox/docker_egress.py",
                   "harness/sandbox/image_binaries.py", "harness/sandbox/engine_images.py",
@@ -305,6 +309,83 @@ def test_every_docker_call_the_broker_makes_has_a_route() -> None:
 def test_calls_the_broker_never_makes_are_refused(method: str, target: str) -> None:
     with pytest.raises(PolicyDenied):
         _policy().route(method, "/v1.43" + target)
+
+
+# -- images ---------------------------------------------------------------------------------------------------------
+
+ENGINE = "registry.corp.example/pxh/pxh-claude-code-tools:1"
+
+
+def _held(monkeypatch: pytest.MonkeyPatch, **env: str) -> BrokerApiPolicy:
+    monkeypatch.setattr("harness_engines.release.release_images", lambda: frozenset({ENGINE}))
+    return BrokerApiPolicy.from_env({"SANDBOX_INSTALL_ID": INSTALL, "SANDBOX_DOCKER_IMAGE": IMAGE, **env})
+
+
+@pytest.mark.parametrize("image", [IMAGE, f"docker.io/{IMAGE}", ENGINE, "corp/mcp-runner:2"])
+def test_the_brokers_own_images_are_pulled_and_inspected(monkeypatch: pytest.MonkeyPatch, image: str) -> None:
+    policy = _held(monkeypatch, HARNESS_ENGINE_IMAGE_REGISTRY="registry.corp.example/pxh", MCP_RUNNER_IMAGE="corp/mcp-runner:2")
+    name, _, tag = image.rpartition(":")
+    for method, target in (("POST", f"/images/create?fromImage={name}&tag={tag}"), ("GET", f"/images/{image}/json"),
+                           ("GET", f"/distribution/{image}/json")):
+        assert policy.route(method, "/v1.43" + target).kind == "allow", target
+
+
+@pytest.mark.parametrize(("method", "target"), [
+    ("POST", "/images/create?fromImage=registry.example/other&tag=x"),
+    ("POST", f"/images/create?fromImage={IMAGE.rpartition(':')[0]}"),
+    ("GET", "/images/registry.example/other:x/json"), ("GET", "/distribution/registry.example/other:x/json"),
+    ("GET", f"/images/{IMAGE}/../../info/json"), ("GET", f"/images/{IMAGE}%23/json"), ("GET", f"/images/{IMAGE}#/json"),
+])
+def test_no_other_image_is_pulled_or_inspected(monkeypatch: pytest.MonkeyPatch, method: str, target: str) -> None:
+    with pytest.raises(PolicyDenied):
+        _held(monkeypatch, HARNESS_ENGINE_IMAGE_REGISTRY="").route(method, "/v1.43" + target)
+
+
+async def test_no_other_image_is_started(monkeypatch: pytest.MonkeyPatch) -> None:
+    policy, daemon = _held(monkeypatch, HARNESS_ENGINE_IMAGE_REGISTRY=""), FakeDaemon()
+    with pytest.raises(PolicyDenied, match="is not allowed"):
+        await policy._check_create({}, _create(Image="registry.example/other:x"), daemon)  # type: ignore[arg-type]
+
+
+class _Images:
+    """The daemon as the policy asks it: images by id."""
+
+    def __init__(self, *found: dict[str, Any]) -> None:
+        self.found = {info["Id"]: info for info in found}
+
+    async def json(self, path: str) -> tuple[int, Any]:
+        info = self.found.get(unquote(path.removeprefix("/images/").removesuffix("/json")))
+        return (200, info) if info is not None else (404, None)
+
+
+ENGINE_ID, OTHER_ID, GONE_ID = (f"sha256:{c * 64}" for c in "abc")
+
+
+async def test_an_image_the_broker_runs_is_checked_by_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It holds a sandbox to its pins by the id its container runs: it inspects that id, and starts it to read a binary."""
+    policy = _held(monkeypatch, HARNESS_ENGINE_IMAGE_REGISTRY="registry.corp.example/pxh")
+    daemon: Any = _Images(
+        {"Id": ENGINE_ID, "RepoTags": [ENGINE], "RepoDigests": []},
+        {"Id": OTHER_ID, "RepoTags": ["registry.example/other:x"], "RepoDigests": [f"registry.example/other@{OTHER_ID}"]},
+    )
+    target = f"/v1.43/images/{ENGINE_ID}/json"
+    assert await policy.admit(policy.route("GET", target), "GET", target, None, daemon) == (target, None)
+    assert (await policy._check_create({}, _create(Image=ENGINE_ID), daemon))["Image"] == ENGINE_ID
+
+    target = f"/v1.43/images/{OTHER_ID}/json"
+    with pytest.raises(PolicyDenied, match="not one the sandbox broker runs"):
+        await policy.admit(policy.route("GET", target), "GET", target, None, daemon)
+    with pytest.raises(PolicyDenied, match="is not allowed"):
+        await policy._check_create({}, _create(Image=OTHER_ID), daemon)
+    with pytest.raises(Absent):
+        await policy._check_create({}, _create(Image=GONE_ID), daemon)
+    with pytest.raises(PolicyDenied):
+        policy.route("GET", f"/v1.43/distribution/{ENGINE_ID}/json")
+
+
+def test_a_compose_file_that_does_not_name_the_engines_registry_keeps_working(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The engines of a mirrored registry would be refused: their names cannot be told.
+    assert _held(monkeypatch).route("POST", "/images/create?fromImage=mirror.example/pxh-tools&tag=1").kind == "allow"
 
 
 # -- creates --------------------------------------------------------------------------------------------------------
@@ -645,6 +726,16 @@ async def test_only_the_installs_volumes_are_removed_and_never_the_data_volume(p
     for name in ("pipeshub-sbx-theirs-1", "pipeshub_sandbox_data", "pxh-test_mongodb_data"):
         assert _status(await _call(port, "DELETE", f"/volumes/{name}")) == 403, name
     assert _status(await _call(port, "DELETE", "/volumes/pipeshub-sbx-gone")) == 404
+
+
+async def test_the_data_volume_may_be_inspected_not_removed_or_any_other_foreign_volume(proxied) -> None:
+    """Erasure asks whether the data volume exists: 200 when present. Absent is 404 (the daemon's own), never 403."""
+    daemon, port = proxied
+    assert _status(await _call(port, "GET", "/volumes/pipeshub_sandbox_data")) == 200
+    assert _status(await _call(port, "DELETE", "/volumes/pipeshub_sandbox_data")) == 403
+    assert _status(await _call(port, "GET", "/volumes/pxh-test_mongodb_data")) == 403
+    del daemon.volumes["pipeshub_sandbox_data"]
+    assert _status(await _call(port, "GET", "/volumes/pipeshub_sandbox_data")) == 404
 
 
 # -- networks -------------------------------------------------------------------------------------------------------

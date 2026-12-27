@@ -1,4 +1,5 @@
 import { localeOf } from './request-locale';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { framesOf } from '../projection/frame-version';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -25,6 +26,7 @@ import {
   type SessionRepository,
 } from '../domain/repository';
 import { GATES_FIELD, requestedGates } from '../domain/run-gates';
+import type { SessionExecutionScope } from '../ports/chat-session-repository';
 import type { ResolvedRoute } from '../ports/routing-decider';
 import { transportError } from './errors';
 import { prepareResolvedTurn, signsResolvedTurn } from './resolved-turn-header';
@@ -42,6 +44,11 @@ import {
   type RunCommand,
 } from '../domain/commands';
 import { responseSink, writeSseHead } from './sse';
+import {
+  checkTurnDates,
+  TURN_DATE_KEYS,
+  turnDatesOf,
+} from '../../../libs/validators/turn-dates';
 import { formatSseFrame } from '../projection/frames';
 import { SURFACE_HEADER } from './surface-header';
 import { turnKeptOnClassicLoop } from './classic-turn-mark';
@@ -76,6 +83,7 @@ const RUN_INPUT_FIELDS = [
   'currentTime',
   'includeRetrievalContext',
   'keywordSearchBudget',
+  ...TURN_DATE_KEYS,
 ] as const;
 
 const ATTACHMENT_FIELDS = [
@@ -149,6 +157,8 @@ export const LEGACY_ONLY_FIELDS: Readonly<Record<string, string>> = {
     "an answer to today's loop's parked approval card; a durable run's approvals resume through its interaction",
   codeVectorScope:
     "an experiment read only by today's loop's semantic search (which of a code file's points it may return); a durable run does not carry it",
+  noSources:
+    "a project question with every project source off searches only the project's own files; only today's loop applies that to the project's scope, and a durable run would search the whole project",
 };
 
 /** How the durable route takes a body field; undefined: it does not know the field, so the turn stays on legacy. */
@@ -212,6 +222,8 @@ export interface ChatTurnRouteOptions {
     identity: RequestIdentity,
     sessionId: string,
   ) => Promise<boolean>;
+  /** Frees an existing conversation of a run nobody can answer now, before today's loop takes the turn. */
+  setAsideWaiting?: (scope: SessionExecutionScope) => Promise<void>;
   /** G2 (ADR-INBOX-01): while the turn's stream is open its sender watches the conversation. */
   watchers?: Pick<RunWatchRegistry, 'watch'>;
 }
@@ -334,7 +346,9 @@ export function chatTurnInput(
   picked['chatMode'] ??= kind === 'chat' ? 'quick' : 'auto';
   const parsed = (
     turn === 'regenerate' ? regenerateInputSchema : runInputSchema
-  ).safeParse(picked);
+  )
+    .superRefine(checkTurnDates)
+    .safeParse(picked);
   if (!parsed.success) return null;
   const input = parsed.data;
   return {
@@ -377,6 +391,7 @@ export function chatTurnInput(
     ...(input.keywordSearchBudget !== undefined
       ? { keywordSearchBudget: input.keywordSearchBudget }
       : {}),
+    ...turnDatesOf(input),
   };
 }
 
@@ -567,6 +582,18 @@ export function chatTurnMiddleware(
           return;
         }
       }
+      const asker = requestIdentity(req);
+      if (
+        options.setAsideWaiting !== undefined &&
+        sessionId !== undefined &&
+        asker !== null
+      ) {
+        await options.setAsideWaiting({
+          ...asker,
+          sessionId,
+          ...(agentKey !== null ? { agentKey } : {}),
+        });
+      }
       next();
     };
     /** G-41: the turn's model is one the sender's groups may use; false once the refusal is answered. */
@@ -732,6 +759,15 @@ export function chatTurnMiddleware(
       expandedCommand(res),
       pinnedHostFields(req),
     );
+    // The run's measurement frames carry per-call cache counts: only an admin or a service account gets them.
+    if (
+      input?.includeRetrievalContext === true &&
+      !(await mayReceiveMeasurementFrames(
+        (req as Request & { user?: Record<string, unknown> }).user,
+      ))
+    ) {
+      delete input.includeRetrievalContext;
+    }
     // A knowledge-limited token's turn stays with today's loop, which holds it to the limit; so does one a guard in
     // front of the harness kept there (a chat other people read or write in).
     if (

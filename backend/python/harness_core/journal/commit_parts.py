@@ -3,7 +3,8 @@
 A commit carries at most ``MAX_COMMIT_EVENTS`` events (the contract's
 ``journal.maxCommitEvents``; Node refuses more) and at most
 ``COMMIT_EVENTS_MAX_BYTES`` of events on the wire (Node's commit route refuses a
-body over ``COMMIT_MAX_BYTES`` with 413). A step that makes more is sent as
+body over ``COMMIT_MAX_BYTES`` with 413, and one of more than ``COMMIT_MAX_ITEMS``
+array items and object keys with 400). A step that makes more is sent as
 consecutive commits under the same attempt and fence. ``pack`` decides where
 they are cut: a ``CommitUnit`` is what one piece of work journals and stays in
 one commit, so a crash between two commits leaves that work either journaled
@@ -21,7 +22,11 @@ from pydantic import JsonValue
 
 from harness_core.contracts import dump_contract
 from harness_core.contracts.generated.policy_data import RELEASE_DEFAULTS
-from harness_core.journal.bounds import COMMIT_EVENTS_MAX_BYTES
+from harness_core.journal.bounds import (
+    COMMIT_EVENTS_MAX_BYTES,
+    COMMIT_EVENTS_MAX_ITEMS,
+    json_items,
+)
 from harness_core.journal.types import (
     Cancelled,
     CommitRejected,
@@ -159,9 +164,21 @@ def event_bytes(event: NewEvent) -> int:
     return json_bytes(event_wire(event))
 
 
+# An item's share of a commit's bytes: events that use up the item limit use up the byte limit too.
+_ITEM_BYTES: Final = -(-COMMIT_EVENTS_MAX_BYTES // COMMIT_EVENTS_MAX_ITEMS)
+# Items an event has without being charged for them, so an ordinary event is counted by its bytes alone.
+_FREE_ITEMS: Final = 32
+
+
+def _event_share(event: NewEvent) -> int:
+    wire = event_wire(event)
+    return max(json_bytes(wire) + 1, (json_items(wire)[0] - _FREE_ITEMS) * _ITEM_BYTES)
+
+
 def commit_bytes(events: Iterable[NewEvent]) -> int:
-    """What ``events`` take of a commit's body (each event and the comma after it)."""
-    return sum(event_bytes(event) + 1 for event in events)
+    """What ``events`` take of a commit's body: each event and the comma after it, or its items' share of the body
+    when that is more, so what fits by this number is within both of Node's limits."""
+    return sum(_event_share(event) for event in events)
 
 
 def _saved_bytes(slots: Mapping[str, JsonValue]) -> int:

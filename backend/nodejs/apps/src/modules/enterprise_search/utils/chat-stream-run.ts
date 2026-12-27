@@ -4,7 +4,10 @@
  * No answer or error text is logged: ids (bound once), counts, classes and codes.
  */
 import type { Request } from 'express';
-import { bindLogContext } from '../../../libs/context/request-context';
+import {
+  bindLogContext,
+  markRequestFailed,
+} from '../../../libs/context/request-context';
 import { BaseError } from '../../../libs/errors/base.error';
 import { routeTemplate } from '../../../libs/middlewares/access-log.middleware';
 import { Logger, SNAKE_TOKEN } from '../../../libs/services/logger.service';
@@ -60,11 +63,56 @@ export const safeCode = (code: unknown): string => {
   return UPPER_SNAKE.test(trimmed) ? trimmed.toLowerCase() : 'unknown_error';
 };
 
+/**
+ * The HTTP status the AI service gives each answer error code (`_ERROR_CODE_STATUS` in
+ * `app/agents/agent_loop/protocol/stream_collector.py`; keep the two in step). A code not listed is a 500.
+ */
+const CODE_STATUS: Readonly<Record<string, number>> = {
+  invalid_request: 400,
+  request_failed: 400,
+  request_too_large: 413,
+  content_filter: 422,
+  selection_too_large: 422,
+  selection_not_ready: 422,
+  code_vector_scope_not_ready: 422,
+  selection_empty: 422,
+  accessible_records_not_found: 422,
+  auth_error: 424,
+  model_not_found: 424,
+  llm_not_configured: 424,
+  ai_mode_placement_refused: 424,
+  llm_initialization_failed: 424,
+  toolset_config_missing: 424,
+  mcp_server_config_missing: 424,
+  rate_limit: 429,
+  quota_exceeded: 429,
+  budget_exceeded: 429,
+  budget_exhausted: 429,
+  budget_insufficient: 429,
+  needs_reconciliation: 409,
+  model_access_denied: 403,
+  server_error: 502,
+  timeout: 504,
+  model_timeout: 504,
+  model_timeout_cpu: 504,
+  answer_cut_off: 504,
+  answer_cut_off_cpu: 504,
+  model_busy: 503,
+  model_busy_cpu: 503,
+  model_unreachable: 502,
+  client_disconnected: 499,
+};
+
+/** A failure the AI service answered in the stream: its class follows the code's status, as the service's own line. */
 const upstreamFailure = (code: string): Ending => ({
   reason: 'upstream_error',
   outcome: 'failure',
   level: 'warn',
-  error_class: 'upstream_5xx',
+  error_class: classifyError(
+    Object.prototype.hasOwnProperty.call(CODE_STATUS, code)
+      ? CODE_STATUS[code]
+      : 500,
+  ),
   code,
 });
 
@@ -102,6 +150,8 @@ export class ChatStreamRun {
     res.on('close', () => {
       if (!res.writableEnded) this.clientLeft = true;
     });
+    // A close that fired before this run was made (the handler awaited a check first) is not replayed.
+    if (res.destroyed === true && !res.writableEnded) this.clientLeft = true;
   }
 
   /** Adds the conversation and agent to every later line of the request. */
@@ -149,6 +199,9 @@ export class ChatStreamRun {
     this.ended = true;
     try {
       const { level, reason, ...fields } = this.ending(how);
+      // On the request context, for a tracing plug-in to end the request's span in error although the stream answered 200.
+      if (fields.outcome === 'failure')
+        markRequestFailed(fields.error_class ?? 'internal');
       logger[level](EVENT, {
         ...fields,
         reason: this.clientLeft ? 'client_disconnect' : reason,

@@ -47,6 +47,10 @@ class _Kv:
         self.values[key] = _copy(value)
         return True
 
+    async def update_config(self, key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        # Through set_config, so a test that makes the store fail sees the marker write fail too.
+        return await self.set_config(key, mutate(await self.get_config(key)), **kwargs)
+
     async def get_config(self, key: str, default: Any = None, **_kwargs: Any) -> Any:  # noqa: ANN401
         return _copy(self.values.get(key, default))
 
@@ -126,9 +130,11 @@ class _Carried:
         self.carried = set(carried)
         self.down = down
         self.asked: list[list[str]] = []
+        self.told: dict[str, str] = {}
 
-    async def __call__(self, org_id: str, record_ids: list[str]) -> set[str]:
+    async def __call__(self, org_id: str, record_ids: list[str], uploaders: dict[str, str] | None = None) -> set[str]:
         self.asked.append(record_ids)
+        self.told.update(uploaders or {})
         if self.down:
             raise CarriedLookupError("status 503")
         return self.carried & set(record_ids)
@@ -270,9 +276,11 @@ async def test_records_a_message_carries_are_left_and_the_marker_dropped() -> No
     blobs = _Blobs(graph.calls)
     await _upload(kv, graph, blobs, 1)
     graph.attachment(1)
+    graph.nodes[RECORDS]["r1"]["uploaderUserId"] = "user-a"
     carried = _Carried({"r1"})
 
     assert await _settle(_task(blobs, carried), graph, kv) == 2
+    assert carried.told == {"r1": "user-a"}
     assert "r1" in graph.nodes[RECORDS] and "r1" in graph.nodes[FILES] and "v1" in graph.nodes[MAPPING]
     assert blobs.documents == {"doc1", "v1"} and graph.calls == []
     assert carried.asked and all(ids == ["r1"] for ids in carried.asked)

@@ -33,6 +33,17 @@ class IAccessibleRecordsCache(ABC):
         self, org_id: str, connector_id: str, user_id: str, loader: Loader
     ) -> dict[str, str]: ...
 
+    # Read-only: the cached map or None (absent, expired, or the cache off or down), never a fill. A read of part
+    # of a map answers from a whole cached one but must not store its part as the whole.
+    async def peek_kb(self, org_id: str, kb_id: str) -> dict[str, str] | None:
+        return None
+
+    async def peek_app_connector(self, org_id: str, connector_id: str) -> dict[str, str] | None:
+        return None
+
+    async def peek_user_connector(self, org_id: str, connector_id: str, user_id: str) -> dict[str, str] | None:
+        return None
+
     @abstractmethod
     async def invalidate_connector(self, org_id: str, connector_id: str) -> None: ...
 

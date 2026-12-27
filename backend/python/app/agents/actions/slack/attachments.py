@@ -20,6 +20,7 @@ from app.agents.actions.util.attachment_upload import (
 )
 from app.agents.actions.util.blob_staging import DEFAULT_MAX_STAGE_BYTES
 from app.services.record_content.models import ResolvedRecordContent
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +100,7 @@ class SlackAttachmentUploader:
         except Exception as exc:
             logger.warning(
                 "SlackAttachmentUploader: single upload failed for %s: %s",
-                attachment.filename, exc,
+                attachment.filename, error_text(exc),
             )
             return AttachmentUploadResult(
                 record_id=attachment.record_id,
@@ -150,7 +151,7 @@ class SlackAttachmentUploader:
                 for a in attachments
             ]
         except Exception as exc:
-            logger.warning("SlackAttachmentUploader: batch upload failed: %s", exc)
+            logger.warning("SlackAttachmentUploader: batch upload failed: %s", error_text(exc))
             return [
                 AttachmentUploadResult(
                     record_id=a.record_id,

@@ -140,6 +140,9 @@ _EXPLAIN = {
     GraphStatus.RETRYING: "its last edge build failed and will be retried",
     GraphStatus.FAILED: "its edge builds keep failing",
     GraphStatus.TOO_LARGE: "it is too large for an edge build",
+    GraphStatus.PARTIAL: "its edges are built except for some files, which follow",
+    GraphStatus.WAITING_ON_MEMORY: "its edge build is waiting for memory on the host",
+    GraphStatus.DEFERRED_DISK: "its edge build is waiting for scratch disk space on the host",
 }
 
 
@@ -193,6 +196,6 @@ async def attach_graph_status(
     names = await names_for(sorted(not_ready))
     result["graph_status"] = {names.get(g) or g: s.value for g, s in not_ready.items()}
     result["graph_note"] = "Edges may be incomplete: " + "; ".join(
-        f"{names.get(g) or g}: {_EXPLAIN[s]}" for g, s in not_ready.items()
+        f"{names.get(g) or g}: {_EXPLAIN.get(s, s.value)}" for g, s in not_ready.items()
     ) + ". A missing neighbour or path here is not proof there is none."
     return result

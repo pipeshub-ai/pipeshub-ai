@@ -103,6 +103,14 @@ class FakeGraphProvider:
         # As the providers project: the named fields only, `_key` the node's id, an absent field None.
         return [{f: doc.get("id" if f == "_key" else f) for f in return_fields} for doc in docs]
 
+    async def get_nodes_by_field_in(
+        self, collection: str, field_name: str, field_values: list[Any],
+        return_fields: list[str] | None = None, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
+        by = "id" if field_name == "_key" else field_name
+        docs = [dict(doc) for doc in self._col(collection).values() if doc.get(by) in field_values]
+        return [{f: doc.get("id" if f == "_key" else f) for f in return_fields} for doc in docs] if return_fields else docs
+
     async def batch_upsert_nodes(self, nodes: list[dict[str, Any]], collection: str, transaction: str | None = None) -> bool:
         col = self._col(collection)
         for node in nodes:
@@ -198,7 +206,7 @@ class FakeGraphProvider:
         return before - len(self._edges[collection])
 
     async def get_edges_to_node(
-        self, node_id: str, edge_collection: str, transaction: str | None = None,
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
         target_key = str(node_id).split("/", 1)[-1]
         matches: list[dict[str, Any]] = []
@@ -212,7 +220,7 @@ class FakeGraphProvider:
         return matches
 
     async def get_edges_from_node(
-        self, node_id: str, edge_collection: str, transaction: str | None = None,
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
         source_key = str(node_id).split("/", 1)[-1]
         return [
@@ -222,7 +230,7 @@ class FakeGraphProvider:
 
     async def get_edge(
         self, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str,
-        transaction: str | None = None,
+        transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
         for edge in self._edges.get(collection, []):
             source = str(edge.get("from_id") or edge.get("_from") or "").split("/", 1)[-1]
@@ -299,6 +307,8 @@ class TestRevisionRoundTrip:
 
         created = await store.create_skill("deploy-service", _SKILL_MD)
         assert created.version == "1.0.0"
+        saved = await store.get_skill("deploy-service")
+        assert saved is not None
 
         updated_md = _SKILL_MD.replace("Step 2. Push it.", "Step 2. Push it.\nStep 3. Verify health.")
         updated = await store.update_skill("deploy-service", updated_md)
@@ -307,6 +317,9 @@ class TestRevisionRoundTrip:
         versions = await store.list_versions("deploy-service")
         assert len(versions) == 1
         assert versions[0].version == "1.0.0"
+        # Dated by its own save, not by the save that replaced it.
+        assert versions[0].created_at == saved.metadata.updated_at
+        assert versions[0].created_at != updated.updated_at
 
         archived_skill = await store.get_version("deploy-service", "1.0.0")
         assert archived_skill is not None
@@ -325,9 +338,8 @@ class TestRevisionRoundTrip:
         versions_after_rollback = await store.list_versions("deploy-service")
         assert {v.version for v in versions_after_rollback} == {"1.0.0", "1.0.1"}
 
-    async def test_delete_keeps_the_versions_and_a_new_skill_of_the_name_starts_clean(self) -> None:
-        """The archive stays for runs pinned to it (the skill-orphans task removes it later); a new skill of the
-        name sees none of it."""
+    async def test_delete_takes_the_versions_and_a_new_skill_of_the_name_starts_clean(self) -> None:
+        """The org's archive of the skill goes with it; another org's skill of the name keeps its own."""
         graph = FakeGraphProvider()
         store = _store(graph)
         await store.create_skill("deploy-service", _SKILL_MD)
@@ -338,7 +350,7 @@ class TestRevisionRoundTrip:
 
         assert await store.delete_skill("deploy-service")
 
-        assert [v for v in graph._col("agentSkillVersions").values() if v.get("orgId") == "org-1"]
+        assert not [v for v in graph._col("agentSkillVersions").values() if v.get("orgId") == "org-1"]
         assert len(await other.list_versions("deploy-service")) == 1
         await store.create_skill("deploy-service", _SKILL_MD)
         assert await store.list_versions("deploy-service") == []

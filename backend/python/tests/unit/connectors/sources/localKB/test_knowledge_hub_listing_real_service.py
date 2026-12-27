@@ -24,6 +24,7 @@ from app.connectors.sources.localKB.api import knowledge_hub_router as R
 from app.connectors.sources.localKB.handlers.kh_listing_ext import (
     EXT_CURSOR_MAX_AGE,
     NO_LISTING,
+    KnowledgeHubListing,
     listing_unavailable,
 )
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
@@ -51,7 +52,7 @@ class Clock:
         return self.now
 
 
-class Listing:
+class Listing(KnowledgeHubListing):
     active = True
 
     def canonical(self, params: Any) -> str | None:  # noqa: ANN401

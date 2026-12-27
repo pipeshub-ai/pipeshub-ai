@@ -229,6 +229,14 @@ export function McpCredentialsDialog({
                 </Callout.Text>
               </Callout.Root>
             ) : null}
+            {isAgentScoped && !isNoneMode ? (
+              <Callout.Root color="amber" variant="surface" size="1" mb="3">
+                <Callout.Icon>
+                  <MaterialIcon name="warning" size={18} />
+                </Callout.Icon>
+                <Callout.Text size="1">{t('agentBuilder.agentCredentialPersonalSignInWarning')}</Callout.Text>
+              </Callout.Root>
+            ) : null}
 
             {error ? (
               <Callout.Root color="red" variant="surface" size="1" mb="3">
@@ -364,7 +372,7 @@ export function McpCredentialsDialog({
                   </Flex>
                 )}
                 <Box style={{ flexShrink: 0, marginInlineStart: 'auto' }}>
-                  <Button size="2" variant="soft" color="gray" onClick={() => !busy && onClose()} disabled={busy}>
+                  <Button size="2" variant="outline" color="gray" onClick={() => !busy && onClose()} disabled={busy}>
                     {isAuthenticated ? t('common.close') : t('action.cancel')}
                   </Button>
                 </Box>
@@ -398,7 +406,7 @@ export function McpCredentialsDialog({
           </Text>
           <Flex gap="2" justify="end">
             <Dialog.Close>
-              <Button variant="soft" color="gray" disabled={removing}>
+              <Button variant="outline" color="gray" disabled={removing}>
                 {t('action.cancel')}
               </Button>
             </Dialog.Close>

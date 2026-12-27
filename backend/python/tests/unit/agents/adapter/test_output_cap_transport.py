@@ -368,7 +368,7 @@ class TestConfiguration:
         monkeypatch.setattr(langchain_module, "LangChainTransport", lambda *a, **k: inner)
         run = SimpleNamespace(
             model=SimpleNamespace(provider="openAI", model="gpt-x", model_name="gpt-x", model_key="m-1"),
-            org_id="org-1", session_id="ses-1",
+            org_id="org-1", session_id="ses-1", actor_id="u-1",
         )
 
         model = resolved_model(run, None, {"contextLength": "250000"})  # type: ignore[arg-type]

@@ -37,6 +37,8 @@ const TOKEN_MAX_TIME_MS = 1000;
 const MAX_WRITERS = 64;
 /** How long the offset between the pod's clock and the server's clock is trusted. */
 const CLOCK_OFFSET_TTL_MS = 5000;
+/** An offset from a longer round trip than this is used once, not kept. */
+const CLOCK_OFFSET_MAX_ROUND_TRIP_MS = 100;
 
 /** Sends a write-state query bounded by `TOKEN_MAX_TIME_MS`; a timeout is a 504, as on PostgreSQL, so the caller retries. */
 async function tokenCall<T>(q: {
@@ -161,14 +163,17 @@ async function touchArtifactSet(
 
 export class MongoDocumentRepository implements DocumentRepository {
   /**
-   * The server's clock: `localTime` of `hello` (`isMaster` where `hello` is unknown). The offset to the pod's own clock is kept
-   * for 5 s. A reply without a finite time throws `ServerClockUnavailable`: the callers fail closed.
+   * The server's clock: `localTime` of `hello` (`isMaster` where `hello` is unknown). The offset to the pod's own clock, taken
+   * at the middle of the round trip, is kept for 5 s when the round trip was short. A reply without a
+   * finite time throws `ServerClockUnavailable`: the callers fail closed.
    */
-  async serverClockMs(): Promise<number> {
-    const nowLocal = Date.now();
+  async serverClockMs({
+    fresh = false,
+  }: { fresh?: boolean } = {}): Promise<number> {
+    const asked = performance.now();
     const cached = clockOffsets.get(this);
-    if (cached && nowLocal - cached.at <= CLOCK_OFFSET_TTL_MS)
-      return nowLocal + cached.offsetMs;
+    if (!fresh && cached && asked - cached.at <= CLOCK_OFFSET_TTL_MS)
+      return Math.round(asked + cached.offsetMs);
     try {
       const admin = DocumentModel.db.db?.admin();
       if (!admin) throw new Error('no database connection');
@@ -184,7 +189,13 @@ export class MongoDocumentRepository implements DocumentRepository {
           : Number(reply.localTime);
       if (!Number.isFinite(t) || reply.localTime === undefined)
         throw new Error('the server reported no local time');
-      clockOffsets.set(this, { offsetMs: t - nowLocal, at: nowLocal });
+      const tookMs = performance.now() - asked;
+      if (tookMs <= CLOCK_OFFSET_MAX_ROUND_TRIP_MS)
+        clockOffsets.set(this, {
+          offsetMs: t - (asked + tookMs / 2),
+          at: asked,
+        });
+      else clockOffsets.delete(this);
       return t;
     } catch {
       clockOffsets.delete(this);
@@ -199,12 +210,13 @@ export class MongoDocumentRepository implements DocumentRepository {
     windowMs: number,
   ): Promise<{ writeSeq: number } | null> {
     const now = await this.serverClockMs();
-    // Only expired tokens go; a live token of another writer stays.
+    // Only expired tokens go; a live token of another writer stays. The primary's own acknowledgement is enough: a clean-up lost
+    // in a failover is repeated by the next begin, and the token write below still waits for the connection's write concern.
     await tokenCall(
       DocumentModel.updateOne(
         { _id: id, orgId },
         { $pull: { writers: { until: { $lt: now } } } },
-        { timestamps: false },
+        { timestamps: false, writeConcern: { w: 1 } },
       ),
     );
     const begun = await tokenCall(
@@ -1061,6 +1073,7 @@ export class MongoDocumentRepository implements DocumentRepository {
             [
               'v.s3.url',
               'v.azureBlob.url',
+              'v.gcs.url',
               'v.local.localPath',
               'v.local.url',
             ].map((path) => ({ 'v.version': n, [path]: storedAt[n] })),
@@ -1073,6 +1086,7 @@ export class MongoDocumentRepository implements DocumentRepository {
         $unset: {
           'versionHistory.$[v].s3': '',
           'versionHistory.$[v].azureBlob': '',
+          'versionHistory.$[v].gcs': '',
           'versionHistory.$[v].local': '',
         },
         $set: { 'versionHistory.$[v].prunedAt': prunedAt },

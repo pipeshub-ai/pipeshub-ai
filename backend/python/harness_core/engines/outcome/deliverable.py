@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from pydantic import JsonValue
 
@@ -116,6 +116,108 @@ def resolve_deliverable(request: str) -> Deliverable:
     return Deliverable("file") if _ASKS_FOR_FILE.search(request) else ANSWER
 
 
+# The files a request asks for by name, read strictly: the card that says one is missing names it, so a false claim
+# is worse than saying nothing. A name counts only as the direct object of a saving verb, or after "as", "into",
+# "named" or "called" one; never after "of", "from", "in", "about" or "based on", in a question about the past, or
+# under a negation.
+_ANY_NAME = (
+    r"(?:\"[^\"\n]{1,100}?\.EXT\"|'[^'\n]{1,100}?\.EXT'|`[^`\n]{1,100}?\.EXT`"
+    r"|(?<![\w/.-])(?!(?:[a-z_][a-z0-9_]*\.){2,}(?:html|json|csv)\b)\w[\w.-]{0,100}\.EXT)(?![\w/]|\.\w)"
+).replace("EXT", r"(?:md|markdown|txt|csv|json|docx|xlsx|pdf|pptx|html|png|svg|py|yaml|yml)")
+# The longest request the parse below reads; past it, no file is named.
+MAX_PARSED_REQUEST = 20_000
+# Words that may stand between the verb and the name it asks for.
+_FILLER = (
+    r"(?:it|this|that|them|a|an|the|my|our|your|me|new|single|short|following|file|files|report|both|two|three|"
+    r"also|out|up|script)"
+)
+# What may be said between the verb and "as/into/named NAME": anything that is not itself about another file.
+_OBJECT = (
+    r"(?:(?!\b(?:of|from|in|on|about|based|using|with|at|for|like|than|by|not|never)\b|\.\s)[^\n:;?!]){0,60}?"
+)
+_VERB = r"(?:make|create|write|save|produce|generate|export|draft|put|output|prepare|convert|turn|send|give)"
+_ASKED_NAME = re.compile(
+    rf"\b(?:"
+    # "create a file plan.md", "write `answer.json`", "create two files: a.md and b.md"
+    rf"(?:make|create|write|save|produce|generate|export|draft|output|prepare|update|edit|revise)\b"
+    rf"(?:[ \t]+{_FILLER}\b)*[ \t]*(?:(?:[:(*\-]|[^\S \t])[\s*\-]*)?"
+    # "save it as x.md", "export the open tickets to x.csv", "a brief (brief.pdf)", "call the file x.md"
+    rf"|{_VERB}\b{_OBJECT}"
+    rf"(?:\b(?P<prep>as|to|into|named|called)\b[ \t]*(?:(?:a|the)[ \t]+(?:new[ \t]+)?(?:file[ \t]+)?)?(?::[ \t]*)?|\([ \t]*)"
+    rf"|call[ \t]+(?:it|the[ \t]+file)[ \t]+"
+    rf")(?P<name>{_ANY_NAME})",
+    re.IGNORECASE,
+)
+# "as X" asks for a file only when nothing after X could open a clause about it ("as guide.md covers", "as notes.md
+# describes it"): the sentence or clause ends there, or goes on with one of these. Any other word: name nothing.
+_AFTER_AS_NAME = re.compile(
+    r"[\"'`]?[ \t]*(?:$|[.!?;:,)\]&\n\r\u2013\u2014-]|"
+    r"(?:and|or|with|in|for|on|by|at|from|so|then|before|after|but|please|when|using|containing|including|as|too)\b)",
+    re.IGNORECASE,
+)
+# "the same layout as template.xlsx", "such as notes.md": a comparison, not a name to save under.
+_COMPARISON = re.compile(r"\b(?:same(?:[ \t]+[\w-]+){0,3}|such|just|similar)[ \t]+$", re.IGNORECASE)
+# How far before "as" a comparison starts, at most: a fixed window keeps the parse linear.
+_COMPARISON_REACH = 64
+
+
+def _names_a_new_file(sentence: str, at_as: int, end: int) -> bool:
+    """Whether the names after the "as" at ``at_as``, which end at ``end``, are files to make."""
+    before = sentence[max(0, at_as - _COMPARISON_REACH) : at_as]
+    return _AFTER_AS_NAME.match(sentence, end) is not None and _COMPARISON.search(before) is None
+
+
+# The further names of a list: "a.csv and b.csv", one a line.
+_NEXT_NAME = re.compile(
+    rf"(?:[ \t]*,)?[ \t]*(?:and[ \t]+|&[ \t]*)?(?:also[ \t]+)?(?:(?:a|an|the)[ \t]+)?(?:\n[ \t]*[-*][ \t]+)?(?P<name>{_ANY_NAME})",
+    re.IGNORECASE,
+)
+_SENTENCE = re.compile(r"(?:(?<=[.!?])\s+|\n[ \t]*\n)")
+# A sentence that asks about what was done, or says not to do it, asks for nothing.
+_NOT_ASKING = re.compile(
+    r"^\W*(?:did|do you|have you|is|are|was|were|why|what|who|how|when|where|which)\b"
+    r"|\b(?:don['’]?t|do not|never|no need to|without|not to|you were asked)\b",
+    re.IGNORECASE,
+)
+
+
+def requested_files(request: str) -> tuple[str, ...]:
+    """Every file the request plainly asks for by name, in order; none when that is not certain. A request longer than
+    ``MAX_PARSED_REQUEST`` is not read: the parse runs on the event loop and only words the stopped-early card."""
+    if len(request) > MAX_PARSED_REQUEST:
+        return ()
+    names: list[str] = []
+    for sentence in _SENTENCE.split(_PASTED.sub(" ", request)):
+        if _NOT_ASKING.search(sentence):
+            continue
+        for found in _ASKED_NAME.finditer(sentence):
+            listed: list[str] = []
+            match: re.Match[str] | None = found
+            while match is not None:
+                listed.append(match["name"].strip("\"'`").rsplit("/", 1)[-1])
+                end = match.end()
+                match = _NEXT_NAME.match(sentence, end)
+            if (found["prep"] or "").lower() != "as" or _names_a_new_file(sentence, found.start("prep"), end):
+                names.extend(listed)
+    return tuple({name.lower(): name for name in reversed(names)}[key] for key in dict.fromkeys(n.lower() for n in names))
+
+
+def _file_key(name: str) -> str:
+    """What makes two names the same file here: the base name, whatever its case."""
+    return name.rsplit("/", 1)[-1].lower()
+
+
+def missing_files(requested: Iterable[str], saved: Iterable[str]) -> tuple[str, ...]:
+    """The requested files none of ``saved`` (file names or paths) is."""
+    have = {_file_key(name) for name in saved}
+    return tuple(name for name in requested if name.lower() not in have)
+
+
+def asked_for(name: str, requested: Iterable[str]) -> bool:
+    """Whether the saved file ``name`` is one of ``requested``."""
+    return _file_key(name) in {wanted.lower() for wanted in requested}
+
+
 def pinned_deliverable(spec: RunSpec, request: str) -> Deliverable:
     """The deliverable admission pinned in ``spec``; a run admitted before the pin resolves it from ``request``."""
     extension = (spec.extensions or {}).get("x.pipeshub")
@@ -130,6 +232,8 @@ __all__ = [
     "TEXT_TYPES",
     "Deliverable",
     "DeliverableKind",
+    "missing_files",
     "pinned_deliverable",
+    "requested_files",
     "resolve_deliverable",
 ]

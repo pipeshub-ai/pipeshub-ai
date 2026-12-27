@@ -83,6 +83,7 @@ from app.agents.agent_loop.converters import (
 from app.agents.agent_loop.image_guard import cap_images
 from app.agents.agent_loop.langchain_output_limit import limited, output_limit_field
 from app.agents.agent_loop.prompt_cache import NoCacheStrategy, cache_target
+from app.utils.embedding_retry import is_quota_exhausted
 from app.utils.is_truncated import is_truncated
 from app.utils.llm_api_mode_store import (
     REASONING_MANDATORY_FALLBACK_EFFORT,
@@ -230,6 +231,51 @@ _TRANSIENT_PROVIDER_ERROR_TYPES = frozenset({
     "server_error", "internal_server_error", "api_error", "overloaded_error",
     "rate_limit_error", "rate_limit_exceeded", "service_unavailable",
 })
+
+
+_MODEL_BUSY = "model_busy"  # error_classification.MODEL_BUSY (imported lazily there: a heavy module)
+# A gateway's "origin timed out" (Cloudflare 524): the model behind it did not answer in time.
+_GATEWAY_TIMEOUT = 524
+
+
+# Where a provider's own errors come from: its SDK and the HTTP clients under it. A failure raised by anything else
+# (a TypeError, a parse error in our code or LangChain's) is not the model's stream breaking.
+_PROVIDER_ERROR_PACKAGES = frozenset({
+    "openai", "anthropic", "httpx", "httpcore", "aiohttp", "h11", "h2", "urllib3", "requests", "botocore",
+    "google", "ollama", "mistralai", "groq", "cohere",
+})
+
+
+def _from_provider(exc: BaseException) -> bool:
+    """Whether ``exc``, or an error it was raised from, is a network or stream failure of the provider's side, by
+    where its type comes from. Only explicit causes count: an error of ours raised while handling one is ours."""
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        if isinstance(link, ConnectionError) or any(
+            cls.__module__.partition(".")[0] in _PROVIDER_ERROR_PACKAGES for cls in type(link).__mro__
+        ):
+            return True
+        link = link.__cause__
+    return False
+
+
+def _model_busy(exc: Exception, context: str) -> bool:
+    """Whether the chat answers the failure "the model is busy, try again": a gateway gave up waiting on the model
+    (524), or a stream broke with a network or stream error from the provider, no HTTP error answered and nothing
+    the answer could name instead (a refusal, a content filter, a key, quota or request problem). Our own errors
+    keep their own answer."""
+    from app.agents.agent_loop.error_classification import (
+        _answered_status,
+        classify_exception,
+    )
+    from app.utils.error_class import _chain
+
+    errors = [s for s in (_answered_status(link) for link in _chain(exc)) if s is not None and s >= 400]
+    if errors:
+        return errors[0] == _GATEWAY_TIMEOUT
+    return context == "stream" and _from_provider(exc) and classify_exception(exc)[0] in ("server_error", "unknown")
 
 
 def _is_transient_provider_error(exc: Exception) -> bool:
@@ -384,6 +430,14 @@ class LangChainTransport(LLMTransport):
     @property
     def accepts_output_limit(self) -> bool:
         return output_limit_field(self._llm) is not None
+
+    def _usage_of(self, ai_message: AIMessage) -> TokenUsage:
+        usage = token_usage_from_ai_message(ai_message, input_excludes_cached=self._input_excludes_cached)
+        # langchain-anthropic takes a stream's usage from `message_delta`, which has no 5m/1h split: with every
+        # marker of the request on one TTL, every write it reports is of that TTL.
+        if self._cache.write_ttl == "1h" and usage.cache_write_tokens and not usage.cache_write_1h_tokens:
+            usage = usage.model_copy(update={"cache_write_1h_tokens": usage.cache_write_tokens})
+        return usage
 
     def _resolve_model_name(self, model: str | None) -> str:
         return model or self._model
@@ -575,7 +629,8 @@ class LangChainTransport(LLMTransport):
         # Below 400 (or no status) the HTTP exchange itself succeeded or never happened, so the error came from the
         # network or from inside the stream, and its type says whether it is transient.
         http_failed = bool(status_code) and status_code >= 400
-        retryable = is_retryable(
+        # A used-up balance answers 429, which is otherwise retried: it comes back the same however long the wait.
+        retryable = not is_quota_exhausted(exc) and is_retryable(
             status_code if http_failed else None,
             network=_is_network_error(exc) or _is_transient_provider_error(exc),
         )
@@ -590,8 +645,10 @@ class LangChainTransport(LLMTransport):
             status_code=status_code if http_failed else None,
             retryable=retryable,
             partial_output=partial_output,
-            # Timed out, slots busy or never connected, by the exception's types: the chat answer names which.
-            code=model_call_failure_kind(exc),
+            # Timed out, slots busy or never connected, by the exception's types: the chat answer names which. A
+            # stream that broke for no reason the answer could name, or a gateway that gave up waiting on the model,
+            # is answered "the model is busy, try again" rather than a generic failure.
+            code=model_call_failure_kind(exc) or (_MODEL_BUSY if _model_busy(exc, context) else None),
         )
 
     def _api_shape_fallback(self, exc: Exception) -> tuple[BaseChatModel, str] | None:
@@ -815,7 +872,7 @@ class LangChainTransport(LLMTransport):
         )
         return ModelResponse(
             message=assistant_message,
-            usage=token_usage_from_ai_message(ai_message, input_excludes_cached=self._input_excludes_cached),
+            usage=self._usage_of(ai_message),
             stop_reason=stop_reason,
             model=self._resolve_model_name(model),
         )
@@ -833,8 +890,7 @@ class LangChainTransport(LLMTransport):
 
         parsed, raw = await self._invoke_structured(lc_messages, output_schema, limit=max_output_tokens)
         usage = (
-            token_usage_from_ai_message(raw, input_excludes_cached=self._input_excludes_cached)
-            if isinstance(raw, AIMessage) else TokenUsage()
+            self._usage_of(raw) if isinstance(raw, AIMessage) else TokenUsage()
         )
         return StructuredResponse(
             data=parsed or {},
@@ -948,6 +1004,9 @@ class LangChainTransport(LLMTransport):
         original_exc: Exception | None = None
         retried = False
         relocated_images = False
+        # One resend of a stream that broke before the caller saw anything, for a failure the retry wrapper would not
+        # send again (see below).
+        resent = False
         # Stop Generation (Phase 3b): set once the token fires mid-stream —
         # short-circuits the retry/fallback logic below (a cancelled call
         # is not a failure to retry) and overrides `stop_reason` after the
@@ -1072,6 +1131,23 @@ class LangChainTransport(LLMTransport):
                         fallback_mode, relocated_images, self._model, redact_error_for_log(str(exc)),
                     )
                     raise self._wrap_error(original_exc, "stream") from original_exc
+                if not emitted and not resent:
+                    from app.agents.agent_loop.error_classification import (
+                        model_call_failure_kind,
+                    )
+
+                    dropped = self._wrap_error(exc, "stream")
+                    if not dropped.retryable and _model_busy(exc, "stream") and model_call_failure_kind(exc) is None:
+                        # The provider's stream broke before any text, for no reason the answer could name, or its
+                        # gateway timed out (524): nothing reached the caller, so send the call once more. A known
+                        # transient failure is left to the retry wrapper; busy local slots are not sent again.
+                        resent = True
+                        chunks.clear()
+                        logger.warning(
+                            "LangChainTransport.stream: model=%s stream failed before any output, sending it once "
+                            "more: %s", self._model, redact_error_for_log(str(exc)),
+                        )
+                        continue
                 if chunks:
                     # Still no INTERNAL retry once the provider has sent
                     # anything: `chunks` is not reset between attempts, so
@@ -1172,7 +1248,7 @@ class LangChainTransport(LLMTransport):
             final_ai_message = await merge_message_chunks_off_loop(chunks)
 
         assistant_message = convert_assistant_message_from_langchain(final_ai_message)
-        usage = token_usage_from_ai_message(final_ai_message, input_excludes_cached=self._input_excludes_cached)
+        usage = self._usage_of(final_ai_message)
         if cancelled:
             # Keep the text the user already saw; drop any tool call this
             # chunk stream was still assembling — its arguments are

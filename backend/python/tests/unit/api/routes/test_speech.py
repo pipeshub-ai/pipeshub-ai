@@ -214,7 +214,7 @@ class TestTranscribeRoute:
         assert exc_info.value.__cause__ is error
         log_call = mock_logger.error.call_args
         assert log_call.kwargs["exc_info"] is True
-        assert error in log_call.args
+        assert "RuntimeError: SENTINEL ffmpeg exited 1: /opt/app/tmp/in.webm" in log_call.args
 
 
 def _failing_upload_and_adapter(error: BaseException) -> tuple[MagicMock, MagicMock]:

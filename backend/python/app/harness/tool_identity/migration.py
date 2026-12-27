@@ -63,7 +63,7 @@ class _Config(Protocol):
         self, key: str, default: object = None, *, use_cache: bool = False, raise_on_error: bool = False
     ) -> object: ...
 
-    async def set_config(self, key: str, value: object) -> bool: ...
+    async def update_config(self, key: str, mutate: Callable[[object], object]) -> bool: ...
 
 
 def _documents(value: object) -> list[Document]:
@@ -265,14 +265,20 @@ class AgentToolsetMigration:
 
     async def _ledger(self) -> dict[str, list[Document]]:
         stored = await self._config.get_config(LEDGER_PATH, default=None, use_cache=False, raise_on_error=True)
-        applied = cast("Document", stored).get("applied") if isinstance(stored, dict) else None
-        return {"applied": _documents(applied)}
+        return {"applied": self._applied(stored)}
+
+    @staticmethod
+    def _applied(stored: object) -> list[Document]:
+        return _documents(cast("Document", stored).get("applied") if isinstance(stored, dict) else None)
 
     async def _ledger_update(self, *, add: list[dict[str, Any]] = (), remove: set[str] = frozenset()) -> None:  # type: ignore[assignment]
-        ledger = await self._ledger()
         drop = set(remove) | {e.get("toolsetKey") for e in add}
-        applied = [e for e in ledger["applied"] if e.get("toolsetKey") not in drop] + list(add)
-        if not await self._config.set_config(LEDGER_PATH, {"migration": MIGRATION_ID, "applied": applied}):
+
+        def apply(stored: object) -> object:
+            applied = [e for e in self._applied(stored) if e.get("toolsetKey") not in drop] + list(add)
+            return {"migration": MIGRATION_ID, "applied": applied}
+
+        if not await self._config.update_config(LEDGER_PATH, apply):
             # Never write a node the ledger cannot undo.
             raise LedgerUnwritable(f"{LEDGER_PATH} could not be written")
 

@@ -11,6 +11,7 @@ import {
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
 import { Logger } from '../../../libs/services/logger.service';
+import { detachedInterval } from '../../../libs/context/orgContext';
 import {
   HANDSHAKE_REFUSAL,
   authRefusal,
@@ -133,23 +134,32 @@ export class DesktopProxySocketGateway {
         },
       );
 
-      socket.on('localfs:content:chunk', (payload: LocalFsContentChunkPayload) => {
-        this.localFsRelay.handleContentChunk(socket, payload);
-      });
+      socket.on(
+        'localfs:content:chunk',
+        (payload: LocalFsContentChunkPayload) => {
+          this.localFsRelay.handleContentChunk(socket, payload);
+        },
+      );
 
-      socket.on('localfs:content:abort', (payload: LocalFsContentAbortPayload) => {
-        this.localFsRelay.handleContentAbort(socket, payload);
-      });
+      socket.on(
+        'localfs:content:abort',
+        (payload: LocalFsContentAbortPayload) => {
+          this.localFsRelay.handleContentAbort(socket, payload);
+        },
+      );
 
       socket.on('disconnect', () => {
         this.localFsRelay.handleDisconnect(socket);
       });
     });
 
-    this.sessionRecheckTimer = setInterval(() => {
-      void this.disconnectRevokedSessions();
-    }, SESSION_RECHECK_INTERVAL_MS);
-    this.sessionRecheckTimer.unref();
+    this.sessionRecheckTimer = detachedInterval(
+      () => {
+        void this.disconnectRevokedSessions();
+      },
+      SESSION_RECHECK_INTERVAL_MS,
+      { name: 'desktop-relay-recheck' },
+    );
 
     this.logger.info('Desktop relay Socket.IO namespace initialized');
   }
@@ -247,6 +257,7 @@ export class DesktopProxySocketGateway {
     } catch (error) {
       // The socket is refused here, so this is the one place it is logged.
       this.logger.warn('socket.auth.rejected', {
+        outcome: 'failure',
         error_class: classifyError(error),
         error,
       });

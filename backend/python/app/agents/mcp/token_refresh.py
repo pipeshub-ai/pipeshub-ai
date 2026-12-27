@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from app.agents.constants.mcp_server_constants import (
     get_mcp_credentials_path,
@@ -27,7 +27,11 @@ from app.agents.constants.mcp_server_constants import (
 from app.agents.mcp import cimd
 from app.agents.mcp import oauth_client as oauth_client_module
 from app.agents.mcp.url_guard import MCPUrlPolicy
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigurationService,
+    update_config_changed,
+)
 from app.harness.credentials.read_through import credentials_switch_on
 from app.utils.cluster_refresh_lock import cluster_refresh_lock
 from app.utils.credential_refresh_log import (
@@ -39,6 +43,7 @@ from app.utils.credential_refresh_log import (
     log_deauthenticated,
     log_refresh_failure,
     log_strike,
+    org_of,
     refresh_attempt,
     refresh_scope,
 )
@@ -214,11 +219,26 @@ async def retire_rejected_dcr_client(
     shared_path = get_mcp_shared_dcr_client_path(instance_id)
     shared = registered_clients(await config_service.get_config(shared_path, default=None, use_cache=False))
     if shared and shared[0]["clientId"] == client_id and not shared[0].get(REJECTED_AT_FIELD):
-        _log_client_retired(instance_id, client_id, "shared")
-        await config_service.set_config(shared_path, {**shared[0], REJECTED_AT_FIELD: get_epoch_timestamp_in_ms()})
+
+        def mark_rejected(current: object) -> object:
+            # From the stored record, re-read on a lost race: a client another process already retired or replaced stays.
+            stored = registered_clients(current)
+            if not stored or stored[0]["clientId"] != client_id or stored[0].get(REJECTED_AT_FIELD):
+                return NO_CHANGE
+            return {**stored[0], REJECTED_AT_FIELD: get_epoch_timestamp_in_ms()}
+
+        if await update_config_changed(config_service, shared_path, mark_rejected):
+            _log_client_retired(instance_id, client_id, "shared")
     elif len(shared) > 1 and shared[1]["clientId"] == client_id:
-        _log_client_retired(instance_id, client_id, "previous")
-        await config_service.set_config(shared_path, {key: value for key, value in shared[0].items() if key != PREVIOUS_CLIENT_FIELD})
+
+        def drop_previous(current: object) -> object:
+            stored = registered_clients(current)
+            if len(stored) < 2 or stored[1]["clientId"] != client_id:
+                return NO_CHANGE
+            return {key: value for key, value in stored[0].items() if key != PREVIOUS_CLIENT_FIELD}
+
+        if await update_config_changed(config_service, shared_path, drop_previous):
+            _log_client_retired(instance_id, client_id, "previous")
 
 
 def _log_client_retired(instance_id: str, client_id: str, client_kind: str) -> None:
@@ -318,6 +338,8 @@ async def _refresh_credential_record_locked(
     if not isinstance(record, dict):
         raise MCPTokenRefreshError(f"No MCP credential record found at {cred_path}", refresh_reason="no_credential")
 
+    await _refuse_other_target(instance_id, owner_id, record, cred_path, config_service)
+
     tokens_dict = record.get("oauthTokens")
     if tokens_dict is None:
         tokens_dict = {}
@@ -391,13 +413,54 @@ async def _refresh_credential_record_locked(
             f"The refresh lock of {cred_path} expired before the new token was stored; nothing was stored",
             refresh_reason="lock_lost",
         )
-    # A success ends the run of strikes. A new dict: the config cache holds the one get_config returned, and a failed
-    # write must not change it.
-    updated = {key: value for key, value in current.items() if key not in (REJECTIONS_FIELD, LAST_REJECTED_AT_FIELD)}
-    updated["oauthTokens"] = new_tokens.model_dump(by_alias=True, mode="json")
-    updated["updatedAt"] = get_epoch_timestamp_in_ms()
-    await _save_refreshed_record(config_service, cred_path, updated)
+    saved = await _save_refreshed_record(
+        config_service, cred_path, new_tokens.model_dump(by_alias=True, mode="json"), refresh_token,
+    )
+    if saved == "removed":
+        raise MCPTokenRefreshError(
+            f"The MCP credential at {cred_path} was removed while it was being refreshed", refresh_reason="credential_removed",
+        )
+    if saved == "superseded":
+        # The record changed again between the check above and the write: the newer grant stays.
+        attempt.reason = "superseded"
+        latest = await config_service.get_config(cred_path, default=None, use_cache=False)
+        return oauth_client_module.parse_tokens(_tokens_of(latest) if isinstance(latest, dict) else {})
     return new_tokens
+
+
+async def _refuse_other_target(
+    instance_id: str, owner_id: str, record: dict, cred_path: str, config_service: ConfigurationService,
+) -> None:
+    """A credential obtained for another target than the instance's current one is never refreshed: it can never be used,
+    so refreshing it only keeps it alive. It is purged and the refresh ends as a sign-in needed. An instance that cannot
+    be found is refused too, without a purge: it may only be unreadable."""
+    from app.agents.credential_target import purge_if_refused
+    from app.agents.mcp import service as mcp_service
+    from app.core import org_context
+
+    # Where the instance is read: the credential's own org, else the caller's. The instance id and the owner come from
+    # the credential's storage key, so this is one read (or two for a personal instance), never a scan.
+    ambient = org_context.peek()
+    org_id = org_of(record) or (ambient.org_id if ambient and ambient.org_id != org_context.SYSTEM_ORG_ID else None)
+    instance = await mcp_service.instance_record(instance_id, owner_id, org_id, config_service)
+    if instance is mcp_service.UNKNOWN:
+        logger.info("MCP instance %s: its org is not known here, so the credential's target is not checked before refreshing", instance_id)
+        return
+    if instance is None:
+        # Fail closed: a credential whose instance does not exist is orphaned, so refusing it costs nothing.
+        logger.info("MCP instance %s: not refreshing a credential whose instance cannot be found", instance_id)
+        raise MCPTokenRefreshError(
+            f"The instance of the credential at {cred_path} cannot be found; re-authentication is required",
+            refresh_reason="target_changed",
+        )
+    verdict, current = await mcp_service.credential_verdict(instance, record, config_service)
+    if verdict == "refuse":
+        logger.info("MCP instance %s: not refreshing a credential obtained for another target", instance_id)
+        await purge_if_refused(config_service, cred_path, current)
+        raise MCPTokenRefreshError(
+            f"The credential at {cred_path} was obtained for another target; re-authentication is required",
+            refresh_reason="target_changed",
+        )
 
 
 def _tokens_of(record: dict) -> dict:
@@ -417,40 +480,54 @@ async def _count_rejection(
     config_service: ConfigurationService, cred_path: str, refresh_token: str, failure: oauth_client_module.MCPOAuthError,
 ) -> None:
     """One strike for a sign-in its provider refused, under the refresh locks so every caller and process
-    adds to one count; the third signs it out with `deauthReason`. Never raises: the caller re-raises `failure`."""
+    adds to one count; the third signs it out with `deauthReason`. Never raises: the caller re-raises `failure`.
+
+    The strike is decided from the stored record ``update_config`` hands over, so a lost race re-decides: a credential
+    removed or signed out meanwhile, or a new sign-in that replaced the refused token, ends it without a write."""
     strikes = 0
-    try:
-        record = await config_service.get_config(cred_path, default=None, use_cache=False)
+    verdict: dict[str, Any] = {}
+
+    def strike(record: Any) -> Any:  # noqa: ANN401
+        nonlocal strikes
+        verdict.clear()
         if not isinstance(record, dict) or not record.get("isAuthenticated"):
-            return  # removed, or already signed out
+            verdict["skip"] = "gone"  # removed, or already signed out
+            return NO_CHANGE
         prior = _non_negative_int(record.get(REJECTIONS_FIELD)) or 0
         if _stored_refresh_token(_tokens_of(record)) != refresh_token:
             # A new sign-in replaced the token the provider refused.
-            log_strike(logger, strike=prior, max_strikes=MAX_REFRESH_REJECTIONS, cause=failure, counted=False, reason="rotated")
-            return
+            verdict.update(skip="rotated", prior=prior)
+            return NO_CHANGE
         now = get_epoch_timestamp_in_ms()
         last = _non_negative_int(record.get(LAST_REJECTED_AT_FIELD))
         if last is not None and last > now + STRIKE_SPACING_MS:
             last = None  # written by a clock far ahead: stale, or it would hold every strike inside the window
         if last is not None and now - last < STRIKE_SPACING_MS:  # a clock behind `last` counts as inside, too
-            log_strike(
-                logger, strike=prior, max_strikes=MAX_REFRESH_REJECTIONS, cause=failure, counted=False, reason="within_window",
-            )
-            return
+            verdict.update(skip="within_window", prior=prior)
+            return NO_CHANGE
         strikes = (0 if last is None or now - last > STRIKE_MEMORY_MS else prior) + 1
         # A new dict: the config cache holds the one get_config returned, and a failed write must not change it.
         kept = {key: value for key, value in record.items() if key not in (REJECTIONS_FIELD, LAST_REJECTED_AT_FIELD)}
         if strikes < MAX_REFRESH_REJECTIONS:
-            updated = {**kept, REJECTIONS_FIELD: strikes, LAST_REJECTED_AT_FIELD: now}
-        else:
-            updated = {**kept, "isAuthenticated": False, "deauthReason": failure.deauth_reason, "updatedAt": now}
-        saved = await config_service.set_config(cred_path, updated)
+            return {**kept, REJECTIONS_FIELD: strikes, LAST_REJECTED_AT_FIELD: now}
+        return {**kept, "isAuthenticated": False, "deauthReason": failure.deauth_reason, "updatedAt": now}
+
+    try:
+        saved = await update_config_changed(config_service, cred_path, strike)
     except Exception as e:
         final = strikes >= MAX_REFRESH_REJECTIONS
         log_refresh_failure(
             logger, EVENT_DEAUTHENTICATE_FAILED if final else EVENT_STRIKE, e, level=logging.ERROR if final else None,
             strike=f"{strikes}/{MAX_REFRESH_REJECTIONS}", counted=False,
         )
+        return
+    skip = verdict.get("skip")
+    if skip in ("rotated", "within_window"):
+        log_strike(
+            logger, strike=verdict["prior"], max_strikes=MAX_REFRESH_REJECTIONS, cause=failure, counted=False, reason=skip,
+        )
+        return
+    if skip:
         return
     _log_counted(failure, strikes, saved=saved)
 
@@ -469,16 +546,41 @@ def _log_counted(failure: oauth_client_module.MCPOAuthError, strikes: int, *, sa
             log_deauthenticated(logger, reason=failure.deauth_reason, strikes=strikes)
 
 
-async def _save_refreshed_record(config_service: ConfigurationService, cred_path: str, record: dict) -> None:
+async def _save_refreshed_record(
+    config_service: ConfigurationService, cred_path: str, new_tokens: dict, refresh_token: str,
+) -> str:
     """A provider that rotates refresh tokens has already invalidated the old one, so a lost write
     would sign the user out at the next refresh. One retry; then say so loudly. The new tokens
-    are still returned, since they work for this request."""
+    are still returned, since they work for this request.
+
+    The record is built from the stored one ``update_config`` hands over, so a lost race re-decides: a credential
+    removed meanwhile (Disconnect, Reconnect, a credentials reset) is not restored, and a sign-in that replaced the
+    refresh token this refresh started from is not overwritten. Answers ``"saved"``, ``"removed"``, ``"superseded"``
+    or ``"failed"``."""
+    outcome = {"state": "saved"}
+
+    def refreshed(current: Any) -> Any:  # noqa: ANN401
+        if not isinstance(current, dict):
+            outcome["state"] = "removed"
+            return NO_CHANGE
+        if _stored_refresh_token(_tokens_of(current)) != refresh_token:
+            outcome["state"] = "superseded"
+            return NO_CHANGE
+        outcome["state"] = "saved"
+        # A success ends the run of strikes. A new dict: the config cache holds the one get_config returned.
+        updated = {key: value for key, value in current.items() if key not in (REJECTIONS_FIELD, LAST_REJECTED_AT_FIELD)}
+        updated["oauthTokens"] = new_tokens
+        updated["updatedAt"] = get_epoch_timestamp_in_ms()
+        return updated
+
     for n in (1, 2):
         extra: dict[str, object] = {"attempt": f"{n}/2"}
         try:
-            if await config_service.set_config(cred_path, record):
-                return
+            changed = await update_config_changed(config_service, cred_path, refreshed)
+            if changed or outcome["state"] != "saved":  # a change, or a decline because the record is gone or newer
+                return outcome["state"]
         except Exception as e:
             extra["error_type"] = type(e).__name__
         logger.warning("Saving the refreshed credentials failed", extra=extra)
     logger.error("Refreshed MCP tokens could not be saved; the user may have to sign in again")
+    return "failed"

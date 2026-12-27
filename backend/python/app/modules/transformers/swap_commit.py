@@ -26,12 +26,13 @@ from app.exceptions.indexing_exceptions import (
     RecordDeletedError,
     SupersededRun,
 )
-from app.modules.indexing import keep_old_copy
+from app.modules.indexing import keep_old_copy, run_copy
 from app.modules.indexing.stray_sweep import BLOCK_ID_FIELD, sweep_max_points
 from app.modules.indexing.vrid_guard import guard_virtual_record
 from app.modules.pipeline import parser_identity
 from app.services.cache.invalidation_hooks import notify_record_vrid_moved
 from app.services.graph_db.common.record_visibility import (
+    HAS_INDEXED_COPY,
     PENDING_VIRTUAL_RECORD_ID,
     is_live_record,
 )
@@ -123,6 +124,7 @@ class SwapCommitter:
             )
         if not won:
             return await self._refused(swap)
+        run_copy.moved(swap.record_id, swap.new_vrid)  # what the run writes after its commit is held to the new copy
         await self._confirm_after_commit(ctx, swap)
         # Only now is the record finished: until this write its status is the run's, so a failure anywhere above leaves the record an attempt
         # in flight (the handler requeues it, or the stale sweep does) and never COMPLETED on a copy nobody has shown to be whole.
@@ -134,7 +136,11 @@ class SwapCommitter:
         if finished:
             return True
         doc = await graph.get_document(swap.record_id, _RECORDS, raise_on_error=True)
-        return doc is not None and is_live_record(doc)  # another writer finished the record: the copy it names is the one committed
+        if doc is None or not is_live_record(doc):
+            return False
+        if doc.get("virtualRecordId") != swap.new_vrid:
+            raise self._moved_on(doc, swap)
+        return True  # another writer finished the record on this copy, or an attempt that replaces it is running
 
     async def commit_document(self, doc: dict[str, Any], swap: keep_old_copy.SwapRun, fields: dict[str, Any]) -> bool:
         """The commit and what follows it for a run that ends without a parse of its own to hand over (an empty result), from the record's
@@ -174,6 +180,8 @@ class SwapCommitter:
                      Cond("indexingStatus", ONE_OF, list(keep_old_copy.COMMITTABLE)),
                      Cond("isDeleted", NOT_TRUE)],  # not over the pending copy of a newer attempt
                 )
+                if undone:
+                    run_copy.moved(swap.record_id, swap.old_vrid)
                 break
             except Exception as undo_exc:
                 self.logger.error("The move of record %s to its new copy could not be undone (attempt %d): %s", swap.record_id, attempt + 1, type(undo_exc).__name__)
@@ -203,9 +211,18 @@ class SwapCommitter:
             await self._drop_own_copy(swap, swap.new_vrid)
             return False
         if doc.get("virtualRecordId") == swap.new_vrid and keep_old_copy.pending_of(doc) is None:
+            run_copy.moved(swap.record_id, swap.new_vrid)
             return True
         await self._drop_own_copy(swap, swap.new_vrid, only_if_pending=True)
-        raise SupersededRun(swap.record_id)
+        raise self._moved_on(doc, swap)
+
+    @staticmethod
+    def _moved_on(doc: dict[str, Any], swap: keep_old_copy.SwapRun) -> IndexingError:
+        """Why a live record cannot be finished by this run. One taken off its copy (``drop_indexed_copies``) has nothing indexed and nobody
+        else to index it, so the event is handed back; otherwise a newer attempt has the record."""
+        if doc.get("virtualRecordId") not in (swap.old_vrid, swap.new_vrid) and doc.get(HAS_INDEXED_COPY) is False:
+            return run_copy.RecordLeftCopy(swap.record_id)
+        return SupersededRun(swap.record_id)
 
     async def _drop_own_copy(self, swap: keep_old_copy.SwapRun, vrid: str, *, only_if_pending: bool = False) -> None:
         """Remove this run's pending field (when it is still this run's) and release its copy through the holder-checked paths."""
@@ -473,16 +490,16 @@ class SwapCommitter:
             await asyncio.sleep(keep_old_copy.grace_seconds())
             # Another record may have left the same copy since (it writes a newer mark): the copy goes only when the latest mark's grace is over.
             # A read that fails raises: the copy is left to the sweep rather than released on a mark that was not read.
-            for _ in range(10):
-                row = await self.o.graph_provider.get_document(swap.old_vrid, _MAPPING, raise_on_error=True)
-                mark = (row or {}).get(keep_old_copy.RETIRED_AT_FIELD)
-                left = (mark / 1000 + keep_old_copy.grace_seconds() - time.time()) if isinstance(mark, (int, float)) else 0
-                if left <= 0:
-                    break
-                await asyncio.sleep(left)
-            else:
-                return  # marks kept arriving: the sweep reclaims the copy once the last grace is over
-            with for_org(swap.org_id, job="swap-release"):
+            with for_org(swap.org_id, job="swap-release"):  # detached work starts without an org, and the mapping row belongs to one
+                for _ in range(10):
+                    row = await self.o.graph_provider.get_document(swap.old_vrid, _MAPPING, raise_on_error=True)
+                    mark = (row or {}).get(keep_old_copy.RETIRED_AT_FIELD)
+                    left = (mark / 1000 + keep_old_copy.grace_seconds() - time.time()) if isinstance(mark, (int, float)) else 0
+                    if left <= 0:
+                        break
+                    await asyncio.sleep(left)
+                else:
+                    return  # marks kept arriving: the sweep reclaims the copy once the last grace is over
                 await self.release_old_copy(swap, record)
         except Exception as exc:
             # The old copy has no holder, or a twin holds it: the orphan sweep (after the same grace) or that holder's own run converges.

@@ -27,9 +27,11 @@ from app.agents.actions.knowledge_graph.ops.record_query import (
     render,
 )
 from app.models.entities import RecordType
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import engine, extensions
 from app.modules.retrieval.record_query.engine import run_record_query
+from app.modules.retrieval.record_query.evaluate import settle
 from app.modules.retrieval.record_query.extensions import (
     MAX_WALK_DEPTH,
     RecordQueryExtension,
@@ -129,7 +131,8 @@ class Drive:
         return RecordCandidates([CandidateKey(r["_key"], r["updatedAt"]) for r in rows], walk=walk,
                                 walk_capped=capped)
 
-    async def get_record_query_rows(self, org_id: str, *, record_ids: list[str], **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         return [dict(self.rows[k]) for k in record_ids if k in self.rows]
 
 
@@ -153,6 +156,7 @@ def may_open(monkeypatch: pytest.MonkeyPatch) -> set[str]:
         return frozenset(k for k in keys if k in readable)
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     return readable
 
 
@@ -175,7 +179,7 @@ def test_inside_registers_one_condition_and_no_aggregate() -> None:
 
 def test_inside_adds_one_short_item_to_the_where_description() -> None:
     text = added_conditions_text()
-    assert text.startswith('{"inside": {"id": folder or page record id')
+    assert text.startswith('{"inside": {"id": record id')
     # The where description goes out with every find_records offer; the condition explains the rest in
     # its result line.
     assert len(text) <= 140
@@ -243,7 +247,8 @@ async def test_the_pushed_walk_starts_at_the_root_and_names_the_content_types() 
     drive = Drive()
     await run_record_query(drive, VIEWER, inside("Legal", depth=3))
     (spec,) = drive.walks
-    assert spec == {"ids": ["Legal"], "link_relations": [], "depth": 3, "record_types": sorted(CONTENT_RECORD_TYPES)}
+    assert spec == {"ids": ["Legal"], "link_relations": [], "depth": 3, "record_types": sorted(CONTENT_RECORD_TYPES),
+                    "link_direction": "any", "root_children": True, "max_nodes": extensions.MAX_WALK_NODES}
 
 
 def test_before_it_resolves_the_condition_selects_nothing() -> None:
@@ -259,8 +264,8 @@ async def test_a_folder_holds_its_files_sub_folders_and_pages_at_every_depth() -
     assert ids == {"Legal/MSA.pdf", "Legal/2026", "Legal/2026/NDA Acme.pdf", "Legal/2026/NDA Globex.pdf",
                    "Legal/2026/Archive", "Legal/2026/Archive/Old NDA.pdf", "Legal/Handbook", "Legal/Handbook/Signing"}
     assert total == 8
-    assert notes == ["Inside Legal: 8 records found, 3 levels down (comments, messages and tickets are not "
-                     "content and are not counted)."]
+    assert notes == ["Inside Legal: 8 records found, 3 levels down; counts sub-items reachable through records you "
+                     "can open (comments, messages and tickets are not content and are not counted)."]
 
 
 @pytest.mark.usefixtures("may_open")
@@ -361,7 +366,8 @@ async def test_a_walk_hands_its_link_relations_to_the_provider() -> None:
     await run_record_query(drive, VIEWER, linked_from("Legal", depth=2))
     (spec,) = drive.walks
     assert spec == {"ids": ["Legal"], "link_relations": ["LINKED_TO"], "depth": 2,
-                    "record_types": sorted(CONTENT_RECORD_TYPES)}
+                    "record_types": sorted(CONTENT_RECORD_TYPES), "link_direction": "any", "root_children": True,
+                    "max_nodes": extensions.MAX_WALK_NODES}
 
 
 async def test_a_walk_from_a_root_the_viewer_cannot_open_follows_no_link(
@@ -419,6 +425,15 @@ def test_the_edges_an_extension_resolved_to_are_read_whole() -> None:
     assert pushdown(query)["facts"]["people"] == ["ravi"]
 
 
+def test_each_condition_an_extension_resolved_to_must_hold_on_its_own() -> None:
+    """Whether the file is about Acme is not known yet, and we keep no labels of files: no match either way."""
+    query = inside("Legal")
+    query.where[0].resolve(Resolution(conditions=tuple(RecordQuery.model_validate(
+        {"where": [{"organization": {"ids": ["acme"]}}, {"field": "labels", "in": ["x"]}]}).where)))
+    verdict = settle(query.where, {**Drive._row("Legal/MSA.pdf", "FILE", 0), "extractionStatus": "NOT_STARTED"})
+    assert (verdict.value, verdict.never_carried, verdict.unknown_fields) == (False, {"labels"}, set())
+
+
 # ---------------------------------------------------------------- PostgreSQL
 
 
@@ -430,6 +445,62 @@ async def test_postgresql_refuses_an_inside_walk_and_never_offers_find_records()
         await provider.get_record_query_candidates("org", connector_ids=["drive"], pushdown=pushdown(query))
     assert not provider.serves("get_record_query_candidates")
 
+
+
+class _Names:
+    """A condition that reads some records and walks from others: what it did not read, the engine reads."""
+
+    name = "names"
+    model = InsideValue
+    description = ""
+
+    def __init__(self, reads: list[str], walks_from: list[str]) -> None:
+        self.reads, self.walks_from = reads, tuple(walks_from)
+
+    async def resolve(self, value: InsideValue, ctx: extensions.ResolveContext) -> Resolution:
+        if self.reads:
+            await ctx.read_rows(self.reads)
+        return Resolution(walk=Walk(self.walks_from, CONTENT_RECORD_TYPES, value.depth))
+
+    def record_ids(self, value: InsideValue) -> list[str]:
+        return [value.id]
+
+    def with_record_ids(self, value: InsideValue, ids: list[str]) -> InsideValue:
+        return value.model_copy(update={"id": ids[0]})
+
+    def summary(self, value: InsideValue, resolution: Resolution, walk: extensions.WalkSummary | None) -> None:
+        return None
+
+
+@pytest.mark.parametrize(("reads", "asked"), [
+    ([], [["Legal", "Board", "Shared", "Finance"]]),
+    (["Legal"], [["Legal"], ["Board", "Shared", "Finance"]]),
+    (["Board", "Shared"], [["Board", "Shared"], ["Legal", "Finance"]]),
+    (["Finance", "Shared", "Board", "Legal"], [["Finance", "Shared", "Board", "Legal"]]),
+], ids=["reads none", "reads one", "reads the two it may not name", "reads all"])
+async def test_a_walk_starts_only_at_roots_that_were_read_whoever_read_them(
+    monkeypatch: pytest.MonkeyPatch, may_open: set[str], reads: list[str], asked: list[list[str]],
+) -> None:
+    may_open.discard("Board")
+    drive = Drive()
+    drive.rows["Shared"]["connectorId"] = "another app"
+    checked: list[list[str]] = []
+    admitted = access_module.admitted_node_ids
+
+    async def noted(provider: object, context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
+        checked.append(list(keys))
+        return await admitted(provider, context, checked[-1])
+
+    monkeypatch.setattr(access_module, "admitted_node_ids", noted)
+    monkeypatch.setattr(edition_config, "record_query_extensions", ("x:NAMES",))
+    names = _Names(reads, ["Legal", "Board", "Shared", "Finance"])
+    monkeypatch.setattr(extensions, "_load", lambda path: RecordQueryExtension(conditions=(names,)))
+    extensions.registry.cache_clear()
+    query = RecordQuery.model_validate({"where": [{"names": {"id": "Legal", "depth": 1}}], "limit": 50})
+    ids, _, _ = await found(query, drive)
+    assert drive.walks[0]["ids"] == ["Legal", "Finance"]
+    assert ids == {"Legal/MSA.pdf", "Legal/2026", "Legal/Handbook", "Shared/Q3 plan.xlsx"}
+    assert checked[:len(asked)] == asked and not any("Board" in keys for keys in checked[len(asked):])
 
 
 class _Pages:

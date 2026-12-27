@@ -16,6 +16,8 @@ which is the Docker host when the daemon runs on the same machine.
   proxy, or failing that the summed stats of the proxy's containers. The
   node's ``/proc`` would pass the boot id check there but describe the whole
   node, so this mode never reads it;
+- broker mode, where the app has no credential for the Docker proxy: no
+  reading, since the app cannot ask whether the daemon shares this kernel;
 - E2B runs elsewhere: no reading.
 
 Every reader returns a ``HostSample`` and never raises; a field it cannot
@@ -35,6 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from app.agent_loop_lib.sandbox.capacity import fingerprint_same_machine
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -420,6 +423,10 @@ def resolve_live_mode(
         return LiveMode.off("remote", "remote backend")
     if capacity.mode == "local":
         return LiveMode(mode="on:cgroup", reader=cgroup_reader(), profile="cgroup", note="own cgroup")
+    if not capacity.docker_access:
+        # The proxy refuses this process whatever machine it runs on, so
+        # asking it proves nothing, now or later: no retry.
+        return LiveMode.off("broker", "the sandbox broker holds the Docker access")
     if capacity.mode == "helm_dind":
         return resolve_sidecar_mode(capacity, settings, http_get=http_get)
     if not platform.startswith("linux"):
@@ -436,7 +443,7 @@ def resolve_live_mode(
         status, body = http_get("/_pipeshub/host", _HOST_ROUTE_TIMEOUT_S)
     except Exception as exc:
         status, body = 0, None
-        logger.debug("sandbox live limit: /_pipeshub/host failed: %s", exc)
+        logger.debug("sandbox live limit: /_pipeshub/host failed: %s", error_text(exc))
     remote_hash = body.get("bootIdHash") if status == 200 and isinstance(body, dict) else None
     if isinstance(remote_hash, str) and own_hash is not None:
         if remote_hash == own_hash:
@@ -472,7 +479,7 @@ def resolve_sidecar_mode(
         status, body = http_get("/_pipeshub/usage", _SIDECAR_ROUTE_TIMEOUT_S)
     except Exception as exc:
         status, body = 0, None
-        logger.debug("sandbox live limit: /_pipeshub/usage failed: %s", exc)
+        logger.debug("sandbox live limit: /_pipeshub/usage failed: %s", error_text(exc))
     if status == 403:
         return LiveMode.off(
             "proxy-too-old", "the docker proxy does not serve /_pipeshub/usage; upgrade its image",

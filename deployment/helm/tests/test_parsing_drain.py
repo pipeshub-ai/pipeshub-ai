@@ -39,7 +39,8 @@ def render_error(*args: str) -> str:
     return result.stderr
 
 
-ON = ("--set", "parsing.enabled=true")
+# Parsing on, with the guard mode stated: these tests are about the parsing pods, and an empty mode is deny.
+ON = ("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log")
 
 
 def notes(*args: str) -> str:
@@ -227,7 +228,7 @@ class NotesChart:
     def render(self, parsing: dict[str, Any]) -> tuple[dict[str, str], str] | None:
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False, dir=self.dir) as handle:
             json.dump({"parsing": parsing}, handle)
-        out = subprocess.run(["helm", "template", "ci", str(self.chart), *SECRETS, "-f", handle.name], capture_output=True, text=True)
+        out = subprocess.run(["helm", "template", "ci", str(self.chart), *SECRETS, *ON[2:], "-f", handle.name], capture_output=True, text=True)
         if out.returncode:
             return None
         docs = [d for d in yaml.safe_load_all(out.stdout) if d]
@@ -418,7 +419,7 @@ class ParsingDrain(unittest.TestCase):
             with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as handle:
                 json.dump({"parsing": {"enabled": True, "terminationGracePeriodSeconds": grace}}, handle)
             with self.subTest(grace=grace):
-                spec, env = parsing_pod("-f", handle.name)
+                spec, env = parsing_pod(*ON[2:], "-f", handle.name)
                 self.assertEqual(spec["terminationGracePeriodSeconds"], grace)
                 self.assertEqual(env["PARSING_DRAIN_DELAY_SECONDS"], str(not_set_delay(grace)))
 

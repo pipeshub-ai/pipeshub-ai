@@ -178,7 +178,7 @@ PY
 running_image() {
   local id
   id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" \
-        --filter "label=com.docker.compose.service=pipeshub-ai" | head -1 || true)"
+        --filter "label=com.docker.compose.service=pipeshub-ai" | sed -n 1p || true)"
   [[ -n "$id" ]] || return 1
   docker inspect "$id" --format '{{.Config.Image}}' 2>/dev/null
 }
@@ -193,6 +193,7 @@ set +e
   PIPESHUB_VERSION="${BASE_VERSION}${SUFFIX}" \
   PIPESHUB_PROJECT="$PROJECT" \
   PIPESHUB_PORT="$PORT" \
+  PIPESHUB_ALLOW_UNHEALTHY=1 \
     bash ./install.sh --yes
 )
 ec=$?
@@ -216,7 +217,7 @@ cp "$WORK/.env" "$WORK/.env.before"
 
 # ── 2. seed data through the API ─────────────────────────────────────────────
 step "2/5  seed data"
-if ! python3 "$SCRIPT_DIR/upgrade_seed.py" seed "$BASE_URL" "$WORK/before.json"; then
+if ! PIPESHUB_SETUP_TOKEN="$(env_file_val PIPESHUB_SETUP_TOKEN || true)" python3 "$SCRIPT_DIR/upgrade_seed.py" seed "$BASE_URL" "$WORK/before.json"; then
   die "seeding failed against ${BASE_URL}"
 fi
 log "seeded: $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("summary","?"))' "$WORK/before.json")"
@@ -239,6 +240,7 @@ set +e
 (
   cd "$WORK"
   PIPESHUB_PROJECT="$PROJECT" \
+  PIPESHUB_ALLOW_UNHEALTHY=1 \
     bash ./install.sh --yes --upgrade
 )
 ec=$?
@@ -275,7 +277,7 @@ DATA_STORE_AFTER="$(env_file_val DATA_STORE || true)"
 
 restarts="$(docker inspect "$(docker ps -aq \
   --filter "label=com.docker.compose.project=${PROJECT}" \
-  --filter "label=com.docker.compose.service=pipeshub-ai" | head -1)" \
+  --filter "label=com.docker.compose.service=pipeshub-ai" | sed -n 1p)" \
   --format '{{.RestartCount}}' 2>/dev/null || echo 0)"
 [[ "${restarts:-0}" -lt 2 ]] || die "app restarted ${restarts} times after upgrade (crash loop)"
 

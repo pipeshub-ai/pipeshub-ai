@@ -27,6 +27,7 @@ import { FolderIcon } from '@/app/components/ui';
 import { KbNodeNameIcon } from '../utils/kb-node-name-icon';
 import { EmptyBadge } from './empty-badge';
 import { TableSkeleton } from '@/app/components/data-display/table-skeleton';
+import { idsInRange, isPlainRowClick } from '@/app/components/data-display/table-selection';
 import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
 import { rowRevealDelay, rowRevealEndMs } from '../utils/row-reveal';
 import { getIndexStatusIcon } from '@/lib/utils/index-status-icon';
@@ -50,7 +51,7 @@ import {
   mapReindexOptionsToMenuActions,
 } from '../utils/reindex-label';
 import { useCollectionGroupPermissions, isReindexPermissionLocked, type CollectionGroupPermissions } from '../hooks/use-collection-group-permissions';
-import { ColumnResizeHandle, KB_NAME_MIN, KB_NAME_MIN_PX, kbCol, kbColMin, kbColsMin, kbColVar, useKbColumnWidths, type KbExtraColumnWidth } from './kb-column-widths';
+import { ColumnResizeHandle, KB_FILL_FLEX, KB_NAME_FLEX, KB_NAME_MIN, KB_NAME_MIN_PX, kbCol, kbColMin, kbColVar, useKbColumnWidths, type KbColumn, type KbExtraColumnWidth } from './kb-column-widths';
 import { AuthorName } from './author-name';
 
 /** "SOME_STATUS" → "Some Status", for statuses without a dedicated label. */
@@ -74,6 +75,10 @@ export interface KbListExtraColumns {
   columns: (KbExtraColumnWidth & { label: string })[];
   /** A row's cells for those columns, one per column, each `kbColVar(id, width)` wide with its minimum width. */
   cell: (item: TableItem) => ReactNode;
+  /** Rendered once next to the table, at every width (a panel the row menu or a cell opens). */
+  host?: ReactNode;
+  /** Extra entries for a row's ⋯ menu, placed before Delete. */
+  menuActions?: (item: TableItem) => MenuActionList;
 }
 
 // Type guard to check if item is KnowledgeHubNode
@@ -301,6 +306,8 @@ const ACTIONS_WIDTH = '104px';
 /** Phones keep only the 40px menu button (Open in the menu previews), plus go-to-parent on search results. */
 const actionsWidth = (isMobile: boolean, hasGoToParent: boolean): string =>
   !isMobile ? ACTIONS_WIDTH : hasGoToParent ? '88px' : '56px';
+/** Width of the slim table scrollbar (`--table-scrollbar` in globals.css; 0 on touch screens), kept beside the rows. */
+const KB_SCROLLBAR_GUTTER = 'var(--table-scrollbar)';
 /** Size and date values stay on one line; a column narrower than its value ends in an ellipsis. */
 const ONE_LINE: React.CSSProperties = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 };
 
@@ -324,7 +331,7 @@ interface TableHeaderCellProps {
   width?: string;
   /** Floor when the table is narrower than the columns' widths (they shrink together). */
   minWidth?: string;
-  flex?: number;
+  flex?: number | string;
   /** 'center' for every column except File name. */
   align?: 'start' | 'center';
   sort?: SortConfig | AllRecordsSortConfig;
@@ -373,6 +380,7 @@ export function TableHeaderCell({
           variant="ghost"
           size="1"
           color="gray"
+          className="table-sort-button"
           onClick={handleClick}
           style={{
             width: '100%',
@@ -392,19 +400,14 @@ export function TableHeaderCell({
           <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400, ...ONE_LINE }}>
             {label}
           </Text>
-          {/* The ligature name is text; hidden, the button's name is the column label alone */}
-          <span aria-hidden="true" style={{ display: 'inline-flex', flexShrink: 0 }}>
-            <MaterialIcon
-              name={
-                isActive
-                  ? sort?.order === 'asc'
-                    ? 'arrow_drop_up'
-                    : 'arrow_drop_down'
-                  : 'arrow_drop_down'
-              }
-              size={16}
-              color={'var(--neutral-11)'}
-            />
+          {/* The ligature name is text; hidden, the button's name is the column label alone.
+              One arrow that rotates for descending; unsorted columns show it faintly on hover. */}
+          <span
+            aria-hidden="true"
+            className="table-sort-arrow"
+            data-dir={isActive ? sort?.order : 'none'}
+          >
+            <MaterialIcon name="arrow_upward" size={14} color={isActive ? 'var(--neutral-12)' : 'var(--neutral-11)'} />
           </span>
         </Button>
       </Flex>
@@ -442,6 +445,8 @@ interface TableRowProps {
   isMobile: boolean;
   /** Author, Size and Created are left out (small screen, or no room in the table). */
   hideDetails: boolean;
+  /** The Author cell; off in Collections, whose uploads carry no author. */
+  showAuthor: boolean;
   hideExtras: boolean;
   extraColumns?: KbListExtraColumns | null;
   onSelect: () => void;
@@ -465,6 +470,7 @@ function TableRow({
   showCheckbox = true,
   isMobile,
   hideDetails,
+  showAuthor,
   hideExtras,
   extraColumns = null,
   onSelect,
@@ -486,7 +492,7 @@ function TableRow({
   const reader = hubItem ? reasonReader : undefined;
   const canHover = useCanHover();
   const [isHovered, setIsHovered] = useState(false);
-  const [isFocused, setIsFocused] = useState(false);
+  const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const menuExtras = useKbItemMenuExtras(item);
@@ -538,6 +544,15 @@ function TableRow({
         setInputWidth(width + 24); // 12px padding + border buffer
       }
     }
+  }, [isEditing]);
+
+  // The rename field is gone once the edit ends: the row takes the focus back, unless it moved elsewhere.
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && !isEditing && document.activeElement === document.body) {
+      rowRef.current?.focus({ preventScroll: true });
+    }
+    wasEditing.current = isEditing;
   }, [isEditing]);
 
   // Tooltip only when the name is actually cut off.
@@ -611,7 +626,8 @@ function TableRow({
 
   // Keyboard event handler
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (isEditing) return;
+    // A key on a button inside the row presses that button only.
+    if (isEditing || e.target !== e.currentTarget) return;
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       onSelect();
@@ -621,7 +637,9 @@ function TableRow({
   return (
     <Flex
       ref={rowRef}
-      className="kb-row-in"
+      data-kb-item={item.id}
+      // kb-table-row: background eases on hover and the focus ring shows for the keyboard only
+      className="kb-row-in kb-table-row table-row"
       align="center"
       tabIndex={0}
       role="row"
@@ -635,25 +653,28 @@ function TableRow({
           : isHovered
           ? 'var(--olive-2)'
           : 'var(--olive-1)',
-        // An inset ring, not a border, so focusing a row does not shift its content.
         borderBottom: '1px solid var(--olive-3)',
-        boxShadow: isFocused ? 'inset 0 0 0 1px var(--accent-5)' : undefined,
         cursor: 'pointer',
-        userSelect: 'none',
-        outline: 'none',
         backdropFilter: 'var(--frost-filter-subtle)',
-        // transition: 'all 0.15s ease',
       }}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      onFocus={() => setIsFocused(true)}
-      onBlur={() => setIsFocused(false)}
       onKeyDown={handleKeyDown}
-      onClick={onClick}
+      onPointerDown={(e) => {
+        pointerDownRef.current = { x: e.clientX, y: e.clientY };
+      }}
+      onClick={(e) => {
+        const down = pointerDownRef.current;
+        pointerDownRef.current = null;
+        // Selecting a name to copy it, or a drag, does not open the row.
+        const selection = typeof window === 'undefined' ? '' : window.getSelection()?.toString() ?? '';
+        if (isPlainRowClick(down, e, selection)) onClick();
+      }}
     >
       {/* Checkbox column — kept as a spacer when hidden so the file name doesn't shift left */}
       <Flex
         role={showCheckbox ? 'cell' : undefined}
+        data-table-select={showCheckbox ? '' : undefined}
         aria-hidden={showCheckbox ? undefined : true}
         align="center"
         justify="center"
@@ -680,7 +701,7 @@ function TableRow({
         role="cell"
         align="center"
         gap="2"
-        style={{ flex: 1, padding: '0 var(--space-2)', minWidth: KB_NAME_MIN }}
+        style={{ flex: KB_NAME_FLEX, padding: '0 var(--space-2)', minWidth: KB_NAME_MIN }}
       >
         <KbNodeNameIcon
           isKnowledgeHub={isKnowledgeHubNode(item)}
@@ -822,12 +843,12 @@ function TableRow({
       )}
 
       {/* Author — hidden below desktop like Size and Created; a dash when the source records none */}
-      {!hideDetails && (
+      {showAuthor && (
         <Flex role="cell" align="center" justify="center" style={{ width: kbCol('author'), minWidth: kbColMin('author'), padding: '0 var(--space-2)', overflow: 'hidden' }}>
           {isKnowledgeHubNode(item) && item.nodeType === 'record' && item.author?.name ? (
             <AuthorName name={item.author.name} />
           ) : (
-            <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500 }}>-</Text>
+            <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500 }}>—</Text>
           )}
         </Flex>
       )}
@@ -849,8 +870,8 @@ function TableRow({
         <Flex role="cell" align="center" justify="center" style={{ width: kbCol('created'), minWidth: kbColMin('created'), padding: '0 var(--space-2)', overflow: 'hidden' }}>
           <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500, ...ONE_LINE }}>
             {isKnowledgeHubNode(item)
-              ? (item.createdAt ? formatDate(item.createdAt) : '-')
-              : (item.createdAt ? formatDate(item.createdAt) : '-')
+              ? (item.createdAt ? formatDate(item.createdAt) : '—')
+              : (item.createdAt ? formatDate(item.createdAt) : '—')
             }
           </Text>
         </Flex>
@@ -862,7 +883,7 @@ function TableRow({
           {(() => {
             const updated = (
               <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500, ...ONE_LINE }}>
-                {item.updatedAt ? formatDate(item.updatedAt) : '-'}
+                {item.updatedAt ? formatDate(item.updatedAt) : '—'}
               </Text>
             );
             const modifier = isKnowledgeHubNode(item) && item.nodeType === 'record' ? item.lastModifiedBy?.name : undefined;
@@ -881,6 +902,7 @@ function TableRow({
       {/* Actions */}
       {/* A slot per action the list offers, filled or not, so the icons line up from row to row. */}
       {/* Never shrinks: the row menu stays reachable however the columns are sized */}
+      <Box aria-hidden data-kb-fill style={{ flex: KB_FILL_FLEX }} />
       <Flex role="cell" align="center" justify="center" gap="2" style={{ width: actionsWidth(isMobile, !!onGoToParent), flexShrink: 0, padding: '0 var(--space-2)' }}>
         {onPreview && !isMobile && (
           <Box style={ACTION_SLOT}>
@@ -948,7 +970,7 @@ function TableRow({
               onMove,
               onDelete,
               groupPermissions,
-              extraActions: menuExtras.actions,
+              extraActions: [...(extraColumns?.menuActions?.(item) ?? []), ...menuExtras.actions],
             })}
           />
           {menuExtras.node}
@@ -963,6 +985,8 @@ interface KbListViewProps {
   selectedItems: Set<string>;
   allSelected: boolean;
   showSourceColumn?: boolean;
+  /** The Author column. Collections leave it out: an uploaded file has no author edge, only its uploader as creator. */
+  showAuthorColumn?: boolean;
   showCheckbox?: boolean;
   extraColumns?: KbListExtraColumns | null;
   sort: SortConfig | AllRecordsSortConfig;
@@ -1005,6 +1029,7 @@ export function KbListView({
   selectedItems,
   allSelected,
   showSourceColumn,
+  showAuthorColumn = true,
   showCheckbox = true,
   extraColumns = null,
   sort,
@@ -1040,8 +1065,30 @@ export function KbListView({
     setRevealing(wasLoading && !loading);
   }
 
+  // Select-all reads "some" when part of the page is selected; clicking it then selects the whole page.
+  const someSelected = !allSelected && items.some((item) => selectedItems.has(item.id));
+  // Shift-click on a row's box sets every row from the last clicked box to the clicked row's new state.
+  const anchorIdRef = useRef<string | null>(null);
+  const shiftKeyRef = useRef(false);
+  const selectRow = (id: string) => {
+    if (shiftKeyRef.current && anchorIdRef.current) {
+      const select = !selectedItems.has(id);
+      const range = idsInRange(items.map((item) => item.id), anchorIdRef.current, id);
+      for (const rangeId of range) {
+        if (selectedItems.has(rangeId) !== select) onSelectItem(rangeId);
+      }
+    } else {
+      onSelectItem(id);
+    }
+    anchorIdRef.current = id;
+    shiftKeyRef.current = false;
+  };
+  // The header casts a shadow once rows scroll under it.
+  const [headStuck, setHeadStuck] = useState(false);
+
   // Columns in screen order; each header boundary can be dragged (not on phones).
-  const { style: columnWidthStyle, startResize, reset: resetColumns } = useKbColumnWidths(extraColumns?.columns);
+  const { style: columnWidthStyle, startResize, reset: resetColumns, widths: columnWidths } = useKbColumnWidths(extraColumns?.columns);
+  const fitSum = (columns: string[]) => columns.reduce((n, c) => n + (columnWidths[c] ?? 0), 0);
 
   // Rather than run past the table's edge, columns drop when they cannot fit at their minimum
   // widths: Author, Size and Created first, then an extension's columns.
@@ -1060,28 +1107,22 @@ export function KbListView({
   const nameMin = Math.min(KB_NAME_MIN_PX, (tableWidth ?? Infinity) * 0.15);
   const coreMin =
     36 + nameMin + parseInt(actionsWidth(isMobile, !!onGoToParent), 10) +
-    kbColsMin(showSourceColumn ? ['status', 'source', 'updated'] : ['status', 'updated']) +
-    (extraColumns?.columns ?? []).reduce((n, c) => n + c.minWidth, 0);
+    fitSum(showSourceColumn ? ['status', 'source', 'updated'] : ['status', 'updated']) +
+    fitSum((extraColumns?.columns ?? []).map((c) => c.id));
   const hideExtras = belowDesktop || !fits(coreMin);
-  const hideDetails = hideExtras || !fits(coreMin + kbColsMin(['author', 'size', 'created']));
+  const detailColumns: KbColumn[] = showAuthorColumn ? ['author', 'size', 'created'] : ['size', 'created'];
+  const hideDetails = hideExtras || !fits(coreMin + fitSum(detailColumns));
+  const showAuthor = showAuthorColumn && !hideDetails;
   const shownExtras = !hideExtras ? (extraColumns?.columns ?? []) : [];
-  const visibleColumns: string[] = [
-    ...(!isMobile ? ['status'] : []),
-    ...(showSourceColumn && !isMobile ? ['source'] : []),
-    ...(!hideDetails ? ['author', 'size', 'created'] : []),
-    ...(!isMobile ? ['updated'] : []),
-    ...shownExtras.map((c) => c.id),
-  ];
-  const resizeHandle = (left: string) => {
+  const resizeHandle = (column: string) => {
     if (isMobile) return null;
-    const i = left === 'name' ? -1 : visibleColumns.indexOf(left);
-    const right = visibleColumns[i + 1] ?? null;
-    const label = left === 'name' ? t('table.fileName') : headerLabel(left);
+    const label = column === 'name' ? t('table.fileName') : headerLabel(column);
     return (
       <ColumnResizeHandle
         label={t('table.resizeColumn', { column: label })}
-        onPointerDown={(e) => startResize(e, left, right)}
-        onReset={() => resetColumns([...(left === 'name' ? [] : [left]), ...(right ? [right] : [])])}
+        column={column}
+        onPointerDown={(e) => startResize(e, column)}
+        onReset={resetColumns}
       />
     );
   };
@@ -1097,16 +1138,24 @@ export function KbListView({
       {/* The table holds only its rows; the loading status and the pager sit outside it. */}
       <div role="table" style={{ display: 'contents' }}>
       {/* Table Header */}
-      <Flex
-        role="row"
-        align="center"
+      <Box
+        className="table-head"
+        data-stuck={headStuck}
         style={{
-          height: headerHeight(isMobile),
+          position: 'relative',
+          zIndex: 1,
+          // Over the rows' scrollbar gutter, so the header's columns line up with theirs
+          paddingRight: KB_SCROLLBAR_GUTTER,
           borderBottom: '1px solid var(--olive-3)',
           backgroundColor: 'var(--olive-2)',
           backdropFilter: 'var(--frost-filter-subtle)',
           flexShrink: 0,
         }}
+      >
+      <Flex
+        role="row"
+        align="center"
+        style={{ height: headerHeight(isMobile) }}
       >
         {/* Checkbox column — kept as a spacer when hidden so the File Name column doesn't shift left */}
         <Flex
@@ -1120,16 +1169,19 @@ export function KbListView({
           {showCheckbox && (
             <Checkbox
               size="1"
-              checked={allSelected}
+              checked={allSelected ? true : someSelected ? 'indeterminate' : false}
               aria-label={t('table.selectAll')}
-              onCheckedChange={onSelectAll}
+              onCheckedChange={() => {
+                anchorIdRef.current = null;
+                onSelectAll();
+              }}
               style={{cursor: 'pointer'}}
             />
           )}
         </Flex>
 
         {/* File Name */}
-        <TableHeaderCell label={t('table.fileName')} field="name" sortable flex={1} minWidth={KB_NAME_MIN} sort={sort} onSort={onSort} />
+        <TableHeaderCell label={t('table.fileName')} field="name" sortable flex={KB_NAME_FLEX} minWidth={KB_NAME_MIN} sort={sort} onSort={onSort} />
         {resizeHandle('name')}
 
         {/* Status — on phones it moves under the name */}
@@ -1142,10 +1194,10 @@ export function KbListView({
         )}
         {showSourceColumn && !isMobile && resizeHandle('source')}
 
-        {!hideDetails && (
+        {showAuthor && (
           <TableHeaderCell label={t('table.author')} width={kbCol('author')} minWidth={kbColMin('author')} align="center" sort={sort} onSort={onSort} />
         )}
-        {!hideDetails && resizeHandle('author')}
+        {showAuthor && resizeHandle('author')}
 
         {/* Size — hidden below desktop */}
         {!hideDetails && (
@@ -1167,11 +1219,12 @@ export function KbListView({
 
         {shownExtras.map((c) => (
           <React.Fragment key={c.id}>
-            <TableHeaderCell label={c.label} width={kbColVar(c.id, c.width)} minWidth={`${c.minWidth}px`} align="center" />
+            <TableHeaderCell label={c.label} width={kbColVar(c.id, c.width)} minWidth={kbColVar(c.id, c.width)} align="center" />
             {resizeHandle(c.id)}
           </React.Fragment>
         ))}
 
+        <Box aria-hidden data-kb-fill style={{ flex: KB_FILL_FLEX }} />
         {/* Actions */}
         <Flex
           role="columnheader"
@@ -1189,6 +1242,7 @@ export function KbListView({
           )}
         </Flex>
       </Flex>
+      </Box>
 
       {/* Table Body */}
       <Box style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
@@ -1202,6 +1256,8 @@ export function KbListView({
           style={{
             position: 'absolute',
             inset: 0,
+            // Clear of the rows' scrollbar gutter, so the bars sit under their headers
+            right: KB_SCROLLBAR_GUTTER,
             overflow: 'hidden',
             pointerEvents: 'none',
             animation: loading
@@ -1212,15 +1268,21 @@ export function KbListView({
           <TableSkeleton
             rows={SKELETON_ROWS}
             rowHeight={60}
+            hasCheckbox={showCheckbox}
             checkboxWidth={36}
             actionsWidth={parseInt(actionsWidth(isMobile, !!onGoToParent), 10)}
             columns={[
-              { minWidth: KB_NAME_MIN, barWidth: 0.62 },
+              // The rows keep the checkbox's room when it is hidden
+              ...(showCheckbox ? [] : [{ width: '36px', barWidth: 0 }]),
+              { flex: KB_NAME_FLEX, minWidth: KB_NAME_MIN, barWidth: 0.62 },
               ...(!isMobile ? [{ width: kbCol('status'), minWidth: kbColMin('status'), barWidth: 0.45, align: 'center' as const }] : []),
               ...(showSourceColumn && !isMobile ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45, align: 'center' as const }] : []),
-              ...(!hideDetails ? [{ width: kbCol('author'), minWidth: kbColMin('author'), barWidth: 0.6 }, { width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const }, { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const }] : []),
+              ...(showAuthor ? [{ width: kbCol('author'), minWidth: kbColMin('author'), barWidth: 0.6 }] : []),
+              ...(!hideDetails ? [{ width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const }, { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const }] : []),
               ...(!isMobile ? [{ width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7, align: 'center' as const }] : []),
-              ...shownExtras.map((c) => ({ width: kbColVar(c.id, c.width), minWidth: `${c.minWidth}px`, barWidth: 0.6, align: 'center' as const })),
+              ...shownExtras.map((c) => ({ width: kbColVar(c.id, c.width), minWidth: kbColVar(c.id, c.width), barWidth: 0.6, align: 'center' as const })),
+              // The rows' blank gap before Actions, so every bar sits under its header
+              { flex: KB_FILL_FLEX, barWidth: 0 },
             ]}
           />
         </Box>
@@ -1228,8 +1290,24 @@ export function KbListView({
       <Box
         ref={rowsRef}
         role="rowgroup"
-        className="no-scrollbar"
-        style={{ position: 'relative', flex: 1, minHeight: 0, overflowY: 'auto' }}
+        // The slim table scrollbar shows where you are in a long list; its room is kept even when it is not needed
+        data-table-scroll-area="list"
+        style={{ position: 'relative', flex: 1, minHeight: 0, overflowY: 'auto', scrollbarGutter: 'stable' }}
+        onScroll={(e) => {
+          const stuck = e.currentTarget.scrollTop > 0;
+          if (stuck !== headStuck) setHeadStuck(stuck);
+        }}
+        // Capture runs before a checkbox's own handler, which gets no event; the bubble resets it.
+        onClickCapture={(e) => {
+          shiftKeyRef.current = e.shiftKey;
+        }}
+        onClick={() => {
+          shiftKeyRef.current = false;
+        }}
+        // A shift-click on a box must not also select the text between the two rows.
+        onMouseDownCapture={(e) => {
+          if (e.shiftKey && (e.target as HTMLElement).closest('[data-table-select]')) e.preventDefault();
+        }}
       >
         {items.map((item, index) => (
           <TableRow
@@ -1241,9 +1319,10 @@ export function KbListView({
             showCheckbox={showCheckbox}
             isMobile={isMobile}
             hideDetails={hideDetails}
+            showAuthor={showAuthor}
             hideExtras={hideExtras}
             extraColumns={extraColumns}
-            onSelect={() => onSelectItem(item.id)}
+            onSelect={() => selectRow(item.id)}
             onClick={() => onItemClick(item)}
             onOpen={() => runItemMenuOpenFromMenu(item, onItemClick, onPreview)}
             onPreview={onPreview}

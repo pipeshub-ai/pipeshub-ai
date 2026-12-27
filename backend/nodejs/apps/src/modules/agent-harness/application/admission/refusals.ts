@@ -1,3 +1,4 @@
+import { BadRequestError } from '../../../../libs/errors/http.errors';
 import {
   HarnessConflictError,
   HarnessEngineProfileRefusedError,
@@ -9,6 +10,7 @@ import {
   HarnessSessionRoleRefusedError,
   HarnessUnavailableError,
 } from '../../domain/errors';
+import { HttpError } from '../../../../libs/errors/http.errors';
 import { ExecutorKind } from '../../domain/run-spec';
 import {
   SessionRole,
@@ -61,6 +63,7 @@ export const asRefusal = (error: unknown): AdmissionRefusal =>
 
 /** A refusal admission explains to the caller (warning); anything else failed (error). */
 export const isKnownRefusal = (error: unknown): boolean =>
+  error instanceof BadRequestError ||
   error instanceof HarnessModelAccessRefusedError ||
   error instanceof HarnessEngineProfileRefusedError ||
   error instanceof HarnessQuotaExceededError ||
@@ -69,7 +72,8 @@ export const isKnownRefusal = (error: unknown): boolean =>
   error instanceof HarnessGroupAccessRefusedError ||
   error instanceof HarnessOperatorControlRefusedError ||
   error instanceof HarnessUnavailableError ||
-  error instanceof HarnessConflictError;
+  error instanceof HarnessConflictError ||
+  (error instanceof HttpError && error.statusCode < 500);
 
 /** A participant's refusal with their role's reason code; null when they may. */
 export const refusedRole = (

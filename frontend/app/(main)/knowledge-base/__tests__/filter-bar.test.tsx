@@ -127,20 +127,20 @@ describe('FilterBar', () => {
     expect(screen.queryByRole('button', { name: 'Apply filters' })).toBeNull();
   });
 
-  it('Author chip after Connector (All records) / after Status (Collections)', () => {
-    const LABELS = ['Type', 'Status', 'Source', 'Connector', 'Author', 'Size'];
+  it('Author and Last modified by chips after Connector in All records, and none in Collections', () => {
+    const LABELS = ['Type', 'Status', 'Source', 'Connector', 'Author', 'Last modified by', 'Size'];
     const chipLabels = () =>
       Array.from(screen.getByTestId('kb-filter-chips').querySelectorAll('button'))
         .map((b) => LABELS.find((label) => Array.from(b.querySelectorAll('span')).some((el) => el.textContent === label)))
         .filter(Boolean);
 
     renderInTheme(<FilterBar pageViewMode="all-records" />);
-    expect(chipLabels()).toEqual(['Type', 'Status', 'Source', 'Connector', 'Author', 'Size']);
+    expect(chipLabels()).toEqual(['Type', 'Status', 'Source', 'Connector', 'Author', 'Last modified by', 'Size']);
     cleanup();
 
     useKnowledgeBaseStore.setState({ tableData: STATUS_OPTIONS });
     renderInTheme(<FilterBar pageViewMode="collections" />);
-    expect(chipLabels()).toEqual(['Type', 'Status', 'Author', 'Size']);
+    expect(chipLabels()).toEqual(['Type', 'Status', 'Size']);
   });
 
   it('asks for no Author options while the page loads, only when the filter is opened', async () => {
@@ -150,7 +150,7 @@ describe('FilterBar', () => {
 
     await openAuthor();
     expect(asked).toHaveBeenCalledTimes(1);
-    expect(asked.mock.calls[0]![0]).toEqual({ q: '', connectorIds: undefined });
+    expect(asked.mock.calls[0]![0]).toEqual({ q: '', role: 'author', connectorIds: undefined });
   });
 
   it('offers the lookup\'s people, the caller marked as you, never a row\'s author, and applies authorIds', async () => {
@@ -259,13 +259,24 @@ describe('FilterBar', () => {
     await openAuthor();
 
     fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'p' } });
-    await waitFor(() => expect(screen.getByText('Type at least 2 letters to find people.')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Type at least 3 letters to find people.')).toBeTruthy());
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'pr' } });
+    await waitFor(() => expect(screen.getByText('No people match. Type at least 3 letters to search part of a name.')).toBeTruthy());
     fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'pri' } });
     await waitFor(() => expect(asked.mock.calls.at(-1)![0].q).toBe('pri'));
     await waitFor(() => expect(screen.getByText('Priya Shah')).toBeTruthy());
     fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'zed' } });
     await waitFor(() => expect(screen.getByText('No authors match. Type more of the name.')).toBeTruthy());
     expect(asked.mock.calls.map((call) => call[0].q)).not.toContain('p');
+  });
+
+  it('a Collections link that names authors shows no Author chip and no over-limit notice', () => {
+    useToastStore.setState({ toasts: [] });
+    nav.search = new URLSearchParams(`authorIds=${Array.from({ length: 25 }, (_, i) => `u-${i}`).join(',')}`);
+    useKnowledgeBaseStore.setState({ tableData: STATUS_OPTIONS });
+    renderInTheme(<FilterBar pageViewMode="collections" />);
+    expect(screen.queryByText('Author')).toBeNull();
+    expect(useToastStore.getState().toasts.filter((x) => x.variant === 'info')).toEqual([]);
   });
 
   it('says the lookup failed instead of showing no one', async () => {
@@ -275,16 +286,8 @@ describe('FilterBar', () => {
     await waitFor(() => expect(screen.getByText("Couldn't load people. Try again.")).toBeTruthy());
   });
 
-  it('keeps the lookup to the open collection (Collections) and to the open app or chosen connectors (All records)', async () => {
+  it('keeps the lookup to the open app or chosen connectors (All records)', async () => {
     const asked = lookup();
-    useKnowledgeBaseStore.setState({
-      tableData: { ...STATUS_OPTIONS, breadcrumbs: [{ id: 'kb-1', name: 'Team', nodeType: 'kb' }, { id: 'f-1', name: 'Docs', nodeType: 'folder' }] },
-    });
-    renderInTheme(<FilterBar pageViewMode="collections" />);
-    await openAuthor();
-    expect(asked.mock.calls.at(-1)![0].connectorIds).toEqual(['kb-1']);
-    cleanup();
-
     nav.search = new URLSearchParams('view=all-records&nodeType=app&nodeId=app-9');
     renderInTheme(<FilterBar pageViewMode="all-records" />);
     await openAuthor();
@@ -394,5 +397,106 @@ describe('FilterBar Author, fix round 1', () => {
     renderInTheme(<FilterBar pageViewMode="all-records" />);
 
     expect(infoToasts()).toEqual([]);
+  });
+});
+
+describe('FilterBar Last modified by', () => {
+  const infoToasts = () => useToastStore.getState().toasts.filter((t) => t.variant === 'info').map((t) => t.title);
+  const openModifier = async () => {
+    fireEvent.click(screen.getByRole('button', { name: /Last modified by/ }));
+    await act(async () => {});
+  };
+
+  it('asks no editor lookup until opened, then asks with role editor and applies modifierIds only', async () => {
+    const asked = lookup();
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    expect(asked).not.toHaveBeenCalled();
+
+    await openModifier();
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(asked.mock.calls[0]![0]).toEqual({ q: '', role: 'editor', connectorIds: undefined });
+
+    fireEvent.click(screen.getByText('Priya Shah'));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+    const applied = useKnowledgeBaseStore.getState().allRecordsFilter;
+    expect(applied.modifierIds).toEqual(['u-priya']);
+    expect(applied.authorIds).toBeUndefined();
+  });
+
+  it('keeps Author and Last modified by selections separate', async () => {
+    lookup();
+    useKnowledgeBaseStore.setState({ allRecordsFilter: { authorIds: ['u-me'], modifierIds: ['u-priya'] } });
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Last modified by\s+is/ }));
+    await act(async () => {});
+    fireEvent.click(screen.getByText('Mei Lin (you)'));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+    expect(useKnowledgeBaseStore.getState().allRecordsFilter).toEqual({ authorIds: ['u-me'], modifierIds: ['u-priya', 'u-me'] });
+  });
+
+  it('is hidden in Collections, with no notice for a link that names last editors', () => {
+    nav.search = new URLSearchParams(`modifierIds=${Array.from({ length: 25 }, (_, i) => `u-${i}`).join(',')}`);
+    useKnowledgeBaseStore.setState({ tableData: STATUS_OPTIONS });
+    renderInTheme(<FilterBar pageViewMode="collections" />);
+
+    expect(screen.queryByText('Last modified by')).toBeNull();
+    expect(infoToasts()).toEqual([]);
+  });
+
+  it('says when no people match and when the lookup fails', async () => {
+    lookup([]);
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    await openModifier();
+    expect(screen.getByText('No people who last modified a record match. Type more of the name.')).toBeTruthy();
+    cleanup();
+
+    vi.restoreAllMocks();
+    vi.spyOn(KnowledgeHubApi, 'searchAuthors').mockRejectedValue(new Error('down'));
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    await openModifier();
+    expect(screen.getByText("Couldn't load people. Try again.")).toBeTruthy();
+  });
+
+  it('a 21st pick is not added, and the bar says why', async () => {
+    const people = Array.from({ length: 21 }, (_, i) => ({ id: `u-${i + 1}`, name: `Person ${i + 1}`, isCurrentUser: false }));
+    lookup(people);
+    useKnowledgeBaseStore.setState({ allRecordsFilter: { modifierIds: people.slice(0, 20).map((p) => p.id) } });
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Last modified by\s+is/ }));
+    await act(async () => {});
+    fireEvent.click(screen.getByText('Person 21'));
+    expect(infoToasts()).toEqual(['You can filter by up to 20 people. Only the first 20 are used.']);
+    expect(useKnowledgeBaseStore.getState().allRecordsFilter.modifierIds).toHaveLength(20);
+  });
+
+  it('a link with more than 20 last editors says only the first 20 are used; 20 says nothing', () => {
+    nav.search = new URLSearchParams(`modifierIds=${Array.from({ length: 25 }, (_, i) => `u-${i}`).join(',')}`);
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    expect(infoToasts()).toEqual(['You can filter by up to 20 people. Only the first 20 are used.']);
+    cleanup();
+    useToastStore.setState(useToastStore.getInitialState(), true);
+
+    nav.search = new URLSearchParams(`modifierIds=${Array.from({ length: 20 }, (_, i) => `u-${i}`).join(',')},u-0`);
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    expect(infoToasts()).toEqual([]);
+  });
+
+  it('clears an applied Last modified by filter with its own clear control', () => {
+    useKnowledgeBaseStore.setState({ allRecordsFilter: { modifierIds: ['u-priya'] } });
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear Last modified by filter' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+    expect(useKnowledgeBaseStore.getState().allRecordsFilter.modifierIds).toEqual([]);
+  });
+
+  it('Clear filter removes it from the applied filter', () => {
+    useKnowledgeBaseStore.setState({ allRecordsFilter: { modifierIds: ['u-priya'] } });
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+
+    fireEvent.click(screen.getByText('Clear filter'));
+    expect(useKnowledgeBaseStore.getState().allRecordsFilter).toEqual({});
   });
 });

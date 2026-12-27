@@ -92,8 +92,8 @@ function finishFrames(chat: string, messages: Message[]): string {
   });
 }
 
-function json(route: Route, body: unknown) {
-  return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+function json(route: Route, body: unknown, status = 200) {
+  return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
 /**
@@ -110,6 +110,8 @@ async function mockApp(page: Page, chats: Map<string, Message[]>) {
   }, TOKEN);
   // Registered first, so every route below wins; anything else the shell asks for gets an empty body.
   await page.route('**/api/**', (route) => json(route, {}));
+  // No licence notice: the catch-all's `{}` is not a notice, and the page's banner reads `connectors` from it.
+  await page.route('**/api/v1/license/notice', (route) => json(route, { error: { message: 'Not found' } }, 404));
   await page.route('**/api/v1/health{,/services}', (route) => json(route, { status: 'healthy', services: {} }));
   await page.route('**/api/v1/users/user-e2e', (route) =>
     json(route, { fullName: 'E2E User', email: 'e2e@example.com', hasLoggedIn: true }));

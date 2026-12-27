@@ -62,7 +62,7 @@
     "@types/react-syntax-highlighter": "^15.5.13",
     "@vis.gl/react-google-maps": "^1.10.1",
     "@xyflow/react": "^12.12.0",
-    "axios": "^1.20.0",
+    "axios": "1.22.0",
     "chokidar": "^3.6.0",
     "cytoscape": "3.34.4",
     "d3-force": "3.0.0",
@@ -130,6 +130,10 @@
   "overrides": {
     "postcss": "^8.5.23",
     "ws": "^8.23.0",
-    "katex": "$katex"
+    "katex": "$katex",
+    "semver@~7.7.3": "^7.8.6",
+    "jsdom": {
+      "parse5": "^8.1.1"
+    }
   }
 }

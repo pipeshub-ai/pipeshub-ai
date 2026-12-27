@@ -7,6 +7,7 @@ import type { ToolsetOauthConfigListRow } from '@/app/(main)/toolsets/api';
 import { normalizeDocumentationLinks } from '@/app/(main)/workspace/connectors/normalize-documentation-links';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { i18n } from '@/lib/i18n';
+import { storedSettingsErrorMessageKey } from '@/lib/api/stored-settings-error';
 
 export { normalizeDocumentationLinks };
 
@@ -158,6 +159,9 @@ export function isOrgOAuthAppCredentialFieldName(fieldName: string): boolean {
 }
 
 export function apiErrorDetail(e: unknown): string {
+  // A stored setting that cannot be read, or that someone else changed: say that, not the raw server text.
+  const stored = storedSettingsErrorMessageKey(e);
+  if (stored) return i18n.t(stored);
   return getUserFacingErrorMessage(e, i18n.t('common.errorOccurred'));
 }
 

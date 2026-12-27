@@ -110,7 +110,8 @@ async def test_a_listing_that_is_refused_removes_nothing(harness, gitlab, db) ->
     gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues", 403)
     gitlab.fail("POST", r"^/api/graphql$", 403)
     gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues/\d+$", 403)
-    await harness.sync()
+    connector = await harness.sync_incomplete()       # a refused listing is reported, not read as empty
+    assert any("cannot read the issues" in p for p in connector.sync_problems)
     assert web_issue_ids(1, 2) <= set(db.by_type("TICKET"))
 
 

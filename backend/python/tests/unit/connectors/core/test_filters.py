@@ -369,7 +369,7 @@ class TestFilterField:
         )
         assert ff.to_schema_dict()["fallbackOperator"] == "last_30_days"
 
-    def test_to_schema_dict_omits_fallback_operator_when_unset(self) -> None:
+    def test_to_schema_dict_omits_fallback_operator_mode(self) -> None:
         ff = FilterField(name="modified", display_name="Modified", filter_type=FilterType.DATETIME)
         assert "fallbackOperator" not in ff.to_schema_dict()
 

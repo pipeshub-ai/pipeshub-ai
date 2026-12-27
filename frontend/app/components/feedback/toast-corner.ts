@@ -5,6 +5,9 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 /** Every toast sits this far from the screen's bottom and right edges (or the device's safe area, if larger). */
 export const TOAST_EDGE = 'var(--space-4)';
 
+/** 144px, for a notice nobody asked for: past the chat composer, a panel's footer and, on a phone, the header's buttons. */
+export const TOAST_CLEAR_EDGE = 'calc(var(--space-9) * 2 + var(--space-4))';
+
 /** What sits under a toast in the corner: the cards' measured heights, and a --space-3 gap above each. */
 export interface CornerStack {
   px: number;

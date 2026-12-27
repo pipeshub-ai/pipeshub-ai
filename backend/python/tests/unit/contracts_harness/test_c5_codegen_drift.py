@@ -1,7 +1,7 @@
 """C5: regenerating every target from every contract root produces no diff.
 
-Python: one package per group (harness core, the PipesHub extension, the control plane). TypeScript: the
-Node agent-harness and control-plane trees and the frontend's two trees. ``PXH_REQUIRE_NODE=1`` (CI) turns
+Python: one package per group (harness core, the PipesHub extension, the control plane, dashboards). TypeScript: the
+Node agent-harness, control-plane and dashboards trees and the frontend's two trees. ``PXH_REQUIRE_NODE=1`` (CI) turns
 a skipped TypeScript half into a failure, so the half that needs Node cannot silently stop running.
 An edition's schema overlay, when present, generates beneath each group's own directory, so the same comparison
 covers it; absent, it generates nothing (``test_c5_overlay_roots``).
@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from .support import NODE_APP, REPO, generator, node_available
+from .support import CODEGEN_TIMEOUT_S, NODE_APP, REPO, generator, node_available
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -53,9 +53,10 @@ def _skip_or_fail(reason: str) -> None:
 
 
 @pytest.mark.skipif(importlib.util.find_spec("datamodel_code_generator") is None, reason="datamodel-code-generator not installed")
+@pytest.mark.timeout(CODEGEN_TIMEOUT_S)
 def test_python_models_are_up_to_date(tmp_path: Path) -> None:
     GENERATE.main(["--skip-ts", "--skip-vectors", "--into", str(tmp_path)])
-    assert len(GENERATE.GROUPS) == 3
+    assert len(GENERATE.GROUPS) == 4
     for group in GENERATE.GROUPS:
         _assert_same(REPO / group.python_out, tmp_path / group.python_out)
 
@@ -71,6 +72,7 @@ _REVERSED_WALK = (
 
 
 @pytest.mark.skipif(importlib.util.find_spec("datamodel_code_generator") is None, reason="datamodel-code-generator not installed")
+@pytest.mark.timeout(CODEGEN_TIMEOUT_S)
 def test_python_models_do_not_depend_on_the_order_the_file_system_lists_schemas(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -96,7 +98,7 @@ def test_typescript_targets_are_up_to_date(tmp_path: Path) -> None:
         _skip_or_fail(reason)
     GENERATE.main(["--skip-python", "--skip-vectors", "--into", str(tmp_path)])
     outs = [target.out for target in GENERATE.TS_TARGETS]
-    assert {o.split("/", 1)[0] for o in outs} == {"backend", "frontend"} and len(outs) == 4
+    assert {o.split("/", 1)[0] for o in outs} == {"backend", "frontend"} and len(outs) == 5
     for out in outs:
         _assert_same(REPO / out, tmp_path / out)
 
@@ -106,6 +108,26 @@ def test_qa11_6_the_token_vector_modules_are_up_to_date(tmp_path: Path) -> None:
     GENERATE.main(["--skip-python", "--skip-ts", "--into", str(tmp_path)])
     for out in (GENERATE.VECTORS_PY_OUT, GENERATE.VECTORS_TS_OUT, GENERATE.VECTORS_NODE_OUT):
         _assert_same(REPO / out, tmp_path / out)
+
+
+def test_the_installers_gvisor_release_floor_is_up_to_date(tmp_path: Path) -> None:
+    """GVREL: install.sh's minimum gVisor release and known-bad ranges are the policy data's, not a copy kept by hand."""
+    GENERATE.main(["--skip-python", "--skip-ts", "--skip-vectors", "--into", str(tmp_path)])
+    fresh = (tmp_path / GENERATE.INSTALLER_OUT).read_text(encoding="utf-8")
+    assert (REPO / GENERATE.INSTALLER_OUT).read_text(encoding="utf-8") == fresh, "run contracts/harness/generate.sh"
+    assert "\nGVISOR_MIN_RELEASE=20261130.0\nGVISOR_KNOWN_BAD=(20261019.0-20261123.2)\n" in fresh
+
+
+def test_the_installer_block_follows_the_policy_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A changed floor changes the installer's block, and only it."""
+    block = GENERATE._installer_gvisor_block()
+    monkeypatch.setattr(GENERATE, "_installer_gvisor_block", lambda: block.replace("20261130.0", "20990101.0"))
+    GENERATE.main(["--skip-python", "--skip-ts", "--skip-vectors", "--into", str(tmp_path)])
+    old = (REPO / GENERATE.INSTALLER_OUT).read_text(encoding="utf-8").splitlines()
+    new = (tmp_path / GENERATE.INSTALLER_OUT).read_text(encoding="utf-8").splitlines()
+    assert [(a, b) for a, b in zip(old, new, strict=True) if a != b] == [
+        (line, line.replace("20261130.0", "20990101.0")) for line in old if line.startswith("GVISOR_MIN_RELEASE=")
+    ]
 
 
 def test_frontend_targets_import_only_the_zod_3_api() -> None:

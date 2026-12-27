@@ -19,6 +19,8 @@ import type {
   UserAccessRosterPerson,
   UserAccessRosterStatus,
 } from '../../types';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { Fold } from '@/app/components/ui/fold';
 
 const STATUS_COLOR: Record<UserAccessRosterStatus, React.ComponentProps<typeof Badge>['color']> = {
   connected: 'jade',
@@ -44,7 +46,8 @@ const personKey = (p: UserAccessRosterPerson) => p.userId ?? p.sourceUserId ?? p
 /**
  * Admin view of a team connector in per-user mode: the admin's own connection, how many people
  * connected, and one search box that opens a paged list of people to invite, remind or remove,
- * with "Invite everyone" at its top. Renders nothing in workspace mode (the roster answers 404).
+ * with "Invite everyone" at its top. Mount it only for such a connector (`isPerUserAccess`): for any other the roster
+ * answers 404, and this renders nothing.
  */
 export function ConnectedUsers({
   connectorId,
@@ -318,7 +321,7 @@ export function ConnectedUsers({
                 <MaterialIcon name="person_search" size={16} color="var(--slate-11)" />
               </TextField.Slot>
             </TextField.Root>
-            {open ? (
+            <Fold open={open}>
               <Box
                 id={listId}
                 mt="1"
@@ -351,9 +354,7 @@ export function ConnectedUsers({
                 ) : null}
                 <Box ref={listRef} onScroll={onScroll} style={{ maxHeight: 320, overflowY: 'auto' }}>
                   {people.isLoading && people.items.length === 0 ? (
-                    <Flex justify="center" p="3">
-                      <Spinner size={16} />
-                    </Flex>
+                    <ListSkeleton variant="two-line" count={4} style={{ padding: 'var(--space-2) 0' }} />
                   ) : people.items.length === 0 ? (
                     <Text as="p" size="2" color="gray" style={{ padding: 'var(--space-3)' }}>
                       {search.trim()
@@ -370,7 +371,7 @@ export function ConnectedUsers({
                   ) : null}
                 </Box>
               </Box>
-            ) : null}
+            </Fold>
           </Box>
         </Flex>
         <ConfirmationDialog

@@ -56,6 +56,10 @@ INVENTORY: tuple[Capability, ...] = (
     # durable run (Node keeps those turns on today's loop); the kernel's interaction resumes durable approvals.
     _hook("resume_parked_call", "build_hooks (inert: a durable run carries no toolApproval)"),
     _hook("result_accumulation"),
+    Capability(
+        "provider_failures", "hook", "not_ported",
+        reason="the admins' notice for a failing model provider counts failures on today's loop only",
+    ),
     _hook("seed_visible_tools_from_history"),
     # Main #3841 and #4401: the code-graph toolset's unlock, the visible-tool list the prompt reads, and the run's
     # selected nodes named in the prompt, all registered in build_hooks.
@@ -119,7 +123,11 @@ INVENTORY: tuple[Capability, ...] = (
     _hook("tool_preloading", "build_hooks: register_tool_preloading"),
     _hook("skill_preloading", "build_hooks: register_skill_preloading"),
     _hook("period_summary_hint", "PipesHubTurnShaper._open: period_summary_section (main #4296)"),
-    _hook("warn_before_deadline", "build_hooks: install_turn_guards"),
+    Capability(
+        "warn_before_deadline", "hook", "different",
+        reason="the durable kernel says how many rounds are left (kernel/durable/wrap.py); build_hooks installs no "
+        "deadline warning, which told the model to stop calling tools two turns early",
+    ),
     _hook("default_truncation_recovery", "build_hooks: install_turn_guards"),
     _hook("CODING_SANDBOX_PATH_PATTERN", "build_hooks: register_coding_sandbox_hooks (agent-code runs, P5.11)"),
     Capability(

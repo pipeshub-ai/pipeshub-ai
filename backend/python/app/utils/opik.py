@@ -11,6 +11,7 @@ import logging
 from typing import Any
 
 from app.agent_loop_lib.transport.opik_tracing import is_opik_configured
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ def _build_tracer() -> Any | None:  # noqa: ANN401
 
         tracer = TextFreeOpikTracer()
     except Exception as e:
-        logger.warning("Failed to initialize Opik tracer: %s", e)
+        logger.warning("Failed to initialize Opik tracer: %s", error_text(e))
         return None
     logger.info("Opik tracer initialized")
     return tracer

@@ -6,7 +6,8 @@
  */
 import { expect } from 'chai';
 import { InMemoryScheduleStore } from '../../../src/modules/agent-harness/adapters/in-memory-schedules';
-import { ScheduleFirer, type ScheduleFirerOptions } from '../../../src/modules/agent-harness/application/schedule-firer';
+import { firingRoot, ScheduleFirer, type ScheduleFirerOptions } from '../../../src/modules/agent-harness/application/schedule-firer';
+import { getRootId } from '../../../src/libs/context/request-context';
 import type { AgentSchedule } from '../../../src/modules/agent-harness/domain/schedules';
 import type { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import {
@@ -75,6 +76,21 @@ describe('schedule firer faults: a tick', () => {
     // The watch phase ran after it: the ended run was told.
     expect(w.notifier.ends.map((notice) => notice.status)).to.deep.equal(['completed']);
     w.store.dueCron = dueCron;
+  });
+
+  it('a firing runs under a root made from its own id, so a retry of it keeps the same id', async () => {
+    const w = world();
+    const roots: (string | undefined)[] = [];
+    const enabled = w.setting.enabled.bind(w.setting);
+    w.setting.enabled = async (...args: Parameters<typeof enabled>) => {
+      roots.push(getRootId());
+      return enabled(...args);
+    };
+    const schedule = await w.due();
+    await w.firer.tick();
+    const [firing] = await w.store.firings(ORG, schedule.id, 1);
+    expect(roots).to.deep.equal([firingRoot(firing!.id)]);
+    expect(firingRoot(firing!.id)).to.match(/^sys-schedule-/);
   });
 
   it('a scheduled-runs setting that cannot be read refuses the firing scheduled_runs_disabled', async () => {

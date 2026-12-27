@@ -18,6 +18,7 @@ from app.connectors.core.registry.code_repo_entries import (
     code_include_for,
     code_pin_for,
     entries_awaiting_lookup,
+    entries_nested,
     entry_problems,
     parse_include_entry,
     parse_pin_entry,
@@ -329,3 +330,100 @@ def test_a_nested_file_with_no_dot_is_among_the_probes() -> None:
     assert not excludes_every_probe(["*.*"])  # lib/Makefile and the root's Makefile stay
     assert not excludes_every_probe(["**/", "/*.*"])  # the root's Makefile stays
     assert excludes_every_probe(["*.*", "**/*"])
+
+
+CATCH_ALL_LISTS = [
+    ["*"], ["**/**"], ["/**/*"], ["?*"], ["**/", "/*.*", "/[!.]*"], ["**/", "/*.*", "/?*"], ["*.*", "**/*", "/*"], ["/*", "*/"], ["**"],
+]
+LEGITIMATE_LISTS = [
+    ["*.py", "*.md", "*.y*ml", "Makefile"],      # index a TypeScript codebase
+    ["*.py", "docs/", ".github/", "Makefile"],
+    ["**/*.py", "*.md", "*.yml", "Makefile"],
+    ["/*.*", "src/", "docs/", "a/", "lib/", ".github/"],
+]
+
+
+@pytest.mark.parametrize("entries", CATCH_ALL_LISTS)
+def test_every_catch_all_list_is_refused(entries: list[str]) -> None:
+    assert _problems(entries, [])
+
+
+@pytest.mark.parametrize("entries", LEGITIMATE_LISTS)
+def test_a_list_that_names_real_extensions_is_accepted(entries: list[str]) -> None:
+    assert _problems(entries, []) == []
+
+
+def test_the_exemption_holds_a_save_only_to_what_it_adds() -> None:
+    # stored `["**/", "/*.*", "/[!.]*"]` kept nothing before: adding `docs/` to it does not make the save the cause
+    assert _problems(["**/", "/*.*", "/[!.]*", "docs/"], ["**/", "/*.*", "/[!.]*"]) == []
+
+
+def test_a_stored_legacy_entry_counts_on_the_stored_side_as_well() -> None:
+    # `**.*` (the grammar refuses it now, the sync applies it) keeps files with no dot: the stored list kept something, and the addition empties it
+    assert _problems(["**.*", "/[!.]*"], ["**.*"])
+    # and the stored list that already left everything out, legacy entry included, is not held against a save that adds `docs/`
+    assert _problems(["**.*", "/[!.]*", "docs/"], ["**.*", "/[!.]*"]) == []
+
+
+def test_the_nested_dot_less_file_is_a_probe_of_its_own() -> None:
+    from app.connectors.core.registry.code_indexing_flags import excludes_every_probe
+
+    assert not excludes_every_probe(["*.*", "/Makefile"])      # only lib/Makefile stays: the dotted files and the root's Makefile go
+
+
+def test_a_list_that_leaves_only_a_root_file_with_an_unknown_extension_is_accepted() -> None:
+    assert _problems(["*.py", "Makefile", "*/", "*.md"], []) == []      # only q.zz9 stays
+
+
+def test_a_list_that_leaves_only_a_nested_file_with_an_unknown_extension_is_accepted() -> None:
+    assert _problems(["*.py", "*.md", "*.y*ml", "Makefile", "/*.*"], []) == []      # only zz9/q.zz9 stays
+
+
+class TestNestedProjectPaths:
+    """A GitLab project lives in groups and subgroups: its entries name the whole path (``group/sub/project``)."""
+
+    def test_a_subgroup_project_is_read_with_its_group_path_as_owner(self) -> None:
+        pin = parse_pin_entry("grp/sub.team/proj#12@v1", nested=True)
+        assert (pin.owner, pin.name, pin.repo_id, pin.full_name) == ("grp/sub.team", "proj", 12, "grp/sub.team/proj")
+        include = parse_include_entry("grp/a/b/proj:src/", nested=True)
+        assert (include.owner, include.name, include.spec) == ("grp/a/b", "proj", "src/")
+        assert canonical_pin(pin) == "grp/sub.team/proj#12@v1"
+
+    @pytest.mark.parametrize("text", ["grp/sub/proj@v1", "a/b/c:src/"])
+    def test_github_stays_two_segments(self, text: str) -> None:
+        parser = parse_pin_entry if "@" in text else parse_include_entry
+        with pytest.raises(EntryError):
+            parser(text)
+
+    @pytest.mark.parametrize("text", ["grp//proj@v1", "grp/-sub/proj@v1", "/proj@v1", "proj@v1"])
+    def test_malformed_nested_paths_are_refused(self, text: str) -> None:
+        with pytest.raises(EntryError):
+            parse_pin_entry(text, nested=True)
+
+    def test_a_save_judges_nested_entries_only_for_a_connector_that_has_them(self) -> None:
+        values = {"pinned_revisions": {"operator": "in", "value": ["grp/sub/proj@v1"]}}
+        assert entry_problems(values, None, nested=True) == []
+        assert "expected `owner/repo`" in entry_problems(values)[0]
+        assert entries_nested("GitLab") and entries_nested("GitLab Personal")
+        assert not entries_nested("GitHub Teams")
+
+    def test_a_nested_entry_pins_its_project_by_id_and_by_name(self) -> None:
+        filters = FilterCollection.model_validate({"filters": [{
+            "key": SyncFilterKey.PINNED_REVISIONS.value, "type": "list", "operator": "in", "value": ["grp/sub/proj#12@v1"],
+        }]})
+        assert code_pin_for(filters, 12, "grp/renamed/proj", nested=True).revision == "v1"  # a rename keeps the pin
+        assert code_pin_for(filters, 13, "grp/sub/proj", nested=True) is None  # a new project with the old name does not inherit it
+        assert code_pin_for(filters, 12, "grp/sub/proj") is None  # not read by a connector without nested paths
+
+    def test_the_gitlab_fields_name_projects_and_their_examples_hold_up(self) -> None:
+        import re
+
+        from app.modules.parsers.code_parser.path_policy import PathPolicy
+
+        pin, include = pinned_revisions_filter_field(nested=True), include_paths_filter_field(nested=True)
+        assert "group/project@v1.2.0" in pin.description and "repository" not in pin.description
+        assert "Projects without an entry are synced in full" in include.description
+        for spec in re.findall(r"`group/project:([^`]+)`", include.description):
+            assert PathPolicy(include_specs=(spec,)).keeps_file(spec.replace("*", "x").rstrip("/") + "/main.cc"), spec
+        assert pinned_revisions_filter_field().description == pinned_revisions_filter_field(nested=False).description
+        assert "`owner/repo@v1.2.0`" in pinned_revisions_filter_field().description

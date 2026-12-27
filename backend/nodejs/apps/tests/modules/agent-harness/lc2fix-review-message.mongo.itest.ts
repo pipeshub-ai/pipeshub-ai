@@ -166,6 +166,12 @@ describe('LC2FIX: /review never writes the workspace into the message store, on 
     const db = mongoose.connection.db!;
     expect(await typedReviewMessages(db)).to.equal(1);
     expect(await typedReviewMessages(db)).to.equal(0);
+    // The fixed question is a new version of its row: its content revision moved once, the other row's not at all.
+    const revs = await db
+      .collection('chatSessionMessages')
+      .find({ sessionId: new mongoose.Types.ObjectId(first.sessionId), 'command.typed': { $exists: true } }, { projection: { content: 1, contentRev: 1 } })
+      .toArray();
+    expect(Object.fromEntries(revs.map((r) => [String(r['content']), r['contentRev'] ?? 0]))).to.deep.equal({ '/review': 1, 'Summarize the notes.': 0 });
     expect(await stored(first.sessionId)).not.to.contain('QZXV');
     expect(((await sessionMessages(first.sessionId)) as IMessage[]).map((m) => m.content)).to.include.members(['/review', 'Summarize the notes.']);
   });

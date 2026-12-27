@@ -1,7 +1,10 @@
 import { config } from "dotenv";
+// Before anything that loads .env: it reads what Node started with.
+import { assertNativeProxySupport } from '../../../libs/http/proxy-agent';
 import { applyStoreUmbrella } from "../../../libs/config/storeUmbrella";
 import { checkStartup } from '../../../edition';
 config({ quiet: true }); // Load environment variables first
+assertNativeProxySupport();
 applyStoreUmbrella(); // PIPESHUB_STORE=postgres fills in the per-store settings
 checkStartup();
 
@@ -25,7 +28,6 @@ import {
 import { ConfigService } from "../../../modules/tokens_manager/services/cm.service";
 import { slackJwtGenerator } from "../../../libs/utils/createJwt";
 import { markdownToSlackMrkdwn } from "./utils/md_to_mrkdwn";
-import { slackLink } from "./utils/slack-escape";
 import { createSlackAGUIEventHandler, type SlackHandOff } from "./utils/agui-stream";
 import { handOffText } from "./utils/hand-off";
 import {
@@ -54,6 +56,7 @@ import { resolveSlackActor, type SlackActor } from "./identity/actor";
 import { dropPreOrgSlackUserLinkIndex } from "../../../libs/repositories/slack-user-link/mongo";
 import { asBotOrg, slackBotEdition } from "./edition";
 import { SLACK_REFUSAL_TEXT } from "./caller-identity";
+import { injectRequestHeaders } from '../../../libs/context/request-context';
 
 import {
   type ConversationData,
@@ -110,6 +113,7 @@ import {
   formatUntrustedThreadContextQuery,
   removeContinuousDuplicateMarkdownLinks,
   resolveSlackArtifactLink,
+  slackArtifactLink,
   getFrontendBaseUrl,
 } from "./helpers";
 
@@ -124,7 +128,7 @@ interface TypedSlackContext {
 
 /** Mid-stream: hide normalized record citation links (final message rewrites them). */
 const INLINE_RECORD_CITATION_LINK_PATTERN =
-  /\[(\d+)\]\(([^)]*?\/record\/[^)]*?)\)/g;
+  /\[(\d+)\]\((?=([^)]*?\/record\/))\2[^)]*\)/g;
 
 async function buildThreadContextualQuery(
   query: string,
@@ -588,13 +592,13 @@ async function processSlackMessage(
         ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
       },
       {
-        headers: {
+        headers: injectRequestHeaders({
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
           Accept: "text/event-stream",
           // Gates Python has_ui_client so CUSTOM ask_user_question SSE is emitted.
           "client-name": "slack",
-        },
+        }),
         responseType: "stream",
         timeout: BACKEND_STREAM_TIMEOUT_MS,
       },
@@ -894,7 +898,7 @@ async function processSlackMessage(
       }
       postedArtifactKeys.add(dedupeKey);
       postedArtifactKeys.add(link);
-      const text = `*Artifact:* ${slackLink(link, fileName)}`;
+      const text = `*Artifact:* ${slackArtifactLink(link, fileName)}`;
       queuedStreamAppend = queuedStreamAppend
         .then(async () => {
           await typedClient.chat.postMessage({

@@ -7,9 +7,11 @@
 
 import React, { forwardRef } from 'react';
 import dynamic from 'next/dynamic';
+import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import type { ComponentType, ForwardRefExoticComponent, ReactNode, RefAttributes, RefObject } from 'react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { ShareAdapter, SharedMember } from '@/app/components/share/types';
 import { StreamError } from '@/lib/api/stream-errors';
 import { useChatStore } from './store';
@@ -466,6 +468,17 @@ export interface ComposerSendExtension {
   afterAppend(): void;
 }
 
+/** What the project workspace's own composer gets besides the box; it starts a new chat in the project. */
+export interface ProjectComposerExtension {
+  /** Rendered above the project workspace's composer. */
+  accessories: ReactNode;
+  /**
+   * Fields the question carries to the chat page with its text (`PendingChatContext.extra`), next to what the composer's
+   * send carried; `send.handoffCustom` reads them back there. `undefined` adds none.
+   */
+  sendExtra(): ComposerSendExtra | undefined;
+}
+
 export interface ComposerInputOptions {
   composerRef: RefObject<ComposerInputHandle | null>;
   message: string;
@@ -685,6 +698,8 @@ export interface ChatResponseExtension {
 export interface ChatRowOptions {
   conversation: Conversation;
   agentId?: string;
+  /** Set in a project's list: a chat closed by its row's action goes back to that project. */
+  projectId?: string;
   ownerMenu: ReactNode;
   isHovered: boolean;
   /** The row's chat is the one open in the page. */
@@ -716,13 +731,20 @@ export interface QueueListExtension {
   rowTags(item: QueuedSend, opts: { paired: boolean; files: ReactNode }): ReactNode;
 }
 
+/** The project whose sidebar offers to start a chat with others. */
+export interface SharedChatsStartProject {
+  projectId: string;
+  /** Opens a new chat in the project, as the sidebar's own "New chat" does. */
+  openNewChat(): void;
+}
+
 /** How the rail's Shared chats section offers to start a chat with others. */
 export interface SharedChatsStart {
   /** The heading's +. */
   onAdd(): void;
   /** The +'s accessible name. */
   addLabel: string;
-  /** The line the section shows while it has no chat. */
+  /** The short line the section shows while it has no chat, as Your chats has its own. */
   emptyText: string;
 }
 
@@ -734,8 +756,12 @@ export interface ChatSlots {
    * sets that have no rail effects leave it out.
    */
   useRailEffects?(): void;
-  /** Unset or `null`: Shared chats shows only while it has a chat, with no +. */
-  useSharedChatsStart?(): SharedChatsStart | null;
+  /**
+   * Unset or `null`: Shared chats shows only while it has a chat, with no +. Set: it stays while empty, with its + and
+   * `emptyText`. In a project's sidebar it gets that project, and `openNewChat` opens a new chat in it, where the chat
+   * it starts goes.
+   */
+  useSharedChatsStart?(project?: SharedChatsStartProject): SharedChatsStart | null;
   /**
    * Drawn at the end of a rail list's "More": the mark of the loaded chats it hides. Unset: the rail draws the strongest
    * of their row marks.
@@ -748,6 +774,8 @@ export interface ChatSlots {
   /** Above the composer, for as long as the chat is open. It hosts the queue's sending (`useQueuedSends`). */
   ComposerBanners: ComponentType<{ slotId: string | null; hasMessages: boolean }>;
   useComposerSend(opts: ComposerSendOptions): ComposerSendExtension;
+  /** The project workspace's composer; the default adds nothing to it. */
+  useProjectComposer(projectId: string): ProjectComposerExtension;
   useQueueList(opts: { slotId: string | null; pairedSlotId: string | null }): QueueListExtension;
   useComposerInput(opts: ComposerInputOptions): ComposerInputExtension;
   /** The `@` menu's groups besides Sources; the default adds none, so `@` names sources only. */
@@ -815,15 +843,29 @@ const NO_COMPOSER_SEND: ComposerSendExtension = {
   afterAppend: () => {},
 };
 
+const NO_PROJECT_COMPOSER: ProjectComposerExtension = {
+  accessories: null,
+  sendExtra: () => undefined,
+};
+
 const PLAIN_QUEUE_LIST: QueueListExtension = {
   hint: null,
   rowText: (item) => item.query,
   rowTags: (_item, { files }) => files,
 };
 
-function QueueBanners({ slotId }: { slotId: string | null }) {
+/** Above the box: that the new chat the + on a project's Your chats started is one only its author can see. */
+function DefaultComposerBanners({ slotId }: { slotId: string | null }) {
+  const { t } = useTranslation();
   useQueuedSends(slotId);
-  return null;
+  const onlyMe = useChatStore((s) => s.activeSlotId === null && s.onlyMeChatIn !== null && s.onlyMeChatIn === s.activeProjectId);
+  if (!onlyMe) return null;
+  return (
+    <Flex align="center" gap="1" style={{ paddingBottom: 'var(--space-2)' }}>
+      <MaterialIcon name="lock" size={14} color="var(--slate-11)" />
+      <Text size="1" color="gray">{t('chat.projects.newOnlyYouChat')}</Text>
+    </Flex>
+  );
 }
 
 const PLAIN_COMPOSER_INPUT: ComposerInputExtension = {
@@ -943,8 +985,9 @@ export const defaultChatSlots: ChatSlots = {
   useConversationShareAdapter: useLegacyShareAdapter,
   useChatHeader: () => NO_HEADER,
   useEmptyState: () => null,
-  ComposerBanners: QueueBanners,
+  ComposerBanners: DefaultComposerBanners,
   useComposerSend: () => NO_COMPOSER_SEND,
+  useProjectComposer: () => NO_PROJECT_COMPOSER,
   useQueueList: () => PLAIN_QUEUE_LIST,
   useComposerInput: () => PLAIN_COMPOSER_INPUT,
   useMentionGroups: () => NO_MENTION_GROUPS,

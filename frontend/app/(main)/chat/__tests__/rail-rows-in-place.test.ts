@@ -60,6 +60,55 @@ describe('snapshotRailRows / restoreRailRows', () => {
   });
 });
 
+describe("a project's rail", () => {
+  const list = (...rows: Conversation[]) => ({ rows, page: 1, totalPages: 1 });
+  const rail = (projectId = 'p1') => ({
+    projectId,
+    userId: 'u1',
+    loadedAt: 0,
+    versions: '0:0',
+    lists: { shared: list(row('s1', 3000), row('s2', 2000)), own: list(row('o1', 500), row('o2', 400)) },
+  });
+  const listed = () => {
+    const { shared, own } = useChatStore.getState().projectRail!.lists;
+    return { shared: ids(shared.rows), own: ids(own.rows) };
+  };
+  beforeEach(() => useChatStore.getState().setProjectRail(rail()));
+
+  it('takes a new title, a new message and a removal in the section the chat is in, as the main rail does', () => {
+    const store = useChatStore.getState();
+    store.renameConversation('s2', 'Renamed');
+    expect(useChatStore.getState().projectRail!.lists.shared.rows[1].title).toBe('Renamed');
+
+    store.moveConversationToTop('s2', {});
+    expect(listed().shared).toEqual(['s2', 's1']);
+    expect(useChatStore.getState().projectRail!.lists.shared.rows[0].lastActivityAt).toBeGreaterThan(3000);
+
+    store.removeConversation('o1');
+    expect(listed()).toEqual({ shared: ['s2', 's1'], own: ['o2'] });
+  });
+
+  it('gets a removed row back in its section, at its place, once', () => {
+    const snapshot = useChatStore.getState().snapshotRailRows('s1');
+    useChatStore.getState().removeConversation('s1');
+    expect(listed().shared).toEqual(['s2']);
+
+    useChatStore.getState().restoreRailRows(snapshot);
+    useChatStore.getState().restoreRailRows(snapshot);
+
+    expect(listed()).toEqual({ shared: ['s1', 's2'], own: ['o1', 'o2'] });
+  });
+
+  it("is not given another project's row back", () => {
+    const snapshot = useChatStore.getState().snapshotRailRows('s1');
+    useChatStore.getState().setProjectRail({ ...rail('p2'), lists: { shared: list(), own: list() } });
+
+    useChatStore.getState().restoreRailRows(snapshot);
+
+    expect(listed().shared).toEqual([]);
+  });
+});
+
 describe('insertConversationRow', () => {
   it('lists a row after the pinned ones, newest activity first, as the server does', () => {
     useChatStore.setState({

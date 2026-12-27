@@ -32,6 +32,7 @@ from app.services.messaging.kafka.config.kafka_config import (
 )
 from app.services.messaging.messaging_factory import lane_topics_for
 from app.services.messaging.utils import MessagingUtils
+from app.services.redis.config import RedisConnectionConfig
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -125,6 +126,29 @@ class TestBuildRedisStreamsConfig:
         assert result.client_id == "my-client"
         assert result.group_id == "my-group"
         assert result.topics == ["topic-a", "topic-b"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tls", [True, False], ids=["tls-on", "tls-off"])
+    @patch("app.services.messaging.utils.get_message_broker_type",
+           return_value=MessageBrokerType.REDIS)
+    async def test_stored_tls_flag_reaches_the_connection(self, _mock_broker, tls, monkeypatch):
+        """The stored flag alone decides here: REDIS_TLS_ENABLED is not set."""
+        monkeypatch.delenv("REDIS_TLS_ENABLED", raising=False)
+        stored = RedisConfig(host="redis-host", port=6380, password="secret", tls=tls)
+        container = _make_app_container(redis_config=stored)
+
+        configs = [
+            await MessagingUtils.create_consumer_config(container, "c", "g", ["t"]),
+            await MessagingUtils.create_producer_config(container),
+            await MessagingUtils.create_producer_config_from_service(
+                container.config_service()
+            ),
+        ]
+
+        for config in configs:
+            assert isinstance(config, RedisStreamsConfig)
+            assert config.tls is tls
+            assert RedisConnectionConfig.from_redis_config(config).tls is tls
 
 
 # ===================================================================

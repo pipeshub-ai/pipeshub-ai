@@ -1,0 +1,95 @@
+{
+  "description": "A stored question that may open with a quoted excerpt, and its author's own words, which are all anyone else is given of it. Read by splitQuotedSelection (Node) and split_quoted_selection (Python).",
+  "cases": [
+    {
+      "name": "no quote",
+      "text": "What changed in Q3?",
+      "quoted": false,
+      "question": "What changed in Q3?"
+    },
+    {
+      "name": "the header later in the text is not a quote",
+      "text": "See this: Quoted excerpt:\n\"\"\"\nR says revenue grew.\n\"\"\"\n\nWhy?",
+      "quoted": false,
+      "question": "See this: Quoted excerpt:\n\"\"\"\nR says revenue grew.\n\"\"\"\n\nWhy?"
+    },
+    {
+      "name": "a quote and a question",
+      "text": "Quoted excerpt:\n\"\"\"\nR says revenue grew.\n\"\"\"\n\nWhy?",
+      "quoted": true,
+      "question": "Why?"
+    },
+    {
+      "name": "a question of several paragraphs",
+      "text": "Quoted excerpt:\n\"\"\"\nR says revenue grew.\n\"\"\"\n\nWhy?\n\nAnd since when?",
+      "quoted": true,
+      "question": "Why?\n\nAnd since when?"
+    },
+    {
+      "name": "the excerpt holds the closing mark",
+      "text": "Quoted excerpt:\n\"\"\"\ndef plan():\n\"\"\"\nThe board deck\n\"\"\"\n\nreturn \"R says revenue grew\"\n\"\"\"\n\nIs this right?",
+      "quoted": true,
+      "question": "Is this right?"
+    },
+    {
+      "name": "the question types the mark and loses its start",
+      "text": "Quoted excerpt:\n\"\"\"\nR says revenue grew.\n\"\"\"\n\nLike this:\n\"\"\"\n\nwhy?",
+      "quoted": true,
+      "question": "why?"
+    },
+    {
+      "name": "a quote alone",
+      "text": "Quoted excerpt:\n\"\"\"\nR says revenue grew.\n\"\"\"\n\n",
+      "quoted": true,
+      "question": ""
+    },
+    {
+      "name": "a quote alone, trimmed",
+      "text": "Quoted excerpt:\n\"\"\"\nR says revenue grew.\n\"\"\"",
+      "quoted": true,
+      "question": ""
+    },
+    {
+      "name": "a quote alone, ending in a byte order mark and other blanks",
+      "text": "Quoted excerpt:\n\"\"\"\nR says revenue grew.\n\"\"\"\n\n\ufeff\u00a0\u2028\u3000",
+      "quoted": true,
+      "question": ""
+    },
+    {
+      "name": "a control character that is not a blank is a question",
+      "text": "Quoted excerpt:\n\"\"\"\nR says revenue grew.\n\"\"\"\n\n\u0085",
+      "quoted": true,
+      "question": "\u0085"
+    },
+    {
+      "name": "the excerpt holds the mark and nothing follows, trimmed",
+      "text": "Quoted excerpt:\n\"\"\"\ndef plan():\n\"\"\"\nThe board deck\n\"\"\"\n\nreturn \"R says revenue grew\"\n\"\"\"",
+      "quoted": true,
+      "question": ""
+    },
+    {
+      "name": "the question ends with the mark",
+      "text": "Quoted excerpt:\n\"\"\"\nR says revenue grew.\n\"\"\"\n\nLike this:\n\"\"\"",
+      "quoted": true,
+      "question": ""
+    },
+    {
+      "name": "a quote that never closes",
+      "text": "Quoted excerpt:\n\"\"\"\nR says revenue grew.",
+      "quoted": true,
+      "question": ""
+    },
+    {
+      "name": "the header alone",
+      "text": "Quoted excerpt:\n\"\"\"\n",
+      "quoted": true,
+      "question": ""
+    },
+    {
+      "name": "empty",
+      "text": "",
+      "quoted": false,
+      "question": ""
+    }
+  ]
+}

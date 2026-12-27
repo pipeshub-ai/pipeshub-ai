@@ -44,7 +44,8 @@ class _LoopThread:
 
 
 class _FakeArango:
-    """Answers /_api/version at once and holds each cursor request until released."""
+    """Answers the database's /_api/version at once (the client asks its own database, not _system) and holds each cursor
+    request until released."""
 
     def __init__(self) -> None:
         self.query_arrived = threading.Event()
@@ -62,7 +63,7 @@ class _FakeArango:
 
     async def _start(self) -> int:
         app = web.Application()
-        app.router.add_get("/_api/version", self._version)
+        app.router.add_get("/_db/test_db/_api/version", self._version)
         app.router.add_post("/_db/test_db/_api/cursor", self._cursor)
         self.runner = web.AppRunner(app)
         await self.runner.setup()

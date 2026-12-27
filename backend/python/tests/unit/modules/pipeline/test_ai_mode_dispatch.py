@@ -11,7 +11,11 @@ import pytest
 from app.config.constants.arangodb import ProgressStatus
 from app.modules.pipeline import ai_mode
 from app.modules.pipeline.ai_mode import CLASSIFY, NER
-from app.modules.pipeline.coordinator import Coordinator
+from app.modules.pipeline.coordinator import (
+    Coordinator,
+    FollowerRedrive,
+    Representative,
+)
 from app.modules.pipeline.models import (
     HeadlineField,
     Priority,
@@ -203,3 +207,53 @@ async def test_ingress_hand_off_survives_an_unreadable_mode() -> None:
     await ingress.on_indexed(_ingress_record(images=True, tables=True), trigger="newRecord")
     coordinator.on_external_done.assert_awaited_once()
     assert "reason" not in coordinator.on_external_done.await_args.kwargs
+
+
+@pytest.mark.parametrize(
+    ("mode", "text_chars", "outcome", "status", "reason"),
+    [
+        ("cloud", 10, FollowerRedrive.CLAIMED, ProgressStatus.QUEUED, None),
+        ("cloud", 0, FollowerRedrive.SKIPPED, ProgressStatus.SKIPPED, NOT_APPLICABLE),
+        ("cpu", 10, FollowerRedrive.SKIPPED, ProgressStatus.SKIPPED, (CLASSIFY,)),
+    ],
+)
+async def test_a_stage_run_again_for_copies_waits_for_the_orgs_mode(
+    mode: str, text_chars: int, outcome: FollowerRedrive, status: ProgressStatus, reason: str | tuple[str, ...] | None
+) -> None:
+    """The gate's policy is read asynchronously; a skip names the mode, so a later re-run of skipped steps finds it."""
+    world = _World(mode)
+    job = StageJob.for_view(
+        _view(text_chars=text_chars), stage="embed", stage_version=1, priority=Priority.BULK, trigger="t", force=False
+    )
+    world.states.put(StageState.from_job(job, ProgressStatus.COMPLETED, world.clock()))
+    assert await world.coordinator.redrive_for_followers(
+        VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1"), org_id=ORG
+    ) is outcome
+    state = world.state("classify")
+    assert state is not None and state.status is status
+    assert (parse_ai_mode_reason(state.reason) if isinstance(reason, tuple) else state.reason) == reason
+
+
+@pytest.mark.parametrize("seen", [None, ProgressStatus.NOT_STARTED])
+async def test_a_skip_another_dispatch_wrote_first_is_not_reported_as_this_calls(seen: ProgressStatus | None) -> None:
+    """The dispatch's own skip names no copies to settle, so the caller must keep the copies' next visit."""
+    world = _World("cpu")
+    job = StageJob.for_view(_view(), stage="embed", stage_version=1, priority=Priority.BULK, trigger="t", force=False)
+    world.states.put(StageState.from_job(job, ProgressStatus.COMPLETED, world.clock()))
+    classify = StageJob.for_view(_view(), stage="classify", stage_version=1, priority=Priority.BULK, trigger="t", force=False)
+    if seen is not None:
+        world.states.put(StageState.from_job(classify, seen, world.clock()))
+    read = world.states.get_many
+
+    async def read_then_dispatched(vrid: str, rev: str) -> dict[str, StageState]:
+        found = {key: state.model_copy() for key, state in (await read(vrid, rev)).items()}
+        world.states.put(StageState.from_job(classify, ProgressStatus.SKIPPED, world.clock()))
+        return found
+
+    world.states.get_many = read_then_dispatched  # type: ignore[method-assign]
+    outcome = await world.coordinator.redrive_for_followers(
+        VRID, REV, "classify", Representative(record_id="copy-1", connector_id="conn-1"), org_id=ORG
+    )
+    assert outcome is FollowerRedrive.REFUSED
+    state = world.state("classify")
+    assert state is not None and not state.followers_due

@@ -24,6 +24,7 @@ import {
   SessionRoleLeak,
   UowUsageError,
   WriteIsolationRefused,
+  isConnectionLoss,
   isRetryable,
   mapPgError,
 } from './errors';
@@ -31,7 +32,7 @@ import { kyselyOn } from './kysely';
 import { Logger } from '../services/logger.service';
 import { TAG_RE, lintSql } from './lint';
 import { LockKey, lockKeyArgs } from './lock-keys';
-import { metrics } from './metrics';
+import { emitPlatformEvent } from '../platform-events';
 
 export type Isolation = 'read_committed' | 'repeatable_read' | 'serializable';
 export type Pooler =
@@ -43,6 +44,7 @@ export interface PgClient {
     text: string;
     values?: unknown[];
     name?: string;
+    query_timeout?: number;
   }): Promise<{ rows: unknown[]; rowCount: number | null; command?: string }>;
   release(destroy?: boolean | Error): void;
   /** pg's ReadyForQuery status: 'I' idle (no transaction), 'T' in a transaction, 'E' failed transaction. */
@@ -53,6 +55,10 @@ export interface PgClient {
 /** The slice of `pg.Pool` the runtime uses. */
 export interface PgPool {
   connect(): Promise<PgClient>;
+  /** node-postgres' own counts, when the pool has them: open, open and unused, callers waiting. */
+  totalCount?: number;
+  idleCount?: number;
+  waitingCount?: number;
 }
 
 export interface UowOptions {
@@ -117,6 +123,9 @@ const CLASS_TIMEOUTS: Record<string, [number, number]> = {
   // the one-off copy of an existing install: its statements read and write whole tables (a verify counts a million rows), like a job's
   import: [900_000, 5_000],
 };
+// How much longer than the unit's statement budget a query waits for a reply. The server ends a statement at its
+// statement_timeout and answers; no reply by then plus this means the server or the path to it is gone.
+export const REPLY_SLACK_MS = 10_000;
 const MAX_RETRIES = 3;
 const RETRY_BASE_MS = 10;
 const SERVICE_RE = /^[a-z][a-z0-9_]{0,30}$/;
@@ -157,6 +166,46 @@ SELECT pre.r, s.fence, s.ts FROM pre, LATERAL (
          now()::text AS ts,
          ${fence ? `CASE WHEN $9::boolean THEN ${fence}($10::int) END` : 'NULL::int'} AS fence
   WHERE pre.r IS NOT NULL AND pre.org IS NOT NULL) s`;
+}
+
+const lower = (base: number, ...want: Array<number | undefined>): number =>
+  Math.min(base, ...want.filter((w): w is number => w !== undefined));
+
+/**
+ * `c` with a reply bound on every query: no reply within `ms` fails the query ('Query read timeout', a ConnectionLost, so the
+ * connection is destroyed) instead of holding the unit forever on a connection that went silent.
+ *
+ * node-pg rejects a timed-out query but keeps the connection, and a late reply could leave the transaction usable. So once a query
+ * is lost, `lost` holds its error and every later query fails with it unsent: a unit that caught the error never commits there.
+ */
+function withReplyBound(
+  c: PgClient,
+  ms: number,
+): PgClient & { readonly lost: Error | undefined } {
+  // node-pg starts query_timeout when query() is called, so a statement queued behind another of the unit (Promise.all) would be
+  // timed from the queue: send them one after another, in call order as node-pg's own queue does, each timed from when it goes out
+  let last: Promise<unknown> = Promise.resolve();
+  let lost: Error | undefined;
+  return {
+    query: (q) => {
+      const run = last.then(() => {
+        if (lost !== undefined) throw lost;
+        return c.query({ ...q, query_timeout: ms }).catch((e: unknown) => {
+          if (isConnectionLoss(e)) lost ??= e as Error; // node-pg rejects with Error objects
+          throw e;
+        });
+      });
+      last = run.catch(() => undefined);
+      return run;
+    },
+    get lost() {
+      return lost;
+    },
+    release: (d) => c.release(d),
+    getTransactionStatus: c.getTransactionStatus?.bind(c),
+    on: c.on?.bind(c),
+    removeListener: c.removeListener?.bind(c),
+  };
 }
 
 interface Binding {
@@ -353,7 +402,10 @@ export class PgRuntime {
   }
 
   private countMissing(e: unknown): never {
-    if (e instanceof MissingOrgContext) metrics.orgContextMissing.inc();
+    if (e instanceof MissingOrgContext)
+      emitPlatformEvent('db.unit_of_work.refused', {
+        reason: 'org_context_missing',
+      });
     throw e;
   }
 
@@ -403,31 +455,37 @@ export class PgRuntime {
       const run = new Attempt();
       try {
         const out = await this.attempt(pool, b, opts, run, fn);
-        metrics.uow.observe(
-          { service, outcome: 'commit' },
-          secondsSince(started),
-        );
+        emitPlatformEvent('db.unit_of_work.completed', {
+          service,
+          outcome: 'commit',
+          durationSeconds: secondsSince(started),
+        });
         return out;
       } catch (e) {
+        // no reply before the first statement is not retried: the wait may be the pooler's queue, which a retry only lengthens
         const lostEarly =
           (e instanceof ConnectionLost &&
             !e.commitSent &&
+            !(e.noReply && run.statements === 0) &&
             (run.statements === 0 || opts.idempotent === true)) ||
           (e instanceof PoolTimeout && (!write || opts.idempotent === true));
         if (isRetryable(e) && retries < MAX_RETRIES) {
           const code = (e as SerializationFailure | DeadlockDetected)
             .sqlstate as string;
-          metrics.retries.inc({ code });
+          emitPlatformEvent('db.unit_of_work.retried', { cause: code });
           await this.sleep(backoff(retries++));
         } else if (lostEarly && connRetries < 1) {
           connRetries++;
-          metrics.retries.inc({ code: 'connection' });
+          emitPlatformEvent('db.unit_of_work.retried', {
+            cause: 'connection',
+          });
           await this.sleep(backoff(0));
         } else {
-          metrics.uow.observe(
-            { service, outcome: outcomeOf(e) },
-            secondsSince(started),
-          );
+          emitPlatformEvent('db.unit_of_work.completed', {
+            service,
+            outcome: outcomeOf(e),
+            durationSeconds: secondsSince(started),
+          });
           throw e;
         }
       }
@@ -442,13 +500,26 @@ export class PgRuntime {
     fn: (tx: Tx) => Promise<T>,
   ): Promise<T> {
     const waited = process.hrtime.bigint();
-    let client: PgClient;
+    const statementMs = this.statementMs(b, opts);
+    let client: ReturnType<typeof withReplyBound>;
     try {
-      client = await pool.connect();
+      client = withReplyBound(
+        await pool.connect(),
+        statementMs + REPLY_SLACK_MS,
+      );
     } catch (e) {
       throw mapPgError(e);
     }
-    metrics.poolWait.observe({}, secondsSince(waited));
+    emitPlatformEvent('db.connection.acquired', {
+      waitSeconds: secondsSince(waited),
+    });
+    if (pool.totalCount !== undefined) {
+      emitPlatformEvent('db.pool.sampled', {
+        total: pool.totalCount,
+        idle: pool.idleCount ?? 0,
+        waiting: pool.waitingCount ?? 0,
+      });
+    }
     let destroy = false;
     let tx: Tx | undefined;
     let out: T;
@@ -467,14 +538,14 @@ export class PgRuntime {
         });
         const pro = await client.query({
           text: this.prologue(),
-          values: this.prologueValues(b, opts),
+          values: this.prologueValues(b, opts, statementMs),
         });
         const row = pro.rows[0] as { r?: string; ts?: string } | undefined;
         const leaked = row?.r;
         run.startedAt = row?.ts;
         if (leaked !== 'none') {
           destroy = true;
-          metrics.roleLeak.inc();
+          emitPlatformEvent('db.connection.session_role_leaked');
           throw new SessionRoleLeak(String(leaked));
         }
         if (opts.lineage) {
@@ -496,6 +567,7 @@ export class PgRuntime {
       );
       const unit = tx;
       out = await unitStorage.run(unit, () => fn(unit));
+      if (client.lost !== undefined) throw client.lost; // the unit caught it
       if (opts.write) await this.confirmStillOpen(client, run);
       run.commitSent = true;
       const done = await client.query({ text: 'COMMIT' });
@@ -577,18 +649,29 @@ export class PgRuntime {
     return prologueSql(this.cfg.fence?.fn);
   }
 
-  private prologueValues(b: Binding, opts: UowOptions): unknown[] {
-    const service = b.role.slice('pipeshub_'.length);
-    const [stmt, lock] = CLASS_TIMEOUTS[service] ?? [15_000, 2_000];
+  private timeouts(b: Binding): [number, number] {
+    return CLASS_TIMEOUTS[b.role.slice('pipeshub_'.length)] ?? [15_000, 2_000];
+  }
+
+  /** The unit's statement_timeout: its class's, lowered by the caller or the org's limits. */
+  private statementMs(b: Binding, opts: UowOptions): number {
     const lim = b.ctx ? this.cfg.orgLimits?.(b.ctx) : undefined;
-    const lower = (base: number, ...want: Array<number | undefined>): number =>
-      Math.min(base, ...want.filter((w): w is number => w !== undefined));
+    return lower(opts.timeoutMs ?? this.timeouts(b)[0], lim?.timeoutMs);
+  }
+
+  private prologueValues(
+    b: Binding,
+    opts: UowOptions,
+    statementMs: number,
+  ): unknown[] {
+    const lock = this.timeouts(b)[1];
+    const lim = b.ctx ? this.cfg.orgLimits?.(b.ctx) : undefined;
     const values: unknown[] = [
       b.role,
       b.orgId,
       b.requestId,
       b.userId,
-      String(lower(opts.timeoutMs ?? stmt, lim?.timeoutMs)),
+      String(statementMs),
       String(lower(opts.lockTimeoutMs ?? lock, lim?.lockTimeoutMs)),
       opts.customPlan ? 'force_custom_plan' : 'auto',
       opts.workMem ?? null,
@@ -616,10 +699,12 @@ export class PgRuntime {
       return await tx.exec(st);
     } finally {
       const site = /pipeshub:(\S+)/.exec(st.text)?.[1] ?? 'untagged';
-      metrics.query.observe(
-        { service: tx.service, site, class: tx.opts.write ? 'write' : 'read' },
-        secondsSince(t0),
-      );
+      emitPlatformEvent('db.query.completed', {
+        service: tx.service,
+        site,
+        access: tx.opts.write ? 'write' : 'read',
+        durationSeconds: secondsSince(t0),
+      });
     }
   }
 

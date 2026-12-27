@@ -46,6 +46,7 @@ from app.services.llm_gateway.fleet_breaker import (
 )
 from app.services.llm_gateway.fleet_hold import HoldEntry, HoldKeeper
 from app.services.llm_gateway.fleet_redis import get_fleet_redis
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -206,7 +207,7 @@ class PauseJudge:
         try:
             await self._store.finalize(job.budget_key, await self._hold_episode(scope), job.state_key, attempt, gen)
         except PauseStoreUnavailable as exc:
-            self._logger.warning("could not keep the spent pause budget of %s (%s); it keeps the ordinary TTL", job.state_key, exc)
+            self._logger.warning("could not keep the spent pause budget of %s (%s); it keeps the ordinary TTL", job.state_key, error_text(exc))
 
     async def _hold_episode(self, scope: str) -> str:
         """The provider hold in force on the key ``scope`` (``pk:cls``), '' when it is not held or cannot be read."""
@@ -228,7 +229,7 @@ class PauseJudge:
         try:
             return await self._judge(job, result, attempt, fingerprint)
         except (PauseStoreUnavailable, FleetBreakerUnavailable) as exc:
-            self._logger.warning("pause budget of %s not updated: %s", job.state_key, exc)
+            self._logger.warning("pause budget of %s not updated: %s", job.state_key, error_text(exc))
             return None
 
     async def _judge(self, job: StageJob, result: StageResult, attempt: int, fingerprint: str) -> Judgement:
@@ -287,7 +288,7 @@ class PauseJudge:
         try:
             await self._store.set_due(job.budget_key, now + int(delay * 1000))
         except PauseStoreUnavailable as exc:
-            self._logger.warning("the backoff of %s could not be recorded (%s); the requeue delay still applies", job.state_key, exc)
+            self._logger.warning("the backoff of %s could not be recorded (%s); the requeue delay still applies", job.state_key, error_text(exc))
         return delay
 
     async def wait_before_run(self, job: StageJob, prior: PauseState | None) -> float | None:
@@ -340,7 +341,7 @@ class PauseJudge:
             if reset is not ResetResult.NO_EPOCH_LEFT:
                 await self._store.redrive_done(scope, job.state_key)
         except PauseStoreUnavailable as exc:
-            self._logger.warning("the charge count of %s is reset later (%s): it stays owed", job.state_key, exc)
+            self._logger.warning("the charge count of %s is reset later (%s): it stays owed", job.state_key, error_text(exc))
 
     async def _note_hold(
         self, breaker: FleetBreaker, job: StageJob, pk: str, size_class: str, episode: str, label: str, redriven: int, now: int
@@ -385,7 +386,7 @@ class PauseJudge:
                 finished=finished,
             )
         except PauseStoreUnavailable as exc:
-            self._logger.warning("the sends of %s were not committed (%s); its reservation counts them", job.state_key, exc)
+            self._logger.warning("the sends of %s were not committed (%s); its reservation counts them", job.state_key, error_text(exc))
             return None
 
     async def back_off(
@@ -398,7 +399,7 @@ class PauseJudge:
         try:
             await self._store.set_due(job.budget_key, await self._now() + int(delay * 1000))
         except PauseStoreUnavailable as exc:
-            self._logger.warning("the backoff of %s could not be recorded (%s)", job.state_key, exc)
+            self._logger.warning("the backoff of %s could not be recorded (%s)", job.state_key, error_text(exc))
 
     async def new_epoch(self, job: StageJob, episode: str = "") -> ResetResult:
         """A recovery epoch for a job a hold redrives. Raises ``PauseStoreUnavailable``: a redrive must not go out

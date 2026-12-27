@@ -37,6 +37,7 @@ class RedisStreamsBroadcastConsumer(RedisStreamsConsumer):
 
     @override
     async def _consume_loop(self) -> None:
+        failures = message_log.LoopFailures(self.logger)
         try:
             while self.running:
                 try:
@@ -45,7 +46,7 @@ class RedisStreamsBroadcastConsumer(RedisStreamsConsumer):
                 except asyncio.CancelledError:
                     break
                 except Exception as e:
-                    self.logger.error("Error in broadcast loop: %s: %s", type(e).__name__, e)
+                    failures.failed(e, retry_in_s=1)
                     await asyncio.sleep(1)
         finally:
             await self.cleanup()

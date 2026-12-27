@@ -5,17 +5,26 @@ import { useRouter } from 'next/navigation';
 import { Flex, Text } from '@radix-ui/themes';
 import { useAuthStore } from '@/config';
 import { useAuthWideLayout } from '@/lib/hooks/use-breakpoint';
-import { getUserAccountServerReason } from '@/lib/api/user-account-api-error';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 import AuthHero from '../components/auth-hero';
 import FormPanel from '../components/form-panel';
 import { AuthApi } from '../api';
 
-function buildLoginWithVerifyParams(kind: 'success' | 'error', message?: string): string {
-  if (kind === 'success') return '/login?email_verify=success';
-  const msg = message?.trim() ?? '';
-  const q = new URLSearchParams({ email_verify: 'error' });
-  if (msg) q.set('email_verify_msg', msg.slice(0, 500));
-  return `/login?${q.toString()}`;
+/** The login page has its own text for each code: words in an address could be anyone's. */
+function failedLogin(code?: 'missing_token' | 'link_expired' | 'email_in_use'): string {
+  return `/login?email_verify=error${code ? `&email_verify_code=${code}` : ''}`;
+}
+
+function failureCode(err: unknown) {
+  switch (apiErrorStatus(err)) {
+    case 401:
+      return 'link_expired';
+    case 400:
+    case 409:
+      return 'email_in_use';
+    default:
+      return undefined;
+  }
 }
 
 function ResetEmailContent() {
@@ -43,18 +52,17 @@ function ResetEmailContent() {
     verifyStartedRef.current = true;
 
     if (!token) {
-      router.replace(buildLoginWithVerifyParams('error', 'Verification link is missing a token.'));
+      router.replace(failedLogin('missing_token'));
       return;
     }
 
     AuthApi.validateEmailChange(token)
       .then(() => {
         useAuthStore.getState().logout();
-        router.replace(buildLoginWithVerifyParams('success'));
+        router.replace('/login?email_verify=success');
       })
       .catch((err: unknown) => {
-        // Only the server's own reason: without one the login page says it in the reader's language.
-        router.replace(buildLoginWithVerifyParams('error', getUserAccountServerReason(err)));
+        router.replace(failedLogin(failureCode(err)));
       });
   }, [isHydrated, urlReady, token, router]);
 

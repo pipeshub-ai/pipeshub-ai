@@ -5,7 +5,7 @@ from db.lib.run_sql import run_sql
 revision = "graph_0021"
 down_revision = "graph_0020"
 branch_labels = None
-depends_on = None
+depends_on = "kernel_0013"
 older_code_compatible = ("adds four tables, functions and triggers on graph.nodes and graph.edges that only insert into one of those tables, as the writer of graph.*, "
                          "which holds the insert; older code never reads them and writes the graph as before (its log rows wait for a build that projects them)")
 

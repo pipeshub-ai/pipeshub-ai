@@ -25,12 +25,15 @@ import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from app import platform_events
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.kg.reader import seeks
 from app.services.graph_db.postgres.kg.writers import KgWriter
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+    import asyncpg
 
     from app.core.db import Tx
     from app.services.graph_db.postgres.kg.read import ClassIndex
@@ -63,10 +66,11 @@ _COLS = ("m.principal_sk, m.node_sk, m.gtype, m.parent_held, m.node_group, m.nod
 # The grants on the nodes $2 (distinct), a seek of scope_members_by_node per node.
 ON_NODES = f"""/* pipeshub:kg.grant_marks_on */ SELECT {_COLS} FROM unnest($2::bigint[]) AS n(sk)
     CROSS JOIN LATERAL (SELECT * FROM kg.scope_members m WHERE m.org_id = $1 AND m.node_sk >= n.sk AND m.node_sk <= n.sk ORDER BY m.node_sk) m {_WANT}"""
-# The connector $2's grants after the key ($3, $4, $5), $6 of them in key order: a page of the fill and of the verify.
-BY_APP = f"""/* pipeshub:kg.grant_marks_by_app */ SELECT {_COLS} FROM (SELECT * FROM kg.scope_members m WHERE m.org_id = $1 AND m.app_sk = $2
-      AND (m.app_sk, m.node_sk, m.principal_sk, m.gtype) > ($2, $3, $4, $5) ORDER BY m.app_sk, m.node_sk, m.principal_sk, m.gtype LIMIT $6) m {_WANT}
-    ORDER BY m.node_sk, m.principal_sk, m.gtype"""
+# The connector $2's grants after the key ($3, $4, $5), $6 of them in key order: a page of the fill and of the verify (``app_page``). The connector is spelt as a range of one value:
+# as an equality it leaves the order to scope_members_by_node too, which reads the grants of every connector of the org from the first one on.
+BY_APP = f"""/* pipeshub:kg.grant_marks_by_app */ SELECT {_COLS} FROM (SELECT * FROM kg.scope_members m WHERE m.org_id = $1
+      AND (m.app_sk, m.node_sk, m.principal_sk, m.gtype) > ($2, $3, $4, $5) AND m.app_sk <= $2 ORDER BY m.app_sk, m.node_sk, m.principal_sk, m.gtype LIMIT $6) m {_WANT}
+    ORDER BY m.app_sk, m.node_sk, m.principal_sk, m.gtype"""
 # The hierarchy children of the nodes $2, of the parent's own connector, that hold a grant: their parent_held reads the parents' rows and grants. A child of another connector
 # reads nothing of this parent (parent_held counts a parent of the node's own connector only), and its grants are written under that connector's lock alone.
 CHILDREN = """/* pipeshub:kg.grant_marks_children */ SELECT c.sk FROM unnest($2::bigint[]) AS q(sk)
@@ -159,9 +163,15 @@ async def refresh(tx: Tx, org: str, nodes: set[int], parents: set[int]) -> int:
     return await _write(tx, rows)
 
 
+async def app_page(tx: Tx, org: str, app_sk: int, after: tuple[int, int, str], page: int) -> list[asyncpg.Record]:
+    """One page of the connector's grants and the marks their rows give."""
+    async with seeks(tx, ties=True):
+        return await tx.fetch(BY_APP, org, app_sk, *after, page)
+
+
 async def fill_page(tx: Tx, org: str, app_sk: int, after: tuple[int, int, str], page: int) -> tuple[int, int, str] | None:
     """One page of the connector's grants given their marks; where the next goes on, or None after the last."""
-    rows = await tx.fetch(BY_APP, org, app_sk, *after, page)
+    rows = await app_page(tx, org, app_sk, after, page)
     await _write(tx, rows)
     return (rows[-1]["node_sk"], rows[-1]["principal_sk"], rows[-1]["gtype"]) if len(rows) == page else None
 
@@ -319,7 +329,7 @@ async def decide_sks(tx: Tx, org: str, facts: dict[int, Fact | None], sks: Itera
         if mine and os.environ.get("PG_KG_ROOT_FACTS_VALIDATE") == "1":
             again = await _by_classes(tx, org, facts, mine, access_sql.grants_of(access))
             if n := sum(sk not in again[v] for v, got in (("admit", j.admit), ("deny", j.deny), ("walk", j.walk)) for sk in got if sk in mine):
-                kg_read.ROOT_FACTS.inc("differ", value=n)
+                platform_events.emit("knowledge_graph.root_facts.looked_up", result="differ", count=n)
                 logger.warning("kg.root_facts.class_differ", extra={"differences": n})
         need = {sk: c for sk, c in need.items() if sk not in mine}
     if need:
@@ -365,11 +375,11 @@ async def root_facts(tx: Tx, org: str, app_sk: int, epoch: int, slow: list[int],
     every_class = old.classes if got_classes is None else got_classes if old.classes is None else kg_read.merge_index(old.classes, got_classes)
     facts = RootFacts(every_chain, every_judge, every_class)
     grew = bool(got_chains or got_judges or got_classes)
-    kg_read.ROOT_FACTS.inc("miss" if kept is None else "partial" if grew else "hit")
+    platform_events.emit("knowledge_graph.root_facts.looked_up", result="miss" if kept is None else "partial" if grew else "hit", count=1)
     if kept is not None and os.environ.get("PG_KG_ROOT_FACTS_VALIDATE") == "1":
         await _validate(tx, org, app_sk, kept, [sk for sk in slow if sk in kept.chains], [s for s in refs if s in kept.judges])
     if again and (kept is None or grew) and not kg_read.ROOT_FACTS_KEPT.keep((org, app_sk), epoch, facts):
-        kg_read.ROOT_FACTS.inc("full")
+        platform_events.emit("knowledge_graph.root_facts.looked_up", result="full", count=1)
     return facts, refs
 
 
@@ -390,11 +400,10 @@ async def _classes(tx: Tx, org: str, epoch: int, ids: set[int]) -> ClassIndex | 
 
 async def _validate(tx: Tx, org: str, app_sk: int, kept: RootFacts, slow: list[int], refs: list[int]) -> int:
     """Read again what ``kept`` answered for the slow grants ``slow``, the judges ``refs``, in the same snapshot, and count every entry that differs."""
-    from app.services.graph_db.postgres.kg import read as kg_read
     fresh_chains = await chains(tx, org, app_sk, slow)
     fresh_judges = await judge_facts(tx, org, refs) if refs else {}
     n = (sum(kept.chains[sk] != v for sk, v in fresh_chains.items()) + sum(kept.judges[sk] != v for sk, v in fresh_judges.items()))
     if n:
-        kg_read.ROOT_FACTS.inc("differ", value=n)
+        platform_events.emit("knowledge_graph.root_facts.looked_up", result="differ", count=n)
         logger.warning("kg.root_facts.differ", extra={"app_sk": app_sk, "differences": n})
     return n

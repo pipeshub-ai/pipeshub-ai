@@ -442,7 +442,28 @@ class TestApplyLiveTicketContextMetadata:
             frontend_url="http://frontend",
             config_service=config_service,
             readable_issue_ids=ANY,
+            public_only_for=ANY,
         )
+
+    @pytest.mark.asyncio
+    async def test_the_scope_of_the_saved_connector_is_asked_from_the_graph(self) -> None:
+        from app.utils.fetch_full_record import _apply_live_ticket_context_metadata
+
+        ticket = MagicMock(spec=TicketRecord)
+        ticket.to_llm_context_with_live_fields = AsyncMock(return_value="live context")
+        graph_provider = AsyncMock()
+        graph_provider.get_document = AsyncMock(return_value={"scope": "personal"})
+        with patch("app.utils.fetch_full_record.create_record_instance_from_dict", return_value=ticket):
+            await _apply_live_ticket_context_metadata(
+                {"id": "ticket-1", "record_type": "TICKET"},
+                config_service=MagicMock(),
+                graph_provider=graph_provider,
+                frontend_url="http://frontend",
+            )
+        ask = ticket.to_llm_context_with_live_fields.await_args.kwargs["public_only_for"]
+        assert await ask("conn-1") is True
+        graph_provider.get_document.return_value = {"scope": "team"}
+        assert await ask("conn-1") is False
 
     @pytest.mark.asyncio
     async def test_readable_issue_ids_checks_the_viewer_in_one_batch(self) -> None:
@@ -471,6 +492,41 @@ class TestApplyLiveTicketContextMetadata:
             assert await fn("conn", {"1", "2", "3"}) == {"1"}
 
         check.assert_awaited_once_with(graph_provider, {"k1", "k2"}, "u1", "org")
+
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("limit", "named"), [(None, ["k1"]), ({"apps": [], "kb": []}, [])])
+    async def test_the_issues_a_live_ticket_names_are_among_what_the_answer_read(self, limit, named) -> None:
+        """k2 is a placeholder and k3 is not the reader's: neither is named, nor counted. Under a limit the lines go."""
+        from app.services.graph_db.interface.graph_db_provider import AccessCheck
+        from app.utils.chat_helpers import note_read_neighbours
+        from app.utils.fetch_full_record import _apply_live_ticket_context_metadata
+
+        async def live_fields(**kwargs) -> str:
+            shown = await kwargs["readable_issue_ids"]("conn", {"1", "2", "3"})
+            return "\n".join(["Record ID: ticket-1", *(f"* Parent: {i}" for i in sorted(shown))])
+
+        ticket = MagicMock(spec=TicketRecord)
+        ticket.to_llm_context_with_live_fields = AsyncMock(side_effect=live_fields)
+        graph = AsyncMock()
+        graph.get_record_key_by_external_id = AsyncMock(side_effect=lambda ext, _conn: f"k{ext}")
+        graph.check_access = AsyncMock(
+            return_value=AccessCheck(node_ids=frozenset({"k1", "k2"}), placeholder_ids=frozenset({"k2"}))
+        )
+        record = {"id": "ticket-1", "record_type": "TICKET", "connector_id": "conn"}
+        with patch("app.utils.fetch_full_record.create_record_instance_from_dict", return_value=ticket), \
+                patch("app.utils.chat_helpers.get_caller_user", AsyncMock(return_value={"id": "uk"})):
+            await _apply_live_ticket_context_metadata(
+                record, config_service=MagicMock(), graph_provider=graph, frontend_url=None,
+                org_id="org", user_id="u1", connection_sources=limit,
+            )
+
+        state: dict = {}
+        with patch("app.utils.chat_helpers.note_named") as noted:
+            note_read_neighbours(state, record)
+        noted.assert_called_once_with(state, records=named)
+        assert ("* Parent: 1" in record["context_metadata"]) is bool(named)
+        assert "* Parent: 2" not in record["context_metadata"]
 
 
 class TestReadableIssueIdsFailClosed:
@@ -758,6 +814,32 @@ class TestFetchMultipleRecordsImpl:
         assert result["ok"] is True
         mock_upgrade.assert_awaited_once()
         assert mock_upgrade.call_args[0][0]["id"] == "r1"
+
+    @pytest.mark.asyncio
+    async def test_an_unindexed_record_whose_typed_record_cannot_load_gives_its_page_not_a_folder_link(self) -> None:
+        """The bare-document header of a not-indexed OneDrive file answers the record's page: its stored link spells
+        the folders above it, which the reader may not open."""
+        from app.config.constants.arangodb import ProgressStatus
+        from app.utils.fetch_full_record import _fetch_multiple_records_impl
+
+        graph_provider = AsyncMock()
+        _r1_owned(graph_provider)
+        graph_provider.get_document = AsyncMock(return_value={
+            "indexingStatus": ProgressStatus.NOT_STARTED.value, "recordName": "a.docx", "recordType": "FILE",
+            "connectorName": "ONEDRIVE", "webUrl": "https://contoso-my.sharepoint.com/Secret%20Folder/a.docx",
+        })
+        graph_provider.get_record_by_id = AsyncMock(return_value=None)
+        blob = MagicMock()
+        blob.config_service.get_config = AsyncMock(return_value={})
+
+        with patch("app.utils.fetch_full_record.BlobStorage", return_value=blob):
+            result = await _fetch_multiple_records_impl(
+                ["r1"], {}, graph_provider=graph_provider, org_id="org-1", user_id="u1",
+            )
+
+        context = result["not_indexed_records"]["r1"]["context"]
+        assert "Web URL: /record/r1" in context
+        assert "Secret" not in context and "sharepoint.com" not in context
 
     @pytest.mark.asyncio
     async def test_partial_found(self):

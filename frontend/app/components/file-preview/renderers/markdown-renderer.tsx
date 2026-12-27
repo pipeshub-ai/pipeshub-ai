@@ -17,16 +17,23 @@ import { useTextHighlighter } from '../use-text-highlighter';
 /**
  * A previewed file is untrusted content like an agent answer, so it starts from the same base: pipeline
  * classes only, filtered inline styles, and only `<img src>` and `<a href>` carrying a URL (data: and blob:
- * images included; SafeMarkdownImage decides which ones load). README-style anchors may also choose their
- * target; align, id, width and height come with the base.
+ * images included; SafeMarkdownImage decides which ones load). Align, id, width and height come with the base.
  */
-export const MARKDOWN_PREVIEW_SANITIZE_SCHEMA: Schema = {
-  ...ANSWER_HTML_SCHEMA,
-  attributes: {
-    ...ANSWER_HTML_SCHEMA.attributes,
-    a: [...(ANSWER_HTML_SCHEMA.attributes?.['a'] ?? []), 'target', 'rel'],
-  },
-};
+export const MARKDOWN_PREVIEW_SANITIZE_SCHEMA: Schema = ANSWER_HTML_SCHEMA;
+
+/**
+ * Whether a link leaves the preview for the web. The browser decides, not the spelling: it also takes
+ * `https:/host` and `/\host` for web addresses.
+ */
+function opensWebAddress(href: string | undefined): boolean {
+  if (!href) return false;
+  try {
+    const { protocol, origin } = new URL(href, window.location.href);
+    return /^https?:$/.test(protocol) && (origin !== window.location.origin || /^\s*(?:https?:|[\\/]{2})/i.test(href));
+  } catch {
+    return false;
+  }
+}
 
 interface MarkdownRendererProps {
   fileUrl: string;
@@ -225,7 +232,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
         backgroundColor: 'var(--slate-2)',
         padding: 'var(--space-4)',
       }}
-      className="file-preview-scroll-area"
+      className="file-preview-scroll-area keep-scrollbar"
     >
       <Box
         style={{
@@ -256,20 +263,20 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
             p: ({ node: _node, ...props }) => (
               <p style={{ marginBottom: 'var(--space-3)', lineHeight: 1.6, color: 'var(--slate-11)' }} {...props} />
             ),
-            a: ({ node: _node, href, target, rel, ...props }) => (
+            // The file does not choose the window: one it names would get hold of this tab and could send it elsewhere.
+            a: ({ node: _node, href, ...props }) => (
               <a
                 href={href}
-                target={target}
-                rel={target === '_blank' ? 'noopener noreferrer' : rel}
                 style={{ color: 'var(--accent-11)', textDecoration: 'underline' }}
                 {...props}
+                {...(opensWebAddress(href) ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
               />
             ),
             code: ({ node: _node, inline, ...props }: React.ComponentPropsWithoutRef<'code'> & { node?: unknown; inline?: boolean }) =>
               inline ? (
                 <code style={{ backgroundColor: 'var(--slate-3)', padding: '2px 6px', borderRadius: 'var(--radius-1)', fontFamily: 'monospace', fontSize: '14px' }} {...props} />
               ) : (
-                <code style={{ display: 'block', backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', fontFamily: 'monospace', fontSize: '14px', overflow: 'auto' }} {...props} />
+                <code style={{ display: 'block', backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', fontFamily: 'monospace', fontSize: '14px', overflow: 'auto' }} {...props} className={`keep-scrollbar ${props.className ?? ''}`} />
               ),
             ul: ({ node: _node, ...props }) => (
               <ul style={{ marginLeft: 'var(--space-5)', marginBottom: 'var(--space-3)', lineHeight: 1.6 }} {...props} />
@@ -281,7 +288,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
               <blockquote style={{ borderLeft: '4px solid var(--slate-6)', paddingLeft: 'var(--space-3)', marginLeft: 0, marginBottom: 'var(--space-3)', color: 'var(--slate-11)', fontStyle: 'italic' }} {...props} />
             ),
             table: ({ node: _node, ...props }) => (
-              <div style={{ overflowX: 'auto', marginBottom: 'var(--space-3)' }}>
+              <div className="keep-scrollbar" style={{ overflowX: 'auto', marginBottom: 'var(--space-3)' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid var(--slate-6)' }} {...props} />
               </div>
             ),
@@ -301,7 +308,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
               />
             ),
             pre: ({ node: _node, ...props }) => (
-              <pre style={{ backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', overflow: 'auto', marginBottom: 'var(--space-3)' }} {...props} />
+              <pre style={{ backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', overflow: 'auto', marginBottom: 'var(--space-3)' }} {...props} className="keep-scrollbar" />
             ),
           }}
         >

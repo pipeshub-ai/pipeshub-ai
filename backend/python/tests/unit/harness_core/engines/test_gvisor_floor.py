@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from harness_core.engines.isolation import (
+    GVISOR_MIN_RELEASE,
     GVISOR_REQUIRED_MESSAGE,
     GVISOR_UNAVAILABLE,
     INSTALL_GUIDE,
@@ -56,7 +57,9 @@ async def test_gv1_production_without_runsc_refuses_the_engine_with_the_install_
         await world.controller.run_turn(run, task(0, "say ok"))
     assert refused.value.reason == GVISOR_UNAVAILABLE
     assert str(refused.value) == GVISOR_REQUIRED_MESSAGE
-    assert str(refused.value).startswith("Coding engines need the gVisor sandbox runtime on this server — install guide: ")
+    assert str(refused.value).startswith(
+        f"Coding engines need the gVisor sandbox runtime, release {GVISOR_MIN_RELEASE} or later, on this server — install guide: "
+    )
     assert INSTALL_GUIDE.startswith("https://") and INSTALL_GUIDE in str(refused.value)
     assert world.broker.acquired == [] and world.host.mounted == 0
     assert [r.getMessage() for r in caplog.records if "engine.run.refused" in r.getMessage()]

@@ -14,6 +14,9 @@ ScaleReads = Literal["master", "slave", "all"]
 
 # redis-py 6+ defaults to RESP3, which turns FT.* / XREAD replies into maps.
 # The vector store, streams and Lua helpers parse the RESP2 array shapes.
+# One exception: the vector store's search legs use a client of their own with
+# ``ClientOptions(protocol=3)``, because RediSearch says that a query ran out of
+# time (and answered with part of its matches) only in a RESP3 reply's warning.
 RESP_PROTOCOL = 2
 
 # The spellings operators actually write. Matching only "true" meant
@@ -106,6 +109,9 @@ class ClientOptions:
     # full, before the pool raises (every standalone client queues, see
     # ``StandaloneRedisProvider``).
     pool_timeout_seconds: float = 5.0
+    # The wire protocol; None is RESP_PROTOCOL. Only a client whose replies need what RESP2 drops asks for 3: RediSearch reports a
+    # query that ran out of time, and answered with part of its matches, only in a RESP3 reply's ``warning``.
+    protocol: int | None = None
 
 
 @dataclass
@@ -116,7 +122,7 @@ class RedisConnectionConfig:
     The factory rejects ``db != 0`` when the selected mode is not
     ``standalone`` so an upgrade never silently falls back to an empty
     database. New deployments should isolate tenants via ``key_namespace``
-    instead, which is applied inside explicit key builders (R9) -- never as
+    instead, which is applied inside explicit key builders -- never as
     a client-level prefix.
     """
 

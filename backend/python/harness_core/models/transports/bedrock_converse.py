@@ -59,6 +59,9 @@ _STOP: dict[str, StopReason] = {
     "end_turn": StopReason.END_TURN,
     "tool_use": StopReason.TOOL_USE,
     "max_tokens": StopReason.MAX_TOKENS,
+    # The response was cut off because the context window filled up; like
+    # max_tokens, the output is incomplete and must not read as a clean end.
+    "model_context_window_exceeded": StopReason.MAX_TOKENS,
     "stop_sequence": StopReason.STOP_SEQUENCE,
 }
 # A refusal by the model's or the account's filter: retrying repeats it, another route may not.
@@ -251,7 +254,7 @@ class BedrockConverseTransport(LLMTransport):
 
         def count(name: str) -> int:
             value = raw.get(name, 0)
-            return value if isinstance(value, int) else 0
+            return value if isinstance(value, int) and value > 0 else 0
 
         cache_read, cache_write = count("cacheReadInputTokens"), count("cacheWriteInputTokens")
         return TokenUsage(
@@ -260,6 +263,9 @@ class BedrockConverseTransport(LLMTransport):
             output_tokens=count("outputTokens"),
             cache_read_tokens=cache_read,
             cache_write_tokens=cache_write,
+            # Converse leaves both keys out of a call that used no cache point: nothing was read or written, as
+            # langchain-aws also reads it, so both arms report the same 0.
+            cache_reported=bool(raw),
         )
 
     def _stop(self, reason: str | None, context: str) -> StopReason:

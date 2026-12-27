@@ -9,9 +9,15 @@ import types
 from unittest.mock import MagicMock
 
 import pytest
-from gitlab_world import ALICE, API, BOB, CONNECTOR_ID, WEB, build_acme
+import requests
+from gitlab_world import ALICE, API, BOB, BOT, CONNECTOR_ID, WEB, build_acme
 
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
+from app.connectors.sources.gitlab.constants import (
+    CONNECTION_TEST_TIMEOUT_S,
+    INIT_USER_TIMEOUT_S,
+)
+from app.utils.api_call import ApiCallError
 
 
 def test_the_gitlab_sdk_and_http_clients_are_real_imports_not_test_doubles() -> None:
@@ -78,25 +84,33 @@ async def test_a_revoked_personal_access_token_fails_the_sync_and_leaves_stored_
     assert set(db.records) == records_before
 
 
-async def test_a_rate_limited_call_waits_for_retry_after_and_then_succeeds(harness, gitlab, db, sdk_sleeps) -> None:
+async def test_a_rate_limited_call_waits_for_retry_after_and_then_succeeds(
+    harness, gitlab, db, sdk_sleeps, rate_waits, sync_run,
+) -> None:
     build_acme(gitlab)
     gitlab.add_issue(WEB, 1, "Issue", "2026-09-01T10:00:00Z")
     gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues$", 429, times=2, headers={"Retry-After": "3"})
 
     await harness.sync()
 
-    assert sdk_sleeps == [3, 3]
+    # Waited on the event loop, as long as GitLab asked (+1 to 2 s), never asleep in a python-gitlab worker.
+    assert sdk_sleeps == []
+    assert len(rate_waits) == 2 and all(4 <= w <= 5 for w in rate_waits)
     assert "11001" in db.records
 
 
-async def test_an_unreasonable_retry_after_is_capped(harness, gitlab, db, sdk_sleeps) -> None:
+async def test_a_long_retry_after_is_waited_out_inside_a_sync_run(
+    harness, gitlab, db, sdk_sleeps, rate_waits, sync_run,
+) -> None:
+    """gitlab.com asks for up to about 40 minutes; a capped retry inside that window is only refused again."""
     build_acme(gitlab)
     gitlab.add_issue(WEB, 1, "Issue", "2026-09-01T10:00:00Z")
-    gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues$", 429, times=1, headers={"Retry-After": "3600"})
+    gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues$", 429, times=1, headers={"Retry-After": "2452"})
 
     await harness.sync()
 
-    assert sdk_sleeps == [60]
+    assert sdk_sleeps == []
+    assert len(rate_waits) == 1 and 2453 <= rate_waits[0] <= 2454
     assert "11001" in db.records
 
 
@@ -110,15 +124,54 @@ async def test_transient_server_errors_are_retried_with_backoff(harness, gitlab,
     assert "bob@example.com" in db.group_access(f"{WEB}-work-items")
 
 
+async def test_an_address_nobody_answers_at_is_told_before_the_caller_gives_up(harness, gitlab, monkeypatch, sdk_sleeps) -> None:
+    """Turning a connector on starts it and tests it, and the API waits 60 s for both."""
+    build_acme(gitlab)
+
+    def nobody(*_: object, **__: object) -> None:
+        raise requests.exceptions.ConnectionError("Name or service not known")
+
+    monkeypatch.setattr(type(gitlab.requests_adapter()), "send", nobody)
+    connector = await harness.connector()
+    with pytest.raises(ConnectionError):  # an outage, which the API does not answer with "verify your credentials"
+        await connector.test_connection_and_access()
+    assert len(sdk_sleeps) > 2, "a short failure is still retried"
+    assert sum(sdk_sleeps) < 30, sdk_sleeps
+    assert INIT_USER_TIMEOUT_S + CONNECTION_TEST_TIMEOUT_S < 60, "an address that never answers at all"
+
+
+async def test_a_connection_test_does_not_wait_a_rate_limit_out(harness, gitlab, rate_waits) -> None:
+    build_acme(gitlab)
+    gitlab.fail("GET", r"^/api/v4/user$", 429, headers={"Retry-After": "30"})
+    connector = await harness.connector()
+    with pytest.raises(ApiCallError) as limited:
+        await connector.test_connection_and_access()
+    assert limited.value.status_code == 429 and rate_waits == []
+
+
+async def test_an_administrators_token_is_recognised_when_the_start_could_not_reach_gitlab(harness, gitlab) -> None:
+    build_acme(gitlab)
+    gitlab.users[BOT].is_admin = True
+    outage = gitlab.fail("GET", r"^/api/v4/user$", 502)
+    connector = await harness.connector()
+    assert outage.fired and not connector._is_admin
+    gitlab.clear_faults()
+
+    await harness.sync(connector)
+
+    assert connector._is_admin
+
+
 async def test_one_project_that_cannot_be_read_does_not_stop_the_others(harness, gitlab, db, checkpoints) -> None:
     build_acme(gitlab)
     gitlab.add_issue(WEB, 1, "Web issue", "2026-09-01T10:00:00Z")
     gitlab.add_issue(API, 1, "Api issue", "2026-09-01T10:00:00Z")
     gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues$", 403)
 
-    # A 403 is GitLab's answer (issues switched off, say), not a failure to read.
-    await harness.sync()
+    # The project says its issues are on, so a 403 means this account cannot read them: the run reports it.
+    connector = await harness.sync_incomplete()
 
+    assert any("cannot read the issues of project" in p for p in connector.sync_problems)
     assert "12001" in db.records
     assert "11001" not in db.records
     assert checkpoints.issues_checkpoint(WEB) is None

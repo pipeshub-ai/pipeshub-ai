@@ -1,12 +1,19 @@
 import axios from 'axios';
+import { injectRequestHeaders } from '../../../libs/context/request-context';
 import FormData from 'form-data';
 import { markdownToSlackMrkdwn, markdownToText } from './utils/md_to_mrkdwn';
-import { escapeSlackText, safeLinkLabel } from './utils/slack-escape';
+import {
+  escapeSlackText,
+  safeLinkLabel,
+  slackFileLink,
+  slackLink,
+} from './utils/slack-escape';
 import { type SlackBotConfig } from './botRegistry';
 import {
   CUT_OFF_FAIL_REASON,
   isCutOffAnswer,
 } from '../../../modules/enterprise_search/utils/cut-off-answer';
+import { hasSignedUrlQuery } from '../../../modules/enterprise_search/utils/signed-url';
 
 // ---------------------------------------------------------------------------
 // Interfaces & Types
@@ -136,6 +143,8 @@ export interface SlackFile {
   size?: number;
   url_private_download?: string;
   url_private?: string;
+  is_external?: boolean;
+  mode?: string;
 }
 
 export interface AttachmentRef {
@@ -371,6 +380,31 @@ export function isSlackOversizedAttachment(file: SlackFile): boolean {
   return typeof file.size === "number" && file.size > MAX_ATTACHMENT_BYTES;
 }
 
+// Slack's file hosts, commercial and government. Compared whole, never as a prefix or suffix.
+const SLACK_FILE_HOSTS = new Set(['files.slack.com', 'files.slack-gov.com']);
+
+/**
+ * The address to download a file from with the bot token, or null when Slack does not store the
+ * file: for a remote file, `url_private` is the address the adding app registered.
+ */
+export function slackHostedFileUrl(file: SlackFile): string | null {
+  if (file.is_external || file.mode === 'external') return null;
+  const url = file.url_private_download || file.url_private;
+  if (!url) return null;
+  try {
+    const { protocol, host, username, password } = new URL(url);
+    // `host` keeps a port other than 443, so such an address is refused too.
+    const hosted =
+      protocol === 'https:' &&
+      !username &&
+      !password &&
+      SLACK_FILE_HOSTS.has(host);
+    return hosted ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 export function classifySlackFiles(files: unknown[] | undefined): SlackFileClassification {
   if (!files || !Array.isArray(files)) return { supported: [], unsupported: [], oversized: [] };
   const supported: SlackFile[] = [];
@@ -379,7 +413,7 @@ export function classifySlackFiles(files: unknown[] | undefined): SlackFileClass
   for (const f of files) {
     if (typeof f !== "object" || f === null) continue;
     const file = f as SlackFile;
-    const downloadable = Boolean(file.url_private_download || file.url_private);
+    const downloadable = slackHostedFileUrl(file) !== null;
     if (isSlackOversizedAttachment(file)) {
       oversized.push(file);
     } else if (isSlackSupportedAttachment(file) && downloadable) {
@@ -467,7 +501,7 @@ export async function downloadSlackFile(
   file: SlackFile,
   botToken: string,
 ): Promise<Buffer> {
-  const url = file.url_private_download || file.url_private;
+  const url = slackHostedFileUrl(file);
   if (!url) throw new Error(`No download URL for file ${file.id}`);
   try {
     const response = await axios.get(url, {
@@ -539,10 +573,10 @@ export async function uploadSlackAttachments(
     uploadUrl,
     form,
     {
-      headers: {
+      headers: injectRequestHeaders({
         ...form.getHeaders(),
         Authorization: `Bearer ${accessToken}`,
-      },
+      }),
       maxBodyLength: Infinity,
       maxContentLength: Infinity,
       timeout: 120_000,
@@ -841,9 +875,59 @@ export function resolveSlackErrorMessage(error: unknown): string {
   return formatSlackErrorMessage(rawMessage);
 }
 
-export async function resolveSlackErrorMessageAsync(error: unknown): Promise<string> {
+// Storage has no settings page: the app's setup list opens its form, so the link goes to the app itself.
+const SETUP_PAGES: Partial<Record<string, string>> = {
+  llm: '/workspace/ai-models',
+  embedding: '/workspace/ai-models',
+  smtp: '/workspace/mail',
+};
+
+/** A bare URL, which both `text` and `markdown_text` turn into a link; empty unless an admin's setup is what's missing. */
+async function setupLink(error: unknown): Promise<string> {
+  if (!axios.isAxiosError(error) || error.response?.status !== 424) return '';
+  try {
+    const { response } = error;
+    // A stream body is read once: left as text for the message read that follows.
+    if (isReadableStreamLike(response.data)) {
+      try {
+        response.data = await readStreamToText(response.data);
+      } catch {
+        // A failed stream never settles another read.
+        response.data = '';
+        return '';
+      }
+    }
+    const body = (
+      typeof response.data === 'string'
+        ? JSON.parse(response.data)
+        : response.data
+    ) as
+      | {
+          error?: {
+            code?: unknown;
+            details?: { canFix?: unknown; missing?: string[] };
+          };
+        }
+      | undefined;
+    // Only someone who can change the settings gets a link to them.
+    if (
+      body?.error?.code !== 'SETUP_REQUIRED' ||
+      body.error.details?.canFix !== true
+    )
+      return '';
+    const page = SETUP_PAGES[body.error.details.missing?.[0] ?? ''] ?? '';
+    return `\nOpen PipesHub: ${getFrontendBaseUrl()}${page}`;
+  } catch {
+    return '';
+  }
+}
+
+export async function resolveSlackErrorMessageAsync(
+  error: unknown,
+): Promise<string> {
+  const link = await setupLink(error);
   const rawMessage = await extractSlackErrorMessageAsync(error);
-  return formatSlackErrorMessage(rawMessage);
+  return formatSlackErrorMessage(rawMessage) + link;
 }
 
 // ---------------------------------------------------------------------------
@@ -967,16 +1051,29 @@ export function buildSkippedAttachmentsNotice(
   skipped: SkippedAttachments,
   followUp: SkippedAttachmentsFollowUp,
 ): string {
-  const unsupported = skipped.unsupported ?? [];
+  const refused = skipped.unsupported ?? [];
+  // A type the bot reads, but Slack does not store the file, so there is nothing to download.
+  const elsewhere = refused.filter(
+    (file) =>
+      isSlackSupportedAttachment(file) && slackHostedFileUrl(file) === null,
+  );
+  const unsupported = refused.filter((file) => !elsewhere.includes(file));
   const unreadable = skipped.unreadable ?? [];
   const oversized = skipped.oversized ?? [];
-  if (unsupported.length + unreadable.length + oversized.length === 0) return "";
+  if (refused.length + unreadable.length + oversized.length === 0) return '';
 
   const describe = (files: SlackFile[]): string => files.map(describeSlackFile).join(", ");
   const parts: string[] = [];
   if (unsupported.length > 0) {
     const lead = unsupported.length === 1 ? "I can't read this type of file" : "I can't read these types of file";
     parts.push(`${lead}: ${describe(unsupported)}.`);
+  }
+  if (elsewhere.length > 0) {
+    const one = elsewhere.length === 1;
+    parts.push(
+      `${one ? 'This file is' : 'These files are'} not stored in Slack, so I can't open ${one ? 'it' : 'them'}: ` +
+        `${describe(elsewhere)}. Upload ${one ? 'it' : 'them'} to Slack and send ${one ? 'it' : 'them'} again.`,
+    );
   }
   // Only the plain-text and Markdown parsers need UTF-8; CSV and TSV fail here only when binary.
   const unreadableDelimited = unreadable.filter(isDelimitedTextAttachment);
@@ -2162,7 +2259,13 @@ export function resolveSlackArtifactLink(artifact: {
     return buildFrontendRecordUrl(recordId);
   }
   const downloadUrl = artifact.downloadUrl?.trim() || "";
-  if (!downloadUrl || downloadUrl.startsWith("record:")) {
+  // A signed storage link opens the file for whoever reads the message, with no
+  // access check, so it is never posted.
+  if (
+    !downloadUrl ||
+    downloadUrl.startsWith("record:") ||
+    hasSignedUrlQuery(downloadUrl)
+  ) {
     return null;
   }
   if (/^https?:\/\//i.test(downloadUrl)) {
@@ -2172,6 +2275,16 @@ export function resolveSlackArtifactLink(artifact: {
     return `${getFrontendBaseUrl()}${downloadUrl}`;
   }
   return null;
+}
+
+/**
+ * The link to an artifact from resolveSlackArtifactLink. Only a page of this app shows the file name as given: another
+ * address can come from a marker the model wrote, so its label goes through the check of every other link.
+ */
+export function slackArtifactLink(link: string, fileName: string): string {
+  return link.startsWith(`${getFrontendBaseUrl()}/`)
+    ? slackFileLink(link, fileName)
+    : slackLink(link, fileName);
 }
 
 // ---------------------------------------------------------------------------
