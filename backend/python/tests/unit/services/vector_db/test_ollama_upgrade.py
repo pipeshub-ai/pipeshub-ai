@@ -41,6 +41,7 @@ async def test_saved_dimensions_keep_existing_collection_usable(path, monkeypatc
 
     # build_embeddings resolves the provider client through app.utils.llm.
     monkeypatch.setattr("app.utils.llm.get_embedding_model", build_model)
+    monkeypatch.setattr("app.utils.llm.require_embeddings_placement", AsyncMock())
 
     if path == "indexing":
         from app.modules.transformers import vectorstore as module
@@ -119,6 +120,7 @@ async def test_cached_clients_follow_the_collection_width_after_a_rebuild(monkey
         return model
 
     monkeypatch.setattr("app.utils.llm.get_embedding_model", build_model)
+    monkeypatch.setattr("app.utils.llm.require_embeddings_placement", AsyncMock())
 
     from app.modules.retrieval import retrieval_service as retrieval_module
     from app.modules.transformers import vectorstore as index_module
@@ -189,6 +191,7 @@ async def test_rebuild_embeds_at_the_configured_width(monkeypatch) -> None:
         return model
 
     monkeypatch.setattr("app.utils.llm.get_embedding_model", build_model)
+    monkeypatch.setattr("app.utils.llm.require_embeddings_placement", AsyncMock())
     from app.modules.transformers import vectorstore as module
 
     monkeypatch.setattr(module, "_model_window", AsyncMock(return_value=2048))
