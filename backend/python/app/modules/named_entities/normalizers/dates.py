@@ -175,24 +175,33 @@ def _calendar_day(year: int, month: int, day: int) -> date | None:
 def writes_day_first(texts: Sequence[str]) -> bool:
     """Whether a document writes the day before the month. A date that reads only one way settles it ("26/08/2026"),
     else the document's language does, when there is text enough to tell it."""
-    readings = [_readings(found) for text in texts for found in _YEAR_LAST.finditer(text)]
-    if not readings:
-        return False
-    day_first = any(by_day and not by_month for by_day, by_month in readings)
-    month_first = any(by_month and not by_day for by_day, by_month in readings)
-    if day_first != month_first:
-        return day_first
     # Some exports hold a line break as the two characters "\\n".
     text = "\n\n".join(texts).replace("\\n", "\n")
+    if not _YEAR_LAST.search(text):
+        return False
     whole = _MAIL_HEADER.sub("\n", text)
+    settled = _settled(whole)
+    if settled is not None:
+        return settled
     # A short mail may tell its language by the subject alone. English text with a date of its own needs no title.
     below = _MAIL_HEADER.sub("\n", _TITLE.sub("", text))
     if _YEAR_LAST.search(below) and _lead_over_english(_WORD.findall(below.casefold())) < 0:
         whole = below
-    # Below a cover note in English, the text around the dates still tells.
-    return _in_a_day_first_language(whole) or any(
-        _in_a_day_first_language("\n".join(part for part in end.split(whole) if _YEAR_LAST.search(part))) for end in _AROUND_A_DATE
+    # Below a cover note in English, the text around the dates still tells. The day a quoted mail was sent tells last: the
+    # sender's mail program wrote it, not the author of the text above.
+    return (
+        _in_a_day_first_language(whole)
+        or any(_in_a_day_first_language("\n".join(part for part in end.split(whole) if _YEAR_LAST.search(part))) for end in _AROUND_A_DATE)
+        or bool(_settled(text))
     )
+
+
+def _settled(text: str) -> bool | None:
+    """The order the dates that read only one way are in; ``None`` without one, or with both."""
+    readings = [_readings(found) for found in _YEAR_LAST.finditer(text)]
+    day_first = any(by_day and not by_month for by_day, by_month in readings)
+    month_first = any(by_month and not by_day for by_day, by_month in readings)
+    return day_first if day_first != month_first else None
 
 
 def _lead_over_english(words: list[str]) -> int:

@@ -189,6 +189,17 @@ async def test_extraction_reads_the_documents_order(text: str, day: str) -> None
     assert [e.value.timex[:10] for e in extraction.entities if e.kind is EntityKind.DATE] == [day]
 
 
+@pytest.mark.parametrize(("text", "day"), [
+    ("Ciao Anna, confermo la riunione del 07/03/2026.\n\nFrom: John Smith\nSent: 08/26/2026 10:00\nTo: Marco Rossi\nSubject: Meeting\n\nPlease confirm.", "2026-03-07"),
+    ("Hi Anna, the meeting is on 07/03/2026.\n\nFrom: John Smith\nSent: 08/26/2026 10:00\nTo: Marco Rossi\nSubject: Meeting\n\nPlease confirm.", "2026-07-03"),
+    ("The supply agreement starts on 07/03/2026.\nDate: 26/08/2026", "2026-03-07"),
+])
+async def test_a_quoted_mails_header_tells_the_order_last(text: str, day: str) -> None:
+    block = Block(id="b0", index=0, type=BlockType.TEXT, format=DataFormat.TXT, data=text)
+    extraction = await NamedEntityExtractor().extract(NamedEntityRequest(blocks=[block]))
+    assert {e.value.timex[:10] for e in extraction.entities if e.kind is EntityKind.DATE} == {day, "2026-08-26"}
+
+
 @pytest.mark.parametrize("year", ["00", "26", "68", "69", "99"])
 def test_a_short_year_gets_the_same_century_in_either_order(year: str) -> None:
     by_day = normalize_temporal(EntityKind.DATE, f"07/03/{year}", NormalizationContext(day_first=True))
