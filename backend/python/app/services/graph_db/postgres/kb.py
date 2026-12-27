@@ -414,6 +414,9 @@ class KbMixin(PgBase):
         connector's index from a plain statement, so records are found by their own ids or through the vetted reads, never by passing the organisation's."""
         org = current_org_id()
         rows: list[Any] = []
+
+        def document(r: Any) -> str | None:  # noqa: ANN401
+            return uploaded_document_id({"origin": r["origin"], "externalRecordId": r["ext"]}, {"isFile": None if r["is_file"] is None else r["is_file"] == "true"})
         if under_record_ids is not None:
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_uploaded_document_ids */ WITH RECURSIVE w(id, mine) AS (
               SELECT r.id, r.doc->>'connectorId' = $2 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($3::text[])
@@ -442,10 +445,9 @@ class KbMixin(PgBase):
                    r.doc->>'externalRecordId' AS ext, (SELECT t.doc->>'isFile' FROM graph.edges te JOIN graph.nodes t ON t.org_id = te.org_id AND t.coll = te.to_coll AND t.id = te.to_id
                     WHERE te.org_id = $1 AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = r.node_id ORDER BY te.to_coll, te.to_id LIMIT 1) AS is_file
                    FROM graph.records_page_by_connector($2, $3, $4) r""", org, connector_id, after, _UPLOADS_PAGE), transaction):
-                rows += [r for r in page if r["origin"] == "UPLOAD" and (among is None or r["ext"] in crowded)]
+                rows += [r for r in page if document(r) and (among is None or r["ext"] in crowded)]
                 after = max(r["id"] for r in page)
-        ids = (uploaded_document_id({"origin": r["origin"], "externalRecordId": r["ext"]}, {"isFile": None if r["is_file"] is None else r["is_file"] == "true"}) for r in rows)
-        return list(dict.fromkeys(i for i in ids if i))
+        return list(dict.fromkeys(i for i in map(document, rows) if i))
 
     async def _fetch_kb_name(self, kb_id: str) -> str | None:
         """The display name for an error message; None when it cannot be read."""
