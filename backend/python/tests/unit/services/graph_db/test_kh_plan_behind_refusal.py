@@ -12,6 +12,8 @@ import pytest
 
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingBusy
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.eventually import until
+from tests.support.log_capture import failure_line
 from tests.support.settle import settle
 
 STATEMENTS = [f"MATCH (u:User {{id: $user_key}}) RETURN u.id AS s{n}" for n in range(3)]
@@ -20,12 +22,14 @@ LIMIT = 0.05
 
 class Store:
     """A store with a plan cache: a run of a statement it has no plan for takes longer than a check's limit and keeps none;
-    ``EXPLAIN`` under a long limit keeps the plan. While ``dead`` is set, those long-limit calls are never answered."""
+    ``EXPLAIN`` under a long limit keeps the plan. While ``dead`` is set, those long-limit calls are never answered; while
+    ``dead_run`` is, the long-limit runs are not."""
 
     def __init__(self) -> None:
         self.cached: set[str] = set()
         self.calls: list[tuple[str, dict[str, Any], float]] = []
         self.dead = False
+        self.dead_run = False
 
     async def execute_query(self, query: str, parameters: dict[str, Any] | None = None, txn_id: str | None = None, **kw: Any) -> list[dict]:  # noqa: ANN401
         if "queryJmx" in query:
@@ -38,6 +42,8 @@ class Store:
                 await asyncio.Event().wait()
             self.cached.add(statement)
             return []
+        if self.dead_run and limit > 1:
+            await asyncio.Event().wait()
         if statement not in self.cached:
             await asyncio.sleep(limit)
             raise TimeoutError
@@ -63,6 +69,15 @@ async def check(p: Neo4jProvider, user: str) -> bool:
 
 def planned_behind(store: Store) -> list[tuple[str, dict[str, Any], float]]:
     return [call for call in store.calls if call[2] in (Neo4jProvider._KH_BEHIND_PLAN_S, Neo4jProvider._KH_BEHIND_RUN_S)]
+
+
+async def planning_is_out(store: Store) -> bool:
+    """Each statement's planning has reached the store."""
+    return await until(lambda: len(planned_behind(store)) >= len(STATEMENTS))
+
+
+async def planning_ended(p: Neo4jProvider) -> None:
+    await settle(asyncio.gather(*(entry[3] for entry in p._kh_limited().values() if entry[3] is not None)))
 
 
 async def answered_within(p: Neo4jProvider, tries: int) -> bool:
@@ -92,8 +107,7 @@ async def test_a_planning_that_never_answers_holds_no_check_back() -> None:
     store.cached.clear()
     store.dead = True
     assert not await settle(check(p, "alice"))  # what it starts behind it hangs
-    await asyncio.sleep(0.01)
-    assert planned_behind(store), "no planning is out: the case proves nothing"
+    assert await planning_is_out(store), "no planning is out: the case proves nothing"
 
     # The connections are fine again and the store has its plans: the hung planning is still out, and nobody waits for it.
     store.cached.update(STATEMENTS)
@@ -103,16 +117,16 @@ async def test_a_planning_that_never_answers_holds_no_check_back() -> None:
 @pytest.mark.asyncio
 async def test_a_later_refusal_plans_again_past_a_hung_planning(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Neo4jProvider, "_KH_BEHIND_EVERY_S", 0.0)
-    monkeypatch.setattr(Neo4jProvider, "_KH_BEHIND_HUNG_S", 0.1)
     store = Store()
     p = provider(store)
     assert await answered_within(p, 3)
     store.cached.clear()
     store.dead = True
     assert not await settle(check(p, "alice"))
-    await asyncio.sleep(0.01)  # the planning behind it is out, on a connection that will never answer
+    assert await planning_is_out(store)  # on a connection that will never answer
     store.dead = False
-    await asyncio.sleep(0.1)
+    for entry in p._kh_limited().values():
+        entry[2] -= Neo4jProvider._KH_BEHIND_HUNG_S  # as if that long had passed
 
     assert not await settle(check(p, "alice"))
     assert await answered_within(p, 3)
@@ -129,7 +143,7 @@ async def test_a_planning_still_out_is_not_started_again(monkeypatch: pytest.Mon
 
     for _ in range(5):
         assert not await settle(check(p, "alice"))
-        await asyncio.sleep(0.01)
+        assert await planning_is_out(store)
 
     assert len(planned_behind(store)) == len(STATEMENTS), "a statement was planned again while its planning was out"
 
@@ -142,7 +156,7 @@ async def test_many_refusals_at_once_plan_each_statement_once() -> None:
     store.cached.clear()
 
     await settle(asyncio.gather(*(check(p, f"user-{n}") for n in range(20))))
-    await asyncio.sleep(0.05)
+    await planning_ended(p)
 
     assert sorted(query for query, _, _ in planned_behind(store)) == sorted(
         text for s in STATEMENTS for text in (p._kh_explain(s), p._kh_text(s)))
@@ -156,24 +170,31 @@ async def test_planning_behind_a_refusal_asks_about_nobody() -> None:
     store.cached.clear()
 
     await settle(check(p, "alice"))
-    await asyncio.sleep(0.05)
+    await planning_ended(p)
 
     behind = planned_behind(store)
     assert behind
     assert all(parameters == {"user_key": "-----"} for _, parameters, _ in behind)  # same length, an id nothing has
 
 
+@pytest.mark.parametrize("step", ["explain", "run"])
 @pytest.mark.asyncio
-async def test_each_call_behind_a_refusal_is_ended_by_the_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(Neo4jProvider, "_KH_BEHIND_PLAN_S", 2.0)
+async def test_each_call_behind_a_refusal_is_ended_by_the_client(
+    step: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(Neo4jProvider, "_KH_BEHIND_PLAN_S", 1.1)
+    monkeypatch.setattr(Neo4jProvider, "_KH_BEHIND_RUN_S", 1.2)
     store = Store()
     p = provider(store)
-    store.dead = True
-    store.cached.update(STATEMENTS)
+    p.logger = logging.getLogger("kh-plan-behind-test")
+    store.dead, store.dead_run = step == "explain", step == "run"
 
-    await settle(p._kh_plan_behind(STATEMENTS[0], {"user_key": "-----"}))
+    with caplog.at_level(logging.WARNING, logger=p.logger.name):
+        await settle(p._kh_plan_behind(STATEMENTS[0], {"user_key": "-----"}))
 
-    assert p.logger.method_calls, "the abandoned planning was not reported"
+    fields = failure_line(caplog.records, "graph.provider.step_failed", "timeout", logging.WARNING, STATEMENTS[0])
+    assert (fields["op"], fields["step"]) == ("_kh_plan_behind", step)
+    assert len(store.calls) == (1 if step == "explain" else 2)
 
 
 @pytest.mark.asyncio
@@ -186,6 +207,5 @@ async def test_a_check_given_up_from_outside_is_planned_behind_too() -> None:
     # The caller's own wait ends first, long before the statement's limit: the statement ends by cancellation.
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(p._kh_run(STATEMENTS[0], {"user_key": "alice"}, None, timeout=5.0), LIMIT)
-    await asyncio.sleep(0.01)
 
-    assert planned_behind(store), "a check ended from outside started no planning"
+    assert await until(lambda: bool(planned_behind(store))), "a check ended from outside started no planning"

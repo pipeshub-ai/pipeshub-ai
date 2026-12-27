@@ -30,7 +30,7 @@ GIVE_UP_AFTER = 180.0
 # The checks of a page after the store dropped its plans; planning the three statements takes a part of it.
 ANSWERED_AGAIN_WITHIN = 60.0
 
-pytestmark = pytest.mark.timeout(400)
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(400)]
 
 
 @pytest.fixture(params=["neo4j"])
