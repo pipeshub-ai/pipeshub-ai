@@ -45,6 +45,7 @@ from app.sources.external.microsoft.outlook.outlook import (
     _dict_to_message,
     _dict_to_recipient,
 )
+from harness_core.tools.decorators import required_argument_names
 from tests.support.log_capture import assert_text_free
 
 
@@ -605,6 +606,10 @@ class TestReplyTools:
         err = _err_tuple(await ol.reply_all_to_message("MSG1", "Hi all", stated))
         assert f"{ANA}, {CY}" in err["error"]
         _assert_draft_dropped(ol)
+
+    @pytest.mark.parametrize("tool", ["reply_to_message", "reply_all_to_message"])
+    def test_a_reply_without_its_recipients_is_refused_before_the_approval_card(self, tool) -> None:
+        assert "to_recipients" in required_argument_names(getattr(_build_outlook(), tool))
 
     @pytest.mark.asyncio
     async def test_a_hidden_recipient_counts_as_one(self) -> None:

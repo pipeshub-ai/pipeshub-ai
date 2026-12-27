@@ -1006,7 +1006,7 @@ class Outlook:
         self,
         message_id: str,
         comment: str,
-        to_recipients: list[str] | None = None,
+        to_recipients: list[str] | None,
     ) -> tuple[bool, str]:
         """Reply to an Outlook email message."""
         try:
@@ -1033,7 +1033,7 @@ class Outlook:
         self,
         message_id: str,
         comment: str,
-        to_recipients: list[str] | None = None,
+        to_recipients: list[str] | None,
     ) -> tuple[bool, str]:
         """Reply-all to an Outlook email message."""
         try:
