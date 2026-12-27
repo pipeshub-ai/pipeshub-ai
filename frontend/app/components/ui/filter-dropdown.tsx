@@ -296,6 +296,23 @@ export function FilterDropdown({
     }
   };
 
+  // Arrows walk the checkboxes (from the search field too) and Enter ticks one; a single-select list is a radio group,
+  // which has its own keys.
+  const handleListKeys = (e: React.KeyboardEvent) => {
+    if (isSingleSelect || e.nativeEvent.isComposing) return;
+    const boxes = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="checkbox"]') ?? []);
+    const at = boxes.indexOf(e.target as HTMLElement);
+    if (e.key === 'Enter' && at !== -1) {
+      e.preventDefault();
+      boxes[at].click();
+    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && boxes.length > 0) {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      const start = at === -1 && step === -1 ? boxes.length : at;
+      boxes[Math.min(Math.max(start + step, 0), boxes.length - 1)].focus();
+    }
+  };
+
   // Clear all selections
   const clearSelection = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -593,6 +610,7 @@ export function FilterDropdown({
       <Popover.Content
         // The popover is a dialog: it takes the filter's name, as its trigger does.
         aria-label={label}
+        onKeyDown={handleListKeys}
         side="bottom"
         align="start"
         sideOffset={4}
@@ -731,6 +749,8 @@ export function FilterDropdown({
                 style={{
                   padding: '6px 8px',
                   minHeight: isMobile ? 44 : undefined,
+                  // With a minHeight set, a wrapped long name would be squeezed to it and run over the next row.
+                  flexShrink: 0,
                   borderRadius: 'var(--radius-1)',
                   cursor: 'pointer',
                   backgroundColor: selectedValues.includes(option.value)
@@ -757,7 +777,7 @@ export function FilterDropdown({
                     color={option.iconColor || 'var(--slate-11)'}
                   />
                 ) : null}
-                <Text size="2" style={{ color: 'var(--slate-12)' }}>
+                <Text size="2" style={{ color: 'var(--slate-12)', minWidth: 0, overflowWrap: 'anywhere' }}>
                   {option.label}
                 </Text>
               </Flex>

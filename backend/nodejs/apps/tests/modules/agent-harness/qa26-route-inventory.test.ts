@@ -15,6 +15,7 @@ import sinon from 'sinon';
 import { Container } from 'inversify';
 import { EnterpriseSearchAgentContainer } from '../../../src/modules/enterprise_search/container/es.container';
 import { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service';
+import { forgetChatContainer } from '../../helpers/forget-chat-container';
 import * as composition from '../../../src/modules/agent-harness/composition';
 import { AGENT_HARNESS_ADMIN_PREFIX } from '../../../src/modules/agent-harness/transport/admin-routes';
 import { AGENT_HARNESS_INTERNAL_PREFIX } from '../../../src/modules/agent-harness/transport/internal-routes';
@@ -106,9 +107,7 @@ describe('QA-26 cross-tenant route inventory (QA26-1)', () => {
   });
 
   after(async () => {
-    (EnterpriseSearchAgentContainer as unknown as { instance: Container | undefined }).instance = undefined;
-    // Stops the recordIndexed subscriber the container started; it retries until stopped with no broker here.
-    await EnterpriseSearchAgentContainer.quiesce();
+    await forgetChatContainer();
     sinon.restore();
   });
 

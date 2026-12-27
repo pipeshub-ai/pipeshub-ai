@@ -653,6 +653,9 @@ class FakeEntitiesProcessor:
     async def delete_principal_permission_from_record(self, record_id: str, email: str, connector_id: str) -> None:
         await self.delete_permission_from_record(record_id, email, connector_id)
 
+    async def drop_withdrawn_grants(self, record_id: str, connector_id: str, drops: object) -> None:
+        """The fake keeps no accounts in a graph, so no grant sits on a withdrawn one."""
+
     # writes
     async def on_new_records(
         self,

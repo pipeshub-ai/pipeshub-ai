@@ -60,6 +60,7 @@ import {
   upgradeGraceEndsAt,
 } from './license-notice';
 import {
+  addInTurn,
   checkSeats,
   SEAT_REFUSAL_AT_SIGN_IN,
   seatRefusal,
@@ -364,10 +365,7 @@ export const installSeats = (
 ): Promise<SeatLimit | null> =>
   checkSeats(licenseStore, countInstallPeople, now);
 
-/**
- * The licence's seat limit, for the open code's `SeatGuard` seam.
- * shortcut: checked before the write, not with it, so two adds at once can both pass; the next check records the true count.
- */
+/** The licence's seat limit, for the open code's `SeatGuard` seam. */
 export const licenceSeatGuard: SeatGuard = {
   async check() {
     const limit = await installSeats();
@@ -379,6 +377,7 @@ export const licenceSeatGuard: SeatGuard = {
       },
     };
   },
+  oneAtATime: (add) => addInTurn(defaultStore, add),
   // Stores the new seat state after people were added or removed; the periodic check repairs a failure.
   async afterChange() {
     try {
@@ -731,6 +730,7 @@ export function createLicenseRouter(
     ...admin,
     respond(async (body) => {
       const changed = await changeSeats(licenseStore, body, countInstallPeople);
+      if ('paymentUrl' in changed) return changed;
       const result = await install(changed.key, 'seats');
       void checkIn(licenseStore, changed.key);
       return { subscription: changed.view, ...result };

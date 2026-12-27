@@ -61,6 +61,10 @@ NOT_SOURCE_ACCOUNTS = frozenset({
 })
 
 
+class SourceAccountModeUnread(RuntimeError):
+    """The connector's source-account setting could not be read, so what its accounts hold was left as stored: try again."""
+
+
 BUCKETS = 256     # the state is split by address so no one config value grows with the directory
 # How long a loaded state is trusted before a grant decision checks it again: another instance of the connector may
 # have admitted a new account for an address since (a reindex worker beside a sync).

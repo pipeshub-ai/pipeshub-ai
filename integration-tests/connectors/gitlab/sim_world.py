@@ -323,6 +323,7 @@ class GitLabWorld:
         self.graph = graph_provider
         self.people = people            # email -> PipesHub user id
         self.connector_id: str | None = None
+        self.refusal = ""  # what PipesHub answered when it last refused to turn the connector on
         self.loaded: dict[str, Any] = {}
         self.keys: dict[str, int] = {}
         self.tokens: dict[str, str] = {}
@@ -508,6 +509,7 @@ class GitLabWorld:
             if not refusable:
                 raise
             logger.info("PipesHub refused to turn connector %s on: %s", self.connector_id, exc)
+            self.refusal = str(exc)
             return REFUSED
         deadline = time.monotonic() + SYNC_TIMEOUT_SEC
         while True:
@@ -677,6 +679,10 @@ async def gitlab_synced(
     world = GitLabWorld(gitlab_sim, pipeshub_client, graph_provider, gitlab_sim_people)
     try:
         assert succeeded(await world.start(base_instance())), "the first sync of the base instance did not succeed"
+        # Before it is turned off: whether anyone reads an off connector's records is its own setting.
+        deadline = time.monotonic() + SETTLE_TIMEOUT_SEC
+        while (snap := await world.snapshot()).failing() and time.monotonic() < deadline:
+            await asyncio.sleep(SETTLE_POLL_SEC)
         await world.disable()
         pid = world.key("widgets")
         rest = world.rest()
@@ -696,7 +702,8 @@ async def gitlab_synced(
                       "members": await list_project_members(rest, DEFAULT_PROJECT), "pid": pid}
         finally:
             await rest.aclose()
-        yield world, await world.snapshot(), source
+        snap.sim = world.sim.problems()  # with those of a request the connector sent after the snapshot
+        yield world, snap, source
     finally:
         world.remove_connector()
 

@@ -279,8 +279,11 @@ async def test_a_resolution_lookup_outage_is_retried() -> None:
     assert (await ClassifyStage().run(_job(), io)).outcome is StageOutcome.RETRY
 
 
-async def _lookup_failure(status: int, body: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> BaseException:
-    """What ``run_lookup`` raises when the embedding call of a candidates lookup is answered with ``status``."""
+async def _lookup_failure(
+    status: int, body: dict[str, str], monkeypatch: pytest.MonkeyPatch, allowance: int | None = None,
+) -> BaseException:
+    """What ``run_lookup`` raises when the embedding call of a candidates lookup is answered with ``status``, in a run that
+    may make ``allowance`` failed sends (None: no bound)."""
     import logging
 
     import httpx
@@ -288,28 +291,40 @@ async def _lookup_failure(status: int, body: dict[str, str], monkeypatch: pytest
 
     from app.exceptions.indexing_exceptions import EntityLookupUnavailableError
     from app.modules.entity_resolution import lookup as lookup_module
+    from app.services.llm_gateway import wire
+    from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
 
     monkeypatch.setattr(lookup_module, "LOOKUP_RETRY_DELAY_SECONDS", 0.0)
     response = httpx.Response(status, json=body, request=httpx.Request("POST", "http://gateway/v1/embeddings"))
 
-    async def embed() -> None:
+    async def request() -> None:
+        try:
+            wire.admit_request()  # what the client's request hook does before each request leaves
+        except wire.SendAllowanceSpent as spent:
+            raise openai.APIConnectionError(request=response.request) from spent
+        wire.note_request_sent()
+        wire.note_response(status)
         raise openai.APIStatusError(f"Error code: {status} - {body}", response=response, body=body)
 
-    with pytest.raises(EntityLookupUnavailableError) as raised:
+    async def embed() -> None:
+        await EmbeddingGateway().call(request)
+
+    with wire.metered(wire.SendMeter(allowance=allowance)), pytest.raises(EntityLookupUnavailableError) as raised:
         await lookup_module.run_lookup(embed, lookup="candidates", logger=logging.getLogger("test"))
     assert type(raised.value) is EntityLookupUnavailableError  # not the store-is-down kind, which already waits
     return raised.value
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("allowance", [None, 1])  # a run of the worker may make one failed send
 async def test_a_resolution_lookup_refused_for_budget_waits_for_the_budget_and_keeps_the_classification(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, allowance: int | None,
 ) -> None:
     """The lookup embeds the names before it searches. A gateway budget refusal of that call is not retried (the retry is
     refused too and spends an attempt): the job waits for the budget and the next wake only saves."""
     body = {"type": "budget_exceeded", "message": "budget exceeded: 100.0048 >= 100.0000 dollars"}
     io = _IO()
-    io.save_error = await _lookup_failure(402, body, monkeypatch)
+    io.save_error = await _lookup_failure(402, body, monkeypatch, allowance)
     result = await ClassifyStage().run(_job(), io)
     assert result.outcome is StageOutcome.PAUSED
     assert result.waited_for == "model budget" and result.sent is False

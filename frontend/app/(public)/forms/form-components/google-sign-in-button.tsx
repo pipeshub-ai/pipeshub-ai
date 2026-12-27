@@ -8,6 +8,7 @@ import {
   runDesktopOAuth,
 } from '@/lib/electron';
 import { makeDesktopState } from '@/lib/auth/desktop-oauth';
+import { rememberSignInState, takeSignInState } from '@/lib/auth/sign-in-state';
 import { decodeJwtPayload } from '@/lib/api/token-refresh';
 import ProviderButton from './provider-button';
 
@@ -88,11 +89,10 @@ export default function GoogleSignInButton({
     }
 
     if (!desktop) {
-      // The callback page reads these back. Under Electron it runs in a
-      // separate browser with its own storage, so writing them here would only
-      // leave stale values for a later web flow in this renderer to trip over.
-      localStorage.setItem('google_oauth_nonce', nonce);
-      localStorage.setItem('google_oauth_state', state);
+      // The callback page reads this back. Under Electron it runs in a
+      // separate browser with its own storage, so writing it here would only
+      // leave a stale value in this renderer.
+      rememberSignInState('google', state);
     }
 
     const params = new URLSearchParams({
@@ -149,8 +149,7 @@ export default function GoogleSignInButton({
     );
 
     if (!popup) {
-      localStorage.removeItem('google_oauth_nonce');
-      localStorage.removeItem('google_oauth_state');
+      takeSignInState('google', state);
       onError('Google sign-in popup was blocked. Please allow popups for this site.');
       return;
     }
@@ -160,8 +159,7 @@ export default function GoogleSignInButton({
     const cleanup = () => {
       window.removeEventListener('message', handleMessage);
       clearInterval(checkClosed);
-      localStorage.removeItem('google_oauth_nonce');
-      localStorage.removeItem('google_oauth_state');
+      takeSignInState('google', state);
       cleanupRef.current = null;
     };
 

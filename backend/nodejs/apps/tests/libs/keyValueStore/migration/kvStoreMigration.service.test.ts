@@ -1,4 +1,6 @@
 import { readFileSync } from 'fs'
+import { createServer, type Http2Server, type ServerHttp2Session } from 'http2'
+import type { AddressInfo } from 'net'
 import { join } from 'path'
 import 'reflect-metadata'
 import { expect } from 'chai'
@@ -11,6 +13,7 @@ import {
   checkAndMigrateIfNeeded,
   MIGRATION_FLAG_KEY,
   GENERATED_KEYS,
+  EtcdLost,
 } from '../../../../src/libs/keyValueStore/migration/kvStoreMigration.service'
 
 /**
@@ -23,6 +26,9 @@ const fakeEtcd = (
   beforeRead?: () => Promise<void>,
 ) => ({
   getAll: () => ({
+    options() {
+      return this
+    },
     keys: async () => Object.keys(keys),
     exec: async () => {
       throw new Error('8 RESOURCE_EXHAUSTED: Received message larger than max')
@@ -200,6 +206,19 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
           expect(await service.isEtcdAvailable()).to.equal(false)
         })
 
+      // the call then ends at its time limit too, as with an etcd that hangs, but no connection is ever made
+      it('is false where a call ends at its limit and nothing takes a connection', async () => {
+        sinon.stub(etcd3, 'Etcd3').callsFake(
+          () =>
+            ({
+              maintenance: { status: sinon.stub().rejects(new etcd3.GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED')) },
+              close: sinon.stub(),
+            }) as any,
+        )
+        const service = new KVStoreMigrationService({ ...mockConfig, etcd: { host: '127.0.0.1', port: 1 } })
+        expect(await service.isEtcdAvailable()).to.equal(false)
+      })
+
       it('should return false when etcd is not available', async () => {
         sinon.stub(etcd3, 'Etcd3').callsFake(
           () =>
@@ -261,6 +280,97 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
         await (service as any).connect()
 
         expect(made.firstCall.args[0]).to.deep.include({ grpcOptions: { 'grpc.max_receive_message_length': -1 } })
+      })
+
+      it('gives the list of names more time than one call, so that a slow etcd is still copied', async () => {
+        let deadline = 0
+        const etcd = fakeEtcd({ '/a': '1' })
+        const list = etcd.getAll()
+        const service = new KVStoreMigrationService(mockConfig)
+        sinon.stub(service, 'isEtcdAvailable').resolves(true)
+        sinon.stub(service as any, 'connect').callsFake(async () => {
+          ;(service as any).etcdClient = {
+            ...etcd,
+            getAll: () => ({ ...list, options: (o: { deadline: number }) => ((deadline = o.deadline), list) }),
+          }
+          ;(service as any).redisClient = { get: async () => '1', set: async () => 'OK', eval: async () => 1, quit: async () => 'OK' }
+        })
+        sinon.stub(service as any, 'redisProvider').returns({ keyNamespace: '', createClient: () => ({}) })
+        await service.migrate()
+        expect(deadline - Date.now()).to.be.within(25_000, 30_000)
+      })
+
+      it('stops at the first read etcd does not answer, not once per key', async () => {
+        const keys = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`/k${i}`, 'v']))
+        let reads = 0
+        const service = new KVStoreMigrationService(mockConfig)
+        sinon.stub(service, 'isEtcdAvailable').resolves(true)
+        sinon.stub(service as any, 'connect').callsFake(async () => {
+          ;(service as any).etcdClient = fakeEtcd(keys, [], async () => {
+            reads += 1
+            throw new etcd3.GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED: Deadline exceeded')
+          })
+          ;(service as any).redisClient = { get: async () => null, quit: async () => 'OK' }
+        })
+        sinon.stub(service as any, 'redisProvider').returns({ keyNamespace: '', createClient: () => ({}) })
+        const result = await service.migrate()
+        expect(reads).to.equal(1)
+        expect(result.failedKeys).to.have.length(50)
+        expect(result.success).to.equal(false)
+      })
+
+      describe('an etcd that takes calls and never answers', () => {
+        let server: Http2Server
+        let calls = 0
+        const sessions = new Set<ServerHttp2Session>()
+        const hanging = () =>
+          new KVStoreMigrationService({
+            ...mockConfig,
+            etcd: { host: 'http://127.0.0.1', port: (server.address() as AddressInfo).port, callTimeout: 200 },
+          })
+
+        beforeEach(async () => {
+          calls = 0
+          server = createServer()
+          server.on('session', (session) => sessions.add(session))
+          server.on('stream', (stream) => {
+            calls += 1
+            stream.on('error', () => undefined)
+          })
+          await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+        })
+        afterEach(() => {
+          for (const session of sessions) session.destroy()
+          sessions.clear()
+          server.close()
+        })
+
+        // "not available" lets a start go on with what Redis holds: this etcd may hold settings Redis lacks
+        it('is told apart from an etcd that is not there', async () => {
+          const error = await hanging().isEtcdAvailable().then(() => undefined, (e: unknown) => e)
+          expect(error).to.be.instanceOf(EtcdLost)
+          expect(calls).to.be.greaterThan(0)
+        }).timeout(5000)
+
+        it('does not count as Redis being in use', async () => {
+          const service = hanging()
+          sinon.stub(service as any, 'redisSettings').resolves(['/a'])
+          const error = await service.isRedisInUse().then(() => undefined, (e: unknown) => e)
+          expect(error).to.be.instanceOf(EtcdLost)
+        }).timeout(5000)
+
+        it('ends the copy with an error', async () => {
+          const service = hanging()
+          sinon.stub(service, 'isEtcdAvailable').resolves(true)
+          sinon.stub(service as any, 'redisProvider').returns({ keyNamespace: '', createClient: () => ({ get: async () => null, quit: async () => 'OK' }) })
+          const read = Date.now
+          // the list's own limit, brought down to the length of a test
+          sinon.stub(Date, 'now').callsFake(() => read() - 29_500)
+          const result = await service.migrate()
+          expect(result.success).to.equal(false)
+          expect(result.error).to.equal('etcd did not list its keys: no answer within 30 s')
+          expect(calls).to.be.greaterThan(0)
+        }).timeout(5000)
       })
 
       it('disconnect should handle null clients', async () => {
@@ -385,7 +495,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'connect').resolves()
       sinon.stub(service as any, 'disconnect').resolves()
 
-      const mockGetAll = { keys: sinon.stub().resolves(['key1']) }
+      const mockGetAll = { options: sinon.stub().returnsThis(), keys: sinon.stub().resolves(['key1']) }
       const mockGet = { string: sinon.stub().resolves(null), exec: sinon.stub().resolves({ kvs: [] }) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
@@ -412,7 +522,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'connect').resolves()
       sinon.stub(service as any, 'disconnect').resolves()
 
-      const mockGetAll = { keys: sinon.stub().resolves(['key1']) }
+      const mockGetAll = { options: sinon.stub().returnsThis(), keys: sinon.stub().resolves(['key1']) }
       const failed = new Error('etcd read error')
       const mockGet = { string: sinon.stub().rejects(failed), exec: sinon.stub().rejects(failed) }
       ;(service as any).etcdClient = {
@@ -442,7 +552,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'setMigrationCompleted').resolves()
       sinon.stub(service as any, 'publishCacheInvalidation').resolves()
 
-      const mockGetAll = { keys: sinon.stub().resolves(['key1', 'key2']) }
+      const mockGetAll = { options: sinon.stub().returnsThis(), keys: sinon.stub().resolves(['key1', 'key2']) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
         get: sinon.stub().returns({ string: sinon.stub().resolves('value'), exec: sinon.stub().resolves({ kvs: [{ value: Buffer.from('value'), lease: '0' }] }) }),
@@ -478,7 +588,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
         const flag = sinon.stub(service as any, 'setMigrationCompleted').resolves()
         ;(service as any).redisClient = { get: async () => null }
         ;(service as any).etcdClient = {
-          getAll: sinon.stub().returns({ keys: sinon.stub().resolves([]) }),
+          getAll: sinon.stub().returns({ options: sinon.stub().returnsThis(), keys: sinon.stub().resolves([]) }),
         }
 
         const result = await service.migrate(options)
@@ -501,7 +611,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       sinon.stub(service as any, 'publishCacheInvalidation').resolves()
 
       const mockSetStub = sinon.stub().resolves('OK')
-      const mockGetAll = { keys: sinon.stub().resolves(['key1']) }
+      const mockGetAll = { options: sinon.stub().returnsThis(), keys: sinon.stub().resolves(['key1']) }
       ;(service as any).etcdClient = {
         getAll: sinon.stub().returns(mockGetAll),
         get: sinon.stub().returns({ string: sinon.stub().resolves('val'), exec: sinon.stub().resolves({ kvs: [{ value: Buffer.from('val'), lease: '0' }] }) }),
@@ -559,6 +669,61 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       }
     }
 
+    // etcd lists the name of a key it no longer gives: gone, or under a lease, between the listing and the read
+    it('copies nothing where the required key is listed and gives no value', async () => {
+      const data = new Map<string, string>()
+      const result = await start(data, { '/a': '1', '/required': 'x' }, { leased: ['/required'] }).migrate({
+        requires: '/required',
+      })
+      expect(result.success).to.equal(true)
+      expect([...data]).to.deep.equal([])
+    })
+
+    it('does not count the copy as done where the required key goes away while it runs', async () => {
+      const data = new Map<string, string>()
+      const etcd: Record<string, string> = { '/a': '1', '/required': 'x' }
+      let reads = 0
+      const result = await start(data, etcd, {
+        beforeRead: async () => {
+          // gone once the copy itself comes to read it: after the check and the two reads of the first pass
+          if (++reads === 4) delete etcd['/required']
+        },
+      }).migrate({ requires: '/required' })
+      expect(result.success).to.equal(false)
+      expect(result.error).to.contain('/required')
+      expect(data.get(flag)).not.to.equal('true')
+    })
+
+    // there are three reads of it, and it may be gone at any: only what Redis holds says whether the copy is whole
+    for (const [when, at] of [['the first pass', 2], ['the write', 3]] as const) {
+      it(`does not count the copy as done where the required key is gone by ${when}`, async () => {
+        const data = new Map<string, string>()
+        const etcd: Record<string, string> = { '/a': '1', '/required': 'x' }
+        let reads = 0
+        const result = await start(data, etcd, {
+          beforeRead: async () => {
+            // the check reads it first; then /a and it in the first pass, or the other way round
+            if (++reads >= at) delete etcd['/required']
+          },
+        }).migrate({ requires: '/required' })
+        expect(result.success).to.equal(false)
+        expect(result.error).to.contain('/required')
+        expect(data.get(flag)).not.to.equal('true')
+      })
+    }
+
+    it('names etcd and the way on where it stops answering at the check of the required key', async () => {
+      const data = new Map<string, string>()
+      const result = await start(data, { '/required': 'x' }, {
+        beforeRead: async () => {
+          throw new Error('14 UNAVAILABLE')
+        },
+      }).migrate({ requires: '/required' })
+      expect(result.success).to.equal(false)
+      expect(result.error).to.contain('etcd stopped answering').and.contain('ETCD_URL')
+      expect([...data]).to.deep.equal([])
+    })
+
     it('writes nothing, and names the keys, where Redis holds other values', async () => {
       const data = new Map([[a, 'saved in Redis']])
       const result = await start(data, { '/a': 'etcd', '/b': '2' }).migrate()
@@ -567,6 +732,48 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(result.error).to.contain('/a').and.contain('pipeshub:kv:').and.contain('ETCD_URL')
       expect([...data]).to.deep.equal([[a, 'saved in Redis']])
     })
+
+    it('says that the comparison is not complete where etcd stops answering after a conflict', async () => {
+      const etcd = Object.fromEntries(['/a', '/b', '/c', '/d'].map((key) => [key, 'etcd']))
+      let reads = 0
+      const result = await start(new Map([[a, 'newer']]), etcd, {
+        beforeRead: async () => {
+          if (++reads > 2) throw new etcd3.GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED')
+        },
+      }).migrate()
+      expect(result.conflicts).to.deep.equal(['/a'])
+      expect(result.error)
+        .to.contain('2 more key(s) could not be read from etcd')
+        .and.contain('at least 1 of the keys')
+    })
+
+    it('counts the keys as they are where every one was compared', async () => {
+      const { error } = await start(new Map([[a, 'newer']]), { '/a': 'etcd', '/b': 'etcd' }).migrate()
+      expect(error).to.contain('Redis also lacks 1 of the keys').and.not.contain('could not be read')
+    })
+
+    // more names than one call takes as arguments
+    for (const [name, readable] of [['read', 0], ['copied', 200_000]] as const)
+      it(`reports every key that was not ${name}, however many`, async () => {
+        const etcd = Object.fromEntries(Array.from({ length: 200_000 }, (_, i) => [`/k/${String(i)}`, 'v']))
+        const service = start(new Map(), etcd)
+        const line = sinon.stub((service as any).logger, 'error')
+        let reads = 0
+        const real = fakeEtcd(etcd, [], async () => {
+          if (++reads > readable) throw new etcd3.GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED')
+        })
+        const connect = (service as any).connect
+        connect.callsFake(async () => {
+          ;(service as any).redisClient = { get: async () => null, eval: async () => 1, quit: async () => 'OK' }
+          ;(service as any).etcdClient = real
+        })
+        const result = await service.migrate()
+        expect(result.failedKeys).to.have.length(200_000)
+        expect(result.error).to.contain('200000 key(s) could not be copied')
+        const [message, fields] = line.firstCall.args as [string, Record<string, unknown>]
+        expect(message).to.equal(`etcd stopped answering: the remaining keys were not ${name}`)
+        expect(fields).to.include({ key: '/k/0', remaining_keys: 200_000 })
+      }).timeout(20_000)
 
     // Compose sets ETCD_URL itself, so "remove it" alone is advice some installs cannot follow
     it('says how to keep Redis in every kind of install', async () => {
@@ -725,12 +932,12 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       ;(service as any).connect.callsFake(async () => {
         ;(service as any).redisClient = { quit: async () => 'OK' }
         ;(service as any).etcdClient = {
-          getAll: () => ({ keys: async () => Promise.reject(new Error('etcd went away')) }),
+          getAll: () => ({ options() { return this }, keys: async () => Promise.reject(new Error('etcd went away')) }),
           close: async () => {},
         }
       })
       const result = await service.migrate()
-      expect(result).to.include({ success: false, error: 'etcd went away' })
+      expect(result).to.include({ success: false, error: 'etcd did not list its keys: etcd went away' })
       expect(data.size).to.equal(0)
     })
 
@@ -865,6 +1072,20 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(result.success).to.equal(false)
       expect(result.error).to.contain('was not finished').and.contain(flag)
       expect(data.get(flag)).to.equal('copying')
+    })
+
+    it('names the move code for that mark where the record says etcd, not the flag alone', async () => {
+      const result = await start(new Map([[flag, 'copying']]), {}).migrate({ markEmpty: false, moveCode: 'move-0123456789' })
+      expect(result.error).to.contain('PIPESHUB_STORES_CHANGE=move-0123456789')
+      expect(result.error).not.to.contain('to true')
+    })
+
+    it('names no kind of code where keeping Redis would leave it without the signing secrets', async () => {
+      const result = await start(new Map([[a, 'other']]), { '/a': '1', '/services/secretKeys': 's' }).migrate({
+        requires: '/services/secretKeys',
+      })
+      expect(result.error).to.contain('Redis has no /services/secretKeys').and.contain('PIPESHUB_STORES_CHANGE code')
+      expect(result.error).not.to.contain('empty-')
     })
 
     it('stops reading etcd at its first failure while writing, and names every key left', async () => {

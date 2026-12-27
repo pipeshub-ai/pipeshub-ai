@@ -25,10 +25,13 @@ const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
 const ROOM = 'bbbbbbbbbbbbbbbbbbbbbbbb'
 const DANA = 'd00000000000000000000001'
 const CAROL = 'c00000000000000000000002'
+const BEN = 'b00000000000000000000003'
 const LOST = { redacted: true, reason: 'no_longer_accessible' }
 const UNCONFIRMED = { redacted: true, reason: 'access_check_unavailable' }
 /** For someone else's answer that no check can ever decide. */
 const UNNAMED = { redacted: true, reason: 'sources_not_known' }
+/** The code of an answer that was cut off partway: its text is its content. */
+const CUT_OFF = 'answer_cut_off'
 const NONE = { recordIds: [], complete: true }
 const FROM_1 = { recordIds: ['rec-1'], complete: true }
 /** `given` as this build stores it, once every answer before it said that no memory reached it. */
@@ -82,6 +85,110 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(LOST)
     expect(await verdict(DANA, settled('rec-1'), over)).to.equal(undefined)
     expect(await verdict(CAROL, settled('rec-1', 'rec-2'), over)).to.equal(undefined)
+  })
+
+  // In a private chat of Dana's, copied from one she shared with Carol: the rows name nobody but by their note.
+  const inCopy = (partAuthorId: unknown, over: Record<string, unknown> = {}) => ({
+    copied: true, requestedBy: undefined, metadata: { partAuthorId }, citations: [cite('rec-1')],
+    sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true, memories: false }, sourcesGiven: { ...NONE, memories: false }, ...over,
+  })
+  const inHerCopy = async (known: Readable, over: Record<string, unknown>) =>
+    ((await redactMessagesFor(appConfig, viewerOf(DANA, ORG), [ask(1), answer(2, over)], () => DANA, { known, whole: true }))[1] as { answerHidden?: unknown }).answerHidden
+
+  it("a copy of another person's answer is judged by all its list names, as in the chat it came from", async () => {
+    expect(await inHerCopy(settled('rec-1'), inCopy(CAROL))).to.deep.equal(LOST)
+    expect(await inHerCopy(settled('rec-2'), inCopy(CAROL))).to.deep.equal(LOST)
+    expect(await inHerCopy(settled('rec-1', 'rec-2'), inCopy(CAROL))).to.equal(undefined)
+    // What it was given counts the same way.
+    const given = { sourcesRead: { ...FROM_1, memories: false }, sourcesGiven: { ...NONE, read: ['rec-2'], memories: false } }
+    expect(await inHerCopy(settled('rec-1'), inCopy(CAROL, given))).to.deep.equal(LOST)
+    expect(await inHerCopy(settled('rec-1', 'rec-2'), inCopy(CAROL, given))).to.equal(undefined)
+  })
+
+  it("a copy that keeps no list of what its run was given goes by what it read, as the answer it was made from does", async () => {
+    expect(await inHerCopy(settled('rec-1', 'rec-2'), inCopy(CAROL, { sourcesGiven: undefined }))).to.equal(undefined)
+    expect(await inHerCopy(settled('rec-1'), inCopy(CAROL, { sourcesGiven: undefined }))).to.deep.equal(LOST)
+  })
+
+  describe('an answer after a copied one that is not shown', () => {
+    const shownBy = async (known: Readable, rows: Row[], opts: object = { whole: true }) =>
+      (await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, () => DANA, { known, ...opts })).map((m) => (m as { answerHidden?: unknown }).answerHidden)
+    const hers = { requestedBy: undefined, copied: true, metadata: { partAuthorId: DANA }, citations: [cite('rec-1')], sourcesRead: { ...FROM_1, memories: false } }
+    const AFTER: Record<string, Record<string, unknown>> = {
+      'her own, given more than could be kept': { ...hers, sourcesGiven: { recordIds: [], readCut: true, tooMany: true, complete: false } },
+      'her own, which keeps no list of what it was given and names no source': { ...hers, citations: [], sourcesRead: undefined },
+      "another person's, which keeps no list of what it was given": inCopy(CAROL, { sourcesRead: { ...FROM_1, memories: false }, sourcesGiven: undefined }),
+      "another person's, which names no source either": inCopy(CAROL, { citations: [], sourcesRead: { ...NONE, memories: false }, sourcesGiven: undefined }),
+    }
+    for (const [what, over] of Object.entries(AFTER)) {
+      const rows = () => [ask(1), answer(2, inCopy(CAROL)), ask(3), answer(4, over)]
+      it(`${what}: is not shown either`, async () => {
+        expect(await shownBy(settled('rec-1'), rows())).to.deep.equal([undefined, LOST, undefined, UNCONFIRMED])
+        expect(await shownBy(settled('rec-1', 'rec-2'), rows())).to.deep.equal([undefined, undefined, undefined, undefined])
+      })
+      it(`${what}: nor on a page that begins after the copied one`, async () => {
+        const rowsBefore = async (_chat: string, before: number) => rows().filter((m) => (m.seq as number) < before).reverse()
+        const page = (known: Readable) => shownBy(known, rows().slice(2), { rowsBefore })
+        expect(await page(settled('rec-1'))).to.deep.equal([undefined, UNCONFIRMED])
+        expect(await page(settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined])
+      })
+    }
+    it('a copied failed answer that has text counts as one before it, and a bare error does not', async () => {
+      const failed = (parts: object[]) => answer(2, inCopy(CAROL, { messageType: 'error', citations: [], parts }))
+      const after = answer(4, inCopy(CAROL, { sourcesRead: { ...FROM_1, memories: false }, sourcesGiven: undefined }))
+      const text = [{ type: 'text', content: 'as far as it came', isFinal: true }]
+      const rows = (parts: object[]) => [ask(1), failed(parts), ask(3), after]
+      expect(await shownBy(settled('rec-1'), rows(text))).to.deep.equal([undefined, LOST, undefined, UNCONFIRMED])
+      expect(await shownBy(settled('rec-1', 'rec-2'), rows(text))).to.deep.equal([undefined, undefined, undefined, undefined])
+      expect((await shownBy(settled('rec-1'), rows([])))[3]).to.equal(undefined)
+      // One cut off partway keeps its text as its content.
+      const cutOff = [ask(1), answer(2, inCopy(CAROL, { messageType: 'error', errorCode: CUT_OFF, citations: [], parts: undefined })), ask(3), after]
+      expect(await shownBy(settled('rec-1'), cutOff)).to.deep.equal([undefined, LOST, undefined, UNCONFIRMED])
+      const rowsBefore = async (_chat: string, before: number) => rows(text).filter((m) => (m.seq as number) < before).reverse()
+      expect(await shownBy(settled('rec-1'), rows(text).slice(2), { rowsBefore })).to.deep.equal([undefined, UNCONFIRMED])
+    })
+    it('one that lists what it was given goes by its lists', async () => {
+      const over = { ...hers, sourcesGiven: { ...NONE, memories: false } }
+      expect(await shownBy(settled('rec-1'), [ask(1), answer(2, inCopy(CAROL)), ask(3), answer(4, over)])).to.deep.equal([undefined, LOST, undefined, undefined])
+    })
+  })
+
+  it("someone else who reads the copy's chat is not shown a copy that doesn't say what it was given", async () => {
+    const seenBy = async (over: Record<string, unknown>) =>
+      ((await redactMessagesFor(appConfig, viewerOf(BEN, ORG), [ask(1), answer(2, inCopy(CAROL, over))], () => DANA, { known: settled('rec-1', 'rec-2'), whole: true }))[1] as { answerHidden?: unknown }).answerHidden
+    expect(await seenBy({ sourcesGiven: undefined })).to.deep.equal(UNNAMED)
+    expect(await seenBy({})).to.equal(undefined)
+  })
+
+  it("a model is given a copied failed answer of another person's only where it says what it was given", async () => {
+    const failedCopy = (over: Record<string, unknown>) => answer(2, { ...inCopy(CAROL), messageType: 'error', parts: [{ type: 'text', content: 'as far as it came', isFinal: true }], ...over })
+    const told = async (row: Row) =>
+      (await historyForModel(appConfig, viewerOf(DANA, ORG), [ask(1), row, ask(3)], settled('rec-1', 'rec-2'), { agentKey: undefined, ownerId: DANA })).map((m) => m.content)
+    expect(await told(failedCopy({}))).to.deep.equal(['q', 'answer 2', 'q'])
+    expect(await told(failedCopy({ sourcesGiven: undefined }))).to.deep.equal(['q', '', 'q'])
+    expect(await told(failedCopy({ sourcesGiven: undefined, messageType: 'bot_response' }))).to.deep.equal(['q', '', 'q'])
+    expect(await told(failedCopy({ sourcesGiven: undefined, errorCode: CUT_OFF, parts: [] }))).to.deep.equal(['q', '', 'q'])
+    // A bare error holds nothing its run was given.
+    expect(await told(failedCopy({ sourcesGiven: undefined, parts: [] }))).to.deep.equal(['q', 'answer 2', 'q'])
+  })
+
+  it('a model is given no answer that had the text of a copied failed or stopped one that is left out', async () => {
+    const text = [{ type: 'text', content: 'as far as it came', isFinal: true }]
+    const later = inCopy(CAROL, { sourcesRead: { ...FROM_1, memories: false }, sourcesGiven: { ...NONE, readCut: true, olderText: true, memories: false } })
+    const told = async (known: Readable, before: Record<string, unknown>) =>
+      (await historyForModel(appConfig, viewerOf(DANA, ORG), [ask(1), answer(2, inCopy(CAROL, { citations: [], ...before })), ask(3), answer(4, later)], known, { agentKey: undefined, ownerId: DANA })).map((m) => m.content)[3]
+    for (const before of [{ messageType: 'error', parts: text }, { messageType: 'error', errorCode: CUT_OFF, parts: undefined }, { status: 'stopped', content: '', parts: text }]) {
+      expect(await told(settled('rec-1'), before)).to.equal('')
+      expect(await told(settled('rec-1', 'rec-2'), before)).to.equal('answer 4')
+    }
+    expect(await told(settled('rec-1'), { messageType: 'error', parts: [] })).to.equal('answer 4')
+  })
+
+  it("a copy of the reader's own answer, and one whose author is not known, are judged by what they cite", async () => {
+    for (const over of [inCopy(DANA), inCopy(null)]) {
+      expect(await inHerCopy(settled('rec-1'), over)).to.equal(undefined)
+      expect(await inHerCopy(settled('rec-2'), over)).to.deep.equal(LOST)
+    }
   })
 
   it('a record named beside the one it cites counts too: shown only while both can be opened', async () => {

@@ -1,5 +1,10 @@
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
+
+// How long `findBy…` and `waitFor` look for what they expect. They return as soon as it is there, so only a failing test
+// waits this long. The default, one second, failed tests that render a few pages of a list on a busy CI runner.
+// Kept under vitest.config.ts's `testTimeout`, so a failure still says what was missing.
+configure({ asyncUtilTimeout: 5_000 });
 
 // With `globals: false` Testing Library cannot register its own cleanup, so a test that forgets
 // to unmount leaves components (and their timers) alive past jsdom teardown.

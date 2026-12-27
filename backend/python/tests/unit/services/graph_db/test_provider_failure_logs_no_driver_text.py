@@ -75,8 +75,9 @@ def _provider(backend: str, exc: Exception) -> Neo4jProvider | ArangoHTTPProvide
     else:
         p = PostgresGraphProvider.__new__(PostgresGraphProvider)
         p.logger = logger
-        p._lrows = AsyncMock(side_effect=exc)  # every statement of these methods runs through these two
+        p._lrows = AsyncMock(side_effect=exc)  # every statement of these methods runs through one of these three
         p._q = AsyncMock(side_effect=exc)
+        p._db = MagicMock(run=AsyncMock(side_effect=exc))
         p.batch_upsert_nodes = AsyncMock(side_effect=exc)
     return p
 

@@ -24,6 +24,8 @@ from app.connectors.sources.gitlab.filters import (
     _local_match_project,
     _short_search_filter_options_response,
 )
+from app.sources.client.gitlab.gitlab import GitLabResponse
+from app.utils.api_call import ApiCallError
 
 from .conftest import make_mock_connector, paged_res, failed_res
 
@@ -316,20 +318,21 @@ class TestGitlabGroupFilterOptionsSearchAndFallback:
         assert result.success is True
         helper._gitlab_group_picker_auditor_fallback.assert_called_once()
 
-    async def test_list_failure_returns_failure_response(self) -> None:
-        """When group listing fails (no search), failure response is returned."""
+    async def test_list_failure_is_raised_for_the_route(self) -> None:
+        """When group listing fails (no search), the failure and its status reach the route."""
         c = make_mock_connector()
         c.data_source = MagicMock()
         c._is_auditor = False
         c.scope = MagicMock()
         c.scope.list_groups_scope_kwargs = MagicMock(return_value={})
 
-        fail_res = MagicMock(success=False, data=None, error="403")
+        fail_res = GitLabResponse(success=False, error="403", status_code=403)
         c.runtime.ds_call = AsyncMock(return_value=fail_res)
 
         helper = FiltersHelper(c)
-        result = await helper._gitlab_group_filter_options(1, 20, None)
-        assert result.success is False
+        with pytest.raises(ApiCallError) as raised:
+            await helper._gitlab_group_filter_options(1, 20, None)
+        assert raised.value.status_code == 403
 
     async def test_list_failure_with_auditor_triggers_fallback(self) -> None:
         """Empty group list for auditor (no search) triggers _gitlab_group_picker_auditor_fallback."""

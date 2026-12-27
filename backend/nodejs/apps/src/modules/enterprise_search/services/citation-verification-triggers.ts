@@ -746,7 +746,7 @@ export class KeyValueParkedRecords implements ParkedRecords {
   async park(orgId: string, recordId: string): Promise<void> {
     const now = this.now();
     // secret-writes: not a configuration key (a parked record marker, plain text by the key registry, never a secret)
-    await this.kv.set(this.key(orgId, recordId, now, now), 1);
+    await this.kv.set(this.key(orgId, recordId, now, now), '1');
   }
 
   async parked(orgId: string, limit: number): Promise<ParkedRecord[]> {
@@ -795,7 +795,7 @@ export class KeyValueParkedRecords implements ParkedRecords {
     // secret-writes: not a configuration key (a parked record marker, plain text by the key registry, never a secret)
     await this.kv.set(
       this.key(orgId, record.recordId, this.now(), record.parkedAt),
-      1,
+      '1',
     );
     for (const key of record.keys) await this.kv.delete(key);
   }
