@@ -480,6 +480,7 @@ PY
   chmod 600 "$WORKDIR/access.jwt"
   ACCESS_TOKEN="$(cat "$WORKDIR/access.jwt")"
   rm -f "$WORKDIR/access.jwt"
+  [[ "$ACCESS_TOKEN" =~ [^[:space:]] ]] || die "token switch returned an empty accessToken"
   if email_verified_only; then
     die "token switch returned another email-verified token"
   fi

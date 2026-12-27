@@ -160,6 +160,7 @@ case "$method $path" in
       email-verified) printf '{"accessToken":"%s"}' "$FIXTURE_EMAIL_JWT" >"$body_out" ;;
       not-json) printf '<html>gateway</html>' >"$body_out" ;;
       no-token) printf '{"refreshToken":"refresh_fixture"}' >"$body_out" ;;
+      blank-token) printf '{"accessToken":" \\n\\t "}' >"$body_out" ;;
       *) printf '{"accessToken":"%s","refreshToken":"refresh_fixture"}' "$FIXTURE_ORG_JWT" >"$body_out" ;;
     esac
     printf '200'
@@ -526,6 +527,13 @@ else
   fail "a token with more scopes is not switched"
   cat "$TMP_ROOT/mixed.out"
 fi
+for call in configurationManager/ai-models/providers personal-access-tokens; do
+  if grep -A3 "^METHOD=POST PATH=/api/v1/$call\$" "$mixed_log" | grep -qxF "AUTH=header = \"Authorization: Bearer $FIXTURE_MIXED_JWT\""; then
+    pass "a token with more scopes: POST /api/v1/$call carries the sign-in token"
+  else
+    fail "a token with more scopes: POST /api/v1/$call carries the sign-in token"
+  fi
+done
 
 echo "== a token switch that cannot finish stops the script =="
 # case name | sign-in | workspaces | switch | message
@@ -549,6 +557,14 @@ while IFS='|' read -r name sign_in spaces switch message; do
   else
     pass "$name: no organization call and no token file"
   fi
+  # A switch that fails stops the script at once: the switch is the last call made.
+  if [[ "$switch" != "ok" ]]; then
+    if [[ "$(grep '^METHOD=' "$log" | tail -n 1)" == "METHOD=POST PATH=/api/v1/auth/token/switch" ]]; then
+      pass "$name: no call after the switch"
+    else
+      fail "$name: no call after the switch"
+    fi
+  fi
 done <<'CASES'
 no-member-workspace|email-verified-no-org|none|ok|no single organization to switch into
 two-member-workspaces|email-verified-no-org|two|ok|no single organization to switch into
@@ -558,6 +574,7 @@ switch-refused|email-verified|one|refused|HTTP 403 on POST /api/v1/auth/token/sw
 switch-email-token|email-verified|one|email-verified|token switch returned another email-verified token
 switch-not-json|email-verified|one|not-json|token switch did not return accessToken
 switch-no-token|email-verified|one|no-token|token switch did not return accessToken
+switch-blank-token|email-verified|one|blank-token|token switch returned an empty accessToken
 CASES
 
 echo "== demo data is opt-in =="
