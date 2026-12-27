@@ -26,7 +26,7 @@ from app.exceptions.indexing_exceptions import (
     RecordDeletedError,
     SupersededRun,
 )
-from app.modules.indexing import keep_old_copy
+from app.modules.indexing import keep_old_copy, run_copy
 from app.modules.indexing.stray_sweep import BLOCK_ID_FIELD, sweep_max_points
 from app.modules.indexing.vrid_guard import guard_virtual_record
 from app.modules.pipeline import parser_identity
@@ -124,6 +124,7 @@ class SwapCommitter:
         if not won:
             return await self._refused(swap)
         await self._confirm_after_commit(ctx, swap)
+        run_copy.moved(record.id, swap.new_vrid)
         # Only now is the record finished: until this write its status is the run's, so a failure anywhere above leaves the record an attempt
         # in flight (the handler requeues it, or the stale sweep does) and never COMPLETED on a copy nobody has shown to be whole.
         finished = await graph.update_node_fields_if(
@@ -203,6 +204,7 @@ class SwapCommitter:
             await self._drop_own_copy(swap, swap.new_vrid)
             return False
         if doc.get("virtualRecordId") == swap.new_vrid and keep_old_copy.pending_of(doc) is None:
+            run_copy.moved(swap.record_id, swap.new_vrid)
             return True
         await self._drop_own_copy(swap, swap.new_vrid, only_if_pending=True)
         raise SupersededRun(swap.record_id)

@@ -1,7 +1,7 @@
 import logging
 from typing import TYPE_CHECKING, Optional
 
-from app.config.constants.arangodb import CollectionNames, EventTypes, ProgressStatus
+from app.config.constants.arangodb import EventTypes, ProgressStatus
 from app.modules.indexing import keep_old_copy, run_copy
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
 from app.modules.indexing.parse_now_marker import shape_status_write

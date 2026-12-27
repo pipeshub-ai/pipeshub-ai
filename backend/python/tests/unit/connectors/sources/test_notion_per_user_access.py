@@ -32,7 +32,6 @@ from app.connectors.core.sync.run_context import (
     note_unread_parts,
     unread_parts,
 )
-from app.connectors.core.sync.sync_errors import classify_sync_error
 from app.connectors.sources.notion.connector import _READ_REFUSALS, NotionConnector
 from app.connectors.sources.notion.per_user import (
     NotionAccessError,
@@ -701,7 +700,6 @@ class TestWorkspaceGroup:
         dep.on_new_record_groups = AsyncMock()
         dep.stop_inheriting_permissions = AsyncMock()
         dep.get_records_by_record_type.side_effect = lambda _c, rt: [_record("p1")] if rt == RecordType.WEBPAGE else []
-        dep.is_indexing = AsyncMock(return_value=False)
         return connector, dep
 
     @staticmethod
@@ -733,46 +731,6 @@ class TestWorkspaceGroup:
             ("group", PermissionModel.RECORD_LEVEL, False)]
         assert order.index(("unindex", ["r-p1"])) < len(order) - 1
         dep.queue_waiting_records.assert_not_awaited()  # nobody could read it yet: its first reader queues it
-
-    async def test_the_switch_waits_while_the_connector_has_work_queued_and_changes_nothing(self) -> None:
-        connector, dep = self._connector(self._group(PermissionModel.RECORD_GROUP_LEVEL))
-        dep.is_indexing.return_value = True
-        with pytest.raises(RuntimeError, match="still being indexed") as refused:
-            await connector._prepare_per_user_workspace()
-        # What the connector's page shows an admin as the reason the sync failed.
-        assert classify_sync_error(refused.value) == {"code": "unknown", "detail": str(refused.value)}
-        for untouched in (dep.on_new_record_groups, dep.stop_inheriting_permissions, dep.drop_indexed_copies):
-            untouched.assert_not_awaited()
-        # The next run finds the queue empty and does the switch.
-        dep.is_indexing.return_value = False
-        await connector._prepare_per_user_workspace()
-        assert dep.on_new_record_groups.await_args.args[0][0][0].permission_model == PermissionModel.RECORD_LEVEL
-
-    async def test_an_unreadable_queue_is_not_an_empty_one(self) -> None:
-        connector, dep = self._connector(self._group(PermissionModel.RECORD_GROUP_LEVEL))
-        dep.is_indexing.side_effect = ConnectionError("graph")
-        with pytest.raises(ConnectionError):
-            await connector._prepare_per_user_workspace()
-        dep.on_new_record_groups.assert_not_awaited()
-
-    async def test_a_prepared_workspace_does_not_wait_for_the_work_its_own_syncs_queue(self) -> None:
-        connector, dep = self._connector(self._group(PermissionModel.RECORD_LEVEL))
-        dep.is_indexing.return_value = True
-        await connector._prepare_per_user_workspace()
-        dep.is_indexing.assert_not_awaited()
-
-    async def test_a_connector_is_indexing_while_a_record_that_is_no_stub_is_queued_or_read(self) -> None:
-        processor, _tx, _published = _dropping_processor(_processor_class(), {})
-        pending = processor.data_store_provider.graph_provider.get_records_by_status = AsyncMock(return_value=[_record("p9")])
-        assert await processor.is_indexing("c1") is True
-        asked = pending.await_args.kwargs
-        assert (asked["org_id"], asked["connector_id"], asked["is_placeholder"]) == ("org-1", "c1", False)
-        assert set(asked["status_filters"]) == {"QUEUED", "IN_PROGRESS"}
-        pending.return_value = []
-        assert await processor.is_indexing("c1") is False
-        pending.side_effect = ConnectionError("graph")
-        with pytest.raises(ConnectionError):
-            await processor.is_indexing("c1")
 
     async def test_a_prepared_workspace_is_not_stripped_again(self) -> None:
         connector, dep = self._connector(self._group(PermissionModel.RECORD_LEVEL))

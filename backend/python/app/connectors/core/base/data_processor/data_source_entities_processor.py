@@ -206,6 +206,7 @@ from app.services.graph_db.common.utils import (
 from app.services.graph_db.conditions import EQ, NOT_TRUE, Cond
 from app.services.graph_db.interface.graph_db_provider import (
     FOLDER_CHANGED_DURING_DELETE_MESSAGE,
+    REVISION_BOUND_FIELDS,
     FolderChangedDuringDelete,
     IGraphDBProvider,
 )
@@ -9430,15 +9431,6 @@ class DataSourceEntitiesProcessor:
         if edges:
             await self._access_changed([connector_id])
 
-    async def is_indexing(self, connector_id: str) -> bool:
-        """Whether the connector has records queued or being indexed now. A stub does not count: no event of its own ends
-        its wait. A failed read raises."""
-        # Here, not at the top: that module imports this one.
-        from app.connectors.services.vector_store_rebuild import find_busy_connectors
-
-        return bool(await find_busy_connectors(
-            self.data_store_provider.graph_provider, [(self.org_id, connector_id)], is_placeholder=False))
-
     async def drop_indexed_copies(
         self, records: list[Record], connector_id: str, *, indexing_off: bool = False,
     ) -> None:
@@ -9477,7 +9469,7 @@ class DataSourceEntitiesProcessor:
                         continue
                     dropped = {"id": record_id, HAS_INDEXED_COPY: False, "virtualRecordId": new_time_ordered_id(),
                                PENDING_VIRTUAL_RECORD_ID: None, "md5Checksum": None, INDEXED_REVISION_FIELD: None,
-                               "contentRev": None, "pageCount": None,  # a stage job of the old content finds its revision gone
+                               "contentRev": None, **dict.fromkeys(REVISION_BOUND_FIELDS),  # a stage job of the old content finds its revision gone
                                **embed_resume.cleared_fields()}
                     if stored and stored.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value:
                         updates.append({**dropped, PARSE_NOW_STATUS: None})

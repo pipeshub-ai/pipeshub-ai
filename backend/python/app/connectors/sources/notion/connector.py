@@ -1107,13 +1107,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 updated_at=get_epoch_timestamp_in_ms(),
             )
         elif record_group.permission_model != PermissionModel.RECORD_LEVEL:
-            # A run that already read a page in workspace mode could still finish its copy after the drop below.
-            # Asked before this sync queues anything, so it never waits for its own work.
-            if await self.data_entities_processor.is_indexing(self.connector_id):
-                raise RuntimeError(
-                    "pages are still being indexed, so the switch to per-person access has not started and everyone "
-                    "sees what they saw before. It is tried again at the next sync"
-                )
             # Close the way in through the workspace first, then the one through each parent.
             record_group.inherit_permissions = False
             await self.data_entities_processor.on_new_record_groups([(record_group, [])])

@@ -17,7 +17,7 @@ from tests.integration.test_dropped_copies_never_served_e2e import (  # noqa: F4
     test_a_stored_page_its_first_reader_walks_is_sent_once,
     test_points_no_record_holds_are_never_served,
     test_switching_off_and_on_does_not_bring_the_copy_back,
-    test_the_switch_is_refused_while_the_connector_is_indexing,
+    test_the_switch_does_not_wait_for_indexing_and_takes_the_page_off_its_copy,
     world,
 )
 

@@ -652,27 +652,26 @@ async def test_a_page_is_read_only_while_somebody_holds_it(world: _World) -> Non
 
 
 @pytest.mark.parametrize("waiting", ["QUEUED", "IN_PROGRESS"])
-async def test_the_switch_is_refused_while_the_connector_is_indexing(world: _World, waiting: str) -> None:  # noqa: F811
+async def test_the_switch_does_not_wait_for_indexing_and_takes_the_page_off_its_copy(world: _World, waiting: str) -> None:  # noqa: F811
     w = world
     with org_context.for_org(w.org_id, job="dropped-copies-it"):
         for f in w.copies():
             await w.graph.update_node(f.copy_id, RECORDS, {"indexingStatus": "COMPLETED"})
         busy = w.copies()[0].copy_id
-        await w.graph.update_node(busy, RECORDS, {"indexingStatus": waiting})
+        await w.graph.update_node(busy, RECORDS, {"indexingStatus": waiting, "classifyOwed": True, "owedSince": 1, "contentRev": "old"})
+        before = (await w.graph.get_document(busy, RECORDS))["virtualRecordId"]
         connector = _notion(w)
         group = RecordGroup(
             org_id=w.org_id, name="ws", external_group_id="ws-1", connector_name=Connectors.NOTION, connector_id=w.k2,
             group_type=RecordGroupType.NOTION_WORKSPACE, permission_model=PermissionModel.RECORD_GROUP_LEVEL, inherit_permissions=True)
         connector.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=group)
         connector.data_entities_processor.on_new_record_groups = AsyncMock()
-        with pytest.raises(RuntimeError, match="still being indexed"):
-            await connector._prepare_per_user_workspace()
-        connector.data_entities_processor.on_new_record_groups.assert_not_awaited()
-        # Neither a stub nor a record in the trash is work that ends.
-        await w.graph.update_node(busy, RECORDS, {"isPlaceholder": True})
-        await w.graph.update_node(w.copies()[1].copy_id, RECORDS, {"indexingStatus": waiting, "isDeleted": True})
         await connector._prepare_per_user_workspace()
         assert group.permission_model == PermissionModel.RECORD_LEVEL
+        after = await w.graph.get_document(busy, RECORDS)
+        # Neither the run nor its enrichment has anything left to finish on.
+        assert after["virtualRecordId"] != before and after["indexingStatus"] == "NOT_STARTED"
+        assert all(after.get(name) is None for name in ("contentRev", "classifyOwed", "owedSince"))
 
 
 @pytest.mark.parametrize("revision", ["t1", "t1|view:2"], ids=["unchanged", "a newer mark"])
