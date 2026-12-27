@@ -87,6 +87,9 @@ class _World:
             await tx.rollback()
             await con.close()
 
+    async def release_before_the_retry(self, _seconds: float) -> None:
+        await self.release()
+
     async def stored(self, record_id: str) -> dict | None:
         return await self.p.get_document(record_id, CollectionNames.RECORDS.value)
 
@@ -205,7 +208,7 @@ async def test_the_organisations_a_record_names_are_replaced_after_a_save_held_t
     await transformer.link_organizations(record, _names(w.org, "Initech"))
     assert await _named(pg_db, w, record.id) == ["initech"]
     await w.hold(record.id)
-    release = AsyncMock(side_effect=lambda _seconds: w.release())
+    release = AsyncMock(side_effect=w.release_before_the_retry)
 
     with _short_lock_waits(release):
         await transformer.link_organizations(record, _names(w.org, "Hooli", "Globex"))
@@ -239,7 +242,7 @@ async def test_a_classification_is_cleared_after_a_save_held_the_record(w: _Worl
     transformer = GraphDBTransformer(graph_provider=w.p, logger=log)
     await transformer.link_organizations(record, _names(w.org, "Initech"))
     await w.hold(record.id)
-    release = AsyncMock(side_effect=lambda _seconds: w.release())
+    release = AsyncMock(side_effect=w.release_before_the_retry)
 
     with _short_lock_waits(release):
         await transformer.clear_classification(record.id)
