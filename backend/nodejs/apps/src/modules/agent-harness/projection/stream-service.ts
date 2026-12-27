@@ -60,8 +60,10 @@ import { planReplay, ReplayOptions } from './replay';
 import { RunProjector, TELEMETRY_RECORDED } from './run-projector';
 import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { type AnswerAccess, AUDIENCE_VIEWS } from './audiences';
-import { writerOf } from '../../../libs/repositories/conversation/chat-files';
-import { rowAuthorOf } from '../../enterprise_search/services/conversation/privacy/visibility';
+import {
+  rowAuthorOf,
+  writerOf,
+} from '../../../libs/repositories/conversation/chat-files';
 import { conversationLink } from '../domain/run-end-notice';
 import {
   RunJournalFollowing,
