@@ -34,6 +34,7 @@ from app.modules.named_entities.linking.records import (
 from app.modules.named_entities.linking.service import LinkResult, LinkStatus
 from app.modules.retrieval.entity_permissions import EntityRecordPage
 from app.utils.pattern_match import PatternMatchCoverage
+from tests.support.cursor_config import printed_cursor
 from tests.support.hit_choice import NOTE, Notes, choosing
 
 from . import test_entity_records as topic
@@ -62,7 +63,7 @@ def _remembered(state: dict[str, Any]) -> set[str]:
 
 async def test_a_topic_s_files_follow_the_choice_and_nothing_is_counted(choose: Callable[..., None], patched: Any) -> None:  # noqa: ANN401
     _, pages, count = patched
-    pages.return_value = EntityRecordPage(records=[topic._row(r) for r in ("r1", "r2", "r3")], next_cursor="3")
+    pages.return_value = EntityRecordPage(records=[topic._row(r) for r in ("r1", "r2", "r3")], next_offset=3)
     state = topic._state()
     _, plain = await execute_find_records_by_entity(state, "t1", entity_type="topic", limit=3)
     assert "306" in plain
@@ -74,7 +75,7 @@ async def test_a_topic_s_files_follow_the_choice_and_nothing_is_counted(choose: 
     assert [name in text for name in ("doc r1", "doc r2", "doc r3")] == [True, False, True]
     assert "2 shown" in text
     assert "306" not in text
-    assert 'cursor="3"' in text
+    assert await topic._cursors().open(printed_cursor(text)) == 3
     assert text.endswith(NOTE)
     assert notes.records == _remembered(chosen) == {"r1", "r3"}
     count.assert_not_awaited()
@@ -82,7 +83,7 @@ async def test_a_topic_s_files_follow_the_choice_and_nothing_is_counted(choose: 
 
 async def test_a_page_left_with_no_file_offers_the_next_one_and_nothing_to_read(choose: Callable[..., None], patched: Any) -> None:  # noqa: ANN401
     _, pages, _ = patched
-    pages.return_value = EntityRecordPage(records=[topic._row("r1")], next_cursor="3")
+    pages.return_value = EntityRecordPage(records=[topic._row("r1")], next_offset=3)
     _, plain = await execute_find_records_by_entity(topic._state(), "t1", entity_type="topic", limit=3)
     assert "Next: " in plain
     choose("r1")
@@ -90,11 +91,11 @@ async def test_a_page_left_with_no_file_offers_the_next_one_and_nothing_to_read(
     assert ok
     assert "0 shown" in text
     assert "Next: " not in text
-    assert 'cursor="3"' in text
+    assert await topic._cursors().open(printed_cursor(text)) == 3
 
 
 async def test_a_person_s_files_follow_the_choice(choose: Callable[..., None], listing: AsyncMock) -> None:
-    listing.pages["u-d"] = EntityRecordPage(records=[person._row("r1"), person._row("r2")], next_cursor=None)
+    listing.pages["u-d"] = EntityRecordPage(records=[person._row("r1"), person._row("r2")], next_offset=None)
     _, plain = await execute_find_records_by_person(person._state([person.DARSHAN]), "darshan@x.io")
     assert "That is all 2 readable" in plain
     choose("r2")
