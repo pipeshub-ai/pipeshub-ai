@@ -343,7 +343,7 @@ if [[ $EUID -ne 0 ]] && \
     _keep=""
     for _v in PIPESHUB_DEPLOY_TYPE PIPESHUB_GRAPH_DB PIPESHUB_BROKER PIPESHUB_KV_STORE PIPESHUB_VERSION PIPESHUB_IMAGE_SOURCE \
               PIPESHUB_NO_PULL PIPESHUB_PORT PIPESHUB_PROJECT PIPESHUB_PUBLIC_URL PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES \
-              PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES PIPESHUB_WEB_FETCH_VIA_PROXY HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
+              PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES PIPESHUB_DATA_DIR PIPESHUB_WEB_FETCH_VIA_PROXY HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
               APP_MEMSWAP_LIMIT APP_VERSION GIT_COMMIT IMAGE_TAG DEPLOY_TYPE DATA_STORE KV_STORE_TYPE MESSAGE_BROKER \
               COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_MEMORY_RESERVATION QDRANT_STEP_READY_SECS PIPESHUB_QDRANT_STORAGE_VERSION \
               PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_EFFECTIVE_CACHE_SIZE PG_SHM \
@@ -2243,30 +2243,36 @@ env_resolved() { # args: name
 # The key-value store this install last ran on, from its store record; nothing when no record can be read. The app
 # writes the record to the data volume once an etcd install's settings are in Redis.
 recorded_kv_store() {
-  local id file volume="${PROJECT_NAME}_pipeshub_data" image reader="" pin repo tag
+  local id file volume="${PROJECT_NAME}_pipeshub_data" image reader="" pin repo tag dir
   file="$(mktemp)" || return 0
   # This runs in a subshell of its own ($(...)), so the trap ends with it.
   trap 'rm -f "${file:?}"; [[ -z "$reader" ]] || docker rm -v "$reader" >/dev/null 2>&1; builtin exit 130' INT TERM HUP
-  id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | sed -n 1p)" || id=""
-  # From the app's container, running or not. Without one, through a container made from the image .env names and never
-  # started, so nothing from an image whose signature is not checked yet runs; none is made under --print-env-only.
-  if [[ -z "$id" ]] || ! docker cp "${id}:/data/pipeshub/stores.record" "$file" >/dev/null 2>&1; then
-    : >"$file"
-    pin="$_PRE_APP_PIN"; repo="$_PRE_IMAGE"; tag="$_PRE_TAG"
-    # The text of the line is kept elsewhere; docker needs what it refers to.
-    [[ "$pin" != *'$'* ]] || pin="$(env_resolved PIPESHUB_APP_PINNED)"
-    [[ "$repo" != *'$'* ]] || repo="$(env_resolved PIPESHUB_IMAGE)"
-    [[ "$tag" != *'$'* ]] || tag="$(env_resolved IMAGE_TAG)"
-    image="${pin:-${repo:-pipeshubai/pipeshub-ai}:${tag:-latest}}"
-    if ! ${FLAG_PRINT_ENV_ONLY:-false} && volume_exists "$volume"; then
-      # nocopy: Docker would fill an empty volume from the image, read-only or not. Named, so that one a stopped run left
-      # behind, which would hold the volume, is removed by the next read.
-      reader="${PROJECT_NAME}-store-record-reader"
-      docker rm -v "$reader" >/dev/null 2>&1 || true
-      if docker create --name "$reader" --pull=never --network none -v "${volume}:/data:ro,nocopy" "$image" >/dev/null 2>&1; then
-        docker cp "${reader}:/data/stores.record" "$file" >/dev/null 2>&1 || : >"$file"
+  # The folder the app keeps it in, as Compose would hand it over. One that is not a plain absolute path is not read,
+  # and the default folder is never read in place of another.
+  dir="$(env_resolved PIPESHUB_DATA_DIR)"; dir="${dir:-${PIPESHUB_DATA_DIR:-/data/pipeshub}}"; dir="${dir%/}"
+  if [[ "$dir" =~ ^(/[A-Za-z0-9._-]+)+$ && "$dir/" != */../* ]]; then
+    id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+      --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | sed -n 1p)" || id=""
+    # From the app's container, running or not. Without one, through a container made from the image .env names and never
+    # started, so nothing from an image whose signature is not checked yet runs; none is made under --print-env-only.
+    if [[ -z "$id" ]] || ! docker cp "${id}:${dir}/stores.record" "$file" >/dev/null 2>&1; then
+      : >"$file"
+      pin="$_PRE_APP_PIN"; repo="$_PRE_IMAGE"; tag="$_PRE_TAG"
+      # The text of the line is kept elsewhere; docker needs what it refers to.
+      [[ "$pin" != *'$'* ]] || pin="$(env_resolved PIPESHUB_APP_PINNED)"
+      [[ "$repo" != *'$'* ]] || repo="$(env_resolved PIPESHUB_IMAGE)"
+      [[ "$tag" != *'$'* ]] || tag="$(env_resolved IMAGE_TAG)"
+      image="${pin:-${repo:-pipeshubai/pipeshub-ai}:${tag:-latest}}"
+      # The volume is the app's /data/pipeshub: a folder outside it has no record there.
+      if ! ${FLAG_PRINT_ENV_ONLY:-false} && [[ "$dir/" == /data/pipeshub/* ]] && volume_exists "$volume"; then
+        # nocopy: Docker would fill an empty volume from the image, read-only or not. Named, so that one a stopped run left
+        # behind, which would hold the volume, is removed by the next read.
+        reader="${PROJECT_NAME}-store-record-reader"
         docker rm -v "$reader" >/dev/null 2>&1 || true
+        if docker create --name "$reader" --pull=never --network none -v "${volume}:/data:ro,nocopy" "$image" >/dev/null 2>&1; then
+          docker cp "${reader}:/data${dir#/data/pipeshub}/stores.record" "$file" >/dev/null 2>&1 || : >"$file"
+          docker rm -v "$reader" >/dev/null 2>&1 || true
+        fi
       fi
     fi
   fi
@@ -2294,7 +2300,7 @@ etcd_copy_state() {
       if [[ "$used" == true ]]; then ETCD_COPY_PENDING=true
       else
         warn "There is an etcd volume (${PROJECT_NAME}_etcd_data) and nothing says whether its settings were copied to Redis, so etcd is not started."
-        warn "If this install's settings are still in etcd: add kv-etcd to COMPOSE_PROFILES in ${ENV_FILE} and run this again. Do it before using PipesHub on Redis: once PipesHub has recorded Redis, nothing is copied from etcd."
+        warn "If this install's settings are still in etcd: add kv-etcd to COMPOSE_PROFILES in ${ENV_FILE} and run this again. Do it before PipesHub's first start on Redis: such a start records Redis (where there is an organisation), and from then on nothing is copied from etcd and there is no automatic way to do it. The settings are then only in that volume."
       fi ;;
   esac
   if [[ "$ETCD_COPY_PENDING" == true ]]; then
@@ -5755,6 +5761,10 @@ if ! ${SKIP_WIZARD:-false}; then
   saved_choice() {
     if $INSTALL_SEPARATE; then printf '%s' "${2:-}"; else env_unquoted "$1" "${2:-}"; fi
   }
+  # The same for a setting that names a store: by what the line resolves to, since another name would be an empty store.
+  saved_store() { # args: key
+    $INSTALL_SEPARATE || env_resolved "$1"
+  }
 
   DETECTED_ARANGO=false; DETECTED_NEO4J=false; DETECTED_ETCD=false; DETECTED_KAFKA=false; DETECTED_POSTGRES=false
 
@@ -5813,7 +5823,7 @@ if ! ${SKIP_WIZARD:-false}; then
 
   # An install that names no graph store has been running Neo4j, the default of every release so far: it keeps it,
   # whatever a new install gets.
-  if ${ENV_EXISTS:-false} && ! ${INSTALL_SEPARATE:-false} && [[ -z "$(saved_choice DATA_STORE)" ]]; then DEFAULT_GRAPH="neo4j"; fi
+  if ${ENV_EXISTS:-false} && ! ${INSTALL_SEPARATE:-false} && [[ -z "$(saved_store DATA_STORE)" ]]; then DEFAULT_GRAPH="neo4j"; fi
 
   # Volume detection overrides graph/kv defaults
   if $DETECTED_ARANGO && ! $DETECTED_NEO4J; then
@@ -5828,9 +5838,9 @@ if ! ${SKIP_WIZARD:-false}; then
     DEFAULT_KV="etcd"; info "Defaulting KV store to etcd to reuse existing data volume."
   fi
   # The stores the install already names win over a volume left from an earlier choice: another store would start empty.
-  case "$(saved_choice DATA_STORE)" in arangodb) DEFAULT_GRAPH="arango" ;; neo4j) DEFAULT_GRAPH="neo4j" ;; esac
-  case "$(saved_choice MESSAGE_BROKER)" in redis) DEFAULT_BROKER="redis" ;; kafka) DEFAULT_BROKER="kafka" ;; esac
-  case "$(saved_choice KV_STORE_TYPE)" in [Rr][Ee][Dd][Ii][Ss]) DEFAULT_KV="redis" ;; [Ee][Tt][Cc][Dd]) DEFAULT_KV="etcd" ;; esac
+  case "$(saved_store DATA_STORE)" in arangodb) DEFAULT_GRAPH="arango" ;; neo4j) DEFAULT_GRAPH="neo4j" ;; esac
+  case "$(saved_store MESSAGE_BROKER)" in redis) DEFAULT_BROKER="redis" ;; kafka) DEFAULT_BROKER="kafka" ;; esac
+  case "$(saved_store KV_STORE_TYPE)" in [Rr][Ee][Dd][Ii][Ss]) DEFAULT_KV="redis" ;; [Ee][Tt][Cc][Dd]) DEFAULT_KV="etcd" ;; esac
 
   if [[ "$DEPLOY_TYPE" == "eval" && "$DEFAULT_GRAPH" != "neo4j" ]]; then
     warn "Eval requires Neo4j (search ACLs live in the graph). Using neo4j instead of $DEFAULT_GRAPH."

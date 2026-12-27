@@ -50,11 +50,13 @@ case "$*" in
   "volume inspect "*_etcd_data) [[ -n "${ETCD_VOL:-}" ]]; exit ;;
   "volume inspect "*_pipeshub_data) [[ -n "${STORE_RECORD:-}" ]]; exit ;;
   "ps -aq "*service=pipeshub-ai*) [[ -z "${STORE_RECORD:-}" || -n "${NO_APP:-}" ]] || echo appid; exit 0 ;;
-  "cp appid:/data/pipeshub/stores.record "*) [[ -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
+  "cp appid:"*/stores.record" "*)
+    [[ "$2" == "appid:${STORE_DIR:-/data/pipeshub}/stores.record" && -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
   "create "*_pipeshub_data:/data:ro*) echo recordid; exit 0 ;;
-  "cp "*-store-record-reader:/data/stores.record" "*)
+  "cp "*-store-record-reader:/data*/stores.record" "*)
     [[ -z "${KILL_READ:-}" ]] || { printf '%s' "${!#}" >"$DOCKER_LOG.copy"; kill -TERM "$PPID"; exit 1; }
-    [[ -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
+    under="${STORE_DIR:-/data/pipeshub}"; under="${under#/data/pipeshub}"
+    [[ "$2" == *":/data${under}/stores.record" && -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
 esac
 [[ -z "${FLAG_PROBE:-}" || " $* " != *" up "* ]] || echo "env FLAG_NO_PULL=${FLAG_NO_PULL-unset}" >>"${DOCKER_LOG:-/dev/null}"
 if [[ -n "${COPIES:-}" && " $* " == *" up "* ]]; then printf 'format=1\nkey-value=redis\n' >"$STORE_RECORD"; fi
@@ -1093,7 +1095,7 @@ refute "and starts no container to read the record" "$(cat "$DOCKER_LOG")" "dock
 etcd_install leftover graph-neo4j,sandbox none; on_etcd --upgrade --yes
 check_exact "an etcd volume and no evidence: no etcd" "$rc $(has_etcd)" "0 no"
 check "but it is said" "$out" "There is an etcd volume"
-check "and until when adding kv-etcd still copies" "$out" "once PipesHub has recorded Redis, nothing is copied"
+check "and until when adding kv-etcd still copies" "$out" "before PipesHub's first start on Redis"
 work="$TMP_ROOT/etcd-always-redis"; new_install "$work"; HEALTHY=1 run_in "$work" --upgrade --yes
 check_exact "always on Redis: no etcd" "$rc $(has_etcd)" "0 no"
 refute "and nothing said about it" "$out" "etcd volume"
@@ -1122,15 +1124,49 @@ for opt in --reconfigure ""; do
   check_exact "${opt:-a plain start}: .env is as it was" "$(cmp -s "$work/.env" "$work/.env.before" && echo same || echo changed)" same
   refute "${opt:-a plain start}: nothing is pulled" "$(cat "$DOCKER_LOG")" " pull"
 done
-for ref in "COMPOSE_PROFILES $KEPT yes" "KV_STORE_TYPE redis any" "KV_STORE_TYPE etcd yes"; do
+for ref in "COMPOSE_PROFILES $KEPT yes" "KV_STORE_TYPE redis no" "KV_STORE_TYPE etcd yes"; do
   read -r key value etcd <<<"$ref"
   profiles_were=graph-neo4j,sandbox; [[ "$key" == COMPOSE_PROFILES ]] && profiles_were="$KEPT"
   etcd_install "reconf-$key-$value" "$profiles_were" none; by_reference "$key" "$value"; on_etcd --reconfigure --yes
   check_exact "--reconfigure with $key by reference ($value)" "$rc" 0
-  [[ "$etcd" == any ]] || check_exact "$key by reference ($value): etcd stays" "$(has_etcd)" "$etcd"
+  check_exact "$key by reference ($value): etcd started" "$(has_etcd)" "$etcd"
+  [[ "$key" != KV_STORE_TYPE ]] || check_exact "$key by reference ($value): the store it names is written" "$(val "$work" KV_STORE_TYPE)" "$value"
   refute "$key: no reference is written back" "$(grep -E "^(COMPOSE_PROFILES|KV_STORE_TYPE)=" "$work/.env")" '$'
   on_etcd --upgrade --yes
   check_exact "$key: and the file written is read by the next run" "$rc" 0
+done
+
+echo "-- the wizard's defaults are the stores a line resolves to, also with no volume or another one to go by --"
+for ref in "KV_STORE_TYPE etcd" "DATA_STORE arangodb" "MESSAGE_BROKER kafka"; do
+  read -r key value <<<"$ref"
+  etcd_install "store-$key" graph-neo4j,sandbox none; by_reference "$key" "$value"
+  STORE_RECORD="$record" HEALTHY=1 run_in "$work" --reconfigure --yes
+  check_exact "--reconfigure keeps $key=$value given by reference" "$rc $(val "$work" "$key")" "0 $value"
+done
+
+echo "-- the record is in the folder PIPESHUB_DATA_DIR names --"
+for no_app in "" 1; do
+  how="${no_app:+from the volume}"; how="${how:-from the app container}"
+  etcd_install "dir$no_app" "$KEPT" redis; echo "PIPESHUB_DATA_DIR=/data/pipeshub/sub" >>"$work/.env"
+  STORE_DIR=/data/pipeshub/sub NO_APP="$no_app" on_etcd --upgrade --yes
+  check_exact "$how: a record in the named folder counts" "$rc $(has_etcd)" "0 no"
+  etcd_install "otherdir$no_app" "$KEPT" redis; echo "PIPESHUB_DATA_DIR=/data/pipeshub/sub" >>"$work/.env"
+  NO_APP="$no_app" on_etcd --upgrade --yes
+  check_exact "$how: a record left in the default folder does not" "$rc $(has_etcd)" "0 yes"
+done
+etcd_install dirref "$KEPT" redis; echo "PIPESHUB_DATA_DIR=/data/pipeshub/sub" >>"$work/.env"
+by_reference PIPESHUB_DATA_DIR /data/pipeshub/sub; STORE_DIR=/data/pipeshub/sub on_etcd --upgrade --yes
+check_exact "a folder given by reference" "$rc $(has_etcd)" "0 no"
+etcd_install diroutside "$KEPT" redis; echo "PIPESHUB_DATA_DIR=/srv/pipeshub" >>"$work/.env"
+STORE_DIR=/srv/pipeshub NO_APP=1 on_etcd --upgrade --yes
+check_exact "a folder outside the volume, no app container: no record" "$rc $(has_etcd)" "0 yes"
+refute "and no container is made to look" "$(cat "$DOCKER_LOG")" "docker create"
+for bad in /data/pipeshub/../x relative/folder "/data/pipeshub/a:b" "/data/pipeshub/a b"; do
+  etcd_install dirbad "$KEPT" redis; echo "PIPESHUB_DATA_DIR='$bad'" >>"$work/.env"
+  STORE_DIR="$bad" on_etcd --upgrade --yes
+  check_exact "PIPESHUB_DATA_DIR '$bad': no record" "$rc $(has_etcd)" "0 yes"
+  refute "PIPESHUB_DATA_DIR '$bad': no path of it is read" "$(cat "$DOCKER_LOG")" "stores.record"
+  rm -rf "${work:?}"
 done
 
 echo "-- the record read as the app reads it; anything unknown is no record --"
