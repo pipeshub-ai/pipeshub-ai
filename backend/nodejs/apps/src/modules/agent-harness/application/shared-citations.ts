@@ -380,6 +380,8 @@ export class SharedCitationService {
       own.set(
         id,
         entry?.label?.complete === true &&
+          // One that leaves a read out, or doesn't say, can be checked for nobody but its owner.
+          (entry.unnamedReads === false || entry.ownerId === viewer.userId) &&
           (await this.mayOpen(viewer, viewer.userId, entry, opened, deadline))
           ? entry.label.sources
           : null,

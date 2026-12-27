@@ -331,6 +331,8 @@ export interface Readable {
   asAgents?: Map<string, Readable>;
   /** What the check of its label (`labelVerdicts`) said of an answer already asked about in this read, by its id. */
   byLabel?: Map<string, HiddenMarker | null>;
+  /** Those of them hidden for a memory that nothing names, which a later answer given their text may not say either. */
+  byUnnamedMemory?: Set<string>;
   /** Put to the query service in this read and not answered yet: a check running beside it waits for that answer. */
   pending?: Map<string, Promise<Readable>>;
 }
@@ -1362,6 +1364,8 @@ const labelVerdicts = async <M extends ViewerMessage>(
   const { known } = opts;
   const settled = known?.byLabel ?? new Map<string, HiddenMarker | null>();
   if (known) known.byLabel = settled;
+  const byUnnamed = known?.byUnnamedMemory ?? new Set<string>();
+  if (known) known.byUnnamedMemory = byUnnamed;
   const deadline =
     known?.deadline ?? Date.now() + (opts.timeoutMs ?? TURN_READ_TIMEOUT_MS);
   // Past the read's one deadline nothing more is asked, and what is left is unconfirmed.
@@ -1375,6 +1379,12 @@ const labelVerdicts = async <M extends ViewerMessage>(
     if (id !== undefined) settled.set(id, verdict);
     if (verdict !== null) out.set(m, verdict);
   };
+  const settleUnnamed = (m: M, verdict: HiddenMarker): void => {
+    settle(m, verdict);
+    byUnnamed.add(idOfValue(m._id) ?? '');
+  };
+  const placeOf = (m: M): string | undefined =>
+    idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
   for (const m of rows) {
     const row = m as {
       copied?: unknown;
@@ -1392,9 +1402,7 @@ const labelVerdicts = async <M extends ViewerMessage>(
       if (before !== null) out.set(m, before);
       continue;
     }
-    const chat =
-      idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
-    const place = seqOf(m) === undefined ? undefined : chat;
+    const place = seqOf(m) === undefined ? undefined : placeOf(m);
     if (reached && place === undefined) settle(m, ANSWER_LOST);
     else chats.set(place, [...(chats.get(place) ?? []), m]);
   }
@@ -1438,7 +1446,7 @@ const labelVerdicts = async <M extends ViewerMessage>(
         const memories = label?.memories ?? [];
         if (label?.complete === true && memories.length > 0)
           named.set(m, memories);
-        else if (listsSayMemory(m)) settle(m, ANSWER_LOST);
+        else if (listsSayMemory(m)) settleUnnamed(m, ANSWER_LOST);
         else if (
           (label?.complete === true && keptBothLists(m)) ||
           // A copy names no run to ask: only a bare error is shown without a whole label from after labels named memories.
@@ -1470,15 +1478,13 @@ const labelVerdicts = async <M extends ViewerMessage>(
         },
       );
       if (failures.length > 0) warnFailed(failures[0]);
-      // A later answer may have been given the text of one nothing was told of, and its lists are too old to say so.
-      const untold = Math.min(
-        ...older.flatMap((m, i) =>
-          reachedRuns[i] === undefined ? [seqOf(m) ?? 0] : [],
-        ),
-      );
       older.forEach((m, i) => {
-        if (reachedRuns[i] === true) settle(m, ANSWER_LOST);
-        else settle(m, (seqOf(m) ?? 0) >= untold ? ANSWER_UNCONFIRMED : null);
+        if (reachedRuns[i] === false) settle(m, null);
+        else
+          settleUnnamed(
+            m,
+            reachedRuns[i] === true ? ANSWER_LOST : ANSWER_UNCONFIRMED,
+          );
       });
       if (named.size === 0 || sessionId === undefined) continue;
       const sourcesOf = heldSources;
@@ -1532,6 +1538,26 @@ const labelVerdicts = async <M extends ViewerMessage>(
         if (!settled.has(idOfValue(m._id) ?? '') && !out.has(m))
           settle(m, ANSWER_UNCONFIRMED);
     }
+  }
+  // A later answer may have been given the text of one that a memory nothing names reached, or may have. Its own run
+  // can say it was given no memory all the same: only its lists tell, and where they are too old to, it goes too.
+  const unnamed = [...out].filter(([m]) =>
+    byUnnamed.has(idOfValue(m._id) ?? ''),
+  );
+  for (const m of unnamed.length === 0 ? [] : rows) {
+    const seq = seqOf(m);
+    if (seq === undefined || out.has(m) || isBareError(m) || saysNoneGiven(m))
+      continue;
+    const before = unnamed.flatMap(([earlier, verdict]) =>
+      placeOf(earlier) === placeOf(m) && (seqOf(earlier) ?? seq) < seq
+        ? [verdict]
+        : [],
+    );
+    if (before.length > 0)
+      settleUnnamed(
+        m,
+        before.includes(ANSWER_LOST) ? ANSWER_LOST : ANSWER_UNCONFIRMED,
+      );
   }
   return out;
 };
@@ -4565,6 +4591,17 @@ const saysNoMemory = (row: object): boolean => {
     !reachedByMemory(row) &&
     (parseSourcesRead(sourcesRead)?.memories === false ||
       (isBareError(row) && keptBothLists(row)))
+  );
+};
+
+/** Whether an answer's lists tell of memories, and say that none came with the text of an earlier answer. */
+const saysNoneGiven = (row: object): boolean => {
+  const m = row as { sourcesRead?: unknown; sourcesGiven?: unknown };
+  const given = parseSourcesGiven(m.sourcesGiven);
+  return (
+    parseSourcesRead(m.sourcesRead)?.memories !== undefined &&
+    given !== undefined &&
+    given.memories !== true
   );
 };
 

@@ -23,6 +23,8 @@ import {
 import { CopyUncheckedError } from '../../../../../../src/modules/agent-harness/domain/errors';
 import { sourceMessages } from '../../../../../../src/libs/repositories/agent-harness/session-forks/mongo';
 import { detachCopiedRuns } from '../../../../../../src/modules/enterprise_search/utils/copied-runs';
+import { senderHistoryCheck } from '../../../../../../src/modules/enterprise_search/utils/own-answers';
+import { redactRunConversationFor } from '../../../../../../src/modules/enterprise_search/utils/utils';
 import { registerAppUpstreams } from '../../../../../../src/modules/tokens_manager/config/config';
 import { ExecutionService } from '../../../../../../src/modules/agent-harness/application/execution-service';
 import { MemoryHolderFixture } from '../../../../agent-harness/support/memory-holders';
@@ -103,6 +105,9 @@ describe("another person's answer whose label names memories", () => {
     await world.keep(ORG, 'm-closed-file', DANA, CHAT, { complete: true, sources: [indexed('rec-closed')] });
     await world.keep(ORG, 'm-carries', DANA, CHAT, naming('m-private'));
     await world.keep(ORG, 'm-unknown', DANA, CHAT, { complete: false, sources: [] });
+    await world.keep(ORG, 'm-leaves-out', DANA, CHAT, undefined, { unnamedReads: true });
+    await world.keep(ORG, 'm-does-not-say', DANA, CHAT, undefined, {});
+    await world.keep(ORG, 'm-carols-unsaid', CAROL, 'carol-private', undefined, {});
     const service = new SharedCitationService(null, undefined, world.access);
     given = new Set();
     asked = [];
@@ -153,6 +158,9 @@ describe("another person's answer whose label names memories", () => {
     ['learned from a closed file', naming('m-closed-file'), 'no_access'],
     ['that carries one from a private chat', naming('m-carries'), 'no_access'],
     ['whose own sources are not known', naming('m-unknown'), 'no_access'],
+    ['whose label leaves out a read', naming('m-leaves-out'), 'no_access'],
+    ["whose label doesn't say whether it leaves out a read", naming('m-does-not-say'), 'no_access'],
+    ["the reader's own, whose label leaves out a read", naming('m-carols-unsaid'), 'open'],
     ['of which only one is closed', naming('m-here', 'm-private'), 'no_access'],
     ['its label cannot name', { complete: false, sources: [] }, 'no_access'],
     ['learned in the chat being read', naming('m-here'), 'open'],
@@ -165,7 +173,7 @@ describe("another person's answer whose label names memories", () => {
       expect(await last()).to.equal(shown);
       expect(reasons(await read(DANA)), 'its asker').to.deep.equal(['open']);
       // As an earlier release stored it: only the label says so.
-      if (label !== CASES[7]?.[1]) {
+      if (label !== CASES.find(([about]) => about === 'its label cannot name')?.[1]) {
         Object.assign(rows.at(-1) as Fields, { sourcesRead: none, sourcesGiven: undefined });
         expect(await last(), 'without lists').to.equal(shown);
         // Its lists were kept, but don't say that a memory reached it.
@@ -356,6 +364,90 @@ describe("another person's answer whose label names memories", () => {
       expect(verdicts).to.deep.equal(['open', 'access_check_unavailable', 'access_check_unavailable', 'open', 'no_longer_accessible', 'no_longer_accessible']);
       // The page also holds back an answer that comes after one it can't confirm.
       expect(reasons(await read(CAROL))).to.deep.equal(['open', 'access_check_unavailable', 'access_check_unavailable', 'access_check_unavailable', 'no_access', 'no_access']);
+    });
+
+    describe('an answer that may repeat one a memory reached, whose own run was given none', () => {
+      /** The answers Carol gets, each `true` where shown: on the page, in a run's last frame, and for her own next run. */
+      const shownTo = async (userId = CAROL): Promise<boolean[]> => {
+        const page = reasons(await read(userId)).map((reason) => reason === 'open');
+        const frame = (await redactRunConversationFor(appConfig, viewerOf(userId, ORG), { _id: CHAT, initiator: DANA, sharedWith: [{ userId: CAROL }], messages: rows.map(withoutLabel) } as never, { citationsDecided: false, checkFailed: false })).messages as Fields[];
+        expect(frame.filter((r) => r.messageType === 'bot_response').map((r) => r.answerHidden === undefined), 'the last frame').to.deep.equal(page);
+        return page;
+      };
+      /** The same of what Carol's own next run is given. */
+      const givenToHerRun = async (): Promise<unknown[]> => {
+        const runs = (await senderHistoryCheck(() => appConfig)({ orgId: ORG, actorId: CAROL, sessionId: CHAT } as never))?.shownRuns;
+        return rows.filter((r) => r.messageType === 'bot_response').map((r) => runs?.includes(r.runId as string));
+      };
+      const SHAPES: Array<[string, Fields]> = [
+        ['keeps no list of what it was given', { sourcesRead: none, sourcesGiven: undefined }],
+        ['keeps both lists, without a word of memories', { sourcesRead: none, sourcesGiven: none }],
+        ['read no memory, and keeps no list of what it was given', { sourcesRead: { ...none, memories: false }, sourcesGiven: undefined }],
+        ['names a run of the ordinary chat', { sourcesRead: none, sourcesGiven: undefined, label: undefined }],
+        ['names no run, as the ordinary chat stored it', { sourcesRead: none, sourcesGiven: undefined, label: undefined, runId: undefined }],
+      ];
+      for (const [what, over] of SHAPES) {
+        it(`${what}: hidden with it, and shown where no memory reached the one before`, async () => {
+          old(naming());
+          turn(naming(), over);
+          const isRun = rows.at(-1)?.runId !== undefined;
+          expect(await last(), 'no memory').to.equal('open');
+          expect(await shownTo(), 'no memory').to.deep.equal([true, true]);
+          if (isRun) expect(await givenToHerRun(), 'no memory').to.deep.equal([true, true]);
+          given.add(String(rows[1]?.runId));
+          expect(await last()).to.equal('no_access');
+          expect(await shownTo()).to.deep.equal([false, false]);
+          expect(await givenToHerRun()).to.deep.equal([false, false]);
+          expect(await shownTo(DANA), 'its asker').to.deep.equal([true, true]);
+        });
+      }
+
+      it("the asker's own next question gets both answers, and says that a memory may be behind them", async () => {
+        old(naming());
+        turn(naming(), { sourcesRead: none });
+        given.add(String(rows[1]?.runId));
+        const own = await senderHistoryCheck(() => appConfig)({ orgId: ORG, actorId: DANA, sessionId: CHAT } as never);
+        expect(own).to.not.have.any.keys('leftOut', 'history');
+        expect(own?.given.memories).to.equal(true);
+        const model = await historyForModel(appConfig, viewerOf(DANA, ORG), rows.map(withoutLabel) as never, undefined, { agentKey: undefined, ownerId: DANA });
+        expect((model as unknown as Fields[]).filter((r) => r.messageType === 'bot_response').map((r) => r.content)).to.deep.equal([SAID, SAID]);
+      });
+
+      it('ends with an answer whose lists say it was given neither: one old answer closes no chat for good', async () => {
+        turn({ complete: false, sources: [] }, { sourcesRead: none });
+        turn(naming(), { sourcesRead: none });
+        turn(naming(), { sourcesRead: { ...none, memories: false } });
+        given.add(String(rows[1]?.runId));
+        expect(await shownTo()).to.deep.equal([false, false, true]);
+        expect(await givenToHerRun()).to.deep.equal([false, false, true]);
+        expect(await last()).to.equal('open');
+        turn(naming('m-here'));
+        expect(await givenToHerRun()).to.deep.equal([false, false, true, true]);
+        // One that was given their text says so, whatever memories its label names beside.
+        turn(naming('m-here'), { sourcesGiven: { ...none, memories: true } });
+        expect(await givenToHerRun()).to.deep.equal([false, false, true, true, false]);
+        // After an answer that keeps no list of what it was given, the page holds back more than her run does.
+        delete rows[1]?.sourcesGiven;
+        expect(await givenToHerRun()).to.deep.equal([false, false, true, true, false]);
+        expect((await shownTo())[2]).to.equal(false);
+      });
+
+      it('unconfirmed only while the run of the one before cannot be asked', async () => {
+        old(naming());
+        turn(naming(), { sourcesRead: none });
+        isDown = true;
+        expect(await last()).to.equal('access_check_unavailable');
+        isDown = false;
+        expect(await last()).to.equal('open');
+      });
+
+      it("the reader's own answer before it, which a memory of theirs reached, hides nothing", async () => {
+        old(naming());
+        rows.forEach((r) => Object.assign(r, { requestedBy: CAROL, senderId: CAROL }));
+        given.add(String(rows[1]?.runId));
+        turn(naming(), { sourcesRead: none });
+        expect(reasons(await read(CAROL))).to.deep.equal(['open', 'open']);
+      });
     });
 
     for (const [what, label] of [['not whole', { complete: false, sources: [] }], ['not to be read', { sources: 'x' }], ['whole', naming()]] as const)
