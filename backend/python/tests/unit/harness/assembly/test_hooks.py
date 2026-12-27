@@ -63,6 +63,8 @@ async def test_hk1_the_durable_registry_is_the_legacy_registry_minus_what_is_not
         # Answer choices are offered on today's loop only (``NOT_PORTED``).
         "answer_choice_guard",
     )
+    # The durable kernel words its own wrap-up (kernel/durable/wrap.py).
+    unjournaled += ("warn_before_deadline",)
     expected = {
         event: [name for name in names if not any(cut in name for cut in unjournaled)]
         for event, names in legacy.items()

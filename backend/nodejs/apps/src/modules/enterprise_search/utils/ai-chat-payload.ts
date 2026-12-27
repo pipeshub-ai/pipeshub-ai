@@ -2,7 +2,7 @@ import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import { ProjectDto } from '../../projects/types/project.interfaces';
 import { applyProjectScope, asksNoSources } from './project-context';
-import { filtersWithRecordIds } from './stored-scope';
+import { filtersWithRecordIds, storedScopeOf } from './stored-scope';
 import { chosenAnswerChoiceOf } from './answer-choice-turn';
 
 export const parseChatMode = (
@@ -157,6 +157,12 @@ export interface AiChatRequest {
 }
 
 const nullable = (value: unknown): unknown => value || null;
+
+/** What the turn of a request searches, which its question may not show as picked. */
+export const searchedScopeOf = (
+  body: Record<string, unknown> | undefined,
+): ReturnType<typeof storedScopeOf> =>
+  storedScopeOf({ filters: body && filtersWithRecordIds(body) });
 
 /** The card a follow-up answers; the AI backend ignores it until it reads it. */
 const resumeOf = (

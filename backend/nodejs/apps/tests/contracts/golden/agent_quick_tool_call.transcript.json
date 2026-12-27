@@ -92,6 +92,14 @@
         }
       ],
       "labelVer": "oid-5",
+      "sourcesRead": {
+        "recordIds": [],
+        "complete": true
+      },
+      "sourcesGiven": {
+        "recordIds": [],
+        "complete": true
+      },
       "_id": "oid-6",
       "createdAt": "<timestamp>",
       "updatedAt": "<timestamp>",

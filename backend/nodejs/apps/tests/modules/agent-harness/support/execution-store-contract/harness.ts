@@ -29,6 +29,7 @@ import { JournalService } from '../../../../../src/modules/agent-harness/applica
 
 import { PayloadStore } from '../../../../../src/modules/agent-harness/ports/payload-store';
 import { RunAdmissionService, SubmitDurableRun, SubmitOutcome } from '../../../../../src/modules/agent-harness/application/run-admission-service';
+import type { SenderHistoryCheck } from '../../../../../src/modules/agent-harness/application/sender-history';
 import { fixedRollout, HARNESS_ENABLED } from '../rollout';
 
 import { RecordReadAccess } from '../../../../../src/modules/agent-harness/ports/record-access';
@@ -201,6 +202,8 @@ export interface ContractHarness {
   setPolicySteps(steps: readonly AdmissionStep<PolicyContext>[]): void;
   /** The configured source of chosen records, for later admissions and claims; undefined: none (this build's default). */
   setChosenRecordIds(source: ChosenRecordIdsSource | undefined): void;
+  /** What later admissions ask of their sender's earlier answers; undefined (the default): nothing. */
+  setSenderHistory(check: SenderHistoryCheck | undefined): void;
 }
 
 export const START = 1_000;
@@ -271,6 +274,7 @@ export function createContractHarness(
   let capabilities: CapabilitySource | undefined;
   let workerFeatures: WorkerFeatureAvailability | undefined;
   let policySteps: readonly AdmissionStep<PolicyContext>[] = [];
+  let senderHistory: SenderHistoryCheck | undefined;
   let definition = (agentKey: string): AgentRunDefinition =>
     agentDefinitionFixture({ agentKey });
   let agentAccess: AgentAccessPolicy | undefined;
@@ -287,6 +291,7 @@ export function createContractHarness(
       references,
       engineProfiles,
       modelAccess: testModelAccess(),
+      senderHistory: () => senderHistory,
       ...(capabilities !== undefined ? { capabilities } : {}),
       ...(workerFeatures !== undefined ? { workerFeatures } : {}),
       ...(policySteps.length > 0 ? { policySteps } : {}),
@@ -355,6 +360,9 @@ export function createContractHarness(
     },
     setChosenRecordIds: (source) => {
       chosenRecordIds = source;
+    },
+    setSenderHistory: (check) => {
+      senderHistory = check;
     },
     submit,
     readmit: (command) => admissionService().readmit(command, 'Bearer contract'),

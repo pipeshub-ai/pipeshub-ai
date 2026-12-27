@@ -70,6 +70,9 @@ STORED = """/* pipeshub:kg.depth_stored */ SELECT sk, coll, id, kind, hdepth FRO
 # The rows a sync added while this run ran (-1, kg.depth_stale(): records_depth_pending) and the rows they name as parents.
 ADDED = "/* pipeshub:kg.depth_added */ SELECT sk, coll, id, kind, parent_sk FROM kg.records WHERE org_id = $1 AND app_sk = $2 AND hdepth = -1"
 PARENT_ROWS = "/* pipeshub:kg.depth_parents */ SELECT sk, app_sk, kind, hdepth FROM kg.records WHERE org_id = $1 AND sk = ANY($2::bigint[])"
+# Which of the sks $3 the connector still holds, each a seek of the primary key (the LIMIT keeps the planner from reading the connector's whole range instead).
+STILL_HELD = """/* pipeshub:kg.depth_still_held */ SELECT r.sk FROM unnest($3::bigint[]) AS q(sk)
+    CROSS JOIN LATERAL (SELECT k.sk, k.app_sk FROM kg.records k WHERE k.org_id = $1 AND k.sk = q.sk LIMIT 1) r WHERE r.app_sk = $2"""
 STATE = "/* pipeshub:kg.depth_state */ SELECT depth_ready FROM kg.projection_state WHERE org_id = $1 AND app_sk = $2"
 APP_KEY = "/* pipeshub:kg.depth_app */ SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = $2"
 # The connectors of the org whose copy is finished and whose depths are not ready (none, or a pending token), by key.
@@ -107,7 +110,8 @@ class _Run:
 
     async def write(self, rows: list[tuple], *, renew: bool = False) -> None:
         """Write depths (none: only renew), under the connector's projection lock: a projection of the connector writes under it, so none commits between the check
-        and the write."""
+        and the write. The walk read its rows before the lock, and a row without children that goes leaves the token standing, so only rows the connector still holds
+        are written: the writer inserts a key it does not find, and would put the row that is gone back."""
         if not rows and not (renew and time.monotonic() - self.beat >= BEAT_S):
             return
 
@@ -117,7 +121,9 @@ class _Run:
                 raise Changed
             w = KgWriter(tx)
             if rows:
-                await w.depth_set(rows)
+                held = {r["sk"] for r in await tx.fetch(STILL_HELD, self.org, self.app_sk, [r[0] for r in rows])}
+                if still := [r for r in rows if r[0] in held]:
+                    await w.depth_set(still)
             if time.monotonic() - self.beat >= BEAT_S:
                 nxt = _pending()
                 await w.depth_pending(self.app_sk, nxt)

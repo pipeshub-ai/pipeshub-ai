@@ -12,6 +12,10 @@ import {
   NO_RECORD_OPTIONS,
 } from '../../../utils/card-options-access';
 import {
+  resultsUnlisted,
+  withoutToolResults,
+} from '../../../../modules/enterprise_search/utils/viewer-redaction';
+import {
   idOf,
   rowAuthorOf,
   type ReaderRow,
@@ -36,14 +40,27 @@ import {
 /**
  * A message as history: its `previousConversations` entries as they travel
  * (JSON), each sealed with its row and version as the legacy stream seals it,
- * so the ledger digests what a model is sent. No reader check runs
- * here (the import is read in a transaction, journaled, and read again by later
- * runs, after any check would be stale), so no card option that names a record
- * is imported: it fails closed. Another `access` is passed only to check a card
- * reply's ids against the card as stored (`STORED_CARD_OPTIONS`), never for a
- * history that is imported or sent.
+ * so the ledger digests what a model is sent. An answer that can't say what its steps returned goes as its text
+ * (`resultsUnlisted`). No reader check runs here (the import is read in a transaction, journaled, and read again by
+ * later runs, after any check would be stale), so no card option that names a record is imported: it fails closed.
+ * Another `access` is passed only to check a card reply's ids against the card as stored (`STORED_CARD_OPTIONS`),
+ * never for a history that is imported or sent.
  */
 export const asHistory = (
+  message: IMessage & { seq: number },
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
+): HistoryMessage => {
+  const unlisted = resultsUnlisted(message);
+  return {
+    ...asStored(unlisted ? withoutToolResults(message) : message, access),
+    // As the message is: what its label says does not change with what is given of it.
+    provenance: messageProvenance(message),
+    ...(unlisted && { unlisted: true as const }),
+  };
+};
+
+/** A message as the run that wrote it left it in the session's journal: with everything its steps returned. */
+const asStored = (
   message: IMessage & { seq: number },
   access: CardOptionAccess = NO_RECORD_OPTIONS,
 ): HistoryMessage => ({
@@ -211,9 +228,10 @@ export const harnessLedgerAfter = (
   nextSeq: number,
   rows: ReadonlyArray<IMessage & { seq: number }>,
 ): HistoryLedger | null =>
-  // Not `.map(asHistory)`: the index would be taken as `access`.
+  // As stored: an answer whose results are not to be given again then differs from what the next admission reads, which
+  // replaces the journal's history once. Not `.map(asStored)`: the index would be taken as `access`.
   accountedLedger(
     ledger,
     nextSeq,
-    rows.map((row) => asHistory(row)),
+    rows.map((row) => asStored(row)),
   );

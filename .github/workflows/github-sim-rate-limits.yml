@@ -36,7 +36,7 @@ concurrency:
 
 env:
   # The connectors-simulator commit with the GitHub simulator's rate-limit model and these scenarios.
-  CONNSIM_GITHUB_REF: 824f9be2439f5cfda410ebd5f131ca72de81d344
+  CONNSIM_GITHUB_REF: 6bfbaa0c04e2df1f96c9edbd3d3e504040727007
   NEO4J_IT_URI: bolt://localhost:7689
   NEO4J_IT_PASSWORD: ghsimpass
   ARANGO_IT_URL: http://localhost:8531

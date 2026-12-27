@@ -169,6 +169,8 @@ import {
   rootRunDocument,
   rootRunRequirements,
   withPinnedHistory,
+  pinnedTurnConflicts,
+  withoutWithheldHistory,
   durableSessionTitle,
   earlierRunLabel,
   pinsHistory,
@@ -488,7 +490,7 @@ export class InMemoryExecutionStore
       if (
         command.nextRunId !== undefined ||
         command.regenerate !== undefined ||
-        command.pinnedHistory !== undefined ||
+        pinnedTurnConflicts(active, command) ||
         command.input.sandboxCommand !== undefined ||
         // A re-answer from a pick runs as its own run: steered, its pick would be lost.
         command.input.answerChoice !== undefined
@@ -500,7 +502,7 @@ export class InMemoryExecutionStore
       }
       if (waitsAsNextRun(active, command)) {
         return this.enqueueNextRun(
-          { ...command, absoluteDeadlineAt },
+          { ...withoutWithheldHistory(command), absoluteDeadlineAt },
           active,
           now,
           scopeKey,

@@ -31,6 +31,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import app.modules.retrieval.retrieval_service as mod
+from app.modules.retrieval.retrieved_review import ReviewAdmission
 from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from harness_core.knowledge.publications import ScopeInputs, effective_scope
@@ -410,10 +411,12 @@ async def test_admit_answers_for_hits_and_non_hits(service: Any, seed: int) -> N
         await _search(service, req)
         if not expected:
             return  # nothing was admitted, so the search ended before the hits were known
-        assert len(seen) == 1, "the review is offered the admission once, when the hits are known"
-        admission = seen[0]
+        # Each search offers its admission once, when its hits are known. A reader something is published to gets a
+        # second search, over what their own found and the published records together; a review asks the union.
+        assert len(seen) in (1, 2), "each search offers the review its admission once, when the hits are known"
+        admission = ReviewAdmission(seen, {})
         assert set((await admission.admit(VRIDS)).records) == expected, f"seed={seed} req={req}"
-        pinned = dataclasses.replace(admission, cache_pin=frozenset({VRIDS[0]}))
+        pinned = ReviewAdmission([dataclasses.replace(a, cache_pin=frozenset({VRIDS[0]})) for a in seen], {})
         assert set((await pinned.admit(VRIDS)).records) == expected, "a cache pin never narrows what is admitted"
         for v in VRIDS:
             assert (v in (await admission.admit([v])).records) == (v in expected), f"seed={seed} v={v}"

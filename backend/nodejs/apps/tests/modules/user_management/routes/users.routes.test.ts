@@ -658,8 +658,8 @@ describe('User Routes', () => {
     });
 
     it('POST /bulk/invite refuses a bad group id and more than 1000 people', async () => {
-      // The validation sits right before the handler here.
-      const validate = findRouteLayer(createUserRouter(container), '/bulk/invite', 'post').route.stack.at(-2).handle;
+      // The validation sits before the limit on invitation mail and the handler here.
+      const validate = findRouteLayer(createUserRouter(container), '/bulk/invite', 'post').route.stack.at(-3).handle;
       const refused = async (body: unknown) => {
         const { mockReq, mockRes, mockNext } = createMockReqRes();
         mockReq.body = body;

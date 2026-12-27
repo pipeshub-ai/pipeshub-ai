@@ -82,11 +82,11 @@ const HISTORY_PATHS: Record<string, Partial<Record<Builder, number>>> = {
   // The builders of one message's turns (plain, sealed, as the reader check left the row), used by the whole history.
   'src/modules/enterprise_search/utils/utils.ts': { historyTurns: 1, sealedHistoryTurns: 1, checkedHistoryTurns: 1 },
   // The durable import, its ledger and its label: no reader check runs there.
-  // asStoredHistory wraps asHistory with who wrote each turn.
+  // asStoredHistory wraps asHistory with who wrote each turn; the ledger reads rows as stored, which asHistory wraps.
   'src/libs/repositories/agent-harness/history-source/mongo.ts': {
     historyTurns: 1,
     sealedHistoryTurns: 1,
-    asHistory: 2,
+    asHistory: 1,
     asStoredHistory: 1,
   },
   // PostgreSQL's ledger is mongo.ts's harnessLedgerAfter, counted there.
@@ -95,6 +95,8 @@ const HISTORY_PATHS: Record<string, Partial<Record<Builder, number>>> = {
   'src/modules/enterprise_search/utils/follow-up-turn.ts': { formatPreviousConversations: 1 },
   // Regenerate, with the access its route's check found.
   'src/modules/enterprise_search/services/conversation/turn/default-turn-extension.ts': { formatPreviousConversations: 1 },
+  // The sender's own earlier answers a durable run is pinned with: journaled, so NO_RECORD_OPTIONS.
+  'src/modules/enterprise_search/utils/own-answers.ts': { formatPreviousConversations: 1 },
 }
 
 /** The history paths and tool-row trimmers a downstream build lists for its own files (see the top of this file). */
@@ -257,7 +259,12 @@ describe('every model history path checks card options', () => {
       const text = read(file)
       if (uses.formatPreviousConversations !== undefined) {
         // Regenerate's builder is given the access as an argument; the route that calls it is checked below.
-        const access = file.endsWith('default-turn-extension.ts') ? /,\s*access,?\s*$/ : /,\s*historyCardAccess\(\w+\),?\s*$/
+        // The sender's own answers a durable run is pinned with are journaled, as the import is: they pass none.
+        const access = file.endsWith('default-turn-extension.ts')
+          ? /,\s*access,?\s*$/
+          : file.endsWith('own-answers.ts')
+            ? /,\s*NO_RECORD_OPTIONS,?\s*$/
+            : /,\s*historyCardAccess\(\w+\),?\s*$/
         for (const use of usesOf(text, 'formatPreviousConversations'))
           expect(use.args, `${file}: formatPreviousConversations without its reader's access`).to.match(access)
       }

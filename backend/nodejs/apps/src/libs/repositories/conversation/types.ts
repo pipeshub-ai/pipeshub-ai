@@ -206,6 +206,7 @@ export interface MessageDto {
   answers?: IMessage['answers'];
   openCardReply?: IMessage['openCardReply'];
   answerChoices?: IMessage['answerChoices'];
+  sourcesGiven?: IMessage['sourcesGiven'];
   label?: IMessage['label'];
   /** Who asked: a question's author, an answer's (error's, tool call's) requester. Absent: the chat's owner. */
   authorUserId?: string;

@@ -1,3 +1,4 @@
+import { searchedScopeOf } from './ai-chat-payload';
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
 import {
@@ -50,9 +51,11 @@ import {
   setCardAnswers,
 } from './utils';
 import {
+  givenWithPicks,
   historyCardAccess,
   historyForModel,
   newReadable,
+  sourcesGivenBy,
   viewerOf,
   type Readable,
 } from './viewer-redaction';
@@ -202,18 +205,43 @@ export async function plainFollowUpContext(
   const { conversation, userRow } = turn;
   // The history's access check runs while the project loads: both come before the first token.
   let label: TurnLabel | undefined;
+  const agentKey = (conversation as { agentKey?: unknown }).agentKey;
+  // A project's own sources are no more its asker's pick than an agent's are.
+  const agentChat =
+    (typeof agentKey === 'string' && agentKey !== '') ||
+    conversation.projectId != null;
+  const sender = viewerOf(
+    String(turn.run.requestedBy ?? conversation.userId),
+    String(conversation.orgId),
+  );
   // That check also says which card options naming a record the sender's model may see.
   const known = newReadable();
-  const [history, project] = await Promise.all([
+  const [{ history, sourcesGiven }, project] = await Promise.all([
     deps.feed
       .historyBefore(conversation._id, userRow.seq, {
         orgId: String(conversation.orgId),
         withLabels: true,
       })
-      .then((rows) => {
+      .then(async (rows) => {
         // What the stored history read (FG2): every row before the question, as regenerate reads it.
         label = historyLabel(rows);
-        return historyForSender(deps, turn, rows, { known });
+        const given = await historyForSender(deps, turn, rows, { known });
+        return {
+          history: given,
+          sourcesGiven: await givenWithPicks(
+            deps.appConfig,
+            sender,
+            userRow.appliedFilters,
+            sourcesGivenBy(sender, rows, given, {
+              ownerId: String(conversation.userId),
+              ...(agentChat && { agentChat }),
+            }),
+            {
+              agentChat,
+              sent: searchedScopeOf(req?.body as Record<string, unknown>),
+            },
+          ),
+        };
       }),
     loadProjectForSession(
       conversation.orgId.toString(),
@@ -229,6 +257,7 @@ export async function plainFollowUpContext(
       ? answersOnlyTurns(turns)
       : turns,
     ...(label !== undefined ? { historyLabel: label } : {}),
+    sourcesGiven,
     project,
   };
 }

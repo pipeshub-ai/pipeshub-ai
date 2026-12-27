@@ -18,6 +18,7 @@ import {
   silentHarnessLogger,
 } from './harness-log';
 import { SessionRunService } from './session-run-service';
+import type { OwnRunViews } from './own-answers';
 
 const STORE_POLL_MS = 1_000;
 
@@ -44,6 +45,8 @@ export interface RunFollowupsDependencies {
    */
   recordAccess?: RecordReadAccess;
   timers?: FollowupTimers;
+  /** Whether a finished run still shows its actor its answer; absent: always. */
+  ownRuns?: Pick<OwnRunViews, 'hidden'>;
   logger?: HarnessLogger;
 }
 
@@ -72,20 +75,29 @@ export class RunFollowupsService {
   ): Promise<Followup[]> {
     const { run, access } = await this.deps.runs.streamAccess(scope, runId);
     if (access.audience !== 'owner') throw new HarnessNotFoundError();
+    // The suggestions are made from the answer: none once the chat hides it.
+    if ((await this.deps.ownRuns?.hidden(run)) === true) return [];
     const stored = run.followups ?? [];
     const settled = run.status === 'failed' || run.status === 'cancelled';
-    const found =
-      stored.length > 0 || settled || waitMs <= 0
-        ? stored
-        : await new FollowupsWait(
-            this.deps,
-            this.timers,
-            this.logger,
-            run.orgId,
-            runId,
-            Math.min(waitMs, MAX_FOLLOWUPS_WAIT_MS),
-            signal,
-          ).result;
+    if (stored.length > 0 || settled || waitMs <= 0) {
+      return this.asRead(stored, run.orgId, runId, authorization);
+    }
+    const found = await new FollowupsWait(
+      this.deps,
+      this.timers,
+      this.logger,
+      run.orgId,
+      runId,
+      Math.min(waitMs, MAX_FOLLOWUPS_WAIT_MS),
+      signal,
+    ).result;
+    if (found.length > 0 && this.deps.ownRuns !== undefined) {
+      // Asked again after the wait: the run may have ended meanwhile, and its answer be hidden.
+      const now = await this.deps.executions
+        .get(run.orgId, runId)
+        .catch(() => null);
+      if (now === null || (await this.deps.ownRuns.hidden(now))) return [];
+    }
     return this.asRead(found, run.orgId, runId, authorization);
   }
 

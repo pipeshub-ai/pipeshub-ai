@@ -40,9 +40,12 @@ import {
   notLastAnswer,
   assertPinCurrent,
   rootRunDocument,
+  sourcesGivenAsRead,
   rootRunRequirements,
   withAnswersOnlyHistory,
   withPinnedHistory,
+  pinnedTurnConflicts,
+  withoutWithheldHistory,
   sessionJournalFeatures,
   durableSessionOrigin,
   durableSessionTitle,
@@ -318,6 +321,7 @@ export class MongoRunAdmissionStore
           throw notLastAnswer();
         }
         let previousConversations: Array<Record<string, unknown>> = [];
+        let sourcesGiven = command.sourcesGiven;
         let imported: ImportPlan | null = null;
         let binding: SessionBinding | null = null;
         // The session's counters and ledger as this transaction leaves them: the turn's write needs no read of it.
@@ -379,7 +383,7 @@ export class MongoRunAdmissionStore
             if (
               command.nextRunId !== undefined ||
               command.regenerate !== undefined ||
-              command.pinnedHistory !== undefined ||
+              pinnedTurnConflicts(activeRun, command) ||
               command.input.sandboxCommand !== undefined ||
               // A re-answer from a pick runs as its own run: steered, its pick would be lost.
               command.input.answerChoice !== undefined
@@ -391,7 +395,7 @@ export class MongoRunAdmissionStore
             }
             result = waitsAsNextRun(activeRun, command)
               ? await this.enqueueNextRun(
-                  { ...command, absoluteDeadlineAt },
+                  { ...withoutWithheldHistory(command), absoluteDeadlineAt },
                   activeRun,
                   now,
                   mongoSession,
@@ -501,6 +505,7 @@ export class MongoRunAdmissionStore
             mongoTx(mongoSession),
             accounted,
           );
+          sourcesGiven = sourcesGivenAsRead(command, history.messages);
           audience = await this.audienceOf(
             command,
             role,
@@ -644,6 +649,7 @@ export class MongoRunAdmissionStore
             now,
           }),
           activeSessionKey: activeSessionKey(command.orgId, sessionId),
+          ...(sourcesGiven !== undefined ? { sourcesGiven } : {}),
           ...(audience !== null ? { sessionRole: audience.sessionRole } : {}),
           // Given what earlier turns' tools returned (a chat nobody else reads, or turns its host pinned so): its answer is marked so.
           // A turn whose host pinned it stores the host's fields on its answer too.

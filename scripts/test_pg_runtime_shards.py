@@ -678,8 +678,18 @@ class PlanCoverageTest(unittest.TestCase):
         steps = [s for s in yaml.safe_load(WORKFLOW.read_text())["jobs"]["python"]["steps"] if "tests/integration/pg_runtime" in s.get("run", "")]
         self.assertTrue(steps)
         for step in steps:
-            gate = re.fullmatch(r"\$\{\{ matrix\.shard == (\d+) \}\}", step.get("if", ""))
+            gate = re.search(r"(?:^\$\{\{|&&) matrix\.shard == (\d+) \}\}$", step.get("if", ""))
             self.assertTrue(gate and int(gate.group(1)) in on_17, f"{step['name']}: runs on no PostgreSQL 17 leg of a pull request")
+
+    def test_a_red_test_step_does_not_keep_the_later_ones_from_running(self) -> None:
+        for job in ("python", "faults"):
+            steps = yaml.safe_load(WORKFLOW.read_text())["jobs"][job]["steps"]
+            setup = next(i for i, s in enumerate(steps) if s.get("id") == "installed")
+            tests = [i for i, s in enumerate(steps) if "-m pytest" in s.get("run", "")]
+            self.assertEqual(tests[0], setup + 1, "a set-up step after `installed` is not in the later steps' condition")
+            self.assertGreater(len(tests), 1)
+            for i in tests[1:]:
+                self.assertIn("!cancelled() && steps.installed.outcome == 'success'", steps[i].get("if", ""), steps[i]["name"])
 
     def test_the_graph_step_selects_exactly_what_the_plan_collects(self) -> None:
         """``SELECT`` is what ``check --collect`` collects with. The graph step's ``args`` must be exactly the suite, the same ``SELECT``, the plugin flags and

@@ -7,7 +7,8 @@ interleaved. At quiescence:
 1. a live record's attribute part is the one of its highest fence (each fence has one content, so it is defined);
 2. its scope part carries the last scope write's token;
 3. a deleted record is a tombstone at ``MAX_FENCE`` that keeps no value;
-4. every id of every call is in exactly one of written, superseded and unproven, and none is unproven;
+4. every id of every call is in exactly one of written, superseded and unproven, and none is unproven after the
+   store's last try (``tries``: 1, unless its writer may give up on a contended document);
 5. replaying every attribute write changes nothing and answers superseded.
 """
 
@@ -23,7 +24,7 @@ from app.services.vector_db.record_index import MAX_FENCE, stale_marker_scope
 from tests.unit.modules.record_index.conformance import CONNECTOR, doc
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Awaitable, Callable, Iterable
 
     from app.services.vector_db.record_index import (
         FencedWriteOutcome,
@@ -38,6 +39,8 @@ STEPS = 5
 #: Seeds per store: every run but a pull request's, whose CI legs share one time limit with the other suites.
 SEEDS = 500
 PULL_REQUEST_SEEDS = 100
+#: Between two tries of a write, as the projector leaves time between two runs.
+RETRY_PAUSE_S = 0.02
 
 
 def schedule_seeds() -> range:
@@ -53,15 +56,23 @@ def _page(org: str, rng: random.Random, ids: list[str]) -> list[IndexDocumentV2]
     return [doc(org, rid, rev=(rev := rng.randint(1, 30)), kw=_content(rid, rev)) for rid in rng.sample(ids, rng.randint(1, 4))]
 
 
-def _accounted(call_ids: Iterable[str], out: FencedWriteOutcome) -> str | None:
-    ids = set(call_ids)
-    parts = (out.written, out.superseded, out.unproven)
-    if set().union(*parts) != ids or sum(len(p) for p in parts) != len(ids) or not out.inserted <= out.written:
-        return "outcome sets are not a partition of the call's ids"
-    return "unproven ids" if out.unproven else None
+async def _proven(send: Callable[[set[str]], Awaitable[FencedWriteOutcome]], ids: Iterable[str], tries: int) -> str | None:
+    """Send ``ids``, then again only what the try before left unproven, up to ``tries`` times. What is wrong, or None."""
+    left = set(ids)
+    for attempt in range(tries):
+        if attempt:
+            await asyncio.sleep(RETRY_PAUSE_S)
+        out = await send(left)
+        parts = (out.written, out.superseded, out.unproven)
+        if set().union(*parts) != left or sum(len(p) for p in parts) != len(left) or not out.inserted <= out.written:
+            return "outcome sets are not a partition of the call's ids"
+        left = set(out.unproven)
+        if not left:
+            return None
+    return f"unproven ids after try {tries}"
 
 
-async def one_schedule(writer: IndexWriterV2, write_scope: WriteScope, seed: int) -> list[str]:
+async def one_schedule(writer: IndexWriterV2, write_scope: WriteScope, seed: int, *, tries: int = 1) -> list[str]:
     rng = random.Random(seed)
     org = uuid.uuid4().hex[:24]
     ids = [f"r{i}" for i in range(RECORDS)]
@@ -81,8 +92,12 @@ async def one_schedule(writer: IndexWriterV2, write_scope: WriteScope, seed: int
             page, repair = _page(org, rng, ids), rng.random() < 0.2
             writes.append((page, repair))
             await yield_some()
-            out = await writer.upsert_attributes_fenced(page, insert_scope=stale_marker_scope, repair=repair)
-            if (e := _accounted((d.record_id for d in page), out)) is not None:
+
+            async def send(left: set[str], page: list[IndexDocumentV2] = page, repair: bool = repair) -> FencedWriteOutcome:
+                return await writer.upsert_attributes_fenced([d for d in page if d.record_id in left],
+                                                             insert_scope=stale_marker_scope, repair=repair)
+
+            if (e := await _proven(send, (d.record_id for d in page), tries)) is not None:
                 errors.append(f"seed {seed}: write: {e}")
 
     async def deleter() -> None:
@@ -90,8 +105,11 @@ async def one_schedule(writer: IndexWriterV2, write_scope: WriteScope, seed: int
             await yield_some()
             victims = rng.sample(ids, rng.randint(0, 2))
             deleted.update(victims)
-            out = await writer.delete_fenced(org, CONNECTOR, victims, deleted_at_ms=seed + 1)
-            if (e := _accounted(victims, out)) is not None:
+
+            async def send(left: set[str]) -> FencedWriteOutcome:
+                return await writer.delete_fenced(org, CONNECTOR, sorted(left), deleted_at_ms=seed + 1)
+
+            if (e := await _proven(send, victims, tries)) is not None:
                 errors.append(f"seed {seed}: delete: {e}")
 
     async def scope_writer() -> None:
@@ -133,9 +151,10 @@ async def one_schedule(writer: IndexWriterV2, write_scope: WriteScope, seed: int
     return errors
 
 
-async def run_random_schedules(writer: IndexWriterV2, write_scope: WriteScope, *, seeds: Iterable[int]) -> list[str]:
+async def run_random_schedules(writer: IndexWriterV2, write_scope: WriteScope, *, seeds: Iterable[int],
+                               tries: int = 1) -> list[str]:
     violations: list[str] = []
     for seed in seeds:
-        violations += await one_schedule(writer, write_scope, seed)
+        violations += await one_schedule(writer, write_scope, seed, tries=tries)
     return violations
 

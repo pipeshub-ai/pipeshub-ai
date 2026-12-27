@@ -409,6 +409,7 @@ class TestChunksRunOneSearchEach:
                 "people_self_user_id": None, "scope_flights": None, "code_vector_scope": "summary",
                 # One call: every chunk is admitted under the same call id and reports to the same sink.
                 "cache_pin": "pin-1", "call_id": "call-1", "admission_sink": sink,
+                "_published_apart": {},     # what is published to the reader is noted there, for a second search
             }
         # Every search the chunks make ends its review before the one deadline they share.
         assert len(set(deadlines)) == 1 and isinstance(deadlines[0], float)

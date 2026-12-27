@@ -86,10 +86,11 @@ const plainChoices = {
 }
 
 const recordFreeRows = (): Row[] => [
-  { _id: '000000000000000000000001', sessionId: CHAT, orgId: ORG, messageType: 'user_query', authorUserId: DANA, content: 'Find the plan', createdAt: T1 },
+  { _id: '000000000000000000000001', sessionId: CHAT, seq: 1, orgId: ORG, messageType: 'user_query', authorUserId: DANA, content: 'Find the plan', createdAt: T1 },
   labelled({
     _id: '000000000000000000000002',
     sessionId: CHAT,
+    seq: 2,
     orgId: ORG,
     messageType: 'bot_response',
     requestedBy: DANA,
@@ -101,11 +102,12 @@ const recordFreeRows = (): Row[] => [
 ]
 
 const rows = (): Row[] => recordFree ? recordFreeRows() : [
-  { _id: '000000000000000000000001', sessionId: CHAT, orgId: ORG, messageType: 'user_query', authorUserId: DANA, content: 'Find the plan', createdAt: T1 },
-  // The card, on its own row as a turn stores it.
+  { _id: '000000000000000000000001', sessionId: CHAT, seq: 1, orgId: ORG, messageType: 'user_query', authorUserId: DANA, content: 'Find the plan', createdAt: T1 },
+  // The card, on its own row as a turn stores it. Each row has its place in the chat, as a stored row does.
   {
     _id: '000000000000000000000003',
     sessionId: CHAT,
+    seq: 2,
     orgId: ORG,
     messageType: 'tool_call',
     requestedBy: DANA,
@@ -116,6 +118,7 @@ const rows = (): Row[] => recordFree ? recordFreeRows() : [
   labelled({
     _id: '000000000000000000000002',
     sessionId: CHAT,
+    seq: 3,
     orgId: ORG,
     messageType: 'bot_response',
     requestedBy: DANA,
