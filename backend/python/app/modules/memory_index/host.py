@@ -1,5 +1,8 @@
 """The memory projector's host in the harness worker (MEM-V2 V1.3): the wake-up consumer and the reconcile round.
 
+Its search (``MemoryIndexHost.searcher``) also serves the pre-run packet and ``recall_memories``, in the worker and in the
+query service's inline claimer (memory v2 B1i), which builds the same host but never projects: no consumer, no round.
+
 Why the worker: memory is a harness feature, the worker already holds the worker credential its authority reads Node
 with, and its PostgreSQL login (connectors) already has the watermark keys. It connects the vector store and the
 embedding model only when it first has an org to project, as a run's first need does (P0.9).
