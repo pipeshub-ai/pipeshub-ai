@@ -17,6 +17,7 @@ import pytest
 
 from app.core.org_context import for_org
 from app.exceptions.graph_db_exceptions import GraphWriteError
+from app.services.graph_db.arango import arango_http_provider
 from tests.integration.graph_db import grant_writers_support as gw
 from tests.integration.real_graph import backend_unavailable, connect_arango
 
@@ -28,7 +29,6 @@ pytestmark = [pytest.mark.integration, pytest.mark.arango_only, pytest.mark.time
 R, U, P, A, ORGS = gw.R, gw.U, gw.P, gw.A, "organizations"
 WRITE = [R, P, A, ORGS, U]
 JOB = "grant-writers"
-SETTLE = 1.0      # long enough for a write that does not wait to finish
 
 
 @pytest.fixture
@@ -67,13 +67,33 @@ async def _holders(arango: Any, rec: str) -> list[str]:  # noqa: ANN401
     return sorted(gw._holder(e) for e in await arango.get_edges_to_node(f"{R}/{rec}", P, raise_on_error=True))
 
 
-async def _settled(task: asyncio.Task) -> bool:
-    """Whether ``task`` finished within ``SETTLE`` (a write that waits for a lock has not)."""
-    await asyncio.wait([task], timeout=SETTLE)
-    return task.done()
+@pytest.fixture
+def lock_met(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
+    """Set once a write of the provider met a lock another transaction holds."""
+    met, is_conflict = asyncio.Event(), arango_http_provider._is_write_conflict
+
+    def told(exc: Exception) -> bool:
+        conflict = is_conflict(exc)
+        if conflict:
+            met.set()
+        return conflict
+
+    monkeypatch.setattr(arango_http_provider, "_is_write_conflict", told)
+    return met
 
 
-async def test_an_app_document_made_while_a_writer_holds_the_orgs_lock_waits_for_it(arango: Any) -> None:  # noqa: ANN401
+async def _went_at_once(task: asyncio.Task, lock_met: asyncio.Event) -> bool:
+    """Whether ``task`` finished without meeting a held lock; returns as soon as either is known."""
+    met = asyncio.create_task(lock_met.wait())
+    try:
+        await asyncio.wait([task, met], timeout=60, return_when=asyncio.FIRST_COMPLETED)
+        assert task.done() or lock_met.is_set(), "the write neither finished nor met a lock"
+        return not lock_met.is_set()
+    finally:
+        met.cancel()
+
+
+async def test_an_app_document_made_while_a_writer_holds_the_orgs_lock_waits_for_it(arango: Any, lock_met: asyncio.Event) -> None:  # noqa: ANN401
     """The record's app has no document, so A locks the org's. Made at once, the app would be B's lock and B's replace would add to A's."""
     w = await gw.seed(arango, 3, 1)
     rec, u1, u2 = w.shared, w.users[1], w.users[2]
@@ -83,7 +103,7 @@ async def test_an_app_document_made_while_a_writer_holds_the_orgs_lock_waits_for
             a = await _begin(arango)
             await arango.replace_edges_to(rec, R, [gw._grant(u1, rec)], P, a)
             made = asyncio.create_task(arango.batch_upsert_nodes([_app(w)], A))
-            made_at_once = await _settled(made)
+            made_at_once = await _went_at_once(made, lock_met)
             b = await _begin(arango)
             refused = await _replace(arango, b, rec, u2)
             await arango.commit_transaction(a)
@@ -98,7 +118,7 @@ async def test_an_app_document_made_while_a_writer_holds_the_orgs_lock_waits_for
         await gw.remove(arango, w)
 
 
-async def test_an_app_document_removed_while_a_writer_holds_its_lock_waits_for_it(arango: Any) -> None:  # noqa: ANN401
+async def test_an_app_document_removed_while_a_writer_holds_its_lock_waits_for_it(arango: Any, lock_met: asyncio.Event) -> None:  # noqa: ANN401
     """A locks the app's document. Removed at once, the org's would be B's lock and B's replace would add to A's."""
     w = await gw.seed(arango, 3, 1)
     rec, u1, u2 = w.shared, w.users[1], w.users[2]
@@ -107,7 +127,7 @@ async def test_an_app_document_removed_while_a_writer_holds_its_lock_waits_for_i
             a = await _begin(arango)
             await arango.replace_edges_to(rec, R, [gw._grant(u1, rec)], P, a)
             gone = asyncio.create_task(arango.delete_nodes([w.conn], A))
-            gone_at_once = await _settled(gone)
+            gone_at_once = await _went_at_once(gone, lock_met)
             b = await _begin(arango)
             refused = await _replace(arango, b, rec, u2)
             await arango.commit_transaction(a)
@@ -164,7 +184,7 @@ async def test_a_revoke_on_a_node_with_no_document_still_runs(arango: Any) -> No
         await gw.remove(arango, w)
 
 
-async def test_records_moved_to_another_app_take_turns_with_a_writer_that_locked_the_old_one(arango: Any) -> None:  # noqa: ANN401
+async def test_records_moved_to_another_app_take_turns_with_a_writer_that_locked_the_old_one(arango: Any, lock_met: asyncio.Event) -> None:  # noqa: ANN401
     """A legacy knowledge base's records move from the shared hub app to the knowledge base's own (``migrate_legacy_kb_to_app``). Moved
     while A holds the hub's document, the new app would be B's lock and B's replace would add to A's; the move waits for A."""
     w = await gw.seed(arango, 3, 1)
@@ -180,7 +200,7 @@ async def test_records_moved_to_another_app_take_turns_with_a_writer_that_locked
             a = await _begin(arango)
             await arango.replace_edges_to(rec, R, [gw._grant(u1, rec)], P, a)
             moved = asyncio.create_task(arango.migrate_legacy_kb_to_app(group, w.org, None))
-            moved_at_once = await _settled(moved)
+            moved_at_once = await _went_at_once(moved, lock_met)
             b = await _begin(arango)
             refused = await _replace(arango, b, rec, u2)
             await arango.commit_transaction(a)

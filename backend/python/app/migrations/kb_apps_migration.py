@@ -176,17 +176,17 @@ class KBAppsMigrationService:
 
         remaining = await self.graph_provider.count_legacy_kb_record_groups(org_id)
         if remaining == 0:
-            deleted = await self.graph_provider.delete_kb_hub_app(org_id)
-            if deleted:
-                hub_apps_deleted += 1
-                self.logger.info(f"Deleted legacy KB hub app for org {org_id}")
+            if not await self.graph_provider.delete_kb_hub_app(org_id):
+                raise KBAppsMigrationError("the legacy KB hub app could not be deleted; it is tried again on the next startup")
+            hub_apps_deleted += 1
+            self.logger.info(f"Deleted legacy KB hub app for org {org_id}")
         elif remaining > 0:
             self.logger.info(
                 f"{remaining} legacy KB(s) still remain for org {org_id}; "
                 "leaving the shared hub app in place"
             )
-        # remaining == -1 (count query itself failed) is already logged by the
-        # provider; skip hub-app cleanup for this org this run.
+        else:  # -1: the count failed, so whether the hub app can go is not known
+            raise KBAppsMigrationError("the legacy KBs that remain could not be counted; it is tried again on the next startup")
 
         return {
             "kbs_migrated": kbs_migrated,

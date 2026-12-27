@@ -6,6 +6,8 @@ The provider answers {"error": ...} instead of raising, and the step used to ign
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from app.migrations.kb_apps_migration import KBAppsMigrationService
 
 
@@ -36,3 +38,33 @@ async def test_a_clean_run_still_marks_the_step_done() -> None:
     await svc._migrate_agent_hub_knowledge_all_orgs([{"_key": "org-1"}])
 
     svc.config_service.update_config.assert_awaited_once()
+
+
+def _org_service(*, remaining: int, deleted: bool) -> KBAppsMigrationService:
+    svc = _service({"org-1": {"agents_migrated": 0}})
+    graph = svc.graph_provider
+    graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])
+    graph.get_legacy_kb_record_groups = AsyncMock(return_value=[])
+    graph.count_legacy_kb_record_groups = AsyncMock(return_value=remaining)
+    graph.delete_kb_hub_app = AsyncMock(return_value=deleted)
+    return svc
+
+
+@pytest.mark.parametrize(("remaining", "deleted"), [(0, False), (-1, True)], ids=["hub-not-deleted", "count-failed"])
+async def test_a_hub_app_that_is_still_there_leaves_the_migration_unmarked(remaining: int, deleted: bool) -> None:
+    svc = _org_service(remaining=remaining, deleted=deleted)
+
+    result = await svc.migrate_all_orgs()
+
+    assert (result["success"], result["failed_orgs"]) == (False, 1)
+    svc.config_service.update_config.assert_not_awaited()
+    svc.config_service.set_config.assert_not_awaited()
+
+
+async def test_a_deleted_hub_app_marks_the_migration_done() -> None:
+    svc = _org_service(remaining=0, deleted=True)
+
+    result = await svc.migrate_all_orgs()
+
+    assert (result["success"], result["hub_apps_deleted"]) == (True, 1)
+    assert svc.config_service.update_config.await_count + svc.config_service.set_config.await_count == 2

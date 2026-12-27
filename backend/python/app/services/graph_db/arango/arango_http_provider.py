@@ -3128,10 +3128,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 await self.commit_transaction(txn)
                 self._said_lock_wait(began, 0, taken=True)
                 return result
-            except Exception as exc:
+            except BaseException as exc:      # a cancelled write too: its locks would block the org's writers until the server drops it
                 with contextlib.suppress(Exception):
-                    await self.rollback_transaction(txn)
-                if not _is_write_conflict(exc) or time.monotonic() + delay > began + _LOCK_WAIT_SECONDS:
+                    await asyncio.shield(self.rollback_transaction(txn))
+                if not isinstance(exc, Exception) or not _is_write_conflict(exc) or time.monotonic() + delay > began + _LOCK_WAIT_SECONDS:
                     self._said_lock_wait(began, 0, taken=False)
                     raise
                 await asyncio.sleep(delay * random.uniform(0.5, 1.5))

@@ -8,6 +8,7 @@ and ``test_arango_stale_grant_writer_real_backend.py``; these pin the statements
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
@@ -257,3 +258,22 @@ async def test_a_write_of_an_app_that_is_already_there_writes_no_org(provider: A
 def test_a_transaction_that_removes_apps_with_their_edges_may_write_their_orgs() -> None:
     """An app removed writes its org's document in the same transaction (_lock_orgs_of_apps): delete_nodes_and_edges declares it."""
     assert module._APP_LOCKS == {"apps": ("organizations",)}
+
+
+async def test_a_cancelled_write_gives_its_locks_back_and_is_not_tried_again(provider: ArangoHTTPProvider) -> None:
+    provider._begin = AsyncMock(return_value="t1")
+    provider.rollback_transaction, provider.commit_transaction = AsyncMock(), AsyncMock()
+    holding = asyncio.Event()
+
+    async def write(_txn: str) -> None:
+        holding.set()
+        await asyncio.Event().wait()
+
+    running = asyncio.create_task(provider._in_grant_transaction([], write))
+    await holding.wait()
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    provider.rollback_transaction.assert_awaited_once_with("t1")
+    provider.commit_transaction.assert_not_awaited()
+    provider._begin.assert_awaited_once()
