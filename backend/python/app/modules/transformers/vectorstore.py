@@ -139,6 +139,7 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.llm_gateway import wire
 from app.services.llm_gateway.embedding_gateway import (
     EmbeddingGateway,
+    charge_failed_attempt,
     get_embedding_gateway,
     retry_after_of,
 )
@@ -3867,7 +3868,7 @@ class VectorStore(Transformer):
                 # The shared bucket owns throttling: the whole fleet pauses, not just this consumer.
                 await admitted.throttle(retry_after_of(e))
             if attempt_wire is not None:
-                wire.charge_failed_sends(attempt_wire.requests)
+                charge_failed_attempt(attempt_wire, e)
             raise
         finally:
             if attempt_token is not None:

@@ -28,6 +28,7 @@ from app.services.llm_gateway import wire
 from app.services.llm_gateway.fleet_breaker import credential_of, provider_pk
 from app.services.llm_gateway.gateway import provider_key
 from app.services.llm_gateway.wire import parse_retry_after
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.spend_guard.retry_policy import (
     MAX_ATTEMPTS,
     NOT_RETRYABLE,
@@ -124,6 +125,13 @@ def retry_after_of(exc: BaseException) -> float | None:
             return parse_retry_after(headers)
         current = current.__cause__
     return None
+
+
+def charge_failed_attempt(seen: wire.WireOutcome, exc: Exception) -> None:
+    """Count what a failed attempt put on the wire against the stage job's sends, like a model call's. A request the model
+    gateway refused for budget did no paid work and the job waits for the budget, so that one is not counted; the
+    attempt's requests before it are."""
+    wire.charge_failed_sends(seen.requests - 1 if is_budget_refusal(exc) else seen.requests)
 
 
 class EmbeddingGateway:
@@ -269,8 +277,7 @@ class EmbeddingGateway:
                 wire.charge_failed_sends(seen.requests)
                 raise
             except Exception as exc:
-                # What this attempt put on the wire failed: it counts against the stage job's sends, like a model call's.
-                wire.charge_failed_sends(seen.requests)
+                charge_failed_attempt(seen, exc)
                 if seen.allowance_refused or wire.refused_by_allowance(exc):
                     # The stage job has used its sends: this request never left and a repeat is refused the same way, so
                     # none is made and no retry-budget token is spent. The refusal is the job's, as the caller gets it.
