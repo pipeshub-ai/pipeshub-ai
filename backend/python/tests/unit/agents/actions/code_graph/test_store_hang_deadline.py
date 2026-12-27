@@ -32,10 +32,15 @@ class Hangs(Repos):
         super().__init__()
         self.hung = frozenset(hung)
         self.slow_s = slow_s
+        self.cancelled: list[str] = []
 
     async def _maybe_hang(self, name: str) -> None:
         if name in self.hung:
-            await asyncio.Event().wait()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self.cancelled.append(name)
+                raise
 
     async def get_user_connector_instances(self, *a, **k) -> list[dict]:
         await self._maybe_hang("get_user_connector_instances")
@@ -99,6 +104,49 @@ async def test_a_tool_answers_503_when_the_store_hangs_after_the_repo_resolved(d
     _is_try_again(*await _call(graph, "POST", "/read", json={"repo": "acme/admin", "file_path": MAIN}))
 
 
+async def test_the_hung_read_is_cancelled_by_the_time_the_503_is_sent(deadline) -> None:
+    """An answered but still running read would hold a task and a store connection per call while the store hangs."""
+    graph = Hangs("get_user_connector_instances")
+    _is_try_again(*await _call(graph, "GET", "/repos"))
+    assert graph.cancelled == ["get_user_connector_instances"]
+
+
+# One minimal valid call per code-graph route. A route added without an entry fails the coverage test below.
+ROUTE_CALLS: dict[tuple[str, str], dict] = {
+    ("GET", "/repos"): {},
+    ("POST", "/query"): {"select": "functions"},
+    ("POST", "/neighbours"): {"file_path": MAIN},
+    ("POST", "/read"): {"file_path": MAIN},
+    ("POST", "/path"): {"file_path_a": MAIN, "qualified_name_a": "a", "file_path_b": MAIN, "qualified_name_b": "b"},
+    ("POST", "/search"): {"pattern": "main"},
+    ("POST", "/semantic-search"): {"query": "main"},
+    ("POST", "/outline"): {"file_path": MAIN},
+    ("POST", "/impact"): {"file_path": MAIN},
+    ("POST", "/impact-of-diff"): {"patch": "--- a/x\n+++ b/x\n"},
+    ("POST", "/history"): {"file_path": MAIN},
+    ("POST", "/entry-points"): {},
+}
+
+
+def test_every_code_graph_route_has_a_deadline_case() -> None:
+    served = {(m, r.path.removeprefix(routes.router.prefix)) for r in routes.router.routes for m in r.methods}
+    assert served == set(ROUTE_CALLS)
+
+
+@pytest.mark.parametrize(("method", "path", "body"), [
+    *((m, p, b) for (m, p), b in ROUTE_CALLS.items()),
+    ("POST", "/read", {"record_id": "r-1"}),
+], ids=[*(f"{m} {p}" for m, p in ROUTE_CALLS), "POST /read record_id"])
+async def test_every_route_answers_503_at_the_deadline_when_the_store_hangs(
+    deadline, caplog, method: str, path: str, body: dict,
+) -> None:
+    caplog.set_level(logging.WARNING)
+    kw = {} if method == "GET" else {"json": {"repo": "acme/admin", **body}}
+    _is_try_again(*await _call(Hangs("get_user_connector_instances"), method, path, **kw))
+    event = "code_graph.repo_listing_deadline_exceeded" if path == "/repos" else "code_graph.tool_deadline_exceeded"
+    failure_line(caplog.records, event, "timeout", logging.WARNING)
+
+
 async def test_the_next_call_after_a_hang_is_answered_normally(deadline) -> None:
     graph = Hangs("get_user_connector_instances")
     _is_try_again(*await _call(graph, "GET", "/repos"))
@@ -153,7 +201,8 @@ async def test_the_store_limit_ends_a_grace_after_the_route_answers(deadline) ->
         assert res.status_code == 200, res.text
         assert graph.limits, path
         for limit in graph.limits:
-            assert limit is not None and DEADLINE_S < limit <= DEADLINE_S + routes.STORE_GRACE_S + 0.1, (path, limit)
+            # 1 s grace, written out: a grace read from the module would move with a wrong constant.
+            assert limit is not None and DEADLINE_S < limit <= DEADLINE_S + 1.1, (path, limit)
 
 
 async def test_no_store_limit_when_the_deadline_is_off(monkeypatch) -> None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 import logging
 import os
 import subprocess
@@ -30,6 +31,8 @@ from tests.integration.graph_db.test_code_graph_real_backends import (
     _write_repo,
 )
 from tests.integration.graph_db.test_code_graph_store_hang_real_backends import (
+    _DEADLINE_EVENT,
+    _events,
     _listable,
     _released_after,
 )
@@ -70,9 +73,10 @@ def _app(graph, org_id: str, user_id: str) -> FastAPI:
 
 @pytest.mark.parametrize("mid_call", [False, True], ids=["from-the-start", "mid-call"])
 async def test_a_hung_postgres_is_a_503_at_the_deadline_and_the_next_call_works(
-    pg_service_provider, monkeypatch: pytest.MonkeyPatch, mid_call: bool,
+    pg_service_provider, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, mid_call: bool,
 ) -> None:
     """``mid_call``: the store hangs at the call's second statement, after the first one answered."""
+    caplog.set_level(logging.WARNING)
     graph = pg_service_provider
     run = uuid.uuid4().hex[:10]
     org_id, connector_id, group_id, user_id = uuid.uuid4().hex[:24], f"conn-cg-{run}", f"g-cg-{run}", f"user-{run}"
@@ -106,6 +110,7 @@ async def test_a_hung_postgres_is_a_503_at_the_deadline_and_the_next_call_works(
                                 await asyncio.sleep(0.05)
                     await hold(self)
                 m.setattr(uow.Tx, "_hold_to_deadline", hang)
+                caplog.clear()
                 started = time.monotonic()
                 res = await client.request(**kw)
                 took = time.monotonic() - started
@@ -114,11 +119,12 @@ async def test_a_hung_postgres_is_a_503_at_the_deadline_and_the_next_call_works(
                 released.set()
             print(f"hang postgres mid_call={mid_call} {route}: {res.status_code} Retry-After={res.headers.get('Retry-After')} "
                   f"took={took:.2f}s {res.text[:120]}")
-            answers.append((route, res.status_code, res.headers.get("Retry-After"), res.text, took))
+            answers.append((route, res.status_code, res.headers.get("Retry-After"), res.text, took, _events(caplog)))
         await asyncio.sleep(0.5)
         after = await client.get("/api/v1/code-graph/repos")
         print(f"hang postgres after release: {after.status_code} {after.text[:120]}")
-    for route, status, retry_after, text, took in answers:
-        assert (status, retry_after) == (503, "5"), (route, text)
+    for route, status, retry_after, text, took, events in answers:
+        assert (status, retry_after, json.loads(text)) == (503, "5", {"error": "graph unavailable"}), (route, text)
+        assert events == [_DEADLINE_EVENT[route]], (route, events)  # the route's guard answered, not a store limit
         assert took < DEADLINE_S + 6.0, (route, took)  # the deadline plus a cancelled unit's cleanup
     assert after.status_code == 200 and after.json()["repos"][0]["repo"] == "acme/shop"

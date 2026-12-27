@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
+import logging
 import os
 import subprocess
 import threading
@@ -33,6 +35,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(180)]
 
 DEADLINE_S = 3.0
 HANG_CAP_S = 20.0
+_DEADLINE_EVENT = {"/repos": "code_graph.repo_listing_deadline_exceeded", "/read": "code_graph.tool_deadline_exceeded"}
+
+
+def _events(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The code-graph route lines of the call (``*_deadline_exceeded``, or a store-side ``*_failed``)."""
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("code_graph.")]
 
 
 class _Container:
@@ -43,7 +51,6 @@ class _Container:
         return self._graph
 
     def logger(self):  # noqa: ANN202
-        import logging
         return logging.getLogger("code-graph-hang-it")
 
     def config_service(self) -> None:
@@ -106,9 +113,10 @@ def _released_after(seconds: float, unpause: str | None) -> threading.Event:
 
 @pytest.mark.parametrize("mid_call", [False, True], ids=["from-the-start", "mid-call"])
 async def test_a_hung_store_is_a_503_at_the_deadline_and_the_next_call_works(
-    repo: _Repo, monkeypatch: pytest.MonkeyPatch, mid_call: bool,  # noqa: F811
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, mid_call: bool,  # noqa: F811
 ) -> None:
     """``mid_call``: the store hangs at the call's second query, after the first one answered."""
+    caplog.set_level(logging.WARNING)
     user_id = f"user-{uuid.uuid4().hex[:8]}"
     await _listable(repo, user_id)
     assert [r.name for r in await list_code_repos(repo.graph, repo.org_id, user_id)] == ["acme/shop"]
@@ -140,6 +148,7 @@ async def test_a_hung_store_is_a_503_at_the_deadline_and_the_next_call_works(
                             await asyncio.sleep(0.05)
                 return await inner(*a, **k)
             m.setattr(owner, name, hang)
+            caplog.clear()
             started = time.monotonic()
             res = call()
             took = time.monotonic() - started
@@ -148,10 +157,11 @@ async def test_a_hung_store_is_a_503_at_the_deadline_and_the_next_call_works(
             released.set()
         print(f"hang {repo.backend} mid_call={mid_call} {route}: {res.status_code} Retry-After={res.headers.get('Retry-After')} "
               f"took={took:.2f}s {res.text[:120]}")
-        answers.append((route, res.status_code, res.headers.get("Retry-After"), took))
+        answers.append((route, res.status_code, res.headers.get("Retry-After"), res.text, took, _events(caplog)))
     after = client.get("/api/v1/code-graph/repos")
     print(f"hang {repo.backend} after release: {after.status_code} {after.text[:120]}")
-    for route, status, retry_after, took in answers:
-        assert (status, retry_after) == (503, "5"), route
+    for route, status, retry_after, text, took, events in answers:
+        assert (status, retry_after, json.loads(text)) == (503, "5", {"error": "graph unavailable"}), (route, text)
+        assert events == [_DEADLINE_EVENT[route]], (route, events)  # the route's guard answered, not a store limit
         assert took < DEADLINE_S + 6.0, (route, took)  # the deadline plus a cancelled unit's cleanup
     assert after.status_code == 200 and after.json()["repos"][0]["repo"] == "acme/shop"
