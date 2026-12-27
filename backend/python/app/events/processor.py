@@ -2535,7 +2535,10 @@ class Processor:
                 block_containers = await self.parsers[
                     ExtensionTypes.CODE.value
                 ].parse_to_blocks_off_loop(content, record_name, file_path, language)
-            if block_containers is None:
+            if block_containers is None or (block_containers.blocks and not any(
+                b.code_metadata for b in (*block_containers.blocks, *block_containers.block_groups)
+            )):
+                await self._drop_code_blocks(record_id)  # its code reader gave up on it: no symbols, or plain lines
                 return
 
             await write_code_file_blocks_to_graph(
@@ -2649,14 +2652,19 @@ class Processor:
                 self.logger.debug(
                     f"No code grammar for {recordId}; falling back to text parsing"
                 )
-                async for event in self.process_md_document(
+                # Source is plain text: as Markdown, a picture its text mentions would be downloaded.
+                text_events = self.process_md_document(
                     recordName=recordName,
                     recordId=recordId,
                     md_binary=decode_text(code_binary),
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
-                ):
+                ) if is_document_name(recordName) else self.process_plain_text_document(
+                    recordName, recordId, decode_text(code_binary), virtual_record_id,
+                    event_type, prev_virtual_record_id, source_lines=packs_source_lines(recordName),
+                )
+                async for event in text_events:
                     yield event
                 return
 
@@ -2679,19 +2687,15 @@ class Processor:
                 return
 
             if block_containers is None:
-                # Too many definitions for the code graph (or no grammar build):
-                # still searchable, just not as graph nodes.
+                # Too many definitions for the code graph, syntax its grammar cannot get through in time, or no
+                # grammar build: still searchable, just not as graph nodes.
                 self.logger.debug(
-                    f"{recordId} has too many definitions for the code graph; indexing it as text"
+                    f"{recordId} cannot be read as code for the code graph; indexing it as text"
                 )
                 await self._drop_code_blocks(recordId)
-                async for event in self.process_md_document(
-                    recordName=recordName,
-                    recordId=recordId,
-                    md_binary=decode_text(code_binary),
-                    virtual_record_id=virtual_record_id,
-                    event_type=event_type,
-                    prev_virtual_record_id=prev_virtual_record_id,
+                async for event in self.process_plain_text_document(
+                    recordName, recordId, decode_text(code_binary), virtual_record_id,
+                    event_type, prev_virtual_record_id, source_lines=True,
                 ):
                     yield event
                 return

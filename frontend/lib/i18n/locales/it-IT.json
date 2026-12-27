@@ -970,6 +970,7 @@
       "notStarted": "Non avviato",
       "queued": "In coda",
       "waitingForParsingCapacity": "In attesa di capacità di parsing. L'indicizzazione continua automaticamente.",
+      "stoppedByAdmin": "L'indicizzazione di questo file è stata interrotta da un amministratore. Reindicizzalo per riavviarla; per un file di un repository di codice occorre reindicizzare l'intero repository.",
       "manualIndexing": "Indicizzazione manuale",
       "empty": "Vuoto",
       "paused": "In pausa",
@@ -5663,6 +5664,7 @@
             "not_found": "Non è più un membro.",
             "opted_out": "Ha chiesto di non ricevere promemoria.",
             "recently_sent": "Già inviato qualcosa nell'ultimo giorno.",
+            "outside_limit": "Il limite di accesso del connettore non include questa persona.",
             "not_sent": "Impossibile inviare. Riprova più tardi."
           },
           "inviteWho": "Invita {{name}}",
@@ -7407,7 +7409,8 @@
         "grace": "Nel periodo di tolleranza",
         "expired": "Scaduta",
         "pending": "Inizia più avanti",
-        "none": "Nessuna chiave di licenza"
+        "none": "Nessuna chiave di licenza",
+        "overSeats": "Funzionalità a pagamento disattivate: troppi utenti"
       },
       "type": {
         "trial": "Prova Business",
@@ -7495,9 +7498,13 @@
         "renewsOn": "Si rinnova il {{date}}",
         "cancelledEndsOn": "Annullato, termina il {{date}}",
         "pastDue": "L'ultimo pagamento non è riuscito. Aggiorna la carta in Gestisci abbonamento per mantenere la licenza.",
+        "subscriptionEnded": "Questo abbonamento è terminato, quindi la licenza non verrà rinnovata. La chiave qui funziona fino al {{date}} e poi per il suo periodo di tolleranza, durante il quale puoi acquistare di nuovo in questa pagina.",
+        "subscriptionEndedBuy": "Questo abbonamento è terminato, quindi la licenza non verrà rinnovata. Per continuare a usare le funzionalità a pagamento, acquista di nuovo Business qui sotto.",
         "revoked": "Questo abbonamento è stato revocato. La chiave qui continua a funzionare fino alla scadenza, poi per il suo periodo di tolleranza.",
         "changeSeats": "Modifica postazioni",
         "seatsChanged": "Postazioni modificate.",
+        "seatsUnpaid": "Il pagamento per {{seats}} utenti non è completo, quindi non è ancora cambiato nulla. La banca potrebbe chiederti di confermarlo, oppure la carta è stata rifiutata. Completalo nella pagina di Stripe, dove puoi anche pagare con un'altra carta, poi torna qui.",
+        "finishPayment": "Completa il pagamento",
         "seatsGoDown": "Dal {{date}} il numero di utenti scenderà a {{seats}}. Fino ad allora mantieni le postazioni già pagate.",
         "seatsHint": "Più utenti: la differenza per il resto del periodo viene addebitata subito. Meno utenti: vale dal prossimo rinnovo, senza accredito.",
         "confirmSeatsTitle": "Passare a {{seats}} utenti?",
@@ -8630,6 +8637,7 @@
     "serverErrorDescription": "Il server non è riuscito a completare l'operazione. Riprova tra poco. Se continua a succedere, contatta l'amministratore dell'area di lavoro.",
     "timedOutDescription": "Il server ha impiegato troppo tempo a rispondere. Riprova.",
     "somethingWentWrongDescription": "Non ha funzionato. Riprova. Se continua a succedere, contatta l'amministratore dell'area di lavoro.",
+    "somethingWentWrongAdminDescription": "Non ha funzionato. Riprova. Se continua a succedere, controlla i log del server.",
     "serverBusyDescription": "Attendi un momento, poi riprova.",
     "withReference": "{{message}} Riferimento: {{requestId}}"
   },
@@ -12334,6 +12342,7 @@
     "graceKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, saranno limitati alle persone che li hanno creati, anche dopo l'inizio della chiave. Non viene eliminato nulla.",
     "graceKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Non viene eliminato nulla.",
     "openLicensePage": "Apri le impostazioni della licenza",
+    "ended": "La tua chiave di licenza è scaduta il {{date}}, quindi le funzionalità a pagamento sono disattivate. Non è stato eliminato nulla.",
     "seatsFull": "Tutte le {{seats}} postazioni della licenza sono occupate, contando gli utenti invitati e disattivati. Per aggiungere altre persone, aggiungi postazioni o rimuovi degli utenti.",
     "seatsOver": "La tua installazione ha {{used}} utenti, contando quelli invitati e disattivati; la licenza ne copre {{seats}}. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare il {{date}}.",
     "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento sono disattivate finché non rimuovi alcuni utenti (disattivarli non libera una postazione) o estendi la licenza a più utenti.",

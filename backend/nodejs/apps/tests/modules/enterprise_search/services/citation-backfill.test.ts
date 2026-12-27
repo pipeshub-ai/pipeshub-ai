@@ -95,7 +95,7 @@ class Kv {
   async get<T>(key: string): Promise<T | null> {
     return (this.map.get(key) as T | undefined) ?? null;
   }
-  async set(key: string, value: unknown): Promise<void> {
+  async set(key: string, value: string): Promise<void> {
     this.map.set(key, value);
   }
 }
@@ -255,7 +255,9 @@ describe('MEM-V2-CIT-5 citation backfill', () => {
     expect(
       repo.rows.every((r) => typeof r.metadata.blockId === 'string'),
     ).to.equal(true);
-    expect(kv.map.get(`${CITATION_BACKFILL_DONE_PREFIX}${ORG}`)).to.equal(NOW);
+    expect(kv.map.get(`${CITATION_BACKFILL_DONE_PREFIX}${ORG}`)).to.equal(
+      String(NOW),
+    );
   });
 
   it('a done org is not read again', async () => {

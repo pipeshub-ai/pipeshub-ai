@@ -41,6 +41,7 @@ from app.services.resource_governor.feedback import (
     DownstreamFeedback,
     set_default_downstream_feedback,
 )
+from app.services.vector_db.errors import ServerVersionUnknown
 from app.services.vector_db.models import FilterExpression, SearchFailureKind
 from app.services.vector_db.opensearch.config import OpenSearchConfig
 from app.services.vector_db.opensearch.errors import classify_opensearch_search_error
@@ -105,6 +106,7 @@ def _http_error(status: int, message: str = "") -> UnexpectedResponse:
     (ResponseHandlingException(httpx.ConnectTimeout("connect timed out")), TIMEOUT),
     (ResponseHandlingException(httpx.ConnectError("refused")), UNAVAILABLE),
     (ResponseHandlingException(ValueError("bad json")), None),
+    (ServerVersionUnknown("the release could not be read"), UNAVAILABLE),
     (ValueError("Vector dimension error"), None),
 ])
 def test_qdrant(error, expected) -> None:

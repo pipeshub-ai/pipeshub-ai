@@ -33,6 +33,8 @@ from app.services.graph_db.postgres.kg.writers import KgWriter
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    import asyncpg
+
     from app.core.db import Tx
     from app.services.graph_db.postgres.kg.read import ClassIndex
     from app.services.graph_db.postgres.kh_listing import KhGrants
@@ -64,10 +66,11 @@ _COLS = ("m.principal_sk, m.node_sk, m.gtype, m.parent_held, m.node_group, m.nod
 # The grants on the nodes $2 (distinct), a seek of scope_members_by_node per node.
 ON_NODES = f"""/* pipeshub:kg.grant_marks_on */ SELECT {_COLS} FROM unnest($2::bigint[]) AS n(sk)
     CROSS JOIN LATERAL (SELECT * FROM kg.scope_members m WHERE m.org_id = $1 AND m.node_sk >= n.sk AND m.node_sk <= n.sk ORDER BY m.node_sk) m {_WANT}"""
-# The connector $2's grants after the key ($3, $4, $5), $6 of them in key order: a page of the fill and of the verify.
-BY_APP = f"""/* pipeshub:kg.grant_marks_by_app */ SELECT {_COLS} FROM (SELECT * FROM kg.scope_members m WHERE m.org_id = $1 AND m.app_sk = $2
-      AND (m.app_sk, m.node_sk, m.principal_sk, m.gtype) > ($2, $3, $4, $5) ORDER BY m.app_sk, m.node_sk, m.principal_sk, m.gtype LIMIT $6) m {_WANT}
-    ORDER BY m.node_sk, m.principal_sk, m.gtype"""
+# The connector $2's grants after the key ($3, $4, $5), $6 of them in key order: a page of the fill and of the verify (``app_page``). The connector is spelt as a range of one value:
+# as an equality it leaves the order to scope_members_by_node too, which reads the grants of every connector of the org from the first one on.
+BY_APP = f"""/* pipeshub:kg.grant_marks_by_app */ SELECT {_COLS} FROM (SELECT * FROM kg.scope_members m WHERE m.org_id = $1
+      AND (m.app_sk, m.node_sk, m.principal_sk, m.gtype) > ($2, $3, $4, $5) AND m.app_sk <= $2 ORDER BY m.app_sk, m.node_sk, m.principal_sk, m.gtype LIMIT $6) m {_WANT}
+    ORDER BY m.app_sk, m.node_sk, m.principal_sk, m.gtype"""
 # The hierarchy children of the nodes $2, of the parent's own connector, that hold a grant: their parent_held reads the parents' rows and grants. A child of another connector
 # reads nothing of this parent (parent_held counts a parent of the node's own connector only), and its grants are written under that connector's lock alone.
 CHILDREN = """/* pipeshub:kg.grant_marks_children */ SELECT c.sk FROM unnest($2::bigint[]) AS q(sk)
@@ -160,9 +163,15 @@ async def refresh(tx: Tx, org: str, nodes: set[int], parents: set[int]) -> int:
     return await _write(tx, rows)
 
 
+async def app_page(tx: Tx, org: str, app_sk: int, after: tuple[int, int, str], page: int) -> list[asyncpg.Record]:
+    """One page of the connector's grants and the marks their rows give."""
+    async with seeks(tx, ties=True):
+        return await tx.fetch(BY_APP, org, app_sk, *after, page)
+
+
 async def fill_page(tx: Tx, org: str, app_sk: int, after: tuple[int, int, str], page: int) -> tuple[int, int, str] | None:
     """One page of the connector's grants given their marks; where the next goes on, or None after the last."""
-    rows = await tx.fetch(BY_APP, org, app_sk, *after, page)
+    rows = await app_page(tx, org, app_sk, after, page)
     await _write(tx, rows)
     return (rows[-1]["node_sk"], rows[-1]["principal_sk"], rows[-1]["gtype"]) if len(rows) == page else None
 

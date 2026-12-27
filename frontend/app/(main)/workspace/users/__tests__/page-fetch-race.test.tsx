@@ -151,10 +151,12 @@ describe('Users page — a list that cannot be loaded', () => {
     await act(async () => requestFor(undefined).resolve({ users: [user('1', 'Alpha')], totalCount: 1 }));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
+    expect(screen.getByText(/Showing 1-1 of 1/)).toBeTruthy();
 
     await search('x');
     await act(async () => requestFor('x').reject(new Error('down')));
     expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.queryByText(/Showing/)).toBeNull();      // no count of rows under a list that was not read
     await search('');
     await act(async () => requestFor(undefined).reject(new Error('down')));
     expect(screen.queryByRole('alert')).toBeNull();

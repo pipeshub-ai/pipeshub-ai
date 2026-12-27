@@ -201,6 +201,7 @@ from app.services.featureflag.platform_settings import (
     is_agent_harness_on,
     response_language,
 )
+from app.services.graph_db.common.grant_locks import LOCK_COLLECTIONS
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
     AGENT_ENGINE_PROFILE_FIELD,
@@ -1541,7 +1542,7 @@ async def clone_agent_template(request: Request, template_id: str) -> JSONRespon
         cloned_template_id = None
         transaction_id = await graph_provider.begin_transaction(
             read=[CollectionNames.AGENT_TEMPLATES.value],
-            write=[CollectionNames.AGENT_TEMPLATES.value, CollectionNames.PERMISSION.value],
+            write=[CollectionNames.AGENT_TEMPLATES.value, CollectionNames.PERMISSION.value, *LOCK_COLLECTIONS],
         )
         try:
             cloned_template_id = await graph_provider.clone_agent_template(template_id, transaction=transaction_id)
@@ -3165,6 +3166,7 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
                 CollectionNames.AGENT_HAS_KNOWLEDGE.value,
                 CollectionNames.TOOLSET_HAS_TOOL.value,
                 CollectionNames.PERMISSION.value,
+                *LOCK_COLLECTIONS,
             ],
         )
 

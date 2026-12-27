@@ -59,6 +59,9 @@ _STOP: dict[str, StopReason] = {
     "end_turn": StopReason.END_TURN,
     "tool_use": StopReason.TOOL_USE,
     "max_tokens": StopReason.MAX_TOKENS,
+    # The response was cut off because the context window filled up; like
+    # max_tokens, the output is incomplete and must not read as a clean end.
+    "model_context_window_exceeded": StopReason.MAX_TOKENS,
     "stop_sequence": StopReason.STOP_SEQUENCE,
 }
 # A refusal by the model's or the account's filter: retrying repeats it, another route may not.

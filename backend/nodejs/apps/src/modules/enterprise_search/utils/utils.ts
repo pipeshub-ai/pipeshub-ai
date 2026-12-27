@@ -892,11 +892,12 @@ const withoutPartAuthor = (
     !(PART_AUTHOR_FIELD in metadata)
   )
     return message;
-  const { [PART_AUTHOR_FIELD]: _author, ...kept } = metadata as Record<
+  const { [PART_AUTHOR_FIELD]: author, ...kept } = metadata as Record<
     string,
     unknown
   >;
-  const { metadata: _metadata, ...without } = message;
+  const { metadata: _metadata, ...rest } = message;
+  const without = { ...rest, [PART_AUTHOR]: author };
   return Object.keys(kept).length > 0
     ? { ...without, metadata: kept }
     : without;
@@ -3139,7 +3140,10 @@ export const addErrorToConversation = (
 export const RUN_HEARTBEAT_MS = 60 * 1000;
 
 import type { RunReservation } from '../../../libs/repositories/conversation';
-import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
+import {
+  PART_AUTHOR,
+  PART_AUTHOR_FIELD,
+} from '../../agent-harness/domain/memory-parts';
 
 export type { RunReservation };
 

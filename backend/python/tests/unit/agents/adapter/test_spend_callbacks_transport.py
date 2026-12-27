@@ -24,6 +24,7 @@ from app.agent_loop_lib.core.tool_schema import ToolSchema
 from app.agent_loop_lib.transport.base import LLMTransport
 from app.agents.agent_loop.spend_callbacks import (
     SpendCallbacksTransport,
+    _usage_metadata,
     with_spend_callbacks,
 )
 
@@ -127,8 +128,42 @@ async def test_a_streamed_call_is_shown_to_the_callbacks_as_langchain_shows_it()
     assert generation.text == "Hello"
     assert generation.message.usage_metadata == {
         "input_tokens": 120, "output_tokens": 30, "total_tokens": 150,
-        "input_token_details": {"cache_read": 100}, "output_token_details": {"reasoning": 10},
+        "input_token_details": {"cache_read": 100, "cache_creation": 0}, "output_token_details": {"reasoning": 10},
     }
+
+
+def test_a_cache_miss_the_provider_reported_stays_a_zero() -> None:
+    usage = TokenUsage(input_tokens=120, output_tokens=30, cache_reported=True)
+
+    assert _usage_metadata(usage)["input_token_details"] == {"cache_read": 0, "cache_creation": 0}
+
+
+def test_a_cache_hit_reports_its_reads_and_writes() -> None:
+    usage = TokenUsage(input_tokens=120, output_tokens=30, cache_read_tokens=90, cache_write_tokens=20, cache_reported=True)
+
+    assert _usage_metadata(usage)["input_token_details"] == {"cache_read": 90, "cache_creation": 20}
+
+
+def test_cache_counts_the_provider_did_not_report_stay_unknown() -> None:
+    usage = TokenUsage(input_tokens=120, output_tokens=30)
+
+    assert "input_token_details" not in _usage_metadata(usage)
+
+
+def test_writes_kept_for_an_hour_keep_their_ttl_split() -> None:
+    usage = TokenUsage(
+        input_tokens=120, output_tokens=30, cache_write_tokens=50, cache_write_1h_tokens=40, cache_reported=True,
+    )
+
+    assert _usage_metadata(usage)["input_token_details"] == {
+        "cache_read": 0, "cache_creation": 50, "ephemeral_5m_input_tokens": 10, "ephemeral_1h_input_tokens": 40,
+    }
+
+
+def test_writes_without_a_reported_hour_leave_the_ttl_split_out() -> None:
+    usage = TokenUsage(input_tokens=120, output_tokens=30, cache_write_tokens=50, cache_reported=True)
+
+    assert _usage_metadata(usage)["input_token_details"] == {"cache_read": 0, "cache_creation": 50}
 
 
 @pytest.mark.asyncio

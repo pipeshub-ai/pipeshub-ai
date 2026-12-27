@@ -112,8 +112,8 @@ class BufferWatch:
         scheduler = consumer._scheduler
         enqueue = scheduler.enqueue
 
-        def counted(key, item, not_before=None):  # noqa: ANN202
-            result = enqueue(key, item, not_before=not_before)
+        def counted(key, item, **kwargs):  # noqa: ANN202
+            result = enqueue(key, item, **kwargs)
             self.by_connector[key[1]] = self.by_connector.get(key[1], 0) + 1
             return result
 
