@@ -200,23 +200,28 @@ class StructuralYAMLParser:
 
     @staticmethod
     def _split_units(text: str, spec: DialectSpec | None) -> list[tuple[int, str]]:
-        """Physical lines, with a tag that spans lines joined into one unit."""
+        """Physical lines, with a tag that spans lines joined into one unit.
+
+        Each line is counted once, so an opener that is never closed stays linear. No delimiter contains a line
+        break, so the counts of the lines add up to the count of the joined text.
+        """
+        delimiters = spec.delimiters if spec is not None else ()
         units: list[tuple[int, str]] = []
-        buffer: str | None = None
+        pending: list[str] = []
+        unclosed = [0] * len(delimiters)  # openers minus closers in ``pending``, per delimiter pair
         first = 0
         for number, raw in enumerate(text.split("\n"), 1):
-            if buffer is None:
-                buffer, first = raw, number
-            else:
-                buffer += "\n" + raw
-            balanced = spec is None or all(
-                buffer.count(open_) <= buffer.count(close) for open_, close in spec.delimiters
-            )
-            if balanced:
-                units.append((first, buffer))
-                buffer = None
-        if buffer is not None:
-            units.append((first, buffer))
+            if not pending:
+                first = number
+                unclosed = [0] * len(delimiters)
+            pending.append(raw)
+            for i, (open_, close) in enumerate(delimiters):
+                unclosed[i] += raw.count(open_) - raw.count(close)
+            if all(n <= 0 for n in unclosed):
+                units.append((first, "\n".join(pending)))
+                pending = []
+        if pending:
+            units.append((first, "\n".join(pending)))
         return units
 
     @staticmethod

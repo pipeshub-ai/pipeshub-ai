@@ -212,6 +212,56 @@ class TestScopeContextIsBounded:
         assert blocks[1].split("\n")[0] == f"# scope: {condition[:MAX_SCOPE_LABEL_CHARS - 3]}..."
 
 
+class _CountedText(str):
+    """Text that adds up how many characters ``count`` goes over, in it and in the pieces made from it."""
+
+    scanned: list[int]
+
+    def __new__(cls, value: str, scanned: list[int]) -> "_CountedText":
+        text = super().__new__(cls, value)
+        text.scanned = scanned
+        return text
+
+    def split(self, *args) -> list[str]:
+        return [_CountedText(part, self.scanned) for part in super().split(*args)]
+
+    def __add__(self, other: str) -> "_CountedText":
+        return _CountedText(super().__add__(other), self.scanned)
+
+    def count(self, *args) -> int:
+        self.scanned.append(len(self))
+        return super().count(*args)
+
+
+class TestTagsThatSpanLines:
+
+    def test_unclosed_opener_does_not_rescan_the_joined_lines(self, parser):
+        scanned: list[int] = []
+        text = _CountedText("{{\n" + "a: 1\n" * 2000, scanned)
+        result = parser.parse_text(text, "unclosed.yaml", TemplateDialect.GO)
+        assert _joined(result.container) == str(text).rstrip("\n")
+        # One pass for the opener and one for the closer, however many lines are joined.
+        assert 0 < sum(scanned) <= 2 * len(text)
+
+    @pytest.mark.parametrize(("dialect", "text", "expected"), [
+        (
+            TemplateDialect.GO,
+            "a: }}\n{{ b\n}}\nc: 1",
+            [(1, "a: }}"), (2, "{{ b\n}}"), (4, "c: 1")],
+        ),
+        (
+            TemplateDialect.JINJA,
+            "{#\n{{ a\n#}\n}}\nb: 1",
+            [(1, "{#\n{{ a\n#}\n}}"), (5, "b: 1")],
+        ),
+        (TemplateDialect.GO, "a: 1\n{{ b\n\nc: 1\n", [(1, "a: 1"), (2, "{{ b\n\nc: 1\n")]),
+        (None, "{{ a\nb: 1", [(1, "{{ a"), (2, "b: 1")]),
+    ], ids=["stray-closer-before", "every-pair-must-close", "never-closed", "no-dialect"])
+    def test_lines_are_joined_until_every_tag_is_closed(self, parser, dialect, text, expected):
+        spec = DIALECTS[dialect] if dialect else None
+        assert parser._split_units(text, spec) == expected
+
+
 class TestOtherDialectsAndPlainFallback:
 
     def test_jinja_scopes(self, parser):
