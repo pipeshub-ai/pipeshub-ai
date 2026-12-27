@@ -10,6 +10,8 @@ from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
+from google.auth.exceptions import RefreshError
+from googleapiclient.errors import HttpError
 
 from app.config.constants.arangodb import (
     Connectors,
@@ -189,6 +191,10 @@ def connector():
 # ---------------------------------------------------------------------------
 # _sync_users
 # ---------------------------------------------------------------------------
+
+def _drive_403(reason: str) -> HttpError:
+    return HttpError(MagicMock(status=403), json.dumps({"error": {"errors": [{"reason": reason}], "code": 403}}).encode())
+
 
 class TestSyncUsers:
     """Tests for enterprise user sync."""
@@ -2506,6 +2512,82 @@ class TestForeignSharedDrive:
         assert result.record.parent_external_record_id == "folder-F"
         assert result.record.inherit_permissions is True
         connector._ask_for_parents.assert_awaited_once_with("file-1", "own-drive", ["amy@example.com"])
+
+    def _shown_to_another(self, connector, stored: str, *, members: list[str], unread: bool = False) -> dict:
+        """A reader who is not told the item's folder, after another one was shown it in folder-F."""
+        item = None if stored == "nothing" else MagicMock(
+            id="rec-1", external_record_group_id="own-drive", record_name="test.txt", is_placeholder=stored == "a stand-in",
+            parent_external_record_id=None if stored == "a stand-in" else "folder-F", parent_record_type=RecordType.FILE)
+        metadata = self._own_drive_viewer(connector, item, inherits=True)
+        connector._drive_member_email_list = AsyncMock(return_value=members)
+        connector._drive_members_unread = {"own-drive"} if unread else set()
+        connector._is_drive_member = type(connector)._is_drive_member.__get__(connector)
+        connector._manager_parents = {"file-1": ("own-drive", ["folder-F"], False)}
+        connector._who_is_shown_folders = AsyncMock(return_value=[])
+        return metadata
+
+    @pytest.mark.parametrize("stored", ["nothing", "a stand-in"])
+    @pytest.mark.parametrize("member", [True, False], ids=["a listed member", "a member group is not listed"])
+    async def test_a_new_item_shown_to_another_reader_is_stored_there_with_this_readers_own_grant(
+        self, connector, stored, member,
+    ) -> None:
+        metadata = self._shown_to_another(
+            connector, stored, members=["viewer@example.com"] if member else [], unread=not member)
+
+        result = await connector._process_drive_item(
+            metadata=metadata, user_id="u1", user_email="viewer@example.com", drive_id="own-drive", is_shared_drive=True
+        )
+
+        assert (result.record.parent_external_record_id, result.record.inherit_permissions) == ("folder-F", True)
+        assert [p.email for p in result.new_permissions] == ["viewer@example.com"]
+        connector.data_entities_processor.delete_permission_from_record.assert_not_awaited()
+
+    async def test_a_member_not_told_the_folder_of_a_file_in_an_open_one_keeps_their_own_grant(self, connector) -> None:
+        metadata = self._shown_to_another(connector, "the file", members=["viewer@example.com"])
+        connector._limited_folder_above = AsyncMock(return_value=None)
+
+        result = await connector._process_drive_item(
+            metadata=metadata, user_id="u1", user_email="viewer@example.com", drive_id="own-drive", is_shared_drive=True
+        )
+
+        assert (result.record.parent_external_record_id, result.record.inherit_permissions) == ("folder-F", True)
+        connector.data_entities_processor.delete_permission_from_record.assert_not_awaited()
+
+    async def test_a_stored_file_is_kept_while_a_member_group_is_not_listed(self, connector) -> None:
+        metadata = self._shown_to_another(connector, "the file", members=[], unread=True)
+        assert await connector._process_drive_item(
+            metadata=metadata, user_id="u1", user_email="viewer@example.com", drive_id="own-drive", is_shared_drive=True
+        ) is None
+
+    @pytest.mark.parametrize(("refused", "clears"), [
+        (lambda: _drive_403("domainPolicy"), False),
+        (lambda: RefreshError("unauthorized_client: refused", {"error": "unauthorized_client"}), False),
+        (lambda: _drive_403("userRateLimitExceeded"), True),
+        (lambda: RefreshError("invalid_grant: Invalid JWT Signature.", {"error": "invalid_grant",
+                                                                       "error_description": "Invalid JWT Signature."}), True),
+    ], ids=["the domain's policy", "their sign-in", "a rate limit", "a key that is not accepted"])
+    async def test_one_whom_google_refuses_for_good_is_not_asked_for_a_folder_again(self, connector, refused, clears) -> None:
+        """The next one is asked. One who reads the drive's sharing, or a failure that may clear, holds the item."""
+        self._store(connector)
+        connector.synced_users = [self._user("amy@example.com"), self._user("ben@example.com")]
+        connector._drive_sharing_readers = AsyncMock(return_value=[])
+        amy = MagicMock(files_get=AsyncMock(side_effect=refused()))
+        ben = MagicMock(files_get=AsyncMock(return_value={"driveId": "own-drive"}))
+        connector._manager_sources = {"amy@example.com": amy, "ben@example.com": ben}
+        people = ["amy@example.com", "ben@example.com"]
+
+        if clears:
+            with pytest.raises(Exception):  # noqa: B017 - Google's own error
+                await connector._ask_for_parents("file-1", "own-drive", people)
+            return
+        for _ in range(2):
+            assert await connector._ask_for_parents("file-1", "own-drive", people) is None
+        amy.files_get.assert_awaited_once()
+
+        connector._not_asked_for_folders = set()
+        connector._drive_sharing_readers = AsyncMock(return_value=people)
+        with pytest.raises(Exception):  # noqa: B017 - Google's own error
+            await connector._ask_for_parents("file-1", "own-drive", people)
 
     @pytest.mark.parametrize(("shown", "folder"), [(["folder-L"], "folder-L"), (["own-drive"], None)], ids=["moved", "root"])
     async def test_a_hidden_folder_is_asked_of_a_manager_once_and_the_item_is_placed_there(self, connector, shown, folder) -> None:

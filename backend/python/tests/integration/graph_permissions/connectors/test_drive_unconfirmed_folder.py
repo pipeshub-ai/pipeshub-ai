@@ -375,6 +375,53 @@ async def test_a_folder_shown_before_a_file_moved_does_not_stand_against_the_man
     await _right_from_the_first_run(sim, "sync", ["c"])
 
 
+@pytest.mark.parametrize(("shared_with", "folder", "missing"), [
+    (CAROL, "F", []), (ALICE, None, ["LOST bob new"]),
+], ids=["read last", "read first"])
+async def test_a_new_file_is_open_to_whom_it_is_shared_with_while_a_member_group_is_not_listed(
+    sim: Sim, shared_with: str, folder: str | None, missing: list[str],
+) -> None:
+    """Bob, in the group, is shown its folder. The one it is shared with is no member, and is told none: read after him,
+    they file it there; read before him, it has no folder until his read of it can be decided."""
+    own(sim, {TEAM: "reader"}, files=0)
+    sim.world.add_group(TEAM, [BOB])
+    sim.world.add_item("F", "F", parent=OWN, mime=FOLDER)
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(shared_with)])
+    await sim.sync()
+    del sim.world.drives[OWN]["members"][ADMIN]
+    await sim.sync()
+    assert await sim.wrong(["c"]) == []
+
+    sim.world.unlistable_groups[TEAM] = 403
+    sim.world.add_item("new", "new.txt", parent="F", perms=[_person(shared_with)])
+    sim.world.rename("c", "c2.txt")
+    for step in ("sync", "sync", "full_resync", "sync"):
+        await run(sim, step)
+        assert await sim.wrong(["c", "new"]) == missing, step
+        assert (await sim.record("new")).parent_external_record_id == folder, step
+    sim.world.unlistable_groups.clear()
+    await _right_from_the_first_run(sim, "sync", ["c", "new"])
+    assert (await sim.record("new")).parent_external_record_id == "F"
+
+
+async def test_a_member_a_limited_folder_leaves_out_opens_what_is_shared_with_them(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bob is of the limited folder. A new file in it, and one moved into it, are shared with a member who is not, and
+    who is read before him. Nobody can list the sharing, so a later full sync takes a plain member's own share below a
+    limited folder: only ordinary syncs are looked at."""
+    await _drive(sim, PEOPLE, folder_shares=(BOB,))
+    _limit(sim, monkeypatch, "F")
+    sim.world.add_item("c", "c.txt", parent="H", perms=[_person(ALICE)])
+    await _stored_while_managed(sim)
+
+    sim.world.move("c", "F")
+    sim.world.add_item("new", "new.txt", parent="F", perms=[_person(ALICE)])
+    for step in ("the first", "the next"):
+        await sim.sync()
+        assert [w for w in await sim.wrong(["c", "new"]) if "alice" in w] == [], step
+
+
 async def test_a_reindex_asks_again_where_a_file_is(sim: Sim) -> None:
     await _drive(sim, (ALICE, BOB))
     sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])

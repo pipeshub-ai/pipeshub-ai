@@ -592,6 +592,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # Per run and item: its drive, its folder as last seen in this run, and whether someone was asked for it.
         self._manager_parents: dict[str, tuple[str, list[str] | None, bool]] = {}
         self._manager_read_locks: dict[tuple[str, str | None], asyncio.Lock] = {}
+        # Per run: those Google refuses every read for good, so nobody asks them for a folder again.
+        self._not_asked_for_folders: set[str] = set()
         # This run: drives listed again once (STAND_IN_CLEANUP_SYNC_POINT_KEY), and per drive the folders that turned
         # limited (every limited folder of a drive listed again once).
         self._upgrade_drives: set[str] = set()
@@ -983,6 +985,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._manager_reads = {}
         self._manager_parents = {}
         self._manager_read_locks = {}
+        self._not_asked_for_folders = set()
         self._upgrade_drives = set()
         self._limited_subtrees = {}
         self._empty_list_runs = None
@@ -4555,6 +4558,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 external_record_id=file_id
             )
 
+            told_its_folder = bool(metadata.get("parents"))
             if parents := await self._parents_as_drive_manager(metadata):
                 metadata = {**metadata, "parents": parents}
 
@@ -4720,7 +4724,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 new_permissions, individually_shared_emails, permissions_changed, access_updated, access_metadata_changed,
             ) = await self._read_item_access(
                 file_id, metadata, file_record, existing_record, user_email, drive_data_source, owner_emails,
-                folder_unknown=folder_unknown,
+                folder_unknown=folder_unknown, told_its_folder=told_its_folder,
             )
             is_updated = is_updated or access_updated
             metadata_changed = metadata_changed or access_metadata_changed
@@ -7718,6 +7722,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self._parent_grant_cache = {}
             self._grant_emails_this_run = {}
             self._manager_parents = {}
+            self._not_asked_for_folders = set()
             self._holders_checked = set()
             if not records:
                 self.logger.debug("No records to reindex")

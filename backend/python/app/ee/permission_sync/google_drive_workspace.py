@@ -52,6 +52,7 @@ from app.connectors.sources.google.drive.utils.drive_pagination import (
     iter_drive_pages,
 )
 from app.connectors.sources.google.drive.utils.folder_filter_utils import (
+    APP_WIDE_403_REASONS,
     drive_error_reasons,
     is_permission_denied_403,
     is_unrecognised_403,
@@ -168,6 +169,21 @@ def _is_audience_group(group_id: str | None) -> bool:
 def _role_rank(permission: Permission | None, stored_role: str | None = None) -> int:
     """How much a grant (or, without one, a stored role) allows, to keep a person's highest."""
     return PERMISSION_HIERARCHY.get(permission.type.value if permission else stored_role or "", 0)
+
+
+def _has_no_place_yet(stored: Record | None) -> bool:
+    """Whether what is stored for an item says nothing of where it is."""
+    return stored is None or stored.is_placeholder is True or returns_from_trash(stored)
+
+
+def _cannot_be_asked(error: Exception) -> bool:
+    """Whether Google refuses every read of this person for good: their sign-in, the domain's policy, or Drive being
+    switched off. A rate limit, a 5xx, a key that is not accepted or a failure not known here is not such an answer."""
+    if isinstance(error, HttpError) and (reasons := drive_error_reasons(error)) and reasons <= APP_WIDE_403_REASONS:
+        return True
+    return "access_denied" in str(error) or classify_access_problem(
+        error, personal=False, impersonating_admin=False
+    ) in (AccessProblem.DELEGATION, AccessProblem.USER_UNAVAILABLE, AccessProblem.API_DISABLED)
 
 
 class _EmptyPermissionList(RuntimeError):
@@ -1796,10 +1812,16 @@ class GoogleDriveWorkspacePermissionsMixin:
 
     async def _ask_for_parents(self, file_id: str, drive_id: str, emails: list[str]) -> list[str] | None:
         """The item's folder as the first of these people who is shown it sees it. When nobody is and one of them could
-        not be asked, that failure raises."""
+        not be asked, that failure raises. One who does not read the drive's sharing, and whom Google refuses for good,
+        is shown none, and is not asked again in this run."""
+        sharing_readers = (
+            await self._drive_sharing_readers(drive_id) if drive_id in self._listed_shared_drive_ids else ()
+        )
         by_email = {u.email.lower(): u for u in self.synced_users if u.email and u.is_active}
         failure: Exception | None = None
         for email in emails:
+            if email in self._not_asked_for_folders:
+                continue
             try:
                 source = self._manager_sources.get(email)
                 if source is None:
@@ -1809,7 +1831,10 @@ class GoogleDriveWorkspacePermissionsMixin:
                 if not isinstance(e, HttpError) or not (
                     e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e)
                 ):
-                    failure = failure or e
+                    if email not in sharing_readers and _cannot_be_asked(e):
+                        self._not_asked_for_folders.add(email)
+                    else:
+                        failure = failure or e
                 continue
             if seen.get("parents") and seen.get("driveId") == drive_id:
                 return list(seen["parents"])
@@ -1852,7 +1877,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                     CollectionNames.RECORDS.value, existing_record.id, raise_on_error=True, written_back=False
                 )
             )
-        if existing_record is None or existing_record.is_placeholder is True or returns_from_trash(existing_record):
+        if _has_no_place_yet(existing_record):
             return True
         if await self._moved_between_drives(metadata, existing_record):
             return True
@@ -2003,6 +2028,24 @@ class GoogleDriveWorkspacePermissionsMixin:
             return False
         return True
 
+    async def _reaches_through_drive(
+        self, metadata: dict, existing_record: Record | None, user_email: str, *, told_its_folder: bool
+    ) -> bool:
+        """Whether the reader reaches the item from its drive, through the folders above. Their own read tells: a member
+        is told every folder but those behind a limited one, so one who is not told it has a share of their own, unless
+        it is stored below a limited folder. What another reader was shown says where the item is, not how this one
+        reaches it."""
+        if told_its_folder:
+            return await self._is_drive_member(metadata["driveId"], user_email)
+        if _has_no_place_yet(existing_record) or await self._moved_between_drives(
+            {**metadata, "parents": None}, existing_record
+        ):
+            return False
+        return (
+            await self._is_drive_member(metadata["driveId"], user_email)
+            and await self._limited_folder_above(existing_record) is not None
+        )
+
     async def _reads_as_drive_member(self, drive_id: str, user_email: str | None) -> bool:
         """Whether the reader is a member of the item's drive: by its member list, or, for another organization's drive,
         because their own drive listing has it this run."""
@@ -2050,6 +2093,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         owner_emails: set[str],
         *,
         folder_unknown: bool = False,
+        told_its_folder: bool = True,
     ) -> tuple[list[Permission], list[str], bool, bool, bool]:
         """An item's grants as Drive lists them, for ``_process_drive_item``: (the grants, the synced people given it
         on the item itself, whether the grants are the item's list, whether the record changed, whether its metadata
@@ -2151,7 +2195,9 @@ class GoogleDriveWorkspacePermissionsMixin:
                     new_permissions = await restrict(own) if user_email else []
                     is_fallback_permissions, individually_shared_emails = True, []
                 if managed is None and not folder_unknown and read_as["inherits_from_drive"] and user_email and (
-                    await self._is_drive_member(item_drive_id, user_email)
+                    await self._reaches_through_drive(
+                        metadata, existing_record, user_email, told_its_folder=told_its_folder
+                    )
                 ):
                     # No Manager can list it: a member reaches it from the drive through the folders above, as in
                     # Drive, so a limited folder cuts them out; a grant of their own would outlast that. One who
@@ -2183,6 +2229,10 @@ class GoogleDriveWorkspacePermissionsMixin:
                 elif moved_between_drives or folder_unknown:
                     # What it inherited where it was stored says nothing of where it is now.
                     file_record.inherit_permissions = False
+                elif in_scope and not told_its_folder and metadata.get("parents") and _has_no_place_yet(existing_record):
+                    # Another reader was shown its folder in this run. Nothing stored says what it inherits, and its
+                    # own metadata does not limit it, so it inherits from that folder.
+                    file_record.inherit_permissions = True
                 else:
                     file_record.inherit_permissions = await self.data_entities_processor.inheritance_when_unreadable(
                         CollectionNames.RECORDS.value, existing_record.id if existing_record else None
