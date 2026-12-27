@@ -25,6 +25,7 @@ from app.modules.transformers.blob_storage import (
     _storage_status_error,
     get_shared_session,
 )
+from app.utils.http_client_events import expected_statuses
 
 if TYPE_CHECKING:
     from app.modules.transformers.blob_storage import BlobStorage
@@ -318,7 +319,8 @@ class NodeArtifactStore:
 
         async def attempt() -> bytes | None:
             async with get_shared_session().get(
-                URL(entry.url, encoded=True), headers=headers
+                URL(entry.url, encoded=True), headers=headers,
+                trace_request_ctx=expected_statuses(_FILE_MISSING) if missing_ok else None,
             ) as response:
                 if missing_ok and response.status in _FILE_MISSING:
                     await response.read()

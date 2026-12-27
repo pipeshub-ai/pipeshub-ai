@@ -131,7 +131,7 @@ describe("someone else's later run, in a build whose answers carry no label", ()
         return (shown as Row[]).filter((r) => r.messageType === 'bot_response')
       }
       const carols = await read(CAROL)
-      expect(carols.map((r) => (r.answerHidden as { reason?: string } | undefined)?.reason), why).to.deep.equal([undefined, 'no_access', 'no_access'])
+      expect(carols.map((r) => (r.answerHidden as { reason?: string } | undefined)?.reason), why).to.deep.equal([undefined, 'sources_not_known', 'no_access'])
       expect(JSON.stringify(carols), why).to.not.include('4.2M')
       expect((await read(DANA)).map((r) => r.answerHidden), why).to.deep.equal([undefined, undefined, undefined])
     }
@@ -150,6 +150,28 @@ describe("someone else's later run, in a build whose answers carry no label", ()
     // The history filter emptied Dana's first answer for Carol: it used a record she can't open.
     rows[1] = { ...rows[1], content: '', answerHidden: { redacted: true, reason: 'no_longer_accessible' } } as Row
     expect(await historyFor(CAROL, rows)).to.deep.equal(['', '', ''])
+  })
+
+  it("is given Dana's answer as text, without its steps, tools, sources and files; her own next run is given it whole", async () => {
+    const steps = {
+      parts: [{ type: 'tool', toolName: 'search', input: { query: 'Alpha' }, output: SEARCH.result }],
+      tools: [SEARCH],
+      reasoning: [{ text: 'Alpha first' }],
+      referenceData: [{ name: 'Alpha plan', id: 'a1' }],
+      attachments: [{ recordId: 'a1', recordName: 'Alpha.pdf' }],
+    }
+    const rows = [question('What do our plans say?', DANA), unlabelled('Three themes.', steps)]
+    const sentTo = async (who: string): Promise<Row> =>
+      (
+        await includableRows({ userId: who, orgId: ORG, member: true }, room, rows, {
+          deps: { ...world(rows).deps, labelRule: async () => false },
+          member: true,
+        })
+      )[1] as Row
+    const others = await sentTo(CAROL)
+    expect(others).to.include({ content: 'Three themes.' })
+    for (const field of Object.keys(steps)) expect(others[field], field).to.deep.equal([])
+    expect(await sentTo(DANA)).to.deep.include({ content: 'Three themes.', ...steps })
   })
 
   it('an answer stored before the mark was recorded goes as before, by what its own filter left of it', async () => {
@@ -182,8 +204,8 @@ describe('an answer whose sources are not all known, in a build whose answers ca
   const danas = (content: string, more: Record<string, unknown> = {}): Row => answer(content, DANA, { provenance: undefined, ...more })
   const chat = (): Row[] => [danas('Themes.'), danas('4.2M.', { earlierResults: true }), danas('Nothing else.')]
 
-  it('says there is no access once it was given earlier tool results, as does what follows it: trying again changes neither', async () => {
-    expect(await reasons(chat(), false)).to.deep.equal([ANSWER_UNCONFIRMED.reason, 'no_access', 'no_access'])
+  it('says its sources are not known once it was given earlier tool results; what follows it says no access: trying again changes neither', async () => {
+    expect(await reasons(chat(), false)).to.deep.equal([ANSWER_UNCONFIRMED.reason, 'sources_not_known', 'no_access'])
   })
 
   it('says to try again while the check gives no answer, whatever it was given', async () => {

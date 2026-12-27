@@ -30,6 +30,7 @@ from app.config.constants.arangodb import (
     PermissionModel,
 )
 from app.connectors.core.base.connector.connector_service import (
+    ActionItem,
     ConnectorSyncSkippedError,
     IncompleteSyncError,
     action_items_json,
@@ -42,6 +43,7 @@ from app.connectors.core.base.data_processor import link_catchup
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.people_merge_job import run_people_merge
 from app.connectors.core.base.data_processor.permission_sync_gate import (
     LicenceNotCheckedError,
 )
@@ -51,12 +53,17 @@ from app.connectors.core.base.data_store.graph_data_store import (
     is_timeout,
 )
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
+from app.connectors.core.sync.access_kept_unread import access_kept_unread
 from app.connectors.core.sync.failing_streak import (
     MAIL_AFTER_FAILED_SYNCS,
     mail_failing_streak,
     next_streak,
 )
-from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
+from app.connectors.core.sync.full_sync_coverage import (
+    ACCESS_LIMIT_HELD,
+    FullSyncCoverage,
+    FullSyncSeen,
+)
 from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
 from app.connectors.core.sync.resume_claim import (
     HB_CLOCK,
@@ -82,7 +89,10 @@ from app.connectors.core.sync.run_context import (
     reset_timeout_budget,
     set_run_sync_id,
 )
-from app.connectors.core.sync.shares_outside_window import settle_shares_outside_window
+from app.connectors.core.sync.shares_outside_window import (
+    settle_shares_outside_window,
+    settles_shares,
+)
 from app.connectors.core.sync.sync_coordinator import (
     REPLACED_POD_STALE_AFTER_SEC,
     SYNC_RUN_POD,
@@ -117,10 +127,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from app.connectors.core.base.connector.connector_service import (
-        ActionItem,
-        BaseConnector,
-    )
+    from app.connectors.core.base.connector.connector_service import BaseConnector
     from app.connectors.core.sync.sync_dispatcher import SyncEventDispatcher, SyncSpec
 
 # Strong refs to detached cleanup tasks; the loop holds only weak ones.
@@ -1468,31 +1475,74 @@ async def _lift_access_limit(
     graph_provider: IGraphDBProvider,
     seen: FullSyncSeen,
     logger: logging.Logger,
-) -> None:
+    ended: Callable[[], bool] = lambda: False,
+) -> bool | None:
     """After a full sync with a licence that accounted for the access of everything it holds (``_reads_whole_source``), so
     the limit set while the connector was unlicensed goes, and its type's permission model comes back. Not after one
-    that kept stored grants for a user it could not read (``kept_unread_access``). A failure is
-    logged: the limit stays, and the next sync owes another full sync (``apply_licence_gate``)."""
+    that kept stored access it could not read (``access_kept_unread``, or the connector's own ``kept_unread_access`` for
+    grants kept on something it did write). A failure is
+    logged: the limit stays, and the next sync owes another full sync (``apply_licence_gate``).
+    ``ended``: the run was stopped or lost its lease; it lifts nothing then, and owes a full sync that does.
+    Returns True once lifted, False when the source was not read whole, None when anything else kept the limit."""
     coverage = _full_sync_coverage(connector, seen)
     if not coverage.complete:
-        return
+        return False
     if not _reads_whole_source(coverage):
         # A record the source no longer lists kept grants this run did not rewrite.
-        return
-    # Grants it kept for a user whose access it could not read may be ones the source has since withdrawn.
+        return False
+    # Access it kept without reading it may be access the source has since withdrawn.
     if getattr(connector, "kept_unread_access", False) is True:
-        return
-    # A record outside the date window kept the shares this run did not read: confirmed with the source, or dropped.
+        logger.warning("The access limit stays: the full sync kept stored access it could not read")
+        return False
+    try:
+        held = await access_kept_unread(graph_provider, seen, settles_shares=settles_shares(connector))
+    except Exception as e:
+        error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="access_kept_unread")
+        return None
+    if held:
+        logger.warning(
+            "The access limit stays: the full sync kept the stored access of %d item(s) it could not read, such as %s",
+            sum(map(len, held.values())), ", ".join([f"{c}/{key}" for c, keys in held.items() for key in keys[:5]][:5]),
+        )
+        seen.memo[ACCESS_LIMIT_HELD] = {collection: len(keys) for collection, keys in held.items()}
+        return False
+    # A record outside the date window, or kept as stored, has shares this run did not read: confirmed with the source, or dropped.
     if not await settle_shares_outside_window(connector, connector_id, graph_provider, seen, coverage, logger):
-        return
+        return False
+    if ended():
+        return None
     from app.connectors.core.registry.connector_registry import ConnectorRegistry
 
     metadata = getattr(type(connector), "_connector_metadata", None) or {}
     try:
         if await processor.lift_access_limit(connector_id, PermissionModel(ConnectorRegistry._permission_model_for(metadata))):
             logger.info("Full sync with a licence finished: the connector's access limit is lifted")
+            return True
     except Exception as e:
         error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="lift_access_limit")
+    return None
+
+
+async def _note_access_limit_kept(
+    graph_provider: IGraphDBProvider, connector_id: str, logger: logging.Logger, held: dict[str, int] | None = None,
+) -> None:
+    """Keep on the connector that a full sync with a licence ended and left it limited, for its card
+    (``access_limit_kept_item``) and the licence page. In a field of its own, so no later run or save that writes the
+    action items takes it away; lifting the limit does (``set_app_access_limit``). ``held``: how many nodes of each
+    collection kept access the sync could not read, when that is why."""
+    logger.warning("The connector stays limited: its full sync did not read the whole source")
+    try:
+        ensure_written(
+            await graph_provider.update_node(
+                connector_id, CollectionNames.APPS.value, {
+                    ConnectorStateKeys.ACCESS_LIMIT_KEPT: True,
+                    ConnectorStateKeys.ACCESS_LIMIT_HELD_BY: json.dumps(held) if held else None,
+                },
+            ),
+            f"why connector {connector_id} stays limited",
+        )
+    except Exception as e:
+        error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="access_limit_note")
 
 
 async def _failed_syncs_in_a_row(
@@ -1613,6 +1663,13 @@ def _may_reissue_after_failed_start(connector_id: str) -> bool:
     return True
 
 
+def _connector_label(connector: "BaseConnector") -> str:
+    """The connector's name in the sync events. Some connectors hold the enum member, others (GitHub, GitLab) its text."""
+    name = getattr(connector, "connector_name", None)
+    label = getattr(name, "value", name)
+    return label if isinstance(label, str) and label else "unknown"
+
+
 def _announce_sync_end(
     connector: "BaseConnector", connector_id: str, sync_type: str, outcome: SyncRunOutcome, *,
     seconds: float, stats: SyncRunStats, error: BaseException | None,
@@ -1621,11 +1678,10 @@ def _announce_sync_end(
     if outcome is SyncRunOutcome.SKIPPED or not platform_events.has_listeners("connector.sync.completed"):
         return
     failed = outcome in (SyncRunOutcome.FAILED, SyncRunOutcome.STOPPED)
-    name = getattr(getattr(connector, "connector_name", None), "value", None)
     platform_events.emit(
         "connector.sync.completed",
         org_id=getattr(getattr(connector, "data_entities_processor", None), "org_id", None),
-        connector=name if isinstance(name, str) else "unknown",
+        connector=_connector_label(connector),
         connector_id=connector_id,
         sync_kind=sync_type,
         outcome="failure" if failed else "partial" if outcome is SyncRunOutcome.PARTIAL else "success",
@@ -1799,8 +1855,7 @@ async def run_sync_task(
                 logger, "sync_step.failed", not_recorded, level=logging.ERROR, step="start_status_write",
                 hint="every write to this connector's app document fails: re-run the schema migration or fix the document",
             )
-            name = getattr(getattr(connector, "connector_name", None), "value", None)
-            platform_events.emit("connector.sync.start_not_recorded", connector=name if isinstance(name, str) else "unknown")
+            platform_events.emit("connector.sync.start_not_recorded", connector=_connector_label(connector))
             connector.last_sync_summary = {"stopReason": "start_not_recorded"}
             start_failed = True
             raise not_recorded
@@ -1869,8 +1924,16 @@ async def run_sync_task(
                     connector, connector_id, graph_provider, logger, seen
                 )
                 # Not after one that wrote nothing: that most likely failed without saying so.
-                if lifts_limit and not unlink_failed and incomplete is None and seen.count():
-                    await _lift_access_limit(connector, gate, connector_id, graph_provider, seen, logger)
+                # Nor when the run was stopped or lost its lease during the removal: it is not recorded as finished.
+                ended = lambda: lease is not None and (lease.stop_requested.is_set() or lease.lost.is_set())  # noqa: E731
+                if lifts_limit and not ended():
+                    lifted = None if _full_sync_coverage(connector, seen).complete and incomplete is None and seen.count() else False
+                    if lifted is None and not unlink_failed:
+                        lifted = await _lift_access_limit(connector, gate, connector_id, graph_provider, seen, logger, ended)
+                    # Not while the retry this run owes may still lift it, nor once it was stopped: it owes a full sync.
+                    if lifted is False and not unlink_failed and not ended():
+                        await _note_access_limit_kept(
+                            graph_provider, connector_id, logger, seen.memo.get(ACCESS_LIMIT_HELD))
             else:
                 # Also leaves the access limit on: the full sync it owes is the one that lifts it.
                 logger.warning(
@@ -1893,6 +1956,11 @@ async def run_sync_task(
                 summary = getattr(connector, "last_sync_summary", None)
                 summary = summary if isinstance(summary, dict) else {}
                 connector.last_sync_summary = {**summary, "versionTimes": version_times}
+            # One person node per account of an identity namespace; never fails the run.
+            await run_people_merge(
+                connector, graph_provider, run_org_id,
+                should_stop=lambda: lease is not None and (lease.stop_requested.is_set() or lease.lost.is_set()),
+            )
         if incomplete is not None:
             raise incomplete
     except asyncio.CancelledError:
@@ -1944,7 +2012,7 @@ async def run_sync_task(
         )
         outcome = _run_outcome(
             stopped=stopped, failed=failed, skipped=skipped_code is not None, finished=finished, lost=lease_lost,
-            partial=full_sync_cut_short or source_read_in_part,
+            partial=full_sync_cut_short or source_read_in_part or run_stats.parts_unread > 0,
         )
         record_for = functools.partial(
             _run_record, progress, outcome, error=error_detail, skip_code=skipped_code, started_by=started_by
@@ -1983,7 +2051,7 @@ async def run_sync_task(
             partial = outcome is SyncRunOutcome.PARTIAL
             log_event(
                 logger, "sync_run.end",
-                level=logging.WARNING if full_sync_cut_short or run_stats.parts_failed else logging.INFO,
+                level=logging.WARNING if full_sync_cut_short or run_stats.parts_failed or run_stats.parts_unread else logging.INFO,
                 outcome="partial" if partial else "success", **end_fields,
             )
         # Run the finalizer as its own task: a second cancel (another stop

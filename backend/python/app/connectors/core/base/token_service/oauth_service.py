@@ -748,20 +748,28 @@ class OAuthProvider:
         ):
             return await write()
 
-    async def _save_sign_in(self, credentials: dict, oauth: dict) -> bool:
+    async def _save_sign_in(self, credentials: dict, oauth: dict, state: str) -> bool:
         """Store a sign-in's credentials under the credential's refresh lock, so a refresh that read the old refresh token
         re-reads after this write and keeps the new sign-in, instead of writing over it. The record is read again under
-        the lock: only the credentials and the sign-in state change, so a settings change made meanwhile is kept."""
-        async def write() -> bool:
-            return await self.configuration_service.update_config(
-                self.credentials_path,
-                lambda current: {
-                    **(current if isinstance(current, dict) else {}), **self._sign_in_fields,
-                    "credentials": credentials, "oauth": oauth,
-                },
-            )
+        the lock: only the credentials and the sign-in state change, so a settings change made meanwhile is kept.
+        ``OAuthStateError``, having written nothing, when the record no longer holds ``state``: a newer sign-in began, or
+        the record was removed, and the account signed in last is the one to keep."""
+        current_sign_in = False
 
-        return await self._under_refresh_lock(write)
+        def save(current: object) -> object:
+            nonlocal current_sign_in
+            held = (current.get("oauth") or {}) if isinstance(current, dict) else {}
+            # ``oauth`` itself is this very save, read back after a write whose answer was lost.
+            current_sign_in = held.get("state") == state or held == oauth
+            return {**current, **self._sign_in_fields, "credentials": credentials, "oauth": oauth} if current_sign_in else NO_CHANGE
+
+        async def write() -> bool:
+            return await self.configuration_service.update_config(self.credentials_path, save)
+
+        saved = await self._under_refresh_lock(write)
+        if saved and not current_sign_in:
+            raise OAuthStateError("This sign-in was replaced")
+        return saved
 
     async def _mark_code_used(self, oauth_data: dict) -> bool:
         """After a failed exchange: record the code as used, keeping the credentials that are stored now (never this
@@ -846,8 +854,8 @@ class OAuthProvider:
             raise
         # Outside the exchange's handler: a save that fails writes nothing else, and the code's claim stops a replay.
         try:
-            saved = await self._save_sign_in(exchanged['credentials'], exchanged['oauth'])
-        except SecretUnavailable:
+            saved = await self._save_sign_in(exchanged['credentials'], exchanged['oauth'], state)
+        except (SecretUnavailable, OAuthStateError):
             raise
         except Exception as e:
             # A busy lock or a store error: the connector keeps its state, and the code is spent, so the user signs in again.

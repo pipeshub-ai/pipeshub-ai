@@ -207,6 +207,18 @@ class TestToolCallTranslation:
         assert starts[0]["approved"] is True
         assert "approved" not in starts[1]
 
+    async def test_a_call_allowed_after_its_start_is_named_by_its_own_event(self) -> None:
+        emitter, sink = _make_emitter()
+
+        await emitter.emit(_event(EventType.TOOL_CALL_ALLOWED, {"tool": "x", "tool_call_id": "call-1"}, run_context=_CHILD_CTX))
+
+        (call,) = sink.write.await_args_list
+        assert call.args[0]["event"] == "CUSTOM"
+        assert call.args[0]["data"] == {
+            "type": "CUSTOM", "name": "tool_call_allowed", "runId": _CHILD_CTX.run_id,
+            "value": {"toolCallId": "call-1", "toolCallName": "x"},
+        }
+
     async def test_a_call_refused_for_lost_access_says_why_on_its_start(self) -> None:
         """So the asker's card can say why the call they approved didn't run."""
         emitter, sink = _make_emitter()
@@ -405,6 +417,31 @@ class TestReasoningTranslation:
             "REASONING_END",
         ]
         assert frames[2]["data"]["delta"] == "thinking..."
+
+
+class TestSourcesReadSoFar:
+    """A run cut off before its answer: Node saves what it had read by then."""
+
+    async def _frames(self, read: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+        sink = MagicMock()
+        sink.write = AsyncMock(return_value=True)
+        emitter = AGUIEventEmitter(sink, thread_id="thread-1", read_so_far=lambda: read)
+        await emitter.emit(_event(EventType.TEXT_MESSAGE_START, {}))
+        await emitter.emit(_event(
+            EventType.TOOL_CALL_END, {"tool_call_id": "c1", "content": "cut short"}, run_context=_CHILD_CTX,
+        ))
+        return {call.args[0]["event"]: call.args[0]["data"] for call in sink.write.await_args_list}
+
+    async def test_a_service_agents_run_says_what_it_has_read(self) -> None:
+        read = {"recordIds": ["rec-d"], "complete": True, "asAgent": True}
+        frames = await self._frames(read)
+        assert frames["TEXT_MESSAGE_START"]["sourcesRead"] == read
+        assert frames["TOOL_CALL_RESULT"]["sourcesRead"] == read
+
+    async def test_any_other_run_says_nothing(self) -> None:
+        for read in (None, {"recordIds": ["rec-d"], "complete": True}):
+            frames = await self._frames(read)
+            assert all("sourcesRead" not in data for data in frames.values())
 
 
 class TestUnmappedEvents:

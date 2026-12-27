@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Flex, Box, Text, Badge, Button, IconButton, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { SearchResultsExtras, useSearchFilterRowExtras } from '@/config';
+import { SearchResultCardExtras, SearchResultsExtras, useSearchFilterRowExtras } from '@/config';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { withCurrentOrgId } from '@/lib/navigation';
 import { SearchDegradedNote } from '../message-area/search-degraded-note';
@@ -26,6 +26,7 @@ import {
   type UnindexedMatch,
 } from '@/chat/types';
 import { isRequestCancelledError } from '@/lib/api';
+import { nothingOpenIn, nothingOpenText } from '@/chat/utils/open-scope';
 import { searchScopeOf } from '@/chat/utils/search-scope';
 import { currentSearchGeneration, latestSearchRefines, runSearch } from '@/chat/utils/run-search';
 import { SearchFilterRow } from './search-filter-row';
@@ -192,6 +193,12 @@ export function SearchResultsView() {
     const state = useChatStore.getState();
     const activeSlot = state.activeSlotId ? state.slots[state.activeSlotId] : undefined;
     const scope = searchScopeOf(state, activeSlot?.threadAgentId?.trim() || null);
+    // As in `runSearch`: with none of the picked sources left to open, it would search everything.
+    if (!scope.projectId && nothingOpenIn(state.settings.filters, state.collectionMetaCache)) {
+      widenAbort.current = null;
+      setWidenError(nothingOpenText('picked'));
+      return;
+    }
     // Inside a project, what it lists (nothing known before its details load).
     const project = scope.projectId
       ? state.projectScope?.projectId === scope.projectId
@@ -474,6 +481,7 @@ export function SearchResultsView() {
               onPreview={handlePreview}
               onPickAuthor={pickAuthor}
               onPickModifier={pickModifier}
+              extras={<SearchResultCardExtras recordId={result.metadata.recordId} response={responseNow} />}
             />
           ))}
 

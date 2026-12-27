@@ -42,7 +42,7 @@ class _FixtureRecords:
         self._provider = provider
         self._docs = {n["id"]: {"_key": n["id"], **n["props"]} for n in graph["nodes"] if n["kind"] == "Record"}
 
-    async def get_typed_records_batch(self, record_ids: list[str]) -> dict[str, dict]:
+    async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict[str, dict]:
         return {rid: self._docs[rid] for rid in record_ids if rid in self._docs}
 
     def __getattr__(self, name: str) -> object:

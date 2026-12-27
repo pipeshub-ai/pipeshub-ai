@@ -118,13 +118,13 @@ async def test_deleting_the_connector_removes_its_accounts(setup: Setup) -> None
     assert accounts == [] and [link for link in links if link.get("connectorId") == APP] == []
 
 
-async def test_an_address_passed_to_a_new_account_links_it_once_the_old_one_is_withdrawn(setup: Setup) -> None:
-    """The old account keeps its grants; while both are stored the address links neither, and the new holder never reads the old grants."""
+async def test_an_address_passed_to_a_new_account_never_opens_the_old_ones_grants(setup: Setup) -> None:
+    """The old account keeps its grants, and the new holder never reads them: not when the address passes on, nor after the withdrawal."""
     await scenario.enable(setup.processor, APP)
     records = await setup.write()
     newcomer = scenario.account(APP, setup.emails, "s-ana-new", "ana")
     await setup.processor.on_new_app_users([newcomer])
-    assert (await setup.readers(records))["by-id"] == set(), "two stored accounts hold ana's address: neither is linked"
+    assert (await setup.readers(records))["by-id"] == set(), "ana's address links the new account, which has no grant yet"
 
     await setup.processor.withdraw_app_user_access(APP, [scenario.account(APP, setup.emails, "s-ana").model_copy(update={"id": setup.users["ana"]})])
     await setup.processor.on_new_app_users([newcomer])

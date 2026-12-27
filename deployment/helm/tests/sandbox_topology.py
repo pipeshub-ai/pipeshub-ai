@@ -123,6 +123,10 @@ def check(path: str, mode: str, netpol: bool) -> list[str]:
     # R44STOP-FU-3: the proxy lets the egress firewall's root helper run only from the image the broker runs it from.
     if not proxy_env.get("SANDBOX_DOCKER_IMAGE") or proxy_env.get("SANDBOX_DOCKER_IMAGE") != env.get("SANDBOX_DOCKER_IMAGE"):
         problems.append("docker-proxy and the broker disagree on the firewall helper's image")
+    # Unset, the proxy lets the broker pull and start any image.
+    registry = "HARNESS_ENGINE_IMAGE_REGISTRY"
+    if registry not in proxy_env or proxy_env[registry] != env.get(registry):
+        problems.append("docker-proxy and the broker disagree on the engine images' registry")
     proxy_sc = proxy.get("securityContext") or {}
     if proxy_sc.get("runAsUser") in (None, 0) or proxy_sc.get("runAsNonRoot") is not True:
         problems.append("docker-proxy runs as root")

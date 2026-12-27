@@ -1,3 +1,5 @@
+import type { Tx } from '../uow';
+
 /**
  * Activity repository: the append-only record of sign-ins, sign-outs, lockouts,
  * password and role changes. The newest session-ending entry is what every
@@ -62,7 +64,8 @@ export interface SessionEndingPage {
 }
 
 export interface ActivityRepository {
-  record(entry: NewActivity): Promise<void>;
+  /** With `tx`, one unit with what else it writes; the entry is then of the organisation the unit is for. */
+  record(entry: NewActivity, tx?: Tx): Promise<void>;
   /** One write for several entries (a role change reaches every membership). */
   recordMany(entries: NewActivity[]): Promise<void>;
   /** The newest sign-out, password change, role change, lock, removal or restore of this person. */

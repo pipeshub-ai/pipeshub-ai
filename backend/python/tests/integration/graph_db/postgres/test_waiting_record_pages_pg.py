@@ -12,9 +12,11 @@ from typing import Any
 import pytest
 
 from app.core.org_context import for_org
+from app.services.graph_db.postgres.records import WAITING_READ_PLAN
 from tests.integration.graph_db import test_waiting_record_pages_real_backends as shared
 from tests.integration.graph_db.waiting_pages_support import (
     analyze_as_owner,
+    leaves_autovacuum_off,
     make_statistics_stale,
     record_doc,
     restore_autovacuum,
@@ -36,7 +38,7 @@ async def page_buffers(world: shared.World, sql: str, *args: object, ordered: bo
     ``ordered`` runs them with sorting off, as the provider's call path does."""
     async def measure(tx: Any) -> list[int]:  # noqa: ANN401
         if ordered:
-            await tx.execute("/* pipeshub:graph.waiting_read_plan */ SELECT set_config('enable_sort', 'off', true)")
+            await tx.execute(WAITING_READ_PLAN)
         got = []
         for _ in range(calls + 1):
             rows = await tx.fetch("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args)
@@ -105,6 +107,37 @@ async def test_the_due_and_deferral_seeks_cost_a_page_at_any_depth_into_a_connec
     deferral = await page_buffers(world, "SELECT node_id FROM graph.records_waiting_split('deferral', '', 'QUEUED', $1, $2, $3, 100)", float(now), after_clock, after_id)
     bound = 3 * 100 + 50
     assert due <= bound and deferral <= bound, f"a page {depth} rows deep read {due} (due) and {deferral} (deferral) buffers"
+
+
+@pytest.mark.pg_table_lock           # vacuums and analyzes the shared graph.nodes leaves
+async def test_a_deep_due_page_keeps_to_its_index_after_an_earlier_backlog_has_drained(world: shared.World) -> None:
+    """A large backlog leaves the indexes of the waiting records with many pages and few rows, so the planner counts several pages for a row of the index the
+    page is ordered by, and fewer for the shorter one that holds the same rows by connector. With the full sort off alone it then read all of a connector's
+    rows by the shorter one and sorted them for every page (19,900 rows for this one)."""
+    import os
+    import time
+
+    import asyncpg
+
+    now = int(time.time() * 1000)
+    base = now - 10 * 86_400_000
+
+    def waiting(tag: str, connector: str, n: int) -> list[dict[str, Any]]:
+        return [record_doc(world.key(f"{tag}{i:06d}"), world.org, connector, "QUEUED", queuedAtTimestamp=base + i, retryNotBefore=base + i, deferralPending=True) for i in range(n)]
+
+    async with leaves_autovacuum_off(world):
+        await world.seed(waiting("b", world.connector("earlier"), 20_000))
+        with for_org(world.org, job="t"):
+            await world.provider._q(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE coll = 'records' AND id >= $1", world.key("b000050")), None, write=True)
+        con = await asyncpg.connect(os.environ["PG_ADMIN_URL"].replace("postgresql+psycopg://", "postgresql://"))
+        try:
+            await con.execute("VACUUM (ANALYZE) graph.nodes")
+        finally:
+            await con.close()
+        c = world.connector("deep")
+        await world.seed(waiting("q", c, 20_000))
+        due = await page_buffers(world, "SELECT node_id FROM graph.records_waiting_split('due', $1, 'QUEUED', $2, $3, $4, 100)", c, float(now), float(base + 19_899), world.key("q019899"))
+    assert due <= 3 * 100 + 50, f"a page 19,900 rows deep read {due} buffers"
 
 
 async def test_the_split_seek_measure_holds_one_session_when_every_unit_gets_a_new_connection(world: shared.World, monkeypatch: pytest.MonkeyPatch) -> None:

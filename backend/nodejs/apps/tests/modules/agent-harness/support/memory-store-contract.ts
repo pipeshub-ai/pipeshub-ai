@@ -35,6 +35,8 @@ export const memoryFixture = (
     content: 'Prefers answers as short bullet lists.',
     status: 'accepted',
     label: { complete: true, sources: [] },
+    // A settled memory says it beside its label; one still pending says nothing.
+    ...(overrides.label === null ? {} : { unnamedReads: false }),
     createdAt: 1_000 + counter,
     updatedAt: 1_000 + counter,
     reviewedBy: null,
@@ -66,6 +68,16 @@ export function describeMemoryStoreContract(
       expect(second.created).to.equal(false);
       expect(second.memory).to.deep.equal(entry);
       expect(await store.get(entry.orgId, entry.memoryId)).to.deep.equal(entry);
+    });
+
+    it('keeps whether its label may leave reads out, once settled; before that it says nothing', async () => {
+      const entry = memoryFixture({ status: 'pending', label: null });
+      await store.propose(entry);
+      expect(await store.get(entry.orgId, entry.memoryId)).to.not.have.property('unnamedReads');
+      for (const unnamedReads of [true, false]) {
+        await store.update(entry.orgId, entry.memoryId, { unnamedReads, updatedAt: 9 });
+        expect((await store.get(entry.orgId, entry.memoryId))?.unnamedReads).to.equal(unnamedReads);
+      }
     });
 
     it('MEM-PAGE-1: a list pages on from the last memory it answered, ties by id, never skipping or repeating one', async () => {
@@ -382,6 +394,18 @@ export function describeMemoryStoreContract(
       expect(
         await ids({ current: true, sessionOf: 'ses-here', after: { createdAt: user.createdAt, memoryId: user.memoryId } }),
       ).to.deep.equal([here.memoryId]);
+    });
+
+    it('a list can leave out memories learned from a source, or not known to be learned from none', async () => {
+      const mine = (over: Partial<MemoryEntry>) => memoryFixture({ ownerId: 'fred', ...over });
+      const none = mine({ createdAt: 1 });
+      const sourced = mine({ createdAt: 9, label: { complete: true, sources: [{ kind: 'indexed', recordId: 'rec-1' }] } });
+      const partial = mine({ createdAt: 8, label: { complete: false, sources: [] } });
+      const unnamed = mine({ createdAt: 7, unnamedReads: true });
+      const unsaid = mine({ createdAt: 6, unnamedReads: undefined });
+      for (const entry of [none, sourced, partial, unnamed, unsaid]) await store.propose(entry);
+      const found = await store.list(MEMORY_ORG, { ownerId: 'fred', fromNothing: true, limit: 1 });
+      expect(found.map((m) => m.memoryId)).to.deep.equal([none.memoryId]);
     });
 
     it('MS-4: byIds answers the org\'s named memories only', async () => {

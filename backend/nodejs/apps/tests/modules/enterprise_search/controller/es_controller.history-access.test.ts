@@ -109,7 +109,7 @@ describe('the history a turn sends the AI service follows what its asker can ope
   })
 
   /** The run of `flow` while the asker can open `open`, and the earlier turns it sent. */
-  const send = async (flow: Flow, open: string[], status = 200): Promise<{ run: Run; sent: Sent[] }> => {
+  const send = async (flow: Flow, open: string[], status = 200): Promise<{ run: Run; sent: Sent[]; given: unknown }> => {
     const run = await startStream(
       flow,
       undefined,
@@ -126,18 +126,21 @@ describe('the history a turn sends the AI service follows what its asker can ope
     )
     await streamCalled(run.ai, 1)
     expect(run.ai.streamCalls).to.have.length(1)
-    const sent = (run.ai.streamCalls[0]?.body as { previousConversations: Sent[] }).previousConversations
+    const { previousConversations: sent, sourcesGiven: given } = run.ai.streamCalls[0]?.body as {
+      previousConversations: Sent[]
+      sourcesGiven?: unknown
+    }
     run.ai.send('RUN_FINISHED', finalAnswer('Noted.'))
     run.ai.finish()
     await run.done
     await settle()
-    return { run, sent }
+    return { run, sent, given }
   }
   const answers = (sent: Sent[]) => sent.filter((t) => t.role === 'bot_response').slice(0, 3)
 
   for (const [route, flow] of Object.entries(ROUTES)) {
     it(`${route}: what read or was given the closed record goes with nothing, the rest as text`, async () => {
-      const { run, sent } = await send(flow, [])
+      const { run, sent, given } = await send(flow, [])
 
       expect(JSON.stringify(sent)).to.not.include(FACT)
       expect(answers(sent).map((t) => t.content)).to.deep.equal(['', OTHER, ''])
@@ -145,15 +148,18 @@ describe('the history a turn sends the AI service follows what its asker can ope
       expect(sent.map((t) => t.content)).to.include('the room again?')
       // Nor is the new answer judged by what it was not given.
       expect(JSON.stringify(run.answer()?.sourcesGiven)).to.not.include(PLAN)
+      expect(given).to.deep.equal({ recordIds: [], complete: true })
     })
 
     it(`${route}: while the record is open to them, all of it goes as stored`, async () => {
-      const { run, sent } = await send(flow, [PLAN])
+      const { run, sent, given } = await send(flow, [PLAN])
 
       expect(answers(sent).map((t) => t.content)).to.deep.equal([FACT, OTHER, `Again: ${FACT}`])
       expect(answers(sent)[0]?.tool_results?.[0]?.result).to.equal(FACT)
       // The first names no source, so what its run read counts for the asker too.
       expect(run.answer()?.sourcesGiven).to.deep.include({ recordIds: [PLAN] })
+      // The AI service is told too: a file this turn makes can repeat those answers.
+      expect(given).to.deep.equal({ recordIds: [PLAN], complete: true })
     })
   }
 
@@ -249,6 +255,27 @@ describe('the history a turn sends the AI service follows what its asker can ope
       }
     })
   }
+
+  for (const base of ['addMessageStream', 'regenerateAnswers']) {
+    for (const [name, chat, expected] of [
+      ['a project chat', { projectId: PROJECT }, ['kb-named']],
+      ['an ordinary chat', {}, ['kb-named', 'kb-project']],
+    ] as const) {
+      it(`${base}, ${name}: which closed sources the question itself picked`, async () => {
+        const pick = (id: string, mentioned: boolean) => ({ id, name: id, nodeType: 'kb', mentioned })
+        const appliedFilters = { kb: [pick('kb-project', false), pick('kb-named', true)] }
+        const flow = withHistory(flowNamed(base), chat, base === 'addMessageStream' ? { query: 'say it once more', appliedFilters } : undefined)
+        const prepare = (store: InMemoryChatStore): Prepared => {
+          const prepared = flow.prepare(store)
+          if (base === 'regenerateAnswers') store.messages.filter((m) => m.get('messageType') === 'user_query').at(-1)?.set('appliedFilters', appliedFilters)
+          return prepared
+        }
+        const { run } = await send({ ...flow, prepare }, [PLAN])
+        expect((run.answer()?.sourcesGiven as { unopened?: string[] }).unopened).to.deep.equal(expected)
+      })
+    }
+  }
+
 
   for (const base of ['streamChat', 'addMessageStream']) {
     it(`${base}: an answer names a source its run searches that its question does not show`, async () => {

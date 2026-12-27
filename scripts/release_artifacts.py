@@ -341,7 +341,7 @@ def chart_check(version: str, out: Path, registry: str | None, unreleased: bool)
 
 # --- release notes ---------------------------------------------------------------------------------------------
 
-_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+_HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 
 
 _NOT_TEXT = re.compile(
@@ -370,7 +370,7 @@ def has_deployment_changes(notes: str) -> bool:
         heading = None if fenced else _HEADING.match(line)
         if heading and level and len(heading[1]) <= level:
             level = 0
-        if heading and heading[2].strip(" *:").lower() == "deployment changes":
+        if heading and heading[2].rstrip().rstrip("#").rstrip().strip(" *:").lower() == "deployment changes":
             level = len(heading[1])
         elif level and not heading and _says_something(line):
             return True

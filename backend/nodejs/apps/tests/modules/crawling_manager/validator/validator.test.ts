@@ -201,6 +201,27 @@ describe('crawling_manager/validator/validator', () => {
       const result = CrawlingScheduleRequestSchema.safeParse(data)
       expect(result.success).to.be.false
     })
+
+    it('should reject a cron expression long enough to exhaust memory when expanded', () => {
+      const withCron = (cronExpression: string) =>
+        CrawlingScheduleRequestSchema.safeParse({
+          params: { connector: 'google', connectorId: 'conn-1' },
+          body: {
+            scheduleConfig: {
+              scheduleType: 'custom',
+              isEnabled: true,
+              timezone: 'UTC',
+              cronExpression,
+            },
+            priority: 5,
+            maxRetries: 3,
+            timeout: 300000,
+          },
+          headers: { authorization: 'Bearer token' },
+        }).success
+      expect(withCron('*,* * * * *')).to.be.true
+      expect(withCron(`${Array(100).fill('*').join(',')} * * * *`)).to.be.false
+    })
   })
 
   describe('JobStatusRequestSchema', () => {

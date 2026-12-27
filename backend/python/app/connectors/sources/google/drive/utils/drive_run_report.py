@@ -106,6 +106,8 @@ class DriveRunReport:
         self.nobody_to_sync = False
         # Users Google would not let the service account act as, for the run's one log line.
         self.refused_users: set[str] = set()
+        # Accounts whose shares this run left out because Drive has not said which grants name them.
+        self.accounts_without_shares = 0
 
     def note_failure(self, error: BaseException, *, impersonating_admin: bool = True) -> AccessProblem | None:
         """Classify a failure; remember the first setup problem. Returns what it was, if anything."""
@@ -149,6 +151,10 @@ class DriveRunReport:
         if self.refused_users:
             self._logger.warning("Google refused the service account for %d user(s) this run",
                                  len(self.refused_users))
+        if self.accounts_without_shares:
+            self._logger.warning(
+                "The shares of %d account(s) at a re-used address were left out: their Drive permission id is not "
+                "read yet. A full sync is asked for once it is", self.accounts_without_shares)
         if self.problem is not None:
             notice = notice_for(self.problem, personal=self.personal, admin_email=self._admin_email,
                                 client_id=self._client_id, scopes=self._scopes)

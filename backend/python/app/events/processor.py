@@ -66,6 +66,7 @@ from app.modules.code_graph.block_projection import (
     write_code_file_blocks_to_graph,
 )
 from app.modules.indexing import keep_old_copy
+from app.modules.indexing.connector_off_events import indexed_checksum_fields
 from app.modules.indexing.embed_resume import chain_end_fields
 from app.modules.indexing.parse_now_marker import (
     run_settings,
@@ -117,6 +118,7 @@ from app.modules.parsers.text.source_text import (
     packs_source_lines,
 )
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.parsers.unaddressed_images import unaddressed_images_note
 from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows, indexing_mode
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.record_metadata.projection import (
@@ -1981,6 +1983,7 @@ class Processor:
         }
         if indexing_status == ProgressStatus.EMPTY:
             status_update["reason"] = ""
+            status_update.update(indexed_checksum_fields(record_id))
         elif reason is not None:
             status_update["reason"] = reason
         if indexing_status == ProgressStatus.FAILED:
@@ -2071,6 +2074,7 @@ class Processor:
 
                 # Extract image URLs and convert to base64 (mirrors the Markdown flow)
                 caption_map: Dict[str, str] = {}
+                images_note: str | None = None
                 modified_html, images = await offload_if_large(
                     html_parser.extract_and_replace_images, html_content
                 )
@@ -2085,6 +2089,9 @@ class Processor:
                     for i, image in enumerate(images):
                         if base64_urls[i]:
                             caption_map[image["new_alt_text"]] = base64_urls[i]
+                    # Where remote images are not fetched at all, a full address would not have helped.
+                    if allow_remote_fetch:
+                        images_note = unaddressed_images_note(images, base64_urls)
 
                     self.logger.debug(
                         f"Extracted {len(images)} images from HTML, "
@@ -2113,6 +2120,9 @@ class Processor:
                 ):
                     yield event
                 return
+
+            if images_note:
+                await self._note_unreadable_pages(recordId, [], note=images_note)
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2352,6 +2362,7 @@ class Processor:
 
             # Collect all image URLs
             urls_to_convert = [image["url"] for image in images]
+            base64_urls: list[str | None] = []
 
             # Convert URLs to base64 if there are any images
             if urls_to_convert:
@@ -2369,8 +2380,13 @@ class Processor:
                 caption_map=caption_map or None,
                 name=recordName,
             )
+            images_note = await offload_if_large(
+                unaddressed_images_note, images, base64_urls, modified_markdown, sized_arg=modified_markdown,
+            )
             # Otherwise held through the whole sink, with every image in the document.
-            del md_content, markdown, modified_markdown, images, caption_map
+            del md_content, markdown, modified_markdown, images, caption_map, base64_urls
+            if images_note:
+                await self._note_unreadable_pages(recordId, [], note=images_note)
 
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 

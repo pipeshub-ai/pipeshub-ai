@@ -108,6 +108,14 @@ class StoreError(ValueError):
         self.reason = reason
 
 
+class StateReadFailed(StoreError):
+    """``state_unreadable`` because the system could not read the file (an I/O, permission or descriptor error), not because of what it holds.
+    Callers that may act on a damaged file (remove it) must not act on this one: the file may be sound, and what it says cannot be told."""
+
+    def __init__(self) -> None:
+        super().__init__("state_unreadable")
+
+
 def _regular(path: Path) -> bool:
     return path.is_file() and not path.is_symlink()
 
@@ -226,7 +234,10 @@ def read_json_object(path: Path) -> dict[str, Any]:
         data = json.loads(path.read_text("utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
+        _warn("local_repo.manifest_unreadable", level=logging.ERROR)
+        raise StateReadFailed from exc
+    except ValueError as exc:
         _warn("local_repo.manifest_unreadable", level=logging.ERROR)
         raise StoreError("state_unreadable") from exc
     if not isinstance(data, dict):
@@ -663,8 +674,8 @@ class Repo:
         # the per-user quota is read and then spent across several of the user's repositories.
         self._user_lock = _lock_for(f"user:{self.dir.parent}")
         self.limits = limits()
-        # Set by a caller that may change only the repository of this connector: ``diff``, ``store`` and a commit are then refused, as on a removed
-        # repository, once another connector's stands under the key. Each checks it under the repository's lock, which other processes take too.
+        # Set by a caller that may change only the repository of this connector: ``diff``, ``store``, a commit and the restart of a cut-off build are
+        # then refused, as on a removed repository, once another connector's stands under the key. Each checks it under the repository's lock, which other processes take too.
         self.only_connector_id: str | None = None
 
     def _belongs_to(self, connector_id: str | None) -> bool:
@@ -1213,7 +1224,11 @@ class Repo:
         The connector pins one generation at the start of a sync and reads only that one until it is done. The pointer is read and the mark
         made under the repository lock, so a commit cannot remove the generation between the two."""
         with self._lock:
-            if self.leftover():
+            try:
+                left = self.leftover()
+            except OSError as exc:  # a folder that cannot be listed: refused like any unreadable state (its error names the store path)
+                raise StateReadFailed from exc
+            if left:
                 raise FileNotFoundError(str(self.dir))  # a removal's leftover: no reader mark is made in what is left (a repository never pushed is not_pushed)
             tree = self.current_tree()
             if tree is None:
@@ -1275,13 +1290,20 @@ class Repo:
 
     def leftover(self) -> bool:
         """A folder with contents and no marker: what a removal that failed after taking the marker left, whatever its ``rmtree`` had taken by then
-        (``files.json`` alone, or only ``.removing``, is one too). Only the lock files a refused call can make do not count."""
+        (``files.json`` alone, or only ``.removing``, is one too). Only the lock files a refused call can make do not count.
+
+        A folder that is there but cannot be listed is neither: whether a removal left it cannot be told, so the ``OSError`` is raised (logged), never
+        answered as "no folder"."""
         if self.exists():
             return False
         try:
-            return any(p.name not in (".repo.lock", ".build.lock") for p in self.dir.iterdir())
-        except OSError:
+            entries = list(self.dir.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
             return False  # no folder
+        except OSError:
+            _warn("local_repo.folder_unlistable", level=logging.ERROR, repo_key=self.key)
+            raise
+        return any(p.name not in (".repo.lock", ".build.lock") for p in entries)
 
     def removal_connector_id(self) -> str | None:
         """The connector a removal that did not finish was removing (``.removing``, written before the marker was taken), if it named one."""
@@ -1296,6 +1318,26 @@ class Repo:
         with self._lock:
             if not self.leftover():
                 return False
+            return self.destroy()
+
+    def remove_unclaimed(self) -> bool:
+        """Remove what stands under the key unless a connector claims it, deciding under the repository lock (the same removal ``destroy`` does).
+
+        For a DELETE that can name no connector. A folder with no marker (what a removal left, whatever it holds, lock files or nothing included) goes,
+        and so does a repository whose marker names no connector or cannot be decoded: a damaged or half-registered repository stays deletable. A
+        repository whose marker names a connector is left, and the answer is False: it was registered under the key since the caller looked. The
+        look is made under the lock because a look made before it can miss that registration. A removal that fails is ``StoreError('remove_failed')``;
+        a marker the system cannot read (``StateReadFailed``) is raised and nothing is removed, since whether it names a connector cannot be told."""
+        with self._lock:
+            if self.exists():
+                try:
+                    claimed = read_json_object(self.dir / "repo.json").get("connectorId")
+                except StateReadFailed:
+                    raise
+                except StoreError:
+                    claimed = None  # a marker that cannot be decoded names no connector
+                if claimed:
+                    return False
             return self.destroy()
 
     def save_meta(self, **updates: Any) -> dict[str, Any]:  # noqa: ANN401
@@ -1372,7 +1414,13 @@ class Repo:
                    "reason": get("commit_reason", "") or None, "heartbeatAt": int(get("commit_heartbeat")) or None,
                    "progress": {"done": int(get("commit_done")), "total": int(get("commit_total"))}}
         if out["epoch"] > out["committedEpoch"] and out["state"] in ("queued", "building") and not alive:
-            self._start_build()  # resumable: a process that died mid-build left the delta in the database
+            # Resumable: a process that died mid-build left the delta in the database.
+            if self.only_connector_id is None:
+                self._start_build()
+            else:
+                with self._lock:
+                    self._refuse_another_connectors()
+                    self._start_build()
         return out, incarnation
 
     def _build_alive(self) -> bool:

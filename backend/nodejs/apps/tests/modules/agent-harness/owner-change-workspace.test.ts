@@ -9,6 +9,11 @@
  * leaves the files out of reach.
  */
 import { expect } from 'chai';
+import sinon from 'sinon';
+import { setConversationRepository } from '../../../src/libs/repositories/conversation';
+import { setProjectRepository } from '../../../src/libs/repositories/project';
+import { setUserRepository } from '../../../src/libs/repositories/user';
+import { passOnConversations, PrincipalDeletionService } from '../../../src/modules/user_management/services/principal-deletion.service';
 import {
   InMemoryWorkspaceKeyStore,
   InMemoryWorkspaceRepository,
@@ -119,6 +124,34 @@ describe("a conversation's workspace when its owner changes", () => {
   });
 
   const handOver = () => repository.retireRoots(ORG, ['s1'], 'u9', 5_000);
+
+  it('an account whose removal handed nothing over: its purge closes the workspace to the next owner too', async () => {
+    sinon.stub(process, 'env').value({ ...process.env, REPLICA_SET_AVAILABLE: 'true', DOC_STORE: 'mongo' });
+    setConversationRepository({
+      listOwnedForHandover: async () => [{ sessionId: 's1', shared: false, projectId: 'p1' }],
+      transferOwners: async () => ['s1'],
+    } as never);
+    setProjectRepository({
+      getLive: async () => ({ _id: 'p1', orgId: ORG, userId: 'u9', visibility: 'private', members: [{ principalType: 'user', principalId: 'u2', role: 'viewer' }] }),
+    } as never);
+    setUserRepository({ getAny: async () => ({ isDeleted: false }) } as never);
+    try {
+      expect((await service.sessionFiles(asAdmin)).files, 'what there is to keep from them').to.have.length(1);
+      const jobs = { now: async () => 5_000, requestUser: async () => undefined };
+      await passOnConversations(
+        ORG,
+        'u1',
+        () => new PrincipalDeletionService(jobs as never, {} as never, (work) => work({} as never), repository as never),
+      );
+      expect((await service.sessionFiles(asAdmin)).files).to.deep.equal([]);
+      expect(await workspaceCode(service.revision(claims(admin), ROOT, 1))).to.equal('WORKSPACE_OWNER_CHANGING');
+    } finally {
+      sinon.restore();
+      setConversationRepository();
+      setProjectRepository();
+      setUserRepository();
+    }
+  });
 
   it("the new owner's runs and views never reach the previous owner's files, before any erase", async () => {
     await handOver();

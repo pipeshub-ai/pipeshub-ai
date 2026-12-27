@@ -325,6 +325,63 @@ async def test_a_failed_exchange_does_not_undo_what_was_saved_while_it_ran(
     failure_line(caplog.records, EVENT, "bad_request", logging.WARNING)
 
 
+@pytest.mark.parametrize("meanwhile", [
+    {"oauth": {"state": "newer", "used_codes": []}},  # the user started another sign-in
+    {"credentials": {"access_token": "at-newer"}, "oauth": {"used_codes": ["newer-code"]}},  # and finished it
+], ids=["started again", "finished"])
+async def test_a_granted_exchange_does_not_replace_a_newer_sign_in(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, meanwhile: dict[str, Any],
+) -> None:
+    async def grant(_n: int) -> oauth_service.OAuthToken:
+        await world.config.update_config(CONFIG_PATH, lambda current: {**current, **meanwhile})
+        return await _new_token(0)
+
+    _exchange(monkeypatch, grant)
+
+    body = await world.callback()
+
+    assert (body["success"], body["error"]) == (False, "server_error")
+    assert "check that the right account is connected" in body["error_message"]
+    saved = world.kv.saved()
+    assert saved["credentials"] == meanwhile.get("credentials", OLD)
+    assert saved["oauth"] == meanwhile["oauth"]
+    assert (world.graph.flags, world.graph.doc["isAuthenticated"]) == ([], True)
+    failure_line(caplog.records, EVENT, "bad_request", logging.WARNING)
+
+
+async def test_a_granted_exchange_does_not_bring_back_a_removed_record(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def grant(_n: int) -> oauth_service.OAuthToken:
+        await world.config.delete_config(CONFIG_PATH)
+        return await _new_token(0)
+
+    _exchange(monkeypatch, grant)
+
+    assert (await world.callback())["success"] is False
+    assert CONFIG_PATH not in world.kv.store
+
+
+async def test_a_save_that_reads_itself_back_after_a_lost_answer_is_saved(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _exchange(monkeypatch, _new_token)
+    swap, lost = world.kv.compare_and_set, []
+
+    async def answer_lost(key: str, expected: bytes | None, value: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        landed = await swap(key, expected, value, **kwargs)
+        if key == CONFIG_PATH and landed and not lost:
+            lost.append(True)
+            return False
+        return landed
+
+    monkeypatch.setattr(world.kv, "compare_and_set", answer_lost)
+
+    assert (await world.callback())["success"] is True
+    assert lost
+    assert world.kv.saved()["credentials"]["access_token"] == NEW["access_token"]
+
+
 @pytest.mark.parametrize("finishes", ["before the connector is read", "after its sign-in is checked"])
 async def test_a_sign_in_that_finishes_after_the_failed_one_is_recorded_stays_signed_in(
     world: World, monkeypatch: pytest.MonkeyPatch, finishes: str,
@@ -520,3 +577,17 @@ async def test_a_sign_in_whose_write_fails_drops_no_caches(world: World, monkeyp
 
     assert (await world.callback())["error"] == "temporarily_unavailable"
     notify.assert_not_awaited()
+
+
+async def test_an_admin_does_not_replace_the_credentials_of_anothers_personal_connector(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _exchange(monkeypatch, _new_token)
+    world.graph.doc.update(scope="personal", createdBy="u2")
+    monkeypatch.setattr(ConnectorRegistry, "_can_access_connector", AsyncMock(return_value=True))  # shared with them
+
+    response = await world.client.get(
+        PATH, params={"base_url": "https://app.example", "code": "auth-code", "state": _state()})
+
+    assert response.json()["success"] is False
+    assert (calls, world.kv.saved()["credentials"]) == ([], OLD)

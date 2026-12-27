@@ -147,6 +147,7 @@
       "quarantined": "Questa esecuzione continuava a non riuscire ed è stata interrotta. Invia di nuovo il messaggio per riprovare.",
       "capabilityLost": "Uno strumento o una connessione necessari a questo agente non sono più disponibili. Riprova; se continua a succedere, chiedi al tuo amministratore.",
       "modelNoLongerConfigured": "Il modello AI usato da questa conversazione non è più configurato. Invia di nuovo il messaggio per continuare con un modello attuale o chiedi al tuo amministratore di controllare Modelli AI.",
+      "historyChanged": "Una risposta precedente di questa chat non è più disponibile per te, quindi questa attività si è fermata. Invia di nuovo il messaggio per eseguirla senza quella risposta.",
       "engineUnavailable": "Il motore di coding di questo agente non può essere eseguito su questa installazione al momento. Non è stato fatto nulla. Chiedi al tuo amministratore.",
       "mcpUnavailable": "I server MCP non sono raggiungibili al momento. Riprova tra un minuto; se continua a succedere, chiedi al tuo amministratore.",
       "mcpToolWithdrawn_one": "{{servers}} non offre più uno strumento usato da questa attività, quindi l'attività si è interrotta. Invia di nuovo il messaggio per continuare senza, o chiedi al tuo amministratore di rivedere gli strumenti dell'app.",
@@ -1240,6 +1241,7 @@
     "regenerate": "Rigenera",
     "answerHidden": {
       "lost": "Questa risposta è nascosta perché ha usato una fonte a cui non hai più accesso, ad esempio un connettore o un file la cui condivisione è cambiata. Chiedi al tuo amministratore se ti serve, oppure chiedi di nuovo per ottenere una risposta da ciò che puoi aprire ora.",
+      "sourceDeleted": "Questa risposta è nascosta perché l'assistente ha letto per darla una fonte che nel frattempo è stata eliminata. Chiedi di nuovo per ottenere una risposta da ciò che puoi aprire ora.",
       "lostReader": "Questa risposta è nascosta perché ha usato una fonte a cui non hai accesso, ad esempio un connettore o un file la cui condivisione è cambiata. Chiedi al tuo amministratore se ti serve.",
       "notTheirs": {
         "personal": "Questa risposta è nascosta perché è stata generata con l'accesso della persona che ha chiesto, che tu non hai.",
@@ -1953,6 +1955,7 @@
       "failed": "Impossibile aggiungerlo all'attività in corso. Invialo di nuovo quando l'attività termina.",
       "send": "Aggiungi all'attività in corso",
       "you": "Hai aggiunto",
+      "asker": "Aggiunto da chi ha fatto la domanda",
       "notTaken": "L'attività è terminata prima di poter usare questo messaggio."
     },
     "continuePrivately": {
@@ -2085,7 +2088,7 @@
     "mentionYourApps": "Le tue app",
     "mentionCollections": "Raccolte",
     "sourceUnavailable": "Una fonte che non puoi aprire",
-    "notSentChatChanged": "La tua domanda non è stata inviata perché nel frattempo la chat è cambiata. Falla di nuovo nella chat a cui appartiene.",
+    "notSentChatChanged": "La tua domanda non è stata inviata perché nel frattempo la chat è cambiata o è iniziata un'altra risposta. Falla di nuovo nella chat a cui appartiene.",
     "nothingOpen": {
       "picked": "Non puoi aprire nessuna delle fonti a cui è limitata questa chat. Scegli altre fonti oppure rimuovi queste per chiedere in tutto ciò che puoi aprire.",
       "question": "Non puoi aprire nessuna delle fonti in cui è stata posta questa domanda. Scegli altre fonti, poi chiedi di nuovo."
@@ -2698,6 +2701,8 @@
         "alreadyMembersSkipped_many": "{{count}} indirizzi appartengono già a dei membri, quindi non sono stati inviati inviti.",
         "noSeatsTitle": "Non tutti sono stati invitati",
         "noSeatsDescription": "Non c'erano postazioni libere per gli indirizzi ancora in elenco. Quando saranno stati rimossi utenti o aggiunte postazioni, invia di nuovo.",
+        "noSeatsForDescription": "Non c'erano postazioni libere per questi indirizzi: {{emails}}. Quando saranno stati rimossi utenti o aggiunte postazioni, invia di nuovo.",
+        "notRestoredDescription": "Al momento non è stato possibile ripristinare queste persone: {{emails}}. Invia di nuovo tra poco.",
         "alreadyMembersTitle": "Già membri — nessun invito inviato",
         "alreadyMembersDescription_one": "Questo indirizzo appartiene già a un membro attivo.",
         "alreadyMembersDescription_other": "Tutti gli indirizzi appartengono già a membri attivi.",
@@ -5272,6 +5277,14 @@
             "message": "Gli spazi privati vengono sincronizzati solo con gli accessi confermati in una sincronizzazione precedente, e solo per {{days}} giorni dalla conferma. Gli spazi privati mai sincronizzati, o confermati da più tempo, vengono saltati e la gerarchia delle pagine non è disponibile. Gli spazi aperti non sono interessati. Una sincronizzazione completa, anche se avviata modificando i filtri, interrompe questo comportamento per gli spazi privati finché Drupal Wiki non elenca di nuovo i loro membri.",
             "message_dated": "Gli spazi privati vengono sincronizzati solo con gli accessi confermati in una sincronizzazione precedente, e solo per {{days}} giorni dalla conferma. Gli spazi privati mai sincronizzati, o confermati da più tempo, vengono saltati e la gerarchia delle pagine non è disponibile. Gli spazi aperti non sono interessati. Una sincronizzazione completa, anche se avviata modificando i filtri, interrompe questo comportamento per gli spazi privati finché Drupal Wiki non elenca di nuovo i loro membri. L'accesso in uso più vecchio è stato confermato il {{confirmedOn}}."
           },
+          "access_limit_kept": {
+            "title": "Non è stato possibile ripristinare gli accessi",
+            "message": "L'accesso ai contenuti di questo connettore resta limitato. Alcune persone potrebbero non riuscire ad aprire qui contenuti che possono aprire nella fonte. L'ultima sincronizzazione completa non ha potuto confermare tutti i contenuti e gli accessi con la fonte. Esegui di nuovo una sincronizzazione completa. Se questo messaggio ricompare, verifica che l'account del connettore possa leggere tutto ciò che sincronizza, inclusi gruppi e ruoli."
+          },
+          "access_limit_held": {
+            "title": "Non è stato possibile ripristinare gli accessi",
+            "message": "L'accesso ai contenuti di questo connettore resta limitato. Alcune persone potrebbero non riuscire ad aprire qui contenuti che possono aprire nella fonte. L'ultima sincronizzazione completa non ha potuto confermare chi ha accesso a una parte di essi. Gruppi e ruoli: {{groups}}. Cartelle, canali e spazi: {{places}}. File e altri elementi: {{items}}. Verifica che l'account del connettore possa leggerli, inclusi i loro membri, poi esegui di nuovo una sincronizzazione completa."
+          },
           "folder_filter_unmatched": {
             "title": "Il pattern di cartella non corrisponde a nulla",
             "message": "Nessuna cartella sincronizzata da questo connettore corrisponde a {{values}}, quindi non viene sincronizzato nulla. Controlla l'ortografia nel filtro Cartelle.",
@@ -6495,7 +6508,8 @@
         "turnedOff": "Email disattivata",
         "turnedOn": "Email attivata",
         "deleted": "Impostazioni SMTP eliminate",
-        "actionFailed": "Impossibile aggiornare le impostazioni SMTP. Riprova."
+        "actionFailed": "Impossibile aggiornare le impostazioni SMTP. Riprova.",
+        "needsOtherSignIn": "Prima aggiungi un altro modo per accedere"
       },
       "fields": {
         "host": "Host SMTP *",
@@ -7405,6 +7419,7 @@
       "seatsInUse": "{{used}} di {{seats}} in uso",
       "fields": {
         "type": "Piano",
+        "installId": "ID installazione",
         "licensee": "Concessa a",
         "seats": "Utenti",
         "endDate": "Scade il",
@@ -7428,7 +7443,7 @@
         "badSignature": "La firma di questa chiave non corrisponde. Il file potrebbe essere stato modificato dopo l'emissione, oppure non è stato emesso da PipesHub. Incolla il file esattamente come l'hai ricevuto.",
         "addressRequired": "Questa chiave non indica l'indirizzo web a cui è destinata. Chiedi a PipesHub una chiave emessa per l'indirizzo aperto dai tuoi utenti.",
         "wrongAddress": "Questa chiave è per un altro indirizzo web. Una chiave funziona solo sull'indirizzo aperto dai tuoi utenti, impostato come FRONTEND_PUBLIC_URL. Richiedi una chiave emessa per l'indirizzo di questa installazione.",
-        "wrongInstall": "Questa chiave è stata emessa per un'altra installazione. Una chiave funziona solo sull'installazione che l'ha ricevuta.",
+        "wrongInstall": "Questa chiave è stata emessa per un'altra installazione. Se hai reinstallato PipesHub o lo hai spostato su un nuovo server, invia l'ID installazione mostrato in questa pagina a {{email}} e ti rilasceremo di nuovo la chiave. Se non compare alcun ID, questo server non è ancora riuscito a ottenerlo: riprova più tardi con la chiave.",
         "expired": "Questa chiave è già scaduta. Ottieni una nuova chiave e installala.",
         "malformed": "Questo non è un file di chiave di licenza. Incolla l'intero file, comprese le parentesi graffe di apertura e chiusura.",
         "generic": "Impossibile installare la chiave di licenza. Riprova.",
@@ -7485,10 +7500,15 @@
         "seatsChanged": "Postazioni modificate.",
         "seatsGoDown": "Dal {{date}} il numero di utenti scenderà a {{seats}}. Fino ad allora mantieni le postazioni già pagate.",
         "seatsHint": "Più utenti: la differenza per il resto del periodo viene addebitata subito. Meno utenti: vale dal prossimo rinnovo, senza accredito.",
+        "confirmSeatsTitle": "Passare a {{seats}} utenti?",
+        "confirmSeatsMessage": "Utenti pagati oggi: {{paid}}. La differenza per il resto del periodo in corso viene addebitata ora sul metodo di pagamento salvato e non viene rimborsata se in seguito riduci il numero.",
+        "confirmSeats": "Cambia e paga",
+        "confirmSeatsBusy": "Addebito in corso…",
         "seatsHintCancelled": "Questo abbonamento termina il {{date}}, quindi non c'è un rinnovo da cui far valere un numero più basso. Più utenti: la differenza per il resto del periodo viene addebitata subito.",
         "seatsRenewalShort": "Ora {{used}} persone occupano una postazione, ma dal {{date}} ne sono coperte solo {{seats}}. Rimuovi degli utenti o scegli un numero più alto prima di allora. In caso contrario non sarà possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare 14 giorni dopo.",
         "seatsTooMany": "Per più di {{max}} utenti, scrivi a {{email}}.",
         "manageSubscription": "Gestisci abbonamento",
+        "subscriptionNotBilled": "Questa licenza non viene addebitata su carta, quindi qui non c'è alcun abbonamento da gestire. Per aggiungere utenti o rinnovarla, scrivi a {{email}}.",
         "subscriptionLoadFailed": "Impossibile leggere l'abbonamento. La chiave qui continua a funzionare; riprova più tardi.",
         "errors": {
           "domain_used": "La tua azienda ha già usufruito di una prova. Acquista Business o contatta PipesHub se ti serve più tempo.",
@@ -7508,6 +7528,7 @@
           "paid_install": "Questa installazione ha avuto un abbonamento a pagamento, quindi conta come installazione di produzione e non può ottenere una chiave di sviluppo. Acquista Business per continuare a usarla oppure ottieni una chiave di sviluppo su un'installazione di test separata.",
           "email_not_verified": "Conferma di nuovo la tua email. La verifica dura un'ora.",
           "seats_in_use": "Ci sono già più persone con una postazione. Scegli un numero maggiore o rimuovi prima alcune persone.",
+          "paid_seats_changed": "Il numero di utenti per cui paghi è cambiato da quando hai aperto questa pagina. Controlla i numeri e riprova.",
           "payment_failed": "La carta è stata rifiutata, quindi non è cambiato nulla. Aggiornala in Gestisci abbonamento.",
           "subscription_not_active": "L'abbonamento non è attivo. Prima regolarizzalo in Gestisci abbonamento.",
           "subscription_cancelled": "Questo abbonamento è stato annullato, quindi non c'è un rinnovo da cui far valere un numero più basso.",
@@ -10148,6 +10169,7 @@
       "unavailable": "PipesHub non è riuscito ad avviarla in tempo",
       "templateMissing": "il suo prompt non esiste più",
       "catchUpSkip": "persa mentre PipesHub era inattivo",
+      "cronUnreadable": "non è stato più possibile leggere la sua pianificazione; ricreala per impostare un nuovo orario",
       "byActor": "messa in pausa dal suo proprietario",
       "byAdmin": "messa in pausa da un amministratore",
       "other": "PipesHub ha rifiutato questa esecuzione"
@@ -12300,21 +12322,21 @@
     "memberRestoring": "È in corso il ripristino dell'accesso ad alcune fonti aziendali, quindi per ora i risultati potrebbero essere incompleti.",
     "connector": {
       "affected": "Sarà limitato",
-      "affectedTooltip": "Questo connettore copia gli accessi dalla sua fonte, il che richiede una chiave di licenza. Senza, dal {{date}} solo la persona che l'ha creato potrà vederne il contenuto. Non viene eliminato nulla.",
-      "affectedTooltipKeyLater": "La tua chiave di licenza inizia il {{start}}, dopo la fine del periodo di tolleranza dell'aggiornamento il {{date}}. Nel frattempo, solo la persona che ha creato questo connettore può vederne il contenuto. Non viene eliminato nulla.",
-      "affectedTooltipKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Dal {{date}}, alla fine del periodo di tolleranza dell'aggiornamento, solo la persona che ha creato questo connettore potrà vederne il contenuto. Non viene eliminato nulla.",
+      "affectedTooltip": "Questo connettore copia gli accessi dalla sua fonte, il che richiede una chiave di licenza. Senza, dal {{date}} solo la persona che l'ha creato potrà vederne il contenuto. Non viene eliminato nulla. I creatori mantengono solo ciò che potevano già aprire.",
+      "affectedTooltipKeyLater": "La tua chiave di licenza inizia il {{start}}, dopo la fine del periodo di tolleranza dell'aggiornamento il {{date}}. Nel frattempo, solo la persona che ha creato questo connettore può vederne il contenuto. Non viene eliminato nulla. I creatori mantengono solo ciò che potevano già aprire.",
+      "affectedTooltipKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Dal {{date}}, alla fine del periodo di tolleranza dell'aggiornamento, solo la persona che ha creato questo connettore potrà vederne il contenuto. Non viene eliminato nulla. I creatori mantengono solo ciò che potevano già aprire.",
       "limited": "Limitato",
-      "limitedTooltip": "Nessuna chiave di licenza consente la sincronizzazione delle autorizzazioni, quindi solo la persona che ha creato questo connettore può vederne il contenuto. Installa una chiave per ripristinare gli accessi. Non è stato eliminato nulla.",
+      "limitedTooltip": "Nessuna chiave di licenza consente la sincronizzazione delle autorizzazioni, quindi solo la persona che ha creato questo connettore può vederne il contenuto. Installa una chiave per ripristinare gli accessi. Non è stato eliminato nulla. I creatori mantengono solo ciò che potevano già aprire.",
       "restoring": "Ripristino degli accessi",
       "restoringTooltip": "Una chiave di licenza è presente. Gli accessi tornano al termine della sincronizzazione completa di questo connettore."
     },
-    "graceKeyStartsLater": "La tua chiave di licenza inizia il {{start}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Se il periodo di tolleranza termina prima, solo le persone che li hanno creati potranno vederne il contenuto fino all'inizio della chiave.",
+    "graceKeyStartsLater": "La tua chiave di licenza inizia il {{start}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Se il periodo di tolleranza termina prima, solo le persone che li hanno creati potranno vederne il contenuto fino all'inizio della chiave. I creatori mantengono solo ciò che potevano già aprire.",
     "graceKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, saranno limitati alle persone che li hanno creati, anche dopo l'inizio della chiave. Non viene eliminato nulla.",
     "graceKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Non viene eliminato nulla.",
     "openLicensePage": "Apri le impostazioni della licenza",
     "seatsFull": "Tutte le {{seats}} postazioni della licenza sono occupate, contando gli utenti invitati e disattivati. Per aggiungere altre persone, aggiungi postazioni o rimuovi degli utenti.",
     "seatsOver": "La tua installazione ha {{used}} utenti, contando quelli invitati e disattivati; la licenza ne copre {{seats}}. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare il {{date}}.",
-    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento sono disattivate finché non rimuovi alcuni utenti (disattivarli non libera una postazione) o installi una chiave con più utenti.",
+    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento sono disattivate finché non rimuovi alcuni utenti (disattivarli non libera una postazione) o estendi la licenza a più utenti.",
     "syncEndingKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza consente ai connettori a livello aziendale di continuare a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato.",
     "syncEndingKeyEnds": "La tua chiave di licenza scade il {{ended}}. Con il periodo di tolleranza, i connettori a livello aziendale continuano a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato."
   },

@@ -271,7 +271,8 @@ function normalizeDestination(value: unknown): string {
       url.username || url.password ? `${url.username}:${url.password}@` : '';
     const host =
       url.hostname.replace(/\.$/, '') + (url.port ? `:${url.port}` : '');
-    return `${url.protocol}//${userinfo}${host}${url.pathname.replace(/\/+$/, '')}${url.search}`;
+    // The lookbehind keeps this linear on a long run of slashes.
+    return `${url.protocol}//${userinfo}${host}${url.pathname.replace(/(?<!\/)\/+$/, '')}${url.search}`;
   } catch {
     // A bare host name (an SMTP host) has no scheme, and host names ignore case.
     return text.replace(/\.$/, '').toLowerCase();

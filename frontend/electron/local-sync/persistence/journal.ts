@@ -131,6 +131,7 @@ export class LocalSyncJournal {
   getMetaPath(connectorId: string): string {
     // keep backward-compatible filename (non-segmented) since existing installs
     // have already written <connectorId>.meta.json
+    if (/[\\/]/.test(connectorId)) throw new Error('connectorId must not contain a path separator');
     return path.join(this.baseDir, `${connectorId}.meta.json`);
   }
 

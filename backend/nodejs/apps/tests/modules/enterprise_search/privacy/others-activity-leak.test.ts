@@ -22,11 +22,11 @@ const copySessionUpToMessage = ((...args: Parameters<typeof copyUnbound>) =>
 const direct = (records: string[]) => ({ records, vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] })
 
 /** Bob's answer as the classic loop stores it in a group chat: `requestedBy`, no `senderId`, with its steps. */
-const bobsAnswer = (bob: unknown) => {
+const bobsAnswer = (bob: unknown, tool = 'knowledgegraph__fetch_record') => {
   const content = 'R says revenue grew.'
   const parts = [
     { type: 'reasoning', content: `I should open ${SECRET}` },
-    { type: 'tool_call', toolName: 'read_file', args: { name: SECRET }, resultSummary: `${SECRET}: CEO salary 900k` },
+    { type: 'tool_call', toolName: tool, args: { name: SECRET }, resultSummary: `${SECRET}: CEO salary 900k` },
     { type: 'text', content, isFinal: true },
   ]
   const ver = String(oid())
@@ -36,7 +36,7 @@ const bobsAnswer = (bob: unknown) => {
     content,
     parts,
     reasoning: [{ content: `thinking about ${SECRET}` }],
-    tools: [{ toolName: 'read_file', args: { name: SECRET }, result: `${SECRET}: CEO salary 900k` }],
+    tools: [{ toolName: tool, args: { name: SECRET }, result: `${SECRET}: CEO salary 900k` }],
     labelVer: ver,
     provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct: direct(['rec-R']), parents: [], complete: true, tagset: 1, pub: false },
   }
@@ -73,6 +73,24 @@ describe("another person's activity never reaches a reader", () => {
     expect(answer, 'the answer text is copied').to.exist
     expect(JSON.stringify(answer)).to.include('R says revenue grew.')
     expect(copied.filter((m) => JSON.stringify(m).includes(SECRET)).map((m) => m.messageType)).to.deep.equal([])
+  })
+
+  it("a fork leaves out an answer of Bob's made with a tool whose results nothing lists", async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const bob = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }] })
+    store.addMessage(source, { messageType: 'user_query', content: 'What does R say?', authorUserId: bob })
+    store.addMessage(source, { messageType: 'tool_call', requestedBy: bob, content: `${SECRET}: CEO salary 900k`, tools: [{ toolName: 'read_file', args: { name: SECRET } }] } as never)
+    const at = store.addMessage(source, bobsAnswer(bob, 'read_file') as never)
+
+    const result = await copySessionUpToMessage(source, String(at._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const copied = store.messagesOf(result.conversation._id)
+    expect(JSON.stringify(copied)).to.not.include('R says revenue grew.')
+    expect(JSON.stringify(copied)).to.not.include(SECRET)
   })
 
   it("a Compare branch of the owner's chat carries Bob's answer text but none of his steps", async () => {

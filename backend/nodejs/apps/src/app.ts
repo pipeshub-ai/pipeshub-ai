@@ -106,7 +106,11 @@ import {
   isPlaceholderSecretKey,
   loadConfigurationManagerConfig,
 } from './modules/configuration_manager/config/config';
-import { ringSecret, SECRET_KEY_ENV } from './libs/encryptor/secret-key-ring';
+import {
+  refusePublishedKeyOnNewStore,
+  ringSecret,
+  SECRET_KEY_ENV,
+} from './libs/encryptor/secret-key-ring';
 import { MigrationService } from './modules/configuration_manager/services/migration.service';
 import { createOAuthRouter } from './modules/tokens_manager/routes/oauth.routes';
 import { createProcessMetricsServer } from './libs/services/process-metrics';
@@ -117,6 +121,7 @@ import { withDeadline } from './modules/storage/utils/call-deadline';
 import { enforceDataEdition } from './libs/config/data-edition';
 import {
   etcdCopiedEarlier,
+  etcdNotCompared,
   etcdCopy,
   etcdNotCopied,
   recordEtcdCopy,
@@ -217,6 +222,8 @@ import {
   checkAndMigrateIfNeeded,
   copyOutsideNamespaceWarning,
   MIGRATION_FLAG_KEY,
+  MigrationConfig,
+  unfinishedCopyMessage,
   unreadableOutsideNamespaceWarning,
   KVStoreMigrationService,
   type CopiedOutside,
@@ -267,6 +274,11 @@ import { createArtifactsRouter } from './modules/artifacts/routes/artifacts.rout
 import { createMCPRouter } from './modules/mcp/routes/mcp.routes';
 import { mcpJsonBodyParser } from './modules/mcp/middlewares/mcp-body.middleware';
 import { releaseOnClientClose } from './libs/utils/release-on-close';
+import {
+  MAX_SLACK_EVENT_BODY_BYTES,
+  declaresOversizedSlackEvent,
+  refuseOversizedSlackEvent,
+} from './integrations/slack-bot/src/utils/event-body';
 // Side-effect import: registers edition-specific Redis providers for this process.
 import './redisProviders';
 import { EncryptionService } from './libs/encryptor/encryptor';
@@ -524,6 +536,7 @@ export class Application {
       await enforceDataEdition(
         KeyValueStoreService.getInstance(configurationManagerConfig),
         this.logger,
+        refusePublishedKeyOnNewStore,
       );
       // Once per process. Existing installs cannot change the key yet, so log and continue.
       if (isPlaceholderSecretKey(ringSecret(SECRET_KEY_ENV))) {
@@ -1825,6 +1838,13 @@ export class Application {
       return;
     }
 
+    // Everything below reads Redis, which may still be starting: wait for it as the settings store itself does, since a
+    // client here gives up after a few quick attempts
+    await this.startupRedisProvider();
+    await KeyValueStoreService.getInstance(
+      configurationManagerConfig,
+    ).connect();
+
     const migrationConfig = {
       etcd: {
         host: configurationManagerConfig.storeConfig.host,
@@ -1843,6 +1863,24 @@ export class Application {
       },
     };
     const migration = new KVStoreMigrationService(migrationConfig);
+    await this.copyFromEtcd(migration, migrationConfig);
+
+    // Whichever way the step above ended, a part of a copy is not run on: etcd may have gone, or never been asked
+    if (await migration.isCopyUnfinished())
+      throw new StoreRecordRefused(
+        unfinishedCopyMessage(
+          migration,
+          etcdCopy(process.env) === 'never',
+          migrationConfig.redis.db,
+        ),
+      );
+  }
+
+  private async copyFromEtcd(
+    migration: KVStoreMigrationService,
+    migrationConfig: MigrationConfig,
+  ): Promise<void> {
+    const logger = Logger.getInstance(loggerConfig);
     // only an install with a namespace can have had its copy made outside it
     const namespaced = Boolean(process.env.REDIS_KEY_NAMESPACE);
     const sayOutside = (found: CopiedOutside): void => {
@@ -1894,9 +1932,11 @@ export class Application {
       : false;
     // Where the earlier copy went astray and the app has since saved anything in its namespace, what is there is newer
     // than etcd: a copy would bring back what was deleted since. Read before this start writes anything.
+    // Not asked over the mark of a copy: what is in the namespace then came from etcd, also where etcd has changed since
     if (
       copy === 'allowed' &&
       outside !== false &&
+      !(await migration.isCopyUnfinished()) &&
       (await migration.isRedisInUse())
     ) {
       sayOutside(outside);
@@ -1934,14 +1974,15 @@ export class Application {
 
     if (copy === 'required') {
       // the only way the record moves off etcd by itself, whoever copied or set the flag
-      if (
-        !(await migration.holdsExactlyEtcd()) &&
-        // read again: another replica may have moved the record, and saved settings since
-        etcdCopy(process.env) !== 'never'
-      ) {
-        throw (await migration.isMigrationCompleted())
-          ? etcdCopiedEarlier(process.env, migration.redisNames().prefix)
-          : etcdNotCopied(process.env);
+      const differences = await migration.differencesFromEtcd();
+      if (differences?.length !== 0 && etcdCopy(process.env) !== 'never') {
+        // a flag an earlier start set says nothing about what etcd holds now
+        if (!(await migration.isMigrationCompleted()))
+          throw etcdNotCopied(process.env);
+        const { prefix } = migration.redisNames();
+        throw differences === null
+          ? etcdNotCompared(process.env, prefix)
+          : etcdCopiedEarlier(process.env, prefix, differences);
       }
       const warning = recordEtcdCopy(process.env);
       if (warning) logger.warn(warning);
@@ -1970,9 +2011,24 @@ export class Application {
         slackEventsRateLimitPerMinute(),
       ),
       (req, res) => {
+        let refused = false;
+        const refuse = (): void => {
+          refused = true;
+          this.logger.warn('Slack event refused: body too large', {
+            max_body_bytes: MAX_SLACK_EVENT_BODY_BYTES,
+          });
+          // The bot may have answered before the whole body arrived: then only the connection is left to close.
+          if (res.headersSent) req.destroy();
+          else refuseOversizedSlackEvent(req, res);
+        };
+        if (declaresOversizedSlackEvent(req)) {
+          refuse();
+          return;
+        }
         // A reset errors both proxyReq and proxyRes: log and close once.
         const fail = (err: Error): void => {
-          if (res.destroyed) return;
+          // Refusing a body destroys proxyReq, which reports that as an error.
+          if (refused || res.destroyed) return;
           this.logger.error('Slack events proxy error', { error: err.message });
           if (res.headersSent) res.destroy();
           else res.status(502).json({ error: 'Slack bot service unavailable' });
@@ -2001,6 +2057,15 @@ export class Application {
           if (!res.writableFinished && !proxyReq.destroyed) proxyReq.destroy();
         });
 
+        // A chunked body declares no length. Counted ahead of the pipe, so the bot never gets more than the limit.
+        let received = 0;
+        req.on('data', (chunk: Buffer) => {
+          received += chunk.length;
+          if (refused || received <= MAX_SLACK_EVENT_BODY_BYTES) return;
+          req.unpipe(proxyReq);
+          proxyReq.destroy();
+          refuse();
+        });
         req.pipe(proxyReq);
       },
     );

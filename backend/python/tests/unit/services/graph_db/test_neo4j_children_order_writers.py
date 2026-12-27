@@ -73,6 +73,7 @@ UNTOUCHED = {
     "create_taxonomy_node_if_absent": "taxonomy nodes",
     "delete_node_if_match": "deletes a node: its edges and their index entries go with it",
     "delete_nodes_if": "deletes nodes: their edges and their index entries go with them",
+    "delete_record_entity_relations": "entity relation edges, and the record's orgId set to itself to take the write lock",
     "delete_records_recursive": "deletes records and sets a survivor's external parent id",
     "ensure_app_membership": "a principal's edge to an App",
     "ensure_taxonomy_hierarchy_edge": "taxonomy edges",
@@ -108,6 +109,8 @@ UNTOUCHED = {
     "update_agent_permission": "permission edges' roles",
     "update_drive_sync_state": "a drive edge's sync state",
     "update_kb_permission": "permission edges' roles",
+    "set_project_files_team_level": "team grants' roles on a knowledge base App, and a lock flag set and removed",
+    "_limit_project_files": "permission edges to a knowledge base App (their roles, or the edges themselves), and a lock flag set and removed",
     "update_knowledge_base": "a knowledge base App",
     "create_sync_point_if_absent": "SyncPoint nodes",
     "update_sync_point_if": "SyncPoint nodes",
@@ -115,6 +118,8 @@ UNTOUCHED = {
     "upsert_authenticated_as": "AUTHENTICATED_AS edges",
     "upsert_person_by_email": "Person nodes",
     "upsert_person_by_source_key": "Person nodes",
+    "mark_people_merged": "Person nodes",
+    "move_merged_person_relations": "entity relationships of Person nodes",
     "upsert_sync_point": "SyncPoint nodes",
     **edition_defaults.neo4j_untouched_writers_extra(),
 }
@@ -276,6 +281,8 @@ NO_DOCUMENT_HANDED_OUT = {
     "delete_all_edges_for_node": "returns counts",
     "hard_delete_agent": "agent nodes and edges: returns counts",
     "get_person_nodes": "returns rows of named fields of User and Person nodes",
+    "move_merged_person_relations": "copies a moved relationship's own properties onto its replacement; returns a count",
+    "mark_people_merged": "returns ids and counts; its lookup subquery returns nodes only to the next clause",
 }
 
 

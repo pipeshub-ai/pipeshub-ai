@@ -18,7 +18,9 @@ class ToolCallEvents:
 
         return platform_events.has_listeners(TOOL_CALL_COMPLETED)
 
-    def ended(self, *, tool: str, kind: str | None, outcome: str, duration_seconds: float) -> None:
+    def ended(
+        self, *, tool: str, kind: str | None, outcome: str, error_code: str | None, duration_seconds: float,
+    ) -> None:
         from app import platform_events
         from app.core import org_context
 
@@ -29,6 +31,7 @@ class ToolCallEvents:
             kind=kind,
             org_id=org.org_id if org is not None else None,
             outcome=outcome,
+            error_code=error_code,
             duration_seconds=duration_seconds,
         )
 

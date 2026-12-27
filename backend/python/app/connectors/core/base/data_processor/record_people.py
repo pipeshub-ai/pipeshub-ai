@@ -23,6 +23,10 @@ from email.utils import getaddresses, parseaddr
 from typing import TYPE_CHECKING, Protocol
 
 from app.config.constants.arangodb import CollectionNames, EntityOrigin, EntityRelations
+from app.connectors.core.interfaces.connector.identity import (
+    legacy_source_key,
+    person_source_key,
+)
 from app.models.entities import (
     CommentRecord,
     DealRecord,
@@ -88,6 +92,8 @@ class PersonLink:
     source_id: str | None = None
     source_timestamp: int | None = None
     display_name: str | None = None
+    # False when ``source_id`` is not the source's account id (``SourcePerson.is_account_id``).
+    is_account_id: bool = True
 
 
 class PeopleStore(Protocol):
@@ -149,13 +155,15 @@ def _ticket_links(ticket: TicketRecord) -> list[PersonLink]:
         assignee_name = ticket.assignee if len(assignee_ids) == 1 else None
         links = [
             PersonLink(EntityRelations.ASSIGNED_TO, source_id=sid, display_name=assignee_name,
-                       source_timestamp=_first(ticket.assignee_source_timestamp, ticket.source_updated_at))
+                       source_timestamp=_first(ticket.assignee_source_timestamp, ticket.source_updated_at),
+                       is_account_id=sid not in ticket.local_source_ids)
             for sid in assignee_ids
         ]
         if ticket.reporter_source_id:
             links.append(PersonLink(
                 EntityRelations.REPORTED_BY, source_id=ticket.reporter_source_id, display_name=ticket.reporter_name,
                 source_timestamp=_first(ticket.reporter_source_timestamp, ticket.source_created_at),
+                is_account_id=ticket.reporter_source_id not in ticket.local_source_ids,
             ))
         return links
     return [
@@ -219,7 +227,7 @@ def _source_people_links(record: Record) -> list[PersonLink]:
     ]
     links = [
         PersonLink(role, email=person.email, source_id=person.source_id,
-                   source_timestamp=timestamp, display_name=person.display_name)
+                   source_timestamp=timestamp, display_name=person.display_name, is_account_id=person.is_account_id)
         for role, person, timestamp in named
         if person is not None and person.identifiable
     ]
@@ -227,7 +235,7 @@ def _source_people_links(record: Record) -> list[PersonLink]:
     owned = {_PersonResolver.identity(link) for link in links if link.edge_type is EntityRelations.OWNED_BY}
     links.extend(
         PersonLink(EntityRelations.SHARED_WITH, email=person.email, source_id=person.source_id,
-                   source_timestamp=updated, display_name=person.display_name)
+                   source_timestamp=updated, display_name=person.display_name, is_account_id=person.is_account_id)
         for person in record.shared_with or []
         if person.identifiable
         and _PersonResolver.identity(PersonLink(EntityRelations.SHARED_WITH, person.email, person.source_id)) not in owned
@@ -308,16 +316,25 @@ class _PersonResolver:
     async def _person(self, link: PersonLink, source_id: str, email: str) -> tuple[str, str] | None:
         if link.edge_type not in _PERSON_NODE_ROLES or not (source_id or email):
             return None
-        org_id = self._record.org_id
-        source_key = f"{self._record.connector_id}:{source_id}" if source_id else None
+        org_id, connector_id = self._record.org_id, self._record.connector_id
+        source_key = person_source_key(
+            self._record.connector_name, connector_id, source_id, account_id=link.is_account_id,
+        ) if source_id else None
+        # An id that is not an account id never had, and never takes, a key the merge job folds.
+        legacy_key = legacy_source_key(connector_id, source_id) if source_id and link.is_account_id else None
         # Read first: an upsert of a node that exists still takes its write lock
         # inside the sync transaction, so popular outsiders would serialise syncs.
         # A failed read raises, as for members. By email first: the node an
         # upsert by email wrote may carry no source key, and one written under
-        # the source key alone would otherwise shadow it.
+        # the source key alone would otherwise shadow it. Then the connector's
+        # own key from before it joined a namespace: that node is the same
+        # person, and the people merge job re-keys it after the sync.
         existing = (
-            email and await self._store.get_person_by_email(email, org_id, raise_on_error=True)
-        ) or (source_key and await self._store.get_person_by_source_key(source_key, org_id))
+            (email and await self._store.get_person_by_email(email, org_id, raise_on_error=True))
+            or (source_key and await self._store.get_person_by_source_key(source_key, org_id))
+            or (legacy_key and legacy_key != source_key
+                and await self._store.get_person_by_source_key(legacy_key, org_id))
+        )
         if existing:
             if link.display_name and not existing.full_name:
                 await self._name(existing.id, link.display_name)

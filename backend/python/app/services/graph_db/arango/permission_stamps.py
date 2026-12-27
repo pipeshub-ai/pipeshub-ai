@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, cast
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import instrument_org_methods
+from app.services.graph_db.common.app_opens import aql_app_opens
 from app.services.graph_db.neo4j.permission_stamps import step_apps, to_node
 from app.services.permissions.errors import ViewerScopesUnavailable
 from app.services.permissions.ports import (
@@ -33,7 +34,7 @@ _HIER = '["PARENT_CHILD", "ATTACHMENT"]'
 APP = f"""
 LET a = DOCUMENT("{_APP}", @app)
 LET mine = a != null AND a.orgId == @org
-RETURN {{opens: mine AND (a.permissionModel == "APP_LEVEL" OR a.type == "KB"), type: mine ? (a.type || "") : "",
+RETURN {{opens: mine AND {aql_app_opens("a")}, type: mine ? (a.type || "") : "",
         groupLevel: LENGTH(FOR g IN {_GRP} FILTER g.connectorId == @app AND g.orgId == @org AND g.permissionModel == "RECORD_GROUP_LEVEL"
                            LIMIT 1 RETURN 1) > 0}}
 """
@@ -64,7 +65,7 @@ FOR id IN @ids
 # A record's row carries its app's facts as `APP` reads them for its connector.
 _STEP_APP = f"""(IS_SAME_COLLECTION("{_REC}", d) AND d.connectorId != null ? FIRST(
             LET a = DOCUMENT("{_APP}", d.connectorId) LET mine = a != null AND a.orgId == @org
-            RETURN {{opens: mine AND (a.permissionModel == "APP_LEVEL" OR a.type == "KB"), type: mine ? (a.type || "") : "",
+            RETURN {{opens: mine AND {aql_app_opens("a")}, type: mine ? (a.type || "") : "",
                     groupLevel: LENGTH(FOR g IN {_GRP} FILTER g.connectorId == d.connectorId AND g.orgId == @org
                                        AND g.permissionModel == "RECORD_GROUP_LEVEL" LIMIT 1 RETURN 1) > 0}}) : null)"""
 
