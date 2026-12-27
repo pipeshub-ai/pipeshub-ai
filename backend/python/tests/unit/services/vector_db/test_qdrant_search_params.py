@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -9,6 +10,8 @@ from qdrant_client.http.models import SearchParams
 
 pytest.importorskip("qdrant_client", reason="qdrant_client not installed")
 
+from app.services.vector_db.errors import ServerVersionUnknown
+from app.services.vector_db.filters import ScopeFilter
 from app.services.vector_db.models import (
     CollectionConfig,
     FieldCondition,
@@ -457,7 +460,7 @@ def _scoped_request(ids: list[str]) -> HybridSearchRequest:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version,sent", [("1.18.9", False), ("1.19.0", True), ("1.20.2", True), (None, False)])
+@pytest.mark.parametrize("version,sent", [("1.18.9", False), ("1.19.0", True), ("1.20.2", True)])
 async def test_term_rarity_is_counted_over_the_filter_from_1_19(version, sent) -> None:
     svc = _versioned(version, legs=2)
     await svc.query_nearest_points("c", [_scoped_request(["a"])])
@@ -466,6 +469,40 @@ async def test_term_rarity_is_counted_over_the_filter_from_1_19(version, sent) -
         assert sparse.filter is not None and sparse.params.idf.corpus == sparse.filter
     else:
         assert sparse.params is None
+
+
+@pytest.mark.asyncio
+async def test_a_filtered_sparse_search_refuses_when_the_version_is_unknown() -> None:
+    # Scoring a filtered sparse leg without the scoped corpus would count term rarity over the whole collection,
+    # so a record outside the filter could move a readable hit's score; refuse (retryable) rather than leak.
+    svc = _versioned(None, legs=2)
+    with pytest.raises(ServerVersionUnknown):
+        await svc.query_nearest_points("c", [_scoped_request(["a"])])
+
+
+def test_scoped_idf_corpus_counts_only_established_read_points_not_deferred_candidates() -> None:
+    # A deferring scope admits undecided points for a later graph check, so retrieval keeps them; but the IDF
+    # corpus must count term rarity only over points whose read access the stamps establish (defer=False),
+    # or a point the graph later hides could move a readable hit's score.
+    scope = ScopeFilter(current=frozenset({"c1"}), readable_groups=frozenset({"g1"}), version=1, generation=1, defer=True)
+    deferred = HybridSearchRequest(sparse_query=SparseVector(indices=[1], values=[1.0]), limit=1, scope_filter=scope)
+    established = HybridSearchRequest(sparse_query=SparseVector(indices=[1], values=[1.0]), limit=1,
+                                     scope_filter=replace(scope, defer=False))
+    (d_sparse,) = QdrantUtils.search_request_to_qdrant(deferred, scoped_idf=True)
+    (e_sparse,) = QdrantUtils.search_request_to_qdrant(established, scoped_idf=True)
+    assert d_sparse.filter != e_sparse.filter                      # retrieval admits more under defer
+    assert d_sparse.params.idf.corpus == e_sparse.filter           # but the corpus is the established-read set
+    assert d_sparse.params.idf.corpus != d_sparse.filter
+
+
+def test_condition_values_counts_nested_should_mustnot_and_excluded_lists() -> None:
+    from qdrant_client.http.models import FieldCondition, Filter, MatchAny, MatchExcept
+    nested = Filter(
+        should=[FieldCondition(key="g", match=MatchAny(any=["a", "b", "c"]))],
+        must_not=[FieldCondition(key="x", match=MatchExcept(**{"except": ["d", "e"]}))],
+    )
+    # The old counter read only direct ``must``/``match.any`` and returned 0 here.
+    assert qdrant_module._condition_values(Filter(must=[nested])) == 5
 
 
 @pytest.mark.asyncio

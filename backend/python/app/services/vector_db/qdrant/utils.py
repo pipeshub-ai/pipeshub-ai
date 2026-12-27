@@ -1,5 +1,6 @@
 import math
 import os
+from dataclasses import replace
 from typing import Any, Optional
 
 import numpy as np
@@ -466,11 +467,17 @@ class QdrantUtils:
             if req.filter is not None
             else None
         )
+        # The IDF corpus counts term rarity only over points whose read access the stamps establish. A deferring scope
+        # admits undecided points for a later graph check (so retrieval keeps them), but counting rarity over them would
+        # let a point the graph later hides move a readable hit's score; the corpus uses the established-read set instead.
+        idf_filter = qdrant_filter
         if req.scope_filter is not None:
             # ANDed with the request's own filter, never in its place
             sx.check_size(req.scope_filter, "Qdrant")
             scope = QdrantUtils.scope_node(sx.admits(req.scope_filter))
             qdrant_filter = Filter(must=[scope] if qdrant_filter is None else [qdrant_filter, scope])
+            read_scope = QdrantUtils.scope_node(sx.admits(replace(req.scope_filter, defer=False)))
+            idf_filter = Filter(must=[read_scope] if idf_filter is None else [idf_filter, read_scope])
         # Each leg is searched with the whole filter, as Qdrant applies a fusion
         # query's filter to its prefetches: a leg's candidates are its best
         # ``limit * 2`` after the filter.
@@ -497,8 +504,8 @@ class QdrantUtils:
                     using="sparse",
                     limit=req.limit * 2 + TIE_MARGIN,
                     params=(
-                        SearchParams(idf=IdfCorpusParams(corpus=qdrant_filter))
-                        if scoped_idf and qdrant_filter is not None else None
+                        SearchParams(idf=IdfCorpusParams(corpus=idf_filter))
+                        if scoped_idf and idf_filter is not None else None
                     ),
                     filter=qdrant_filter,
                     with_payload=False,

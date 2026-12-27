@@ -280,11 +280,26 @@ def _required_server(config: CollectionConfig) -> Optional[tuple[tuple[int, int,
 _MAX_BATCH_FILTER_VALUES = 400_000
 
 
+def _condition_values(cond: Any) -> int:  # noqa: ANN401
+    """Values a filter condition lists, recursing into nested filters and counting both include and exclude lists."""
+    total = 0
+    for clause in (getattr(cond, "must", None), getattr(cond, "should", None), getattr(cond, "must_not", None)):
+        for child in clause or ():
+            total += _condition_values(child)
+    match = getattr(cond, "match", None)
+    if match is not None:
+        total += len(getattr(match, "any", None) or ())
+        total += len(getattr(match, "except_", None) or ())
+    return total
+
+
 def _filter_values(leg: Any) -> int:  # noqa: ANN401
-    """The listed values a leg sends: its filter's, twice when the filter is its IDF corpus too."""
-    conditions = getattr(leg.filter, "must", None) or []
-    listed = sum(len(getattr(getattr(c, "match", None), "any", None) or ()) for c in conditions)
-    return listed * (2 if getattr(leg.params, "idf", None) is not None else 1)
+    """The listed values a leg sends: its filter's, plus its IDF corpus's when it carries one."""
+    total = _condition_values(leg.filter) if leg.filter is not None else 0
+    idf = getattr(leg.params, "idf", None)
+    if idf is not None and getattr(idf, "corpus", None) is not None:
+        total += _condition_values(idf.corpus)
+    return total
 
 
 # A collection the operator chose no layout for gets the balanced one (TurboQuant 2-bit pinned, graph cached) where
@@ -1781,7 +1796,14 @@ class QdrantService(IVectorDBService):
         scoped_idf = False
         if any(req.sparse_query is not None and (req.filter is not None or req.scope_filter is not None) for req in requests):
             version = await self._server_version()
-            scoped_idf = version is not None and version >= SCOPED_IDF_MIN_SERVER
+            if version is None:
+                # Running the filtered sparse leg now would count term rarity over the whole collection, letting points
+                # outside the filter move the scores; refuse and retry rather than score over records the search cannot read.
+                raise ServerVersionUnknown(
+                    "Qdrant's release could not be read, so a filtered sparse search cannot be scored over only the "
+                    "records it may read; it is tried again"
+                )
+            scoped_idf = version >= SCOPED_IDF_MIN_SERVER
         legs = [
             QdrantUtils.search_request_to_qdrant(req, quantization, acorn=acorn, scoped_idf=scoped_idf)
             for req in requests
