@@ -56,6 +56,7 @@ ALLOWED: dict[str, str] = {
     "withdraw_app_user_access": GRANT,
     "reap_external_app_users": GRANT,
     "delete_principal_permission_from_record": GRANT,
+    "drop_withdrawn_grants": GRANT,
     "on_user_group_member_removed": GRANT,
     "delete_group_permission_from_record": GRANT,
     "delete_permission_from_record": GRANT,
