@@ -200,5 +200,32 @@ async def test_a_group_that_cannot_fold_is_not_rewritten(store: cases.Store, mon
     await cases.check_a_blocked_group_is_not_rewritten(store, monkeypatch)
 
 
+async def test_two_holders_of_one_key_are_never_folded_wrongly(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing but the upsert's lock keeps a key to one person here, and a lookup by key answers its lowest id. Two written
+    past the upsert under the namespace key: the merge reads both under the lock and leaves the group alone, one attempt a
+    run. Two under one legacy key: the run meets each of them, and both end as the one person."""
+    cases.no_grace(monkeypatch)
+    g, org = store.graph, store.org
+    k = await cases.seed_apps(g, org)
+    await cases.add_people(g, k, {
+        "pJ": (f"{cases.NS}:acc-20", 1, None), "pN": (f"{cases.NS}:acc-20", 2, None), "pC": (f"{k['conf']}:acc-20", 3, None),
+        "pH": (f"{k['conf']}:acc-21", 1, None), "pL": (f"{k['conf']}:acc-21", 2, None)}, org)
+    await cases.name(g, [("r1", "pJ", "ASSIGNED_TO"), ("r2", "pN", "ASSIGNED_TO"), ("r3", "pC", "ASSIGNED_TO"),
+                         ("r4", "pH", "ASSIGNED_TO"), ("r5", "pL", "ASSIGNED_TO")], k)
+    alone = {p: (await store.persons(g, org))[k[p]] for p in ("pJ", "pN", "pC")}
+    for _ in range(2):
+        counting = cases.Counting(g)
+        run = await cases.merge_namespace_people(counting, org, cases.NS)
+        assert (run.complete, run.failed, run.blocked) == (True, 0, 1)
+        persons = await store.persons(g, org)
+        assert {p: persons[k[p]] for p in alone} == alone
+        (one,) = set(persons) - {k[p] for p in alone}
+        assert one in (k["pH"], k["pL"]) and persons[one]["sourceKey"] == f"{cases.NS}:acc-21"
+        assert sorted(await store.edges(g, org)) == sorted(
+            (k[r], "ASSIGNED_TO", p) for r, p in (("r1", k["pJ"]), ("r2", k["pN"]), ("r3", k["pC"]), ("r4", one), ("r5", one)))
+    # Settled: the second run asked for the blocked group alone, once.
+    assert counting.calls.count("mark_people_merged") == 1
+
+
 async def test_the_merge_methods_fold_only_people_of_the_org_that_hold_no_access(store: cases.Store) -> None:
     await cases.check_provider_contract(store)
