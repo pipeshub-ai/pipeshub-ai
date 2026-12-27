@@ -599,7 +599,8 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
         (l: any) =>
           l.route?.path === '/signIn/callback' && l.route.methods.post,
       );
-      return layer.route.stack[0].handle;
+      // the first layer only takes the start of the session
+      return layer.route.stack[1].handle;
     }
 
     function run(req: Record<string, unknown>, headersSent = false) {

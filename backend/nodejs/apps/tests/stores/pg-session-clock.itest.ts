@@ -1,3 +1,4 @@
+/** PG_TEST_BINS, PG_TEST_PGBOUNCER and PG_TEST_MIGRATE_PYTHON as in pg-store-harness.ts; skipped without them. */
 import 'reflect-metadata';
 import { PgActivityRepository } from '../../src/libs/repositories/activity/pg';
 import { setActivityRepository } from '../../src/libs/repositories/activity';

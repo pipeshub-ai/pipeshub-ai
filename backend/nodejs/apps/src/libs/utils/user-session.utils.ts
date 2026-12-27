@@ -105,16 +105,18 @@ function sessionRefusal(
 
 /**
  * When a session of this account that starts now began: after whatever last ended its sessions, so that signing in right
- * after a password change, a sign-out or a role change gives a session that holds.
+ * after a password change or a role change gives a session that holds. Only for a session that no credential check comes
+ * before; a sign-in begins at `signInStart()`.
  */
 export async function newSessionStart(
   orgId: string,
   userId: string,
 ): Promise<number> {
-  const latest = await inAccountOrg(orgId, userId, 'session-start', () =>
-    getActivityRepository().latestSessionEnding(userId, orgId),
+  return sessionStartAfter(
+    inAccountOrg(orgId, userId, 'session-start', () =>
+      getActivityRepository().latestSessionEnding(userId, orgId),
+    ).then((latest) => latest?.createdAt?.getTime()),
   );
-  return sessionStartAfter(latest?.createdAt?.getTime());
 }
 
 /**

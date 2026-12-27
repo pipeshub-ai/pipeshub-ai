@@ -23,7 +23,8 @@ import {
   NotFoundError,
 } from '../../../../libs/errors/http.errors';
 import { SessionService } from '../../../../modules/auth/services/session.service';
-import { newSessionStart } from '../../../../libs/utils/user-session.utils';
+import { signInStart } from '../../../../libs/utils/session-clock';
+import { hasSessionStart } from '../../../../libs/utils/userActivities.utils';
 import { SessionRotation } from '../../../../modules/auth/session-rotation';
 import {
   SamlDesktopHandoffService,
@@ -294,6 +295,13 @@ export function createSamlRouter(container: Container): Router {
 
   router.post(
     '/signIn/callback',
+    // Before the assertion is checked, so that a 503 here uses nothing up.
+    (req: AuthSessionRequest, _res: Response, next: NextFunction) => {
+      signInStart().then((at) => {
+        (req as SamlRequestContext).signInStart = at;
+        next();
+      }, next);
+    },
     (req: AuthSessionRequest, res: Response, next: NextFunction) => {
       try {
         // Override next so that passport parse failures redirect to /login
@@ -522,6 +530,12 @@ export function createSamlRouter(container: Container): Router {
           );
         }
 
+        // The session begins at the first step, and the later ones carry that start. One start for both tokens.
+        const sessionStart = hasSessionStart(samlSession.sst)
+          ? samlSession.sst
+          : ((req as SamlRequestContext).signInStart as number);
+        samlSession.sst = sessionStart;
+
         // More steps remain: record that SAML passed this one and issue nothing, as password and OTP do.
         const authConfig = (samlSession.authConfig ?? []) as unknown[];
         if (currentStep < authConfig.length - 1) {
@@ -545,8 +559,6 @@ export function createSamlRouter(container: Container): Router {
         if (lifecycleRefusal !== null) {
           return redirectSamlError(req, res, 'unknown');
         }
-        // One session start for both credentials of this sign-in: a session ending between the two ends both.
-        const sessionStart = await newSessionStart(orgId, user._id);
         const accessToken = await generateAuthToken(
           user,
           appConfig().jwtSecret,

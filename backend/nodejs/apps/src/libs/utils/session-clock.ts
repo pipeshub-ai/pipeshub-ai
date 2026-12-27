@@ -1,5 +1,6 @@
 import { ServiceUnavailableError } from '../errors/http.errors';
 import { SERVICE_UNAVAILABLE_MESSAGE } from '../errors/backend-error';
+import { withTimeout } from '../services/cache/fail-fast-cache';
 import { Logger } from '../services/logger.service';
 
 /**
@@ -18,6 +19,8 @@ const REFRESH_MS = 15_000;
 /** A reading whose bounds are further than twice this apart is taken again at once. */
 const GOOD_ERROR_MS = 50;
 const MEASURE_ATTEMPTS = 3;
+/** A reading that takes longer has failed, so a store that does not answer cannot hold every sign-in. */
+const READ_LIMIT_MS = 5_000;
 /** After this long such a reading is replaced as soon as a session starts or ends. */
 const RETRY_BAD_MS = 1_000;
 /** How far two clocks may run apart: 1 ms for every second since the measurement. */
@@ -76,7 +79,7 @@ function boundsNow(m: Measurement): Bounds {
 async function measureOnce(): Promise<Measurement> {
   const asked = performance.now();
   const askedWall = Date.now();
-  const server = await (source ?? defaultSource)();
+  const server = await withTimeout((source ?? defaultSource)(), READ_LIMIT_MS);
   const monotonic = performance.now();
   const wall = Date.now();
   const roundTrip = Math.max(monotonic - asked, wall - askedWall);
@@ -167,21 +170,39 @@ export const sessionNow = (): number => Math.floor(sharedNow().earliest);
 export const sessionEndNow = (): number => Math.ceil(sharedNow().latest);
 
 /**
- * The start of a new session of an account whose sessions last ended at `endedAt`: waits until the start is surely after
- * it, usually a few milliseconds. Answers 503 when that would take longer than a person should wait.
+ * The start of a new session of an account whose sessions last ended at `lastEnding`: waits until the start is surely after
+ * it, usually a few milliseconds. Answers 503 when that, with the lookup of the ending and the reading of the clock, would
+ * take longer than a person should wait; a reading that other sign-ins wait for too goes on.
  */
 export async function sessionStartAfter(
-  endedAt: number | undefined,
+  lastEnding: number | undefined | Promise<number | undefined>,
 ): Promise<number> {
   const giveUpAt = performance.now() + START_WAIT_MS;
+  const inTime = async <T>(work: Promise<T>): Promise<T> => {
+    try {
+      return await withTimeout(work, Math.max(giveUpAt - performance.now(), 0));
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError') {
+        throw new ServiceUnavailableError(SERVICE_UNAVAILABLE_MESSAGE);
+      }
+      throw error;
+    }
+  };
+  const endedAt = await inTime(Promise.resolve(lastEnding));
   for (;;) {
-    await ensureSessionClock();
+    await inTime(ensureSessionClock());
     const start = sessionNow();
-    if (endedAt === undefined || start > endedAt) return start;
     if (performance.now() >= giveUpAt) {
       throw new ServiceUnavailableError(SERVICE_UNAVAILABLE_MESSAGE);
     }
+    if (endedAt === undefined || start > endedAt) return start;
     const left = Math.min(endedAt - start + 1, 250);
     await new Promise((resolve) => setTimeout(resolve, left));
   }
 }
+
+/**
+ * When the session of a sign-in begins: taken before its first credential is checked, from the clock alone, so it is the
+ * same for every address. Whatever ends the account's sessions from here on ends this one too (`generateAuthToken`).
+ */
+export const signInStart = (): Promise<number> => sessionStartAfter(undefined);

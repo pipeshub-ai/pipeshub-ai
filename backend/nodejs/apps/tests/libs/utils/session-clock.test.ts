@@ -221,4 +221,47 @@ describe('the shared session clock', () => {
     const refused = await sessionStartAfter(Date.now() + 60_000).then(() => undefined, (e: unknown) => e)
     expect(refused).to.be.instanceOf(ServiceUnavailableError)
   }).timeout(6000)
+
+  it('answers 503 when the lookup of the last ending takes longer than that, even if it answers later', async () => {
+    setSessionClockSource(async () => Date.now())
+    await ensureSessionClock()
+    const asked = Date.now()
+    const slow = new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 3_000))
+    const refused = await sessionStartAfter(slow).then(() => undefined, (e: unknown) => e)
+    expect(refused).to.be.instanceOf(ServiceUnavailableError)
+    expect(Date.now() - asked).to.be.within(1_900, 2_800)
+  }).timeout(6000)
+
+  it('a lookup that fails is raised as it is', async () => {
+    setSessionClockSource(async () => Date.now())
+    const refused = await sessionStartAfter(Promise.reject(new Error('no store'))).then(() => undefined, (e: unknown) => e)
+    expect((refused as Error).message).to.equal('no store')
+  })
+
+  it('answers 503 when the clock is read too slowly, and that reading still serves the next sign-in', async () => {
+    let asked = 0
+    setSessionClockSource(() => new Promise((resolve) => {
+      asked += 1
+      setTimeout(() => resolve(Date.now()), asked === 1 ? 2_500 : 0)
+    }))
+    const refused = await sessionStartAfter(undefined).then(() => undefined, (e: unknown) => e)
+    expect(refused).to.be.instanceOf(ServiceUnavailableError)
+    expect(asked).to.equal(1)
+    expect(await sessionStartAfter(undefined)).to.be.a('number')
+    expect(asked).to.equal(2) // the same measurement took its second, better reading; none was started over
+  }).timeout(6000)
+
+  it('a store that does not answer is given up on: 503, and the next sign-in asks again', async () => {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      setSessionClockSource(() => new Promise<number>(() => undefined))
+      const waiting = ensureSessionClock().then(() => undefined, (e: unknown) => e)
+      await clock.tickAsync(5_000)
+      expect(await waiting).to.be.instanceOf(ServiceUnavailableError)
+    } finally {
+      clock.restore()
+    }
+    setSessionClockSource(async () => Date.now())
+    await ensureSessionClock()
+  })
 })

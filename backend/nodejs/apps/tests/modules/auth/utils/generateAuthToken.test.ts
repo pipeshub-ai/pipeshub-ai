@@ -10,7 +10,7 @@ import {
 } from '../../../../src/modules/auth/utils/generateAuthToken';
 import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
-import { NotFoundError } from '../../../../src/libs/errors/http.errors';
+import { NotFoundError, UnauthorizedError } from '../../../../src/libs/errors/http.errors';
 import {
   currentOrgContext,
   getCurrentOrgId,
@@ -91,7 +91,7 @@ describe('generateAuthToken', () => {
     }
   });
 
-  it('starts a new session after whatever last ended the account\'s sessions, and leaves the start of a refreshed one alone', async () => {
+  it('starts a new session after whatever last ended the account\'s sessions, and leaves the start of a refreshed one alone while nothing ended it', async () => {
     stubAccount({ kind: 'human', isDisabled: false });
     setOrgRepository({
       getLive: async (id: string) => ({ _id: id, accountType: 'business' }),
@@ -102,8 +102,10 @@ describe('generateAuthToken', () => {
     try {
       const fresh = jwt.verify(await generateAuthToken(user, jwtSecret), jwtSecret) as { sst: number };
       expect(fresh.sst).to.be.greaterThan(ended);
-      const refreshed = jwt.verify(await generateAuthToken(user, jwtSecret, 1_700_000_000_000), jwtSecret) as { sst: number };
-      expect(refreshed.sst).to.equal(1_700_000_000_000);
+      const refreshed = jwt.verify(await generateAuthToken(user, jwtSecret, ended + 1), jwtSecret) as { sst: number };
+      expect(refreshed.sst).to.equal(ended + 1);
+      const refused = await generateAuthToken(user, jwtSecret, ended).catch((e: unknown) => e);
+      expect(refused).to.be.instanceOf(UnauthorizedError);
     } finally {
       setOrgRepository();
     }
