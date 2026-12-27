@@ -9,24 +9,17 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
-from neo4j import AsyncGraphDatabase
 
 from app.core.org_context import for_org
-from app.services.graph_db.neo4j.neo4j_provider import (
-    _ORPHAN_BLOCKS_HINT,
-    _orphan_blocks_page,
-)
 from tests.integration.graph_db import purge_blocks_support as cases
 from tests.integration.real_graph import (
-    NEO4J_PASSWORD,
     backend_unavailable,
     connect_arango,
     connect_neo4j,
 )
-from tests.support import it_backends
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -66,6 +59,11 @@ async def test_a_conflicting_edge_write_raises_and_keeps_the_blocks_whole(graph:
     await cases.a_conflicting_edge_write_keeps_the_blocks_whole(graph)
 
 
+@pytest.mark.parametrize("graph", ["arango"], indirect=True)
+async def test_the_janitor_under_a_conflicting_edge_write_raises_and_keeps_the_blocks_whole(graph: IGraphDBProvider) -> None:
+    await cases.a_conflicting_edge_write_keeps_the_blocks_whole(graph, janitor=True)
+
+
 @pytest.mark.parametrize("graph", BACKENDS, indirect=True)
 async def test_the_janitor_removes_only_orphans(graph: IGraphDBProvider, request: pytest.FixtureRequest) -> None:
     await cases.the_janitor_removes_only_orphans(graph, request.node.callspec.params["graph"])
@@ -76,25 +74,63 @@ async def test_the_janitor_delete_rechecks_the_record(graph: IGraphDBProvider, r
     await cases.the_janitor_delete_rechecks_the_record(graph, request.node.callspec.params["graph"])
 
 
-def _operators(plan: object) -> list[str]:
-    return [str(plan.get("operatorType") or "")] + [o for c in plan.get("children") or [] for o in _operators(c)]
+async def _rows_read(graph: Any, backend: str, query: str, parameters: dict) -> int:  # noqa: ANN401
+    """Neo4j: the most rows any operator of the plan produced. ArangoDB: index and full-scan entries read."""
+    if backend == "neo4j":
+        async with graph.client.driver.session() as session:
+            result = await session.run("PROFILE " + query, parameters)
+            _ = [row async for row in result]
+            profile = (await result.consume()).profile
+
+        def most(node: dict) -> int:
+            return max([node.get("rows", 0), *(most(child) for child in node.get("children", []))])
+
+        return most(profile)
+    client = graph.http_client
+    session = await client._get_session()
+    body = {"query": query, "bindVars": parameters, "batchSize": 5000}
+    async with session.post(f"{client.base_url}/_db/{client.database}/_api/cursor", json=body) as response:
+        stats = (await response.json())["extra"]["stats"]
+    return stats["scannedIndex"] + stats["scannedFull"]
 
 
-@pytest.mark.parametrize("graph", ["neo4j"], indirect=True)
-async def test_the_neo4j_walk_seeks_the_index_in_its_order(graph: IGraphDBProvider) -> None:
-    """R5: Limit over the seek of (orgId, recordGroupId, id); a Top or Sort would read every remaining entry per page."""
-    org = uuid.uuid4().hex[:24]
+@pytest.mark.parametrize("graph", BACKENDS, indirect=True)
+async def test_a_late_page_reads_about_its_limit(
+    graph: IGraphDBProvider, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page of the walk reads about its limit wherever its cursor is: a seek from the start of the cursor's record group
+    (Neo4j) or a sort of the rest of the org (ArangoDB) reads every block before or after it, so a pass costs the square of a
+    repository. 600 blocks in one record group and 100 in the next. Neo4j: the cursor 10 blocks before the end of the first
+    group, so the page crosses into the second. ArangoDB: the cursor in the second record, with 670 blocks after it."""
+    backend = request.node.callspec.params["graph"]
+    org, limit = uuid.uuid4().hex[:24], 20
+    blocks = [cases.blk(f"r{i // 20:03d}", org, i % 20) for i in range(600)]
+    blocks += [{**cases.blk(f"s{i // 20:03d}", org, i % 20), "recordGroupId": "g2"} for i in range(100)]
     with for_org(org, job=cases.JOB):
-        await graph.batch_upsert_nodes([cases.blk(f"r{i % 50}", org, i) for i in range(500)], cases.BLOCKS)
-    driver = AsyncGraphDatabase.driver(it_backends.endpoint("NEO4J_IT_URI"), auth=("neo4j", NEO4J_PASSWORD))
-    try:
-        async with driver.session(database="neo4j") as session:
-            result = await session.run("PROFILE " + _orphan_blocks_page(_ORPHAN_BLOCKS_HINT),
-                                       {"org": org, "gid": "g1", "bid": "r1-0", "limit": 20})
-            rows = [r async for r in result]
-            ops = _operators((await result.consume()).profile)
-    finally:
-        await driver.close()
-    assert rows[0]["n"] == 20
-    assert any("NodeIndexSeek" in o for o in ops), ops
-    assert not any(o.split("@")[0] in ("Top", "Sort", "PartialTop", "PartialSort") for o in ops), ops
+        for start in range(0, len(blocks), 200):
+            await graph.batch_upsert_nodes(blocks[start:start + 200], cases.BLOCKS)
+    if backend == "neo4j":
+        await graph.client.execute_query("CALL db.awaitIndexes(120)")      # a fresh store: the hint needs the index ONLINE
+        first = sorted(b["_key"] for b in blocks[:600])
+        after = ["g1", first[-11]]
+    else:
+        after = ["r001", "function:f00009"]                                   # (recordId, qualifiedName)
+    sent: list[tuple[str, dict]] = []
+    owner, name = (graph.client, "execute_query") if backend == "neo4j" else (graph.http_client, "execute_aql")
+    execute = getattr(owner, name)
+
+    async def recording(query: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        sent.append((query, dict(kwargs.get("parameters") or kwargs.get("bind_vars") or {})))
+        return await execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(owner, name, recording)
+    with for_org(org, job=cases.JOB):
+        page = await graph.delete_orphan_blocks(org, after=after, limit=limit, older_than_ms=cases.FLOOR, dry_run=True)
+    monkeypatch.setattr(owner, name, execute)
+    assert page["examined"] == limit
+    walk = [(q, p) for q, p in sent if "collect(b) AS page" in q or "COLLECT rid" in q]
+    assert len(walk) == (2 if backend == "neo4j" else 1), walk     # Neo4j: the rest of the group, then the groups after it
+    for query, parameters in walk:
+        assert await _rows_read(graph, backend, query, parameters) <= 2 * limit, query
+        # The rows alone do not pin the hint: at this size the planner may find the index by itself.
+        assert ("USING INDEX SEEK b:Block(orgId, recordGroupId, id)" if backend == "neo4j" else "forceIndexHint: true") in query

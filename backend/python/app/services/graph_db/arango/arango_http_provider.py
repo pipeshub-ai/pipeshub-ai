@@ -21314,6 +21314,10 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         file: dropping the nodes on their own leaves every CONTAINS, CALLS and
         IMPORTS edge pointing at a key that no longer resolves.
 
+        One statement per batch: the blocks are chosen by ``condition`` in the statement that removes them and their
+        edges, so a guard in the condition (no record has the id) holds at removal time, and an edge REMOVE that fails
+        (``raise_edge_errors``) rolls the batch back whole.
+
         Pages in batches of ``BLOCK_DELETE_BATCH_SIZE``. A code connector's
         blocks deleted in one statement, inside the connector-deletion
         transaction, could exceed the transaction's size or time limit, roll the
@@ -21322,46 +21326,29 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         """
         blocks = CollectionNames.BLOCKS.value
         edges = CollectionNames.RECORD_LINKS.value
-        select_query = f"""
-        FOR block IN {blocks}
-            FILTER {condition}
-            LIMIT @batch
-            RETURN block._key
-        """
         # One equality lookup per direction: `_from IN ids OR _to IN ids` does
         # not reliably use the edge index and scans the collection.
-        edge_query = f"""
+        query = f"""
+        LET keys = (FOR block IN {blocks} FILTER {condition} LIMIT @batch RETURN block._key)
+        LET block_ids = (FOR key IN keys RETURN CONCAT("{blocks}/", key))
         LET edge_keys = UNION_DISTINCT(
-            (FOR bid IN @block_ids FOR e IN {edges} FILTER e._from == bid RETURN e._key),
-            (FOR bid IN @block_ids FOR e IN {edges} FILTER e._to == bid RETURN e._key)
+            (FOR bid IN block_ids FOR e IN {edges} FILTER e._from == bid RETURN e._key),
+            (FOR bid IN block_ids FOR e IN {edges} FILTER e._to == bid RETURN e._key)
         )
-        FOR key IN edge_keys
-            REMOVE key IN {edges} {"" if raise_edge_errors else _remove_opts(transaction)}
-            RETURN 1
-        """
-        node_query = f"""
-        FOR key IN @keys
-            REMOVE key IN {blocks} {_remove_opts(transaction)}
-            RETURN 1
+        LET edges_removed = (FOR key IN edge_keys
+            REMOVE key IN {edges} {"" if raise_edge_errors else _remove_opts(transaction)} RETURN 1)
+        LET removed = (FOR key IN keys REMOVE key IN {blocks} {_remove_opts(transaction)} RETURN 1)
+        RETURN {{selected: LENGTH(keys), removed: LENGTH(removed)}}
         """
         total = 0
         try:
             while True:
-                keys = await self.http_client.execute_aql(
-                    select_query, bind_vars={**bind_vars, "batch": BLOCK_DELETE_BATCH_SIZE},
-                    txn_id=transaction,
-                ) or []
-                if not keys:
-                    break
-                await self.http_client.execute_aql(
-                    edge_query, bind_vars={"block_ids": [f"{blocks}/{key}" for key in keys]},
-                    txn_id=transaction,
-                )
                 rows = await self.http_client.execute_aql(
-                    node_query, bind_vars={"keys": keys}, txn_id=transaction
+                    query, bind_vars={**bind_vars, "batch": BLOCK_DELETE_BATCH_SIZE}, txn_id=transaction,
                 ) or []
-                total += len(rows)
-                if len(keys) < BLOCK_DELETE_BATCH_SIZE:
+                batch = rows[0] if rows else {"selected": 0, "removed": 0}
+                total += int(batch["removed"])
+                if int(batch["selected"]) < BLOCK_DELETE_BATCH_SIZE:
                     break
             if total:
                 self.logger.debug(f"Deleted {total} block(s) from {blocks}")
@@ -21405,12 +21392,14 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         index = await self._index_name_by_fields(CollectionNames.BLOCKS.value, fields)
         if index is None:
             raise GraphIndexNotReady("the blocks index on (orgId, recordId, qualifiedName) is not there: the scan is skipped for this pass")
+        # "== true": a bare OR becomes two index ranges and a sort of the rest of the org on every page; compared, it is a filter on
+        # the one range read in the index's order, which stops at the limit.
         try:
             page = await self.http_client.execute_aql(
                 """
                 FOR b IN @@blocks OPTIONS { indexHint: @index, forceIndexHint: true }
                     FILTER b.orgId == @org AND b.recordId >= @rid AND b.qualifiedName != null
-                    FILTER b.recordId > @rid OR b.qualifiedName > @qn
+                    FILTER (b.recordId > @rid OR b.qualifiedName > @qn) == true
                     SORT b.orgId, b.recordId, b.qualifiedName
                     LIMIT @limit
                     COLLECT rid = b.recordId AGGREGATE n = COUNT(1), last = MAX(b.qualifiedName)
@@ -21436,7 +21425,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         orphans = sorted(set(rids) - set(live))
         deleted = 0
         if orphans:
-            # Only this page's window, and the record checked again where the block is selected for deletion.
+            # Only this page's window, and the record checked again in the statement that removes the block.
             condition = (
                 "block.orgId == @org AND block.recordId IN @record_ids"
                 " AND (block.recordId > @rid OR (block.recordId == @rid AND block.qualifiedName > @qn))"

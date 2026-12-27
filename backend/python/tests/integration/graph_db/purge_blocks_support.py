@@ -166,9 +166,10 @@ async def a_record_recreated_under_its_id_keeps_its_blocks(g: Any, backend: str)
     assert await blocks_of(g, backend, org, rid) == 3
 
 
-async def a_conflicting_edge_write_keeps_the_blocks_whole(g: Any) -> None:  # noqa: ANN401
+async def a_conflicting_edge_write_keeps_the_blocks_whole(g: Any, *, janitor: bool = False) -> None:  # noqa: ANN401
     """R2 (ArangoDB): outside a transaction an edge REMOVE would skip an edge another transaction holds while its block still
-    goes. The purge's block delete raises instead (logged, left to the janitor), and no edge dangles."""
+    goes. The purge's block delete raises instead (logged, left to the janitor), and no edge dangles. ``janitor``: the same
+    through ``delete_orphan_blocks``, which raises and removes the blocks on its next pass."""
     org = _org()
     await _mk_org(g, org)
     t = uuid.uuid4().hex[:8]
@@ -184,15 +185,20 @@ async def a_conflicting_edge_write_keeps_the_blocks_whole(g: Any) -> None:  # no
                 bind_vars={"t": f"blocks/{rid}-0"}, txn_id=tx)
             raised = None
             try:
-                await asyncio.wait_for(g.delete_blocks_for_records([rid], only_if_record_gone=True, raise_edge_errors=True), 60)
+                await asyncio.wait_for(
+                    g.delete_orphan_blocks(org, after=None, limit=1000, older_than_ms=FLOOR, dry_run=False) if janitor
+                    else g.delete_blocks_for_records([rid], only_if_record_gone=True, raise_edge_errors=True), 60)
             except Exception as exc:
                 raised = exc
-            await asyncio.wait_for(g._purge_blocks_of([rid], None), 60)      # the purge's path: logged, not raised
+            if not janitor:
+                await asyncio.wait_for(g._purge_blocks_of([rid], None), 60)      # the purge's path: logged, not raised
         finally:
             await g.commit_transaction(tx)
     assert raised is not None
     assert await dangling(g, "arango", org) == 0
     assert await blocks_of(g, "arango", org, rid) == 2      # whole, for the next pass
+    if janitor:
+        assert (await sweep(g, org, dry_run=False, limit=1000))[1] == 2
     with for_org(org, job=JOB):
         await g._purge_blocks_of([rid], None)
     assert await blocks_of(g, "arango", org, rid) == 0 and await dangling(g, "arango", org) == 0

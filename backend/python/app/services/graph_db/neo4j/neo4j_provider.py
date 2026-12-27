@@ -1561,13 +1561,14 @@ _NO_RECORD_CYPHER = " AND NOT EXISTS { MATCH (:Record {id: n.recordId}) }"
 _ORPHAN_BLOCKS_HINT = "USING INDEX SEEK b:Block(orgId, recordGroupId, id)"
 
 
-def _orphan_blocks_page(hint: str) -> str:
-    # After [$gid, $bid] in the index's order (Limit over the seek, no Top): the seek bounds recordGroupId, the second term drops what
-    # the last page already read of its last group. One row: collect keeps the order of the rows it is given.
+def _orphan_blocks_page(hint: str, *, same_group: bool) -> str:
+    # After [$gid, $bid] in the index's order (Limit over the seek, no Top). The rest of the cursor's group is one seek that starts at
+    # ($gid, $bid); the groups after it are another. One seek with "recordGroupId >= $gid" would read the group from its first block
+    # on every page. One row: collect keeps the order of the rows it is given.
+    keyset = "b.recordGroupId = $gid AND b.id > $bid" if same_group else "b.recordGroupId > $gid AND b.id IS NOT NULL"
     return f"""
         MATCH (b:Block) {hint}
-        WHERE b.orgId = $org AND b.recordGroupId >= $gid AND b.id IS NOT NULL
-          AND (b.recordGroupId > $gid OR b.id > $bid)
+        WHERE b.orgId = $org AND {keyset}
         WITH b ORDER BY b.orgId, b.recordGroupId, b.id LIMIT $limit
         WITH collect(b) AS page
         RETURN [x IN page | x.recordId] AS rids, size(page) AS n, last(page).recordGroupId AS gid, last(page).id AS bid
@@ -19146,17 +19147,24 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         """See ``IGraphDBProvider.delete_orphan_blocks``. Neo4j walks ``(orgId, recordGroupId, id)``, cursor ``[recordGroupId, id]``:
         the record-keyed composite index is retired. A block with no ``recordGroupId`` is never visited."""
         gid, bid = after if isinstance(after, list) and len(after) == 2 else ("", "")
-        rows = await self._execute_hinted(
-            _orphan_blocks_page(_ORPHAN_BLOCKS_HINT), _orphan_blocks_page(""),
-            {"org": org_id, "gid": gid, "bid": bid, "limit": max(1, int(limit))}, None,
-            index=_REPOSITORY_BLOCKS_INDEX, background=True,
-        ) or []
-        page = rows[0] if rows else {"n": 0}
-        examined = int(page["n"] or 0)
+        limit = max(1, int(limit))
+        examined, found, last = 0, [], None
+        for same_group in (True, False):
+            rows = await self._execute_hinted(
+                _orphan_blocks_page(_ORPHAN_BLOCKS_HINT, same_group=same_group), _orphan_blocks_page("", same_group=same_group),
+                {"org": org_id, "gid": gid, "bid": bid, "limit": limit - examined}, None,
+                index=_REPOSITORY_BLOCKS_INDEX, background=True,
+            ) or []
+            page = rows[0] if rows else {"n": 0}
+            if page["n"]:
+                examined += int(page["n"])
+                found += page["rids"]
+                last = [page["gid"], page["bid"]]
+            if examined >= limit:
+                break
         if not examined:
             return {"examined": 0, "deleted": 0, "records": [], "next": None}
-        last = [page["gid"], page["bid"]]
-        rids = sorted({r for r in page["rids"] if r})
+        rids = sorted({r for r in found if r})
         live = await self.client.execute_query(
             "UNWIND $ids AS rid MATCH (r:Record {id: rid}) RETURN DISTINCT rid", parameters={"ids": rids},
         ) if rids else []

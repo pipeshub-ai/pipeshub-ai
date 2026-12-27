@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 from app.services.graph_db.arango import arango_http_provider as arango_module
 from app.services.graph_db.neo4j import neo4j_provider as neo4j_module
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -69,6 +70,15 @@ class TestNeo4j:
         assert "NOT EXISTS { MATCH (:Record {id: n.recordId}) }" in provider._delete_blocks_where.await_args.args[0]
         await provider.delete_blocks_for_records(["r1"])
         assert "NOT EXISTS" not in provider._delete_blocks_where.await_args.args[0]
+
+    async def test_the_janitor_does_not_scan_while_its_index_is_not_online(self) -> None:
+        """The walk is a background scan: with the index still building it is skipped for the pass, not run as a label scan."""
+        provider = Neo4jProvider(MagicMock(spec=logging.Logger), MagicMock())
+        provider._index_ready = AsyncMock(return_value=False)
+        provider.client = MagicMock(execute_query=AsyncMock(return_value=[]))
+        with pytest.raises(GraphIndexNotReady):
+            await provider.delete_orphan_blocks("org-1", after=None, limit=10, older_than_ms=0, dry_run=True)
+        provider.client.execute_query.assert_not_awaited()
 
 
 class TestArango:

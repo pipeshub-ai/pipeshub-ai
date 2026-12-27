@@ -13,10 +13,7 @@ from app.modules.code_graph import enabled as code_graph_switch
 from app.services.janitor.settings import RetentionSettings, TaskSettings
 from app.services.janitor.state import AttemptLedger, TaskState
 from app.services.janitor.task import JanitorContext, JanitorTask
-from app.services.janitor.tasks.orphan_code_blocks import (
-    MIN_AGE_MS,
-    OrphanCodeBlocksTask,
-)
+from app.services.janitor.tasks.orphan_code_blocks import OrphanCodeBlocksTask
 
 NOW = 1_800_000_000_000
 EMPTY = {"examined": 0, "deleted": 0, "records": [], "next": None}
@@ -77,7 +74,7 @@ async def test_the_cursor_walks_each_page_of_each_org_bound_to_it() -> None:
     assert [(c["org"], c["bound"], c["after"]) for c in graph.calls] == [
         ("o1", "o1", None), ("o1", "o1", ["r2", "f:b"]), ("o2", "o2", None),
     ]
-    assert all(c["limit"] == 2 and c["older_than_ms"] == NOW - MIN_AGE_MS and c["dry_run"] is False for c in graph.calls)
+    assert all(c["limit"] == 2 and c["older_than_ms"] == NOW - 3_600_000 and c["dry_run"] is False for c in graph.calls)
     assert [(r.processed, r.deleted) for r in results] == [(2, 1), (0, 0), (0, 0)]
     assert results[-1].cursor == {} and not results[-1].more
 
