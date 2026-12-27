@@ -935,7 +935,7 @@
       "notStarted": "Nicht gestartet",
       "queued": "In der Warteschlange",
       "waitingForParsingCapacity": "Warten auf Parsing-Kapazität. Die Indexierung wird automatisch fortgesetzt.",
-      "stoppedByAdmin": "Die Indexierung dieser Datei wurde von einem Administrator angehalten. Indexiere sie neu, um sie wieder zu starten; bei einer Datei aus einem Code-Repository muss das gesamte Repository neu indexiert werden.",
+      "stoppedByAdmin": "Die Indexierung dieser Datei wurde von einem Administrator angehalten. Indexieren Sie sie neu, um die Indexierung wieder zu starten; bei einer Datei aus einem Code-Repository muss das gesamte Repository neu indexiert werden.",
       "manualIndexing": "Manuelle Indizierung",
       "empty": "Leer",
       "paused": "Pausiert",
@@ -5475,7 +5475,7 @@
             "not_found": "Kein Mitglied mehr.",
             "opted_out": "Möchte keine Erinnerungen.",
             "recently_sent": "Am letzten Tag wurde bereits etwas gesendet.",
-            "outside_limit": "Die Zugriffsbeschränkung des Connectors schließt diese Person nicht ein.",
+            "outside_limit": "Die Zugriffsbeschränkung des Konnektors schließt diese Person nicht ein.",
             "not_sent": "Konnte nicht gesendet werden. Versuchen Sie es später erneut."
           },
           "inviteWho": "{{name}} einladen",

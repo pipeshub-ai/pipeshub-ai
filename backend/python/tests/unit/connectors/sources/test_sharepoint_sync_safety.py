@@ -15,7 +15,13 @@ from azure.core.exceptions import ClientAuthenticationError
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.sync_point.sync_point import (
+    generate_record_sync_point_key,
+)
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    SharePointRecordType,
+)
 from app.connectors.sources.microsoft.sharepoint_online.container_tracker import (
     ContainerTracker,
 )
@@ -716,6 +722,46 @@ class TestOneDriveSitesNeverJoin:
 
         connector.data_entities_processor.on_record_group_deleted.assert_awaited_once_with(ONEDRIVE_ID, "c1")
         assert await tracker.known() == set()
+
+    @pytest.mark.parametrize("full_sync", [False, True], ids=["incremental", "full sync"])
+    @pytest.mark.parametrize("deleted", [True, False], ids=["deleted", "delete failed"])
+    async def test_a_removed_one_loses_its_delta_tokens_so_it_is_listed_in_full_if_it_comes_back(
+        self, deleted: bool, full_sync: bool,
+    ) -> None:
+        """It still exists at the source: a kept token would report changes only, and its unchanged files stay missing.
+        After a failed delete too, which may have removed some of them; the next run deletes it again."""
+        connector = self._connector([], deleted=deleted)
+        connector._graph_probe = AsyncMock(return_value=(False, _site(ONEDRIVE_ID)))
+        connector.data_entities_processor.full_sync_running.return_value = full_sync
+        connector._stored_record_groups = AsyncMock(return_value={ONEDRIVE_ID: None})
+        point = connector.drive_delta_sync_point
+
+        async def delete(key: str) -> None:
+            await point.update_sync_point(key, sync_point_data={})
+
+        point.delete_sync_point = delete
+        tokens = {
+            site_id: generate_record_sync_point_key(SharePointRecordType.DOCUMENT_LIBRARY.value, site_id, "drive")
+            for site_id in (ONEDRIVE_ID, SHARED_ID)
+        }
+        for site_id, key in tokens.items():
+            await ContainerTracker(point, f"sharepoint-known-libraries/{site_id}").remember({"drive"})
+            await point.update_sync_point(key, sync_point_data={"deltaLink": "https://graph.microsoft.com/delta"})
+        tracker = ContainerTracker(point, "sharepoint-known-sites")
+        if not full_sync:  # a full sync forgets the remembered sites; the stored ones stand in for them
+            await tracker.remember({ONEDRIVE_ID})
+
+        assert await connector._remove_deleted_sites() == []
+
+        assert await point.read_sync_point(tokens[ONEDRIVE_ID]) == {}
+        assert await point.read_sync_point(tokens[SHARED_ID])
+        assert await tracker.known() == (set() if deleted else {ONEDRIVE_ID})
+
+        if not deleted:
+            connector.data_entities_processor.on_record_group_deleted.return_value = True
+            assert await connector._remove_deleted_sites() == []
+            assert connector.data_entities_processor.on_record_group_deleted.await_count == 2
+            assert await tracker.known() == set()
 
     @pytest.mark.parametrize(("known", "answer", "synced"), [
         (SHARED_ID, None, False), ("opaque-site-id", _site("opaque-site-id"), False), (SHARED_ID, _site(SHARED_ID), True),
