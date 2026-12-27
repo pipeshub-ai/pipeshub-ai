@@ -1246,6 +1246,9 @@ jobs:
       - name: 'Neo4j: Start services'
         if: matrix.graph_db == 'neo4j' || matrix.graph_db == 'both'
         working-directory: deployment/docker-compose
+        # browser-security-headers.spec.ts checks the UI under the hardened header set, as a fresh install runs it.
+        env:
+          STRICT_MODE: ${{ env.RUN_PLAYWRIGHT }}
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE up -d
 
       - name: 'Neo4j: Wait for core services'
@@ -1451,6 +1454,8 @@ jobs:
         id: arango-start
         if: ${{ !cancelled() && steps.ai-provider.outcome == 'success' && (matrix.graph_db == 'arango' || matrix.graph_db == 'both') }}
         working-directory: deployment/docker-compose
+        env:
+          STRICT_MODE: ${{ env.RUN_PLAYWRIGHT }}
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE up -d
 
       - name: 'ArangoDB: Wait for core services'
