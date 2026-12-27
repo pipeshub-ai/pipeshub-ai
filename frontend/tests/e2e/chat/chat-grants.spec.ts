@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
+import { emulateTouchScreen } from '../helpers/touch.helper';
 
 const SESSION_ID = 'conv-bgui7';
 const ASK = 'Post the Q3 numbers to #sales and check onyx.app for the pricing page';
@@ -137,6 +138,7 @@ const LOOKS = [
 
 async function look(page: Page, l: (typeof LOOKS)[number]): Promise<void> {
   await page.setViewportSize(l.viewport);
+  if (l.viewport.width < 500) await emulateTouchScreen(page);
   await page.emulateMedia({ colorScheme: l.dark ? 'dark' : 'light' });
   await page.addInitScript((d) => localStorage.setItem('pipeshub-theme-preference', d ? 'dark' : 'light'), l.dark);
 }

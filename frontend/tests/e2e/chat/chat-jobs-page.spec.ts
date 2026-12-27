@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
+import { emulateTouchScreen } from '../helpers/touch.helper';
 import { MODEL_INFO, json } from './durable-conversation.mock';
 
 const SHOTS = process.env.UI_CASE_SHOTS ?? '';
@@ -202,6 +203,7 @@ const LOOKS = [
 
 async function look(page: Page, l: (typeof LOOKS)[number]): Promise<void> {
   await page.setViewportSize(l.viewport);
+  if (l.phone) await emulateTouchScreen(page);
   await page.emulateMedia({ colorScheme: l.dark ? 'dark' : 'light' });
   await page.addInitScript((d) => localStorage.setItem('pipeshub-theme-preference', d ? 'dark' : 'light'), l.dark);
 }
