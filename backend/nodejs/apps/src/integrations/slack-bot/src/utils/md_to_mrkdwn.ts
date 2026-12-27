@@ -269,8 +269,10 @@ interface ConvertOptions {
       }
   
       // --- Headings (# … ######) → *bold text* ---
-      // The lookarounds only skip ends the text can't have, so a long run of spaces or #s is read once.
-      const headingMatch = line.match(/^(#{1,6})(?:\s+(?!\s)(.|.+?(?<!\s)(?!(?<=#)#))\s*(?:#+\s*)?|(?=\s+$)\s+.\s*)$/);
+    // The lookarounds only skip ends the text can't have, so a long run of spaces or #s is read once.
+    const headingMatch = line.match(
+      /^(#{1,6})(?:\s+(?!\s)(.|.+?(?<!\s)(?!(?<=#)#))\s*(?:#+\s*)?|(?=\s+$)\s+.\s*)$/,
+    );
       if (headingMatch) {
         transformed.push(placeholder(`*${(headingMatch[2] ?? "").trim()}*`));
         continue;

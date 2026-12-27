@@ -375,7 +375,10 @@ function cronIterator(
   timeZone: string,
   at: number,
 ): CronExpression {
-  return CronExpressionParser.parse(cron, { currentDate: new Date(at), tz: timeZone });
+  return CronExpressionParser.parse(cron, {
+    currentDate: new Date(at),
+    tz: timeZone,
+  });
 }
 
 /** The first slot strictly after `after`, or null when the cron never fires again. */
@@ -416,14 +419,23 @@ export function assertCron(cron: string, timeZone: string, now: number): void {
     throw invalid('cron', 'A cron expression has five fields');
   }
   const [minuteField, hourField] = cron.trim().split(/\s+/);
-  if (/[^0-9*/,-]/.test(minuteField ?? '') || /[^0-9*/,-]/.test(hourField ?? '')) {
-    throw invalid('cron', 'The minute and hour fields take only digits and * , - /');
+  if (
+    /[^0-9*/,-]/.test(minuteField ?? '') ||
+    /[^0-9*/,-]/.test(hourField ?? '')
+  ) {
+    throw invalid(
+      'cron',
+      'The minute and hour fields take only digits and * , - /',
+    );
   }
   // cron-parser 5 also reads a Jenkins-style `H` in the calendar fields; with no hashSeed, independent parses pick
   // different values, so a stored schedule would have no stable timetable. Standard cron has no `H`; refuse it in
   // every field (a name such as THU, where H sits between letters, is left alone), matching app/schedules/arguments.py.
   if (/(?<![A-Za-z])[Hh](?![A-Za-z])/.test(cron)) {
-    throw invalid('cron', 'The cron expression uses the non-standard `H` value');
+    throw invalid(
+      'cron',
+      'The cron expression uses the non-standard `H` value',
+    );
   }
   let slots: number[];
   try {
