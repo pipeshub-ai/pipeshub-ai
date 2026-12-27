@@ -8,12 +8,14 @@ run in ``tests/unit/connectors/attributes`` through its conformance case.
 from __future__ import annotations
 
 import ast
+import inspect
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from app.connectors.core.attributes.kit import (
@@ -45,6 +47,8 @@ from app.models import entities
 from app.models.entities import TicketRecord
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
+from app.sources.client.github.github import GitHubClient, GitHubClientViaToken
+from app.sources.external.github.github_async import GitHubAsyncDataSource
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
@@ -210,6 +214,7 @@ def _connector() -> MagicMock:
     c.connector_id = CONNECTOR
     c.connector_name = "GITHUB"
     c.config_service = InMemoryConfigService()
+    c.repo_scope.hides_by_grants = False  # as the personal connector sets it
     return c
 
 
@@ -284,6 +289,45 @@ async def test_values_wait_for_the_record_schema_switch(monkeypatch: pytest.Monk
     assert SOURCE.plain_value("bug") is None
     labels.reset()
     assert labels.values(repo, payload) is None
+
+
+@pytest.mark.parametrize(("hides_by_grants", "visibility"), [
+    (False, Visibility.RECORD), (True, Visibility.RESTRICTED), (None, Visibility.RESTRICTED), ("no", Visibility.RESTRICTED),
+])
+async def test_a_repository_is_open_only_where_the_connector_says_every_record_is_readable(
+    hides_by_grants: object, visibility: Visibility,
+) -> None:
+    c = _connector()
+    if hides_by_grants is None:
+        c.repo_scope = SimpleNamespace()
+    else:
+        c.repo_scope.hides_by_grants = hides_by_grants
+    c.runtime.ds_call = _labels_by_repo({"api": ok_response([_label(11, "bug")])})
+
+    await LabelAttributes(c).load([make_repo(repo_id=901, name="api")], complete=True)
+
+    (d,) = await GenerationalCatalogStore(c.config_service).load("org-1")
+    assert d.visibility is visibility
+
+
+async def test_every_record_of_the_personal_connector_is_readable_by_every_user_of_the_connector() -> None:
+    """What makes the labels open: a private repository gets no grants of its own and hangs off the app, which
+    every user of the connector reaches; the connector says so through ``hides_by_grants``."""
+    connector = GithubConnector(MagicMock(), MagicMock(), MagicMock(), MagicMock(), CONNECTOR, "personal", "user-1")
+    assert connector.repo_scope.hides_by_grants is False
+
+    c = make_mock_connector()
+    c.scope = "personal"
+    sync = GitHubPersonalProjectsSync(c)
+    private = make_repo(repo_id=901, name="secret", owner_type="User")
+    private.private, private.visibility = True, "private"
+    assert await sync._repo_permissions("acme", "secret", private) == []
+
+    await sync._create_record_group_hierarchy(private, [])
+    groups = [g for call in c.data_entities_processor.on_new_record_groups.await_args_list for g, _ in call.args[0]]
+    repo_group = next(g for g in groups if g.external_group_id == "901")
+    assert repo_group.parent_external_group_id is None and repo_group.inherit_permissions is True
+    assert all(g.inherit_permissions for g in groups)
 
 
 # ---------------------------------------------------------------- the personal connector's wiring
@@ -421,3 +465,101 @@ def test_the_engine_gained_no_github_branch() -> None:
 def test_the_github_guard_catches_a_planted_branch() -> None:
     planted = "import app.connectors.sources.github\nif c == Connectors.GITHUB or c == 'github':\n    pass\n"
     assert _github_mentions(planted) == {"GITHUB", "github", "app.connectors.sources.github"}
+
+
+# ---------------------------------------------------------------- what the subclasses rely on in github_teams
+
+
+@pytest.mark.parametrize(("subclass", "name"), [
+    (GitHubPersonalProjectsSync, "sync_all_repos"),
+    (GitHubPersonalIssuesSync, "fetch_issues_batched"),
+    (GitHubPersonalIssuesSync, "_process_issue_to_ticket"),
+    (GitHubPersonalProjectsSync, "resolve_repo_scope"),
+])
+def test_each_override_still_overrides_a_base_method_of_the_same_shape(subclass: type, name: str) -> None:
+    base = subclass.__mro__[1]
+    assert name in vars(base), f"{base.__name__}.{name} is gone: the override is never called"
+    assert [p.name for p in inspect.signature(getattr(base, name)).parameters.values()] == \
+        [p.name for p in inspect.signature(getattr(subclass, name)).parameters.values()]
+
+
+async def test_the_base_issue_page_builds_its_tickets_through_the_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    c = _connector()
+    repo = make_repo(repo_id=901, name="api")
+    c.runtime.ds_call = _labels_by_repo({"api": ok_response([_label(11, "bug"), _label(12, "P1")])})
+    c.label_attributes = LabelAttributes(c)
+    await c.label_attributes.load([repo], complete=True)
+    c.comments.clean_github_content = AsyncMock(return_value=("", []))
+    c.issues._issues_indexing_enabled = lambda: True
+
+    sync = GitHubPersonalIssuesSync(c)
+    sync._issues_indexing_enabled = lambda: True
+    updates, _ = await sync._build_issue_records(repo, [_listed_issue(5, [_label(12, "P1")])])
+
+    assert [u.record.source_attributes for u in updates] == [{f"{CONNECTOR}/{KIND}:901": ["12"]}]
+
+
+async def test_a_run_reads_the_labels_of_the_scope_it_resolved_before_its_first_issue_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = _connector()
+    c.scope = "personal"
+    c.sync_filters = None
+    repos = [make_repo(repo_id=901, name="api", owner_type="User"), make_repo(repo_id=902, name="web", owner_type="User")]
+    c.label_attributes = LabelAttributes(c)
+    seen: list[object] = []
+
+    async def load(scope: list[object], *, complete: bool) -> None:
+        c.label_attributes.attempted = True
+        seen.append(([r.id for r in scope], complete))
+
+    c.label_attributes.load = load
+    parent = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.connectors.sources.github_teams.issues.IssuesSync.fetch_issues_batched", parent)
+    c.issues = GitHubPersonalIssuesSync(c)
+    c.repos.run = AsyncMock(return_value=True)
+    c.pull_requests.fetch_prs_batched = AsyncMock(return_value=True)
+    projects = GitHubPersonalProjectsSync(c)
+    c.projects = projects
+    monkeypatch.setattr(projects, "_resolve_repo_scope", AsyncMock(return_value=(repos, True)))
+    monkeypatch.setattr(projects, "_create_record_group_hierarchy", AsyncMock())
+
+    await projects.sync_all_repos()
+
+    assert seen == [([901, 902], True)]
+    assert [call.args[0].id for call in parent.await_args_list] == [901, 902]
+    # The next run reads them again.
+    await projects.sync_all_repos()
+    assert seen == [([901, 902], True), ([901, 902], True)]
+
+
+# ---------------------------------------------------------------- the labels page on the wire
+
+
+def _github_client() -> GitHubClient:
+    inner = GitHubClientViaToken(token="dummy-token", per_page=90)
+    inner.create_client()
+    return GitHubClient(inner)
+
+
+@pytest.mark.parametrize(("link", "more"), [
+    ('<https://api.github.com/repositories/9/labels?per_page=100&page=2>; rel="next", '
+     '<https://api.github.com/repositories/9/labels?per_page=100&page=4>; rel="last"', True),
+    ('<https://api.github.com/repositories/9/labels?per_page=100&page=1>; rel="prev"', False),
+    (None, False),
+])
+async def test_a_labels_page_has_a_next_page_only_when_github_links_one(link: str | None, more: bool) -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(request.url.params)
+        seen["path"] = request.url.path
+        return httpx.Response(200, json=[_label(11, "bug")], headers={"link": link} if link else {})
+
+    ds = GitHubAsyncDataSource(_github_client(), transport=httpx.MockTransport(handler))
+    res = await ds.list_labels("acme", "api", per_page=LABELS_PAGE_SIZE, page=2)
+
+    assert res.success is True and res.has_next_page is more
+    assert (seen["path"], seen["per_page"], seen["page"]) == ("/repos/acme/api/labels", "100", "2")
+    assert res.data[0]._rawData == _label(11, "bug")

@@ -144,6 +144,10 @@ class GitHubPersonalProjectsSync(ProjectsSync):
         """
         return []
 
+    async def sync_all_repos(self) -> None:
+        self.c.label_attributes.reset()  # each run reads the labels again, before its first issue page
+        await super().sync_all_repos()
+
     async def resolve_repo_scope(self) -> tuple[list[GhObject], bool]:
         repos, complete = await self._resolve_repo_scope()
         self.last_scope = (repos, complete)
@@ -398,7 +402,6 @@ class GithubConnector(GitHubTeamsConnector):
             await self.ensure_creator_user_app_relation()
 
         self.logger.info("Starting sync of GitHub repositories")
-        self.label_attributes.reset()
         await self.projects.sync_all_repos()
         self.repos.timestamps.schedule()
         if self.projects.failures:
