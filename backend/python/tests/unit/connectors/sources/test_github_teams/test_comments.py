@@ -13,7 +13,6 @@ Covers:
 from __future__ import annotations
 
 import datetime
-import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -33,6 +32,7 @@ from app.connectors.sources.github_teams.comments import (
 from app.connectors.sources.github_teams.constants import PR_DIFF_TEXT_MAX_BYTES
 from app.models.blocks import GroupSubType
 from app.models.entities import FileRecord
+from tests.support.cpu_budget import thread_cpu
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -110,9 +110,10 @@ class TestCleanGithubContent:
     @pytest.mark.parametrize("opener", ['<img src="', "![](", "[]("])
     async def test_openers_with_nothing_to_close_them_are_read_in_linear_time(self, opener: str) -> None:
         text = opener * 5_000
-        started = time.process_time()
-        assert await CommentsHelper(make_mock_connector()).clean_github_content(text) == (text, [])
-        assert time.process_time() - started < 5  # CPU seconds; trying every pair of openers takes minutes
+        helper = CommentsHelper(make_mock_connector())
+        with thread_cpu() as cpu:
+            assert await helper.clean_github_content(text) == (text, [])
+        assert cpu.seconds < 5  # trying every pair of openers takes minutes
 
     async def test_empty_text_returns_empty(self) -> None:
         c = make_mock_connector()

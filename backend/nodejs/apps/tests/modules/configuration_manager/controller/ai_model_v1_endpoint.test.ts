@@ -93,7 +93,8 @@ describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
       const started = Date.now()
       const endpoint = `${BASE}/${'/'.repeat(300_000)}x`
       expect(correctedEndpoint({ endpoint: `${endpoint}/v1` }, { endpoint })).to.equal(`${endpoint}/v1`)
-      expect(Date.now() - started).to.be.lessThan(2_000)
+      // wall-clock-ok: a linear pattern takes about 2 ms here; one that tries every slash as a start takes 50 s
+      expect(Date.now() - started).to.be.lessThan(5_000)
     })
   })
 

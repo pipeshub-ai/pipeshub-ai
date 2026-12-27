@@ -1,13 +1,12 @@
 """A web source's title reaches the reader without the markup its page or search API put in it."""
 
-import time
-
 import pytest
 
 from app.web.fetch.parsers import parse_body
 from app.web.fetch.remote import markdown_page
 from app.web.search._parse import web_result
 from app.web.titles import plain_title
+from tests.support.cpu_budget import thread_cpu
 
 LABEL = '<content styleCode="bold">METFORMIN tablets, for oral use <br/>Initial U.S. Approval: 1995</content>'
 PLAIN = "METFORMIN tablets, for oral use Initial U.S. Approval: 1995"
@@ -63,6 +62,6 @@ def test_a_page_without_a_title_takes_its_first_heading(line: str, title: str) -
 
 
 def test_a_long_run_of_spaces_in_a_heading_is_read_in_linear_time() -> None:
-    started = time.process_time()
-    assert markdown_page("https://a.example", "# a" + " " * 20_000 + "x", "", "s").title.startswith("a")
-    assert time.process_time() - started < 5  # CPU seconds; trying every end of the heading takes minutes
+    with thread_cpu() as cpu:
+        assert markdown_page("https://a.example", "# a" + " " * 20_000 + "x", "", "s").title.startswith("a")
+    assert cpu.seconds < 5  # trying every end of the heading takes minutes
