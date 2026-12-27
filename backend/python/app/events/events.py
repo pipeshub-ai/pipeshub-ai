@@ -856,7 +856,9 @@ class EventProcessor:
                     twin, await self._files_document(_record_key(twin)), service=self._use_service_pipeline(),
                 )
                 return not parser_identity.is_source_text_key(twin_key)
-            return parser_identity.twin_may_share(parser_identity.source_text_key(doc.get("recordName")), twin, None)
+            return parser_identity.twin_may_share(
+                parser_identity.source_text_key(doc.get("recordName")), twin, None,
+            ) or await self._finished_twin_was_read_as_lines(doc, twin)
         if parser_identity.run_path_decided():
             # This record's own file path decides its parser and the graph holds no path: the graph keys cannot say whether
             # the copy is the same parser's, whatever they are.
@@ -877,6 +879,21 @@ class EventProcessor:
                 "Duplicate %s is read by another parser than %s; indexing it itself", _record_key(twin), _record_key(doc),
             )
         return shares
+
+    async def _finished_twin_was_read_as_lines(self, doc: Mapping[str, Any], twin: Mapping[str, Any]) -> bool:
+        """Whether an unlabelled, finished twin of a file that gets no points holds the file's lines, by its lack of points.
+
+        Files were read as their own lines before catalogs and ``locale/`` text stopped getting points. So a copy from before
+        that change still has points and stays refused; one with none was built since, as lines.
+        """
+        return (
+            twin.get("indexingStatus") == ProgressStatus.COMPLETED.value
+            and parser_identity.known_identity(twin) is None
+            and _has_no_points_at_all(doc) and _has_no_points_at_all(twin)
+            and parser_identity.source_text_key(doc.get("recordName")) == parser_identity.source_text_key(twin.get("recordName"))
+            and not await self._vrid_has_points_in(
+                doc.get("orgId") or "", str(twin.get("virtualRecordId") or ""), self._resolve_write_collection(doc))
+        )
 
     async def _skip_same_bytes(self, record: Mapping[str, Any], record_id: str, *, record_events: bool = False) -> bool:
         """Settle a same-bytes update without parsing or embedding; False when it must run in full.

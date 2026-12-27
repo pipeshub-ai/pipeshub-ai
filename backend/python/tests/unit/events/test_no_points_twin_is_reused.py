@@ -8,7 +8,7 @@ is one of them, since only text blocks are left without points there.
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -35,11 +35,12 @@ def _twin(name: str, path: str) -> dict[str, Any]:
     }
 
 
-def _world(name: str, path: str) -> World:
+def _world(name: str, path: str, *, real_parser_check: bool = False) -> World:
     """A record of the same bytes at ``path``, not yet on the twin's virtual record, and a store with no point of the twin's."""
     world = World(node={**REPO, "recordName": name, "externalRecordId": path, "contentRev": "older", "indexingStatus": "QUEUED"})
     ep = world.ep
-    ep._twin_shares_parser = AsyncMock(return_value=True)
+    if not real_parser_check:
+        ep._twin_shares_parser = AsyncMock(return_value=True)
     ep._twin_connector_gone = AsyncMock(return_value=False)
     ep.mark_record_status = AsyncMock()
     ep._copy_twin_edges = AsyncMock()
@@ -126,3 +127,39 @@ async def test_a_twin_with_points_is_attached_with_the_check_after_the_membershi
 
     assert decision.skip_indexing is True
     assert world.ep._vrid_has_points_in.await_count == 2  # before the attach, and after the membership sync
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "has_points", "twin_fields", "reused"),
+    [
+        ("django.po", False, {}, True),
+        ("notes.txt", False, {}, True),
+        ("django.po", True, {}, False),                              # a copy from before catalogs lost their points: another reading
+        ("django.po", False, {"recordName": "django.json"}, False),  # its lines are packed: another parser's copy
+        ("django.po", False, {pi.IDENTITY_FIELD: "inproc:txt@1", pi.IDENTITY_AT_FIELD: T0 + 7, pi.IDENTITY_VRID_FIELD: TWIN_VRID}, False),
+    ],
+    ids=["catalog", "under-locale", "older-copy-with-points", "packed-lines", "labelled-as-another-parser"],
+)
+async def test_the_real_parser_check_shares_an_unlabelled_copy_only_when_it_has_no_points(
+    name: str, has_points: bool, twin_fields: dict[str, Any], reused: bool,
+) -> None:
+    """No label is written by default, so the check itself must let a copy without points through."""
+    world = _world(name, f"locale/fr/{name}", real_parser_check=True)
+    world.ep._resolve_write_collection = MagicMock(return_value="records")
+    world.ep._vrid_has_points_in = AsyncMock(return_value=has_points)
+
+    decision = await world.ep._reuse_finished_duplicate(
+        world.state, _match({**_twin(name, f"locale/de/{name}"), **twin_fields}))
+
+    assert decision.skip_indexing is reused
+
+
+@pytest.mark.asyncio
+async def test_the_real_parser_check_still_refuses_an_ordinary_unlabelled_copy() -> None:
+    world = _world("notes.txt", "docs/copy/notes.txt", real_parser_check=True)
+
+    decision = await world.ep._reuse_finished_duplicate(world.state, _match(_twin("notes.txt", "docs/notes.txt")))
+
+    assert decision.skip_indexing is False
+    world.ep._vrid_has_points_in.assert_not_awaited()
