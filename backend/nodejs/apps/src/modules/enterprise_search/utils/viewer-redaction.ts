@@ -136,6 +136,9 @@ const ANSWER_LOST_TEXT =
   "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
 const ANSWER_UNNAMED_TEXT =
   "Only the person who asked can see this answer, because its sources aren't known.";
+/** On the reader's own card in a turn that holds such an answer of someone else's: they are not who that text names. */
+const OWN_STEP_UNNAMED_TEXT =
+  "This step is hidden because the sources of an answer in the same turn aren't known.";
 const ANSWER_DELETED_TEXT =
   "You can't see this answer. A source it used was deleted.";
 const SEARCH_OUTSIDE_LIMIT_TEXT =
@@ -2976,12 +2979,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (v !== null) return hiddenFor(m, v);
     } else if (m.messageType === 'tool_call') {
       const v = turnVerdict.get(turnOf[i] ?? 0);
-      // The marker of someone else's answer in the turn names its asker as the one who can see it: not said of one's own card.
-      if (v !== undefined)
-        return hiddenFor(
-          m,
-          v === ANSWER_UNNAMED && !isOthers(m) ? ANSWER_LOST : v,
-        );
+      if (v === ANSWER_UNNAMED && !isOthers(m))
+        return { ...hiddenFor(m, v), content: OWN_STEP_UNNAMED_TEXT };
+      if (v !== undefined) return hiddenFor(m, v);
     }
     if (!isOthers(m)) {
       const kept = keptVerdict(m);

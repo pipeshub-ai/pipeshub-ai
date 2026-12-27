@@ -206,15 +206,14 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await told(settled())).to.contain("it used a source you don't have access to")
   })
 
-  it("one's own card beside such an answer of someone else's stays hidden, and does not say that only its asker sees it", async () => {
+  it("one's own card beside such an answer of someone else's stays hidden for the same reason, and does not say that only its asker sees it", async () => {
     const over = { sourcesRead: NONE, sourcesGiven: { ...FROM_1, readCut: true } }
     const card = { ...answer(2, { content: 'search_mail' }), messageType: 'tool_call' }
     const seen = async (who: string) => (await view(who, settled('rec-1'), ask(1), card, answer(3, { ...over, requestedBy: CAROL }))) as unknown as Array<{ content: string; answerHidden?: unknown }>
     const danas = await seen(DANA)
     expect(danas[2].answerHidden).to.deep.equal(UNNAMED)
-    expect(danas[1].answerHidden).to.deep.equal(LOST)
-    expect(danas[1].content).to.not.contain('Only the person who asked')
-    expect(danas[1].content).to.not.contain('search_mail')
+    expect(danas[1].answerHidden).to.deep.equal(UNNAMED)
+    expect(danas[1].content).to.equal("This step is hidden because the sources of an answer in the same turn aren't known.")
   })
 
   it('more than could be kept: its asker reads it while the earlier answers of the chat show; nobody else does', async () => {

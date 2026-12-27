@@ -21,6 +21,7 @@ vi.mock('../use-license-notice', async (importOriginal) => ({
   useLicenseNotice: () => served.notice,
 }));
 
+import enUS from '@/lib/i18n/locales/en-US.json';
 import { LicenseBanners } from '../license-banners';
 import { LimitedSourcesNote } from '../limited-sources-note';
 import { ConnectorLicenseBadge } from '../connector-license-badge';
@@ -391,8 +392,17 @@ describe('ConnectorLicenseBadge', () => {
     show(<ConnectorLicenseBadge connectorId="b" />);
     fireEvent.focus(screen.getByText('Limited'));
     const said = (await screen.findAllByText(/could already open/))[0].textContent ?? '';
+    expect(said).toContain('The person who created it can open only what they could already open.');
     expect(said).toContain('If it was added without a key, nobody can open its content.');
     expect(said).not.toContain('can see its content');
+  });
+
+  it('says that nobody can open one added without a key of the limited connectors alone, not of every connector', () => {
+    const { license } = enUS.workspace;
+    for (const said of [license.permissionSyncOff, license.keyLacksPermissionSync, enUS.licenseNotices.limited_other]) {
+      expect(said).toContain('If such a connector was added without a key, nobody can open its content.');
+    }
+    expect(enUS.licenseNotices.limited_one).toContain('If it was added without a key, nobody can open its content.');
   });
 
   it('shows nothing on an unlisted connector (storage and database ones never are), nor to a member', () => {
