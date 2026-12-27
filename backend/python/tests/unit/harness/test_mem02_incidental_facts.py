@@ -74,6 +74,9 @@ class _Source:
             raise MemoryUnavailable("Node unreachable")
         return self.recalled
 
+    async def known(self) -> list[RecalledMemory]:
+        return await self.recall()
+
     async def turn_proposals(self) -> list[RecalledMemory]:
         if self.down:
             raise MemoryUnavailable("Node unreachable")
@@ -212,6 +215,23 @@ async def test_mem02_memory_that_cannot_be_recalled_proposes_nothing_it_could_re
     source = _Source(down=True)
     assert await w.step(source).run(_ending()) == {"proposed": 0, "skipped": "memory_unavailable"}
     assert w.inner.calls == [] and source.proposals == []
+
+
+class _ServingDown(_Source):
+    """Node's serving read fails (its withdrawal scan, memory v2 F) while what the person has still reads."""
+
+    async def recall(self) -> list[RecalledMemory]:
+        raise MemoryUnavailable("withdrawal scan failed")
+
+    async def known(self) -> list[RecalledMemory]:
+        return self.recalled
+
+
+async def test_memf_the_pass_reads_what_the_person_has_not_what_may_be_served() -> None:
+    w = await _World(_reply((CTO, "fact"))).open()
+    source = _ServingDown()
+    assert await w.step(source).run(_ending()) == {"proposed": 1}
+    assert [p.content for p in source.proposals] == [CTO]
 
 
 async def test_mem02_the_after_turn_pass_never_shows_a_memory_the_fetch_withholds_after_a_revocation() -> None:
