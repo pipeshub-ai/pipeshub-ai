@@ -12,13 +12,14 @@ import { CHAT_MIN_WIDTH_PX } from '../../constants';
 import { useSplitWidth } from '../../hooks/use-split-width';
 import { slideColumn } from '@/app/components/ui/column-slide';
 import { useChatStore } from '../../store';
+import { citedAnswer } from '../../utils/cited-answer';
 import { extractAnswerMarkers } from '../../utils/parse-download-markers';
 import { ArtifactsPanel } from '../message-area/artifacts-panel';
 import { CHAT_TOP_BAR_HEIGHT } from '../message-area/chat-top-bar';
 import { useLatestArtifactVersions } from '../message-area/chat-response-props';
 import type { MessagePair } from '../message-area/message-pairs';
 import { useArtifactActions } from '../message-area/use-artifact-actions';
-import { CitationsTab, SourcesTab, useCitationActions, type CitationCallbacks } from '../message-area/response-tabs/citations';
+import { CitationsTab, SourcesTab, emptyCitationMaps, useCitationActions, type CitationCallbacks, type CitationMaps } from '../message-area/response-tabs/citations';
 import { AnswerPicker } from './answer-picker';
 import { onSourcesRequest, pickAnswer, setPanelOpen, usePanelOpen, useReadingAnswer } from './answer-panel-store';
 import { PanelEmpty, PanelPending } from './panel-empty';
@@ -31,6 +32,7 @@ import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 export type PanelTab = 'sources' | 'citations' | 'context' | 'outputs';
 
 const NO_MESSAGES: ThreadMessageLike[] = [];
+const NO_CITATIONS = emptyCitationMaps();
 
 /**
  * The column beside a chat ("About this answer"): everything about the answer being read, moved out of the answer.
@@ -73,8 +75,11 @@ export function AnswerPanelFrame({
   const [width, setWidth] = useSplitWidth(storedColumnWidth, clampColumnWidth);
   const gutterRef = useRef<HTMLDivElement>(null);
   const enterRef = useRef(enter);
+  // Its first draw is out of the chat's row, for the reason `useColumnSlide` gives.
+  const [entering, setEntering] = useState(enter);
   useLayoutEffect(() => {
     if (!enterRef.current || !gutterRef.current) return undefined;
+    setEntering(false);
     return slideColumn(gutterRef.current, 'in').cancel;
   }, []);
   const onLeftRef = useRef(onLeft);
@@ -102,7 +107,7 @@ export function AnswerPanelFrame({
     <Box
       ref={gutterRef}
       style={{
-        position: 'relative',
+        position: entering ? 'absolute' : 'relative',
         display: 'flex',
         width: `calc(${width}px + var(--space-2) * 2 + 2px)`,
         minWidth: `calc(${COLUMN_MIN_PX}px + var(--space-2) * 2 + 2px)`,
@@ -293,9 +298,9 @@ export function PanelOutputs({ pair, latestArtifactVersions }: { pair: MessagePa
 }
 
 /** A citation previews with every citation of its answer, as the answer's own tabs give it. */
-export function previewWithAnswer(callbacks: CitationCallbacks, pair: MessagePair): CitationCallbacks {
+export function previewWithAnswer(callbacks: CitationCallbacks, citationMaps: CitationMaps): CitationCallbacks {
   const { onPreview } = callbacks;
-  return { ...callbacks, onPreview: onPreview ? (citation) => onPreview(citation, pair.citationMaps) : undefined };
+  return { ...callbacks, onPreview: onPreview ? (citation) => onPreview(citation, citationMaps) : undefined };
 }
 
 /**
@@ -353,19 +358,24 @@ function OpenAnswerPanel({
   useEffect(() => {
     if (empty && leaving) onLeft();
   }, [empty, leaving, onLeft]);
-  if (empty) return null;
-
   // Before the reader has scrolled, or once the answer read has gone, the newest.
-  const pair = pairs.find((p) => p.key === reading) ?? pairs[pairs.length - 1];
+  const pair: MessagePair | undefined = pairs.find((p) => p.key === reading) ?? pairs[pairs.length - 1];
+  // The answer's own citation rule (`citedAnswer`): a page it links that nothing stored covers is a source here too.
+  const citationMaps = useMemo(() => {
+    if (!pair) return NO_CITATIONS;
+    return pair.isStreaming ? pair.citationMaps : citedAnswer(pair.answer, pair.citationMaps).citationMaps;
+  }, [pair]);
+  if (!pair) return null;
+
   const pending = pair.isStreaming || pair.unanswered === true;
-  const callbacks = previewWithAnswer(citationActions, pair);
+  const callbacks = previewWithAnswer(citationActions, citationMaps);
   const pendingHint = <PanelPending>{t('chat.answerPanel.pending')}</PanelPending>;
   return (
     <AnswerPanelFrame
       slotId={slotId}
       picker={<AnswerPicker answers={answers} currentKey={pair.key} onPick={(key) => pickAnswer(slotId, key)} />}
-      sources={pending ? pendingHint : <SourcesTab flush citationMaps={pair.citationMaps} callbacks={callbacks} />}
-      citations={pending ? pendingHint : <CitationsTab flush citationMaps={pair.citationMaps} callbacks={callbacks} />}
+      sources={pending ? pendingHint : <SourcesTab flush citationMaps={citationMaps} callbacks={callbacks} />}
+      citations={pending ? pendingHint : <CitationsTab flush citationMaps={citationMaps} callbacks={callbacks} />}
       context={<PanelContext pair={pair} slotId={slotId} extras={chatExtension.pairs.filterExtras(pair, 'context')} />}
       outputs={pending ? pendingHint : <PanelOutputs pair={pair} latestArtifactVersions={latestArtifactVersions} />}
       enter={enter}

@@ -216,6 +216,16 @@ HISTORY = [
     ("action regenerate", _obs(run_id="r2", previous_run_id="r1", events=[{"type": "run.admitted"}], terminal="error",
                                error_code="approval_expired", saved_messages=["user_query"]),
      _obs(run_id="r2", previous_run_id="r1", events=[{"type": "run.admitted"}], saved_messages=["user_query"])),
+    # A reply whose write ran is not regenerated: refused, it stays and the write is not made again.
+    ("action regenerate", _obs(run_id="r1", regenerate_refused=True, effects=1, saved_messages=["user_query", "bot_response"]),
+     _obs(run_id="r2", previous_run_id="r1", previous_effects=1, events=[{"type": "run.admitted"}], effects=1,
+          saved_messages=["user_query", "bot_response"])),
+    ("action regenerate", _obs(run_id="r1", regenerate_refused=True, session_events=[{"type": "tool.intent", "data": {"effect": "execute"}}],
+                               saved_messages=["user_query", "bot_response"]),
+     _obs(run_id="r1", regenerate_refused=True, session_events=[{"type": "tool.intent", "data": {"effect": "read"}}],
+          saved_messages=["user_query", "bot_response"])),
+    ("action regenerate", _obs(run_id="r1", regenerate_refused=True, effects=1, saved_messages=["user_query", "bot_response"]),
+     _obs(run_id="r1", regenerate_refused=True, effects=1, saved_messages=["user_query"])),
     ("action reconnect", _obs(reconnects=[("j:2.1/0.0.0", ["j:3.1/0.0.0"])]), _obs()),
     ("route durable: ids unique", _obs(frame_ids=["j:1.1/0.0.0", "j:2.1/0.0.0", "j:2.1/0.0.0^3.14+1", "j:2.1/0.0.0+2"]),
      _obs(frame_ids=["j:1.1/0.0.0", "j:2.1/0.0.0", "j:2.1/0.0.0"])),
@@ -637,6 +647,69 @@ def test_r31journey_fu7_the_default_chats_agent_mode_asks_for_the_harness_and_it
     assert {m: plan.MODES[m] for m in ("universal", "project")} == {
         "universal": ("assistant", "agent", False), "project": ("assistant", "internal_search", True),
     }
+
+
+class _RegenerateStack:
+    """A stack whose first turn raises a card. Allowed, its write runs and Node refuses to regenerate the reply."""
+
+    def __init__(self) -> None:
+        self.effects = 0
+        self.asked: list[str] = []
+        self.answers: list[dict[str, object]] = []
+        self.api = self
+        self.saas = SimpleNamespace(ok=lambda method, path: {"effects": [{}] * self.effects})
+        self.model = SimpleNamespace(ok=lambda method, path: {"requests": [{}] * len(self.asked)})
+
+    def stream(self, _method: str, path: str, _body: object = None, **_kw: object) -> object:
+        import lane
+
+        turn = "regenerate" if path.endswith("/regenerate") else "send" if path.endswith("/stream") and "/runs/" not in path else "reattach"
+        if turn == "reattach":
+            return lane.Stream(200, [lane.Frame("j:9.1/0.0.0", None, {"type": "RUN_FINISHED"})])
+        self.asked.append(turn)
+        if turn == "regenerate" and self.effects:
+            return lane.Stream(400, error='{"error":{"code":"HTTP_BAD_REQUEST","message":"This reply ran an action. Ask again instead."}}')
+        run = f"run-{len(self.asked)}"
+        return lane.Stream(200, [
+            lane.Frame("j:1.1/0.0.0", None, {"type": "CUSTOM", "name": "conversation_created", "value": {"conversationId": "s1", "runId": run}}),
+            lane.Frame("j:2.1/0.0.0", None, {"type": "CUSTOM", "name": "approval_requested", "value": {"interactionId": f"ix-{run}"}}),
+        ])
+
+    def ok(self, method: str, _path: str, body: dict[str, object] | None = None) -> object:
+        if method == "GET":
+            kind = "bot_response" if self.effects else "error"
+            return {"conversation": {"messages": [{"_id": "q", "messageType": "user_query"}, {"_id": "a", "messageType": kind}]}}
+        self.answers.append(dict(body or {}))
+        self.effects += (body or {}).get("decision") == "approved"
+        return {}
+
+    def mongo(self, _script: str) -> None:
+        self.answers.append({"decision": "expire"})
+
+
+@pytest.mark.parametrize(("decision", "answered", "refused"), [
+    ("allow_once", ["approved"], True),
+    ("allow_conversation", ["approved"], True),
+    ("expire", ["expire", "expire"], False),
+    ("deny", ["denied"], False),
+])
+def test_a_regenerate_row_answers_its_first_turn_as_the_row_does(decision: str, answered: list[str], refused: bool) -> None:
+    """An allowed write runs once: the reply that made it is the turn under test, with Node's refusal to make it again.
+    After any other answer nothing ran, and the regenerated turn is the one under test."""
+    import driver as e2e_driver
+
+    stack = _RegenerateStack()
+    drv = object.__new__(e2e_driver.Driver)
+    drv.plan, drv.stack, drv.paths = _p(action="regenerate", decision=decision, tool_family="mcp"), stack, e2e_driver.Paths(None)
+    drv.marker, drv.model, drv.agent_key, drv.role_model = "QA6 m", {}, None, None
+    drv.prepare = drv._reset_fakes = lambda: None
+    record = drv.run()
+    assert stack.asked == ["send", "regenerate"]
+    assert [a["decision"] for a in stack.answers] == answered
+    assert (record.refused is not None, stack.effects) == (refused, int(refused))
+    assert record.run_id == ("run-1" if refused else "run-2")
+    # A Deny's 0 effects span both turns; any other regenerated turn is counted without the first one's model requests.
+    assert record.earlier == ((0, 1) if decision == "expire" else (0, 0))
 
 
 def test_a_card_the_driver_leaves_is_never_answered() -> None:
