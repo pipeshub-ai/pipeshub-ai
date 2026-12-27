@@ -32,6 +32,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.interfaces.connector.identity import (
     connectors_in,
     identity_namespace,
@@ -61,6 +62,9 @@ RUN_TIME_LIMIT_S = 120.0
 MERGE_DELETE_GRACE_S = 3600
 # Off until the merge's three-store contract tests have passed on real stores: the job deletes person nodes, and
 # a sync leaves duplicate nodes per account when it does not run, which loses no record and grants nothing.
+# And off until promoting a person to a user (``migrate_person_to_user``) first takes over the links of the people folded
+# into them, on all three stores: a record that a save held at the merge keeps its link on the folded person until the next
+# run, and once the promotion has deleted the person they were folded into, no run moves it.
 PEOPLE_MERGE_ENABLED = False
 _NEVER = float("inf")
 
@@ -72,6 +76,8 @@ class MergeRun:
     rekeyed: int = 0
     moved: int = 0
     deleted: int = 0
+    # Folded people still stored when the run ended: in their grace, or with links a writer held. The next run takes them up.
+    waiting: int = 0
     failed: int = 0
     blocked: int = 0
     complete: bool = True
@@ -99,14 +105,19 @@ def _survivor(rows: list[dict[str, Any]], key: str) -> dict[str, Any]:
 
 async def _merge_group(
     graph: IGraphDBProvider, org_id: str, namespace: str, source_id: str, connector_ids: list[str], run: MergeRun,
-    met_under: str,
+    met_under: str, met: dict[str, Any],
 ) -> bool:
     """Whether the group was this connector's to handle: a group with legacy nodes under several connectors is
-    handled when met under the first of them, so a run tries (and logs) it once."""
+    handled when met under the first of them, so a run tries (and logs) it once. ``met`` is the person the page gave."""
     key = f"{namespace}:{source_id}"
     legacy = {legacy_source_key(cid, source_id): cid for cid in connector_ids}
     rows = await graph.get_people_by_source_keys(org_id, [key, *legacy])
-    if min((legacy[str(r.get("sourceKey"))] for r in rows if str(r.get("sourceKey")) in legacy), default=met_under) != met_under:
+    # PostgreSQL answers one person per key. A second holder of a key is folded when the page meets it, whichever connector it
+    # is under. The page may be older than the last fold, so that person is read again.
+    left_out = None if any(r["id"] == met["id"] for r in rows) else await _held(graph, org_id, str(met["id"]), legacy)
+    if left_out:
+        rows = [*rows, left_out]
+    elif min((legacy[str(r.get("sourceKey"))] for r in rows if str(r.get("sourceKey")) in legacy), default=met_under) != met_under:
         return False
     if not rows:
         return True
@@ -129,6 +140,12 @@ async def _merge_group(
     run.folded += len(done.get("marked") or [])
     run.rekeyed += bool(done.get("rekeyed"))
     return True
+
+
+async def _held(graph: IGraphDBProvider, org_id: str, person_id: str, legacy: dict[str, str]) -> dict[str, Any] | None:
+    """The person as stored now, when still of the organization and under a legacy key."""
+    doc = await graph.get_document(person_id, CollectionNames.PEOPLE.value, raise_on_error=True)
+    return {**doc, "id": person_id} if doc and doc.get("orgId") == org_id and doc.get("sourceKey") in legacy else None
 
 
 async def merge_namespace_people(
@@ -171,7 +188,7 @@ async def _phase_one(
             if not source_id:
                 continue
             try:
-                await _merge_group(graph, org_id, namespace, source_id, connector_ids, run, cid)
+                await _merge_group(graph, org_id, namespace, source_id, connector_ids, run, cid, row)
             except Exception as exc:
                 run.failed += 1
                 error_class.log_failure(logger, "people_merge.group_failed", exc, include_error_text=False,
@@ -217,8 +234,9 @@ async def _drain(graph: IGraphDBProvider, org_id: str, row: dict[str, Any], run:
     # Nothing writes a folded node after it is marked but a late display name, which only extends the grace.
     marked_at = row.get("updatedAtTimestamp")
     due = get_epoch_timestamp_in_ms() - MERGE_DELETE_GRACE_S * 1000
-    if isinstance(marked_at, (int, float)) and marked_at <= due:
-        run.deleted += bool(await graph.delete_merged_person(org_id, person_id))
+    gone = isinstance(marked_at, (int, float)) and marked_at <= due and bool(await graph.delete_merged_person(org_id, person_id))
+    run.deleted += gone
+    run.waiting += not gone
 
 
 async def run_people_merge(
@@ -237,6 +255,6 @@ async def run_people_merge(
         error_class.log_failure(logger, "people_merge.failed", exc, include_error_text=False, namespace=namespace)
         return None
     log_event(logger, "people_merge.run", namespace=namespace, groups=run.groups, folded=run.folded,
-              rekeyed=run.rekeyed, moved=run.moved, deleted=run.deleted, failed=run.failed, blocked=run.blocked,
+              rekeyed=run.rekeyed, moved=run.moved, deleted=run.deleted, waiting=run.waiting, failed=run.failed, blocked=run.blocked,
               complete=run.complete)
     return run

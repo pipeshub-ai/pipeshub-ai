@@ -273,6 +273,8 @@ CLASSIFICATION: dict[str, str] = {
     # Link facts: digests, tokens and edges the provider derives from what a save already stored.
     **dict.fromkeys(["replace_record_refs", "attach_link_keys", "set_link_eligibility", "materialise_links", "finish_key_probe"], "none"),
     "migrate_person_to_user": "none",            # moves a person's stored edges onto a user
+    # folds one person into another: a merge mark or an account key built by the job and a timestamp, stored edges moved as they are, a delete
+    **dict.fromkeys(["mark_people_merged", "move_merged_person_relations", "delete_merged_person"], "none"),
     # a note on stored permission edges (principal ids the reaper may remove), set on trash and cleared on restore: no caller payload
     **dict.fromkeys(["stash_external_memberships", "restore_external_memberships"], "none"),
     **dict.fromkeys([

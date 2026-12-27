@@ -152,11 +152,12 @@ class FakeConnectorGraph:
         reason: str | None = None,
         entities_owed: bool = False,
         promoted_ids: list[str] | None = None,
+        run_md5: str | None = None,
     ) -> int:
         """Promote the QUEUED records with the same md5 in the same org."""
         self.calls["update_queued_duplicates_status"] += 1
         primary = self.records.get(record_id)
-        if primary is None or not primary.get("orgId"):
+        if primary is None or not primary.get("orgId") or run_md5 not in (None, primary.get("md5Checksum")):
             return 0
         promoted = 0
         for key, doc in self.records.items():
