@@ -2305,9 +2305,13 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const unnamed = whole && !asked && usedUnnamed(m);
     const copied = (m as { copied?: unknown }).copied === true;
     // A copy made before copies kept what its run read and was given can't say either, unless it goes by what it read.
+    // In a model's history that holds for a failed answer's text too; a bare error is the product's own words.
     if (
       copied &&
-      m.messageType === 'bot_response' &&
+      (m.messageType === 'bot_response' ||
+        (opts.askedBy !== undefined &&
+          m.messageType === 'error' &&
+          (m.parts ?? []).length > 0)) &&
       givenOf(m) === undefined &&
       !goesByRead(m)
     )

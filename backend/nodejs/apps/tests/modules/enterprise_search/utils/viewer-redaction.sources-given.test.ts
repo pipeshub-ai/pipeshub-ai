@@ -136,6 +136,17 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
   })
 
+  it("a model is given a copied failed answer of another person's only where it says what it was given", async () => {
+    const failedCopy = (over: Record<string, unknown>) => answer(2, { ...inCopy(CAROL), messageType: 'error', parts: [{ type: 'text', content: 'as far as it came', isFinal: true }], ...over })
+    const told = async (row: Row) =>
+      (await historyForModel(appConfig, viewerOf(DANA, ORG), [ask(1), row, ask(3)], settled('rec-1', 'rec-2'), { agentKey: undefined, ownerId: DANA })).map((m) => m.content)
+    expect(await told(failedCopy({}))).to.deep.equal(['q', 'answer 2', 'q'])
+    expect(await told(failedCopy({ sourcesGiven: undefined }))).to.deep.equal(['q', '', 'q'])
+    expect(await told(failedCopy({ sourcesGiven: undefined, messageType: 'bot_response' }))).to.deep.equal(['q', '', 'q'])
+    // A bare error holds nothing its run was given.
+    expect(await told(failedCopy({ sourcesGiven: undefined, parts: [] }))).to.deep.equal(['q', 'answer 2', 'q'])
+  })
+
   it("a copy of the reader's own answer, and one whose author is not known, are judged by what they cite", async () => {
     for (const over of [inCopy(DANA), inCopy(null)]) {
       expect(await inHerCopy(settled('rec-1'), over)).to.equal(undefined)
