@@ -497,13 +497,14 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
                     asyncio.get_running_loop().call_later(JUDGE_CANCEL_GRACE_S, lease_pool.release, lease)
                 else:
                     lease_pool.release(lease)
-            self._observe(plan, lease, timings, started, prefix_digest)
+            self._observe(plan, lease, timings, started, prefix_digest, judge=judge)
 
         try:
             # A thinking call renders a different system turn (the template's thinking switch): never the prefix to
-            # warm. Nor is a judge's prompt, which is not the chat's.
-            if llama and salted and shared and thinking is None and not judge:
-                prefix_digest = self._remember_prefix(body, request.headers, shared)
+            # warm. Nor is a judge's prompt, which is not the chat's: only whether it carries the chat's prefix counts.
+            if llama and salted and shared and thinking is None:
+                template = _prefix_template(body, shared)
+                prefix_digest = _prefix_digest(template) if judge else self._remember_prefix(template, request.headers)
             remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
             response = await asyncio.wait_for(self._inner.handle_async_request(_rebuilt(request, body)), remaining)
         except (TimeoutError, httpx.ReadTimeout) as exc:
@@ -530,7 +531,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
 
     def _observe(
         self, plan: CallPlan, lease: Any, timings: dict[str, Any] | None, started: float,  # noqa: ANN401
-        prefix_digest: str | None = None,
+        prefix_digest: str | None = None, *, judge: bool = False,
     ) -> None:
         cache_n = timings.get("cache_n") if timings else None
         prompt_n = timings.get("prompt_n") if timings else None
@@ -546,7 +547,12 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
                 "duration_ms": round((time.monotonic() - started) * 1000),
             },
         )
-        if lease is None or not isinstance(cache_n, int):
+        if lease is None:
+            return
+        if judge:
+            self._note_judge_slot(lease.slot, prefix_digest)
+            return
+        if not isinstance(cache_n, int):
             return
         cold = False
         with _prefix_lock:
@@ -580,15 +586,16 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         if cold:
             _schedule_warm(self._key, restarted=True)
 
-    def _remember_prefix(self, body: dict[str, Any], headers: httpx.Headers, static: list[Any]) -> str | None:
-        """The digest of this request's shared prefix (``salt_messages``: the org's salt and the stable block),
-        remembered for warm-up."""
-        template = {
-            k: v for k, v in body.items()
-            if k not in ("messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "id_slot",
-                         "cache_prompt", "n", "logprobs", "top_logprobs")
-        }
-        template["messages"] = static
+    def _note_judge_slot(self, slot: int, prefix_digest: str | None) -> None:
+        """The slot now holds a judge's prompt, whether or not the call finished: it stays warm only if that prompt
+        starts with the chat's shared prefix. How much a judge reused says nothing of the server or of other slots."""
+        with _prefix_lock:
+            prefix = _prefixes.get(self._key)
+            if prefix is not None and prefix_digest != prefix.digest:
+                prefix.warmed.discard(slot)
+
+    def _remember_prefix(self, template: dict[str, Any], headers: httpx.Headers) -> str:
+        """The digest of this request's shared prefix (``_prefix_template``), remembered for warm-up."""
         digest = _prefix_digest(template)
         kept = {k: v for k, v in headers.items() if k.lower() in ("authorization", "api-key")}
         with _prefix_lock:
@@ -600,6 +607,17 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             _prefixes[self._key] = _Prefix(digest, template, kept, self)
         _schedule_warm(self._key)
         return digest
+
+
+def _prefix_template(body: dict[str, Any], static: list[Any]) -> dict[str, Any]:
+    """This request with only its shared prefix (``salt_messages``: the org's salt and the stable block) as messages."""
+    template = {
+        k: v for k, v in body.items()
+        if k not in ("messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "id_slot",
+                     "cache_prompt", "n", "logprobs", "top_logprobs")
+    }
+    template["messages"] = static
+    return template
 
 
 def _apply_thinking(body: dict[str, Any], budget: EndpointBudget, *, llama: bool) -> int | None:

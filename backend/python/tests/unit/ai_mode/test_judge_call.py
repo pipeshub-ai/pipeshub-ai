@@ -159,7 +159,7 @@ async def test_a_judge_call_leaves_the_conversations_slot_alone() -> None:
         waiter = None
         if rng.random() < 0.2 and pool.held() == pool.total_slots:
             waiter = asyncio.ensure_future(pool.acquire("w", interactive=True, timeout_s=5))
-            await asyncio.sleep(0)
+            assert await until(lambda pool=pool: bool(pool._waiters))
         affinity = list(pool._affinity.items())
         before = [(s.holder, s.conversation) for s in pool._slots]
         free = [i for i, (holder, _) in enumerate(before[: pool.total_slots]) if holder is None]
@@ -168,7 +168,7 @@ async def test_a_judge_call_leaves_the_conversations_slot_alone() -> None:
         if lease is None:
             refused += 1
             assert (pool._waiters or not [i for i in free if before[i][1] is None]
-                    or (pool.total_slots >= 3 and len(free) <= 1)), seed
+                    or (pool.total_slots >= 3 and pool.total_slots - sum(h is not None for h, _ in before) <= 1)), seed
         else:
             took += 1
             assert not pool._waiters and lease.slot in free and before[lease.slot][1] is None, seed
@@ -214,17 +214,21 @@ async def test_a_cancelled_judge_call_keeps_its_slot_for_the_grace(monkeypatch: 
     client = httpx.AsyncClient(transport=server)
     client._transport = LocalRuntimeTransport(server, ENDPOINT, ENTRY)
     pool = lease_for(KEY, 2)
+    chunk = asyncio.Event()
 
     async def judge() -> None:
         with bind_call_context(_ctx("u1", "x")), runtime.judge_call():
             body = {"model": "gemma", "messages": _messages(), "stream": True}
             async with client.stream("POST", f"{ENDPOINT}/chat/completions", json=body) as response:
                 async for _ in response.aiter_bytes():
+                    chunk.set()
                     await asyncio.sleep(10)
 
     task = asyncio.ensure_future(judge())
-    assert await until(lambda: server.requests == 1 and (when == "before-the-answer" or pool.held() == 1))
-    await asyncio.sleep(0.05)
+    assert await until(lambda: server.requests == 1)
+    if when == "mid-stream":
+        await asyncio.wait_for(chunk.wait(), 5)
+    assert pool.held() == 1 and chunk.is_set() == (when == "mid-stream")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -255,7 +259,7 @@ async def test_the_judge_scope_is_scoped_and_skips_prefix_bookkeeping(caplog: py
         held = [await pool.acquire(f"h{i}", interactive=True, timeout_s=0, ttl_s=60) for i in range(2)]
 
         async def free_soon() -> None:
-            await asyncio.sleep(0.05)
+            assert await until(lambda: bool(pool._waiters))
             pool.release(held[0])
 
         freeing = asyncio.ensure_future(free_soon())
@@ -272,6 +276,44 @@ def test_a_blocking_judge_call_is_refused() -> None:
     with runtime.judge_call(), pytest.raises(JudgeCallRefused):
         client.post(f"{ENDPOINT}/chat/completions", json={"model": "gemma", "messages": _messages()})
     assert sent == []
+
+
+def _warm(slots: set[int]) -> local_wire._Prefix:
+    prefix = local_wire._prefixes[KEY]
+    prefix.warmed.clear()
+    prefix.warmed.update(slots)
+    return prefix
+
+
+@pytest.mark.parametrize("carries", [True, False])
+async def test_a_judge_moves_only_its_own_slots_warmth(monkeypatch: pytest.MonkeyPatch, carries: bool) -> None:
+    """A judge on a warmed slot reuses nothing when its prompt is another one: that is no restart, and the other slots
+    stay warm. Its own slot stays warm when its prompt starts with the chat's shared prefix."""
+    server = FakeLlama(total_slots=3)
+    _, client = await _world("cpu", server)
+    with bind_call_context(_ctx("u1", "x")):
+        await client.post(f"{ENDPOINT}/chat/completions", json={"model": "gemma", "messages": _messages("q1")})
+        prefix = _warm({0, 1, 2})
+        warmed: list[Any] = []
+        monkeypatch.setattr(local_wire, "_schedule_warm", lambda *a, **k: warmed.append((a, k)))
+        if not carries:
+            server.slots = [[] for _ in range(3)]
+        body = {"model": "gemma", "messages": _messages("whole?"), **({} if carries else {"tools": [{"type": "function"}]})}
+        with runtime.judge_call():
+            assert (await client.post(f"{ENDPOINT}/chat/completions", json=body)).status_code == 200
+    slot = server.bodies[-1]["id_slot"]
+    assert local_wire._prefixes[KEY] is prefix and warmed == []
+    assert prefix.warmed == ({0, 1, 2} if carries else {0, 1, 2} - {slot})
+
+
+async def test_a_retained_lease_counts_against_the_judges_reserve() -> None:
+    """Four slots shrink to three with slots 0 and 3 held: two slots are empty, one call is left, and it is the chat's."""
+    pool = SlotLease(4)
+    held = [pool.try_take(0), pool.try_take(3)]
+    assert all(held)
+    pool.resize(3)
+    assert pool.acquire_free() is None
+    assert (await pool.acquire("chat", interactive=True, timeout_s=0)).slot in (1, 2)
 
 
 def test_acquire_free_through_its_signature() -> None:

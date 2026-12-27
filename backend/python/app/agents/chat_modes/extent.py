@@ -5,13 +5,15 @@ placed, in which judges may promote a turn the lexical rules did not mark whole 
 The step has one absolute deadline (``EndpointBudget.extent_deadline_s`` from its start; None turns it off). Judges
 run one after another inside it, applied judges first, then shadow judges, whose verdicts are only logged. Each runs
 under the shared deadline in a wrapper that turns a timeout, an error or a busy model into an abstention, so no
-verdict is lost to another judge's timeout and no judge outlives the step. Any abstention leaves today's turn.
+verdict is lost to another judge's timeout and no judge outlives the step. Once the deadline has passed no further
+judge starts: it is logged as timed out. Any abstention leaves today's turn.
 
 Judges register here by name (``JUDGES``), in the order they run. ``PIPESHUB_PRIVATE_EXTENT_JUDGES`` and
 ``PIPESHUB_PRIVATE_EXTENT_SHADOW`` name the applied and the shadow judges (comma lists, empty by default).
 
 ``PIPESHUB_PRIVATE_EXTENT_AB=1`` is for an evaluation run only: each turn's arm is read from the configuration store
-under the run id the client chose (``/services/extentAb/arms/<runId>``, the enum ``A`` or ``B``). Arm A runs no
+under the asker and the run id their client chose (``/services/extentAb/arms/<userId>/<runId>``, the enum ``A`` or
+``B``), so a run id reused by anybody else reads no arm. Arm A runs no
 extent judge, arm B runs the applied list, and the shadow list runs in both; a turn without a readable arm runs no
 judge at all.
 """
@@ -21,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -41,6 +44,8 @@ EXTENT_JUDGE: Final = "extent"
 # Outside the judges' deadline: a slow store costs this turn at most this much, then the turn runs no judge.
 ARM_READ_TIMEOUT_S: Final = 0.5
 ARMS: Final = frozenset({"A", "B"})
+# One segment of the arm's key.
+_USER_ID: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 Kind = Literal["none", "decided", "candidate"]
 
@@ -137,17 +142,17 @@ def _canonical_run_id(run_id: object) -> bool:
         return False
 
 
-async def read_arm(config_service: Any, run_id: object) -> tuple[str, str]:  # noqa: ANN401
-    """(arm, source): the arm registered for this run, ``A`` or ``B``, else ``none``; the source is ``registered``,
+async def read_arm(config_service: Any, user_id: object, run_id: object) -> tuple[str, str]:  # noqa: ANN401
+    """(arm, source): the arm registered for this run of this person, ``A`` or ``B``, else ``none``; the source is ``registered``,
     ``missing`` (no key) or ``error`` (an outage, a timeout or a value that is not an arm)."""
     if config_service is None:
         return "none", "error"
-    if not _canonical_run_id(run_id):
+    if not _canonical_run_id(run_id) or not isinstance(user_id, str) or not _USER_ID.fullmatch(user_id):
         return "none", "missing"
     try:
         async with asyncio.timeout(ARM_READ_TIMEOUT_S):
             value = await config_service.get_config(
-                f"/services/extentAb/arms/{run_id}", use_cache=False, raise_on_error=True, keep_in_cache=False,
+                f"/services/extentAb/arms/{user_id}/{run_id}", use_cache=False, raise_on_error=True, keep_in_cache=False,
             )
     except Exception:  # an arm that cannot be read runs no judge; the turn goes ahead
         return "none", "error"
@@ -199,6 +204,9 @@ def _turn_cancelled() -> bool:
 async def _judged(judge: ExtentJudge, request: ExtentRequest, at: float) -> Verdict:
     from app.utils.error_class import provider_code
 
+    if asyncio.get_running_loop().time() >= at:
+        # ``timeout_at`` only cancels at the next suspension: a judge that never suspends would still answer.
+        return Verdict("abstain", "timeout")
     try:
         async with asyncio.timeout_at(at):
             verdict = await judge(request)
@@ -220,7 +228,9 @@ async def settle(request: ExtentRequest, context: Any) -> Settled:  # noqa: ANN4
     configured = flags()
     settled = Settled()
     if configured.ab:
-        settled.arm, settled.arm_source = await read_arm(getattr(context, "config_service", None), context.run_id)
+        settled.arm, settled.arm_source = await read_arm(
+            getattr(context, "config_service", None), getattr(context, "user_id", None), context.run_id,
+        )
     applied, shadow = lineup(configured, settled.arm)
     seconds = deadline_s(context)
     if request.kind == "none" or seconds is None:

@@ -367,6 +367,7 @@ async def run_world(spec: dict[str, Any], *, deadline: float | None = None, cont
     log = logging.getLogger(LOG_NAME)
     capture = _Capture()
     root = logging.getLogger()
+    level = root.level
     root.addHandler(capture)
     root.setLevel(logging.DEBUG)
     try:
@@ -379,6 +380,7 @@ async def run_world(spec: dict[str, Any], *, deadline: float | None = None, cont
             await setup.read_whole_target(context, goal, log=log, agent=agent)
     finally:
         root.removeHandler(capture)
+        root.setLevel(level)
     state = {k: v for k, v in context.tool_state.items() if k != "chat_profile"}
     lines = [line for line in capture.lines if line["fields"].get("event_name") != "private.extent"]
     target_line = next((line["fields"] for line in lines if line["message"] == "private.whole_read_target"), None)

@@ -26,6 +26,7 @@ READ_SEED = 56  # a cpu turn that needs whole documents, whose target is shown i
 ORDINARY_SEED = 2  # a cpu turn that does not need whole documents and has no target
 ENV = (extent.APPLIED_ENV, extent.SHADOW_ENV, extent.AB_ENV)
 RUN_ID = "11111111-2222-4333-8444-555555555555"
+USER_ID = "66f0000000000000000000a1"
 
 
 @pytest.fixture(autouse=True)
@@ -247,13 +248,13 @@ async def test_a_cancelled_error_from_inside_the_store_is_an_unreadable_arm() ->
         async def get_config(self, key: str, default: Any = None, **kwargs: Any) -> Any:  # noqa: ANN401
             raise asyncio.CancelledError
 
-    assert await extent.read_arm(Cancelling(), RUN_ID) == ("none", "error")
+    assert await extent.read_arm(Cancelling(), USER_ID, RUN_ID) == ("none", "error")
 
 
 async def test_cancelling_the_turn_during_the_arm_read_still_cancels_it(monkeypatch: pytest.MonkeyPatch) -> None:
     store = Store(hangs=True)
     context, goal = _contexts()
-    context.config_service, context.run_id = store, RUN_ID
+    context.config_service, context.run_id, context.user_id = store, RUN_ID, USER_ID
     _judges(monkeypatch, {"j": Judge()}, ab=True)
     before = asyncio.all_tasks()
     task = asyncio.ensure_future(setup.apply_and_read_prefetch(
@@ -264,6 +265,27 @@ async def test_cancelling_the_turn_during_the_arm_read_still_cancels_it(monkeypa
     with pytest.raises(asyncio.CancelledError):
         await task
     assert setup.EXTENT_PENDING_STATE_KEY not in context.tool_state and asyncio.all_tasks() == before
+
+
+async def test_no_judge_starts_once_the_deadline_has_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first judge uses the whole deadline; the next would answer without suspending, before a cancel lands."""
+    late = Judge(extent.NO_READ_PART)
+    _judges(monkeypatch, {"a": Judge(delay=5), "b": late})
+    spec = _spec(READ_SEED)
+    turn = await _judged(spec, deadline=0.05)
+    assert late.calls == [] and turn["turn"] == (await _today(spec))["turn"]
+    assert [v.split("/")[2:4] for v in turn["extent"][0]["verdicts"].split(",")] == [["abstain", "timeout"]] * 2
+
+
+async def test_an_arm_is_only_its_owners(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run id is the client's choice: another person's turn that reuses it reads no arm."""
+    store = Store({f"/services/extentAb/arms/{USER_ID}/{RUN_ID}": "B"})
+    assert await extent.read_arm(store, USER_ID, RUN_ID) == ("B", "registered")
+    assert await extent.read_arm(store, "66f0000000000000000000b2", RUN_ID) == ("none", "missing")
+    reads = len(store.reads)
+    for user_id in (None, "", "../x", "a/b"):
+        assert await extent.read_arm(store, user_id, RUN_ID) == ("none", "missing")
+    assert len(store.reads) == reads
 
 
 async def test_no_task_outlives_the_seam(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -280,7 +302,7 @@ SENTINELS = ("Zanzibar", "Quixote-Ledger")
 
 async def test_the_seam_logs_no_content(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """With an arm-B store, so the judges really run: one raises with the request's words and a title in its error
-    text, one times out, one vetoes in shadow. No log line of the turn carries those words, a title or error text."""
+    text, one times out, one is never reached. No log line of the turn carries those words, a title or error text."""
     spec = _spec(READ_SEED, request=f"Summarize the {SENTINELS[0]} security standard")
     for unit in spec["units"]:
         unit["metadata"]["recordName"] = SENTINELS[1]
@@ -290,18 +312,18 @@ async def test_the_seam_logs_no_content(monkeypatch: pytest.MonkeyPatch, caplog:
     slow, shadow = Judge(delay=5), Judge(extent.NO_READ_PART)
     _judges(monkeypatch, {"a": failing, "b": slow}, {"c": shadow}, ab=True)
     monkeypatch.setenv(extent.APPLIED_ENV, f"a,b,{SENTINELS[0]}")
-    _with_store(monkeypatch, Store({f"/services/extentAb/arms/{RUN_ID}": "B"}))
+    _with_store(monkeypatch, Store({f"/services/extentAb/arms/{USER_ID}/{RUN_ID}": "B"}))
     with caplog.at_level(logging.DEBUG):
         turn = await worlds.run_world(spec, deadline=0.1)
-    assert failing.calls and slow.cancelled == 1 and shadow.calls, "every judge ran"
+    assert failing.calls and slow.cancelled == 1 and not shadow.calls, "nothing starts after the deadline"
     assert [v.split("/")[2:4] for v in turn["extent"][0]["verdicts"].split(",")] == [
-        ["abstain", "error"], ["abstain", "timeout"], ["no_read", "part"]]
+        ["abstain", "error"], ["abstain", "timeout"], ["abstain", "timeout"]]
     assert {r.getMessage() for r in caplog.records} >= {"private.extent", "private.extent_unknown_judges"}
     assert_text_free(caplog.records, *SENTINELS)
 
 
-def _contexts() -> tuple[SimpleNamespace, SimpleNamespace]:
-    spec = _spec(READ_SEED)
+def _contexts(spec: dict[str, Any] | None = None) -> tuple[SimpleNamespace, SimpleNamespace]:
+    spec = spec or _spec(READ_SEED)
     from app.agent_loop_lib.core.types import Goal
 
     context = worlds._context(spec, worlds._budget(spec, 0.1))
@@ -314,8 +336,9 @@ async def test_no_decision_is_left_in_state(monkeypatch: pytest.MonkeyPatch, bra
     judge = {"none": Judge(), "error": Judge(raises=RuntimeError("x")), "promote": Judge(extent.READ),
              "veto": Judge(extent.NO_READ_PART), "cancel": Judge(delay=5)}[branch]
     _judges(monkeypatch, {"j": judge})
-    context, goal = _contexts()
-    spec = _spec(ORDINARY_SEED if branch == "none" else READ_SEED, needs_whole=branch != "promote")
+    spec = _spec(READ_SEED) if branch not in ("none", "promote") else _spec(
+        ORDINARY_SEED if branch == "none" else READ_SEED, needs_whole=False)
+    context, goal = _contexts(spec)
     entry = setup.apply_and_read_prefetch(
         context, goal, worlds._prefetch(spec), registry=None, log=logging.getLogger(worlds.LOG_NAME),
     )
@@ -328,6 +351,8 @@ async def test_no_decision_is_left_in_state(monkeypatch: pytest.MonkeyPatch, bra
     else:
         await entry
     assert setup.EXTENT_PENDING_STATE_KEY not in context.tool_state
+    kinds = [request.kind for request in judge.calls]
+    assert kinds == {"none": [], "promote": ["candidate"]}.get(branch, ["decided"]), "the branch the case is named for"
 
 
 async def test_cancelling_the_turn_cancels_every_judge(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -411,7 +436,7 @@ def _with_store(monkeypatch: pytest.MonkeyPatch, store: Store | None, run_id: st
 
     def with_store(spec: dict[str, Any], budget: Any) -> SimpleNamespace:  # noqa: ANN401
         context = real(spec, budget)
-        context.config_service, context.run_id = store, run_id
+        context.config_service, context.run_id, context.user_id = store, run_id, USER_ID
         return context
 
     monkeypatch.setattr(worlds, "_context", with_store)
@@ -430,16 +455,16 @@ async def _ab_turn(monkeypatch: pytest.MonkeyPatch, store: Store | None, seed: i
 
 
 @pytest.mark.parametrize(("arms", "arm", "source"), [
-    ({f"/services/extentAb/arms/{RUN_ID}": "A"}, "A", "registered"),
-    ({f"/services/extentAb/arms/{RUN_ID}": "B"}, "B", "registered"),
+    ({f"/services/extentAb/arms/{USER_ID}/{RUN_ID}": "A"}, "A", "registered"),
+    ({f"/services/extentAb/arms/{USER_ID}/{RUN_ID}": "B"}, "B", "registered"),
     ({}, "none", "missing"),
-    ({f"/services/extentAb/arms/{RUN_ID}": "C"}, "none", "error"),
-    ({f"/services/extentAb/arms/{RUN_ID}": {"arm": "B"}}, "none", "error"),
+    ({f"/services/extentAb/arms/{USER_ID}/{RUN_ID}": "C"}, "none", "error"),
+    ({f"/services/extentAb/arms/{USER_ID}/{RUN_ID}": {"arm": "B"}}, "none", "error"),
 ])
 async def test_ab_arm_from_the_store(monkeypatch: pytest.MonkeyPatch, arms: dict[str, Any], arm: str, source: str) -> None:
     store = Store(arms)
     turn, judges = await _ab_turn(monkeypatch, store)
-    assert store.reads == [(f"/services/extentAb/arms/{RUN_ID}",
+    assert store.reads == [(f"/services/extentAb/arms/{USER_ID}/{RUN_ID}",
                             {"use_cache": False, "raise_on_error": True, "keep_in_cache": False})]
     line = turn["extent"][0]
     assert (line["arm"], line["arm_source"], line["run_id"], line["conversation_id"]) == (arm, source, RUN_ID, "conv-1")
@@ -472,7 +497,7 @@ async def test_a_run_id_that_is_not_a_canonical_uuid_is_never_read(monkeypatch: 
 
 
 async def test_the_flag_off_reads_no_arm(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = Store({f"/services/extentAb/arms/{RUN_ID}": "A"})
+    store = Store({f"/services/extentAb/arms/{USER_ID}/{RUN_ID}": "A"})
     turn, judges = await _ab_turn(monkeypatch, store)
     monkeypatch.delenv(extent.AB_ENV)
     turn = await worlds.run_world(_spec(READ_SEED), deadline=0.2)
@@ -500,13 +525,13 @@ async def test_the_arm_read_is_outside_the_judges_deadline(monkeypatch: pytest.M
 
 @pytest.mark.parametrize("seed", [ORDINARY_SEED, READ_SEED])
 async def test_every_ab_turn_logs_its_arm(monkeypatch: pytest.MonkeyPatch, seed: int) -> None:
-    turn, _ = await _ab_turn(monkeypatch, Store({f"/services/extentAb/arms/{RUN_ID}": "A"}), seed=seed)
+    turn, _ = await _ab_turn(monkeypatch, Store({f"/services/extentAb/arms/{USER_ID}/{RUN_ID}": "A"}), seed=seed)
     assert len(turn["extent"]) == 1 and turn["extent"][0]["arm"] == "A"
 
 
 @pytest.mark.parametrize("arm", ["A", "B"])
 async def test_arm_a_runs_no_extent_judge(monkeypatch: pytest.MonkeyPatch, arm: str) -> None:
-    _, judges = await _ab_turn(monkeypatch, Store({f"/services/extentAb/arms/{RUN_ID}": arm}))
+    _, judges = await _ab_turn(monkeypatch, Store({f"/services/extentAb/arms/{USER_ID}/{RUN_ID}": arm}))
     assert len(judges["extent"].calls) == (0 if arm == "A" else 1)
     assert len(judges["title"].calls) == 1, "the shadow list runs in both arms"
 
@@ -514,7 +539,7 @@ async def test_arm_a_runs_no_extent_judge(monkeypatch: pytest.MonkeyPatch, arm: 
 @pytest.mark.parametrize("arm", ["A", "B"])
 async def test_arm_a_runs_no_extent_judge_from_the_shadow_list(monkeypatch: pytest.MonkeyPatch, arm: str) -> None:
     """The side call configured as a shadow judge: arm A still never calls it; arm B does."""
-    _, judges = await _ab_turn(monkeypatch, Store({f"/services/extentAb/arms/{RUN_ID}": arm}), extent_in_shadow=True)
+    _, judges = await _ab_turn(monkeypatch, Store({f"/services/extentAb/arms/{USER_ID}/{RUN_ID}": arm}), extent_in_shadow=True)
     assert len(judges["extent"].calls) == (0 if arm == "A" else 1)
     assert len(judges["title"].calls) == 1
 
@@ -524,7 +549,7 @@ async def test_running_the_applied_list_as_shadow_in_arm_a_is_seen(monkeypatch: 
     real = extent.lineup
     monkeypatch.setattr(extent, "lineup", lambda flags, arm: ((), flags.applied + flags.shadow) if arm == "A"
                         else real(flags, arm))
-    _, judges = await _ab_turn(monkeypatch, Store({f"/services/extentAb/arms/{RUN_ID}": "A"}))
+    _, judges = await _ab_turn(monkeypatch, Store({f"/services/extentAb/arms/{USER_ID}/{RUN_ID}": "A"}))
     assert len(judges["extent"].calls) > 0
 
 
@@ -602,18 +627,18 @@ async def test_the_client_run_id_reaches_the_seam(monkeypatch: pytest.MonkeyPatc
     from app.api.routes.chatbot import ChatQuery
 
     query = ChatQuery(query="Summarize the security standard", runId=RUN_ID)
-    run_id, _, _ = stream_bridge._run_registration(query.model_dump(), {"userId": "u", "orgId": "o"}, None)
-    chat_state_dict: dict[str, Any] = {"org_id": "o", "user_id": "u"}
+    run_id, _, _ = stream_bridge._run_registration(query.model_dump(), {"userId": USER_ID, "orgId": "o"}, None)
+    chat_state_dict: dict[str, Any] = {"org_id": "o", "user_id": USER_ID}
     context, _, _ = stream_bridge._open_context(
         chat_state_dict, protocol="legacy", llm_provider="", context_length=None, is_reasoning_model=False,
         run_id=run_id, cancellation_token=None,
     )
     assert context.run_id == RUN_ID
-    store = Store({f"/services/extentAb/arms/{RUN_ID}": "B"})
+    store = Store({f"/services/extentAb/arms/{USER_ID}/{RUN_ID}": "B"})
     monkeypatch.setenv(extent.AB_ENV, "1")
     settled = await extent.settle(extent.ExtentRequest(context, None, "none", None, None),
-                                  SimpleNamespace(run_id=context.run_id, config_service=store, tool_state={}))
-    assert store.reads[-1][0] == f"/services/extentAb/arms/{RUN_ID}" and settled.arm == "B"
+                                  SimpleNamespace(run_id=context.run_id, user_id=context.user_id, config_service=store, tool_state={}))
+    assert store.reads[-1][0] == f"/services/extentAb/arms/{USER_ID}/{RUN_ID}" and settled.arm == "B"
 
 
 # -- the extent thread slot -----------------------------------------------------------------------------------------
