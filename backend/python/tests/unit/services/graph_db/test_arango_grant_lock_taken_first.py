@@ -282,3 +282,13 @@ async def test_a_begin_cancelled_while_it_takes_the_lost_locks_ends_its_transact
         module._LOCKS_LOST.set((work(), frozenset({"apps/a1"})))
         await _cancelled_at(hangs, asyncio.create_task(provider.begin_transaction(["records"], WRITE)))
     provider.http_client.abort_transaction.assert_awaited_once_with("t1")
+
+
+@pytest.mark.parametrize("collection", ["apps", "organizations"])
+async def test_a_lock_document_is_updated_on_a_store_that_cannot_make_the_deletion_log(provider: ArangoHTTPProvider, collection: str) -> None:
+    """A delete marks its connector so. The mark logs no deletion, so it must not fail on the collections a delete needs."""
+    provider._ensure_deletion_log.side_effect = RuntimeError("the deletion log collection could not be created")
+    provider.http_client.execute_aql = AsyncMock(return_value=["k"])
+    assert await provider.update_nodes_if(collection, {"k": {"status": "DELETING"}}, [Cond("status", EQ, "SYNCING")]) == ["k"]
+    provider.http_client.begin_transaction.assert_awaited_once_with([], ["apps", "organizations"])
+    provider.http_client.commit_transaction.assert_awaited_once()

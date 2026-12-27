@@ -3099,11 +3099,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
     async def _in_grant_transaction(self, writes: Sequence[str], run: Callable[[str], Awaitable[_T]], *,
                                     wait_seconds: float = _LOCK_WAIT_SECONDS, poll_max: float = _LOCK_POLL_MAX) -> _T:
         """``run`` in a transaction of its own that may write ``writes`` and the lock documents, committed; begun again after a
-        conflict (another writer holds a lock ``run`` takes first, or committed after this one began), for up to ``wait_seconds``."""
+        conflict (another writer holds a lock ``run`` takes first, or committed after this one began), for up to ``wait_seconds``.
+        With no ``writes`` it only updates the lock documents, and names no collection a delete would need (``_begin`` creates those)."""
+        locks = [CollectionNames.APPS.value, CollectionNames.ORGS.value]
         began = time.monotonic()
         delay = _LOCK_POLL_FIRST
         while True:
-            txn = await self._begin([], [*writes, CollectionNames.APPS.value, CollectionNames.ORGS.value])
+            txn = await (self._begin([], [*writes, *locks]) if writes else self.http_client.begin_transaction([], locks))
             try:
                 with expecting(ARANGO_CONFLICT):
                     result = await run(txn)
