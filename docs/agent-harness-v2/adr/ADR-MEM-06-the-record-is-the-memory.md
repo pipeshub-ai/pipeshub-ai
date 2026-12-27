@@ -352,8 +352,9 @@ Invariants, each checked at the moment of serving:
   so the heir's memory stays out of instructions they did not write. An owner whose running version names no
   publisher (one migrated from before versions) gets their memory there only once they publish a changed version
   of their own, since a save that changes nothing publishes no version (PR #9251). The built-in assistant is always
-  allowed. An opt-in is bound to the version it was given for: any new version asks the person again, one they
-  published themselves included.
+  allowed. An opt-in is bound to the version it was given for: it lapses when a new version is published. A new
+  version the owner published themselves needs no opt-in, by the owner rule above; any other new version needs a
+  new one.
 - A batched read of the conversation store (messages before sessions where they are separate reads, so a change
   between them is seen in its newer state) confirms that a holder's part version is current, in a
   conversation that exists and has memory on, and returns its scope and audience. Where they are separate reads,
@@ -452,10 +453,11 @@ memory context shaper applies and re-checks it on every model call, the response
 Invariants:
 
 - On every top-level run of a person who has memory that the serve gate allows (the built-in assistant, or an
-  agent the person opted in for, under a readable policy), without any cue word: the standing layer, with a line
+  agent the person owns and published the running version of, or opted in for, under a readable policy), without
+  any cue word: the standing layer, with a line
   saying that memory exists; once the pollution gate has passed, the cards that pass a relevance floor, or a
-  statement that it looked and found none; and the memory tools. The rules below narrow this: no agent without
-  opt-in, the hook deadline, child runs and engines.
+  statement that it looked and found none; and the memory tools. The rules below narrow this: no agent the E7
+  agent rule refuses, the hook deadline, child runs and engines.
 - A card is the typed text of the person's own message part, or a claim that is an event, a state, a total or a
   typed preference; first-party, not contextual, not a destination or endorsement. Pasted and unmarked text
   inside a part is left out. Episodes count, not only stated preferences.
@@ -465,7 +467,8 @@ Invariants:
   floor; did not look, with the reason. The last is never shown as the second.
 - A card already given in a conversation is not given again. The search uses the request and the person's
   previous message.
-- In a run of an agent the person has not opted in for, nothing of memory appears: no line, no card, no tool.
+- In a run of an agent the E7 agent rule refuses (one the person neither owns and published the running version
+  of nor opted in for), nothing of memory appears: no line, no card, no tool.
 - A pushed item passes the same serve gate as a pulled one (E7): the audience rule, the agent rule, the flow
   rule and the budget apply unchanged.
 - An item is given in full, never as a snippet that needs a second call. Results are filled one per
