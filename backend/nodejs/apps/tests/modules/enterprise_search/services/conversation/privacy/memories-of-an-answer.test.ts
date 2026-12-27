@@ -49,6 +49,7 @@ describe("another person's answer whose label names memories", () => {
   let rows: Array<Fields & { _id: string; seq: number }>;
   let world: MemoryHolderFixture;
   let labelReads: number;
+  let recordsStall = false;
   let isDown: boolean;
   /** The runs whose own journal says a memory reached them, and those it was asked of. */
   let given: Set<string>;
@@ -90,6 +91,7 @@ describe("another person's answer whose label names memories", () => {
     rows = [];
     labelReads = 0;
     isDown = false;
+    recordsStall = false;
     world = new MemoryHolderFixture();
     await world.keep(ORG, 'm-private', DANA, 'dana-private');
     await world.keep(ORG, 'm-settings', DANA, null);
@@ -119,7 +121,7 @@ describe("another person's answer whose label names memories", () => {
     backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) =>
       isDown
         ? { status: 503, body: {} }
-        : { status: 200, body: { accessible: (body.recordIds as string[]).filter((id) => id === 'rec-open'), deleted: [], published: [], accessibleUrls: [], unmatchedUrls: [] } },
+        : { status: 200, body: { accessible: (body.recordIds as string[]).filter((id) => id === 'rec-open'), deleted: [], published: [], accessibleUrls: [], unmatchedUrls: [] }, ...(recordsStall && { delayMs: Infinity }) },
     );
     setConversationRepository({
       findHarnessSession: async () => ({ session: { userId: DANA, initiator: DANA, isShared: true, sharedWith: [{ userId: CAROL }] }, sessionType: 'chat', nextSeq: 999 }),
@@ -279,6 +281,20 @@ describe("another person's answer whose label names memories", () => {
       await ended;
       expect([byIds.callCount, opens.callCount]).to.deep.equal(what === 'the memories it carries' ? [1, 0] : [3, 1]);
     });
+
+  it('the check of the records its memories came from gets what the memories left of the time, not all of it again', async () => {
+    turn(naming('m-open-file'));
+    recordsStall = true;
+    const service = new SharedCitationService(null, undefined, world.access);
+    configureHeldSources(async (reader, ids, deadline) => {
+      await new Promise((done) => { setTimeout(done, 1500); });
+      return service.heldSources(reader, ids, deadline);
+    });
+    const started = Date.now();
+    const out = await redactMessagesFor(appConfig, viewerOf(CAROL, ORG), rows.map(withoutLabel) as never[], () => DANA, { sessionId: CHAT, timeoutMs: 2000 });
+    expect(reasons((out as unknown as Fields[]).slice(-1))).to.deep.equal(['access_check_unavailable']);
+    expect(Date.now() - started).to.be.within(1900, 3000);
+  });
 
   describe('kept before a label or a list named memories, so only its run can tell', () => {
     const old = (label: unknown): void => turn(label, { sourcesRead: none, sourcesGiven: undefined });

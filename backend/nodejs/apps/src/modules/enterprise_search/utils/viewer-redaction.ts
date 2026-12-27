@@ -1499,16 +1499,11 @@ const labelVerdicts = async <M extends ViewerMessage>(
       const ids = [...named.keys()].flatMap((m) =>
         learnedFrom(m).flatMap((source) => recordOf(source) ?? []),
       );
+      // What the memories left of the read's time; nothing asked is nothing readable.
+      const left = deadline - Date.now();
       const readable =
-        ids.length > 0
-          ? await readableRecordIds(
-              appConfig,
-              viewer,
-              ids,
-              [],
-              known,
-              opts.timeoutMs,
-            )
+        ids.length > 0 && left > 0
+          ? await readableRecordIds(appConfig, viewer, ids, [], known, left)
           : undefined;
       for (const m of named.keys()) {
         const sources = learnedFrom(m);
