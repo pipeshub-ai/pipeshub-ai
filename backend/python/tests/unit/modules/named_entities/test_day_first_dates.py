@@ -236,6 +236,12 @@ def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     "  From: John Smith\n  Sent: 08/26/2026 10:00",
     "From: John Smith\nSent:\n08/26/2026 10:00",
     "**From:** John Smith\n\n**Sent:**\n\n08/26/2026 10:00 AM\n\n**To:** Anna Rossi",
+    "**From:** John Smith\n\n**Sent:**\n\n08/26/2026 10:00 AM",
+    "**From:**\n\nJohn Smith\n\n**Date:**\n\n08/26/2026 10:00 AM",
+    "**From:**\n\nJohn Smith\n\n**Subject:**\n\nMeeting 08/26/2026",
+    "From: John Smith\r\n\r\nSent: 08/26/2026\r\n",
+    "From: John Smith\n\xa0\nSent: 08/26/2026",
+    "De\xa0: John Smith\nEnvoyé\xa0: 08/26/2026 10:00",
     # What the HTML parser makes of a header whose lines stand loose in the body.
     "**From:**\n\nJohn Smith\n\n**Sent:**\n\n08/26/2026 10:00 AM\n\n**To:**\n\nAnna Rossi",
 ])

@@ -146,20 +146,9 @@ _BEFORE_DATE = re.compile(
 _MAIL_HEADER = re.compile(
     r"^[^\w\n]{0,9}(?:(?:from|sent|to|cc|bcc|date)[ \t]*:.*$|subject[ \t]*:)|[^\s@]{1,64}@\S+", re.IGNORECASE | re.MULTILINE
 )
-_HEADER_LABEL = (
-    r"^[^\w\n]{0,9}(?:from|sent|to|cc|bcc|date|subject|da|inviato|data|a|oggetto|von|gesendet|datum|an|betreff|de|envoyé|à|objet"
-    r"|enviado|fecha|para|asunto|assunto)[ \t]*:"
-)
-_BLANK_LINES = r"\n(?:[ \t]*+\n)*+"
-# The header of a quoted mail: two such lines or more, each perhaps folded. One alone may be the document's own ("Date: 08/26/2026").
-# An HTML mail can have a label and its value as two texts: "**Sent:**", then "08/26/2026 10:00 AM". A last value below a blank line counts
-# only when the whole header is written that way: below an empty subject the mail's text begins.
-_QUOTED_HEADER = re.compile(
-    rf"(?>{_HEADER_LABEL}(?:[^\w\n]*+{_BLANK_LINES}(?!{_HEADER_LABEL})[^\n]*+{_BLANK_LINES}(?={_HEADER_LABEL})"
-    rf"|[^\w\n]*+\n(?!{_HEADER_LABEL})[ \t]*+\S[^\n]*+(?:{_BLANK_LINES}|\Z)"
-    rf"|[^\n]*+(?:\n[ \t]++[^\s:][^\n:]*+(?=\n))*+(?:{_BLANK_LINES}|\Z))){{2,}}"
-    rf"|(?>{_HEADER_LABEL}[^\w\n]*+{_BLANK_LINES}[^\n]*+(?:{_BLANK_LINES}|\Z)){{2,}}",
-    re.IGNORECASE | re.MULTILINE,
+_HEADER_LABEL = re.compile(
+    r"[^\w\n]{0,9}(?:(subject|oggetto|betreff|objet|asunto|assunto)|from|sent|to|cc|bcc|date|da|inviato|data|a|von|gesendet|datum|an|de"
+    r"|envoyé|à|enviado|fecha|para)\s*:(.*)", re.IGNORECASE | re.DOTALL,
 )
 # The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:".
 _QUOTED_BY = re.compile(
@@ -203,9 +192,7 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     if not _YEAR_LAST.search(text):
         return False
     own = _QUOTED_BY.sub("\n", text)
-    # A header with nothing but the title above it is not quoted: the document opens with it.
-    opening = _OPENING.match(own).end()
-    own = _QUOTED_HEADER.sub(lambda header: "\n" if header.start() > opening else header[0], own)
+    own = _without_quoted_headers(own)
     settled = _settled(own)
     if settled is not None:
         return settled
@@ -221,6 +208,37 @@ def writes_day_first(texts: Sequence[str]) -> bool:
         or any(_in_a_day_first_language("\n".join(part for part in end.split(whole) if _YEAR_LAST.search(part))) for end in _AROUND_A_DATE)
         or bool(_settled(text))
     )
+
+
+def _without_quoted_headers(text: str) -> str:
+    """``text`` without the headers of the mails it quotes: two header lines or more, blank lines aside. One alone may be the document's
+    own ("Date: 08/26/2026"), and so is a header with nothing but the title above it."""
+    lines = text.split("\n")
+    opening = text.count("\n", 0, _OPENING.match(text).end())
+
+    def text_from(at: int) -> int:
+        while at < len(lines) and not lines[at].strip():
+            at += 1
+        return at
+
+    kept, start = [], 0
+    while start < len(lines):
+        fields, end, apart = 0, start, False
+        while end < len(lines) and (label := _HEADER_LABEL.match(lines[end])):
+            fields, end = fields + 1, end + 1
+            if re.search(r"\w", label[2]):
+                while end < len(lines) and lines[end][:1].isspace() and lines[end].strip() and not _HEADER_LABEL.match(lines[end]):
+                    end += 1  # a long address goes on in an indented line
+            else:
+                # An HTML mail can have a label and its value as two texts. Below an empty subject, though, the mail's text begins.
+                value = text_from(end)
+                if value < len(lines) and not _HEADER_LABEL.match(lines[value]) and (value == end or apart or not label[1]):
+                    end, apart = value + 1, True
+            end = text_from(end)
+        end = max(end, start + 1)
+        kept += [""] if fields > 1 and start > opening else lines[start:end]
+        start = end
+    return "\n".join(kept)
 
 
 def _settled(text: str) -> bool | None:
