@@ -858,7 +858,8 @@ class KhListingMixin(PgBase):
         if searched and served and scope is None:      # no index told its rows: every class of the connector, by which they are found, read and counted
             sets = await self._kq(lambda tx: class_sets(tx, org, app_sk, held, app_id=app_id, why=why), transaction)
             admitted_of = self._kh_admitted_of(sets, gset, admit)
-        # An indexing status is no condition of the read either (``kgl.status_page_sql``). In the updatedAt order, newest first, the windows are read from the index of the status itself.
+        # An indexing status is no condition of the read either (``kgl.status_page_sql``). In the updatedAt order, newest first, the windows are read from the index of the status itself,
+        # those of a previous page too: kg may still hold an older time of a record than that index, so a cursor of the one is no place in the other.
         # In another order the records of the status are a scope when they are few, and else a mark on the windows of the order, as a common search.
         # shortcut: in another order a common status whose rows lie far down it is met late, so a page may end at its budget and be resumed; upgrade with an index per order.
         status = filters.get("indexing_status") if deep is None and filters.get(kgl.STATUS_KEPT) else None
@@ -866,7 +867,7 @@ class KhListingMixin(PgBase):
             # A viewer who may open few of the connector's rows: those are the scope, and the page and its total are of them alone. Neither the index of a status nor what lies below a start
             # tells which of its rows a viewer may open: a page of the few would read, and its total count, up to the whole connector.
             scope = await self._kh_opened_rows(org, app_sk, sets, gset, NAME_HITS_MAX, transaction)
-        by_status = bool(status) and scope is None and (sort_field, order, direction) == ("updatedAt", "DESC", "next")
+        by_status = bool(status) and scope is None and (sort_field, order) == ("updatedAt", "DESC")
         ids: list[str] | None = None      # the records the status leaves, when all of the start's rows are read
         if status and (not by_status or under is not None):
             # few beside the start's own rows, each of which would be asked its status otherwise
@@ -1014,7 +1015,7 @@ class KhListingMixin(PgBase):
             if near is not None:
                 return kgl.near_page_sql(p, sort_field, order, way, at, near, within, admit_sql)
             if by_status:
-                return kgl.status_page_sql(p, app_id, asked_states, at, within, admit_sql, held_twice=by_class is not None)
+                return kgl.status_page_sql(p, app_id, asked_states, at, within, admit_sql, direction=way, held_twice=by_class is not None)
             branches = kgl.after(sort_field, order, way, at, p) if at is not None else None
             return kgl.page_sql(sort_field, order, way, page_where, branches, admit_sql, scopes, mark=within, held_twice=by_class is not None)
 

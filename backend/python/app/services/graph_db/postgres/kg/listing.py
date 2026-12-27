@@ -452,12 +452,12 @@ def _admitted(inner: str, by: str, admit: str, *, marked: bool) -> str:
             f"FROM ({inner}) w) w WHERE {keep} OR w.window_at = w.window_rows ORDER BY {by}")
 
 
-def _status_rows(p: Params, app_id: str, states: str, boundary: dict[str, Any] | None) -> str:
-    """The next ``$3`` of the connector's records in one of the indexing states of the parameter ``states``, last changed first, past ``boundary``: ``id`` and ``updated_ms``."""
-    app, o = p.add(app_id), order(*PATH_SORT, "next")
+def _status_rows(p: Params, app_id: str, states: str, boundary: dict[str, Any] | None, direction: str = "next") -> str:
+    """The next ``$3`` of the connector's records in one of the indexing states of the parameter ``states``, last changed first (backwards for a previous page), past ``boundary``: ``id`` and ``updated_ms``."""
+    app, o = p.add(app_id), order(*PATH_SORT, direction)
     reads = " UNION ALL ".join(
         f"(SELECT r.id, r.updated_ms FROM graph.record_status r WHERE r.org_id = $1 AND r.connector_id = {app} AND r.status = t.state AND {b} ORDER BY {o}{_limit('$3')})"
-        for b in (after(*PATH_SORT, "next", boundary, p) if boundary is not None else ["true"]))
+        for b in (after(*PATH_SORT, direction, boundary, p) if boundary is not None else ["true"]))
     return f"(SELECT r.id, r.updated_ms FROM (SELECT DISTINCT unnest({states}::text[]) AS state) t CROSS JOIN LATERAL ({reads}) r ORDER BY {o}{_limit('$3')})"
 
 
@@ -466,18 +466,18 @@ STATUS_IDS = """/* pipeshub:kg.listing_status_ids */ SELECT s.id FROM (SELECT DI
     WHERE r.org_id = $1 AND r.connector_id = $2 AND r.status = t.state ORDER BY r.updated_ms DESC NULLS LAST, r.id COLLATE "C" LIMIT $4) s LIMIT $4"""
 
 
-def status_page_sql(p: Params, app_id: str, states: str, boundary: dict[str, Any] | None, mark: str, admit: str | None = None, *, held_twice: bool = False) -> str:
+def status_page_sql(p: Params, app_id: str, states: str, boundary: dict[str, Any] | None, mark: str, admit: str | None = None, *, direction: str = "next", held_twice: bool = False) -> str:
     """:func:`page_sql` of the updatedAt order, descending, over the connector's records in one of the indexing states of the parameter ``states`` alone: the window is ``$3`` rows of ``graph.record_status`` (by
     its index of the status in that order, graph_0053), each beside its kg row, and ``mark`` (what else the row must be, a live row of the connector first of all) is answered as ``hit``. kg keeps
     no status: the indexing pipeline changes it several times a record and the projection does not follow. As a condition, each row of the sort order was looked up in the graph until
     the window was full: for a status few records have, the whole connector (a minute at a million). A record kg has no row of is a row of the window with no key, never a hit."""
     cols = ", ".join(c for c in page_cols("updatedAt").split(", ") if c not in ("r.id", "r.updated_ms"))
     twice = f", {held_elsewhere('r', '$1')} AS ambiguous" if held_twice else ""
-    inner = (f"SELECT s.id, s.updated_ms, {cols}, coalesce({mark}, false) AS hit{twice} FROM {_status_rows(p, app_id, states, boundary)} s "
+    inner = (f"SELECT s.id, s.updated_ms, {cols}, coalesce({mark}, false) AS hit{twice} FROM {_status_rows(p, app_id, states, boundary, direction)} s "
              "LEFT JOIN LATERAL (SELECT * FROM kg.records k WHERE k.org_id = $1 AND k.coll = 3 AND k.id = s.id LIMIT 1) r ON true")
     if admit is None:
-        return f'/* pipeshub:kg.listing_status_page */ {inner} ORDER BY s.updated_ms DESC NULLS LAST, s.id COLLATE "C"'
-    return "/* pipeshub:kg.listing_status_admitted */ " + _admitted(inner, order("updatedAt", "DESC", "next", "w"), admit, marked=True)
+        return f'/* pipeshub:kg.listing_status_page */ {inner} ORDER BY {order(*PATH_SORT, direction, "s")}'
+    return "/* pipeshub:kg.listing_status_admitted */ " + _admitted(inner, order(*PATH_SORT, direction, "w"), admit, marked=True)
 
 
 def status_tally_sql(p: Params, viewer: dict[str, Any], app_id: str, states: str, boundary: dict[str, Any] | None, mark: str, *, read: bool) -> str:

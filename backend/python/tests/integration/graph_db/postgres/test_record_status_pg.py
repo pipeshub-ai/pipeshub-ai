@@ -161,6 +161,19 @@ async def test_a_row_that_outlives_its_record_is_neither_listed_nor_counted(pg_d
             assert sorted(rows) == want and (page["total"], bool(page.get("totalCapped"))) == (len(want), False), (order, asked, page["total"])
 
 
+async def test_the_page_before_lists_a_record_whose_new_time_kg_does_not_hold_yet(pg_db, monkeypatch) -> None:
+    p, org = prov(pg_db), new_org()
+    docs = await _seed_states(p, pg_db, org)
+    monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 1)
+    asked = asks(org, granted_ids=sorted(docs), filters={"indexing_status": ["COMPLETED"]}, **NEWEST)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "r0021", "sourceLastModifiedTimestamp": 5000}], "records")      # the oldest one, and no drain
+        first = await p.get_knowledge_hub_connector_page_v3(**asked, limit=3)
+        second = await p.get_knowledge_hub_connector_page_v3(**asked, limit=3, after={k: first["rows"][-1][k] for k in ("nullRank", "sortKey", "id")})
+        back = await p.get_knowledge_hub_connector_page_v3(**asked, limit=3, after={k: second["rows"][0][k] for k in ("nullRank", "sortKey", "id")}, direction="prev")
+    assert first["rows"][0]["id"] == "r0021" and [r["id"] for r in back["rows"]] == [r["id"] for r in first["rows"]]
+
+
 FILLED = 20_000
 
 
@@ -220,11 +233,12 @@ async def test_the_statements_of_the_status_filter_read_the_table_by_its_index_a
     q = params(None)
     plan = await _explain(pg_db, org, kh_listing.indexed_fetch, kgl.near_count_sql(kgl.near_below(q, viewer, {app_sk: path}, app_sk, {}, None, "sorted", half)), *q.values)
     assert as_a_set(plan), _reads(plan)
-    for at in (None, {"nullRank": 0, "sortKey": 15000, "id": "f10000"}):      # the first page and one far down
+    far = {"nullRank": 0, "sortKey": 15000, "id": "f10000"}
+    for at, way in ((None, "next"), (far, "next"), (far, "prev")):      # the first page, one far down and the one before it
         q = params(50)
         states = q.add(["COMPLETED", "FAILED"])
-        plan = await _explain(pg_db, org, kh_listing.indexed_fetch, kgl.status_page_sql(q, "app1", states, at, "r.app_sk = $2", kgl.class_admit("w", q, viewer)), *q.values)
-        assert in_its_order(plan, 150) and (not known or _looked_at(plan, "records") <= 150), (at, _reads(plan))
+        plan = await _explain(pg_db, org, kh_listing.indexed_fetch, kgl.status_page_sql(q, "app1", states, at, "r.app_sk = $2", kgl.class_admit("w", q, viewer), direction=way), *q.values)
+        assert in_its_order(plan, 150) and (not known or _looked_at(plan, "records") <= 150), (at, way, _reads(plan))
     plan = await _explain(pg_db, org, kh_listing.indexed_fetch, kgl.STATUS_IDS, org, "app1", ["COMPLETED", "FAILED"], 101)
     assert in_its_order(plan, 101), _reads(plan)
 

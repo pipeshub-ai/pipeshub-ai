@@ -9584,8 +9584,8 @@ class IGraphDBProvider(ABC):
         (False: ``get_knowledge_hub_access_v3``), because a page could only read them as that read does, once per connector."""
         return True
 
-    # Whether this backend's connector page takes ``exact_total`` now (PostgreSQL, with the Labs flag ENABLE_KH_EXACT_TOTALS): its total then counts every row of the listing, however long that takes, where it is otherwise a lower bound
-    # (``totalCapped``) as soon as counting on would make the page wait.
+    # Whether this backend's connector page takes ``exact_total`` now (PostgreSQL, with the Labs flag ENABLE_KH_EXACT_TOTALS): its total then counts the rows of the listing past the cap, for a bounded time, where it is otherwise a
+    # lower bound as soon as counting on would make the page wait. It can still end as a lower bound: the caller reads ``totalCapped``.
     async def kh_exact_totals(self) -> bool:
         return False
 
