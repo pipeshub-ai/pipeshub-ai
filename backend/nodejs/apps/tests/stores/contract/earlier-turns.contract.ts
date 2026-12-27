@@ -1057,6 +1057,33 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       expect(shown).to.deep.equal(['the typed words', 'forty', 'a later question', 'fifty']);
     });
 
+    it('a copy of a copy from before rows kept a note is read as that one is', async () => {
+      const org = fx.newId(), ann = fx.newId();
+      const known = { sourcesRead: { recordIds: [], complete: true, memories: false }, sourcesGiven: { recordIds: [], complete: true, memories: false } };
+      const [first, ...rest] = plainTurn('threaded', known);
+      const old = await inOrg(
+        org,
+        async (): Promise<ToldChat> => {
+          const { _id } = await repo.openSession(
+            { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', metadata: { ...FROM, forkedMessageCount: 2 } } as never,
+            { ...first!, content: asked },
+          );
+          const rows = await repo.appendMessages(_id, org, [...rest, ...plainTurn('plover', known)]);
+          return { chatId: _id, lastAnswer: rows.at(-1)!._id };
+        },
+        ann,
+      );
+      const once = await copied(org, ann, old);
+      for (const chat of [old, once, await copied(org, ann, once)]) {
+        const page = await shownTo(org, ann, chat);
+        expect(answersOf(page, 'threaded')).to.deep.equal([]);
+        expect(answersOf(page, 'plover')).to.have.length(1);
+        const all = await told('follow-up', org, ann, chat);
+        expect(JSON.stringify(all)).to.contain('plover answered').and.to.not.contain('threadonly');
+        sinon.restore();
+      }
+    });
+
     for (const over of [{}, { copied: true, metadata: { partAuthorId: null } }])
       it(`a copy of a chat with nothing of a thread loses nothing, its rows ${'copied' in over ? 'noted' : 'not noted'}`, async () => {
         const { shown } = await read('a plain question', over, { ...FROM, forkedMessageCount: 2 });

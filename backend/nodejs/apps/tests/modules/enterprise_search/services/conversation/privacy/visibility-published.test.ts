@@ -54,7 +54,7 @@ const answer = (over: Record<string, unknown> = {}): ReaderRow & Record<string, 
 }
 
 /** What the page gives `userId` of the answer: that it is shown, or why not. */
-const seenBy = async (userId: string, said: { open?: string[]; published?: string[]; publishedUnread?: string[]; agents?: boolean }, row = answer(), before: ReaderRow[] = []) => {
+const seenBy = async (userId: string, said: { open?: string[]; published?: string[]; publishedUnread?: string[]; agents?: boolean }, row = answer(), before: ReaderRow[] = [], asked: object = question) => {
   const deps: Partial<VisibilityDeps> = {
     readable: async (_who, ids) => ({
       readable: new Set(said.open),
@@ -82,7 +82,7 @@ const seenBy = async (userId: string, said: { open?: string[]; published?: strin
     published: new Set(said.published),
     publishedUnread: new Set(said.publishedUnread),
   }
-  const { rows } = await readerView(reader, session, [question, row], { deps, member: true, known })
+  const { rows } = await readerView(reader, session, [asked as typeof question, row], { deps, member: true, known })
   const shown = rows[1] as { content?: string; citations?: unknown[]; answerHidden?: { reason?: string } }
   if (shown.answerHidden === undefined) {
     expect(shown.content).to.equal(TEXT)
@@ -106,6 +106,20 @@ describe('a labelled answer made from a published record', () => {
   it('its asker reads it while the record is published to them, and not after', async () => {
     expect(await seenBy(ASKER, { published: ['rec-1'] })).to.equal('shown')
     expect(await seenBy(ASKER, {})).to.equal(LOST)
+  })
+
+  it('one to a question kept with what its Slack thread said is its asker’s alone, and nobody’s in a copy that may be anyone’s', async () => {
+    const asked = { ...question, content: 'Slack thread context:\nBob: 40.\n\nCurrent slack message/query: And now?' }
+    const open = { open: ['rec-1'] }
+    const inChat = (metadata: object) =>
+      setConversationRepository({ listRedactedRecordIds: async () => [], findById: async (_id: string) => ({ _id, orgId: ORG, metadata }) } as never)
+    inChat({})
+    expect(await seenBy(OTHER, open)).to.equal('shown')
+    expect(await seenBy(OTHER, open, answer(), [], asked)).to.not.equal('shown')
+    expect(await seenBy(ASKER, open, answer(), [], asked)).to.equal('shown')
+    inChat({ forkedFromConversationId: 'e'.repeat(24), forkedMessageCount: 2 })
+    expect(await seenBy(ASKER, open, answer(), [], asked)).to.equal(UNCONFIRMED)
+    expect(await seenBy(ASKER, open)).to.equal('shown')
   })
 
   it('another reader does not, though it is published to them too', async () => {

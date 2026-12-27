@@ -4075,11 +4075,20 @@ async function isKnownOwn(
   if (askerOf(m, viewer.userId, viewer.userId) !== viewer.userId) return false;
   if (notedAuthorOf(m) === viewer.userId) return true;
   if ((m as { copied?: unknown }).copied === true) return false;
-  const id = idOfValue((m as { sessionId?: unknown }).sessionId) ?? chatId;
-  // A row of no stored chat is this turn's own.
+  const id = idOfValue(m._id);
+  // A row that is not stored yet is this turn's own.
   if (id === undefined) return true;
+  const sessionId =
+    idOfValue((m as { sessionId?: unknown }).sessionId) ?? chatId;
+  const seq = seqOf(m);
   try {
-    const chat = await getConversationRepository().findById(id);
+    // A page's rows don't say which chat they are of.
+    const at =
+      sessionId !== undefined && seq !== undefined
+        ? { sessionId, seq }
+        : (await storedPlacesOf(viewer.orgId)([id])).get(id);
+    if (at === undefined) return false;
+    const chat = await getConversationRepository().findById(at.sessionId);
     const noted: unknown = chat?.metadata;
     return (
       chat !== null &&
@@ -4088,7 +4097,7 @@ async function isKnownOwn(
         (noted instanceof Map
           ? Object.fromEntries(noted)
           : (noted ?? {})) as Record<string, unknown>,
-        seqOf(m) ?? 0,
+        at.seq,
       )
     );
   } catch {

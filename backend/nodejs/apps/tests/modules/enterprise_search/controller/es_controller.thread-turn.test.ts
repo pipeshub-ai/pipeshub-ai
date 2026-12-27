@@ -6,6 +6,7 @@ import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { THREAD_LINES_OPEN } from '../../../../src/libs/utils/thread-text'
 import { formatUntrustedThreadContextQuery } from '../../../../src/integrations/slack-bot/src/helpers'
+import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { AGENT_KEY, CONVERSATION_ROUTES, urlOf } from '../helpers/conversation-routes'
 import { ACTORS, ORG, buildRouters } from '../helpers/conversation-world'
 import { invokeRoute } from '../helpers/route-invoker'
@@ -25,6 +26,7 @@ const webTurn = (kind: 'chat' | 'agent') => ({ chatMode: kind === 'agent' ? 'qui
 describe('what a turn of the Slack bot says it was given', () => {
   beforeEach(() => registerAppUpstreams(worldAppConfig))
   afterEach(() => {
+    resetVisibility()
     registerUpstreams({})
     sinon.restore()
   })
@@ -178,6 +180,24 @@ describe('what a turn of the Slack bot says it was given', () => {
         // Its answer did not say what it was given: the question does.
         expect(chat.messages[1].answerHidden).to.deep.equal({ redacted: true, reason: 'sources_not_known' })
         expect(JSON.stringify(chat)).to.not.contain('Forty.')
+        expect((await read('A')).messages[1].content).to.equal('Forty.')
+      })
+
+      it(`${kind}: under the label rule too, nobody else reads the answer to a question kept with the words of a thread ${how}, nor once it is asked again`, async () => {
+        const { answers, go, at, read, share, keepWhole } = await chatOf(kind, [{ query, ...IN_CHANNEL }])
+        keepWhole(query)
+        share()
+        const theirs = async (): Promise<string> => {
+          const { messages } = await read('C')
+          expect(messages[1].answerHidden.redacted).to.equal(true)
+          return JSON.stringify(messages)
+        }
+        for (const rule of [true, false]) {
+          configureVisibility({ labelRule: async () => rule })
+          expect(await theirs(), String(rule)).to.not.contain('Forty.').and.to.not.contain('The price is 40.')
+        }
+        await go(at(kind === 'agent' ? 'A4' : 'C11', { messageId: String(answers()[0]!._id) }), webTurn(kind), web)
+        expect(await theirs()).to.not.contain('Forty.').and.to.not.contain('The price is 40.')
         expect((await read('A')).messages[1].content).to.equal('Forty.')
       })
 
