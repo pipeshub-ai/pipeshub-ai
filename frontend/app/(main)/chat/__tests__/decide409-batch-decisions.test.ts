@@ -114,6 +114,7 @@ describe('DECIDE409: deciding a batch', () => {
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(api.count(decisions)).toBe(2);
       expect(api.sent[1].body).toEqual(api.sent[0].body);
+      expect(cards()).toHaveLength(IDS.length);
       expect(cards().every((c) => c.status === 'approved' && c.errorCode === null)).toBe(true);
     });
 
@@ -122,6 +123,7 @@ describe('DECIDE409: deciding a batch', () => {
       await decideApprovals(SLOT, cards(), 'approved');
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(api.count(decisions)).toBe(2);
+      expect(cards()).toHaveLength(IDS.length);
       expect(cards().every((c) => c.status === 'pending' && c.errorCode === 'APP_SESSION_REQUIRED')).toBe(true);
     });
   });
