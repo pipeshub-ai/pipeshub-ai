@@ -85,6 +85,7 @@ import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { isValidId } from '../../../libs/repositories/ids';
 import { isTakenInput } from './finished-replies';
+import { isCutOffAnswer } from './cut-off-answer';
 import { namedByAsker } from '../../../libs/utils/applied-filters';
 import { writerOf } from '../../../libs/repositories/conversation/chat-files';
 import {
@@ -2297,7 +2298,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     actorNamedBy(m) === undefined &&
     isListedCopyOfAnothers(m, viewer.userId) &&
     ((m as { sourcesGiven?: unknown }).sourcesGiven ?? null) === null &&
-    !(m.messageType === 'error' && (m.parts ?? []).length === 0);
+    (m.messageType !== 'error' || keepsAnswerText(m));
   // What a row's run read, cited or not: its text may state any of it (`SourcesRead`).
   const readBy = (m: M): { ids: string[]; unknown: boolean } => {
     const stored = (m as { sourcesRead?: unknown }).sourcesRead;
@@ -2316,7 +2317,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       (m.messageType === 'bot_response' ||
         (opts.askedBy !== undefined &&
           m.messageType === 'error' &&
-          (m.parts ?? []).length > 0)) &&
+          keepsAnswerText(m))) &&
       givenOf(m) === undefined &&
       !goesByRead(m)
     )
@@ -5068,6 +5069,14 @@ export const broughtByAsker = (
   );
 
 /**
+ * Whether a failed or stopped answer keeps any of its run's own text: in its parts, or, for one cut off partway, as its
+ * content. Any other failure's content is the product's own words.
+ */
+const keepsAnswerText = (m: ViewerMessage): boolean =>
+  (m.parts ?? []).length > 0 ||
+  isCutOffAnswer((m as { errorCode?: unknown }).errorCode);
+
+/**
  * Whether a later run was given nothing of an answer: a failure, or one stopped before it wrote anything, with no result
  * of a step and no source. One that names its run may have more of it kept with that run, and one with a label is judged
  * by that. A copy no longer names its run, so one that keeps any text counts.
@@ -5079,9 +5088,7 @@ const gaveNothing = (m: ViewerMessage): boolean => {
         (m as { status?: unknown }).status === 'stopped' &&
         (m.content ?? '').trim() === '')) &&
     (m.runId ?? null) === null &&
-    !(
-      (m as { copied?: unknown }).copied === true && (m.parts ?? []).length > 0
-    ) &&
+    !((m as { copied?: unknown }).copied === true && keepsAnswerText(m)) &&
     ((m as { label?: unknown }).label ?? null) === null &&
     (m.citations ?? []).length === 0 &&
     (m.referenceData ?? []).length === 0 &&
