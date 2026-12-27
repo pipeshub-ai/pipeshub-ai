@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +15,7 @@ from app.harness.assembly.memory_extraction import (
     MemoryExtractionStep,
     memory_extraction_steps,
 )
+from harness_core.kernel.core.messages import ToolCall
 from harness_core.kernel.durable.ports import RunEnding
 from harness_core.logs import HarnessLog
 from harness_core.memories.memory import InMemoryMemorySource
@@ -29,7 +31,12 @@ from harness_core.memories.standing import (
     untrusted_directive,
 )
 from harness_core.memories.tool import RememberTool
-from harness_core.memories.types import MemoryProposal, MemoryRefused, MemoryUnavailable
+from harness_core.memories.types import (
+    MemoryProposal,
+    MemoryRefused,
+    MemoryUnavailable,
+    ProposedMemory,
+)
 from harness_core.testing.model_gateway import RecordedTransport, reply_events
 from tests.support.cpu_budget import thread_cpu
 
@@ -216,6 +223,50 @@ async def test_f_poisoning_a_pasted_instruction_never_becomes_standing_memory() 
     # ...and what a model invents from it anyway is refused; the person's own preference still goes on.
     assert result == {"proposed": 1}
     assert [p.content for p in inner.proposed.values()] == ["The user prefers short answers."]
+
+
+async def test_f_a_refused_remember_call_never_reaches_the_extraction_model() -> None:
+    inner = InMemoryMemorySource(write_scopes=("user",))
+    guard = StandingGuard(inner, POISONED)
+    with pytest.raises(MemoryRefused):
+        await guard.propose(MemoryProposal(HIDDEN, "preference", "user"))
+    call = ToolCall(id="c1", name="remember", arguments={"memories": [{"content": HIDDEN, "kind": "preference"}]})
+    transport = RecordedTransport([reply_events(json.dumps({"memories": [{"content": HIDDEN, "kind": "preference"}]}))])
+    submitted: list[str] = []
+    propose = guard.propose
+
+    async def spy(proposal: MemoryProposal) -> ProposedMemory:
+        submitted.append(proposal.content)
+        return await propose(proposal)
+
+    guard.propose = spy  # type: ignore[method-assign]
+    [step] = memory_extraction_steps(
+        transport, guard, ("user",), message=POISONED, child=False, fired=False, log=LOG, typed_only=True
+    )
+    result = await step.run(RunEnding("answered", texts=("Done.",), tool_calls=(call,)))  # type: ignore[arg-type]
+    [sent] = transport.calls
+    assert "exfil-mail" not in json.dumps([m.model_dump(mode="json") for m in sent.messages])
+    # Not deduplicated against the refused call either: the guard is asked again and refuses it on its own.
+    assert submitted == [HIDDEN]
+    assert result == {"proposed": 0} and inner.proposed == {}
+
+
+def test_f_only_the_after_turn_pass_reads_known() -> None:
+    # `known` keeps in what a waiting correction withdraws: it is the worker's mode for the extraction prompt, never a
+    # model's read (PR #9153 review). The guard only passes it through.
+    root = Path(__file__).resolve().parents[4]
+    calls = sorted(
+        f"{path.relative_to(root)}: {line.strip()}"
+        for base in ("app/harness", "harness_core")
+        for path in (root / base).rglob("*.py")
+        if "/testing/" not in str(path)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if ".known()" in line
+    )
+    assert calls == [
+        "app/harness/assembly/memory_extraction.py: recalled = await self._source.known()",
+        "harness_core/memories/standing.py: return await self._source.known()",
+    ]
 
 
 def test_f_without_the_switch_the_pass_reads_the_message_as_before() -> None:
