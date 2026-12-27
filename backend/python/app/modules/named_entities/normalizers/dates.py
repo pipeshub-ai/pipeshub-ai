@@ -176,7 +176,7 @@ _BY_AN_AUTHOR = re.compile(
     r"@\S*\s+(?:het volgende\s+)?" + _WROTE + r"(?:\(a\))?\s?:"
     + r"|(?:\d|\d\s?[AaPp]\.?[Mm]\.?),?\s+(?:heeft\s+)?" + _NAME + r"[\w.'’-]*[\"'”]?,?\s+(?:" + _NO_SMALL_LETTER
     + r"[\w.'’-]*[\"'”]?,?\s+){0,4}(?:het volgende\s+)?" + _WROTE + r"(?:\(a\))?\s?:"
-    + r"|(?:\d|\d Uhr|\d\s?[AaPp]\.?[Mm]\.?),?\s+(?:schrieb|schreef)(?:\s[^\n<]{0,100}<\s?\S*@\S*|\s+\S*@\S*|\s+" + _NAME + r"[\w.'’-]*[\"'”]?(?:\s+"
+    + r"|(?:\d|\d Uhr|\d\s?[AaPp]\.?[Mm]\.?),?\s+(?:schrieb|schreef)(?:\s[^\n<]{0,100}\s?<\s?\S*@\S*|\s+\S*@\S*|\s+" + _NAME + r"[\w.'’-]*[\"'”]?(?:\s+"
     + _NO_SMALL_LETTER + r"[\w.'’-]*[\"'”]?){0,4})\s?:"
     + r"|كتب\s[^\n]*@\S*:"
 )

@@ -260,6 +260,7 @@ def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
     "Am 08/26/2026 um 10:00 schrieb <john@example.com>:",
     "Op 08/26/2026 om 10:00 schreef john@example.com:",
     "Am 08/26/2026 um 10:00 Uhr schrieb Hans von Berg <\nhans@example.com>:",
+    "Am 08/26/2026 um 10:00 schrieb John Smith\n<john@example.com>:",
     "On 08/26/2026 at 10:00\u202fAM John Smith wrote:",
     "On 08/26/2026 10:00 AM, John Smith wrote:\r",
     "ср, 08/26/2026 в 10:00, John Smith <john@example.com>:\r",
