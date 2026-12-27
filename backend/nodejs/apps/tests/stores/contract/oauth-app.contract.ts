@@ -437,6 +437,9 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
         allowedScopes: ['a', 'b'],
         clientSecretEncrypted: app.clientSecretEncrypted,
       });
+      const account = fx.newId();
+      await repo.updateOwned(org, me, app._id, { tokenIdentityUserId: account });
+      expect((await repo.findLiveAllowedScopes(app.clientId))?.tokenIdentityUserId).to.equal(account);
       await repo.updateOwned(org, me, app._id, { isDeleted: true });
       expect(await repo.findLiveAllowedScopes(app.clientId)).to.equal(null);
     });

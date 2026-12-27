@@ -226,12 +226,15 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
     allowedScopes: string[];
     knowledgeLimit?: KnowledgeLimit;
     clientSecretEncrypted: string;
+    tokenIdentityUserId?: string;
   } | null> {
     const app = await OAuthApp.findOne({
       clientId: { $eq: clientId },
       isDeleted: false,
     })
-      .select('allowedScopes knowledgeLimit clientSecretEncrypted')
+      .select(
+        'allowedScopes knowledgeLimit clientSecretEncrypted tokenIdentityUserId',
+      )
       .lean()
       .exec();
     return app
@@ -240,6 +243,9 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
           clientSecretEncrypted: app.clientSecretEncrypted,
           ...(app.knowledgeLimit !== undefined && {
             knowledgeLimit: app.knowledgeLimit,
+          }),
+          ...(app.tokenIdentityUserId && {
+            tokenIdentityUserId: String(app.tokenIdentityUserId),
           }),
         }
       : null;
