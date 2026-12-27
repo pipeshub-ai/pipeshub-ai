@@ -1249,7 +1249,8 @@
         "personal": "Questa risposta è nascosta perché è stata generata con l'accesso della persona che ha chiesto, che tu non hai.",
         "agent": "Questa risposta è nascosta perché ha usato un agente che non puoi usare.",
         "deleted": "Questa risposta è nascosta perché una fonte che ha usato è stata eliminata.",
-        "stopped": "La persona che ha chiesto ha interrotto questa risposta."
+        "stopped": "La persona che ha chiesto ha interrotto questa risposta.",
+        "sourcesNotKnown": "Solo la persona che ha chiesto può vedere questa risposta, perché le sue fonti non sono note."
       },
       "unconfirmed": "Non è stato possibile verificare il tuo accesso alle fonti usate da questa risposta, quindi per ora è nascosta. Riprova tra un momento.",
       "askAgain": "Chiedi di nuovo"
@@ -5004,7 +5005,7 @@
           "removingTooltip": "Questa istanza è in fase di eliminazione."
         },
         "limited": "Limitato",
-        "limitedTooltip": "L'accesso a questo connettore è limitato. Solo le persone ammesse dal limite possono vederlo o aprirne i contenuti. Come amministratore, lo vedi qui per poterlo gestire."
+        "limitedTooltip": "L'accesso a questo connettore è limitato. Solo le persone ammesse dal limite possono vederlo, e possono aprire solo ciò che potevano già aprire. Come amministratore, lo vedi qui per poterlo gestire."
       },
       "localFsDesktop": {
         "offlineToast": "Apri l'app desktop di PipesHub sul computer a cui appartiene questa cartella per sincronizzare.",
@@ -7404,7 +7405,7 @@
       "subtitle": "Installa la chiave di licenza Business per questa installazione e vedi cosa copre.",
       "loadFailed": "Impossibile caricare lo stato della licenza.",
       "upgradeGrace": "Questa installazione copia gli accessi dalle sue origini, il che richiede una chiave di licenza. La sincronizzazione dei permessi resta attiva fino al {{date}}. Per mantenerla attiva, installa una chiave che includa la sincronizzazione dei permessi e sia ancora valida in quella data.",
-      "permissionSyncOff": "La sincronizzazione dei permessi è disattivata. I connettori aziendali che copiano gli accessi dalla loro origine sono limitati alla persona che li ha creati. Non è stato eliminato nulla: installa una chiave che includa la sincronizzazione dei permessi e l'accesso di ogni connettore tornerà dopo che una sincronizzazione completa avrà letto tutta l'origine.",
+      "permissionSyncOff": "La sincronizzazione dei permessi è disattivata. I connettori aziendali che copiano gli accessi dalla loro origine sono limitati alla persona che li ha creati, che può aprire solo ciò che poteva già aprire. Se un connettore di questo tipo è stato aggiunto senza chiave, nessuno può aprirne il contenuto. Non è stato eliminato nulla: installa una chiave che includa la sincronizzazione dei permessi e l'accesso di ogni connettore tornerà dopo che una sincronizzazione completa avrà letto tutta l'origine.",
       "statusTitle": "Stato",
       "status": {
         "active": "Attiva",
@@ -7456,7 +7457,7 @@
         "fileRead": "Impossibile leggere il file. Riprova oppure incolla la chiave."
       },
       "startsOn": "Questa chiave inizia il {{date}}.",
-      "keyLacksPermissionSync": "Questa chiave non include la sincronizzazione dei permessi. I connettori aziendali che copiano gli accessi dalla loro origine sono limitati alla persona che li ha creati. Non è stato eliminato nulla: installa una chiave che includa la sincronizzazione dei permessi e l'accesso di ogni connettore tornerà dopo che una sincronizzazione completa avrà letto tutta l'origine.",
+      "keyLacksPermissionSync": "Questa chiave non include la sincronizzazione dei permessi. I connettori aziendali che copiano gli accessi dalla loro origine sono limitati alla persona che li ha creati, che può aprire solo ciò che poteva già aprire. Se un connettore di questo tipo è stato aggiunto senza chiave, nessuno può aprirne il contenuto. Non è stato eliminato nulla: installa una chiave che includa la sincronizzazione dei permessi e l'accesso di ogni connettore tornerà dopo che una sincronizzazione completa avrà letto tutta l'origine.",
       "needMoreTime": "Ti serve più tempo? Scrivi a <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Prova gratuita di Business per 14 giorni",
@@ -12317,9 +12318,9 @@
     "grace_other": "I connettori aziendali che copiano gli accessi dalle loro fonti richiedono una chiave di licenza. Senza, tra {{count}} giorni, il {{date}}, saranno limitati alle persone che li hanno creati. Non viene eliminato nulla.",
     "grace_many": "I connettori aziendali che copiano gli accessi dalle loro fonti richiedono una chiave di licenza. Senza, tra {{count}} giorni, il {{date}}, saranno limitati alle persone che li hanno creati. Non viene eliminato nulla.",
     "installKey": "Installa una chiave di licenza",
-    "limited_one": "{{count}} connettore aziendale è limitato alla persona che l'ha creato, perché nessuna chiave di licenza consente la sincronizzazione delle autorizzazioni. Non è stato eliminato nulla.",
-    "limited_other": "{{count}} connettori aziendali sono limitati alle persone che li hanno creati, perché nessuna chiave di licenza consente la sincronizzazione delle autorizzazioni. Non è stato eliminato nulla.",
-    "limited_many": "{{count}} connettori aziendali sono limitati alle persone che li hanno creati, perché nessuna chiave di licenza consente la sincronizzazione delle autorizzazioni. Non è stato eliminato nulla.",
+    "limited_one": "{{count}} connettore aziendale è limitato, perché nessuna chiave di licenza consente la sincronizzazione delle autorizzazioni. La persona che l'ha creato può aprire solo ciò che poteva già aprire. Se è stato aggiunto senza chiave, nessuno può aprirne il contenuto. Non è stato eliminato nulla.",
+    "limited_other": "{{count}} connettori aziendali sono limitati, perché nessuna chiave di licenza consente la sincronizzazione delle autorizzazioni. Le persone che li hanno creati possono aprire solo ciò che potevano già aprire. Se un connettore di questo tipo è stato aggiunto senza chiave, nessuno può aprirne il contenuto. Non è stato eliminato nulla.",
+    "limited_many": "{{count}} connettori aziendali sono limitati, perché nessuna chiave di licenza consente la sincronizzazione delle autorizzazioni. Le persone che li hanno creati possono aprire solo ciò che potevano già aprire. Se un connettore di questo tipo è stato aggiunto senza chiave, nessuno può aprirne il contenuto. Non è stato eliminato nulla.",
     "restoring": {
       "admin_one": "Ripristino degli accessi: {{count}} connettore sta eseguendo la sincronizzazione completa che ne ripristina gli accessi.",
       "admin_other": "Ripristino degli accessi: {{count}} connettori stanno eseguendo le sincronizzazioni complete che ne ripristinano gli accessi.",
@@ -12337,7 +12338,7 @@
       "affectedTooltipKeyLater": "La tua chiave di licenza inizia il {{start}}, dopo la fine del periodo di tolleranza dell'aggiornamento il {{date}}. Nel frattempo, solo la persona che ha creato questo connettore può vederne il contenuto. Non viene eliminato nulla. I creatori mantengono solo ciò che potevano già aprire.",
       "affectedTooltipKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Dal {{date}}, alla fine del periodo di tolleranza dell'aggiornamento, solo la persona che ha creato questo connettore potrà vederne il contenuto. Non viene eliminato nulla. I creatori mantengono solo ciò che potevano già aprire.",
       "limited": "Limitato",
-      "limitedTooltip": "Nessuna chiave di licenza consente la sincronizzazione delle autorizzazioni, quindi solo la persona che ha creato questo connettore può vederne il contenuto. Installa una chiave per ripristinare gli accessi. Non è stato eliminato nulla. I creatori mantengono solo ciò che potevano già aprire.",
+      "limitedTooltip": "Nessuna chiave di licenza consente la sincronizzazione delle autorizzazioni, quindi l'accesso a questo connettore è limitato. La persona che l'ha creato può aprire solo ciò che poteva già aprire. Se è stato aggiunto senza chiave, nessuno può aprirne il contenuto. Non è stato eliminato nulla. Installa una chiave che includa la sincronizzazione delle autorizzazioni.",
       "restoring": "Ripristino degli accessi",
       "restoringTooltip": "Una chiave di licenza è presente. Gli accessi tornano al termine della sincronizzazione completa di questo connettore."
     },

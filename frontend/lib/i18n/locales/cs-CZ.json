@@ -1266,7 +1266,8 @@
         "personal": "Tato odpověď je skrytá, protože vznikla s přístupem osoby, která se ptala, a ten vy nemáte.",
         "agent": "Tato odpověď je skrytá, protože použila agenta, kterého nemůžete používat.",
         "deleted": "Tato odpověď je skrytá, protože zdroj, který použila, byl smazán.",
-        "stopped": "Osoba, která se ptala, tuto odpověď zastavila."
+        "stopped": "Osoba, která se ptala, tuto odpověď zastavila.",
+        "sourcesNotKnown": "Tuto odpověď vidí jen osoba, která se ptala, protože její zdroje nejsou známé."
       },
       "unconfirmed": "Nepodařilo se ověřit váš přístup ke zdrojům, které tato odpověď použila, proto je zatím skrytá. Zkuste to za chvíli znovu.",
       "askAgain": "Zeptat se znovu"
@@ -5069,7 +5070,7 @@
           "removingTooltip": "Tato instance se maže."
         },
         "limited": "Omezeno",
-        "limitedTooltip": "Přístup k tomuto konektoru je omezen. Vidět ho nebo otevřít jeho obsah mohou jen lidé, které jeho omezení povoluje. Jako správce ho vidíte zde, abyste ho mohli spravovat."
+        "limitedTooltip": "Přístup k tomuto konektoru je omezen. Vidět ho mohou jen lidé, které jeho omezení povoluje, a otevřít mohou jen to, co už mohli otevřít. Jako správce ho vidíte zde, abyste ho mohli spravovat."
       },
       "localFsDesktop": {
         "offlineToast": "Pro synchronizaci otevřete desktopovou aplikaci PipesHub na počítači, který tuto složku vlastní.",
@@ -7491,7 +7492,7 @@
       "subtitle": "Nainstalujte licenční klíč Business pro tuto instalaci a podívejte se, co pokrývá.",
       "loadFailed": "Stav licence se nepodařilo načíst.",
       "upgradeGrace": "Tato instalace přebírá přístupová práva ze svých zdrojů, k čemuž je potřeba licenční klíč. Synchronizace oprávnění zůstane zapnutá do {{date}}. Aby zůstala zapnutá i potom, nainstalujte klíč se synchronizací oprávnění, který bude v tu chvíli stále platit.",
-      "permissionSyncOff": "Synchronizace oprávnění je vypnutá. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
+      "permissionSyncOff": "Synchronizace oprávnění je vypnutá. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila a která může otevřít jen to, co už mohla otevřít. Pokud byl takový konektor přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
       "statusTitle": "Stav",
       "status": {
         "active": "Aktivní",
@@ -7543,7 +7544,7 @@
         "fileRead": "Soubor se nepodařilo přečíst. Zkuste to znovu, nebo klíč vložte."
       },
       "startsOn": "Tento klíč začíná platit {{date}}.",
-      "keyLacksPermissionSync": "Tento klíč nezahrnuje synchronizaci oprávnění. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
+      "keyLacksPermissionSync": "Tento klíč nezahrnuje synchronizaci oprávnění. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila a která může otevřít jen to, co už mohla otevřít. Pokud byl takový konektor přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
       "needMoreTime": "Potřebujete více času? Napište na <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Bezplatná 14denní zkušební verze Business",
@@ -12525,10 +12526,10 @@
     "grace_many": "Celofiremní konektory, které přebírají přístupová práva ze svých zdrojů, potřebují licenční klíč. Bez něj budou za {{count}} dne, {{date}}, omezené na osoby, které je vytvořily. Nic se nesmaže.",
     "grace_other": "Celofiremní konektory, které přebírají přístupová práva ze svých zdrojů, potřebují licenční klíč. Bez něj budou za {{count}} dní, {{date}}, omezené na osoby, které je vytvořily. Nic se nesmaže.",
     "installKey": "Nainstalovat licenční klíč",
-    "limited_one": "{{count}} celofiremní konektor je omezený na osobu, která ho vytvořila, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Nic nebylo smazáno.",
-    "limited_few": "{{count}} celofiremní konektory jsou omezené na osoby, které je vytvořily, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Nic nebylo smazáno.",
-    "limited_many": "{{count}} celofiremního konektoru je omezeno na osoby, které je vytvořily, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Nic nebylo smazáno.",
-    "limited_other": "{{count}} celofiremních konektorů je omezeno na osoby, které je vytvořily, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Nic nebylo smazáno.",
+    "limited_one": "{{count}} celofiremní konektor je omezený, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Osoba, která ho vytvořila, může otevřít jen to, co už mohla otevřít. Pokud byl přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno.",
+    "limited_few": "{{count}} celofiremní konektory jsou omezené, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Osoby, které je vytvořily, mohou otevřít jen to, co už mohly otevřít. Pokud byl takový konektor přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno.",
+    "limited_many": "{{count}} celofiremního konektoru je omezeno, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Osoby, které je vytvořily, mohou otevřít jen to, co už mohly otevřít. Pokud byl takový konektor přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno.",
+    "limited_other": "{{count}} celofiremních konektorů je omezeno, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Osoby, které je vytvořily, mohou otevřít jen to, co už mohly otevřít. Pokud byl takový konektor přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno.",
     "restoring": {
       "admin_one": "Obnovuje se přístup: {{count}} konektor provádí úplnou synchronizaci, která vrátí jeho přístup.",
       "admin_few": "Obnovuje se přístup: {{count}} konektory provádějí úplné synchronizace, které vrátí jejich přístup.",
@@ -12547,7 +12548,7 @@
       "affectedTooltipKeyLater": "Váš licenční klíč začíná platit {{start}}, až po konci ochranné lhůty po upgradu {{date}}. Mezi těmito daty uvidí obsah tohoto konektoru jen osoba, která ho vytvořila. Nic se nesmaže. Tvůrcům zůstane jen to, co už mohli otevřít.",
       "affectedTooltipKeyWithoutSync": "Váš licenční klíč začíná platit {{start}}, ale nezahrnuje přebírání přístupových práv ze zdrojů. Od {{date}}, kdy končí ochranná lhůta po upgradu, uvidí obsah tohoto konektoru jen osoba, která ho vytvořila. Nic se nesmaže. Tvůrcům zůstane jen to, co už mohli otevřít.",
       "limited": "Omezený",
-      "limitedTooltip": "Žádný licenční klíč nepovoluje synchronizaci oprávnění, takže obsah tohoto konektoru vidí jen osoba, která ho vytvořila. Přístup obnovíte instalací klíče. Nic nebylo smazáno. Tvůrcům zůstane jen to, co už mohli otevřít.",
+      "limitedTooltip": "Žádný licenční klíč nepovoluje synchronizaci oprávnění, takže přístup k tomuto konektoru je omezený. Osoba, která ho vytvořila, může otevřít jen to, co už mohla otevřít. Pokud byl přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno. Nainstalujte klíč se synchronizací oprávnění.",
       "restoring": "Obnovuje se přístup",
       "restoringTooltip": "Licenční klíč je nainstalovaný. Přístup se vrátí, jakmile skončí úplná synchronizace tohoto konektoru."
     },
