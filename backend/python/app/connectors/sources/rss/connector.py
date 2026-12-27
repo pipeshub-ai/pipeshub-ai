@@ -541,7 +541,7 @@ class RSSConnector(BaseConnector):
                 message=message,
             )
         except Exception as e:
-            self.logger.warning(f"⚠️ Could not send the unread-articles notification: {e}")
+            self.logger.warning(f"Could not send the unread-articles notification: {e}")
             return
         self._unread_told.update({key: now for key, _ in named})
 
