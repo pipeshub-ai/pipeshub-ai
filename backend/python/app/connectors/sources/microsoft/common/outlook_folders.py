@@ -31,7 +31,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
 from app.connectors.core.registry.filters import SyncFilterKey
-from app.connectors.core.sync.run_context import note_unread_parts
+from app.connectors.core.sync.run_context import note_unread_parts, unread_parts
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.connectors.sources.microsoft.common.outlook_constants import (
     OutlookDefaults,
@@ -549,13 +549,16 @@ class OutlookFolderInventoryMixin:
         refused = len(getattr(self, "_refused_mailboxes", ()))  # only the personal connector has them
         if self._changes_to_retry:
             counts.append(f"mail changes to retry {self._changes_to_retry}")
-        if refused and not counts and not self._full_sync_incomplete:
+        if not counts and (unread := unread_parts()):
+            counts.append(f"parts not read {unread}")  # on its own: the counts above can name the same parts
+        in_part = bool(counts) or self._full_sync_incomplete
+        if refused and not in_part:
             # A refusal does not make the run partial: it is stored as succeeded, and a retry would not help.
             self.logger.info("%s sync completed, except for shared mailboxes Microsoft refused: %d", name, refused)
             return
         if refused:
             counts.append(f"shared mailboxes refused {refused}")
-        if counts or self._full_sync_incomplete:
+        if in_part:
             self.logger.info("%s sync finished in part: %s", name, ", ".join(counts) or "not everything could be read")
         else:
             self.logger.info("%s sync completed successfully", name)

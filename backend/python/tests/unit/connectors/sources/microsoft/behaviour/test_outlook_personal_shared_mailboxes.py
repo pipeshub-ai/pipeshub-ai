@@ -29,6 +29,7 @@ from test_outlook_sync_behaviour import (
 from app.connectors.core.sync.run_context import (
     SyncRunStats,
     bind_run_stats,
+    reset_run_stats,
     unread_parts,
 )
 from app.connectors.sources.microsoft.common.outlook_folders import notify_sync_outcome
@@ -360,6 +361,23 @@ class TestOutlookPersonalSharedMailboxes:
         assert unread_parts() == 1
         assert {"h1", "v1"} <= set(self.db.records) and "help-vip" in self.db.record_groups
         assert personal._folder_listing_complete is False
+
+    async def test_a_run_that_left_subfolders_unread_does_not_call_itself_completed(self, personal, personal_api, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        serve_me_delta(personal_api, {None: page([], delta_link=me_delta_url("D1"))})
+        self.serve_inbox_with_vip(personal_api)
+        personal_api.on("GET", f"{HELP_FOLDERS}/{HELP_INBOX}/childFolders", graph_error(403, "ErrorAccessDenied"))
+        personal_api.on("GET", "/v1.0/users/closed@contoso.com/mailFolders", graph_error(403, "ErrorAccessDenied"))
+        personal_api.on("GET", "/v1.0/users/closed@contoso.com/mailFolders/inbox", graph_error(403, "ErrorAccessDenied"))
+        pick_shared_mailboxes(personal, HELP, "closed@contoso.com")
+
+        token = bind_run_stats(SyncRunStats())
+        await personal.run_sync()
+        reset_run_stats(token)
+
+        assert behaviour.end_lines(caplog) == [
+            "Outlook Personal sync finished in part: parts not read 1, shared mailboxes refused 1",
+        ]
 
     async def test_a_full_sync_keeps_the_stored_subfolders_the_user_may_not_list(self, personal, personal_api) -> None:
         serve_me_delta(personal_api, {
