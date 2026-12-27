@@ -33,6 +33,9 @@ TABLES = ("kg.records", "kg.links", "kg.node_keys", "kg.scope_classes", "kg.proj
 _LEAVES = ("SELECT n.tableoid FROM (SELECT n.tableoid FROM graph.nodes n WHERE n.org_id = q.org_id LIMIT 1) n "
            "UNION ALL SELECT e.tableoid FROM (SELECT e.tableoid FROM graph.edges e WHERE e.org_id = q.org_id LIMIT 1) e")
 _LEAVES_ASKED = f"SELECT l.tableoid::regclass::text, max(q.requested_at) FROM kg.analyze_requests q CROSS JOIN LATERAL ({_LEAVES}) l GROUP BY 1 ORDER BY 1"
+_CLOSE_COVERED = ("DELETE FROM kg.analyze_requests q WHERE q.requested_at <= "
+                  "(SELECT min(coalesce(greatest(s.last_analyze, s.last_autoanalyze), '-infinity')) FROM pg_stat_all_tables s "
+                  f"WHERE s.relid = ANY(%s::regclass[]) OR s.relid IN ({_LEAVES}))")
 _LEAF = re.compile(r"graph\.(nodes|edges)_\w+")
 # shortcut: 10 minutes between two ANALYZEs of one table is a guess (an ANALYZE of kg.records samples 30,000 rows, about a second at a million rows); measure under a
 # burst of first loads before changing it. PG_KG_ANALYZE_EVERY_S overrides it (the tests set 0).
@@ -51,11 +54,7 @@ def every_s() -> int:
 
 def close_covered(jobs: psycopg.Connection) -> int:
     """Delete every request that every table has statistics newer than. Returns how many it deleted."""
-    return jobs.execute(
-        "DELETE FROM kg.analyze_requests q WHERE q.requested_at <= "
-        "(SELECT min(coalesce(greatest(s.last_analyze, s.last_autoanalyze), '-infinity')) FROM pg_stat_all_tables s "
-        f"WHERE s.relid = ANY(%s::regclass[]) OR s.relid IN ({_LEAVES}))",
-        (list(TABLES),)).rowcount
+    return jobs.execute(_CLOSE_COVERED, (list(TABLES),)).rowcount
 
 
 def due(jobs: psycopg.Connection) -> list[str]:
