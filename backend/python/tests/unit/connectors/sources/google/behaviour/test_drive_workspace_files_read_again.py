@@ -21,6 +21,7 @@ from app.connectors.sources.google.drive.team.connector import (
     FILES_READ_AGAIN_ASKED_EVERY_MS,
     FILES_READ_AGAIN_SYNC_POINT_KEY,
 )
+from app.models.entities import User
 from tests.support.log_capture import assert_text_free, logged_line
 
 
@@ -182,6 +183,8 @@ async def _asked_for_with_a_drive_unread(ws: Workspace, *names: str) -> None:  #
     w.add_drive("sd-2", "Other", {ALICE: "organizer"})
     w.add_item("unread", "unread.txt", parent="sd-2", drive_id="sd-2")
     for name in names:
+        if name in w.files:
+            continue
         if name.startswith("there"):
             w.add_item(name, f"{name}.txt", parent="sd-1", drive_id="sd-1")
         else:
@@ -251,7 +254,7 @@ async def test_an_item_nobody_answers_for_stays_and_is_asked_about_in_every_run(
     assert name not in ws.records.records and ws.records.full_syncs_owed == 1
 
 
-@pytest.mark.parametrize("stopped_by", ["the number", "the rate limit"])
+@pytest.mark.parametrize("stopped_by", ["the number", "the questions", "the rate limit"])
 async def test_the_next_full_sync_goes_on_where_the_asking_stopped(
     ws: Workspace, monkeypatch: pytest.MonkeyPatch, stopped_by: str,  # noqa: F811
 ) -> None:
@@ -262,6 +265,8 @@ async def test_the_next_full_sync_goes_on_where_the_asking_stopped(
     first: set[str] = set()
     if stopped_by == "the number":
         monkeypatch.setattr(drive_connector, "UNSEEN_ASKED_A_RUN", 1)
+    elif stopped_by == "the questions":  # each file takes two: one more than the limit
+        monkeypatch.setattr(drive_connector, "UNSEEN_QUESTIONS_A_RUN", 1)
     else:
 
         def past_the_first(request: ApiRequest) -> bool:
@@ -271,12 +276,112 @@ async def test_the_next_full_sync_goes_on_where_the_asking_stopped(
 
         ws.http.fail("GET", r"/drive/v3/files/bobs-gone-\d", 429, "rateLimitExceeded", when=past_the_first)
     left = [3]
-    for _ in range(4):  # Bob's own folder, in no listing either, takes one turn of the number
+    for _ in range(3):
         await _full_sync(ws)
         left.append(len(gone & set(ws.records.records)))
-        assert left[-2] - left[-1] <= 1 and not _done(ws)
         first.clear()
-    assert left[-1] == 0 and "bobs" in ws.records.records
+    assert left == [3, 2, 1, 0] and "bobs" in ws.records.records and not _done(ws)
+
+
+async def test_a_file_google_limits_every_time_does_not_hold_the_others(ws: Workspace) -> None:  # noqa: F811
+    gone = {"bobs-gone-1", "bobs-gone-2"}
+    await _asked_for_with_a_drive_unread(ws, "bobs", "bobs-limited", *gone)
+    for name in (*gone, "bobs-limited"):
+        ws.world.delete(name)
+    ws.http.fail("GET", "/drive/v3/files/bobs-limited", 429, "rateLimitExceeded")
+    for _ in range(2):
+        await _full_sync(ws)
+    assert not gone & set(ws.records.records) and "bobs-limited" in ws.records.records
+
+
+STAFF = [f"staff{i}@example.com" for i in range(12)]
+COMPANY = {"type": "domain", "role": "reader", "domain": "example.com", "id": "p-company", "allowFileDiscovery": True}
+TEAM = {"type": "group", "role": "reader", "emailAddress": "team@example.com", "id": "p-team"}
+WIDE = pytest.mark.parametrize("wide", [COMPANY, TEAM], ids=["company", "group"])
+
+
+async def _bobs_file_open_to_all(ws: Workspace, wide: dict, *more: dict) -> None:  # noqa: F811
+    """Twelve more people; Bob's ``wide`` is open to them all and to Alice by name, and is asked about next."""
+    for email in STAFF:
+        ws.world.add_user(email)
+    ws.records.active_users += [User(id=f"u-{e}", email=e, is_active=True) for e in STAFF]
+    ws.world.add_group(TEAM["emailAddress"], STAFF)
+    ws.world.add_item("wide", "wide.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE), wide, *more])
+    await _asked_for_with_a_drive_unread(ws, "there", "bobs", "wide")
+    ws.http.requests.clear()
+
+
+def _who_was_asked(ws: Workspace) -> list[str]:  # noqa: F811
+    return [r.identity for r in ws.http.calls("GET", "/drive/v3/files/wide")]
+
+
+@WIDE
+@pytest.mark.parametrize("refused", [None, "insufficientFilePermissions", "domainPolicy"])
+async def test_a_deleted_file_open_to_many_goes_though_drive_refuses_one_of_them(
+    ws: Workspace, wide: dict, refused: str | None,  # noqa: F811
+) -> None:
+    """A 403 whose reason does not say whether the file is there leaves a group's file undecided, as in the feed."""
+    await _bobs_file_open_to_all(ws, wide)
+    ws.world.delete("wide")
+    if refused:
+        ws.http.fail("GET", "/drive/v3/files/wide", 403, refused, when=lambda r: r.identity == STAFF[0])
+    await _full_sync(ws)
+    if refused == "domainPolicy" and wide is TEAM:
+        assert "wide" in ws.records.records
+        ws.http.clear_faults()
+        await ws.sync()
+        assert "wide" not in ws.records.records
+        return
+    assert "wide" not in ws.records.records
+    asked = _who_was_asked(ws)
+    assert len(asked) == len(set(asked)) == (2 + 3 if wide is COMPANY else 2 + len(STAFF)), "three speak for a company"
+
+
+def _asks_first(connector: object, email: str) -> object:
+    whose = connector._whose_listing_lacks
+
+    async def first(record: object) -> tuple | None:
+        return await whose(record) and next((u, None) for u in connector.synced_users if u.email == email)
+
+    return first
+
+
+@WIDE
+async def test_a_file_still_open_but_in_no_listing_keeps_its_wide_share(ws: Workspace, wide: dict) -> None:  # noqa: F811
+    await _bobs_file_open_to_all(ws, wide)
+    before = ws.grants("wide")
+    hidden = ws.world._listed_to
+    ws.world._listed_to = lambda file_id, email: file_id != "wide" and hidden(file_id, email)
+    await _full_sync(ws)
+    assert ws.grants("wide") == before and len(before) == 3
+    assert sorted(_who_was_asked(ws)) == [ALICE, BOB], "only those named on it"
+
+
+@pytest.mark.parametrize("first", [ALICE, STAFF[0]], ids=["asked first", "asked after one who opens it"])
+@pytest.mark.parametrize("answer", ["not found", "a passing error"])
+async def test_only_those_whose_listing_lacks_a_file_others_open_lose_their_own_grant(
+    ws: Workspace, answer: str, first: str,  # noqa: F811
+) -> None:
+    await _bobs_file_open_to_all(ws, TEAM)
+    ws.world.unshare("wide", ALICE)
+    before = ws.grants("wide")
+    (await ws.connector_())._whose_listing_lacks = _asks_first(await ws.connector_(), first)
+    if answer == "a passing error":
+        ws.http.fail("GET", "/drive/v3/files/wide", 500, "backendError", when=lambda r: r.identity == ALICE)
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError",
+                 when=lambda r: r.identity not in (ALICE, STAFF[0]) and not r.query.get("driveId"))
+    hidden = ws.world._listed_to
+    ws.world._listed_to = lambda file_id, email: file_id != "wide" and hidden(file_id, email)
+    await _full_sync(ws)
+    assert before - ws.grants("wide") == ({(ALICE, "USER", "READ")} if answer == "not found" else set())
+
+
+async def test_a_persons_my_drive_itself_costs_no_question(ws: Workspace) -> None:  # noqa: F811
+    await _asked_for_with_a_drive_unread(ws, "there", "bobs")
+    assert "root-bob" in ws.records.records
+    ws.http.requests.clear()
+    await _full_sync(ws)
+    assert "root-bob" in ws.records.records and not _asked_about(ws, "root-bob")
 
 
 async def test_a_full_sync_the_connector_does_not_owe_asks_about_nothing(ws: Workspace) -> None:  # noqa: F811

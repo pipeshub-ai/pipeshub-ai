@@ -257,9 +257,10 @@ UNREAD_PERMISSION_IDS_SYNC_POINT_KEY = "unread_permission_ids"
 FILES_READ_AGAIN_SYNC_POINT_KEY = "files_read_again"
 # The full sync for it is asked for at most once in this time: one that never ends complete must not run again and again.
 FILES_READ_AGAIN_ASKED_EVERY_MS = 24 * 60 * 60 * 1000
-# How many stored items no listing had that full sync asks about when it left part of Drive unread; the next one goes on
-# after the last of them.
+# When that full sync left part of Drive unread: how many stored items no listing had it asks about, and after how many
+# questions to Drive it starts on no other. The next one goes on after the last of them.
 UNSEEN_ASKED_A_RUN = 1000
+UNSEEN_QUESTIONS_A_RUN = 5000
 # On a user's checkpoint: read the files shared with them again before the token moves on (a drive's limits changed).
 RESEED_SHARED_WITH_ME = "reseed_shared_with_me"
 # On a checkpoint: items its listing failed to read, read again by id on later runs until each one succeeds, so a
@@ -657,6 +658,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._drives_listed_by: dict[str, tuple[AppUser, GoogleDriveDataSource]] = {}
         # Record id -> what asking its holders said this run (`_still_open_by_asking`).
         self._asked_files: dict[str, bool | None] = {}
+        # files.get calls that asked whether someone can still open an item (`_settle_unseen_where_all_was_read`).
+        self._questions_asked = 0
         # A rate limit ended this run's asking about files no listing shows.
         self._asking_ended = False
         # Shared drives whose unseen items were checked this run after a relist (`_check_unseen_after_relist`).
@@ -957,68 +960,87 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         only as a stored item no listing has. The stale-record cleanup settles those, but not in a run that left part
         of Drive unread. Then each unseen item of a shared drive, or of a person, whose listing did end is settled
         here as a removal their feed reports is: whoever may open it is asked. What nobody can answer stays, and is
-        checked again in every run. UNSEEN_ASKED_A_RUN of them a run, or fewer when Google limits the rate: the next
-        full sync, which is owed, goes on from there. It never stops the run."""
+        checked again in every run. It never stops the run. A run asks about UNSEEN_ASKED_A_RUN items, and starts on
+        no other after UNSEEN_QUESTIONS_A_RUN questions or when Google limits the rate: the next full sync, which is
+        owed, goes on after the last one."""
         try:
             mark = await self.user_sync_point.read_sync_point(FILES_READ_AGAIN_SYNC_POINT_KEY) or {}
-            asked, last = 0, mark.get("unseenAskedTo")
+            asked, last, self._questions_asked = 0, mark.get("unseenAskedTo"), 0
             async for page in self._stored_pages_from_anywhere(last):
                 for record in page:
-                    file_id = record.external_record_id
-                    if (
-                        file_id not in self._sync_ledger.seen and file_id not in self._sync_ledger.failed_ids
-                        and (reader := await self._whose_listing_lacks(record)) is not None
-                    ):
-                        if asked >= UNSEEN_ASKED_A_RUN or not await self._settle_unseen(record, *reader):
+                    if (reader := await self._whose_listing_lacks(record)) is not None:
+                        ended = asked >= UNSEEN_ASKED_A_RUN or self._questions_asked >= UNSEEN_QUESTIONS_A_RUN
+                        if not ended:
+                            asked, last = asked + 1, record.id
+                        if ended or not await self._settle_unseen(record, *reader):
                             await self.user_sync_point.update_sync_point(
                                 FILES_READ_AGAIN_SYNC_POINT_KEY, {"keepOnFullSync": True, "unseenAskedTo": last}
                             )
-                            self.logger.warning(f"{asked} unseen items were checked; the next full sync goes on from there")
+                            self.logger.warning(f"{asked} unseen items were asked about; the next full sync goes on from there")
                             return
-                        asked += 1
                     last = record.id
         except Exception as e:
             self.logger.warning(f"The unseen items could not be checked ({type(e).__name__}); the next full sync does")
 
-    async def _whose_listing_lacks(self, record: Record) -> tuple[AppUser | None, GoogleDriveDataSource | None] | None:
-        """Someone whose listing this run ended and should have had this unseen item: the one who listed its shared
-        drive, or (nobody named) a person it is open to. None when there is none, and nothing is known about it."""
+    async def _whose_listing_lacks(self, record: Record) -> tuple[AppUser, GoogleDriveDataSource | None] | None:
+        """For an item this run did not see, someone whose listing it ended and should have had it: the one who listed
+        its shared drive, or a person it is open to. None when there is nobody: nothing is known about it then. Nor is a
+        person's My Drive itself missing: no listing names it."""
+        file_id = record.external_record_id
+        if file_id in self._sync_ledger.seen or file_id in self._sync_ledger.failed_ids or file_id in self._my_drive_root_ids:
+            return None
         if record.external_record_group_id in self._synced_drive_ids:
             return self._drives_listed_by.get(record.external_record_group_id)
         holders = await self.data_entities_processor.get_users_with_permission_to_node(
             record.id, CollectionNames.RECORDS.value, raise_on_error=True
         )
         listed = self._my_drives_listed.intersection((h.email or "").lower() for h in holders)
-        return (None, None) if listed else None
+        return next(((u, None) for u in self.synced_users if (u.email or "").lower() in listed), None)
 
-    async def _settle_unseen(
-        self, record: Record, user: AppUser | None, source: GoogleDriveDataSource | None
-    ) -> bool:
-        """Settle an unseen item by asking whoever may open it. False when Google limits the rate: it is not asked."""
-        drive_id = record.external_record_group_id if user else ""
+    async def _settle_unseen(self, record: Record, user: AppUser, source: GoogleDriveDataSource | None) -> bool:
+        """Settle an unseen item with ``user``, whose listing lacks it, and whoever else may open it. False when Google
+        limits the rate: it stays, and is asked about when its turn comes again."""
+        drive_id = record.external_record_group_id if record.external_record_group_id in self._synced_drive_ids else ""
         try:
-            if user:
-                settled = await self._apply_shared_drive_removal(
+            if drive_id:
+                undecided = await self._apply_shared_drive_removal(
                     record.external_record_id, user, drive_id, source, ask_audience=True
-                )
-                undecided = settled is _Settled.UNDECIDED
+                ) is _Settled.UNDECIDED
             else:
-                still_open = await self._still_open_by_asking(record)
-                undecided = still_open is None
-                if still_open is False:
-                    # No cascade: each item below it is settled on its own.
-                    await self.data_entities_processor.on_records_deleted_cascade(
-                        [record.id], self.connector_id, cascade_children=False, include_trashed_roots=True
-                    )
+                undecided = await self._settle_unseen_of_a_person(record, user) is _Settled.UNDECIDED
         except Exception as e:
             self.logger.warning(f"Whether an unseen item is still there is not known ({type(e).__name__})")
-            self._asking_ended = self._asking_ended or _is_rate_limited(e)
+            if _is_rate_limited(e):
+                return False
             undecided = True
-        if undecided and not self._asking_ended:
+        if undecided:
             await self._park_undecided_removal(
-                self._undecided_key(user, drive_id) if user else UNDECIDED_KEPT_KEY, f"{record.external_record_id}:{drive_id}"
+                self._undecided_key(user, drive_id) if drive_id else UNDECIDED_KEPT_KEY,
+                f"{record.external_record_id}:{drive_id}",
             )
-        return not self._asking_ended
+        return True
+
+    async def _settle_unseen_of_a_person(self, record: Record, user: AppUser) -> _Settled:
+        """``user`` is asked first. Unless they open it, the others are, as for a removal their feed reports. While
+        someone opens it, only the people whose own listing lacks it are settled as their feed would."""
+        sources = self._holder_sources
+        state = await self._file_state_for(record, user, sources)
+        if state == "refused":
+            return _Settled.UNDECIDED
+        if state != "open" and not await self._another_synced_user_can_open(
+            record, user, sources, unknown_is_undecided=True
+        ):
+            # No cascade: each item below it is settled on its own.
+            await self.data_entities_processor.on_records_deleted_cascade(
+                [record.id], self.connector_id, cascade_children=False, include_trashed_roots=True
+            )
+            return _Settled.REMOVED
+        persons, _ = await self.data_entities_processor.get_roles_on_record(record.id)
+        named = {e.lower() for e in persons} & self._my_drives_listed
+        for other in [u for u in self.synced_users if u is user or (u.email or "").lower() in named]:
+            if (state if other is user else await self._file_state_for(record, other, sources)) == "not_found":
+                await self._drop_reporters_grant(record, other, sources, None)
+        return _Settled.KEPT
 
     full_sync_deletes_unseen = True
 
@@ -3796,6 +3818,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if source is None:
                     source = await self._build_user_drive_data_source(candidate)
                     sources[candidate.email] = source
+                self._questions_asked += 1
                 try:
                     metadata = await source.files_get(
                         fileId=item.external_record_id, supportsAllDrives=True, fields="id, trashed, driveId"
@@ -4157,6 +4180,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self, record: Record, user: AppUser, sources: dict[str, GoogleDriveDataSource]
     ) -> str | None:
         """`_audience_member_can_open` with the trash told apart: "open", "trashed", "not_found", or None."""
+        self._questions_asked += 1
         try:
             source = sources.get(user.email) or await self._build_user_drive_data_source(user)
             sources[user.email] = source
@@ -4182,6 +4206,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
     ) -> str:
         """"open", "trashed", "not_found", or "refused" (a known permission refusal) for this user; any other failure
         raises."""
+        self._questions_asked += 1
         source = sources.get(user.email)
         if source is None:
             source = await self._build_user_drive_data_source(user)
