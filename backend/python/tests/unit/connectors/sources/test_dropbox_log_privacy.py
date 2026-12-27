@@ -47,6 +47,8 @@ def _sink(call: ast.Call) -> tuple[str, list[ast.expr]] | None:
         return "log_unexpected", list(call.args[1:2])
     if name == "skipped" and "_health" in owner:
         return "skipped", list(call.args)
+    if name == "_owe_file":
+        return "skipped", list(call.args[1:])
     if name == "append" and owner.endswith("relisted"):
         return "relisted", list(call.args)
     if name == "cut":
@@ -183,6 +185,8 @@ def test_nothing_dropbox_prints_carries_an_errors_text_or_an_email(path: Path) -
         ("self._health.skipped('group list', response.error)", ["handed response.error"]),
         ("self._health.skipped('group list', f'{response.error}')", ["response.error"]),
         ("self._health.skipped('group list', f'failed {error_kind(response.error)}')", []),
+        ("self._owe_file(record, file_id, response.error)", ["handed response.error"]),
+        ("self._owe_file(record, file_id, error_kind(response.error))", []),
         ("raise RuntimeError(f'could not read: {response.error}')", ["response.error"]),
         ("self.logger.warning(f'failed: {response.error if response else \"none\"}')", ["response.error"]),
         ("detail = response.error or 'unknown'\n        self.logger.error('failed: %s', detail)", ["text of detail"]),

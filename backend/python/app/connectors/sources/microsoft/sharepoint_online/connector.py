@@ -1334,9 +1334,18 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             updated_at=site.last_modified_date_time
         )
 
+    @staticmethod
+    def _site_host(site: Site) -> str:
+        """The host a site is on, from its web address or, when Graph left that out, its id (``host,guid,guid``).
+        Empty when neither tells: such a site is not known to be a shared one, so it is not synced as one."""
+        address = urllib.parse.urlparse(getattr(site, 'web_url', None) or '').hostname
+        host, has_parts, _ = str(getattr(site, 'id', None) or '').partition(',')
+        return address or (host if has_parts else '')
+
     def _is_personal_site(self, site: Site) -> bool:
-        hostname = urllib.parse.urlparse(getattr(site, 'web_url', None) or '').hostname
-        return bool(hostname and re.fullmatch(r"[a-zA-Z0-9-]+-my\.sharepoint\.com", hostname))
+        return getattr(site, 'is_personal_site', None) is True or bool(
+            re.fullmatch(r"[a-zA-Z0-9-]+-my\.sharepoint\.com", self._site_host(site))
+        )
 
     @staticmethod
     def _is_embedded_container(site: Site) -> bool:
@@ -1382,7 +1391,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
     async def _read_chosen_sites(self, chosen: list[str], sites: dict[str, Site]) -> bool:
         """Read each chosen site into ``sites``; whether every one gave an answer. One Graph answers 404 for is gone
-        (``_gone_site_ids``) and is deleted this run. One it answers 403 for lost the app's grant: it may still be
+        (``_gone_site_ids``) and is deleted this run, as is a person's OneDrive. One it answers 403 for lost the app's grant: it may still be
         there, so it stays stored and loses its access this run (``_withdrawn_site_ids``). Any other failure (throttling, a server error, a timeout) leaves the discovery
         incomplete and the site in ``_unread_site_ids``, kept only inside the freshness bound."""
         complete = True
@@ -1403,7 +1412,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                                         include_error_text=False,
                                         connector_id=self.connector_id, site_id=site_id)
                 site = None
-            if site is not None and getattr(site, 'id', None):
+            read = site is not None and getattr(site, 'id', None)
+            if read and self.filters.get('exclude_onedrive_sites') and self._is_personal_site(site):
+                # Chosen when Graph listed it without its address: never synced, and what was stored of it is deleted.
+                self._gone_site_ids.add(site_id)
+            elif read and self._site_host(site):
                 sites[site.id] = site
                 self._cache_site(site)
             else:
@@ -1432,6 +1445,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     if self.filters.get('exclude_onedrive_sites') and self._is_personal_site(site):
                         continue
                     if self._is_embedded_container(site):
+                        continue
+                    if not self._site_host(site):
+                        # The listing counts as incomplete, so a stored site it names this way is not removed.
+                        self.logger.warning(f"Graph listed site {site.id} without its address; not syncing it this run")
+                        complete = False
                         continue
                     if site.id not in sites:
                         sites[site.id] = site
@@ -1502,6 +1520,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         classed. Any other one is read: a 404 removes it; one that reads is synced; one that cannot be read goes in
         ``_unread_site_ids``, kept only inside the freshness bound. While the discovery is incomplete such a site is
         not read, and counts as unread. On a full sync, which forgets the remembered sites, the stored ones stand in.
+        A person's OneDrive, which joined when Graph once listed it without its address, is removed too, and a site whose
+        host cannot be told is not synced.
         """
         complete = getattr(self, '_discovery_complete', False)
         tracker = ContainerTracker(self.drive_delta_sync_point, SITES_SYNC_POINT_KEY)
@@ -1530,15 +1550,17 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 self._unread_site_ids.add(site_id)
                 continue
             gone, site = await self._graph_probe(lambda s=site_id: self.client.sites.by_site_id(s).get())
-            if gone:
-                self.logger.debug(f"🗑️ Site {site_id} is gone at the source; removing it")
+            read = site is not None and getattr(site, 'id', None) == site_id
+            personal = read and self.filters.get('exclude_onedrive_sites') and self._is_personal_site(site)
+            if gone or personal:
+                self.logger.debug(f"🗑️ Site {site_id} is {'gone at the source' if gone else 'a OneDrive site'}; removing it")
                 # Its delta tokens go too: a 404 can pass, and what was deleted then comes back only in a full listing.
                 await self._forget_site(site_id)
                 if not await self._delete_stored_group(site_id):
                     keep.add(site_id)  # remembered, so the next run asks Graph and deletes again
                 continue
             keep.add(site_id)
-            if site is not None and getattr(site, 'id', None) == site_id:
+            if read and self._site_host(site):
                 self._cache_site(site)
                 self._discovered_site_ids.add(site_id)
                 if included:

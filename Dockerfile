@@ -218,6 +218,17 @@ COPY --link --from=docling-models /out/opt /opt
 
 # Copy Playwright browser binaries
 COPY --chown=1000:1000 --from=python-deps /root/.cache/ms-playwright /root/.cache/ms-playwright
+# The system libraries the browser links against (libatk, libnss3, ...): the copy above brings only its own files. The
+# list is the installed Playwright's, for this Debian release. The build fails when a library is still missing: at run
+# time the web connector would only fall back to plain HTTP and store pages built by scripts nearly empty.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -e; \
+    python -m playwright install-deps chromium; \
+    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*; \
+    browsers=$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f \( -name chrome-headless-shell -o -name headless_shell -o -name chrome \)); \
+    test -n "$browsers" || { echo "no Chromium under $PLAYWRIGHT_BROWSERS_PATH" >&2; exit 1; }; \
+    missing=$(ldd $browsers | grep 'not found' || true); \
+    test -z "$missing" || { echo "Chromium cannot start, libraries missing: $missing" >&2; exit 1; }
 
 # Copy Node.js backend (already pruned)
 COPY --from=nodejs-backend /app/backend/dist ./backend/dist

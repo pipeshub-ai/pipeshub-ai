@@ -24,6 +24,7 @@ from app.exceptions.indexing_exceptions import AISettingsUnavailableError, Docum
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 from app.services.docling.client import DoclingParseError
 from app.models.entities import RecordType
+from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
 from app.services.messaging.config import IndexingEvent, PipelineEvent, PipelineEventData
 import logging
 
@@ -4094,7 +4095,7 @@ class TestProjectCodeBlocksToGraph:
         base = {
             "record_id": "rec-1", "org_id": "org-1", "record_group_id": "repo-1",
             "connector_id": "conn-1", "record_name": "a.py", "file_path": "src/a.py",
-            "language": "python", "block_containers": MagicMock(),
+            "language": "python", "block_containers": MagicMock(blocks=[MagicMock()], block_groups=[]),
         }
         base.update(overrides)
         return base
@@ -4106,6 +4107,17 @@ class TestProjectCodeBlocksToGraph:
                    AsyncMock(side_effect=RuntimeError("graph down"))):
             assert await proc.project_code_blocks_to_graph(**self._kwargs()) is None
         assert logger.error.called
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("given", [{"block_containers": plain_text_to_blocks("x = 1")}, {"block_containers": None, "content": b"x = 1"}])
+    async def test_a_file_its_code_reader_gave_up_on_leaves_no_symbols(self, given: dict) -> None:
+        proc, _, _, _ = _make_processor()
+        proc._drop_code_blocks = AsyncMock()
+        proc.parsers = {"code": MagicMock(parse_to_blocks_off_loop=AsyncMock(return_value=None))}
+        with patch("app.events.processor.write_code_file_blocks_to_graph", AsyncMock()) as write:
+            await proc.project_code_blocks_to_graph(**self._kwargs(**given))
+        write.assert_not_awaited()
+        proc._drop_code_blocks.assert_awaited_once_with("rec-1")
 
     @pytest.mark.asyncio
     async def test_a_failed_write_raises_when_asked(self) -> None:

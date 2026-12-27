@@ -258,6 +258,7 @@ async def run_worker(
             ),
             broker_type=get_message_broker_type(),
             consumer_type=ConsumerType.SIMPLE,
+            dedupe=False,  # a wake-up is a stateless hint: no inbox row for it, an unsigned one least of all
         )
     log = HarnessLog.named(WORKER_LOGGER, workerId=worker_id, role="dispatched")
     # Before the first claim: a SIGTERM from then on drains (RU-1), however long the broker takes to join.

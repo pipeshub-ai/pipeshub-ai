@@ -16,7 +16,7 @@ info:
     ## Behaviour common to every route
     App-level middleware runs before any router, so the following applies to every operation below, before authentication, unless an exception is named.
 
-    **Markup filter.** A query value, or any string in a JSON or form-encoded body, that looks like markup is refused with `400 HTTP_BAD_REQUEST`. The message names where the value was, for example `HTML tags, scripts, and XSS content are not allowed in the field "name".` or `... in the query parameter "search".` (a field name that is not a plain identifier path reads `the request`), and says what counted: text in angle brackets such as `<id>` counts as an HTML tag, an encoded script tag counts, or script content such as `onclick=`, `javascript:` or `data:text/html` counts. A string over 100,000 characters is refused as too long instead: `The value of the field "name" is too long: it has more than 100,000 characters, the most a value may have. Please shorten it and try again.` It looks for an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), and any string longer than 100,000 characters. A string the filter lets through is rewritten before the route sees it: the filter trims surrounding whitespace, drops a lone `<` together with everything after it (`a < b` arrives as `a`), and escapes `>` as `&gt;`. POST and PUT under `/agents/`, `/conversations/`, `/connectors` and `/api-toolsets`, and POST, PUT and PATCH under `/skills`, skip the filter. So does the question of a search: the `query` string of a JSON body sent to `POST /search` or `POST /retrieve` is neither checked nor rewritten, unless it is longer than 100,000 characters. Nor is the `search` of `GET /agents`, which is only compared with names, descriptions and tags. On `POST /mcp`, the same holds for the free-text argument of a chat or search tool call, for the source-text fields of the code tools (`pipeshub_code_search`'s `pattern` and `path`, `pipeshub_code_semantic_search`'s `query`, `pipeshub_code_read`'s `qualified_name` and `file_path`, `pipeshub_code_outline`'s `file_path`), and for each `citations[].quote` of a `pipeshub_show_citations` call, which is text copied from a record (a Slack message's `<!here>` included).
+    **Markup filter.** A query value, or any string in a JSON or form-encoded body, that looks like markup is refused with `400 HTTP_BAD_REQUEST`. The message names where the value was, for example `HTML tags, scripts, and XSS content are not allowed in the field "name".` or `... in the query parameter "search".` (a field name that is not a plain identifier path reads `the request`), and says what counted: text in angle brackets such as `<id>` counts as an HTML tag, an encoded script tag counts, or script content such as `onclick=`, `javascript:` or `data:text/html` counts. A string over 100,000 characters is refused as too long instead: `The value of the field "name" is too long: it has more than 100,000 characters, the most a value may have. Please shorten it and try again.` It looks for an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), and any string longer than 100,000 characters. A string the filter lets through is rewritten before the route sees it: the filter trims surrounding whitespace, drops a lone `<` together with everything after it (`a < b` arrives as `a`), and escapes `>` as `&gt;`, except in the name of a team, collection, folder or file, or a search for one, that holds no `<`: that `>` is kept. POST and PUT under `/agents/`, `/conversations/`, `/connectors` and `/api-toolsets`, and POST, PUT and PATCH under `/skills`, skip the filter. So does the question of a search: the `query` string of a JSON body sent to `POST /search` or `POST /retrieve` is neither checked nor rewritten, unless it is longer than 100,000 characters. Nor is the `search` of `GET /agents`, which is only compared with names, descriptions and tags. On `POST /mcp`, the same holds for the free-text argument of a chat or search tool call, for the source-text fields of the code tools (`pipeshub_code_search`'s `pattern` and `path`, `pipeshub_code_semantic_search`'s `query`, `pipeshub_code_read`'s `qualified_name` and `file_path`, `pipeshub_code_outline`'s `file_path`), and for each `citations[].quote` of a `pipeshub_show_citations` call, which is text copied from a record (a Slack message's `<!here>` included).
 
     **Body parsers.** `application/json` bodies (up to 10 MB, 5 MB on `/mcp`) and `application/x-www-form-urlencoded` bodies (up to 100 KB and 1000 fields) are parsed for every method. A JSON body that does not parse or whose top level is not an object or an array (a bare string, number, `true`, `false` or `null`), or a body shorter or longer than its `Content-Length`, is answered `400 HTTP_BAD_REQUEST` (`The request body is not valid JSON.`, `The request body does not match its Content-Length.`), a body past these limits `413 HTTP_PAYLOAD_TOO_LARGE`, and an unsupported content encoding or character set `415 HTTP_UNSUPPORTED_MEDIA_TYPE`; a JSON body over 5 MB on `/mcp` gets its `413` as a JSON-RPC error (see `POST /mcp`). Form values arrive as text and the request validators do not convert them, so a number, a boolean or a free-form object sent form-encoded is refused (`400 VALIDATION_ERROR`) or read as a string. A list sent form-encoded is read as a list only when its key repeats, so a single value or an empty list cannot be sent. The form media type is therefore listed only on operations whose body is a flat object of text fields: every value a string (string enums included), with no lists or nested objects.
 
@@ -32243,7 +32243,7 @@ components:
           type: object
           description: |
             State of each service. A service is `healthy` when its own `/health` endpoint answers
-            `200` with `status: healthy` within 3 seconds. The connector service is also `healthy`
+            `200` with `status: healthy` within 8 seconds. The connector service is also `healthy`
             when it answers `200` with `status: degraded`: an optional part is down or syncs are
             resuming, and it still serves. `unknown` is reported for every service when the check
             itself fails.
@@ -43314,7 +43314,7 @@ paths:
         Addresses are trimmed and lower-cased before they are matched, so an existing account is
         found whatever the letter case. Every address must pass the handler's own check
         (`local@domain.tld`, see below); one failing address refuses the whole batch with `400`
-        `Invalid emails are found` before anything is created. An address at
+        `Invalid emails are found: number 2, 5 in the list` (their places, the first ten), before anything is created. An address at
         `service.pipeshub.internal` (reserved for service accounts) refuses the whole batch the same
         way, with `400` and a fixed sentence that names no address. Body fields other than `emails`,
         `groupIds` and `role` are dropped by the validator, not refused.
@@ -43374,7 +43374,7 @@ paths:
                     Array of email addresses to invite. The validator only checks for strings, so
                     the schema sets no `format` or length on the raw value. Surrounding whitespace
                     is trimmed first; the handler then refuses the whole request with `400`
-                    `Invalid emails are found` if any trimmed address is longer than 254
+                    `Invalid emails are found: number 2, 5 in the list` if any trimmed address is longer than 254
                     characters, has whitespace, `@`, `"`, `(`, `)`, `,`, `:`, `;`, `<`, `>`, `[`,
                     `]`, `\` or a backtick in its local part, or has a domain that is not
                     dot-separated labels of Unicode letters, digits and `-` ending in a label of
@@ -43432,7 +43432,7 @@ paths:
                     description: Addresses not added or restored because the license has no seat left
                   refusedReason:
                     type: string
-                    description: Present when `refused` is not empty, such as `Your license covers 10 users. Remove users or add seats to invite more.`
+                    description: Present when `refused` is not empty, such as `Your license covers 10 users. Remove users or add seats to invite more.` for an admin; a member is told to ask one
                   notRestored:
                     type: array
                     items: { type: string }
@@ -43455,7 +43455,7 @@ paths:
 
             - Missing or empty `emails`, more than 1000 of them, a non-string item, a `role` other than
               `admin`/`member`, or a `groupIds` that is not an array of group IDs (`VALIDATION_ERROR`)
-            - An address that fails the handler's check (`Invalid emails are found`)
+            - An address that fails the handler's check (`Invalid emails are found: number 2, 5 in the list`)
             - An address reserved for service accounts (`Addresses reserved for service accounts cannot be invited.`)
             - Organization is an individual account (`accountTypeCheck`)
             - Inviting as admin would exceed the organization limit of 5 admins
@@ -46970,7 +46970,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [upgradeGrace, syncEnding, permissionSync, notForProduction, connectors, seatLimit]
+                required: [upgradeGrace, syncEnding, ended, permissionSync, notForProduction, connectors, seatLimit]
                 properties:
                   seatLimit:
                     description: |
@@ -47022,6 +47022,17 @@ paths:
                       keyEnded:
                         type: boolean
                         description: Whether the key's end has passed, so only its grace keeps permission sync on.
+                  ended:
+                    type: object
+                    nullable: true
+                    description: |
+                      Set when the last key and its grace have ended and none has replaced it, so the paid features are
+                      off. Null during the upgrade grace.
+                    properties:
+                      keyDate:
+                        type: string
+                        format: date-time
+                        description: When the key ended.
                   permissionSync:
                     type: boolean
                   notForProduction:
@@ -47692,7 +47703,9 @@ paths:
         on the card on file now, and the new key is installed. Fewer: they start at the next renewal, with no credit
         (`renewalSeats`), and the seats already paid for keep working until then; sending the current count takes a
         waiting decrease back. To add seats, send the count paid for now as `paidSeats`, so nobody is charged on an
-        out-of-date number.
+        out-of-date number. When the charge is not finished (the bank asks for a confirmation, or the card was
+        declined), the answer is only `paymentUrl`, Stripe's page to finish it on: nothing has changed until it is
+        paid there, and `GET /license/subscription` then brings the new key.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: changeLicenseSeats
@@ -47717,17 +47730,26 @@ paths:
                   minimum: 1
       responses:
         '200':
-          description: "More seats: paid for, and the new key is installed. Fewer: `subscription.renewalSeats` holds the count that starts at the next renewal; the seats and the key stay as they are until then."
+          description: "More seats: paid for, and the new key is installed; or, with only `paymentUrl`, still to be paid. Fewer: `subscription.renewalSeats` holds the count that starts at the next renewal; the seats and the key stay as they are until then."
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/LicenseInstallResult'
+                oneOf:
+                  - allOf:
+                      - $ref: '#/components/schemas/LicenseInstallResult'
+                      - type: object
+                        required: [subscription]
+                        properties:
+                          subscription:
+                            $ref: '#/components/schemas/LicenseSubscription'
                   - type: object
-                    required: [subscription]
+                    additionalProperties: false
+                    required: [paymentUrl]
                     properties:
-                      subscription:
-                        $ref: '#/components/schemas/LicenseSubscription'
+                      paymentUrl:
+                        type: string
+                        format: uri
+                        description: Stripe's page for the charge, for 23 hours or until the next seat change. Open it in a new tab.
         '400':
           description: "A malformed body; `reasonCode` `seats_in_use` (fewer seats than people already hold one); or the new key was refused (`code` `HTTP_LICENSE_<REASON>`)."
           content:
@@ -47737,7 +47759,7 @@ paths:
         '401':
           $ref: '#/components/responses/LicenseUnauthorized'
         '402':
-          description: "`reasonCode` `payment_failed`: the pro-rata charge was declined; nothing changed. Fix the card in the billing portal."
+          description: "`reasonCode` `payment_failed`: the pro-rata charge failed with no page to finish it on; nothing changed. Fix the card in the billing portal."
           content:
             application/json:
               schema:
@@ -74060,7 +74082,8 @@ paths:
                           type: string
                         reason:
                           type: string
-                          enum: [connected, not_found, opted_out, recently_sent, not_sent]
+                          enum: [connected, not_found, opted_out, recently_sent, outside_limit, not_sent]
+                          description: '`outside_limit`: the connector''s access limit keeps this person out of it.'
         '400':
           description: Invalid body
           content:
@@ -88970,7 +88993,7 @@ paths:
 
         **What comes back depends on the caller:**
 
-        - An admin gets each organization app's stored record in full, including `config`. The client secret is masked (`••••••••`) when the server sets `HIDE_SECRET_CONFIG=true`, unless the request passes `reveal=true`
+        - An admin gets each organization app's stored record in full, including `config`. The client secret is masked (`••••••••`) unless the server sets `HIDE_SECRET_CONFIG=false` or the request passes `reveal=true`
         - Any other caller gets only the credential-free fields
         - The caller's own apps (created for their personal connectors) are listed with `personal: true` and never with `config`
 
@@ -97827,11 +97850,11 @@ paths:
         and org admins may only deny. Org admins may decide without being a
         participant of the session; anyone else who is not a participant gets
         404. A retried request with the same idempotency key replays the first
-        decision.
+        decision. Only the person's own sign-in to the app may decide: OAuth
+        access tokens and personal access tokens are refused.
       operationId: decideChatHarnessInteraction
       security:
         - bearerAuth: []
-        - oauth2: [conversation:chat]
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
@@ -97906,7 +97929,7 @@ paths:
                   interaction: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: Invalid decision or idempotency key }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs, or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
+        '403': { description: "The call was not made with the person's own sign-in to the app (APP_SESSION_REQUIRED), or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "The interaction was never asked or is closed (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered for this call, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9), or `edits` were not offered for it (HTTP_AGENT_HARNESS_EDIT_NOT_OFFERED). A decision on another interaction of the run, or the run's own progress, never refuses this one (DECIDE409)" }
         '410': { description: "The run has ended and nobody decided this interaction (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -97922,11 +97945,11 @@ paths:
         approved call. The same people may decide as on the single decision route, checked for each
         interaction. An interaction someone already decided keeps that decision and is returned with
         `alreadyDecided: true`; the rest are decided. A retried request with the same idempotency key and
-        interactions replays the first.
+        interactions replays the first. Only the person's own sign-in to the app may decide: OAuth access
+        tokens and personal access tokens are refused.
       operationId: decideChatHarnessInteractions
       security:
         - bearerAuth: []
-        - oauth2: [conversation:chat]
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
@@ -97977,7 +98000,7 @@ paths:
                     items: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: "Invalid decision, idempotency key or interaction list" }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs, or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
+        '403': { description: "The call was not made with the person's own sign-in to the app (APP_SESSION_REQUIRED), or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "An interaction was never asked (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9); nothing is decided" }
         '410': { description: "The run has ended and an interaction was left undecided (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -99218,11 +99241,11 @@ paths:
         and org admins may only deny. Org admins may decide without being a
         participant of the session; anyone else who is not a participant gets
         404. A retried request with the same idempotency key replays the first
-        decision.
+        decision. Only the person's own sign-in to the app may decide: OAuth
+        access tokens and personal access tokens are refused.
       operationId: decideAgentHarnessInteraction
       security:
         - bearerAuth: []
-        - oauth2: [agent:execute]
       parameters:
         - { name: agentKey, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
@@ -99298,7 +99321,7 @@ paths:
                   interaction: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: Invalid decision or idempotency key }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs, or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
+        '403': { description: "The call was not made with the person's own sign-in to the app (APP_SESSION_REQUIRED), or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "The interaction was never asked or is closed (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered for this call, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9), or `edits` were not offered for it (HTTP_AGENT_HARNESS_EDIT_NOT_OFFERED). A decision on another interaction of the run, or the run's own progress, never refuses this one (DECIDE409)" }
         '410': { description: "The run has ended and nobody decided this interaction (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -99314,11 +99337,11 @@ paths:
         approved call. The same people may decide as on the single decision route, checked for each
         interaction. An interaction someone already decided keeps that decision and is returned with
         `alreadyDecided: true`; the rest are decided. A retried request with the same idempotency key and
-        interactions replays the first.
+        interactions replays the first. Only the person's own sign-in to the app may decide: OAuth access
+        tokens and personal access tokens are refused.
       operationId: decideAgentHarnessInteractions
       security:
         - bearerAuth: []
-        - oauth2: [agent:execute]
       parameters:
         - { name: agentKey, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
@@ -99370,7 +99393,7 @@ paths:
                     items: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: "Invalid decision, idempotency key or interaction list" }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs, or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
+        '403': { description: "The call was not made with the person's own sign-in to the app (APP_SESSION_REQUIRED), or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "An interaction was never asked (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9); nothing is decided" }
         '410': { description: "The run has ended and an interaction was left undecided (HTTP_AGENT_HARNESS_RUN_ENDED)" }

@@ -632,6 +632,7 @@
     "required": "Dieses Feld ist erforderlich",
     "invalidEmail": "Ungültige E-Mail-Adresse",
     "invalidUrl": "Ungültige URL",
+    "invalidSignInAddress": "Die Anmeldeadresse ist keine gültige Webadresse und wurde deshalb nicht geöffnet.",
     "name": "Name",
     "optional": "(optional)"
   },
@@ -935,6 +936,7 @@
       "notStarted": "Nicht gestartet",
       "queued": "In der Warteschlange",
       "waitingForParsingCapacity": "Warten auf Parsing-Kapazität. Die Indexierung wird automatisch fortgesetzt.",
+      "stoppedByAdmin": "Die Indexierung dieser Datei wurde von einem Administrator angehalten. Indexiere sie neu, um sie wieder zu starten; bei einer Datei aus einem Code-Repository muss das gesamte Repository neu indexiert werden.",
       "manualIndexing": "Manuelle Indizierung",
       "empty": "Leer",
       "paused": "Pausiert",
@@ -5474,6 +5476,7 @@
             "not_found": "Kein Mitglied mehr.",
             "opted_out": "Möchte keine Erinnerungen.",
             "recently_sent": "Am letzten Tag wurde bereits etwas gesendet.",
+            "outside_limit": "Die Zugriffsbeschränkung des Connectors schließt diese Person nicht ein.",
             "not_sent": "Konnte nicht gesendet werden. Versuchen Sie es später erneut."
           },
           "inviteWho": "{{name}} einladen",
@@ -7292,7 +7295,8 @@
         "grace": "In der Kulanzzeit",
         "expired": "Abgelaufen",
         "pending": "Beginnt später",
-        "none": "Kein Lizenzschlüssel"
+        "none": "Kein Lizenzschlüssel",
+        "overSeats": "Bezahlte Funktionen aus: zu viele Benutzer"
       },
       "type": {
         "trial": "Business-Testversion",
@@ -7380,9 +7384,13 @@
         "renewsOn": "Verlängert sich am {{date}}",
         "cancelledEndsOn": "Gekündigt, endet am {{date}}",
         "pastDue": "Die letzte Zahlung ist fehlgeschlagen. Aktualisieren Sie Ihre Karte unter Abonnement verwalten, um Ihre Lizenz zu behalten.",
+        "subscriptionEnded": "Dieses Abonnement ist beendet, daher wird Ihre Lizenz nicht verlängert. Der Schlüssel hier funktioniert bis {{date}} und danach noch während seiner Kulanzzeit, in der Sie auf dieser Seite erneut kaufen können.",
+        "subscriptionEndedBuy": "Dieses Abonnement ist beendet, daher wird Ihre Lizenz nicht verlängert. Um die kostenpflichtigen Funktionen weiter zu nutzen, kaufen Sie Business unten erneut.",
         "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch während seiner Kulanzzeit.",
         "changeSeats": "Plätze ändern",
         "seatsChanged": "Plätze geändert.",
+        "seatsUnpaid": "Die Zahlung für {{seats}} Benutzer ist nicht abgeschlossen, daher hat sich noch nichts geändert. Möglicherweise müssen Sie sie bei Ihrer Bank bestätigen, oder die Karte wurde abgelehnt. Schließen Sie sie auf der Seite von Stripe ab, wo Sie auch mit einer anderen Karte zahlen können, und kommen Sie dann hierher zurück.",
+        "finishPayment": "Zahlung abschließen",
         "seatsGoDown": "Ab {{date}} beträgt die Zahl der Benutzer {{seats}}. Bis dahin behalten Sie die bezahlten Plätze.",
         "seatsHint": "Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet. Weniger Benutzer: gilt ab der nächsten Verlängerung, ohne Gutschrift.",
         "confirmSeatsTitle": "Auf {{seats}} Benutzer ändern?",
@@ -8725,6 +8733,7 @@
     "serverErrorDescription": "Der Server konnte dies nicht abschließen. Versuchen Sie es gleich noch einmal. Wenn das weiter passiert, wenden Sie sich an Ihren Workspace-Admin.",
     "timedOutDescription": "Der Server hat zu lange nicht geantwortet. Versuchen Sie es erneut.",
     "somethingWentWrongDescription": "Das hat nicht funktioniert. Versuchen Sie es erneut. Wenn das weiter passiert, wenden Sie sich an Ihren Workspace-Admin.",
+    "somethingWentWrongAdminDescription": "Das hat nicht funktioniert. Versuchen Sie es erneut. Wenn das weiter passiert, prüfen Sie die Serverprotokolle.",
     "serverBusyDescription": "Warten Sie einen Moment und versuchen Sie es dann erneut.",
     "withReference": "{{message}} Referenz: {{requestId}}"
   },
@@ -12118,6 +12127,7 @@
     "graceKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie auf die Personen beschränkt, die sie erstellt haben, auch nach dem Start des Schlüssels. Es wird nichts gelöscht.",
     "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "openLicensePage": "Lizenzeinstellungen öffnen",
+    "ended": "Ihr Lizenzschlüssel ist am {{date}} abgelaufen, daher sind die kostenpflichtigen Funktionen abgeschaltet. Es wurde nichts gelöscht.",
     "seatsFull": "Alle {{seats}} Plätze Ihrer Lizenz sind belegt, eingeladene und deaktivierte Benutzer mitgezählt. Um weitere hinzuzufügen, buchen Sie Plätze hinzu oder entfernen Sie Benutzer.",
     "seatsOver": "Ihre Installation hat {{used}} Benutzer, eingeladene und deaktivierte mitgezählt; Ihre Lizenz deckt {{seats}} ab. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen werden am {{date}} abgeschaltet.",
     "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen (Deaktivieren gibt keinen Platz frei) oder mehr Benutzer lizenzieren.",

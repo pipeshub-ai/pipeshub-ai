@@ -1834,3 +1834,80 @@ class TestAnItemWhosePermissionsCannotBeRead:
         result = await connector._process_drive_item(_make_mock_drive_item("item-9", "new.docx"), "site-1", "drive-1", [])
 
         assert result.record is None
+
+
+GUIDS = "11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222"
+ONEDRIVE_ID, SHARED_ID = f"contoso-my.sharepoint.com,{GUIDS}", f"contoso.sharepoint.com,{GUIDS}"
+
+
+def _site(site_id: str, web_url: str | None = None) -> SimpleNamespace:
+    return SimpleNamespace(id=site_id, web_url=web_url, name="s", display_name="S", is_personal_site=None,
+                           created_date_time=None, last_modified_date_time=None)
+
+
+class TestOneDriveSitesNeverJoin:
+    """Graph can list a site without its address, which is what told a person's OneDrive from a shared site."""
+
+    @staticmethod
+    def _connector(listed: list[SimpleNamespace], deleted: bool = True) -> object:
+        connector = TestRemovedContainers._connector(_group_store(stored=object(), deleted=deleted))
+        connector.filters = {"exclude_onedrive_sites": True}
+        connector.enable_subsite_discovery = False
+        connector.site_cache = {}
+        connector.client = MagicMock()
+        connector._filtered_out_site_ids, connector._filtered_out_sites = set(), []
+        connector._pass_site_ids_filters = MagicMock(return_value=True)
+        connector._graph_read = AsyncMock(side_effect=[None, SimpleNamespace(value=listed, odata_next_link=None)])
+        return connector
+
+    async def test_one_listed_without_its_address_is_left_out_and_a_shared_one_is_not(self) -> None:
+        sites, complete = await self._connector([_site(ONEDRIVE_ID), _site(SHARED_ID)])._discover_sites()
+        assert ([site.id for site in sites], complete) == ([SHARED_ID], True)
+
+    @pytest.mark.parametrize(("chosen", "gone", "unread"), [
+        (ONEDRIVE_ID, {ONEDRIVE_ID}, set()), ("opaque-site-id", set(), {"opaque-site-id"}),
+    ], ids=["a OneDrive is removed", "kind unknown is kept"])
+    async def test_a_chosen_one_is_not_synced(self, chosen: str, gone: set[str], unread: set[str]) -> None:
+        connector = self._connector([])
+        connector._chosen_site_ids = MagicMock(return_value=[chosen, SHARED_ID])
+        connector.rate_limiter = AsyncMock()
+        answers = {chosen: _site(chosen), SHARED_ID: _site(SHARED_ID)}
+        connector.client.sites.by_site_id = lambda site_id: MagicMock(get=AsyncMock(return_value=answers[site_id]))
+
+        sites, complete = await connector._discover_sites()
+
+        assert ([site.id for site in sites], complete) == ([SHARED_ID], not unread)
+        assert (connector._gone_site_ids, connector._unread_site_ids) == (gone, unread)
+
+    async def test_one_whose_kind_cannot_be_told_is_not_synced_and_nothing_is_removed_for_it(self) -> None:
+        sites, complete = await self._connector([_site("opaque-site-id"), _site(SHARED_ID)])._discover_sites()
+        assert ([site.id for site in sites], complete) == ([SHARED_ID], False)
+
+    @pytest.mark.parametrize("answer", [
+        _site(ONEDRIVE_ID), _site(ONEDRIVE_ID, "https://contoso-my.sharepoint.com/personal/a"),
+    ], ids=["no address", "address"])
+    async def test_one_that_had_joined_is_removed(self, answer: SimpleNamespace) -> None:
+        connector = self._connector([])
+        connector._graph_probe = AsyncMock(return_value=(False, answer))
+        tracker = ContainerTracker(connector.drive_delta_sync_point, "sharepoint-known-sites")
+        await tracker.remember({ONEDRIVE_ID})
+
+        assert await connector._remove_deleted_sites() == []
+
+        connector.data_entities_processor.on_record_group_deleted.assert_awaited_once_with(ONEDRIVE_ID, "c1")
+        assert await tracker.known() == set()
+
+    @pytest.mark.parametrize(("known", "answer", "synced"), [
+        (SHARED_ID, None, False), ("opaque-site-id", _site("opaque-site-id"), False), (SHARED_ID, _site(SHARED_ID), True),
+    ], ids=["not read", "kind unknown", "shared, no address"])
+    async def test_a_site_not_known_to_be_a_onedrive_is_kept(self, known: str, answer: object, synced: bool) -> None:
+        connector = self._connector([])
+        connector._graph_probe = AsyncMock(return_value=(False, answer))
+        tracker = ContainerTracker(connector.drive_delta_sync_point, "sharepoint-known-sites")
+        await tracker.remember({known})
+
+        assert [site.id for site in await connector._remove_deleted_sites()] == ([known] if synced else [])
+
+        assert connector._unread_site_ids == (set() if synced else {known})
+        connector.data_entities_processor.on_record_group_deleted.assert_not_awaited()
+        assert await tracker.known() == {known}

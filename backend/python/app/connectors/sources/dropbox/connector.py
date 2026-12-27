@@ -1576,8 +1576,11 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             self._note_delete_outcome(outcome)
         self.logger.info(f"Completed sync loop for: {sync_log_name} | entries={entries_read}")
 
-    async def _write_updates(self, updates: List[RecordUpdate], sync_log_name: str) -> None:
+    async def _write_updates(self, updates: List[RecordUpdate], sync_log_name: str) -> set[str]:
         """Write a page's records in the order Dropbox listed them.
+
+        Returns the Dropbox ids of the records that were saved with their members: one the graph's schema refused is
+        left out without an error.
 
         Records whose own members were read (or are known to be none) are written with them, in one batch: a
         moved, renamed or edited record and a folder made in the same change land together, so a child never
@@ -1585,11 +1588,13 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         grants: it is written as a metadata or content update, which leaves them alone.
         """
         batch: list[tuple[FileRecord, list[Permission]]] = []
+        saved: set[str] = set()
 
         async def flush() -> None:
             if batch:
                 self.logger.debug(f"[{sync_log_name}] Processing batch of {len(batch)} records.")
-                await self.data_entities_processor.on_new_records(list(batch))
+                written = await self.data_entities_processor.on_new_records(list(batch))
+                saved.update(record.external_record_id for record in written or ())
                 batch.clear()
 
         for update in updates:
@@ -1604,9 +1609,13 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             else:
                 await self.data_entities_processor.on_record_metadata_update(update.record)
         await flush()
+        return saved
 
-    async def _handle_record_updates(self, record_update: RecordUpdate) -> None:
-        """Write one re-read record (after a sharing event, or a reindex that found it changed), or delete one."""
+    async def _handle_record_updates(self, record_update: RecordUpdate) -> bool:
+        """Write one re-read record (after a sharing event, or a reindex that found it changed), or delete one.
+
+        True when the record was saved with its members.
+        """
         if record_update.is_deleted:
             # The update carries Dropbox's id; records are deleted by their key.
             existing = await self.data_entities_processor.get_record_by_external_id(
@@ -1614,9 +1623,10 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             )
             if existing:
                 await self.data_entities_processor.on_record_deleted(record_id=existing.id)
-            return
-        await self._write_updates([record_update], "re-read")
+            return False
+        saved = await self._write_updates([record_update], "re-read")
         await self._repath_moved_folders()
+        return record_update.external_record_id in saved
 
     async def _repath_moved_folders(self) -> bool:
         """Rewrite the stored paths below each folder that moved; False when a walk stopped at its cap."""
@@ -1734,8 +1744,9 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
     full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
-        """A run that skipped part of Dropbox did not see everything, so a full sync must remove nothing."""
-        return FullSyncCoverage(complete=self._health.complete)
+        """A run that skipped part of Dropbox did not see everything, so a full sync must remove nothing. Files whose
+        members are still to be read again do not count: they are kept as stored (``_owe_file``)."""
+        return FullSyncCoverage(complete=self._health.source_read)
 
     async def run_sync(self) -> None:
         """Runs a sync from the Dropbox account root: each folder from its cursor, or in full after a full-sync request.
@@ -1760,7 +1771,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 self._health.skipped("the sync", error_kind(ex))
             raise
         finally:
-            self.last_sync_summary = {"skipped": len(self._health.problems), "relisted": len(self._health.relisted)}
+            self.last_sync_summary = {"skipped": len(self._health.problems) + len(self._health.owed_files), "relisted": len(self._health.relisted)}
             await SyncNotices(self).report(self._health, activity_log_missing=self._activity_log_missing)
         self._health.raise_if_incomplete()
 
@@ -1838,6 +1849,9 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 self.logger.debug("Initializing cursor for sharing events...")
                 activity_log_missing = await self._initialize_event_cursor(sharing_sync_key, EventCategory.sharing) \
                     or activity_log_missing
+                # A full sync starts without a cursor; the files still to be read again are kept through it.
+                if not await self._copies_no_source_access():
+                    await (await self._retry_owed_file_member_reads()).save()
             else:
                 self.logger.info("Running an INCREMENTAL sync for sharing events...")
                 await self._sync_sharing_changes_with_cursor(sharing_sync_key, sharing_sync_point.get('cursor'))
@@ -1845,7 +1859,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             # People outside the team that something is shared with reach the app only through this membership.
             if self._external_emails:
                 await self.data_entities_processor.on_external_app_users(sorted(self._external_emails), self.connector_id)
-            if self._health.complete:
+            # Judged by the stored grants, which a file still to be read again keeps.
+            if self._health.source_read:
                 await self.data_entities_processor.reap_external_app_users(self.connector_id)
         finally:
             # Deletes owed so far are kept even when this run stops part way.

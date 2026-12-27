@@ -28,8 +28,10 @@ def _drawn_images(markdown: str) -> set[str]:
     """The labels in *markdown* a reader sees as images: not a code sample's, in a table cell or a list as anywhere else."""
     from markdown_it import MarkdownIt  # noqa: PLC0415
 
+    from app.modules.parsers.markdown.inline_html import with_linear_inline_html
+
     drawn: set[str] = set()
-    for block in MarkdownIt("commonmark").enable("table").parse(markdown):
+    for block in with_linear_inline_html(MarkdownIt("commonmark").enable("table")).parse(markdown):
         for token in (block, *(block.children or ())):
             if token.type == "image":
                 drawn.add(token.content)
