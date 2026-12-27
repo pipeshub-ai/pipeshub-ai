@@ -214,18 +214,18 @@ class SyncStateMixin(PgBase):
 
     async def update_queued_duplicates_status(self, record_id: str, new_indexing_status: str, virtual_record_id: str | None = None,
                                               transaction: str | None = None, reason: str | None = None, *, entities_owed: bool = False,
-                                              promoted_ids: list[str] | None = None) -> int:
+                                              promoted_ids: list[str] | None = None, run_md5: str | None = None) -> int:
         """Give the QUEUED live records of the same org with the reference record's md5 (and size, when it has one) its new status. One statement
         writes the status, the vrid and ``copy_enrichment_fields`` (the owed markers and due times) of every promoted copy, so a copy never holds
         COMPLETED without the markers of the enrichment it still owes. The count updated; -1 on a failure; 0 when the reference record has no md5
-        or org. ``promoted_ids``, when given, gets the ids of the records updated."""
+        or org, or no longer holds the content of ``run_md5``. ``promoted_ids``, when given, gets the ids of the records updated."""
         org = current_org_id()
         try:
             ref = await self._one("/* pipeshub:graph.queued_duplicates_ref */ SELECT doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2"
                                   " AND coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb", org, record_id, transaction=transaction)
             if not ref or not ref.get("md5Checksum") or not ref.get(_ORG_FIELD):
                 return 0      # a record without a checksum has nothing waiting on it; one without an org matches no one (fails closed, as dedup does)
-            if not reference_still_stands(ref, new_indexing_status, virtual_record_id):
+            if not reference_still_stands(ref, new_indexing_status, virtual_record_id, run_md5):
                 return 0
             ids = await self._md5_candidates(ref["md5Checksum"], transaction)
             if ids is not None and not ids:

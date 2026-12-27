@@ -25,9 +25,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(180)]
 logger = logging.getLogger("waiting-copies")
 
 
-async def _neo4j_is_waited_on(provider: Neo4jProvider, _transaction: str) -> bool:
+async def _neo4j_is_waited_on(provider: Neo4jProvider, made: list[str], _transaction: str) -> bool:
+    """Whether a write of this test's records is blocked; other transactions of the server don't count."""
     rows = await provider.client.execute_query(
-        "SHOW TRANSACTIONS YIELD status WHERE status STARTS WITH 'Blocked' RETURN count(*) AS n")
+        "SHOW TRANSACTIONS YIELD status, parameters WHERE status STARTS WITH 'Blocked' "
+        "AND any(node IN coalesce(parameters.nodes, []) WHERE node.id IN $made) RETURN count(*) AS n",
+        parameters={"made": made})
     return rows[0]["n"] > 0
 
 
@@ -36,13 +39,13 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     try:
         if request.param == "neo4j":
             provider = await connect_neo4j(logger, monkeypatch)
-            is_waited_on = partial(_neo4j_is_waited_on, provider)
         else:
             provider = await connect_arango(logger, "waiting_copies_it")
-            is_waited_on = None
     except Exception as exc:
         backend_unavailable(request.param, exc)
-    world = contract.World(provider, is_waited_on)
+    world = contract.World(provider, None)
+    if request.param == "neo4j":
+        world.is_waited_on = partial(_neo4j_is_waited_on, provider, world.made)
     try:
         yield world
     finally:

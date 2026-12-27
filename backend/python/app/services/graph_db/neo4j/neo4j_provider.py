@@ -10529,6 +10529,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         *,
         entities_owed: bool = False,
         promoted_ids: list[str] | None = None,
+        run_md5: str | None = None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -10540,6 +10541,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             virtual_record_id (Optional[str]): Optional virtual record ID to set
             transaction (Optional[str]): Optional transaction ID
             promoted_ids (Optional[list[str]]): When given, the ids of the duplicates updated are appended to it
+            run_md5 (Optional[str]): The checksum of the content the status is about; a reference record that holds
+                other content by now updates nothing
 
         Returns:
             int: Number of records updated
@@ -10587,7 +10590,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 self.logger.debug(f"Record {record_id} missing orgId, skipping queued duplicate update")
                 return 0
 
-            if not reference_still_stands(ref_record, new_indexing_status, virtual_record_id):
+            if not reference_still_stands(ref_record, new_indexing_status, virtual_record_id, run_md5):
                 self.logger.debug(f"Record {record_id} is being indexed again, skipping queued duplicate update")
                 return 0
 

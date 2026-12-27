@@ -361,13 +361,15 @@ class SinkOrchestrator(Transformer):
         rewrite after enrichment) would store every row the limit exists to drop.
         """
         record = ctx.record
-        full_block_containers = record.block_containers
+        full_block_containers, saved_md5 = record.block_containers, record.md5_hash
         record.block_containers = self._stored_block_containers(record)
         stamp_run_checksum(record)
         try:
             await self.blob_storage.apply(ctx)
         finally:
-            record.block_containers = full_block_containers
+            # The checksum is for the stored copy only: the vector store compares the record's with the saved one to tell whether
+            # another run replaced this one, and then leaves missing points to that run.
+            record.block_containers, record.md5_hash = full_block_containers, saved_md5
 
     @staticmethod
     def _activity_labels(record: Record) -> tuple[str, str, str]:

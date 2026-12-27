@@ -658,7 +658,7 @@ def note_run_checksum(record_id: str | None, md5_checksum: str | None) -> None:
 
 
 def stamp_run_checksum(record: Record) -> None:
-    """Give the record this run stores the checksum of the bytes it indexed, when it hashed them.
+    """For the write of the stored copy: give the record this run stores the checksum of the bytes it indexed, when it hashed them.
 
     The record is read from the graph after the hashing, so a save made in between leaves newer content's checksum on it."""
     holder = _run_checksum.get()

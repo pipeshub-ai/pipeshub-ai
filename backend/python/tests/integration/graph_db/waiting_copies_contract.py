@@ -110,21 +110,28 @@ async def a_copy_being_replaced_while_the_write_waits_for_it_keeps_waiting(world
     finished = await world.record("same", ProgressStatus.COMPLETED, virtualRecordId="v1")
     promote = world.provider._promote_queued_copies
     promoting: list[asyncio.Task[int]] = []
+    met = False
 
     async def meanwhile(*args: object, **kwargs: object) -> int:
+        nonlocal met
         replacing = await world.provider.begin_transaction(read=[RECORDS], write=[RECORDS], explicit=True)
         try:
             assert await world.provider.update_node(waiting, RECORDS, {"md5Checksum": "new"}, transaction=replacing)
             promoting.append(asyncio.create_task(promote(*args, **kwargs)))
             await world.until_met(promoting[0], replacing)
+            met = True
         finally:
             await world.provider.commit_transaction(replacing)
+            if promoting:
+                await asyncio.wait(promoting)
         return await promoting[0]
 
     with patch.object(world.provider, "_promote_queued_copies", meanwhile):
-        # 0, or -1 where the store refuses a write that meets another one instead of letting it wait (ArangoDB)
-        assert await world.finish(finished, "v1") <= 0
+        promoted = await world.finish(finished, "v1")
 
+    assert met, "the write never met the replacement"      # asserted here: the provider answers -1 for whatever is raised inside it
+    # -1 where the store refuses a write that meets another one instead of letting it wait (ArangoDB)
+    assert promoted == 0 or (promoted == -1 and world.is_waited_on is None)
     stored = await world.stored(waiting)
     assert not is_searchable_record(stored)
     assert stored["md5Checksum"] == "new"
@@ -166,12 +173,28 @@ async def a_record_replaced_while_it_was_indexed_hands_over_only_the_content_it_
     assert is_searchable_record(await world.stored(of_the_old))
 
 
+async def a_failed_run_of_older_content_fails_no_copy_of_the_newer(world: World) -> None:
+    """The replacement is saved during the run, and the run then fails."""
+    waiting = await world.record("new", ProgressStatus.QUEUED)
+    record = await world.record("new", ProgressStatus.FAILED, virtualRecordId="v1")
+
+    with for_org(world.org, job="waiting-copies-test"):
+        def fail(run_md5: str) -> Awaitable[int]:
+            return world.provider.update_queued_duplicates_status(record, ProgressStatus.FAILED.value, "v1", run_md5=run_md5)
+
+        assert await fail("old") == 0
+        assert (await world.stored(waiting))["indexingStatus"] == ProgressStatus.QUEUED.value
+        assert await fail("new") == 1
+    assert (await world.stored(waiting))["indexingStatus"] == ProgressStatus.FAILED.value
+
+
 CASES = (
     a_waiting_copy_takes_the_result,
     a_copy_replaced_before_the_write_keeps_waiting,
     a_copy_being_replaced_while_the_write_waits_for_it_keeps_waiting,
     a_record_indexed_again_hands_over_no_older_result,
     a_record_replaced_while_it_was_indexed_hands_over_only_the_content_it_indexed,
+    a_failed_run_of_older_content_fails_no_copy_of_the_newer,
 )
 
 

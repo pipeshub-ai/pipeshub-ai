@@ -4945,6 +4945,7 @@ class TestPropagatePrimaryFailureToQueuedDuplicates:
             ProgressStatus.FAILED.value,
             "vr1",
             reason=user_errors.duplicate_failed(user_errors.FILE_TOO_LARGE),
+            run_md5=None,
         )
 
     @pytest.mark.asyncio
@@ -4960,7 +4961,26 @@ class TestPropagatePrimaryFailureToQueuedDuplicates:
             ProgressStatus.FAILED.value,
             "vr1",
             reason=user_errors.duplicate_failed(None),
+            run_md5=None,
         )
+
+    @pytest.mark.asyncio
+    async def test_the_failure_names_the_content_the_run_hashed(self) -> None:
+        """The record may have been replaced meanwhile; copies that wait for the newer content are not failed."""
+        from app.modules.indexing.connector_off_events import (
+            begin_run_revision,
+            note_run_checksum,
+        )
+
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.update_queued_duplicates_status = AsyncMock(return_value=0)
+        begin_run_revision({"_key": "r1"})
+        note_run_checksum("r1", "of-the-run")
+
+        await handler._propagate_primary_failure_to_queued_duplicates("r1", "vr1", None)
+
+        assert gp.update_queued_duplicates_status.await_args.kwargs["run_md5"] == "of-the-run"
 
     @pytest.mark.asyncio
     async def test_propagation_error_is_swallowed(self):

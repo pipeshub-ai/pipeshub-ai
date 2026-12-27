@@ -1687,6 +1687,12 @@ class TestRevisionStampFollowsTheSource:
             note_run_checksum("rec-001", hashed)
         ctx.record = convert_record_dict_to_record(doc)
 
+        written = []
+        orch.blob_storage.apply = AsyncMock(side_effect=lambda c: written.append(c.record.md5_hash))
+
         await orch.write_blob(ctx)
 
-        assert orch.blob_storage.apply.await_args.args[0].record.md5_hash == stored
+        assert written == [stored]
+        # What the record was read with stays: with another checksum than the saved one the vector store takes this run for replaced
+        # and doesn't write its missing points again.
+        assert ctx.record.md5_hash == "saved-meanwhile"
