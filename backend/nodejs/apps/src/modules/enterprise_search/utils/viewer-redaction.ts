@@ -4043,7 +4043,7 @@ export const withoutToolResults = <M extends ViewerMessage>(m: M): M => ({
 const HISTORY_CHECK_TIMEOUT_MS = 5000;
 
 /** Whose turn the page takes a row of `ownerId`'s chat for: who wrote or asked for it, else its sender, else the owner's. */
-const askerOnPage = (m: ViewerMessage, ownerId: string): string =>
+export const askerOnPage = (m: ViewerMessage, ownerId: string): string =>
   rowAuthorOf(m, messageActor(m, ownerId)) ?? ownerId;
 
 /**
