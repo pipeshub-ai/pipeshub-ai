@@ -31,7 +31,7 @@ cp -R "$src/." "$dest/"
 # The Go module's import path ends in its major version (…/v2, …/v3), so take it from the SDK:
 # a new major version must not leave these tests importing the old one.
 if [ "$lang" = go ]; then
-  module=$(sed -n 's/^module //p' "$sdk_dir/go.mod")
+  module=$(awk '$1 == "module" { gsub(/"/, "", $2); print $2; exit }' "$sdk_dir/go.mod")
   [ -n "$module" ] || { echo "no module line in $sdk_dir/go.mod" >&2; exit 2; }
   find "$dest" -name '*.go' -exec sed -i -E "s#\"github\.com/pipeshub-ai/pipeshub-sdk-go(/v[0-9]+)?([/\"])#\"$module\2#" {} +
 fi
