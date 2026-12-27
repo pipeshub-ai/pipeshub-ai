@@ -258,17 +258,19 @@ def _service_claims(store: Store, reader: str) -> dict[str, str]:
 async def records_access(store: Store, w: World, reader: str, limit: str) -> dict[str, Any]:
     """``POST /chat/records/access`` with provenance, as Node asks it for a shared chat's viewer: the real route
     function, store and access check. ``limit`` names one of ``LIMITS``."""
-    from unittest.mock import AsyncMock, MagicMock
+    from unittest.mock import AsyncMock, MagicMock, patch
 
-    from app.api.routes.chatbot import check_viewer_record_access
+    from app.api.routes import chatbot
 
     body: dict[str, Any] = {"recordIds": sorted(w.records), "include": ["provenance"]}
     if limit != "none":
         body["connectionLimit"] = _limit(store, limit)
     request = MagicMock()
     request.json = AsyncMock(return_value=json.loads(json.dumps(body)))
-    with store.scope(rp.ORG):
-        out = await check_viewer_record_access(request, store.provider, _service_claims(store, reader))
+    # Past half a second the route answers without provenance. These worlds check what it says, not how fast, so a busy host must not empty one answer.
+    unhurried = patch.multiple(chatbot, PROVENANCE_DEFAULT_SECONDS=60.0, RECORD_ACCESS_BUDGET_SECONDS=60.0)
+    with store.scope(rp.ORG), unhurried:
+        out = await chatbot.check_viewer_record_access(request, store.provider, _service_claims(store, reader))
     people = {rid: {**p, "author": _person(p.get("author")), "lastModifiedBy": _person(p.get("lastModifiedBy"))}
               for rid, p in (out.get("provenance") or {}).items()}
     return {"accessible": sorted(out.get("accessible") or []), "provenance": people}

@@ -189,8 +189,9 @@ def spy_qdrant(monkeypatch: pytest.MonkeyPatch, taken: list[bool]) -> None:
 
     original = QdrantUtils.search_request_to_qdrant
 
-    def spy(req: HybridSearchRequest, quantization: Any = None, *, acorn: bool = False) -> Any:  # noqa: ANN401
-        legs = original(req, quantization, acorn=acorn)
+    def spy(req: HybridSearchRequest, quantization: Any = None, *, acorn: bool = False,  # noqa: ANN401
+            scoped_idf: bool = False) -> Any:  # noqa: ANN401
+        legs = original(req, quantization, acorn=acorn, scoped_idf=scoped_idf)
         taken.extend(bool(leg.params and leg.params.exact and leg.params.quantization.ignore)
                      for leg in legs if leg.using == "dense")
         return legs

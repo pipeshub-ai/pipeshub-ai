@@ -470,6 +470,7 @@ services:
       - MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE=${MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE:-1000}
       - MAX_AUTH_REQUESTS_PER_MINUTE=${MAX_AUTH_REQUESTS_PER_MINUTE:-10}
       - ADDRESS_RATE_LIMIT_PER_MINUTE=${ADDRESS_RATE_LIMIT_PER_MINUTE:-60}
+      - INVITE_MAILS_PER_HOUR=${INVITE_MAILS_PER_HOUR:-}
       - TRUST_PROXY=${TRUST_PROXY:-}
 
       # Security
@@ -646,6 +647,7 @@ services:
       - INDEXING_TABLE_ROW_BATCH_SIZE=${INDEXING_TABLE_ROW_BATCH_SIZE:-50}
       - EXCEL_MAX_TABLE_ROWS_TO_INDEX=${EXCEL_MAX_TABLE_ROWS_TO_INDEX:-20000}
       - EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT=${EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT:-500}
+      - INDEX_MAX_REMOTE_IMAGES=${INDEX_MAX_REMOTE_IMAGES:-}
       # Largest file from a code repository that is read as code or as plain
       # text, in MB (default 5). Larger ones are marked "not supported" with
       # the reason; CSV, JSON and YAML files keep their own parsers' limits.

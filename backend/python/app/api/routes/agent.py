@@ -201,6 +201,7 @@ from app.services.featureflag.platform_settings import (
     is_agent_harness_on,
     response_language,
 )
+from app.services.graph_db.common.grant_locks import LOCK_COLLECTIONS
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
     AGENT_ENGINE_PROFILE_FIELD,
@@ -1539,7 +1540,7 @@ async def clone_agent_template(request: Request, template_id: str) -> JSONRespon
         cloned_template_id = None
         transaction_id = await graph_provider.begin_transaction(
             read=[CollectionNames.AGENT_TEMPLATES.value],
-            write=[CollectionNames.AGENT_TEMPLATES.value, CollectionNames.PERMISSION.value],
+            write=[CollectionNames.AGENT_TEMPLATES.value, CollectionNames.PERMISSION.value, *LOCK_COLLECTIONS],
         )
         try:
             cloned_template_id = await graph_provider.clone_agent_template(template_id, transaction=transaction_id)
@@ -3163,6 +3164,7 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
                 CollectionNames.AGENT_HAS_KNOWLEDGE.value,
                 CollectionNames.TOOLSET_HAS_TOOL.value,
                 CollectionNames.PERMISSION.value,
+                *LOCK_COLLECTIONS,
             ],
         )
 
@@ -3344,6 +3346,7 @@ async def _resolve_toolset_configs(
     """
     from app.agents.constants.toolset_constants import get_toolset_config_path
     from app.harness.credentials.tool_credentials import toolset_reference
+    from app.modules.agents.readiness import TOOLSET_SCOPE_PERSONAL, held_sign_in
 
     async def _fetch_toolset_config(toolset: dict) -> tuple[dict, Any]:
         """Return (toolset, config_or_None) without raising.
@@ -3356,7 +3359,7 @@ async def _resolve_toolset_configs(
         toolset_name = toolset.get("name", "")
         lookup_key = instance_id
         if lookup_key in bound:
-            return toolset, {"isAuthenticated": True}
+            return toolset, await held_sign_in(config_service, lookup_key, executing_user_id, agent_owned=is_service_account)
         # `get_assistant_agent` already read this exact etcd path
         # (`/services/toolsets/{instanceId}/{userId}`) for the assistant
         # agent — reuse it rather than issuing the same read per toolset.
@@ -3396,7 +3399,9 @@ async def _resolve_toolset_configs(
             # Use instanceId as the toolset_configs key so downstream code
             # (_build_tool_to_toolset_map) can look it up correctly.
             # A reference only: the record is resolved by handle when a client is created (P2.4a).
-            toolset_configs[lookup_key] = toolset_reference(lookup_key, credential_lookup_id)
+            toolset_configs[lookup_key] = toolset_reference(
+                lookup_key, credential_lookup_id, personal=config.get("scope") == TOOLSET_SCOPE_PERSONAL,
+            )
             configured_toolsets.append(toolset)
         elif config:
             # Config saved but authentication not completed (e.g. OAuth flow pending)

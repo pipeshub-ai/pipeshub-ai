@@ -160,8 +160,7 @@ describe('the chat’s Actions tab', () => {
 
   it('shows nothing ticked while every tool is used, and ticking narrows to what is ticked', async () => {
     await openActionsTab();
-    const slackBox = await screen.findByRole('checkbox', { name: /Slack/ }).catch(() => null);
-    const box = slackBox ?? screen.getAllByRole('checkbox')[0]!;
+    const box = await screen.findByRole('checkbox', { name: /^Slack/ });
     expect(box.getAttribute('data-state')).toBe('unchecked');
     expect(useChatStore.getState().universalAgentStreamTools).toBeNull();
     fireEvent.click(box);

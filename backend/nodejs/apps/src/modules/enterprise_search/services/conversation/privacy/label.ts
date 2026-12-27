@@ -346,6 +346,7 @@ const toolsOf = (parts: unknown): object[] =>
         type: part.type,
         ...(part.toolName !== undefined && { toolName: part.toolName }),
         ...(part.status !== undefined && { status: part.status }),
+        ...(part.errorCode != null && { errorCode: part.errorCode }),
         ...(part.dryRun != null && { dryRun: true }),
         ...(Array.isArray(part.parts) && { parts: toolsOf(part.parts) }),
       },
@@ -430,11 +431,9 @@ export function withoutLabelFields<T>(row: T): T {
   if (row === null || typeof row !== 'object') return row;
   const fields = row as Plain;
   if (!LABEL_ROW_FIELDS.some((field) => field in fields)) return row;
-  const out: Plain = Object.fromEntries(
-    Object.entries(fields).filter(
-      ([key]) => !(LABEL_ROW_FIELDS as readonly string[]).includes(key),
-    ),
-  );
+  // Copied whole first: a field under a symbol (`PART_AUTHOR`) is kept.
+  const out: Plain = { ...fields };
+  for (const field of LABEL_ROW_FIELDS) Reflect.deleteProperty(out, field);
   return out as T;
 }
 

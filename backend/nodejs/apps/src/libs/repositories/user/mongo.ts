@@ -218,7 +218,7 @@ export class MongoUserRepository implements UserRepository {
 
   async getAccountState(id: string): Promise<UserAccountState | null> {
     const row = await Users.findOne({ _id: id, isDeleted: false })
-      .select('-_id kind isDisabled')
+      .select('-_id kind role isDisabled')
       .lean()
       .exec();
     return row ? toPlain<UserAccountState>(row) : null;

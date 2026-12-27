@@ -1,14 +1,49 @@
 """Unit tests for app.health.health.Health class."""
 
+import asyncio
+import logging
 import os
+import re
+import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from enum import Enum
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
 from arango.exceptions import ServerVersionError
 
-from app.health.health import Health, arango_server_version
+from app.health.health import (
+    Health,
+    _startup_max_seconds,
+    arango_server_version,
+)
+from tests.support.log_capture import logged_line
+
+
+class _Clock:
+    """A clock that only moves when the code under test sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@contextmanager
+def _startup_wait(max_seconds: str) -> Iterator[_Clock]:
+    """Run the connector start-up wait on a fake clock, with STARTUP_MAX_SECONDS set to ``max_seconds``. The stall limit
+    below it is one second, so that a short limit is one the monitor accepts."""
+    clock = _Clock()
+    with (
+        patch.dict(os.environ, {"STARTUP_MAX_SECONDS": max_seconds, "STARTUP_STALL_SECONDS": "1", "STARTUP_POLL_SECONDS": "1"}),
+        patch("app.health.health.monotonic", lambda: clock.now),
+        patch("app.health.health.asyncio.sleep", clock.sleep),
+    ):
+        yield clock
 
 
 def _make_container(config_overrides=None):
@@ -111,6 +146,84 @@ class TestHealthCheckConnectorService:
             await Health.health_check_connector_service(container)
 
     @pytest.mark.asyncio
+    async def test_follows_the_endpoint_the_node_app_stores_after_the_wait_began(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A first start: the Node app stores the endpoints after this wait began. The wait probes the stored address
+        from then on, instead of the address it chose before and that nothing listens on."""
+        container = _make_container()
+        container.logger.return_value = logging.getLogger("test-connector-wait")
+        stored = {"connectors": {"endpoint": "http://127.0.0.1:41234"}}
+        container.config_service().get_config = AsyncMock(side_effect=[None, {}, stored, stored])
+        probed: list[str] = []
+
+        def session(**_kwargs: object) -> MagicMock:
+            session_cm = _mock_aiohttp_session()
+            inner = session_cm.__aenter__.return_value
+
+            def get(url: str) -> MagicMock:
+                probed.append(url)
+                if url != "http://127.0.0.1:41234/health":
+                    raise aiohttp.ClientConnectionError("connection refused")
+                return _mock_aiohttp_session(response_status=200).__aenter__.return_value.get.return_value
+
+            inner.get = MagicMock(side_effect=get)
+            return session_cm
+
+        with (
+            patch.dict(os.environ, {"CONNECTOR_BACKEND": ""}),
+            _startup_wait("60"),
+            patch("app.health.health.aiohttp.ClientSession", side_effect=session),
+            caplog.at_level(logging.INFO, "test-connector-wait"),
+        ):
+            await Health.health_check_connector_service(container)
+
+        assert probed == ["http://localhost:8088/health", "http://localhost:8088/health", "http://127.0.0.1:41234/health"]
+        logged_line(caplog.records, logging.INFO, "Connector service address changed to http://127.0.0.1:41234/health")
+
+    @pytest.mark.asyncio
+    async def test_keeps_the_stored_endpoint_when_a_later_read_of_the_store_fails(self) -> None:
+        """``get_config`` answers None when the store cannot be read, as it does when nothing is stored: the wait goes
+        on probing the address it read before, not the fallback."""
+        container = _make_container()
+        stored = {"connectors": {"endpoint": "http://127.0.0.1:41234"}}
+        container.config_service().get_config = AsyncMock(side_effect=[stored, None, {}])
+        starting, ready = _mock_aiohttp_session(response_status=503), _mock_aiohttp_session(response_status=200)
+
+        with (
+            patch.dict(os.environ, {"CONNECTOR_BACKEND": "http://elsewhere:9000"}),
+            _startup_wait("60"),
+            patch("app.health.health.aiohttp.ClientSession", side_effect=[starting, starting, ready]),
+        ):
+            await Health.health_check_connector_service(container)
+
+        probed = [c.args[0] for s in (starting, ready) for c in s.__aenter__.return_value.get.call_args_list]
+        assert probed == ["http://127.0.0.1:41234/health"] * 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("stored", "env", "expected"),
+        [
+            (None, "http://127.0.0.1:41234/", "http://127.0.0.1:41234/health"),
+            ({"connectors": {"endpoint": ""}}, "http://127.0.0.1:41234", "http://127.0.0.1:41234/health"),
+            ({"connectors": {"endpoint": "http://conn:9000/"}}, "http://127.0.0.1:41234", "http://conn:9000/health"),
+            (None, "", "http://localhost:8088/health"),
+        ],
+        ids=["env-before-node-stores", "blank-stored", "stored-wins", "default"],
+    )
+    async def test_the_address_before_the_node_app_stores_one(self, stored: object, env: str, expected: str) -> None:
+        """Before the Node app stores the endpoints, the address it will store (CONNECTOR_BACKEND) is probed."""
+        container = _make_container()
+        container.config_service().get_config = AsyncMock(return_value=stored)
+        session_cm = _mock_aiohttp_session(response_status=200)
+
+        with (
+            patch.dict(os.environ, {"CONNECTOR_BACKEND": env}),
+            patch("app.health.health.aiohttp.ClientSession", return_value=session_cm),
+        ):
+            await Health.health_check_connector_service(container)
+
+        session_cm.__aenter__.return_value.get.assert_called_once_with(expected)
+
+    @pytest.mark.asyncio
     async def test_raises_after_all_retries_fail(self):
         container = _make_container()
         mock_config_service = container.config_service()
@@ -124,11 +237,87 @@ class TestHealthCheckConnectorService:
 
         with (
             patch("app.health.health.aiohttp.ClientSession", return_value=mock_session_cm),
-            patch("app.health.health.asyncio.sleep", new_callable=AsyncMock),
-            patch("app.health.health.HealthCheckConfig", _SmallRetry),
+            _startup_wait("2"),
         ):
             with pytest.raises(Exception, match="health check failed"):
                 await Health.health_check_connector_service(container)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("setting", "ready_after"),
+        [("", 600), ("not-a-number", 600), ("300", 200)],
+        ids=["unset", "malformed", "set"],
+    )
+    async def test_waits_for_a_connector_that_starts_slowly(self, setting: str, ready_after: int) -> None:
+        """A connector that needs minutes to start, within the monitor's limit, does not end the service."""
+        container = _make_container()
+
+        with _startup_wait(setting) as clock:
+
+            def session(**_kwargs: object) -> MagicMock:
+                return _mock_aiohttp_session(response_status=200 if clock.now >= ready_after else 503)
+
+            with patch("app.health.health.aiohttp.ClientSession", side_effect=session):
+                await Health.health_check_connector_service(container)
+
+        assert clock.now == ready_after
+
+    @pytest.mark.asyncio
+    async def test_gives_up_at_the_startup_limit(self) -> None:
+        container = _make_container()
+
+        with (
+            patch(
+                "app.health.health.aiohttp.ClientSession",
+                return_value=_mock_aiohttp_session(response_status=503),
+            ),
+            _startup_wait("300") as clock,
+        ):
+            with pytest.raises(Exception, match="health check failed with status 503"):
+                await Health.health_check_connector_service(container)
+
+        assert 298 <= clock.now <= 300
+
+    @pytest.mark.asyncio
+    async def test_gives_up_at_the_startup_limit_while_a_probe_is_unanswered(self) -> None:
+        """A connector that accepts the request and never answers does not hold the start-up past the limit."""
+        container = _make_container()
+        session_cm = _mock_aiohttp_session()
+        session = await session_cm.__aenter__()
+        session.get.return_value.__aenter__ = AsyncMock(side_effect=asyncio.Event().wait)
+        limits = {"STARTUP_MAX_SECONDS": "1", "STARTUP_STALL_SECONDS": "1", "STARTUP_POLL_SECONDS": "1"}
+
+        with patch.dict(os.environ, limits), patch("app.health.health.aiohttp.ClientSession", return_value=session_cm):
+            with pytest.raises(Exception, match="no answer in time"):
+                await asyncio.wait_for(Health.health_check_connector_service(container), 30)
+
+        assert session.get.call_count == 1
+
+    @pytest.mark.parametrize(("limits", "expected"), [
+        ({}, 900),
+        ({"STARTUP_MAX_SECONDS": "1200"}, 1200),
+        ({"STARTUP_MAX_SECONDS": "120"}, 120),
+        ({"STARTUP_MAX_SECONDS": "100"}, 900),
+        ({"STARTUP_MAX_SECONDS": "100", "STARTUP_STALL_SECONDS": "60"}, 100),
+        ({"STARTUP_MAX_SECONDS": "100", "STARTUP_STALL_SECONDS": "5", "STARTUP_POLL_SECONDS": "10"}, 900),
+        ({"STARTUP_MAX_SECONDS": "soon"}, 900),
+    ])
+    def test_the_limit_is_the_one_the_process_monitor_applies(self, limits: dict[str, str], expected: int) -> None:
+        """The monitor's own check, run on the same settings, gives the same number."""
+        text = (Path(__file__).resolve().parents[5] / "deployment" / "process_monitor.sh").read_text()
+        defaults = re.findall(r"^STARTUP_(?:POLL|STALL|MAX)_SECONDS=.*$", text, re.MULTILINE)
+        check = re.search(r"^check_startup_limits\(\) \{$.*?^\}$", text, re.MULTILINE | re.DOTALL)
+        assert len(defaults) == 3
+        assert check is not None
+        script = "\n".join(["log() { :; }", *defaults, check.group(0), "check_startup_limits", 'echo "$STARTUP_MAX_SECONDS"'])
+        applied = subprocess.run(
+            ["bash", "-c", script], env={"PATH": os.environ["PATH"], **limits}, capture_output=True, text=True, check=True)
+
+        with patch.dict(os.environ, limits):
+            for name in ("STARTUP_POLL_SECONDS", "STARTUP_STALL_SECONDS", "STARTUP_MAX_SECONDS"):
+                if name not in limits:
+                    os.environ.pop(name, None)
+            assert _startup_max_seconds() == int(applied.stdout) == expected
 
     @pytest.mark.asyncio
     async def test_raises_on_connection_error(self):
@@ -147,8 +336,7 @@ class TestHealthCheckConnectorService:
 
         with (
             patch("app.health.health.aiohttp.ClientSession", return_value=mock_session_cm),
-            patch("app.health.health.asyncio.sleep", new_callable=AsyncMock),
-            patch("app.health.health.HealthCheckConfig", _OneRetry),
+            _startup_wait("1"),
         ):
             with pytest.raises(Exception, match="health check"):
                 await Health.health_check_connector_service(container)
@@ -173,8 +361,7 @@ class TestHealthCheckConnectorService:
 
         with (
             patch("app.health.health.aiohttp.ClientSession", return_value=mock_session_cm),
-            patch("app.health.health.asyncio.sleep", new_callable=AsyncMock),
-            patch("app.health.health.HealthCheckConfig", _SmallRetry),
+            _startup_wait("2"),
         ):
             with pytest.raises(Exception, match="Connection error during connector service"):
                 await Health.health_check_connector_service(container)
@@ -200,8 +387,7 @@ class TestHealthCheckConnectorService:
 
         with (
             patch("app.health.health.aiohttp.ClientSession", return_value=mock_session_cm),
-            patch("app.health.health.asyncio.sleep", new_callable=AsyncMock),
-            patch("app.health.health.HealthCheckConfig", _OneRetry),
+            _startup_wait("1"),
         ):
             with pytest.raises(Exception, match="health check failed with status 503"):
                 await Health.health_check_connector_service(container)
@@ -819,8 +1005,7 @@ class TestHealthCheckConnectorServiceAdditional:
 
         with (
             patch("app.health.health.aiohttp.ClientSession", return_value=mock_session_cm),
-            patch("app.health.health.asyncio.sleep", new_callable=AsyncMock),
-            patch("app.health.health.HealthCheckConfig", _OneRetry),
+            _startup_wait("1"),
         ):
             with pytest.raises(Exception, match="unexpected failure"):
                 await Health.health_check_connector_service(container)
@@ -846,32 +1031,9 @@ class TestHealthCheckConnectorServiceAdditional:
 
         with (
             patch("app.health.health.aiohttp.ClientSession", side_effect=lambda: make_session_cm()),
-            patch("app.health.health.asyncio.sleep", new_callable=AsyncMock),
-            patch("app.health.health.HealthCheckConfig", _SmallRetry),
+            _startup_wait("2"),
         ):
             await Health.health_check_connector_service(container)
-
-    @pytest.mark.asyncio
-    async def test_last_error_msg_none_fallback(self):
-        """When no error is generated, the fallback message is used (line 91)."""
-        container = _make_container()
-        mock_config_service = container.config_service()
-        mock_config_service.get_config = AsyncMock(
-            return_value={"connectors": {"endpoint": "http://conn:8088"}}
-        )
-
-        # Force a scenario where status is 200 on all attempts but the mock
-        # still triggers the retry path. We cannot easily test line 91 in
-        # isolation, but the "last_error_msg or" branch is already tested
-        # by the non-200 test. Verify the default final message path:
-        # Patch HealthCheckConfig to 0 retries to skip loop entirely.
-        class _ZeroRetry:
-            CONNECTOR_HEALTH_CHECK_MAX_RETRIES = type("V", (), {"value": 0})()
-            CONNECTOR_HEALTH_CHECK_RETRY_INTERVAL_SECONDS = type("V", (), {"value": 0})()
-
-        with patch("app.health.health.HealthCheckConfig", _ZeroRetry):
-            with pytest.raises(Exception, match="failed after retries"):
-                await Health.health_check_connector_service(container)
 
 
 class TestHealthCheckRedisKvStoreAdditional:

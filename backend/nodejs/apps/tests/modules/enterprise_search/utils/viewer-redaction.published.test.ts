@@ -124,7 +124,8 @@ describe('an answer made from a record published to its asker', () => {
     expect(await told(DANA, published())).to.equal('answer 2')
     expect(await told(CAROL, published())).to.equal('')
     // A copy that names nobody does not say whose it was, to its owner neither.
-    rows[1] = { ...rows[1]!, copied: true }
+    // Copied by this version: its lists say that no memory reached it.
+    rows[1] = { ...rows[1]!, copied: true, sourcesRead: { ...FROM_1, memories: false } }
     expect(await told(DANA, published())).to.equal('')
     expect(await told(CAROL, settled({ ids: new Set(['rec-1']) }))).to.equal('answer 2')
   })

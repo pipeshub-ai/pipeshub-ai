@@ -3141,10 +3141,13 @@ async function regenerateAnswersInternal(
     }
     // A lease already holds the thread for this run.
     if (!gate.lease) {
+      const { scope, editionFilter } = config.lookup(req, agentKey);
       reservation = await reserveRun(
-        agentKey ? { kind: 'agent', agentKey } : { kind: 'chat' },
+        scope,
         conversationId,
         { orgId: String(orgId ?? ''), userId: String(userId ?? '') },
+        undefined,
+        { editionFilter },
       );
       // The chat was deleted or got another owner since the request was let in.
       if (!reservation) {

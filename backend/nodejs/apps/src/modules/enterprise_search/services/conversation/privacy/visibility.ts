@@ -78,6 +78,7 @@ import {
   historyForModel,
   isCopyOfAgents,
   newReadable,
+  saysNoneUnnamed,
   reachedByMemory,
   readableRecordIds,
   redactMessagesFor,
@@ -7720,6 +7721,8 @@ interface HiddenEarlier {
    * by its lists, which name none (`reachedByMemory`).
    */
   bySource: boolean;
+  /** One of them for a memory that nothing names: a later answer has to say itself that none came with the text of it. */
+  byMemory?: boolean;
 }
 
 /** A message that holds words no later answer's list names the source of: it quotes an answer, or answers a card. */
@@ -7762,12 +7765,18 @@ const closedOwnPicks = (
   };
 };
 
+/** Whether the read found that an answer may rest on a memory nothing names. */
+const mayRestOnMemory = (known: Readable, id: string | undefined): boolean =>
+  (known.memoryDoubts?.get(id ?? '') ?? '') !== '';
+
 /** An answer the reader is not shown, and why. */
 interface HiddenAnswer {
   verdict: 'hidden' | 'unchecked';
   reason: string;
   /** Its turn searched a source no later list names (`closedOwnPicks`). */
   ownPicks: boolean;
+  /** Hidden for a memory that nothing names (`Readable.memoryDoubts`). */
+  byMemory: boolean;
 }
 
 /**
@@ -7805,6 +7814,7 @@ const hiddenUpTo = (
         ? 'hidden'
         : 'unchecked',
     bySource: before?.bySource !== false && !leavesUnlisted(row, hidden),
+    byMemory: before?.byMemory === true || hidden?.byMemory === true,
   };
 };
 
@@ -7834,6 +7844,10 @@ async function hiddenBefore(
   },
 ): Promise<HiddenEarlier | undefined> {
   const unknown: HiddenEarlier = { verdict: 'unchecked', bySource: false };
+  const unread = (): HiddenEarlier => {
+    ctx.known.storeUnread = true;
+    return unknown;
+  };
   const deadline =
     ctx.known.deadline ??
     Date.now() + (ctx.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS);
@@ -7858,7 +7872,7 @@ async function hiddenBefore(
         ].filter((row) => placeOf(row) !== undefined),
       ];
     } catch {
-      return unknown;
+      return unread();
     }
   }
   const upTo =
@@ -7879,7 +7893,7 @@ async function hiddenBefore(
       ctx.deps.rowsUpTo(viewer.orgId, sessionId, upTo, EARLIER_ROWS_MAX + 1),
     );
   } catch {
-    return unknown;
+    return unread();
   }
   const earlier = read
     .filter(
@@ -7903,7 +7917,7 @@ async function hiddenBefore(
       ...(ctx.appConfig !== undefined && { appConfig: ctx.appConfig }),
     });
   } catch {
-    return unknown;
+    return unread();
   }
   const failed = checkFailedIn(ctx.known);
   let out = cut ? unknown : undefined;
@@ -7930,6 +7944,7 @@ async function hiddenBefore(
         verdict: hidden,
         reason: isUnnamed ? 'unnamed' : reasonOfView(view as Plain),
         ownPicks,
+        byMemory: mayRestOnMemory(ctx.known, idOf(row._id)),
       },
     );
   });
@@ -8001,6 +8016,7 @@ function withoutLabels<M extends object>(
         (before?.verdict === 'hidden' || viewed === undefined) &&
         !(
           before?.bySource === true &&
+          (before.byMemory !== true || saysNoneUnnamed(row)) &&
           !isLimited &&
           !tookInQuote(row) &&
           !reachedByMemory(row) &&
@@ -8030,7 +8046,12 @@ function withoutLabels<M extends object>(
     before = hiddenUpTo(
       before,
       row,
-      hidden && { verdict: hidden, reason, ownPicks },
+      hidden && {
+        verdict: hidden,
+        reason,
+        ownPicks,
+        byMemory: mayRestOnMemory(ctx.known, id),
+      },
     );
     return out;
   });

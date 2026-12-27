@@ -13781,6 +13781,7 @@
        "actors": "fake:schedules.actors",
        "chats": "fake:sessions",
        "choices": "undefined",
+       "holdForPerson": "boolean",
        "journal": "ExecutionService",
        "logger": "fake:logger",
        "now": "function",
@@ -14237,6 +14238,7 @@
    "actors": "fake:schedules.actors",
    "chats": "fake:sessions",
    "choices": "undefined",
+   "holdForPerson": "boolean",
    "journal": {
     "class": "ExecutionService",
     "asksListeners": [

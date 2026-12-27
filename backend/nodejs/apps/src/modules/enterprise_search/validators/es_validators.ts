@@ -45,6 +45,7 @@ import {
   MAX_ROLE_MODELS,
   ROLE_KEY,
 } from '../../agent-harness/domain/agent-definition';
+import { wellFormed } from '../utils/well-formed';
 
 export { NAMED_ENTITY_KINDS, REASONING_EFFORT_VALUES, REQUEST_FILTER_KEYS };
 
@@ -284,6 +285,7 @@ const attachmentRefSchema = z.object({
 // Spaces alone are no question: they started a blank chat.
 const chatQuerySchema = z
   .string(messageWhenMissing('Query is required'))
+  .overwrite(wellFormed)
   .max(100000, {
     message: 'Query exceeds maximum length of 100000 characters',
   })
@@ -1479,6 +1481,7 @@ export const enterpriseSearchSearchSchema = z.object({
     query: z
       .string()
       .trim()
+      .overwrite(wellFormed)
       .min(1, { message: 'Search query is required' })
       .max(100000, {
         message: 'Search query exceeds maximum length of 100000 characters',
@@ -1526,6 +1529,7 @@ export const enterpriseSearchRetrieveSchema = z.object({
       // words a missing query gets.
       query: z
         .string()
+        .overwrite(wellFormed)
         .max(100000, {
           message: 'Query exceeds maximum length of 100000 characters',
         })

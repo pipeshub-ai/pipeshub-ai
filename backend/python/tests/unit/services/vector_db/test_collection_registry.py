@@ -1467,3 +1467,22 @@ class TestAKeptEntryRebuildFailureAndRetry:
         await registry.list_managed_collections(fresh=True)  # within the retry period, but nothing failed before
 
         assert (await registry._manifest_store.get("records", fresh=True)).embedding_dimension == 1024
+
+
+
+class TestTheAdoptionProbeFailureLine:
+    @pytest.mark.asyncio
+    async def test_one_text_free_line_for_repeated_listings_of_an_empty_manifest(self, caplog) -> None:
+        vdb = _make_vdb()
+        vdb.get_collection_info.side_effect = ConnectionError("vector store at 10.0.0.9 refused SENTINEL-9")
+        registry = _make_registry(vector_db_service=vdb, config_service=_make_config_service())  # an empty manifest
+        registry._logger = logging.getLogger("test.registry.adoption_probe")
+
+        with caplog.at_level(logging.DEBUG, logger="test.registry.adoption_probe"):
+            assert await registry.list_managed_collections(fresh=True) == []
+            assert await registry.list_managed_collections(fresh=True) == []  # probed again, not logged again
+
+        failure_line(
+            caplog.records, "vector.manifest.adoption_probe_failed", "unavailable", logging.WARNING, "SENTINEL-9", "10.0.0.9"
+        )
+        assert vdb.get_collection_info.await_count == 2

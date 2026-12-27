@@ -41,7 +41,8 @@ export function EnterpriseBadge({ availableIn, tooltip }: EnterpriseBadgeProps) 
 }
 
 export interface EnterpriseFeatureNoticeProps {
-  availableIn: AvailableIn;
+  /** `null` shows no plan: the installation has the right one, and something else turned the feature off. */
+  availableIn: AvailableIn | null;
   /** What the feature is, e.g. "Organization approval rules". */
   title: string;
   /** One line on what it does. */
@@ -97,7 +98,7 @@ export function EnterpriseFeatureNotice({ availableIn, title, description, actio
           <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
             {title}
           </Text>
-          <EnterpriseBadge availableIn={availableIn} />
+          {availableIn && <EnterpriseBadge availableIn={availableIn} />}
         </Flex>
         <Text size="1" style={{ color: 'var(--gray-11)' }}>
           {description}

@@ -169,7 +169,9 @@ const MAX_EMAIL_LENGTH = 320;
  * that Python's `strip` treats differently; the query service trims exactly this set.
  */
 const asciiTrimLower = (value: string): string =>
-  value.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '').toLowerCase();
+  value
+    .replace(/^[ \t\n\r\f\v]+|(?<![ \t\n\r\f\v])[ \t\n\r\f\v]+$/g, '')
+    .toLowerCase();
 
 const sortedUnique = (values: string[]): string[] =>
   [...new Set(values)].sort();
