@@ -3181,15 +3181,15 @@ linkedin-api-client==0.3.0 ; (python_full_version < '3.13' and platform_machine 
     # via
     #   -c requirements/dev.lock
     #   ai-service (pyproject.toml)
-litellm==1.101.3 ; (python_full_version < '3.13' and platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (python_full_version < '3.13' and platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (python_full_version < '3.13' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') \
-    --hash=sha256:5b77a3cff91305d8ab8e831ea0ef97ddf306f18b5f4b32a9469599ff8b623c76 \
-    --hash=sha256:9a34f0b753c635c30889673e3611a07be2b51a7f5b1fdd2e53dac6e9ec74974e \
-    --hash=sha256:b69d7721266851d4832946c80004eb7d01fb770f37b8323cc665c05ac5e58d78 \
-    --hash=sha256:bd077c39d408b5b52682e165ed94e5c69e9fd62e2c1ab67b701c9de99a3adee0 \
-    --hash=sha256:d8e37c8b2c2a5e01fe7b79dd12cd2e38be5e9729951bfd741cc59cf8f907e192 \
-    --hash=sha256:e5143a62f8a3250b9ead1b7e344d179d4d20631143cd4a94a5753c30fa5423c7 \
-    --hash=sha256:eb7bdb640b1e9d6db2813491282b5238778516032c04bc6cb93d0f41b3aa17b4 \
-    --hash=sha256:f6d4781771a209b74162d3f44ac7f894974ed61184702cdc5903442916869cf2
+litellm==1.103.7 ; (python_full_version < '3.13' and platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (python_full_version < '3.13' and platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (python_full_version < '3.13' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') \
+    --hash=sha256:176244e87c85a19c4d02ae645fb4ee7f29b1e97e480a4e126dccdb295849f2a7 \
+    --hash=sha256:1ff7e90c72663f79981e79e02a069643ec3f195516d7eaa81f0339f807430cec \
+    --hash=sha256:42caa25a8e601e3fe327b4447966e5268d09274c19ac05ef24e86163d821e3f5 \
+    --hash=sha256:49ef58786989ae621e5d67fa54d0ab85de44f00f8c9b85fb548d3c3e6127b0b8 \
+    --hash=sha256:4a86631887d5a03a63f911066d4eb4cedbe37da3c746f65d9375b8ec505dcb54 \
+    --hash=sha256:58146feccf874638f547f892daf64a2e17c42c704069e2c55f7baa6427876da6 \
+    --hash=sha256:6d4bd664d45a8dd3acff46f5b8aba5fded1c31968b1047f76e30ce4c81d9274e \
+    --hash=sha256:75cce8d8081f056f70e6df7233babd7691f7a892411fed2af057b2fc19002a2c
     # via
     #   -c requirements/dev.lock
     #   ai-service (pyproject.toml)

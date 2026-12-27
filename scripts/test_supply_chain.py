@@ -1763,7 +1763,9 @@ class TestThisRepository(unittest.TestCase):
         locks, _ = sc.load_locks(REAL_REPO)
         runtime = {(e.key, e.version) for e in locks["runtime"].entries}
         # WP-106: main's opik 2.2.119 caps litellm below 1.106 and main moved torch to 2.13.0 (#4868, #4889).
-        self.assertIn(("litellm", "1.105.7"), runtime)
+        # litellm 1.104 to 1.106.11 cap filelock below 4, and filelock is only fixed from 4.3.0, so litellm stays on 1.103.x.
+        self.assertIn(("litellm", "1.103.7"), runtime)
+        self.assertIn(("filelock", "4.3.0"), runtime)
         self.assertIn(("torch", "2.13.0+cpu"), runtime)
         # R15-SC-4: round 14's direct pin (WP-66's tokenizer) is the version the lock installs.
         self.assertIn(("tiktoken", "0.14.0"), runtime)
