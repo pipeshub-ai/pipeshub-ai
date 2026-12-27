@@ -194,7 +194,8 @@ describe('SidebarVersionLine', () => {
       get.mockRejectedValue({ statusCode: 503 });
       vi.advanceTimersByTime(31_000);
       window.dispatchEvent(new Event('focus'));
-      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+      const builds = () => get.mock.calls.filter(([url]) => String(url).includes('/build-info'));
+      await waitFor(() => expect(builds()).toHaveLength(2));
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(screen.getAllByText('e95035cfd1')).toHaveLength(2);
       expect(screen.getByTestId('workspace-version-section')).toBeTruthy();

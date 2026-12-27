@@ -537,9 +537,11 @@ export type RefusedSeats = { seats: string; error: string };
 /** What a read says of the key's future: it renews by itself, no subscription renews it, or neither (unpaid, cancelled later, unread). */
 export type SubscriptionState = 'renewing' | 'ended' | 'other';
 
-const stateOf = ({ revoked, subscription }: SubscriptionAnswer): SubscriptionState => {
+const stateOf = ({ revoked, subscription }: SubscriptionAnswer, keyEndsAt: string): SubscriptionState => {
   if (revoked || !subscription || subscription.status === 'canceled') return 'ended';
-  return subscription.status === 'active' && !subscription.cancelAtPeriodEnd ? 'renewing' : 'other';
+  // A key in force that is not the subscription's newest, such as one signed for another order, does not renew with it.
+  const itsKey = Date.parse(subscription.licenseExpiresAt) === Date.parse(keyEndsAt);
+  return itsKey && subscription.status === 'active' && !subscription.cancelAtPeriodEnd ? 'renewing' : 'other';
 };
 
 /**
@@ -547,6 +549,7 @@ const stateOf = ({ revoked, subscription }: SubscriptionAnswer): SubscriptionSta
  * a newer key the billing service has (a renewal), and `onKeyUpdated` then reloads the licence shown.
  */
 export function SubscriptionPanel({
+  keyEndsAt,
   keyEnded,
   seatsUsed,
   onInstalled,
@@ -554,6 +557,8 @@ export function SubscriptionPanel({
   onKeyUpdated,
   onRead,
 }: {
+  /** The end date of the key the page shows. */
+  keyEndsAt: string;
   /** The bought key has ended, at most its grace is left: once the subscription has ended too, Buy is on the page. */
   keyEnded: boolean;
   /** People holding a seat now, when seats are capped. */
@@ -580,10 +585,11 @@ export function SubscriptionPanel({
     setLoadFailed(false);
     const { subscription: shown } = read;
     if (shown) setSeats((typed) => typed || String(seatsComing(shown)));
-    onRead?.(stateOf(read));
+    onRead?.(stateOf(read, keyEndsAt));
     // Paid: the page loads the license again, also when another visit already installed the new key.
     const paid = !!unpaid && (shown?.seats ?? 0) >= unpaid.seats;
-    setUnpaid(shown?.unpaidSeats ?? null);
+    // An older billing service does not say whether a charge waits: the link stays until its seats are paid.
+    if (paid || !shown || shown.unpaidSeats !== undefined) setUnpaid(shown?.unpaidSeats ?? null);
     if (read.keyUpdated || paid) onKeyUpdated(refusal);
   };
   const readFailed = (failure: unknown) => {

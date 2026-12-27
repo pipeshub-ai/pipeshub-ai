@@ -1044,12 +1044,34 @@ describe('License page: the subscription', () => {
     expect(screen.getByText(/payment for 30 users isn't finished/)).toBeTruthy();
   });
 
+  it('keeps the page of an unpaid charge when an older billing service does not mention it', async () => {
+    const older = (seats: number) => ({ subscription: sub({ seats, unpaidSeats: undefined }), revoked: false, keyUpdated: false });
+    api.subscription.mockResolvedValue(older(25));
+    api.changeSeats.mockResolvedValue({ paymentUrl: 'https://invoice.stripe.test/i/1' });
+    renderPage();
+    await screen.findByText(/Renews on/);
+    type('Number of users', '30');
+    click('Change seats');
+    click('Change and pay');
+    await screen.findByRole('link', { name: 'Finish payment' });
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(api.subscription).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(screen.getByRole('link', { name: 'Finish payment' })).toBeTruthy();
+
+    api.subscription.mockResolvedValue(older(30));
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Finish payment' })).toBeNull());
+  });
+
   it('calls a key in its last week ending only when no renewal follows it', async () => {
+    const endDate = iso(3);
     const show = async (over: Partial<SubscriptionView> | null, status = 'expiring') => {
       cleanup();
-      if (over) api.subscription.mockResolvedValue({ subscription: sub(over), revoked: false, keyUpdated: false });
+      const subscription = sub({ licenseExpiresAt: endDate, ...over });
+      if (over) api.subscription.mockResolvedValue({ subscription, revoked: false, keyUpdated: false });
       else api.subscription.mockRejectedValue(refusal('unreachable'));
-      api.getStatus.mockResolvedValue(view({ status: status as 'expiring', license: license({ type: 'pro', endDate: iso(3) }) }));
+      api.getStatus.mockResolvedValue(view({ status: status as 'expiring', license: license({ type: 'pro', endDate }) }));
       renderPage();
       await screen.findByText(over ? /users, billed Yearly/ : /Couldn't read the subscription/);
     };
@@ -1057,7 +1079,8 @@ describe('License page: the subscription', () => {
     expect(screen.getByText('Active')).toBeTruthy();
     expect(screen.queryByText('Grace period ends')).toBeNull();
     expect(screen.queryByText(/Need more time/)).toBeNull();
-    for (const over of [{ cancelAtPeriodEnd: true }, { status: 'past_due' }, null]) {
+    // The last: another key is in force, and the subscription renews its own.
+    for (const over of [{ cancelAtPeriodEnd: true }, { status: 'past_due' }, null, { licenseExpiresAt: iso(30) }]) {
       await show(over);
       expect(await screen.findByText('Ending soon')).toBeTruthy();
       expect(screen.getByText('Grace period ends')).toBeTruthy();

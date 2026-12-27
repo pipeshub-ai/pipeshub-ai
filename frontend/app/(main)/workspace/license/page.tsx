@@ -310,6 +310,7 @@ export default function LicensePage() {
           {purchased && (
             <SubscriptionPanel
               key={view?.license?.licenseId}
+              keyEndsAt={view?.license?.endDate ?? ''}
               keyEnded={!inForce || view?.status === 'grace'}
               seatsUsed={view?.seatLimit?.used}
               onInstalled={installed}

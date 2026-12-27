@@ -1082,6 +1082,15 @@ components:
           type: integer
           nullable: true
           description: The lower seat count that starts at `currentPeriodEnd`; null while no decrease is waiting.
+        unpaidSeats:
+          type: object
+          nullable: true
+          description: More seats whose charge is not paid yet; null when none waits. Absent when the billing service does not say.
+          additionalProperties: false
+          required: [seats, paymentUrl]
+          properties:
+            seats: { type: integer, description: The seats once the charge is paid. }
+            paymentUrl: { type: string, format: uri, description: Stripe's page to pay or confirm it. }
         licenseExpiresAt:
           type: string
           format: date-time
@@ -1089,7 +1098,7 @@ components:
     LicenseStatus:
       type: object
       additionalProperties: false
-      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit, installId]
+      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit, people, installId]
       properties:
         status:
           type: string
@@ -1132,6 +1141,10 @@ components:
           properties:
             endsAt: { type: string, format: date-time, nullable: true }
             affected: { type: boolean, nullable: true }
+        people:
+          type: integer
+          nullable: true
+          description: Accounts that would hold a seat, counted with or without a license. Null when they could not be counted.
         seatLimit:
           type: object
           nullable: true

@@ -961,7 +961,6 @@ describe('licence: trial, development key, purchase and renewal through the bill
         currentPeriodEnd: '2027-11-28T10:00:00.000Z',
         cancelAtPeriodEnd: false,
         renewalSeats: null,
-        unpaidSeats: null,
         licenseExpiresAt: new Date(fresh.license.endDate).toISOString(),
       });
       expect(answer.text).to.not.include(fresh.signature);
@@ -970,7 +969,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(ids).to.include(fresh.license.licenseId);
     });
 
-    it('passes on a seat charge that is not paid, but only a link that is safe to open', async () => {
+    it('passes on a seat charge that is not paid, or that none is, but only a link that is safe to open', async () => {
       const current = signed();
       await installed(current);
       const reply = subscriptionAnswer(current);
@@ -986,9 +985,15 @@ describe('licence: trial, development key, purchase and renewal through the bill
         };
         const answer = await getRoute('subscription');
         expect(answer.json.subscription.unpaidSeats).to.deep.equal(
-          safe ? unpaidSeats : null,
+          safe ? unpaidSeats : undefined,
         );
       }
+      replies['GET /v1/subscription'] = {
+        ...reply,
+        body: { ...(reply.body as object), unpaidSeats: null },
+      };
+      const { json } = await getRoute('subscription');
+      expect(json.subscription.unpaidSeats).to.equal(null);
     });
 
     it('says revoked, and installs nothing, when the billing service answers 410', async () => {

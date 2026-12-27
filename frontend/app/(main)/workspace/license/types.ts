@@ -68,8 +68,8 @@ export interface SubscriptionView {
   cancelAtPeriodEnd: boolean;
   /** The lower seat count that starts at `currentPeriodEnd`; null while no decrease is waiting. */
   renewalSeats: number | null;
-  /** More seats whose charge is not paid, with Stripe's page for it; null when none waits. */
-  unpaidSeats: UnpaidSeats | null;
+  /** More seats whose charge is not paid, with Stripe's page for it; null when none waits, absent when the billing service does not say. */
+  unpaidSeats?: UnpaidSeats | null;
   licenseExpiresAt: string;
 }
 
