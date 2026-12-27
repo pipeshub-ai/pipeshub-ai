@@ -3562,20 +3562,6 @@ th code {
   }
 }
 
-/* A streamed answer's newest characters come in out of a blur (use-stream-fade.ts): each stage holds about 100ms. */
-::highlight(stream-fresh-1) {
-  color: transparent;
-  text-shadow: 0 0 6px var(--gray-a8);
-}
-::highlight(stream-fresh-2) {
-  color: var(--gray-a11);
-  text-shadow: 0 0 3px var(--gray-a8);
-}
-::highlight(stream-fresh-3) {
-  color: var(--gray-a11);
-  text-shadow: 0 0 1px var(--gray-a6);
-}
-
 /* ========================
    Chat answers: the typing caret and the right column's tabs.
 
