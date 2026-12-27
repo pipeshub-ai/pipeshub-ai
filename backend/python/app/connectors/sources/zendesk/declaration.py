@@ -1,7 +1,7 @@
 """What the Zendesk connector declares about the tickets it writes (``connector_declaration``).
 
 A ticket links its requester (``REPORTED_BY``). It links no assignee and no submitter: a submitting agent is not
-stored (G-06), and a submitting requester is kept only as the creator's name, which writes no edge. A declaration
+stored (``TICKET_GRANT_MODEL``), and a submitting requester is kept only as the creator's name, which writes no edge. A declaration
 states only what the connector writes, so neither role is declared.
 
 Custom fields are not declared here. They are catalog attributes (``custom_fields.py``), and a declaration is readable

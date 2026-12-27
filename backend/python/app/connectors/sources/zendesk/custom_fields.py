@@ -18,7 +18,8 @@ Zendesk type              Value kind               Why
 ``lookup``,               not an attribute         a link to a user, an organization or a record: a role or a
 ``multi_lookup``                                   link, not a value
 system fields             not an attribute         subject, status, priority, type, group and assignee are the
-                                                   ticket's own fields or deliberately not stored (G-06)
+                                                   ticket's own fields or deliberately not stored
+                                                   (``TICKET_GRANT_MODEL`` in ``connector.py``)
 ========================  =======================  ===========================================================
 
 The key is ``<connector id>/<field id>``: a rename changes the label, never the key. The title shown to end users
@@ -34,7 +35,7 @@ A field Zendesk deactivates (``active`` false) keeps its key, marked deprecated,
 archived tickets, while its data stays in the ticket audits. Restricting the definition is chosen over not reading its
 values because visibility belongs to the definition: values stored before the field was deactivated stay hidden with
 it, which skipping new reads would not do, and a reactivated field answers again without a full resync. One Zendesk no
-longer lists at all stays in the catalog as deprecated too (``deprecates_removed``).
+longer lists at all stays in the catalog as deprecated and restricted too (``deprecates_removed``).
 https://support.zendesk.com/hc/en-us/articles/4408828883738-Editing-and-managing-your-ticket-fields
 """
 

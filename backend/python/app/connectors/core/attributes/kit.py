@@ -31,6 +31,7 @@ from app.modules.attributes.definition import (
     AttributeDefinition,
     DefinitionStatus,
     InvalidAttribute,
+    Visibility,
 )
 from app.modules.attributes.values_pass import CHUNK_SIZE
 from app.utils import error_class
@@ -202,11 +203,14 @@ class AttributeKit:
                       max_definitions: int) -> tuple[DefinitionsPass, int]:
         """``found`` with every stored definition the source no longer lists appended as deprecated. Appended, never
         fetched: the list call cannot return a value of a field the source removed, and placed last it moves no live
-        key's chunk. Bounded with the live ones; past the bound one is counted in ``left_out``."""
+        key's chunk. RESTRICTED: the source shows a field it no longer lists to nobody, so the values records still hold
+        for it must not stay open to every reader. Bounded with the live ones; past the bound one is counted in
+        ``left_out``."""
         live = {d.key for d in found.definitions}
         gone = sorted((d for d in stored if d.key not in live), key=lambda d: d.key)
         room = max(0, max_definitions - len(found.definitions))
-        kept = [dataclasses.replace(d, status=DefinitionStatus.DEPRECATED) for d in gone[:room]]
+        kept = [dataclasses.replace(d, status=DefinitionStatus.DEPRECATED, visibility=Visibility.RESTRICTED)
+                for d in gone[:room]]
         return dataclasses.replace(found, definitions=(*found.definitions, *kept),
                                    left_out=found.left_out + len(gone) - len(kept)), len(kept)
 

@@ -161,6 +161,19 @@ class TestRemovedFields:
         assert states[_key("360004")] == BUILDING
         assert states[_key("360001")] == INDEXED
 
+    async def test_a_removed_field_is_restricted_even_when_it_was_open(self) -> None:
+        # Zendesk shows a field it no longer lists to nobody, so the values tickets still hold for it must not stay
+        # open to end users, as a deactivated field's do not.
+        config = InMemoryConfigService()
+        kit = custom_fields.attribute_kit_for(CONN, "ZENDESK")
+        first = await kit.register(config, ORG, zendesk_world.TICKET_FIELDS)
+        assert {d.key: d for d in first.definitions}[_key("360004")].visibility is Visibility.RECORD
+        found = await kit.register(config, ORG, [f for f in zendesk_world.TICKET_FIELDS if f["id"] != 360004])
+        stored = {d.key: d for d in await GenerationalCatalogStore(config).load_scope(ORG, CONN)}
+        assert stored[_key("360004")].visibility is Visibility.RESTRICTED
+        assert stored[_key("360004")].fails_closed
+        assert found.restricted == sum(1 for d in found.definitions if d.fails_closed)
+
     async def test_a_removed_field_that_returns_is_live_again(self) -> None:
         config = InMemoryConfigService()
         kit = custom_fields.attribute_kit_for(CONN, "ZENDESK")

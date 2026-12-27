@@ -71,8 +71,8 @@ class AttributeSource(ABC):
     #: the source shows it to all of them.
     record_audiences: ClassVar[frozenset[str]]
     proposed_mappings: ClassVar[tuple[ProposedMapping, ...]] = ()
-    #: A field the definitions answer no longer lists stays in the catalog as deprecated (``AttributeKit.register``)
-    #: instead of being dropped, so a filter on its key never turns into "no such attribute".
+    #: A field the definitions answer no longer lists stays in the catalog as deprecated and RESTRICTED
+    #: (``AttributeKit.register``) instead of being dropped, so a filter on its key never turns into "no such attribute".
     deprecates_removed: ClassVar[bool] = False
 
     @abstractmethod
