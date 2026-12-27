@@ -192,8 +192,13 @@ export class MemoryPacketService {
       requestMessageId: run.userMessageKey,
       authorization,
       ...(subject.agentDefinition !== null && {
+        // The owner is what lets a person's own agent read their memory (PersonalAgentConsent): without it every
+        // person-scope passage is withheld as agent_consent.
         agentDefinition: {
           definitionVersion: subject.agentDefinition.definitionVersion,
+          ...(subject.agentDefinition.owner !== undefined && {
+            owner: subject.agentDefinition.owner,
+          }),
         },
       }),
     };
