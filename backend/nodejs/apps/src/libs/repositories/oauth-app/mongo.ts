@@ -198,7 +198,12 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
     try {
       await app.save();
     } catch (error) {
-      if (error instanceof mongoose.Error.DocumentNotFoundError) {
+      // A patch that sets a list makes Mongoose report the same missed match as a VersionError.
+      const missed =
+        error instanceof mongoose.Error.DocumentNotFoundError ||
+        (error instanceof mongoose.Error.VersionError &&
+          Object.keys(over).length > 0);
+      if (missed) {
         if (opts?.ignoreStale) return toPlain<OAuthAppDto>(app);
         throw new ConflictError(
           'This application changed while you were editing it. Reload it and save again.',
