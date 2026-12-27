@@ -165,6 +165,23 @@ class ArtifactListPage(BaseModel):
     counts: dict[str, int] = Field(default_factory=dict)
 
 
+def _place(order: list[str], batch: list[str]) -> None:
+    """Add the new ids of `batch` to `order` where the batch has them: before the next id already there, else after the
+    last one, else at the end. A scan that stepped back can meet a new file before those it read."""
+    known = set(order)
+    new: list[str] = []
+    end = len(order)
+    for key in dict.fromkeys(batch):
+        if key not in known:
+            new.append(key)
+            continue
+        at = order.index(key)
+        order[at:at] = new
+        end = at + len(new) + 1
+        new = []
+    order[end:end] = new
+
+
 def _owned(rows: Iterable[dict]) -> set[str]:
     """Those of `rows` that are the reader's: each carries their own edge, so it is not read again."""
     return {str(row.get("id") or "") for row in rows if (row.get("permission") or {}).get("role") == "OWNER"}
@@ -189,6 +206,7 @@ class ArtifactGalleryService:
         opened: dict[str, ArtifactListItem] = {}
         unnamed: set[str] = set()
         met: set[str] = set()
+        order: list[str] = []
         skip = 0
         while True:
             rows, _ = await self._graph.list_accessible_artifacts(
@@ -223,16 +241,19 @@ class ArtifactGalleryService:
                     unnamed.add(item.artifact_id)
                 opened[item.artifact_id] = item
             met.update(ids)
+            _place(order, ids)
             if len(rows) < _LIST_BATCH:
                 break
             skip += len(rows) - 1
+        listed = [opened[key] for key in order if key in opened]
         if sort_by == "name" and unnamed:
             # Its place among the others would tell of the name it is not shown under.
-            opened = {aid: opened[aid] for aid in [*(a for a in opened if a not in unnamed), *sorted(unnamed)]}
+            named = [item for item in listed if item.artifact_id not in unnamed]
+            listed = [*named, *(opened[aid] for aid in sorted(unnamed))]
         tabs = {
-            "all": list(opened.values()),
-            "mine": [item for item in opened.values() if item.role == "OWNER"],
-            "shared": [item for item in opened.values() if item.role != "OWNER"],
+            "all": listed,
+            "mine": [item for item in listed if item.role == "OWNER"],
+            "shared": [item for item in listed if item.role != "OWNER"],
         }
         total = len(tabs[ownership])
         return ArtifactListPage(

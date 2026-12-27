@@ -959,6 +959,7 @@ class TestProcessDriveItem:
         assert result.metadata_changed is True
         assert result.is_updated is True
         assert result.record.inherit_permissions is True
+        assert result.record.adds_permissions is True, "its stored grants were not read: they stay, whichever way it is saved"
         c.data_entities_processor.inheritance_when_unreadable.assert_awaited_once_with(
             CollectionNames.RECORDS.value, "rec-1"
         )
@@ -1578,6 +1579,7 @@ class TestProcessSitePages:
         assert items[0][2].is_updated is True
         assert items[0][2].content_changed is True
         assert page_record.inherit_permissions is True
+        assert page_record.adds_permissions is True
         c.data_entities_processor.inheritance_when_unreadable.assert_awaited_once_with(
             CollectionNames.RECORDS.value, "rec-page-1"
         )

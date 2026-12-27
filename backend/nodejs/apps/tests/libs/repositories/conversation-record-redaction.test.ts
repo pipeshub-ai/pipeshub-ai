@@ -338,6 +338,31 @@ describe('conversation record redaction', () => {
       );
     });
 
+    it('a failure that cannot say what it read loses its earlier answers only when a reference is the record', () => {
+      const failure = (id: string) =>
+        answer({
+          messageType: 'error',
+          content: 'This run took too long.',
+          sourcesRead: undefined,
+          citations: [],
+          referenceData: [{ id, name: 'Pay' }],
+          parts: [
+            { type: 'text', content: 'Carol earns 185k.', keptAnswer: true },
+            { type: 'text', content: 'This run took too long.', isFinal: true },
+          ],
+        });
+      const change = rowWithoutRecords(failure('gone'), gone, false)!;
+      expect(change).to.not.have.property('content');
+      expect(change.parts).to.deep.equal([
+        { type: 'text', content: '', keptAnswer: true },
+        { type: 'text', content: 'This run took too long.', isFinal: true },
+      ]);
+      expect(rowWithoutRecords(failure('kept'), gone, false) ?? {}).to.not.have.any.keys(
+        'content',
+        'parts',
+      );
+    });
+
     it('is removed whole when it only cites the record, or only read it', () => {
       const cited = rowWithoutRecords(
         answer({ sourcesRead: { recordIds: ['kept'] } }),
@@ -364,6 +389,92 @@ describe('conversation record redaction', () => {
         citations: [],
         sourceRemoved: true,
       });
+    });
+
+    it('keeps its text when it cannot say what it read and cites none of them: only its tool results, reasoning and references to them go', () => {
+      const unread = answer({
+        sourcesRead: undefined,
+        citations: [{ citationId: 'c-kept' }],
+        referenceData: [
+          { name: 'salaries.pdf', webUrl: 'https://x/salaries' },
+          { name: 'Q3', id: 'kept' },
+        ],
+      });
+      const change = rowWithoutRecords(unread, gone, false)!;
+      expect(Object.keys(change).sort()).to.deep.equal([
+        'parts',
+        'reasoning',
+        'referenceData',
+      ]);
+      expect(change.reasoning).to.deep.equal([]);
+      const parts = change.parts as Array<Record<string, any>>;
+      expect(parts[0]).to.deep.equal({ type: 'reasoning', content: '' });
+      expect(parts[1]).to.not.have.property('resultPreview');
+      expect(parts[1]).to.include({ args: '{"q":"Carol pay"}' });
+      expect(parts[4]).to.deep.equal(unread.parts[4]);
+      expect(change.referenceData).to.deep.equal([{ name: 'Q3', id: 'kept' }]);
+      expect(rowWithoutRecords({ ...unread, ...change }, gone, false)).to.equal(
+        null,
+      );
+    });
+
+    it("an engine's lines lose what its tools and commands gave back, and keep the rest", () => {
+      const line = (kind: string, text: string, data: object) => ({ tool: 'code_task', taskId: 't', kind, text, data });
+      const frames = [
+        line('tool', 'search', { callId: 'c1', args: '{"q":"Q3"}' }),
+        line('tool_result', 'search', { callId: 'c1', status: 'completed', result: 'Carol 185k', resultSummary: 's', resultView: {}, truncated: false }),
+        line('command', 'cat pay.txt', { callId: 'c2' }),
+        line('output', 'Carol 185k', { callId: 'c2', stream: 'stdout' }),
+        line('command_done', '', { callId: 'c2', exitCode: 0 }),
+      ];
+      const parts = [
+        { type: 'engine_task', content: 'Looked at Q3', frames },
+        { type: 'sub_agent', parts: [{ type: 'engine_task', frames }] },
+        { type: 'text', content: 'Q3 grew 12%.', isFinal: true },
+      ];
+      const unread = answer({ sourcesRead: undefined, citations: [], referenceData: [], parts });
+      const change = rowWithoutRecords(unread, gone, false)!;
+      const [first, nested, text] = change.parts as Array<Record<string, any>>;
+      const kept = [
+        frames[0],
+        line('tool_result', 'search', { callId: 'c1', status: 'completed', truncated: false }),
+        frames[2],
+        line('output', '', { callId: 'c2', stream: 'stdout' }),
+        frames[4],
+      ];
+      expect(first).to.deep.equal({ ...parts[0], frames: kept });
+      expect(nested!.parts[0].frames).to.deep.equal(kept);
+      // A copy of the answer loses the same.
+      expect(partsWithoutToolResults(parts)).to.deep.equal(change.parts);
+      expect(partsWithoutToolResults(change.parts)).to.equal(null);
+      expect(text).to.deep.equal(parts[2]);
+      expect(change).to.not.have.property('content');
+      expect(rowWithoutRecords({ ...unread, ...change }, gone, false)).to.equal(null);
+    });
+
+    it('a failure that cannot say what it read loses its reasoning, and keeps its words', () => {
+      const failure = answer({
+        messageType: 'error', content: 'This run took too long.', sourcesRead: undefined, citations: [], referenceData: [],
+        reasoning: [{ content: 'Carol earns 185k' }],
+        parts: [{ type: 'reasoning', content: 'Carol earns 185k' }, { type: 'text', content: 'This run took too long.', isFinal: true }],
+      });
+      const change = rowWithoutRecords(failure, gone, false)!;
+      expect(change).to.deep.equal({
+        reasoning: [],
+        parts: [{ type: 'reasoning', content: '' }, { type: 'text', content: 'This run took too long.', isFinal: true }],
+      });
+    });
+
+    it('is removed whole when it cannot say what it read and a reference is the record, by id', () => {
+      const unread = answer({ sourcesRead: undefined, citations: [] });
+      for (const ref of [{ id: 'gone' }, { metadata: { recordId: 'gone' } }]) {
+        const change = rowWithoutRecords(
+          { ...unread, referenceData: [ref] },
+          gone,
+          false,
+        );
+        expect(change).to.deep.include({ content: '', sourceRemoved: true });
+      }
     });
 
     it('keeps no file names in its notes, on the row or on its final text part; one that used no deleted record keeps them', () => {
@@ -402,6 +513,25 @@ describe('conversation record redaction', () => {
         { type: 'text', content: '', isFinal: true },
       ]);
       expect(withoutRemovedNotes(noted)).to.equal(noted);
+      // It cannot say what it read: its words stay, its notes may name the record.
+      const unread = rowWithoutRecords(
+        {
+          ...noted,
+          citations: [],
+          referenceData: [],
+          sourcesRead: undefined,
+          parts: [
+            { type: 'text', content: 'Q3 grew 12%.', isFinal: true, ...notes },
+          ],
+        },
+        gone,
+        false,
+      )!;
+      expect(unread).to.include({ notFound: null, limits: null });
+      expect(unread).to.not.have.any.keys('content', 'sourceRemoved');
+      expect(unread.parts).to.deep.equal([
+        { type: 'text', content: 'Q3 grew 12%.', isFinal: true },
+      ]);
     });
 
     it('changes nothing a second time', () => {
@@ -1172,7 +1302,13 @@ describe('conversation record redaction', () => {
 
     it("answer which of the token's org's records a redaction already removed", async () => {
       const redacted = sinon.stub().resolves(['r1']);
-      setConversationRepository({ listRedactedRecordIds: redacted } as never);
+      const cited = sinon.stub();
+      cited.onFirstCall().resolves({ recordIds: ['r1'], next: 'r1' });
+      cited.onSecondCall().resolves({ recordIds: ['r2'], next: null });
+      setConversationRepository({
+        listRedactedRecordIds: redacted,
+        listCitedRecordIds: cited,
+      } as never);
       const res = response();
       await redactedRecordsInternal(
         {
@@ -1183,7 +1319,11 @@ describe('conversation record redaction', () => {
         nextStub(),
       );
       expect(redacted.calledOnceWithExactly('o1', ['r1', 'r2'])).to.equal(true);
-      expect(res.json.calledWith({ redacted: ['r1'] })).to.equal(true);
+      expect(res.json.calledWith({ redacted: ['r1'], cited: ['r1', 'r2'] })).to.equal(true);
+      expect(cited.args.map(([org, after, , among]) => [org, after, among])).to.deep.equal([
+        ['o1', null, ['r1', 'r2']],
+        ['o1', 'r1', ['r1', 'r2']],
+      ]);
     });
 
     it('refuse a token without an org, and pass a store failure on', async () => {

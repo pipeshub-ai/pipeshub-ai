@@ -90,6 +90,8 @@ interface IMessageMetadata {
   reason?: string;
   /** A turn of another member copied into a fork: who said it, for the memory parts registry only. */
   partAuthorId?: string | null;
+  /** An answer copied from another chat: whether it ran an action there. */
+  ranAction?: 'yes' | 'unknown';
 }
 
 // Reference data item for follow-up queries (stores IDs that were in the response)
@@ -247,7 +249,7 @@ export interface IMessagePart {
   args?: string;
   /** Human-readable summary of `args`, computed server-side (see PipesHubToolSummarizer). */
   argsSummary?: string;
-  /** The call a person approved, run when they answered. */
+  /** A call a person approved on a card, or one that acts outside the chat and ran without a card. */
   approved?: boolean;
   /** How a call that waited for approval was settled (Python `tool_approvals.Outcome.answer`). */
   approvalAnswer?: 'allowed' | 'declined' | 'expired';

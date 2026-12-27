@@ -279,8 +279,9 @@ export const historyForSender = async <M extends IMessage>(
     rows,
     known,
     {
+      agentKey:
+        typeof agentKey === 'string' && agentKey !== '' ? agentKey : undefined,
       ownerId: String(turn.conversation.userId),
-      ...(typeof agentKey === 'string' && agentKey !== '' && { agentKey }),
     },
   );
   return includableRows(

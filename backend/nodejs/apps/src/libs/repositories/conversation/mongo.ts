@@ -55,7 +55,8 @@ import {
 import { CHAT_SOURCE_KIND, cleanBlockFill } from './citation-fields';
 import { appendChanges, inChangeUnit } from './change-rows/mongo';
 import { handedOverChats, notAnEarlierOwners } from './hand-overs/mongo';
-import { withTheirOwners } from './hand-overs/rows';
+import { withoutOthersTurns, withTheirOwners } from './hand-overs/rows';
+import { UNNAMED_FAILURE } from './hand-overs/turn-writer';
 import {
   audienceOf,
   changesOfRows,
@@ -152,6 +153,8 @@ import type {
   TurnSessionPatch,
   ConversationListQuery,
   ContentCandidates,
+  ContentSearchLimits,
+  SessionPlaces,
   ListScope,
   OwnedForHandover,
 } from './types';
@@ -598,8 +601,8 @@ const named = async (
     await withTheirOwners([row], orgId, { session: sessionOf(tx ?? undefined) })
   )[0] ?? row;
 
-/** The label fields, and the sender beside them: with it a row of a chat that was handed over says whose it is. */
-const LABEL_READ_FIELDS = [...MESSAGE_LABEL_FIELDS, 'senderId'].join(' ');
+/** The fields a label is read with: every name a row may store is one of them. */
+const LABEL_READ_FIELDS = MESSAGE_LABEL_FIELDS.join(' ');
 
 /** What `listStepsOfRuns` reads: of a step, what `STEP_KEYS` names; below its sub-steps, all of it. */
 const STEP_READ_FIELDS = [
@@ -611,17 +614,15 @@ const STEP_READ_FIELDS = [
   'parts.parts.parts',
 ].join(' ');
 
-/** Rows read with `LABEL_READ_FIELDS`, as `asOfItsOwner` names them, without the sender. */
+/** Rows read with `LABEL_READ_FIELDS`, as `withTheirOwners` names them. */
 const labelRows = async (
   read: readonly object[],
   orgId: string,
 ): Promise<MessageLabelRow[]> =>
-  (
-    await withTheirOwners(
-      read.map((row) => toPlain<MessageLabelRow & { senderId?: string }>(row)),
-      orgId,
-    )
-  ).map(({ senderId: _senderId, ...row }) => row);
+  withTheirOwners(
+    read.map((row) => toPlain<MessageLabelRow>(row)),
+    orgId,
+  );
 
 const toRow = (dto: MessageDto): MessageRow => ({ dto });
 
@@ -1337,7 +1338,7 @@ export class MongoConversationRepository implements ConversationRepository {
   findContentCandidates(
     q: Parameters<ConversationRepository['findContentCandidates']>[0],
     escapedSearch: string,
-    limits: { sessions: number; answers: number },
+    limits: ContentSearchLimits,
   ): Promise<ContentCandidates> {
     return lists.findContentCandidates(q, escapedSearch, limits);
   }
@@ -1359,30 +1360,53 @@ export class MongoConversationRepository implements ConversationRepository {
       .exec();
     if (own.length === 0) return { ids: [], truncated: false };
     const searched = own.slice(0, limit).map((row) => row._id);
+    const handed = await handedOverChats(searched, orgId);
+    const matching = {
+      orgId: oid(orgId),
+      sessionId: { $in: searched },
+      // A row with no author is the owner's of its time (`notAnEarlierOwners`).
+      authorUserId: { $in: [owner, null] },
+      requestedBy: { $in: [owner, null] },
+      senderId: { $in: [owner, null] },
+      ...notAnEarlierOwners(owner, handed),
+      ...NOT_REMOVED,
+      messageType: { $ne: 'tool_call' },
+      content: { $regex: escapedSearch, $options: 'i' },
+    };
     const rows = await ChatSessionMessage.aggregate<{
       _id: mongoose.Types.ObjectId;
     }>([
       {
-        $match: {
-          orgId: oid(orgId),
-          sessionId: { $in: searched },
-          // A row with no author is the owner's of its time (`notAnEarlierOwners`).
-          authorUserId: { $in: [owner, null] },
-          requestedBy: { $in: [owner, null] },
-          senderId: { $in: [owner, null] },
-          ...notAnEarlierOwners(owner, await handedOverChats(searched, orgId)),
-          ...NOT_REMOVED,
-          messageType: { $ne: 'tool_call' },
-          content: { $regex: escapedSearch, $options: 'i' },
-        },
+        $match: { ...matching, $nor: [UNNAMED_FAILURE] },
       },
       { $group: { _id: '$sessionId' } },
       // One more than asked for tells whether the search was cut short.
       { $limit: limit + 1 },
     ]);
+    // A failed run that names no one is its turn's, so whose it is is read apart.
+    const failed = await ChatSessionMessage.find(
+      asQueryFilter<IChatSessionMessageDocument>({
+        ...matching,
+        ...UNNAMED_FAILURE,
+      }),
+      { sessionId: 1, seq: 1, messageType: 1 },
+    )
+      .sort({ _id: -1 })
+      .limit(limit + 1)
+      .lean()
+      .exec();
+    const ids = new Set(rows.map((r) => String(r._id)));
+    for (const { sessionId } of await withoutOthersTurns(
+      failed,
+      owner,
+      orgId,
+      handed,
+    ))
+      ids.add(String(sessionId));
     return {
-      ids: rows.slice(0, limit).map((r) => String(r._id)),
-      truncated: rows.length > limit || own.length > limit,
+      ids: [...ids].slice(0, limit),
+      truncated:
+        ids.size > limit || failed.length > limit || own.length > limit,
     };
   }
 
@@ -1547,14 +1571,14 @@ export class MongoConversationRepository implements ConversationRepository {
   async listBranches(
     orgId: string,
     parentId: string,
-    userId: string,
+    userId: string | undefined,
     tx?: Tx,
   ): Promise<ChatSessionDto[]> {
     const rows = await ChatSession.find(
       {
         compareOf: oid(parentId),
         orgId: oid(orgId),
-        userId: oid(userId),
+        ...(userId !== undefined && { userId: oid(userId) }),
         isDeleted: false,
       },
       null,
@@ -2868,6 +2892,14 @@ export class MongoConversationRepository implements ConversationRepository {
     return updated && named(updated, orgId, tx);
   }
 
+  async markAnswerActed(
+    messageId: string,
+    orgId: string,
+    tx?: Tx,
+  ): Promise<void> {
+    await rows.putActed(messageId, orgId, tx);
+  }
+
   async listMessageLabels(
     orgId: string,
     messageIds: string[],
@@ -3212,14 +3244,20 @@ export class MongoConversationRepository implements ConversationRepository {
 
   async listMessagesOfSessions(
     sessionIds: string[],
-    q: { orgId: string; withCitations?: boolean },
+    q: { orgId: string; withCitations?: boolean; places?: SessionPlaces[] },
   ): Promise<Map<string, MessageRow[]>> {
     const out = new Map<string, MessageRow[]>();
-    if (sessionIds.length === 0) return out;
+    if (sessionIds.length === 0 || q.places?.length === 0) return out;
     let query = ChatSessionMessage.find({
       sessionId: { $in: sessionIds },
       orgId: q.orgId,
       ...NOT_REMOVED,
+      ...(q.places && {
+        $or: q.places.map(({ sessionId, fromSeq, toSeq }) => ({
+          sessionId,
+          seq: { $gte: fromSeq, $lte: toSeq },
+        })),
+      }),
     }).sort({ seq: 1 });
     if (q.withCitations) {
       query = query.populate({
@@ -4172,16 +4210,15 @@ export class MongoConversationRepository implements ConversationRepository {
         (sessions.has(session) || legacySessions.has(session))
       );
     };
-    // What a named row loses: an answer that cites or read the records goes whole, as one that cannot say what it read
-    // (`rowWithoutRecords`). The approvals a redaction expired on it, this one or an earlier one, go to the caller to
-    // refuse in their own stores.
+    // What a named row loses: an answer that cites or read the records goes whole, one that cannot say what it read loses
+    // its tool results and reasoning (`rowWithoutRecords`). The approvals a redaction expired on it, this one or an
+    // earlier one, go to the caller to refuse in their own stores.
     const approvals: SettledApproval[] = [];
     const redact = (row: RedactRow): RowRedaction | null => {
       const change = rowWithoutRecords(
         row,
         goneRecords,
-        readRecordIds([row.sourcesRead?.recordIds]).some((r) => gone.has(r)) ||
-          row.sourcesRead === undefined,
+        readRecordIds([row.sourcesRead?.recordIds]).some((r) => gone.has(r)),
       );
       approvals.push(...redactionExpiredApprovals(change?.parts ?? row.parts));
       return change;
@@ -4284,8 +4321,9 @@ export class MongoConversationRepository implements ConversationRepository {
           const set: Record<string, unknown> = {};
           let changed = 0;
           messages.forEach((m, at) => {
-            // These rows carry no `sourcesRead`: each one in a chat that cites the record may hold it.
-            const change = rowWithoutRecords(m, goneRecords, true);
+            // These rows carry no `sourcesRead`: the ones that cite the record go whole, the others lose tool results and
+            // reasoning.
+            const change = rowWithoutRecords(m, goneRecords, false);
             if (change === null) return;
             changed += 1;
             for (const [k, v] of Object.entries(change))
@@ -4426,13 +4464,16 @@ export class MongoConversationRepository implements ConversationRepository {
     orgId: string,
     after: string | null,
     limit: number,
+    among?: readonly string[],
   ): Promise<{ recordIds: string[]; next: string | null }> {
     if (!validIds(orgId) || limit <= 0) return { recordIds: [], next: null };
     const docs = await Citation.find(
       {
         'metadata.orgId': orgId,
-        'metadata.recordId':
-          after === null ? { $exists: true } : { $gt: after },
+        'metadata.recordId': {
+          ...(after === null ? { $exists: true } : { $gt: after }),
+          ...(among !== undefined && { $in: redactableRecordIds(among) }),
+        },
         'metadata.recordDeleted': { $ne: true },
         // Before the limit: a page ending on a chat citation would skip a graph citation with the same record id.
         'metadata.sourceKind': { $ne: CHAT_SOURCE_KIND },

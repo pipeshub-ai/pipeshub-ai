@@ -76,6 +76,7 @@ import {
   type HandedChat,
   type RowAuthorship,
 } from './chat-files';
+import { asItsWriters, TURN_WRITER } from './hand-overs/turn-writer';
 import {
   cleanBlockFill,
   cleanCitation,
@@ -155,6 +156,8 @@ import type {
   ConversationListQuery,
   ConversationListSection,
   ContentCandidates,
+  ContentSearchLimits,
+  SessionPlaces,
   ListAccess,
   ListScope,
   OwnedForHandover,
@@ -221,19 +224,23 @@ const IN_OWNERS_TIME = `NOT EXISTS (SELECT 1 FROM conversation.chat_sessions h,
     AND m.sender_id IS DISTINCT FROM h.user_id)`;
 /** The row `m` names who asked, or is its chat's present owner's: one that names no one is the owner's of its time. */
 const NAMED_OR_OWNERS = `(COALESCE(m.requested_by, m.author_user_id) IS NOT NULL OR ${IN_OWNERS_TIME})`;
+/** The row `m` is not someone else's, or nobody's, by its turn's question (`TURN_WRITER`), read by its chat's owner. */
+const NOT_OTHERS_TURN = `(SELECT s.user_id = COALESCE(${TURN_WRITER}, s.user_id)
+  FROM conversation.chat_sessions s WHERE s.org_id = m.org_id AND s.id = m.session_id)`;
 
 // The label columns (provenance, label_history) are left out on purpose: no statement that returns rows names them.
 const MESSAGE_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.content_format, m.status, m.confidence,
   m.citations, m.follow_up_questions, m.feedback, m.metadata, m.model_info, m.applied_filters, m.attachments, m.reference_data,
   m.tools, m.reasoning, m.parts, m.unavailable_tools, m.label_ver, m.created_at, m.updated_at, m.sender_id, m.harness, m.author_user_id,
-  m.requested_by, m.in_reply_to, m.change_rev, m.consent, ${HANDED_CHAT}`;
+  m.requested_by, m.in_reply_to, m.change_rev, m.consent, ${HANDED_CHAT}, ${TURN_WRITER} AS turn_writer`;
 /**
  * What the reader check reads of a message (`MESSAGE_LABEL_FIELDS`): the label and its archive, the text and steps it
- * is hashed over, who asked, the run that wrote it and what that read, and its share with whom it covers. Never returned to a client.
+ * is hashed over, who asked, the run that wrote it with what that read and was given, and its share with whom it covers. Never returned to a client.
  */
 const LABEL_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.parts, m.label_ver, m.provenance, m.label_history,
   m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read,
-  m.consent, m.consent_to, m.sender_id, ${HANDED_CHAT}`;
+  m.harness->'sourcesGiven' AS sources_given, COALESCE(m.harness->>'copied' = 'true', false) AS copied, m.consent, m.consent_to, m.sender_id,
+  ${HANDED_CHAT}, ${TURN_WRITER} AS turn_writer`;
 /** A list of steps with only what `STEP_KEYS` names of each; `below` is what is read of its sub-steps. */
 const stepsOf = (list: string, step: string, below: string): string =>
   `CASE WHEN jsonb_typeof(${list}) = 'array' THEN (SELECT jsonb_agg(CASE WHEN jsonb_typeof(${step}) = 'object'
@@ -242,7 +249,11 @@ const stepsOf = (list: string, step: string, below: string): string =>
       ELSE ${step} END ORDER BY ${step}_at) FROM jsonb_array_elements(${list}) WITH ORDINALITY AS ${step}_list(${step}, ${step}_at))
     ELSE ${list} END`;
 /** The steps `listStepsOfRuns` reads: two levels cut to what is needed, the rest as stored. */
-const STEPS_OF_ROW = stepsOf('m.parts', 's', stepsOf("s->'parts'", 'u', "u->'parts'"));
+const STEPS_OF_ROW = stepsOf(
+  'm.parts',
+  's',
+  stepsOf("s->'parts'", 'u', "u->'parts'"),
+);
 interface LabelSqlRow {
   id: string;
   session_id: string;
@@ -259,10 +270,13 @@ interface LabelSqlRow {
   author_user_id: string | null;
   run_id: string | null;
   sources_read: unknown;
+  sources_given: unknown;
+  copied: boolean;
   consent: unknown;
   consent_to: unknown[];
   sender_id: string | null;
   handed: HandedChat | null;
+  turn_writer: string | null;
 }
 const storedLabelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
   _id: r.id,
@@ -279,18 +293,19 @@ const storedLabelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
   ...(r.removed_at !== null && { removedAt: r.removed_at }),
   ...(r.requested_by !== null && { requestedBy: r.requested_by }),
   ...(r.author_user_id !== null && { authorUserId: r.author_user_id }),
+  ...(r.sender_id !== null && { senderId: r.sender_id }),
   ...(r.run_id !== null && { runId: r.run_id }),
-  ...(r.sources_read !== null && { sourcesRead: r.sources_read }),
+  ...(r.sources_read != null && { sourcesRead: r.sources_read }),
+  ...(r.sources_given != null && { sourcesGiven: r.sources_given }),
+  ...(r.copied && { copied: true }),
   ...(r.consent !== null && { consent: r.consent }),
   ...(r.consent_to.length > 0 && { consentTo: r.consent_to }),
 });
-const labelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => {
-  const { senderId: _senderId, ...row } = asOfItsOwner(
-    { ...storedLabelRow(r, orgId), senderId: r.sender_id },
+const labelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow =>
+  asOfItsOwner(
+    asItsWriters(storedLabelRow(r, orgId), r.turn_writer),
     r.handed ?? undefined,
   );
-  return row;
-};
 /** A removed row stays, emptied, as a marker that it changed; every read of a chat's rows skips it. */
 const LIVE_ROW = 'm.removed_at IS NULL';
 
@@ -318,6 +333,7 @@ const MACROS = {
   L: LABEL_COLS,
   LIVE: LIVE_ROW,
   NAMED: NAMED_OR_OWNERS,
+  NOT_OTHERS_TURN,
   OWNERS_TIME: IN_OWNERS_TIME,
   C: CITATION_COLS,
   OW: OWNER,
@@ -1257,15 +1273,19 @@ export class PgConversationRepository
       );
       const row = rows[0];
       if (!row) return null;
-      const d = sessionDto(row, k.orgId, LEAN_SHAPE);
+      // Only the newest stored failure, whose run `failReason` is from: cut before the read leaves out another person's.
+      const newest = {
+        ...row,
+        conversation_errors: row.conversation_errors.slice(-1),
+      };
+      const d = sessionDto(newest, k.orgId, LEAN_SHAPE);
       const out: Record<string, unknown> = { rev: row.rev };
       for (const f of DETAIL_FIELDS) {
         const v = (d as unknown as Record<string, unknown>)[f];
         if (v !== undefined) out[f] = v;
       }
-      // Only the newest saved failure: whose run `failReason` is from.
       if (d.conversationErrors?.length)
-        out.conversationErrors = d.conversationErrors.slice(-1);
+        out.conversationErrors = d.conversationErrors;
       if (row.failed_run_by !== null) out.failedRunBy = row.failed_run_by;
       return keepEarlierOwners(d, out) as unknown as SessionDetailDto;
     });
@@ -1721,7 +1741,7 @@ export class PgConversationRepository
   async findContentCandidates(
     q: Parameters<ConversationRepository['findContentCandidates']>[0],
     escapedSearch: string,
-    limits: { sessions: number; answers: number },
+    limits: ContentSearchLimits,
   ): Promise<ContentCandidates> {
     const none: ContentCandidates = {
       sessionIds: [],
@@ -1786,26 +1806,24 @@ export class PgConversationRepository
       const answers = await k.query<{
         id: string;
         session_id: string;
-        message_type: string;
-        requested_by: string | null;
-        label_ver: string | null;
-        content: string;
-        parts: unknown[];
+        seq: number;
       }>(
-        SQL(`/* pipeshub:conversation.content_candidate_answers */ SELECT m.id, m.session_id, m.message_type, m.requested_by, m.label_ver,
-            m.content, m.parts FROM conversation.chat_messages m
-          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.removed_at IS NULL
-            AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
-            AND (m.sender_id IS NULL OR m.sender_id = $3::text)
-            AND m.message_type IN ('bot_response', 'error') AND m.content ILIKE $4
-            AND @{NAMED}
-          ORDER BY m.id DESC LIMIT $5`),
+        SQL(`/* pipeshub:conversation.content_candidate_answers */ SELECT a.id, a.session_id, a.seq FROM (
+            SELECT m.id, m.session_id, m.seq, row_number() OVER (PARTITION BY m.session_id ORDER BY m.id DESC) AS nth
+            FROM conversation.chat_messages m
+            WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.removed_at IS NULL
+              AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
+              AND (m.sender_id IS NULL OR m.sender_id = $3::text)
+              AND m.message_type IN ('bot_response', 'error') AND m.content ILIKE $4
+              AND @{NAMED} AND @{NOT_OTHERS_TURN}
+          ) a WHERE a.nth <= $6 ORDER BY a.id DESC LIMIT $5`),
         [
           k.orgId,
           ids.filter((id) => !matched.has(id)),
           owner,
           like,
           limits.answers,
+          limits.answersPerSession,
         ],
       );
       return {
@@ -1814,11 +1832,7 @@ export class PgConversationRepository
         answers: answers.rows.map((r) => ({
           _id: r.id,
           sessionId: r.session_id,
-          messageType: r.message_type,
-          ...(r.requested_by !== null && { requestedBy: r.requested_by }),
-          ...(r.label_ver !== null && { labelVer: r.label_ver }),
-          content: r.content,
-          parts: r.parts,
+          seq: r.seq,
         })),
       };
     });
@@ -1914,7 +1928,7 @@ export class PgConversationRepository
           WHERE m.org_id = $1 AND s.user_id = $2::text AND m.message_type <> 'tool_call' AND m.content ILIKE $3
             AND (m.author_user_id IS NULL OR m.author_user_id = $2::text) AND (m.requested_by IS NULL OR m.requested_by = $2::text)
             AND (m.sender_id IS NULL OR m.sender_id = $2::text) AND m.removed_at IS NULL
-            AND @{NAMED}
+            AND @{NAMED} AND @{NOT_OTHERS_TURN}
           GROUP BY m.session_id ORDER BY max(m.created_at) DESC, m.session_id DESC LIMIT $4`),
         [k.orgId, owner, `%${likeEscape(text)}%`, cap + 1],
       );
@@ -3592,6 +3606,24 @@ export class PgConversationRepository
     });
   }
 
+  async markAnswerActed(
+    messageId: string,
+    orgId: string,
+    tx?: Tx,
+  ): Promise<void> {
+    const oid = oidOf(messageId);
+    if (!oid) return;
+    await inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await k.query(
+        `/* pipeshub:conversation.mark_answer_acted */ UPDATE conversation.chat_messages m
+            SET metadata = COALESCE(m.metadata, '{}'::jsonb) || '{"ranAction": "yes"}'::jsonb, updated_at = $3
+          WHERE m.org_id = $1 AND m.id = $2::text AND m.removed_at IS NULL`,
+        [k.orgId, oid, new Date()],
+      );
+    });
+  }
+
   async listAnswerClosures(
     orgId: string,
     keys: string[],
@@ -3915,17 +3947,26 @@ export class PgConversationRepository
 
   async listMessagesOfSessions(
     sessionIds: string[],
-    q: { orgId: string; withCitations?: boolean },
+    q: { orgId: string; withCitations?: boolean; places?: SessionPlaces[] },
   ): Promise<Map<string, MessageRow[]>> {
     const out = new Map<string, MessageRow[]>();
     const ids = oidsOf(sessionIds);
-    if (!ids.length) return out;
+    const { places } = q;
+    if (!ids.length || places?.length === 0) return out;
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, q.orgId);
       const { rows } = await k.query<MessageSqlRow>(
         SQL(`/* pipeshub:conversation.list_messages_of_sessions */ SELECT @{M} FROM conversation.chat_messages m
-          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND @{LIVE} ORDER BY m.seq`),
-        [k.orgId, ids],
+          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND @{LIVE}
+            AND ($3::text[] IS NULL OR EXISTS (SELECT 1 FROM unnest($3::text[], $4::bigint[], $5::bigint[]) AS p(session_id, from_seq, to_seq)
+              WHERE p.session_id = m.session_id AND m.seq BETWEEN p.from_seq AND p.to_seq)) ORDER BY m.seq`),
+        [
+          k.orgId,
+          ids,
+          places?.map((p) => p.sessionId) ?? null,
+          places?.map((p) => p.fromSeq) ?? null,
+          places?.map((p) => p.toSeq) ?? null,
+        ],
       );
       const docs = q.withCitations
         ? await citationDocs(k, citationIdsOf(rows))
@@ -4915,7 +4956,7 @@ export class PgConversationRepository
                 provenance: r.provenance ?? undefined,
               },
               goneRecords,
-              reads || !r.has_sources_read,
+              reads,
             );
             // The approvals a redaction expired on it, this one or an earlier one, for the caller to refuse in their
             // own stores.
@@ -5044,6 +5085,7 @@ export class PgConversationRepository
     orgId: string,
     after: string | null,
     limit: number,
+    among?: readonly string[],
   ): Promise<{ recordIds: string[]; next: string | null }> {
     if (!oidOf(orgId) || limit <= 0) return { recordIds: [], next: null };
     return inUnit(undefined, { write: false }, async (k) => {
@@ -5058,8 +5100,14 @@ export class PgConversationRepository
           WHERE c.org_id = $1 AND ($2::text IS NULL OR c.record_id > $2::text)
             AND NOT c.metadata @> '{"recordDeleted": true}'::jsonb
             AND NOT c.metadata @> '{"sourceKind": "chat"}'::jsonb
+            AND ($4::text[] IS NULL OR c.record_id = ANY($4::text[]))
           ORDER BY c.record_id LIMIT $3`,
-        [k.orgId, after, limit],
+        [
+          k.orgId,
+          after,
+          limit,
+          among === undefined ? null : redactableRecordIds(among),
+        ],
       );
       const recordIds = [
         ...new Set(

@@ -663,8 +663,8 @@ class Repo:
         # the per-user quota is read and then spent across several of the user's repositories.
         self._user_lock = _lock_for(f"user:{self.dir.parent}")
         self.limits = limits()
-        # Set by a caller that may change only the repository of this connector: ``diff``, ``store`` and a commit are then refused, as on a removed
-        # repository, once another connector's stands under the key. Each checks it under the repository's lock, which other processes take too.
+        # Set by a caller that may change only the repository of this connector: ``diff``, ``store``, a commit and the restart of a cut-off build are
+        # then refused, as on a removed repository, once another connector's stands under the key. Each checks it under the repository's lock, which other processes take too.
         self.only_connector_id: str | None = None
 
     def _belongs_to(self, connector_id: str | None) -> bool:
@@ -1372,7 +1372,13 @@ class Repo:
                    "reason": get("commit_reason", "") or None, "heartbeatAt": int(get("commit_heartbeat")) or None,
                    "progress": {"done": int(get("commit_done")), "total": int(get("commit_total"))}}
         if out["epoch"] > out["committedEpoch"] and out["state"] in ("queued", "building") and not alive:
-            self._start_build()  # resumable: a process that died mid-build left the delta in the database
+            # Resumable: a process that died mid-build left the delta in the database.
+            if self.only_connector_id is None:
+                self._start_build()
+            else:
+                with self._lock:
+                    self._refuse_another_connectors()
+                    self._start_build()
         return out, incarnation
 
     def _build_alive(self) -> bool:

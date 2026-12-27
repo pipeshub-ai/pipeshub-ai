@@ -2250,6 +2250,7 @@ class TestUnfinishedUserRead:
 
         graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
         assert connector.full_sync_coverage().complete is True
+        assert connector.kept_unread_access is False
 
     async def test_a_full_sync_with_an_unreadable_scheme_keeps_the_project_access_after_the_unlink(
         self, jira, db, store, search
@@ -2808,6 +2809,7 @@ class TestUnreadApplicationRoles:
 
         graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
         assert connector.full_sync_coverage().complete is True
+        assert connector.kept_unread_access is False
 
     async def test_a_full_sync_with_an_unreadable_scheme_keeps_the_project_access_after_the_unlink(
         self, jira, db, store, search
@@ -3314,10 +3316,12 @@ class TestBrowseHolders:
         scheme_unread(jira)
         await connector.run_sync()
         assert grants(db, "1001") == [CAROL] and store.values_for("project_ENG")["browse_holders"] == "?"
+        assert connector.kept_unread_access is True
 
         jira.on("GET", f"{API}/project/ENG/permissionscheme", {"id": 7})
         await connector.run_sync()
         assert grants(db, "1001") == [CAROL] and store.values_for("project_ENG")["browse_holders"] not in ("", "?")
+        assert connector.kept_unread_access is False
 
     async def test_a_changed_scheme_is_marked_before_its_issues_are_read_again(self, jira, db, store, search) -> None:
         """A walk cut short leaves the marker, so a scheme changed back before the next sync is still read again."""

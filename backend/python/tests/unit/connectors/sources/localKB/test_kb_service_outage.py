@@ -129,6 +129,7 @@ CALLS: dict[str, Callable[[KnowledgeBaseService], Awaitable[dict]]] = {
     "give_project_files_to_owner": _give_project_files_to_owner,
     "update_kb_permission": lambda s: s.update_kb_permission(KB, "user1", ["u2"], [], "WRITER"),
     "remove_kb_permission": lambda s: s.remove_kb_permission(KB, "user1", ["u2"], []),
+    "set_project_files_team_level": lambda s: s.set_project_files_team_level(KB, "org1", ["t1"], "WRITER"),
     "list_kb_permissions": lambda s: s.list_kb_permissions(KB, "user1"),
     "upload_records_to_kb": lambda s: s.upload_records_to_kb(
         KB, "user1", "org1", [{"filePath": "a.pdf", "record": {"_key": "n1", "recordName": "a.pdf"}}], {"n1": GrantedDocument("d1", "application/pdf", "pdf")},
