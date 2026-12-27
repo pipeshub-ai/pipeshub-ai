@@ -219,6 +219,8 @@ async function mockBackend(page: Page): Promise<{ requestReads: number }> {
     window.localStorage.setItem('jwt_refresh_token', access);
   }, [token]);
   await page.route('**/api/**', (route) => json(route, {}));
+  // No licence notice: the catch-all's `{}` is not a notice, and the page's banner reads `connectors` from it.
+  await page.route('**/api/v1/license/notice', (route) => json(route, { error: { message: 'Not found' } }, 404));
   await page.route('**/socket.io/**', (route) => route.abort());
   await page.route('**/api/v1/configurationManager/platform/feature-flags/effective', (route) =>
     json(route, { featureFlags: {}, agentHarness: { useHarness: true, harnessMajor: 2, reason: 'enabled', resumeInFlightRuns: true, harnessOn: true } }),
