@@ -11,8 +11,8 @@ import type { Tx } from '../../uow';
 import { pickHarnessStore } from '../stores';
 import { mongoServerTime } from '../time/mongo';
 import { pgServerTime } from '../time/pg';
-import { MongoExecutionStore, runIdsOfSession } from './mongo';
-import { PgExecutionStore, pgRunIdsOfSession } from './pg';
+import { MongoExecutionStore, runExists, runIdsOfSession } from './mongo';
+import { PgExecutionStore, pgRunExists, pgRunIdsOfSession } from './pg';
 
 export type HarnessExecutionStore = ExecutionStore & ActorRuns & OperatorRuns;
 
@@ -45,6 +45,17 @@ export const createExecutionStore = (
         parts.approverNotices ?? null,
       ),
   });
+
+/** Whether the org has this run, whether or not the harness is set up here now. */
+export const harnessRunExists = (
+  orgId: string,
+  runId: string,
+  tx?: Tx,
+): Promise<boolean> =>
+  pickHarnessStore<{ exists: typeof pgRunExists }>('agent-harness/execution', {
+    mongo: () => ({ exists: runExists }),
+    postgres: () => ({ exists: pgRunExists }),
+  }).exists(orgId, runId, tx);
 
 /** The ids of every run of one conversation. */
 export const sessionRunIds = (

@@ -63,6 +63,7 @@ export class MongoCredentialRepository implements CredentialRepository {
     userId: string,
     orgId: string,
     reservedCount: number,
+    to = 0,
   ): Promise<void> {
     await UserCredentials.updateOne(
       {
@@ -72,7 +73,7 @@ export class MongoCredentialRepository implements CredentialRepository {
         isBlocked: { $ne: true },
         wrongCredentialCount: reservedCount,
       },
-      { $set: { wrongCredentialCount: 0 } },
+      { $set: { wrongCredentialCount: Math.max(0, to) } },
     );
   }
 
@@ -250,9 +251,24 @@ export class MongoCredentialRepository implements CredentialRepository {
     return rows.map((c) => c.userId);
   }
 
-  async clearPassword(userId: string, _email: string): Promise<void> {
+  async storedPasswordHash(
+    userId: string,
+    orgId: string,
+    _email: string,
+  ): Promise<string | undefined> {
+    return (await this.find(userId, orgId))?.hashedPassword;
+  }
+
+  async clearPassword(
+    userId: string,
+    _email: string,
+    storedHash?: string,
+  ): Promise<void> {
     await UserCredentials.updateOne(
-      { userId },
+      {
+        userId,
+        ...(storedHash !== undefined && { hashedPassword: storedHash }),
+      },
       { $unset: { hashedPassword: '' } },
     );
   }

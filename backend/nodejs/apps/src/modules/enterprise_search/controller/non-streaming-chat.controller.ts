@@ -61,6 +61,7 @@ import {
   holdLease,
   openTurnGate,
   outcomeForError,
+  reservedOrBesideGate,
   TurnGate,
   unleasedGate,
 } from '../services/conversation/turn/turn-gate';
@@ -156,6 +157,15 @@ const nonStreamingTurn =
       };
       if (mode !== 'create') {
         gate = openTurnGate(req, onLost);
+        if (!gate.lease) {
+          gate = await reservedOrBesideGate(
+            target.kind === 'agent'
+              ? { kind: 'agent', agentKey: target.agentKey }
+              : { kind: 'chat' },
+            String(req.params.conversationId),
+            { orgId: String(orgId), userId: String(userId) },
+          );
+        }
       }
       const { attachments } = body as FollowUpBody;
 
@@ -222,12 +232,15 @@ const nonStreamingTurn =
         outcome = 'failed';
         run = turn.run;
         conversation = turn.conversation;
+        const context = await followUpContext(req, turn, deps);
         ({
           previousConversations,
           project,
           aiPayload,
           historyLabel: previousLabel,
-        } = await followUpContext(req, turn, deps));
+        } = context);
+        if (context.sourcesGiven !== undefined)
+          run = { ...run, sourcesGiven: context.sourcesGiven };
         // Given what earlier turns' tools returned: the rows this turn writes say so.
         if (
           givesEarlierResults(
@@ -256,6 +269,9 @@ const nonStreamingTurn =
             previousConversations,
             ...(previousLabel !== undefined
               ? { historyLabel: previousLabel }
+              : {}),
+            ...(mode !== 'create' && run.sourcesGiven !== undefined
+              ? { sourcesGiven: run.sourcesGiven }
               : {}),
             isNewConversation: mode === 'create',
             extraPayload: {

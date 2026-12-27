@@ -4,7 +4,8 @@ The age check counts from the signature, so a backlog longer than ``ENVELOPE_MAX
 consumer reject valid events as stale and leave their records QUEUED. The consumer now tells the opener when the server
 took the entry (the time in its id): a ``newRecord``, ``updateRecord`` or ``reindexRecord`` signed inside the signature
 age of that moment runs however long it then waited, a copy written to the stream again later is as stale as before, and
-every other event type keeps the check.
+every other event type keeps the check. A ``stageJob`` (classification, named entities) is treated the same way: dropped,
+it left its stage QUEUED until the sweep's six-hour backstop.
 """
 from __future__ import annotations
 
@@ -29,10 +30,13 @@ from app.services.messaging.config import (
 )
 from app.utils.indexing_timing import note
 from app.utils.structured_logging import DefaultLoggingProvider
+from tests.support.stage_worker_harness import WorkerHarness, make_job
 from tests.unit.services.messaging.test_indexing_message_binding import LOGGER, _redis
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
+
+    from app.modules.pipeline.models import StageJob
 
 STREAM = "record-events"
 WAITED = 920  # seconds behind a backlog: past the 900 s signature age
@@ -230,6 +234,56 @@ class TestDelivery:
         assert await consumer._process_message_wrapper(STREAM, message_id, fields) is True
 
         assert len(calls) == 1 and not hasattr(_end(caplog), "late_seconds")
+
+
+class TestStageJob:
+    """A classification job through the Redis consumer and the real stage handler."""
+
+    TOPIC = "pipeline.classify"
+
+    def _stage_entry(self, key: bytes, job: StageJob, *, added_ago: float | None = None) -> tuple[str, dict[str, str]]:
+        issued = int(time.time()) - WAITED
+        added = issued + 1 if added_ago is None else time.time() - added_ago
+        message = envelope.sign(
+            key, self.TOPIC, job.model_dump(mode="json", by_alias=True),
+            OrgContext(job.org_id, None, "service", "test", "req-1"), event_type="stageJob", issued_at=issued,
+        )
+        return f"{int(added * 1000)}-0", {"value": json.dumps(message)}
+
+    async def test_a_job_that_waited_in_the_stream_runs_and_completes_its_stage(
+        self, _enforced: bytes, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        harness, job, consumer = WorkerHarness(), make_job(), _redis()
+        harness.seed(job)
+        consumer.message_handler = harness.handler
+        message_id, fields = self._stage_entry(_enforced, job)
+
+        assert await consumer._process_message_wrapper(self.TOPIC, message_id, fields) is True
+
+        assert harness.stage.runs == 1 and harness.state(job).status is ProgressStatus.COMPLETED
+        consumer._ack_message.assert_awaited_once_with(self.TOPIC, message_id)
+        end = _end(caplog)
+        assert (end.outcome, end.disposition) == ("success", "ack") and WAITED <= end.late_seconds < WAITED + 60
+
+    async def test_a_late_job_whose_output_is_current_does_not_run_the_stage_again(self, _enforced: bytes) -> None:
+        harness, job, consumer = WorkerHarness(), make_job(), _redis()
+        harness.seed(job, ProgressStatus.COMPLETED, fingerprint=harness.expected_fingerprint(job))
+        consumer.message_handler = harness.handler
+        message_id, fields = self._stage_entry(_enforced, job)
+
+        assert await consumer._process_message_wrapper(self.TOPIC, message_id, fields) is True
+
+        assert harness.stage.runs == 0 and harness.state(job).status is ProgressStatus.COMPLETED
+
+    async def test_an_old_job_added_to_the_stream_again_never_reaches_the_stage(self, _enforced: bytes) -> None:
+        harness, job, consumer = WorkerHarness(), make_job(), _redis()
+        harness.seed(job)
+        consumer.message_handler = harness.handler
+        message_id, fields = self._stage_entry(_enforced, job, added_ago=2)
+
+        await consumer._process_message_wrapper(self.TOPIC, message_id, fields)
+
+        assert harness.stage.runs == 0 and harness.state(job).status is ProgressStatus.QUEUED
 
 
 class TestWhatALateEventMeetsInTheHandler:

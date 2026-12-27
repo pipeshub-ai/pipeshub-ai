@@ -95,6 +95,8 @@ on:
       - 'backend/python/tests/integration/graph_db/test_vrid_mapping_release_real_backends.py'
       - 'backend/python/tests/integration/graph_db/postgres/test_vrid_mapping_release_pg.py'
       - 'backend/python/tests/integration/graph_db/vrid_mapping_release_cases.py'
+      # A record saved after it was read keeps what was stored since: one set of cases for every graph store.
+      - 'backend/python/tests/integration/graph_db/stale_record_writes_contract.py'
       # the app-level reach world the PostgreSQL case shares with the Neo4j and ArangoDB one
       - 'backend/python/tests/integration/graph_db/app_level_reach_support.py'
       - 'backend/python/tests/support/vrid_release_world.py'
@@ -126,6 +128,10 @@ on:
       - 'backend/python/tests/integration/graph_db/agent_people_support.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # postgres/test_agent_save_overlap.py saves one agent twice at the same moment on the store
+      - 'backend/python/tests/integration/graph_db/agent_save_overlap_support.py'
+      - 'backend/python/tests/integration/graph_db/limited_agent_save_overlap_support.py'
+      - 'backend/python/app/modules/agents/service/agent_service.py'
       # postgres/test_record_parent_twins_pg.py and test_record_depth_twins_pg.py: what a reader is told of a file under folders they cannot read
       - 'backend/python/tests/integration/graph_permissions/connectors/record_parent_twins.py'
       - 'backend/python/tests/integration/graph_permissions/connectors/record_depth_twins.py'
@@ -208,6 +214,11 @@ on:
       - 'backend/python/app/connectors/core/base/data_store/**'
       # The authenticator link cases postgres/test_authenticator_link_pg.py runs.
       - 'backend/python/tests/integration/graph_db/authenticator_link_support.py'
+      # Who opens a file made in a chat (postgres/test_artifact_source_access_pg.py): its cases, what they ask, and their storage.
+      - 'backend/python/tests/integration/graph_db/artifact_source_access_support.py'
+      - 'backend/python/tests/unit/services/artifact_registry/fakes.py'
+      - 'backend/python/app/services/artifact_registry/**'
+      - 'backend/python/app/services/record_content/authorizer.py'
       # The shared drivers of the record diagnostics tests that run on every store (their PostgreSQL files are in postgres/).
       - 'backend/python/tests/integration/graph_db/record_diagnostics_*.py'
       - 'backend/python/app/modules/indexing/record_diagnostics.py'

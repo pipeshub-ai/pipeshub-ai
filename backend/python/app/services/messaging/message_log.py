@@ -116,6 +116,14 @@ def note(**facts: object) -> None:
         current.facts.update(facts)
 
 
+def why(default: str) -> str:
+    """What this delivery noted about its failure: the reason and the error's class, never its text."""
+    current = _current.get()
+    facts = current.facts if current is not None else {}
+    exc = facts.get("exc")
+    return ": ".join(p for p in (_str(facts.get("reason")) or default, type(exc).__name__ if exc else None) if p)
+
+
 def end(disposition: str, **facts: object) -> None:
     """Write ``message.end`` once: ``disposition`` is ``ack``, ``retry`` or ``dead_letter``. Later
     calls, and calls outside a delivery, do nothing."""

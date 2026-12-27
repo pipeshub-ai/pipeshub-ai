@@ -109,7 +109,7 @@ class TestFetchingImages:
     async def test_no_more_than_four_images_are_downloaded_at_once(self) -> None:
         in_flight = peak = 0
 
-        async def fetch(fetcher, url, logger=None, *, allow_remote_fetch) -> str:
+        async def fetch(fetcher, url, logger=None, *, allow_remote_fetch, deadline_s=None) -> str:
             nonlocal in_flight, peak
             in_flight += 1
             peak = max(peak, in_flight)
@@ -137,8 +137,8 @@ class TestFetchingImages:
         with patch.object(ImageParser, "_fetch_single_url", fetch):
             result = await ImageParser.urls_to_base64([f"https://example.com/{i}.jpg" for i in range(8)], allow_remote_fetch=True)
 
-        assert result[:4] == [small] * 4
-        assert result[4:] == [None] * 4
+        # Four were under way when the first one filled the budget: the record keeps no more than that one.
+        assert result == [small] + [None] * 7
         assert fetch.await_count == 4
 
 

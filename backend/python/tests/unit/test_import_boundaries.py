@@ -232,6 +232,14 @@ def test_static_entry_module_keeps_heavy_imports_out(entry: str) -> None:
     assert path is None, _format(entry, path or [])
 
 
+@pytest.mark.timeout(180)
+def test_static_builtin_tools_reach_the_adapter_only_through_composition() -> None:
+    # `app.agent_loop_lib.composition` defers every call into the adapter, so a
+    # failing adapter import cannot stop the built-in tools from loading.
+    path = Walker().reach("app.agent_loop_lib.tools.builtin", frozenset(), frozenset({"app.agents.agent_loop"}))
+    assert path is None, _format("app.agent_loop_lib.tools.builtin", path or [])
+
+
 # ---------------------------------------------------------------------------
 # The walker itself: what it must see, and what it must not flag.
 # ---------------------------------------------------------------------------

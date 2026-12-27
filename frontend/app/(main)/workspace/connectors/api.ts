@@ -1,3 +1,4 @@
+import { keepLinkSignIn, takeLinkSignIn } from './link-sign-in';
 import { apiClient } from '@/lib/api';
 import { publicAuthClient } from '@/lib/api/public-auth-client';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
@@ -728,11 +729,13 @@ export const ConnectorsApi = {
     return data;
   },
 
+  /** Where to sign in with the source. This browser keeps what lets it, and no other, finish. */
   async authorizeUserAccessLink(token: string): Promise<string> {
-    const { data } = await publicAuthClient.post<{ authorizationUrl: string }>(
+    const { data } = await publicAuthClient.post<{ authorizationUrl: string; browserKey: string }>(
       `${BASE_URL}/user-access/link/authorize`,
       { token }
     );
+    keepLinkSignIn(data.authorizationUrl, data.browserKey);
     return data.authorizationUrl;
   },
 
@@ -747,7 +750,7 @@ export const ConnectorsApi = {
   ): Promise<{ success: boolean; connectorName?: string; error_message?: string }> {
     const { data } = await publicAuthClient.post<{ success: boolean; connectorName?: string; error_message?: string }>(
       `${BASE_URL}/user-access/link/complete`,
-      { code, state }
+      { code, state, browserKey: takeLinkSignIn(state) }
     );
     return data;
   },

@@ -251,6 +251,10 @@ app_schema = {
             "failedSyncsInARow": {"type": ["number", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
             "actionItems": {"type": ["string", "null"]},
+            # A full sync with a licence ended and could not lift the accessLimit (sync_runner); null once it is lifted.
+            "accessLimitKept": {"type": ["boolean", "null"]},
+            # How many nodes of each collection kept access that sync could not confirm (JSON text), when that was why.
+            "accessLimitHeldBy": {"type": ["string", "null"]},
             # app.connectors.core.sync.sync_progress: the running sync's live view,
             # the last runs, and why the last run failed (JSON text).
             "syncProgress": {"type": ["string", "null"]},
@@ -414,9 +418,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 18
+APP_SCHEMA_GENERATION = 20
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -595,6 +599,8 @@ record_schema = {
             "valuesAsOf": {"type": ["string", "null"]},
             # The source's own version stamp (epoch ms), written by the connector with the core fields.
             "sourceVersion": {"type": ["number", "null"]},
+            # Whether the content is live at its source (app/models/content_state.py). A pattern, not an enum, as above.
+            "contentState": {"type": ["string", "null"], "pattern": "^[a-z_]{1,32}$"},
             # Set by the store on every write (computed values, app/services/graph_db/attr_rev.py).
             "attrRev": {"type": ["number", "null"]},
             "changedAt": {"type": ["number", "null"]},
@@ -708,7 +714,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 23
+RECORD_SCHEMA_GENERATION = 24
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 

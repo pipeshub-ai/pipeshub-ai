@@ -18,6 +18,7 @@
  * never on an operator surface).
  */
 import 'reflect-metadata';
+import { broughtWithQuestion } from '../../../src/modules/enterprise_search/utils/stored-scope';
 import { expect } from 'chai';
 import express, { NextFunction, Request, Response } from 'express';
 import mongoose, { Types } from 'mongoose';
@@ -167,6 +168,7 @@ async function startRig(): Promise<Rig> {
     sessions: new HarnessChatSessionRepository(),
     conversations: new HarnessConversationWriter(),
     history: new HarnessHistorySource(),
+    questionSources: broughtWithQuestion,
     agentAccess: { authorizeRun: async () => definition },
     rollout: {
       decide: async (request: Parameters<HarnessRolloutPolicy['decide']>[0]) => decideChatModeRollout(ENABLED, request.model.chatMode, request.assistant === true),

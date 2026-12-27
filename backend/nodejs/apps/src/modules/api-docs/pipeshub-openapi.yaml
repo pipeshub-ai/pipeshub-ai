@@ -1089,7 +1089,7 @@ components:
     LicenseStatus:
       type: object
       additionalProperties: false
-      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit]
+      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit, installId]
       properties:
         status:
           type: string
@@ -1110,6 +1110,10 @@ components:
             allowed: { type: boolean }
             until: { type: string, format: date-time, nullable: true }
             status: { type: string }
+        installId:
+          type: string
+          nullable: true
+          description: The ID of this installation, which a purchased key names. Null until it has registered with the billing service.
         ignored:
           type: integer
           description: Installed files that do not count here (signature, trusted key, installation or web address).
@@ -3650,6 +3654,9 @@ components:
           description: >-
             UX3. Regenerate the conversation's last answer: in the admission's transaction that answer and
             its question leave the conversation, and the question as stored (not `query`) is asked again.
+            The messages added while the answer was written wait on the new run, in their order.
+            Someone the conversation is shared with regenerates only an answer they asked for; any other is 404.
+            400 when the answer has messages another person added, or a run of this version can't be given them.
             Only on an existing session; 409 HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST when `messageId` is not
             the last answer, 409 HTTP_AGENT_HARNESS_RUN_ACTIVE while a run is active.
           properties:
@@ -4064,7 +4071,7 @@ components:
         features: { type: array, maxItems: 64, items: { type: string } }
     AgentHarnessNodeCapabilities:
       type: object
-      description: What this Node accepts from a worker beyond every v2 Node (UX2), sent with every claim; a worker writes a newer shape only when its claim names it here (approval_reasons, child_labels, child_grants for a child admission carrying inheritedGrants, child_mcp_pins for one carrying mcpPins, command_activity for x.pipeshub.command.finished, followups for POST /agent-harness/internal/runs/{runId}/followups after the run's terminal commit). Older Nodes send none, and a worker then behaves as before those shapes.
+      description: What this Node accepts from a worker beyond every v2 Node (UX2), sent with every claim; a worker writes a newer shape only when its claim names it here (approval_reasons, child_labels, child_grants for a child admission carrying inheritedGrants, child_mcp_pins for one carrying mcpPins, label_unnamed_reads for a label carrying unnamedReads, answer_sources for the list of all that reached an answer, command_activity for x.pipeshub.command.finished, followups for POST /agent-harness/internal/runs/{runId}/followups after the run's terminal commit). Older Nodes send none, and a worker then behaves as before those shapes.
       required: [harnessMajor, features]
       properties:
         harnessMajor: { type: integer, enum: [2] }
@@ -5487,7 +5494,7 @@ components:
               type: integer
         counts:
           type: object
-          description: Artifacts in each gallery tab under the same filters, ignoring `ownership`.
+          description: Artifacts the caller can open in each gallery tab under the same filters, ignoring `ownership`.
           properties:
             all:
               type: integer
@@ -9442,7 +9449,8 @@ components:
           type: string
           description: |
             Reserved address under `service.pipeshub.internal`, derived from the
-            slug. Not a mailbox: the domain is reserved by RFC 8375 and never
+            slug, with a number after it (`.2`) when a deleted account of the
+            same name still holds the plain one. Not a mailbox: the domain is reserved by RFC 8375 and never
             resolves. It exists because the user record requires an address and
             the permission-graph sync looks users up by it.
           example: "svc-nightly-sync-507f1f77bcf86cd799439011@service.pipeshub.internal"
@@ -10954,6 +10962,14 @@ components:
         check it by, unless the limit covers the record's whole app.
         `fileRecord.path` is `null` unless the limit covers the whole app or
         collection; `webUrl` is kept.
+
+        For a file made in a chat (`recordType` `ARTIFACT`) of which the
+        caller may open only an older version, `record` describes the newest
+        version they may open: `version`, `sizeInBytes`, `mimeType`,
+        `updatedAtTimestamp` and `sourceLastModifiedTimestamp` are that
+        version's (`sizeInBytes` and `mimeType` are `null` when not known),
+        and fields that describe a later version's content or processing are
+        absent.
       required:
         - record
         - knowledgeBase
@@ -11265,6 +11281,15 @@ components:
                 starts; absent on records not indexed since pipeline stages
                 were introduced.
               example: "78f3f276290c9f81"
+            contentState:
+              type: string
+              nullable: true
+              pattern: "^[a-z_]{1,32}$"
+              description: |
+                Whether the page or document is live at its source: `current`,
+                `draft` or `archived`. Null or absent when the source has not
+                stated it; that does not mean `current`.
+              example: "archived"
             parseNowStatus:
               type: string
               nullable: true
@@ -14066,6 +14091,14 @@ components:
                 nullable: true
                 enum: [OWNER, WRITER, READER]
                 description: Permission role (null for team permissions; teams are not assigned roles)
+              teamRole:
+                type: string
+                nullable: true
+                enum: [WRITER, READER]
+                description: |
+                  On a project's file collection, what the project gives the team: `WRITER` may change the
+                  files, `READER` reads them. Null for a user, for a team on any other knowledge base, and
+                  for a team shared with before levels were stored, whose members read the files.
               type:
                 type: string
                 enum: [USER, TEAM]
@@ -14473,7 +14506,10 @@ components:
         deleted:
           type: boolean
           readOnly: true
-          description: True on the asker's own question when the source was deleted since. Ignored in a request.
+          description: |
+            True on the asker's own question when they can't open the source now: it is not accessible to them, or
+            does not exist. The two are not told apart. Never set in an agent's or a project's chat, nor when access
+            could not be checked. Ignored in a request.
     AppliedFilters:
       type: object
       additionalProperties: false
@@ -14529,12 +14565,15 @@ components:
         narrowed:
           type: boolean
           description: |
-            Project chats only: whether the chat's sources were narrowed when the question was asked. A reopened chat
+            In a project chat, whether the chat's sources were narrowed when the question was asked. A reopened chat
             goes on with the project's own sources when `false`, and with the lists here, less the sources the question
             named with @ only (`mentioned` without `picked`), when `true`. A follow-up of the MCP server's chat tool
             does the same. Sent as `true` beside `noSources`, no source is searched even once the chat has left its
-            project. When the request sent no `appliedFilters`, the server sets it from `filters`
-            and `noSources`. Absent on older messages and in other chats.
+            project, except folders and records the request names itself in `filters`. When the request sent no
+            `appliedFilters`, the server sets it from `filters` and `noSources`; it also stores empty `apps` and `kb`
+            when the question was limited by dates, people or entity filters alone. In any other chat the web app sends
+            `true` with a question asked while none of the chat's sources could be opened, so that the chat stays
+            limited. Absent on older messages and otherwise.
         limitedFurther:
           type: boolean
           readOnly: true
@@ -14861,9 +14900,11 @@ components:
           description: |
             Optional list of tool identifiers (fully-qualified action names such as
             "jira.create_issue") that the AI agent is permitted to invoke for this
-            request. When omitted the agent may use any configured tool. Applicable
-            only when `chatMode` is `agent`. Web search is not governed by this
-            list; `agentCapabilities.webSearch` turns it on or off.
+            request. When omitted the agent may use any configured tool; an empty
+            list leaves out all of them. A chat in a project never gets more than
+            the project's own tools. Applicable only when `chatMode` is `agent`.
+            Web search is not governed by this list;
+            `agentCapabilities.webSearch` turns it on or off.
             `agentCapabilities.actions` set to `false` leaves out every toolset
             and MCP tool, whatever this list names.
           example: ["jira.create_issue", "confluence.search_content"]
@@ -15495,6 +15536,10 @@ components:
         when omitted the model selection and execution context from the
         original message are reused.
 
+        Messages added while the answer was written are asked again with the
+        question by a durable run. Any other run, and an edit, asks one question
+        only: there such an answer is refused and the chat stays as it was.
+
         Supported fields:
         - `attachments` — optional files of the edited question, replacing the
           stored ones (an empty list removes them all); omitted keeps them.
@@ -15548,9 +15593,11 @@ components:
           maxLength: 100000
           description: |
             The edited question to answer in place of the stored one. Only the
-            last question of a conversation can be edited, and not one that ran
-            an approved action or is itself a tool-approval or question-card
-            answer. A turn that went through an answered question card can be
+            last question of a conversation can be edited, and not one whose
+            answer ran an action or that is itself a tool-approval or question-card
+            answer. An answer saved before actions were marked on it may not say
+            that it ran one, so its question may still be edited: do not rely on
+            this refusal alone to keep an action from running again. A turn that went through an answered question card can be
             edited: the question is rewritten and the whole turn, including its
             card and the card's answers, is replaced by the new answer. A card
             turn that spans more than 50 saved rows cannot be edited; the
@@ -15642,7 +15689,10 @@ components:
           description: |
             Optional list of tool identifiers (fully-qualified action names
             such as `jira.create_issue`) the agent may invoke when
-            regenerating. Applicable only in agent chat modes. Regenerating
+            regenerating. When omitted the agent may use any configured tool;
+            an empty list leaves out all of them. A chat in a project never gets
+            more than the project's own tools.
+            Applicable only in agent chat modes. Regenerating
             in the assistant's agent mode, web search is not governed by this
             list; `agentCapabilities.webSearch` turns it on or off.
             Regenerating a named agent's message (`AgentRegenerateRequest`),
@@ -16299,7 +16349,7 @@ components:
       properties:
         type:
           type: string
-          enum: [text, reasoning, tool_call, sub_agent, notice]
+          enum: [text, reasoning, tool_call, sub_agent, user_input, notice]
         content:
           type: string
         code:
@@ -16371,13 +16421,32 @@ components:
             `text` part followed by a `user_input` part the run took
             (`consumed` is not `false`), with nothing between them but
             `reasoning`, `plan`, `notice` or `context_compacted` parts, can
-            be its answer to the message before; a failed or stopped run marks it `keptAnswer`. Every
+            be its answer to the message before. A failed or stopped run marks such an answer `keptAnswer`,
+            except where the run still ended with an answer that has the citations (see `keptAnswer`). Every
             other root `text` part is an abandoned preamble turn. Never set on
             child parts nested under a `sub_agent`.
         keptAnswer:
           type: boolean
           description: |
             On a `text` part of a run that failed or was stopped: an answer the run gave before a message it then took.
+            Absent when a stopped run was still finished with an answer, or a failed one has citations: those citations
+            cover the earlier answers too, and only their place tells them apart (see `isFinal`).
+        messageSeq:
+          type: integer
+          description: "On a `user_input` part: the message's number in its run."
+        consumed:
+          type: boolean
+          description: "On a `user_input` part: `false` when the run ended before it took the message."
+        attachments:
+          type: array
+          description: "On a `user_input` part: the files the message named, those the reader can open."
+          items:
+            $ref: '#/components/schemas/ChatAttachmentRef'
+        askedByOther:
+          type: boolean
+          description: |
+            On a `user_input` part of an answer someone else reads, or keeps a copy of: whether someone other than the
+            reader added the message.
         answerHidden:
           allOf:
             - $ref: '#/components/schemas/HiddenAnswer'
@@ -16791,21 +16860,33 @@ components:
             - no_longer_accessible
             - no_access
             - access_check_unavailable
+            - sources_not_known
             - personal
             - agent
             - deleted
             - stopped
           description: |
             `no_longer_accessible`: a record the answer used can no longer be read
-            by the reader. `access_check_unavailable`: access could not be
-            confirmed; try again. In a shared chat, someone else's answer, judged
+            by the reader. `deleted`: a source it used was deleted; on the
+            reader's own answer, nothing else hides it. A source that only the question names (a file, or a
+            picked source) gives `no_longer_accessible`, whether it is missing or not accessible.
+            On the reader's own answer in an agent's or a project's chat, a picked
+            source counts only when the question names it with an @ mention.
+            `access_check_unavailable`: access could not be confirmed; try again.
+            `sources_not_known`: the answer used something
+            whose readers can't be determined (a connector or MCP tool's result,
+            or code), so only the person who asked can read it; trying again
+            changes nothing. In a shared chat, someone else's answer, judged
             by its label, gives one class of reason and never which source, tool,
             agent or earlier answer it was: `no_access`, it used something the
             reader can't open (also an earlier answer hidden from them, or a label
             that can't be relied on); `personal`, it was made with its asker's own
             access (a tool, server or skill on their sign-in); `agent`, it used an
-            agent the reader can't use; `deleted`, a source it used was deleted;
-            `stopped`, its asker stopped it before anything recorded what it used.
+            agent the reader can't use; `stopped`, its asker stopped it before
+            anything recorded what it used; `deleted`, every source it used itself that
+            the reader can't open was deleted (an earlier answer it built on may be
+            hidden from them too). On the reader's own answer `deleted` is
+            said only when nothing else hides it.
     RedactedSource:
       type: object
       additionalProperties: false
@@ -24249,6 +24330,9 @@ components:
           description: >-
             What the connector's admin has to do, shown as an action-needed badge on the instance card. Written by
             the connector at the end of each sync and when its auth settings are saved; empty when nothing is needed.
+            Also holds access_limit_kept while accessLimit is set and the last full sync could not lift it, or
+            access_limit_held when it could not because it kept access it could not confirm; its params then count the
+            groups, places and items.
           items:
             type: object
             required: [code, severity, title, message]
@@ -25649,8 +25733,9 @@ components:
           default: "common"
         enableJit:
           type: boolean
-          description: Enable Just-In-Time (JIT) user provisioning on first sign-in
-          default: true
+          description: |
+            Enable Just-In-Time (JIT) user provisioning on first sign-in: whoever the provider app admits
+            becomes a member. Left out, the stored choice is kept; for a new configuration it is off.
     GoogleAuthConfig:
       type: object
       description: |
@@ -25668,9 +25753,9 @@ components:
         enableJit:
           type: boolean
           description: |
-            Enable Just-In-Time (JIT) user provisioning on first sign-in. May be left out; an
-            explicit `null` is rejected.
-          default: true
+            Enable Just-In-Time (JIT) user provisioning on first sign-in: whoever the provider app admits
+            becomes a member. Off unless it is asked for. May be left out; an explicit `null` is rejected.
+          default: false
     GoogleWorkspaceCredentials:
       type: object
       description: Google Workspace service account or OAuth credentials
@@ -28550,8 +28635,12 @@ components:
           type: string
     ConnectorFilterValue:
       type: object
-      description: A saved filter. Sync parses only entries that carry `operator` and `type`; one without
-        `type` is saved but skipped when the connector syncs.
+      description: A saved filter. A save or a create is refused with 400 when a submitted row cannot be read by the connector's sync.
+        For GitHub, GitHub Teams, Box and SharePoint Online, whose sync reads every saved filter strictly, that is any submitted sync or
+        indexing row without `operator` and `type`, a null row, an empty operator over values, an operator its type does not take, or a
+        date that is not a `{start, end}` range; for the other connectors only a pinned revisions or include paths row is checked. A row identical to
+        the stored one is left as it is instead of refused, and rows that are not part of the request are not checked. A connector that does not
+        read strictly skips, when it syncs, an entry that lacks `operator` or `type`; one that does read strictly stops the sync.
       required:
         - operator
         - value
@@ -32152,8 +32241,10 @@ components:
           type: object
           description: |
             State of each service. A service is `healthy` when its own `/health` endpoint answers
-            `200` with `status: healthy` within 3 seconds. `unknown` is reported for every service
-            when the check itself fails.
+            `200` with `status: healthy` within 3 seconds. The connector service is also `healthy`
+            when it answers `200` with `status: degraded`: an optional part is down or syncs are
+            resuming, and it still serves. `unknown` is reported for every service when the check
+            itself fails.
           additionalProperties: false
           required:
             - query
@@ -32428,7 +32519,7 @@ components:
           example: "https://login.microsoftonline.com/common"
         enableJit:
           type: boolean
-          description: Just-In-Time user provisioning; `true` when the request left it out
+          description: Just-In-Time user provisioning; the earlier choice when the request left it out, `false` for a new configuration
     StoredGoogleAuthConfig:
       type: object
       description: |
@@ -32441,7 +32532,7 @@ components:
           example: "123456789-abc.apps.googleusercontent.com"
         enableJit:
           type: boolean
-          description: Just-In-Time user provisioning; `true` when the request left it out
+          description: Just-In-Time user provisioning; the earlier choice when the request left it out, `false` for a new configuration
     NavigateDateQuery:
       type: string
       description: |
@@ -36440,6 +36531,14 @@ paths:
         is returned to it without `message`, `redirectLink`, `dedupeKey` and the `payload` fields that name the
         chat, and without `title` where that is the chat's own title. The routes that mark
         one read or unread, or archive or unarchive it, answer with it in the same form.
+
+        A token with a knowledge limit gets, of the notifications about a connector or collection and those of
+        indexing, only the ones about a connector or collection that its limit names as a whole. The other
+        notification routes treat the rest as not found for it.
+
+        A token limited to certain knowledge gets no notifications of agent runs, workflows and files made in chats or
+        runs (types starting with `AGENT_` or `ARTIFACT_`), they aren't in its counts, and the other notification routes
+        treat them as not found for it.
       operationId: listInAppNotifications
       security:
         - bearerAuth: []
@@ -36547,7 +36646,8 @@ paths:
         Returns per-status notification counts for the authenticated user within the
         30-day retention window. Counts are always global — independent of the `status`
         filter used on the list endpoint. The query string is not read. For an OAuth token or personal
-        access token without `conversation:read`, chat notifications are not counted.
+        access token without `conversation:read`, chat notifications are not counted. For a token with a
+        knowledge limit, neither are notifications about a source outside it.
       operationId: getNotificationStats
       security:
         - bearerAuth: []
@@ -36608,6 +36708,7 @@ paths:
         Marks every unread notification assigned to the authenticated user within the
         30-day retention window as read. The query string and the request body are not read,
         so the update cannot be narrowed to some notifications.
+        For a token with a knowledge limit, notifications about a source outside it are left unread.
       operationId: markAllInAppNotificationsRead
       security:
         - bearerAuth: []
@@ -36710,7 +36811,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived
+          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -36781,7 +36882,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived
+          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -36854,7 +36955,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or already archived
+          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or already archived, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -36927,7 +37028,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No archived notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or not archived
+          description: No archived notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or not archived, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -37000,7 +37101,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No notification with this id is visible to the caller — unknown id, another user's, already deleted, or older than 30 days
+          description: No notification with this id is visible to the caller — unknown id, another user's, already deleted, or older than 30 days, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -41366,6 +41467,9 @@ paths:
         ```
 
         **Admin Access Required:** Only organization admins can update auth configuration.
+
+        A change to the mail settings or to the sign-in methods waits for one already being saved, and after
+        10 seconds is answered `503` with nothing stored: send it again.
       operationId: updateAuthMethod
       x-pipeshub-sdk: true
       security:
@@ -41455,6 +41559,16 @@ paths:
             Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Another change to the sign-in or mail settings was still being saved after 10 seconds, or a
+            setting needed to judge whether people could sign in could not be read. Nothing is stored in
+            those cases; send the request again. If a store fails while the policy is being saved, it may
+            still keep the change: read it back before sending it again.
           content:
             application/json:
               schema:
@@ -42509,12 +42623,15 @@ paths:
           with no role) gets `400` — demote them first
         - The `userAdminCheck` middleware enforces that only org admins can call this endpoint; it
           runs before the lookup, so a member gets `403` for an unknown id too
-        - An already deleted user is `404`
+        - Deleting a user an earlier delete already removed finishes any clean-up that delete left, and answers as a
+          finished delete. A user removed another way, or already being purged, is `404`
 
-        The user's own conversations shared with nobody are erased (with their runs,
-        workspaces, uploads and sandboxes); the ones shared with others move to the
-        organization's earliest active admin, recorded in the audit chain, so nobody loses
-        them. Their schedules, memories, model accounts and Claude sign-in are deleted.
+        The user's own conversations nobody else can open are erased (with their runs,
+        workspaces, uploads and sandboxes). One open to a project moves to whoever holds
+        the project once the user's own projects are handed over, or stays as it is, for
+        the project's people to read, while the project has no owner; the others shared with
+        people move to the organization's earliest active admin. Each move is recorded in
+        the audit chain, so nobody loses them. Their schedules, memories, model accounts and Claude sign-in are deleted.
 
         **Note:** There is no recovery mechanism via API — a deleted user can be re-invited via
         `POST /users/bulk/invite`, which restores the account with none of the above.
@@ -42563,10 +42680,10 @@ paths:
             Invalid request. Possible reasons:
 
             - Invalid user ID format (Zod validation)
-            - The user owns conversations shared with others and the organization has no other active admin to take them over;
+            - The user owns conversations shared with named people and the organization has no other active admin to take them over;
               `error.reasonCode` is `owner_handover_no_admin` and nothing is deleted. Make another user an admin, then retry.
             - Target user's role is not `member` (`User cannot be deleted. Please demote the user from admin first.`)
-            - Target user is an admin at the moment the account is removed, because they were made an admin while the deletion was running (`This user was made an admin while being deleted, so the account was kept. Cleanup that had already run is not undone.`). The account stays, as an admin. Cleanup the deletion had already done is not undone: the group and project memberships it removed, the OAuth hand-over to the deleting admin, the cleared password and the sessions ended by the deletion record. A user who was promoted and then demoted again before that moment is a member again, so the account is removed.
+            - Target user is an admin at the moment the account is removed, because they were made an admin while the deletion was running (`This user was made an admin while being deleted, so the account was kept.`). The account stays, as an admin, with everything it had, but on a MongoDB without a replica set its sessions and its open invite and password links may have ended. A user who was promoted and then demoted again before that moment is a member again, so the account is removed.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -42617,13 +42734,20 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            The deletion could not be recorded, so the user was not deleted. Safe to retry:
-            "We couldn't delete this user just now. They are still a member; please try
-            again in a moment." If the write timed out it may still have been saved, in
-            which case the user's existing sessions have ended and they sign in again.
+            Told apart by the message. Any other message: a service the deletion needs did not answer, so nothing was
+            changed and it is safe to retry.
 
-            Also when the user's access to project files could not be ended: "We couldn't update this person's
-            access to project files just now. Please try again in a moment." The user was not deleted.
+            - `The account is deleted, but part of the clean-up did not finish. Delete it again to finish.` The user
+              is removed and signed out. The same request finishes the clean-up.
+            - `We couldn't delete this user just now. They are still a member; please
+              check their access to project files.` Nothing else of theirs was changed. Safe to retry.
+
+              On a MongoDB without a replica set the end of the user's sessions is recorded before the removal. After an
+              answer that keeps the account, they may have to sign in again, and an open invite or password link may have
+              to be sent again. When that record cannot be written (`We couldn't delete this user just now. They are
+              still a member; please try again in a moment.`), nothing was changed.
+            - `The account was restored while it was being deleted, and part of the clean-up had failed. Check what the
+              account can still use.` The user is a member; do not repeat the request to finish.
           content:
             application/json:
               schema:
@@ -43160,7 +43284,9 @@ paths:
            invitation email.
         2. **Previously deleted accounts** — restores the account (`isDeleted: false`) as a
            `member`, whatever role it had before, and sends a re-invite email. An `admin` invite
-           then promotes it within the 5-admin limit.
+           then promotes it within the 5-admin limit. Only when an admin invites: for a member's
+           invite these addresses are left out and returned in `refused`, with the reason in
+           `refusedReason`.
         3. **Active accounts with `hasLoggedIn: false`** (pending, not blocked) — resends the
            invitation email.
         4. **Active accounts already logged in** — skipped and counted in `alreadyActive`.
@@ -43261,7 +43387,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [message, queued, invited, reinvited, restored, alreadyActive, refused]
+                required: [message, queued, invited, reinvited, restored, alreadyActive, refused, notRestored]
                 properties:
                   message:
                     type: string
@@ -43293,11 +43419,18 @@ paths:
                   refusedReason:
                     type: string
                     description: Present when `refused` is not empty, such as `Your license covers 10 users. Remove users or add seats to invite more.`
+                  notRestored:
+                    type: array
+                    items: { type: string }
+                    description: Addresses of deleted accounts that could not be restored this time and stay deleted; invite them again
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
             (`All provided emails already have active accounts`), or one of them belongs to a removed account
             that is being permanently deleted (`This account is being permanently deleted; try again later.`).
+            An address that got no seat does not cause this answer: it is listed in `refused` of the `200` when another
+            invitation is sent, and answered with `403` when none is and nothing else about the request is refused
+            first, with this answer or a `400`.
           content:
             application/json:
               schema:
@@ -43455,7 +43588,9 @@ paths:
                             `member` has signed in; `invited` has an invitation that is still pending.
                             The other two are for organization admins only. `removed` was removed: an invitation restores that account and the data still kept
                             for it. `erasing` was removed and is being permanently deleted: an invitation that
-                            includes it is refused with `409`.
+                            includes it is refused with `409`. When the license has no seat left for it, the `200` lists it in
+                            `refused` if another invitation is sent; otherwise the answer is `403`, unless something else
+                            about the request is refused first with a `400` or `409`.
         '400':
           description: Invalid request (`emails` missing, not an array, or over 1000 entries)
           content:
@@ -43492,8 +43627,8 @@ paths:
         Invalid email addresses are skipped (not rejected); valid ones follow the same
         new/restored/pending logic as `POST /users/bulk/invite`. When the batch finishes, a
         notification is sent to the uploading admin summarizing the result
-        (invited / re-invited / restored / already-members / invalid / failed-to-email, and how many were
-        not added because the license has no seat left, with the reason).
+        (invited / re-invited / restored / already-members / invalid / failed-to-email, how many were
+        not added because the license has no seat left, with the reason, and how many could not be brought back).
 
         Exactly one file, under the form field `file`. The declared part type must be `text/csv`,
         `application/vnd.ms-excel`, the `.xlsx` type or `application/octet-stream`; it is parsed as a
@@ -43978,6 +44113,7 @@ paths:
       description: |
         Unblock a previously blocked user. Sets `isBlocked: false` and resets
         `wrongCredentialCount` to `0` on the user's `UserCredentials` document.
+        The lock also ends by itself, or when they set a new password from the emailed reset link.
 
         If the `UserCredentials` record is not found (user not blocked or doesn't exist in this
         org), the controller throws a `BadRequestError` — returns `400`, not `404`.
@@ -45244,11 +45380,9 @@ paths:
         The account is always a member and never an administrator, whoever
         creates it. It cannot sign in.
 
-        Reusing the name of a previously deleted service account restores that
-        record rather than failing: the address is uniquely indexed and the
-        graph node is keyed by it, so a second record would leave the name
-        permanently unusable. Every field is reset from this request, and the
-        account comes back enabled.
+        Reusing the name of a deleted service account creates a new account,
+        with a new `id` and an `email` of its own. It gets nothing the deleted
+        one had: no tokens, apps, shares, projects or collections.
       operationId: createServiceAccount
       security:
         - bearerAuth: []
@@ -45263,7 +45397,7 @@ paths:
               $ref: '#/components/schemas/ServiceAccountCreateRequest'
       responses:
         '201':
-          description: Service account created, or a deleted one of the same name restored
+          description: Service account created
           content:
             application/json:
               schema:
@@ -45448,13 +45582,15 @@ paths:
       description: |
         Marks the record deleted, removes it from every group and tells the
         permission graph, which marks its node inactive. The name can be used
-        again, which restores this record rather than creating a second one.
+        again: that makes a new account, which gets nothing of this one.
 
-        Its conversations shared with nobody are erased; the ones shared with
-        others move to the organization's earliest active admin, recorded in the
-        audit chain. Its knowledge bases, agents, skills and projects go to the
+        Its conversations nobody else can open are erased. One open to a project
+        moves to whoever holds the project once its own projects are handed over,
+        or stays as it is while the project has no owner;
+        the others shared with people move to the organization's earliest active
+        admin. Each move is recorded in the audit chain. Its knowledge bases, agents, skills and projects go to the
         admin who deletes it. Its model accounts, memories and control-plane installations,
-        connections and grant are deleted, so a restored record starts empty.
+        connections and grant are deleted.
       operationId: deleteServiceAccount
       security:
         - bearerAuth: []
@@ -45468,7 +45604,7 @@ paths:
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
 
-            Also returned when the service account owns conversations shared with others and the organization has no
+            Also returned when the service account owns conversations shared with named people and the organization has no
             active admin to take them over; `error.reasonCode` is `owner_handover_no_admin` and
             nothing is deleted.
           content:
@@ -45498,6 +45634,19 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: No such service account in this organisation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Told apart by the message. Any other message: a service the deletion needs did not answer, so nothing was
+            changed and it is safe to retry.
+
+            - `The account is deleted, but part of the clean-up did not finish. Delete it again to finish.` The account
+              is removed; the same request finishes the clean-up and answers `204`.
+            - `The account was restored while it was being deleted, and part of the clean-up had failed. Check what the
+              account can still use.` The account is there again; do not repeat the request to finish.
           content:
             application/json:
               schema:
@@ -46869,8 +47018,16 @@ paths:
                     properties:
                       limited:
                         type: integer
+                        description: |
+                          Limited because no key allows permission sync. For a member, also those that stay limited with a
+                          key and are not counted in `restoring`.
                       restoring:
                         type: integer
+                        description: |
+                          Still limited, but a key now allows permission sync, so the next full sync may lift the limit. It
+                          does not when it cannot read all content and access from the source. The connector is then no longer
+                          counted here, once that sync has recorded it. One that is turned off, signed out or whose last
+                          syncs all failed is not counted either.
                       items:
                         type: array
                         nullable: true
@@ -47520,7 +47677,8 @@ paths:
         A lower count is refused below the number of people already holding a seat. More seats: Stripe charges the pro-rata difference
         on the card on file now, and the new key is installed. Fewer: they start at the next renewal, with no credit
         (`renewalSeats`), and the seats already paid for keep working until then; sending the current count takes a
-        waiting decrease back.
+        waiting decrease back. To add seats, send the count paid for now as `paidSeats`, so nobody is charged on an
+        out-of-date number.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: changeLicenseSeats
@@ -47539,6 +47697,10 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 1000
+                paidSeats:
+                  type: integer
+                  description: The `seats` of `GET /license/subscription` the admin was shown. Needed to add seats.
+                  minimum: 1
       responses:
         '200':
           description: "More seats: paid for, and the new key is installed. Fewer: `subscription.renewalSeats` holds the count that starts at the next renewal; the seats and the key stay as they are until then."
@@ -47571,7 +47733,7 @@ paths:
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
         '409':
-          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute), `subscription_cancelled` (fewer seats on a subscription that ends with its period: there is no renewal for them to start at) or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
+          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute), `subscription_cancelled` (fewer seats on a subscription that ends with its period: there is no renewal for them to start at), `paid_seats_changed` (more seats, and `paidSeats` is missing or not the count paid for now: read the subscription again), or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
           content:
             application/json:
               schema:
@@ -51995,10 +52157,15 @@ paths:
         - name: expirationTimeInSeconds
           in: query
           required: false
-          description: How long the download link stays valid.
+          description: |
+            How many seconds the download link stays valid. A link works for at most one hour (3600), which is
+            also the default: a larger value up to 604800 (7 days) is accepted and cut to 3600, and a value over
+            604800 is refused with 400.
           schema:
             type: integer
             minimum: 1
+            maximum: 604800
+            default: 3600
         - name: ifMatch
           in: query
           required: false
@@ -52593,7 +52760,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: OAuth token carries neither the kb:read nor the connector:read scope
+          description: OAuth token carries neither the kb:read nor the connector:read scope, or the token is limited to certain knowledge
           content:
             application/json:
               schema:
@@ -52658,7 +52825,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: OAuth token carries neither the kb:read nor the connector:read scope
+          description: OAuth token carries neither the kb:read nor the connector:read scope, or the token is limited to certain knowledge
           content:
             application/json:
               schema:
@@ -52730,7 +52897,13 @@ paths:
         '502':
           $ref: '#/components/responses/UpstreamFailure'
         '503':
-          description: Storage could not delete the artifact's files; nothing was changed, retry
+          description: |
+            Nothing was changed, retry — one of:
+            - whether the caller may open the artifact could not be checked just now; retry after `Retry-After` seconds when it is sent
+            - storage could not delete the artifact's files
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
           content:
             application/json:
               schema:
@@ -52782,7 +52955,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: OAuth token carries neither the kb:read nor the connector:read scope
+          description: OAuth token carries neither the kb:read nor the connector:read scope, or the token is limited to certain knowledge
           content:
             application/json:
               schema:
@@ -52848,6 +53021,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `kb:read` or `connector:read` scope
+            - the token is limited to certain knowledge
             - the caller does not own the artifact
           content:
             application/json:
@@ -52861,6 +53035,15 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          description: Whether the caller may open the artifact could not be checked just now; nothing was changed. Retry after `Retry-After` seconds when it is sent.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /artifacts/{artifactId}/share:
     post:
       tags:
@@ -52918,6 +53101,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `kb:write` or `connector:write` scope
+            - the token is limited to certain knowledge
             - the caller does not own the artifact
             - the artifact may not be shared on; when the service names why, `error.code` carries it
           content:
@@ -52932,6 +53116,15 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          description: Whether the caller may open the artifact could not be checked just now; nothing was changed. Retry after `Retry-After` seconds when it is sent.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /artifacts/{artifactId}/unshare:
     post:
       tags:
@@ -52989,6 +53182,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `kb:write` or `connector:write` scope
+            - the token is limited to certain knowledge
             - the caller does not own the artifact
           content:
             application/json:
@@ -53002,6 +53196,15 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          description: Whether the caller may open the artifact could not be checked just now; nothing was changed. Retry after `Retry-After` seconds when it is sent.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /knowledgeBase:
     post:
       tags:
@@ -54474,7 +54677,7 @@ paths:
           in: query
           description: |
             Registry version to pin ARTIFACT record content to. Omit to stream
-            the latest version. Ignored for non-artifact records. Must be written as digits
+            the latest version you can open. Ignored for non-artifact records. Must be written as digits
             only; anything else (`-1`, `1.5`, an empty value) or sending it more than once is
             refused with `400`.
           schema:
@@ -54541,7 +54744,10 @@ paths:
           description: |
             `{"error": "Record not found"}`: the record does not exist, the caller has no access
             to it, it is in the trash, it belongs to another organization, or the id is not a
-            record (for example a knowledge base id). The answer is the same in every case, so a
+            record (for example a knowledge base id). For an artifact it is also the answer when
+            the caller, its owner included, can no longer open a record the asked version was made
+            from, and, for anyone but its owner, when what that version was made from is not
+            known; an earlier version may still open. The answer is the same in every case, so a
             refusal never says whether a record exists. Also returned when the organization or
             the backing connector is not found.
           content:
@@ -55813,7 +56019,8 @@ paths:
         its own and off once it has.
 
         Any signed-in member may call this; `hasDemo`, `realData`, `offForEveryone` and
-        `demoConnectorIds` are the same for everyone in the organization. The query string
+        `demoConnectorIds` are the same for everyone in the organization, except that a connected
+        app with a knowledge limit gets only the ids its limit names. The query string
         and any request body are not read.
       operationId: getDemoDataStatus
       security:
@@ -56483,6 +56690,9 @@ paths:
 
             - OAuth token lacks the `kb:write` scope
             - Caller is `WRITER` or `READER`: `Only KB owners can grant permissions`
+            - The knowledge base holds a project's files: `These files belong to a project, and access to them
+              follows its members. Share the project instead.` Change the project's members or `visibility`
+              instead; nothing was changed. Only a caller with access to it gets this answer
           content:
             application/json:
               schema:
@@ -56543,7 +56753,8 @@ paths:
 
         Returns every user and team permission on the KB. User entries carry the graph id in
         `id` and the Mongo user id in `userId`. Team entries have `type: TEAM` and `role`,
-        `userId` and `email` all `null` (teams are not assigned roles).
+        `userId` and `email` all `null` (teams are not assigned roles). For a team on a project's
+        file collection, `teamRole` is what the project gives it.
 
         **Request:** `kbId` is only checked to be non-empty (an id that is not a UUID is looked
         up and answered `404`); any query string or body is ignored.
@@ -56732,6 +56943,9 @@ paths:
 
             - OAuth token lacks the `kb:write` scope
             - Caller is `WRITER` or `READER`: `Only KB owners can update permissions`
+            - The knowledge base holds a project's files: `These files belong to a project, and access to them
+              follows its members. Share the project instead.` Change the project's members or `visibility`
+              instead; nothing was changed. Only a caller with access to it gets this answer
           content:
             application/json:
               schema:
@@ -56882,6 +57096,9 @@ paths:
 
             - OAuth token lacks the `kb:delete` scope
             - Caller is `WRITER` or `READER`: `Only KB owners can remove permissions`
+            - The knowledge base holds a project's files: `These files belong to a project, and access to them
+              follows its members. Share the project instead.` Change the project's members or `visibility`
+              instead; nothing was changed. Only a caller with access to it gets this answer
             - The creator of the knowledge base is among the users:
               `Cannot remove the collection creator. The creator must always retain access.`
           content:
@@ -61462,9 +61679,12 @@ paths:
             Answered before the stream opens when the chat is continued by the MCP server's chat tool
             and every source it was limited to is stored without its id, so none can be asked for again
             (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
-            may have been removed, or you may no longer have access to them."). Also when the last
-            question was limited by people or entity filters that are not stored with it
-            (`limitedFurther`), which the chat tool can't repeat.
+            may have been removed, or you may no longer have access to them."). Also when, outside a
+            project, the last question that says what the chat is limited to names no source (`narrowed`;
+            "This chat was limited to sources that a follow-up can't repeat. Start a new chat, or choose
+            sources for this one in PipesHub first."), and when the last question was limited by people
+            or entity filters that are not stored with it (`limitedFurther`), which the chat tool can't
+            repeat.
 
             A source stored with its id is not checked here. Whether it still exists and the caller
             can read it is settled after the stream opens, where a turn that has nothing else to
@@ -62465,7 +62685,7 @@ paths:
                     type: string
                     format: objectId
         '400':
-          description: Invalid body, or the conversation is an agent chat.
+          description: Invalid body, the conversation is an agent chat, or an answer to the question already ran an action.
           content:
             application/json:
               schema:
@@ -62557,8 +62777,9 @@ paths:
         repeat). A branch id replaces the conversation's messages from the compared
         question onward with the branch's turn (question, answer, tool calls, citations,
         model, parts), sets the conversation's status and model from the branch, and
-        deletes the branches; the client then refetches the conversation. A conversation
-        that is only waiting on a question card may be chosen over. Requires the
+        deletes the branches; the client then refetches the conversation. A branch of an
+        earlier question stays while it is still being answered, or when its answer ran an
+        action. A conversation that is only waiting on a question card may be chosen over. Requires the
         `ENABLE_CHAT_COMPARE` feature flag; owner only.
       operationId: chooseCompare
       security:
@@ -62596,7 +62817,7 @@ paths:
                     type: boolean
                     description: True when the conversation has no branch left, i.e. the choice was already made.
         '400':
-          description: Invalid body, or the conversation is an agent chat.
+          description: Invalid body, the conversation is an agent chat, or the answer that would be removed ran an action and the kept one did not.
           content:
             application/json:
               schema:
@@ -62899,6 +63120,14 @@ paths:
             created then.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The caller's access to an answer the copy would take could not be checked;
+            nothing was copied, and trying again in a moment may succeed
           content:
             application/json:
               schema:
@@ -63212,7 +63441,12 @@ paths:
         '413':
           description: "`HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`: the workspace is too large to copy"
         '503':
-          description: The agent harness, the artifact copies or the workspace copy are not available
+          description: |
+            The agent harness, the artifact copies or the workspace copy are not available, or
+            the caller's access to another participant's answer, or to a citation or file the
+            copy would take, could not be checked. No conversation is created, and trying again
+            in a moment may succeed. Every check is made before anything is copied; when a later
+            step fails, files may have been copied already
 
   /conversations/{conversationId}/unshare:
     post:
@@ -64020,12 +64254,17 @@ paths:
         owner-only fields — including either as a non-owner editor
         returns `403`.
 
-        **OAuth scopes:** `project:write`, plus `kb:write` (`visibility: org`) or `kb:delete` (`visibility: private`) to update access on the project's knowledge base when it has one. The project is saved before that call, so a token without them gets `403` with the change already saved.
+        **Access to the project's files** follows the project: when `visibility` is sent, everybody the
+        project does not name loses their access to its files, and its members get theirs. This is
+        finished after the project is saved; if it fails, the answer says that the project was saved,
+        and sending the same change again finishes it.
+
+        **OAuth scopes:** `project:write`.
       operationId: updateProject
       x-pipeshub-sdk: false
       security:
         - bearerAuth: []
-        - oauth2: [project:write, kb:write, kb:delete]
+        - oauth2: [project:write]
       parameters:
         - name: projectId
           in: path
@@ -64074,6 +64313,12 @@ paths:
             node without `id`, `name`, `nodeType` or `connector`, or with an empty `id`, `name` or `nodeType`; `visibility` or `chatSharing` not one of
             its values.
 
+            Also when a source that is new to the project is sent without a name (`HTTP_BAD_REQUEST`, "Each new
+            source needs a name. Pick the source again and save."). When `visibility: private` was sent and this
+            save had already taken the organization's access to the project's files away, the message says so:
+            nothing was saved. Send the save again with the name; to give the access back, send `visibility: org`
+            after it.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -64089,6 +64334,8 @@ paths:
           description: |
             The project is archived; unarchive it first. Or its sources or tools were changed by someone
             else while this save was checked; read the project again and retry. (`HTTP_CONFLICT`)
+            With `visibility: private` the organization's access to the project's files may be taken away
+            already; the message then says so, and how to give it back.
           content:
             application/json:
               schema:
@@ -64097,7 +64344,7 @@ paths:
           description: |
             Caller can see the project but has only viewer access, or has editor (not owner)
             access and the request includes `visibility` or `chatSharing` (`HTTP_FORBIDDEN`). Also
-            returned when the token is an OAuth access token without the `project:write` scope. Also when `visibility` changes on a project with a knowledge base and the OAuth token lacks `kb:write` (`org`) or `kb:delete` (`private`); the project is already saved by then.
+            returned when the token is an OAuth access token without the `project:write` scope. Also when the caller may not change the access to the project's files; the message then says if the project was saved.
             Also when a token limited to some sources sends `removeSources`.
           content:
             application/json:
@@ -64113,8 +64360,12 @@ paths:
           description: |
             The access check for the sources sent could not answer, or the caller's MCP tools could not be
             listed for a save of `tools`; nothing was saved. Try again.
-            Also when `visibility: private` was saved but the organization's access to the project's files
-            could not be removed; send `visibility: private` again.
+            Also when `visibility` was saved but the access to the project's files could not be brought up
+            to date ("The project was saved, but ..."); send the same `visibility` again.
+            Also when a save of `visibility: private` could not be completed after the organization's access
+            to the project's files was taken away ("The sharing change could not be completed. ..."). The save
+            may be stored or not: read the project before you send it again. The access is not given back by this
+            request; send `visibility: private`, and `visibility: org` after it if the organization should have it.
           content:
             application/json:
               schema:
@@ -64693,7 +64944,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The project is archived (`HTTP_CONFLICT`).
+          description: |
+            The project cannot take files now (`HTTP_CONFLICT`). It is archived: its owner has to
+            unarchive it first. Or its owner's account was just restored and the project's files are
+            not back with them yet: try again shortly. If that keeps failing, the restore stopped
+            part way, and an administrator finishes it by inviting the owner again. Or its sharing
+            kept changing while the Collection was made: none is linked then, try again. Or the files
+            are there, but the caller has no access to them yet: they are kept, and no new collection
+            replaces them.
           content:
             application/json:
               schema:
@@ -64806,12 +65064,15 @@ paths:
         unknown principal answers `400` even when the project does not exist
         or the caller is not its owner. An archived project answers `409`.
 
-        **OAuth scopes:** `project:write`, plus `kb:write` to grant the members on the project's knowledge base when it has one, and `team:read` when a member is a team (the team check reads it with the caller's token). Users are checked in PipesHub's own store, so `user:read` is not needed.
+        Access to the project's files follows its members and is brought up to date after the members
+        are saved.
+
+        **OAuth scopes:** `project:write`, plus `team:read` when a member is a team (the team check reads it with the caller's token). Users are checked in PipesHub's own store, so `user:read` is not needed.
       operationId: upsertProjectMembers
       x-pipeshub-sdk: false
       security:
         - bearerAuth: []
-        - oauth2: [project:write, kb:write, team:read]
+        - oauth2: [project:write, team:read]
       parameters:
         - name: projectId
           in: path
@@ -64866,13 +65127,29 @@ paths:
         '403':
           description: |
             Caller is a member (viewer or editor) but not the owner (`HTTP_FORBIDDEN`). Also
-            returned when the token is an OAuth access token without the `project:write` scope. Also when the project has a knowledge base and the OAuth token lacks `kb:write`. Also when a member is a team and the OAuth token lacks `team:read` (`Insufficient scope. Required: team:read`): the team check reads the team with the caller's token, before the project is looked up.
+            returned when the token is an OAuth access token without the `project:write` scope. Also when the caller may not change the access to the project's files; the members are saved by then. Also when a member is a team and the OAuth token lacks `team:read` (`Insufficient scope. Required: team:read`): the team check reads the team with the caller's token, before the project is looked up.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Project not found, deleted, or not visible to the caller (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The project is archived, or it was changed by others while the members were being saved, also at the
+            second try ("The project was changed while you were saving. Reload it and try again.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The members were saved, but the access to the project's files could not be brought up to date
+            ("The project was saved, but ..."). Send the same request again.
           content:
             application/json:
               schema:
@@ -64898,14 +65175,16 @@ paths:
         Removing someone who is not a member (including the owner, who is never
         listed as a member) is a no-op that still answers `200` with `removed:
         false`. When the project has a linked Collection, the removed
-        principal's permission on it is revoked before the removal is saved.
+        principal's permission on it is revoked before the removal is saved, and
+        checked again afterwards. If that check fails, the answer says that the
+        project was saved; the owner finishes it by removing the member again.
 
-        **OAuth scopes:** `project:write`, plus `kb:delete` to revoke the member on the project's knowledge base when it has one. That revoke runs before the removal is saved, so a token without `kb:delete` gets `403` and the member stays in the project.
+        **OAuth scopes:** `project:write`.
       operationId: removeProjectMember
       x-pipeshub-sdk: false
       security:
         - bearerAuth: []
-        - oauth2: [project:write, kb:delete]
+        - oauth2: [project:write]
       parameters:
         - name: projectId
           in: path
@@ -64956,8 +65235,8 @@ paths:
             Caller can see the project but is not its owner and is removing someone
             other than themselves (`HTTP_FORBIDDEN`, "Only the project owner can manage
             members"). Also returned when the token is an OAuth access token without the
-            `project:write` scope. Also when the project has a knowledge base and the OAuth
-            token lacks `kb:delete`; the member is not removed.
+            `project:write` scope. Also when the caller may not change the access to the project's
+            files; the message then says if the project was saved.
           content:
             application/json:
               schema:
@@ -64975,6 +65254,22 @@ paths:
             `params.memberUserId` or `query.principalType`).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The project was changed by others while the removal was being saved, also at the second try ("The project
+            was changed while you were saving. Reload it and try again."). The member is still in the project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The removal was saved, but the access to the project's files could not be brought up to date
+            ("The project was saved, but ..."). Send the same request again.
           content:
             application/json:
               schema:
@@ -65496,8 +65791,10 @@ paths:
             and was stopped ("This search took too long, so it was stopped and
             no results are shown. ..."): try again, or narrow it with filters.
             Also returned when the embedding model's provider is limiting
-            requests: try again later. Also returned when that provider refused
-            the request: the message says what to check. Also returned when
+            requests, or the model took too long to respond: try again later.
+            Also returned when that provider refused the request, or when the
+            embedding model is unavailable: the message
+            says what to check. Also returned when
             storage could not read any of the matching documents ("The matching
             documents couldn't be read from storage just now, so no results are
             shown. ..."): an outage, not "nothing matched". A search run in parts
@@ -65507,7 +65804,7 @@ paths:
             those `chunks`, `incomplete: true`, and a `message` that says why.
           headers:
             Retry-After:
-              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
+              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests or the call to the model timed out. Not sent when the whole search ran out of time; other 503s may also carry it.
               schema:
                 type: integer
           content:
@@ -65720,8 +66017,9 @@ paths:
             When the service could not check what the caller may read, the usual error envelope
             also carries `accessNotices` with the code `check_unavailable`, and no results are shown.
 
-            Also returned when the embedding model's provider is limiting requests: try again later.
-            Also returned when that provider refused the request: the message says what to check.
+            Also returned when the embedding model's provider is limiting requests, or the model took too long to respond: try again later.
+            Also returned when that provider refused the request, or when the embedding model is
+            unavailable: the message says what to check.
             Also returned when storage could not read any of the matching documents (an outage, not
             "nothing matched"). When it could read some, the answer is a `200` whose `searchIncomplete`
             and `message` say the results are incomplete. A search run in parts (a filter naming more
@@ -65732,7 +66030,7 @@ paths:
             `records`, and a record whose content is not indexed yet is in `unindexedMatches`.
           headers:
             Retry-After:
-              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
+              description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests or the call to the model timed out. Not sent when the whole search ran out of time; other 503s may also carry it.
               schema:
                 type: integer
           content:
@@ -66713,6 +67011,8 @@ paths:
       summary: List agents
       description: |
         Retrieve a paginated list of agents available to the authenticated user.
+        A connected app with a knowledge limit is shown a knowledge source outside its limit by its id,
+        without its name or the titles of its folders and files.
 
         **Overview**
 
@@ -66904,6 +67204,9 @@ paths:
       description: |
         Create a new custom AI agent.
 
+        A connected app with a knowledge limit can attach only knowledge its limit covers; any other
+        source is a 400, as one that does not exist is.
+
         **Overview:**
         Agents are specialized AI assistants configured for specific tasks.
         They can have custom system prompts, access to specific tools, and
@@ -66962,6 +67265,8 @@ paths:
             to, must be one the caller can open. One that is not and one that does not exist are
             refused in the same words (`Knowledge source(s) not found: ...`, `Folder(s) or item(s)
             not found: ...`).
+            A connected app with a knowledge limit is also refused a source, folder, record group or
+            record outside its limit (`HTTP_BAD_REQUEST`).
           content:
             application/json:
               schema:
@@ -67002,6 +67307,8 @@ paths:
       summary: Get agent
       description: |
         Retrieve agent details by its unique key.
+        A connected app with a knowledge limit is shown a knowledge source outside its limit by its id,
+        without its name or the titles of its folders and files.
 
         **Gateway not-found behavior:**
         Unknown `agentKey`, lookup after soft-delete, and other AI-backend failures
@@ -67103,6 +67410,10 @@ paths:
 
         **Update semantics**
 
+        A connected app with a knowledge limit can add only knowledge its limit covers; any other source is a
+        400. A source already on the agent that its limit does not cover whole stays as it is, whether
+        `knowledge` names it or not.
+
         Only fields present in the request body are updated. `models` may be
         omitted (the agent's existing models are kept), set to an empty array
         (clears the agent's models so it falls back to the organization's
@@ -67129,6 +67440,15 @@ paths:
         the same record-group and record limits, in any order or spelling, is
         not a change, while adding or removing a source or changing its
         limits, including narrowing one, is.
+
+        On a service-account agent bound to a service account, an editor who
+        is neither its owner nor an administrator may keep, narrow or remove a
+        team connector without an access limit, but not widen or lift its
+        limit. They may add one only with a limit, to items they can open,
+        and with access to that connector; adding it whole is the owner's or
+        an administrator's call, also when it was on the agent before. An
+        added connector they have no access to is answered with 400, like one
+        that does not exist.
 
         **Success response**
 
@@ -67177,7 +67497,9 @@ paths:
             editor who is neither the owner nor an administrator converts a
             regular agent by setting `isServiceAccount: true` or changes the
             `knowledge` of a service-account agent with no
-            `serviceAccountUserId`, and when someone other than an
+            `serviceAccountUserId`, when such an editor lets a bound
+            service-account agent search more of a team connector (see
+            Permissions), and when someone other than an
             administrator changes `serviceAccountUserId`.
           content:
             application/json:
@@ -67198,7 +67520,14 @@ paths:
             `serviceAccountUserId` changes).
             A source, folder, record group or record this save adds must be one the
             caller can open; one that is not and one that does not exist are refused
-            in the same words. What the agent already has is kept.
+            in the same words. What the agent already has is kept. On a service-account
+            agent, a source it has that the caller can't open can be kept, limited to fewer
+            of the same folders, record groups and records, or removed. One it has without a
+            limit can be limited to folders, record groups and records of that source that
+            the caller can open. Any other limit is refused, in the same words for a source
+            that no longer exists.
+            A connected app with a knowledge limit is also refused what it adds outside its limit
+            (`HTTP_BAD_REQUEST`).
           content:
             application/json:
               schema:
@@ -67207,6 +67536,16 @@ paths:
           description: |
             Agent not found, deleted, or not visible to the caller (another user's
             agent that is not shared).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            Another save changed the agent's knowledge, tools or service account, or turned it into a
+            service-account agent, while this one was under way. Nothing of this save
+            is stored. Read the agent again, then save again. A save that changes the tools and is sent
+            twice can get this for the second one: the first is stored.
           content:
             application/json:
               schema:
@@ -67425,7 +67764,7 @@ paths:
       tags:
         - Agents
       summary: Read one published version
-      description: The version with the definition it froze (prompts, instructions, tools, knowledge, models). Anyone who may read the agent.
+      description: The version with the definition it froze (prompts, instructions, tools, knowledge, models). Anyone who may read the agent. A connected app with a knowledge limit is shown a knowledge source outside its limit by its id, without its name or the titles of its folders and files.
       operationId: getAgentVersion
       security:
         - bearerAuth: []
@@ -67464,7 +67803,10 @@ paths:
         written before anything is published: a failure part-way leaves the live version as it
         was, and trying again finishes the rollback. A version that searches a source that is
         gone or that the caller cannot open, and that is not on the agent now, is refused with
-        400. Only the agent's editors.
+        400. On a service-account agent bound to a service account, an editor who is neither its
+        owner nor an administrator also needs to open every folder and record the version adds.
+        Only the agent's editors. A connected app with a knowledge limit gets a 403 when the
+        rollback would change knowledge outside its limit.
       operationId: rollbackAgentVersion
       security:
         - bearerAuth: []
@@ -67492,11 +67834,20 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
-        '400': { description: "The version searches a source that is gone or that the caller cannot open; nothing was changed" }
+        '400':
+          description: |
+            The version can't be saved as the agent is now: it searches a source that is gone or that the caller
+            can't open and that is not on the agent now, or it lets a service-account agent search more of such a
+            source. On a bound service-account agent, for an editor who is neither its owner nor an administrator, also
+            a folder or record that is gone or that they can't open and that the agent is not limited to now. Nothing
+            was changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '401': { description: Not authenticated }
-        '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
+        '403': { description: "The caller cannot edit the agent, the token lacks agent:write, the version lets a bound service-account agent search more of a team connector than an editor who is neither its owner nor an administrator may decide, or the caller is a connected app with a knowledge limit and the rollback would change knowledge outside that limit" }
         '404': { description: "No such agent or version, or the caller cannot read the agent" }
-        '409': { description: Another version was published at the same moment; try again }
+        '409': { description: Another version was published or another save changed the agent at the same moment; read it again and try again }
         '500': { description: The draft could not be written; the live version is unchanged. Try again }
         '503':
           $ref: '#/components/responses/StoreUnavailable'
@@ -67509,7 +67860,8 @@ paths:
         The agent, its engine profile and its own policy layer as one versioned document
         (C4.08), for promotion to another environment. Secrets and bindings are never in it: each
         model, action, MCP server, source and skill is named, never identified. Anyone who may
-        read the agent; another org's agent answers 404.
+        read the agent; another org's agent answers 404. For a connected app with a knowledge limit,
+        a knowledge source outside its limit is left out.
       operationId: exportAgentConfig
       security:
         - bearerAuth: []
@@ -67548,6 +67900,7 @@ paths:
         org, shared with no one. Ids, owners and orgs are never read from the document; a
         document with any is refused. Each name is bound to the one model, action, MCP server or
         source of the caller's that carries it; anything else is left out and listed in `rebind`.
+        A connected app with a knowledge limit binds only the sources its limit names whole.
         The policy is checked against the org's ceilings before the agent is created and written
         as one audited change after; an import lands whole or not at all.
       operationId: importAgentConfig
@@ -68248,7 +68601,9 @@ paths:
         by the scoped token was already asked for, whether the org's conversations cited the record or only read it. The
         connectors service's deleted-record sweep asks it for an org whose graph holds no record, so it clears again
         only the text of records a redaction was requested for. An id here says the request was recorded, not that the
-        text is gone: the request is recorded before the text is cleared. Not callable with a user's bearer token.
+        text is gone: the request is recorded before the text is cleared. `cited` lists those among the asked ids that
+        a citation of the org, not yet redacted, names: the sweep leaves such a record until its redaction was asked
+        for or an admin allowed it. Not callable with a user's bearer token.
       operationId: internalRedactedConversationRecords
       security:
         - scopedToken: []
@@ -68272,15 +68627,20 @@ paths:
                     maxLength: 128
       responses:
         '200':
-          description: The ids among those asked that a redaction was already requested for.
+          description: The ids among those asked that a redaction was already requested for, and those still cited.
           content:
             application/json:
               schema:
                 type: object
                 required:
                   - redacted
+                  - cited
                 properties:
                   redacted:
+                    type: array
+                    items:
+                      type: string
+                  cited:
                     type: array
                     items:
                       type: string
@@ -68475,6 +68835,18 @@ paths:
                   minItems: 1
                   maxItems: 200
                   items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                uploaders:
+                  type: object
+                  description: |
+                    Who uploaded each file, by record id, where its record says so. A message that attaches a
+                    file named here carries it, unless it was noted when the file was put there that someone
+                    else did, and the message is no copy. When that can't be told, the file counts as carried:
+                    no such note, a name filled in later, or a chat that is gone. A file not named here is
+                    carried by every message that attaches it.
+                  additionalProperties:
                     type: string
                     minLength: 1
                     maxLength: 128
@@ -68965,9 +69337,12 @@ paths:
             Answered before the stream opens when the chat is continued by the MCP server's chat tool
             and every source it was limited to is stored without its id, so none can be asked for again
             (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
-            may have been removed, or you may no longer have access to them."). Also when the last
-            question was limited by people or entity filters that are not stored with it
-            (`limitedFurther`), which the chat tool can't repeat.
+            may have been removed, or you may no longer have access to them."). Also when, outside a
+            project, the last question that says what the chat is limited to names no source (`narrowed`;
+            "This chat was limited to sources that a follow-up can't repeat. Start a new chat, or choose
+            sources for this one in PipesHub first."), and when the last question was limited by people
+            or entity filters that are not stored with it (`limitedFurther`), which the chat tool can't
+            repeat.
 
             A source stored with its id is not checked here. Whether it still exists and the caller
             can read it is settled after the stream opens.
@@ -69343,6 +69718,14 @@ paths:
             created then.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The caller's access to an answer the copy would take could not be checked;
+            nothing was copied, and trying again in a moment may succeed
           content:
             application/json:
               schema:
@@ -70605,7 +70988,12 @@ paths:
         '413':
           description: "`HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`: the workspace is too large to copy"
         '503':
-          description: The agent harness, the artifact copies or the workspace copy are not available
+          description: |
+            The agent harness, the artifact copies or the workspace copy are not available, or
+            the caller's access to another participant's answer, or to a citation or file the
+            copy would take, could not be checked. No conversation is created, and trying again
+            in a moment may succeed. Every check is made before anything is copied; when a later
+            step fails, files may have been copied already
 
   /agents/{agentKey}/conversations/{conversationId}:
     delete:
@@ -72522,7 +72910,21 @@ paths:
         **In use:**
 
         Refused with `409` while an agent uses the instance as a
-        knowledge source.
+        knowledge source. Only the sources the agent has now count, not
+        those that only a published version names. If the instance is a
+        connector shared with the whole organization, or if its state
+        can't be read, every agent that names it counts. Otherwise an
+        agent counts if its owner can use the instance, and a service
+        agent only if the instance is a collection that its service
+        account can open: the account it has now, or that of a
+        published version that names the collection. While a personal
+        instance or a collection is turned off or signed out so that its
+        records are hidden, it can't be told who can use it: an agent then
+        counts whoever its owner is, and the message says to turn the
+        instance on and try again. The message names only agents the
+        caller can open and counts the others. Also `409` when the
+        agents that use the instance, or who can open it, changed while
+        the request ran: nothing is deleted, and it can be sent again.
       operationId: deleteConnectorInstance
       x-pipeshub-sdk: true
       security:
@@ -72594,7 +72996,7 @@ paths:
         '409':
           description: |
             The connector cannot be deleted now: an agent uses it as a knowledge source
-            (the message names the agents), its deletion is already in progress, or
+            (the message names those the caller can open), its deletion is already in progress, or
             another operation such as a sync holds it locked.
           content:
             application/json:
@@ -73228,8 +73630,10 @@ paths:
       description: |
         A team connector in per-user mode shows each user only what the source returns to that
         user's own account. This returns whether the caller has connected their account, without
-        the credential. Any member of the connector's organization may call it. A connector that
-        does not exist, belongs to another organization, or is not in per-user mode gets `404`.
+        the credential. A member of the connector's organization may call it, unless the
+        connector's access limit keeps them out; an organization admin may call it whatever the
+        limit. A connector that does not exist, belongs to another organization, is not in per-user
+        mode, or is limited to others (for a caller who is not an admin) gets the same `404`.
       operationId: getMyConnectorConnection
       security:
         - bearerAuth: []
@@ -73245,7 +73649,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -73298,7 +73702,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -73328,7 +73732,8 @@ paths:
       summary: Disconnect your own account from a per-user connector
       description: |
         Deletes the caller's credential and removes their access to the connector's content at
-        once. Content no other connected user can open is deleted at the next sync.
+        once. Content no other connected user can open is deleted at the next sync. A caller who has
+        connected may disconnect even when the connector's access limit now keeps them out.
       operationId: disconnectMyConnectorAccount
       security:
         - bearerAuth: []
@@ -73344,7 +73749,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -73398,7 +73803,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -73703,7 +74108,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -73780,11 +74185,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [authorizationUrl]
+                required: [authorizationUrl, browserKey]
                 properties:
                   authorizationUrl:
                     type: string
                     format: uri
+                  browserKey:
+                    type: string
+                    description: |
+                      Kept by the page that starts the sign-in and sent back with `complete`, so that only the
+                      browser that started can finish it.
         '400':
           description: The connector has no OAuth app to sign in with
           content:
@@ -73807,8 +74217,8 @@ paths:
         - Connector Instances
       summary: Finish a sign-in started from an emailed connect link
       description: |
-        Public; called by the OAuth callback page with the source's `code` and `state`. Always
-        answers 200 with whether the account was connected. Rate limited per address.
+        Public; called by the OAuth callback page with the source's `code` and `state`, and the
+        `browserKey` of the browser that started. Always answers 200 with whether the account was connected. Rate limited per address.
       operationId: completeConnectAccountLink
       security: []
       requestBody:
@@ -73827,6 +74237,10 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 4000
+                browserKey:
+                  type: string
+                  maxLength: 200
+                  description: The key `authorize` answered to this browser. The sign-in is refused without it.
       responses:
         '200':
           description: The outcome
@@ -85688,6 +86102,7 @@ paths:
         Skill candidates surfaced by the learning loop, awaiting review before promotion into the catalog. UI-B4: a
         member sees the candidates learned from their own runs; an org admin sees every candidate of the org. Each names
         the agent and run it was learned from.
+        A token limited to certain knowledge gets none, and approving or rejecting one answers it 404.
       operationId: getPendingSkillCandidates
       security:
         - bearerAuth: []
@@ -89718,7 +90133,10 @@ paths:
 
         Configuration is encrypted before storage. The stored configuration is replaced as a
         whole (a `username` or `password` left out of the body is removed, not kept), and the
-        mail service reloads it before the response is sent.
+        mail service reloads it before the response is sent. A change to the mail settings or to the
+        sign-in methods waits for one already being saved, and after 10 seconds is answered `503`
+        with nothing stored. When the mail service does not answer the reload, the settings are
+        stored and the answer says so (`504` or `503`).
 
         The body is checked before anything is stored: a missing, empty or wrongly typed field
         answers `400 VALIDATION_ERROR` and the previous configuration stays. A request with no
@@ -89828,8 +90246,31 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/ConfigUnavailable'
-
+          description: |
+            One of two things, which the message says. Nothing is stored: another change to the sign-in or
+            mail settings was still being saved after 10 seconds, or the settings needed for this request
+            could not be read (a store that fails during the write may still keep it, so read back before
+            sending again). Or the change is stored, and the mail service could not be reached when told to
+            reload, or answered with an error: read the current settings before changing them again, since sending this change
+            again could replace a later one.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the store could not be reached.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The change is stored, and the mail service did not answer within 10 seconds when told to
+            reload (`HTTP_GATEWAY_TIMEOUT`). The change is kept, so do not send it again without reading the current
+            settings, which may have changed since.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     get:
       tags:
         - SMTP Configuration
@@ -89891,6 +90332,11 @@ paths:
         Removes the stored SMTP configuration and reloads the mail service, so the organization
         can no longer send email (invitations, password resets, notifications) until SMTP is
         configured again. Deleting when nothing is saved also answers `200`.
+
+        A change to the mail settings or to the sign-in methods waits for one already being saved, and after
+        10 seconds is answered `503` with nothing stored: send it again.
+        The mail service is given 10 seconds to reload; when it does not answer, the change is stored and
+        the answer says so (`504` or `503`).
       operationId: deleteSMTPConfig
       security:
         - bearerAuth: []
@@ -89908,7 +90354,16 @@ paths:
                     type: string
                     example: SMTP config deleted successfully
         '400':
-          $ref: '#/components/responses/XssRejected'
+          description: |
+            Refused, and nothing changes: people can sign in now and could not without mail
+            (`HTTP_BAD_REQUEST`, `error.reasonCode: sign_in_needs_mail`), because emailed codes are
+            the only sign-in method that is ready to use in at least one sign-in step. Give each such step
+            another one (password, or single sign-on with its settings saved), then delete. Also returned for markup in the body, as for
+            every route.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
@@ -89925,13 +90380,37 @@ paths:
         '409':
           $ref: '#/components/responses/ConfigConflict'
         '500':
-          description: The mail service could not be told to reload its settings
+          description: Internal server error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/ConfigUnavailable'
+          description: |
+            One of two things, which the message says. Nothing is stored: another change to the sign-in or
+            mail settings was still being saved after 10 seconds, or the settings needed for this request
+            could not be read (a store that fails during the write may still keep it, so read back before
+            sending again). Or the change is stored, and the mail service could not be reached when told to
+            reload, or answered with an error: read the current settings before changing them again, since sending this change
+            again could replace a later one.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the store could not be reached.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The change is stored, and the mail service did not answer within 10 seconds when told to
+            reload (`HTTP_GATEWAY_TIMEOUT`). The change is kept, so do not send it again without reading the current
+            settings, which may have changed since.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /configurationManager/smtpConfig/enabled:
     put:
       tags:
@@ -89943,6 +90422,11 @@ paths:
         `GET /configurationManager/smtpConfig/status` reports `configured: false`. Saving the
         configuration later keeps the value set here. Fields other than `enabled` are dropped
         by the validator, not rejected.
+
+        A change to the mail settings or to the sign-in methods waits for one already being saved, and after
+        10 seconds is answered `503` with nothing stored: send it again.
+        The mail service is given 10 seconds to reload; when it does not answer, the change is stored and
+        the answer says so (`504` or `503`).
       operationId: setSMTPConfigEnabled
       security:
         - bearerAuth: []
@@ -89972,8 +90456,12 @@ paths:
                     type: boolean
         '400':
           description: |
-            `enabled` is missing or not a boolean (`VALIDATION_ERROR`). Also returned for
-            markup in the body, as for every route.
+            `enabled` is missing or not a boolean (`VALIDATION_ERROR`), or `enabled: false` is
+            refused because people can sign in now and could not without mail
+            (`HTTP_BAD_REQUEST`, `error.reasonCode: sign_in_needs_mail`): emailed codes are the only
+            sign-in method that is ready to use in at least one sign-in step, so first give each such step
+            another one. Nothing changes. Also
+            returned for markup in the body, as for every route.
           content:
             application/json:
               schema:
@@ -90000,13 +90488,37 @@ paths:
         '409':
           $ref: '#/components/responses/ConfigConflict'
         '500':
-          description: The mail service could not be told to reload its settings
+          description: Internal server error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/ConfigUnavailable'
+          description: |
+            One of two things, which the message says. Nothing is stored: another change to the sign-in or
+            mail settings was still being saved after 10 seconds, or the settings needed for this request
+            could not be read (a store that fails during the write may still keep it, so read back before
+            sending again). Or the change is stored, and the mail service could not be reached when told to
+            reload, or answered with an error: read the current settings before changing them again, since sending this change
+            again could replace a later one.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the store could not be reached.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: |
+            The change is stored, and the mail service did not answer within 10 seconds when told to
+            reload (`HTTP_GATEWAY_TIMEOUT`). The change is kept, so do not send it again without reading the current
+            settings, which may have changed since.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /configurationManager/smtpConfig/status:
     get:
       tags:
@@ -96526,6 +97038,153 @@ paths:
           description: The body names anything but one user id
         '503':
           description: Some keys could not be erased yet; call again
+  /kb/{kbId}/internal/team-level:
+    post:
+      tags:
+        - Permissions
+      summary: Set what a project gives teams on its files (internal)
+      description: |
+        Internal service-to-service call from Node when a project is opened. A team that already has
+        access to the project's file collection gets the level the stored project says. `WRITER` is
+        set only where no level is stored yet; `READER` always. A team without access gets none, the
+        organization's team of everybody is never given `WRITER`, and any other knowledge base is left
+        as it is. The service JWT must include `project-files:level`; the org is taken from that token.
+      operationId: setProjectFilesTeamLevel
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: kbId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - teamIds
+                - role
+              properties:
+                teamIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items:
+                    type: string
+                role:
+                  type: string
+                  enum: [READER, WRITER]
+      responses:
+        '200':
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - changedTeams
+                properties:
+                  changedTeams:
+                    type: array
+                    items:
+                      type: string
+                    description: The teams whose level changed
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing project-files:level
+        '422':
+          description: The body names no team, or another role
+        '500':
+          description: The level could not be set; nothing was raised
+  /entity/internal/project-access/limit:
+    post:
+      tags:
+        - Entity
+      summary: Take away access to a project's files that the project doesn't give
+      description: |
+        Internal service-to-service call from Node's check of project files. Brings the grants
+        that users, teams and the organization hold on a project's file collection down to
+        what the body names: grants to anybody else are removed and higher roles are lowered.
+        It never adds a grant or raises a role. The service JWT must include
+        `principal:erase`; the org is taken from that token, never the body.
+      operationId: limitProjectAccess
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - collectionId
+                - users
+                - teams
+              properties:
+                collectionId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: The project's file collection.
+                users:
+                  type: object
+                  additionalProperties:
+                    type: string
+                    enum: [OWNER, WRITER, READER]
+                  description: The highest role of each person, by user id. Exactly one is the OWNER.
+                teams:
+                  type: object
+                  additionalProperties:
+                    type: string
+                    enum: [WRITER, READER]
+                  description: The highest level of each team, by team id; `all_<orgId>` is the whole organization.
+                ownerGone:
+                  type: boolean
+                  default: false
+                  description: The OWNER is gone or deactivated, so no other owner is kept until they have the files.
+      responses:
+        '200':
+          description: |
+            Nobody has more access than the body names, but for `ownersLeft`. `found` is false
+            when the token's org has no such project file collection; nothing was changed then.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - found
+                properties:
+                  found:
+                    type: boolean
+                  closed:
+                    type: integer
+                    minimum: 0
+                    description: Grants removed.
+                  lowered:
+                    type: integer
+                    minimum: 0
+                    description: Grants whose role was lowered.
+                  ownersLeft:
+                    type: integer
+                    minimum: 0
+                    description: Other users of the org kept as owners, as the named owner has no such grant yet.
+                  owned:
+                    type: boolean
+                    description: Whether the named owner holds the OWNER role.
+        '400':
+          description: The body doesn't say who may have access; nothing was changed
+        '401':
+          description: Not a service token, or one that names no org
+        '403':
+          description: Service token missing principal:erase
+        '503':
+          description: The access could not be limited; call again
   /entity/internal/project-access/end:
     post:
       tags:
@@ -96578,6 +97237,13 @@ paths:
                   description: |
                     Epoch milliseconds. Access given at this time or later stays, whatever `keep` says.
                     Sent before a restore, which another request may have made meanwhile.
+                only:
+                  type: array
+                  description: |
+                    When sent, access ends on these file collections alone; an empty list ends nothing.
+                    Sent to take again what was just given back.
+                  items:
+                    type: string
       responses:
         '200':
           description: Nothing of the user's own access is left outside `keep`
@@ -96829,8 +97495,8 @@ paths:
             Comma-separated connector ids (at most 200). The response then holds exactly these
             connectors, active or not and whatever their strategy, in one page with
             `hasMore: false`. A connector that does not exist comes back as
-            `missing: true`, and one whose settings could not be read as
-            `unreadable: true`.
+            `missing: true`, and one whose settings could not be read, or whose
+            organization is not certain, as `unreadable: true`.
           schema:
             type: string
           example: "8f792208-6d61-4e16-9eda-5b1b62f28e8a,1c0b3a52-2f7e-4f3e-9d65-4c1e8f0b7a11"
@@ -96874,7 +97540,7 @@ paths:
                           description: Only with connectorIds. No connector has this id.
                         unreadable:
                           type: boolean
-                          description: Only with connectorIds. Its settings could not be read; sync is null.
+                          description: Only with connectorIds. Its settings could not be read, or its organization is not certain, so its schedule is to be kept as it is; sync is null or absent.
                         deleting:
                           type: boolean
                           description: Only with connectorIds. The connector is being deleted.
@@ -96942,7 +97608,7 @@ paths:
         '409': { description: 'Idempotency conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
         '424':
           $ref: '#/components/responses/SetupRequired'
-        '503': { description: Rollout settings could not be read }
+        '503': { description: 'Rollout settings could not be read, or the earlier answers of the conversation could not be checked' }
 
   /conversations/{sessionId}/runs:
     post:
@@ -96980,7 +97646,7 @@ paths:
         '409': { description: 'Idempotency or harness-version conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
         '424':
           $ref: '#/components/responses/SetupRequired'
-        '503': { description: 'Rollout settings could not be read, or who may start engine work in the session could not be verified' }
+        '503': { description: 'Rollout settings could not be read, who may start engine work in the session could not be verified, or the earlier answers of the conversation could not be checked' }
 
   /conversations/{sessionId}/runs/{runId}:
     get:
@@ -97005,7 +97671,7 @@ paths:
                   run: { $ref: '#/components/schemas/AgentHarnessRun' }
                   effectivePolicy: { $ref: '#/components/schemas/AgentHarnessEffectivePolicy' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
 
   /conversations/{sessionId}/runs/{runId}/resolved:
@@ -97031,7 +97697,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessResolvedRun' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Run not found in the authorized scope }
 
   /conversations/{sessionId}/runs/{runId}/stream:
@@ -97060,7 +97726,7 @@ paths:
             text/event-stream:
               schema: { type: string }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
 
   /conversations/{sessionId}/runs/{runId}/cancel:
@@ -97127,7 +97793,7 @@ paths:
       responses:
         '200': { description: Idempotent control receipt }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:chat }
+        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: Revision conflict (only with expectedRevision) or invalid run transition }
 
@@ -97222,7 +97888,7 @@ paths:
                   interaction: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: Invalid decision or idempotency key }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks conversation:chat, or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
+        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs, or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "The interaction was never asked or is closed (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered for this call, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9), or `edits` were not offered for it (HTTP_AGENT_HARNESS_EDIT_NOT_OFFERED). A decision on another interaction of the run, or the run's own progress, never refuses this one (DECIDE409)" }
         '410': { description: "The run has ended and nobody decided this interaction (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -97293,7 +97959,7 @@ paths:
                     items: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: "Invalid decision, idempotency key or interaction list" }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks conversation:chat, or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
+        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs, or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "An interaction was never asked (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9); nothing is decided" }
         '410': { description: "The run has ended and an interaction was left undecided (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -97306,8 +97972,11 @@ paths:
         The run's saved parts (an engine's task, approvals and child runs among
         them), its engine progress lines, approvals with what became of them,
         its child runs with what their workspace merge did, and its spend from
-        the budget ledger. A child run is read from its own stream. Only the
-        session's owner; anyone else gets 404.
+        the budget ledger. A child run is read from its own stream. Once the
+        run has ended it shows no more than the conversation does: only how it
+        ended when the conversation hides its answer, and no result of a call
+        that read a source the caller can't open now. Only the session's
+        owner; anyone else gets 404.
       operationId: getChatHarnessRunTimeline
       security:
         - bearerAuth: []
@@ -97322,7 +97991,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessRunTimeline' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller is not the session's owner" }
 
   /conversations/{sessionId}/runs/{runId}/brief:
@@ -97347,7 +98016,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessJobBrief' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such job in the session, or the caller is not the session's owner" }
         '503': { description: Background agents are not available on this deployment }
 
@@ -97373,7 +98042,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessJobBriefHistory' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such job in the session, or the caller is not the session's owner" }
         '503': { description: Job history is not available on this deployment }
 
@@ -97399,7 +98068,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessRequestJobs' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such run in the session, or the caller is not the session's owner" }
         '503': { description: Job history is not available on this deployment }
 
@@ -97460,7 +98129,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessConversationGrants' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such session, or the caller is not its owner" }
 
   /conversations/{sessionId}/grants/{grantId}:
@@ -97470,7 +98139,8 @@ paths:
       description: >-
         ADR-GRANT-01 D8 (UI-B1 G5): the owner revokes a grant. It answers no ask from now on, on every open run of
         the conversation and every later one; the next call to that tool and destination asks again. Journaled as
-        `interaction.grant_revoked` on each open run and on the conversation's root stream, and audited.
+        `interaction.grant_revoked` on each open run and on the conversation's root stream, and audited. For a token
+        limited to certain knowledge the answer's `destination` is null.
       operationId: revokeChatHarnessConversationGrant
       security:
         - bearerAuth: []
@@ -97520,7 +98190,7 @@ paths:
                   status: { type: string, description: The run's execution status }
                   budget: { $ref: '#/components/schemas/AgentHarnessRunSpend' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller is not the session's owner" }
 
   /conversations/{sessionId}/usage:
@@ -97562,7 +98232,7 @@ paths:
                       usdMicros: { type: integer, minimum: 0, description: Micro-USD committed }
                       tokens: { type: integer, minimum: 0 }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: The conversation was not found for the caller }
         '410': { description: The conversation was erased }
 
@@ -97649,7 +98319,7 @@ paths:
                 snapshot: { $ref: '#/components/schemas/AgentHarnessActivityView' }
                 command: { $ref: '#/components/schemas/AgentHarnessActivityCommand' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, the caller did not start the run, or the panel is off (code HTTP_AGENT_HARNESS_ACTIVITY_PANEL_DISABLED)" }
 
   /conversations/{sessionId}/runs/{runId}/commands/{commandId}/log:
@@ -97674,7 +98344,7 @@ paths:
             text/plain:
               schema: { type: string }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session, run or command log was not found, the caller did not start the run, or the panel is off (code HTTP_AGENT_HARNESS_ACTIVITY_PANEL_DISABLED)" }
 
   /conversations/{sessionId}/runs/{runId}/steps/{toolCallId}:
@@ -97705,7 +98375,7 @@ paths:
                   step: { $ref: '#/components/schemas/AgentHarnessActivityStepDetail' }
         '400': { description: The tool call id is malformed }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session, run or step was not found, the caller did not start the run, or the panel is off (code HTTP_AGENT_HARNESS_ACTIVITY_PANEL_DISABLED)" }
 
   /conversations/{sessionId}/runs/{runId}/followups:
@@ -97735,7 +98405,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessFollowups' }
         '400': { description: Invalid waitMs }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
   /conversations/{sessionId}/runs/{runId}/memories:
@@ -97762,7 +98432,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessTurnMemories' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
   /conversations/{sessionId}/runs/{runId}/interactions/authority:
@@ -97787,7 +98457,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessDecisionAuthority' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
 
   /conversations/{sessionId}/workspace/versions:
@@ -97813,7 +98483,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceVersions' }
         '400': { description: Invalid paging }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
 
   /conversations/{sessionId}/workspace/diff:
@@ -97842,7 +98512,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceDiff' }
         '400': { description: Invalid scope }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
 
@@ -97855,7 +98525,9 @@ paths:
         under a folder, with their sizes and modes; never their content. Engine
         plug-in paths are listed with `hidden`, since engines never see them. At
         most 5,000 entries; the rest are counted in `omitted`. Only the session's
-        owner; org and user come from the credential.
+        owner. A file written by a run whose answer the chat hides from them is
+        left out, as it is by the content, archive and diff routes, unless the
+        revision before already held the same content; org and user come from the credential.
       operationId: getChatHarnessWorkspaceFiles
       security:
         - bearerAuth: []
@@ -97873,7 +98545,7 @@ paths:
         '400': { description: "Invalid revision or folder" }
         '404': { description: "Session not found or not its owner; No such revision (AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND) or folder (AGENT_HARNESS_WORKSPACE_PATH_NOT_FOUND)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
     post:
       tags: [Conversations]
       summary: Add the person's files to the session workspace as one version
@@ -97974,7 +98646,7 @@ paths:
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
         '422': { description: "The path is not canonical or traverses (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
 
   /conversations/{sessionId}/workspace/archive:
     get:
@@ -98005,7 +98677,7 @@ paths:
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
         '413': { description: "Larger than 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
 
   /conversations/{sessionId}/sandbox:
     get:
@@ -98030,7 +98702,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionSandbox' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
 
   /conversations/{sessionId}/sandbox/kept:
@@ -98186,7 +98858,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionRepository' }
         '204': { description: The conversation has no repository }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
     put:
       tags: [Conversations]
@@ -98218,7 +98890,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionRepository' }
         '400': { description: "Invalid body, or not a GitHub repository URL (AGENT_HARNESS_REPOSITORY_NOT_GITHUB)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:chat }
+        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
         '409': { description: "AGENT_HARNESS_REPOSITORY_NEEDS_ENGINE (no coding engine), AGENT_HARNESS_REPOSITORY_TOOLSET_MISSING (not a signed-in GitHub connection the caller may use) or AGENT_HARNESS_REPOSITORY_LOCKED (the workspace holds another repository's clone)" }
         '503': { description: The toolset store or the conversation's workspace could not be read }
@@ -98237,7 +98909,7 @@ paths:
       responses:
         '204': { description: The conversation has no repository }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:chat }
+        '403': { description: "OAuth token lacks conversation:chat, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
         '409': { description: "The workspace holds the clone (AGENT_HARNESS_REPOSITORY_LOCKED)" }
 
@@ -98320,7 +98992,7 @@ paths:
         '409': { description: 'Idempotency conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
         '424':
           $ref: '#/components/responses/SetupRequired'
-        '503': { description: 'Rollout settings could not be read, or agent access could not be verified' }
+        '503': { description: 'Rollout settings could not be read, agent access could not be verified, or the earlier answers of the conversation could not be checked' }
 
   /agents/{agentKey}/conversations/{sessionId}/runs:
     post:
@@ -98359,7 +99031,7 @@ paths:
         '409': { description: 'Idempotency or harness-version conflict; RUN_ACTIVE when the running task cannot take this message (it is being stopped); RUN_NOT_ACTIVE for a `steer` message with no task running' }
         '424':
           $ref: '#/components/responses/SetupRequired'
-        '503': { description: 'Rollout settings could not be read, agent access could not be verified, or who may start engine work in the session could not be verified' }
+        '503': { description: 'Rollout settings could not be read, agent access could not be verified, who may start engine work in the session could not be verified, or the earlier answers of the conversation could not be checked' }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}:
     get:
@@ -98386,7 +99058,7 @@ paths:
                   run: { $ref: '#/components/schemas/AgentHarnessRun' }
                   effectivePolicy: { $ref: '#/components/schemas/AgentHarnessEffectivePolicy' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/resolved:
@@ -98413,7 +99085,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessResolvedRun' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Run not found in the authorized scope }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/stream:
@@ -98443,7 +99115,7 @@ paths:
             text/event-stream:
               schema: { type: string }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/cancel:
@@ -98512,7 +99184,7 @@ paths:
       responses:
         '200': { description: Idempotent control receipt }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:execute }
+        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: Revision conflict (only with expectedRevision) or invalid run transition }
 
@@ -98608,7 +99280,7 @@ paths:
                   interaction: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: Invalid decision or idempotency key }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
+        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs, or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "The interaction was never asked or is closed (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered for this call, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9), or `edits` were not offered for it (HTTP_AGENT_HARNESS_EDIT_NOT_OFFERED). A decision on another interaction of the run, or the run's own progress, never refuses this one (DECIDE409)" }
         '410': { description: "The run has ended and nobody decided this interaction (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -98680,7 +99352,7 @@ paths:
                     items: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: "Invalid decision, idempotency key or interaction list" }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
+        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs, or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "An interaction was never asked (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9); nothing is decided" }
         '410': { description: "The run has ended and an interaction was left undecided (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -98708,7 +99380,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessJobBrief' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such job in the session, or the caller is not the session's owner" }
         '503': { description: Background agents are not available on this deployment }
 
@@ -98735,7 +99407,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessJobBriefHistory' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such job in the session, or the caller is not the session's owner" }
         '503': { description: Job history is not available on this deployment }
 
@@ -98762,7 +99434,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessRequestJobs' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such run in the session, or the caller is not the session's owner" }
         '503': { description: Job history is not available on this deployment }
 
@@ -98825,7 +99497,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessConversationGrants' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "No such session, or the caller is not its owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/grants/{grantId}:
@@ -98835,7 +99507,8 @@ paths:
       description: >-
         ADR-GRANT-01 D8 (UI-B1 G5): the owner revokes a grant. It answers no ask from now on, on every open run of
         the conversation and every later one; the next call to that tool and destination asks again. Journaled as
-        `interaction.grant_revoked` on each open run and on the conversation's root stream, and audited.
+        `interaction.grant_revoked` on each open run and on the conversation's root stream, and audited. For a token
+        limited to certain knowledge the answer's `destination` is null.
       operationId: revokeAgentHarnessConversationGrant
       security:
         - bearerAuth: []
@@ -98863,8 +99536,11 @@ paths:
         The run's saved parts (an engine's task, approvals and child runs among
         them), its engine progress lines, approvals with what became of them,
         its child runs with what their workspace merge did, and its spend from
-        the budget ledger. A child run is read from its own stream. Only the
-        session's owner; anyone else gets 404.
+        the budget ledger. A child run is read from its own stream. Once the
+        run has ended it shows no more than the conversation does: only how it
+        ended when the conversation hides its answer, and no result of a call
+        that read a source the caller can't open now. Only the session's
+        owner; anyone else gets 404.
       operationId: getAgentHarnessRunTimeline
       security:
         - bearerAuth: []
@@ -98880,7 +99556,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessRunTimeline' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller is not the session's owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/cost:
@@ -98915,7 +99591,7 @@ paths:
                   status: { type: string, description: The run's execution status }
                   budget: { $ref: '#/components/schemas/AgentHarnessRunSpend' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller is not the session's owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/usage:
@@ -98958,7 +99634,7 @@ paths:
                       usdMicros: { type: integer, minimum: 0, description: Micro-USD committed }
                       tokens: { type: integer, minimum: 0 }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: The conversation was not found for the caller }
         '410': { description: The conversation was erased }
 
@@ -99047,7 +99723,7 @@ paths:
                 snapshot: { $ref: '#/components/schemas/AgentHarnessActivityView' }
                 command: { $ref: '#/components/schemas/AgentHarnessActivityCommand' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, the caller did not start the run, or the panel is off (code HTTP_AGENT_HARNESS_ACTIVITY_PANEL_DISABLED)" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/commands/{commandId}/log:
@@ -99073,7 +99749,7 @@ paths:
             text/plain:
               schema: { type: string }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session, run or command log was not found, the caller did not start the run, or the panel is off (code HTTP_AGENT_HARNESS_ACTIVITY_PANEL_DISABLED)" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/steps/{toolCallId}:
@@ -99105,7 +99781,7 @@ paths:
                   step: { $ref: '#/components/schemas/AgentHarnessActivityStepDetail' }
         '400': { description: The tool call id is malformed }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session, run or step was not found, the caller did not start the run, or the panel is off (code HTTP_AGENT_HARNESS_ACTIVITY_PANEL_DISABLED)" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/followups:
@@ -99136,7 +99812,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessFollowups' }
         '400': { description: Invalid waitMs }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/memories:
@@ -99164,7 +99840,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessTurnMemories' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session or run was not found, or the caller did not start the run" }
 
   /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/interactions/authority:
@@ -99190,7 +99866,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessDecisionAuthority' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: Session or run was not found in the authorized scope }
 
   /agents/{agentKey}/conversations/{sessionId}/workspace/versions:
@@ -99217,7 +99893,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceVersions' }
         '400': { description: Invalid paging }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/workspace/diff:
@@ -99247,7 +99923,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceDiff' }
         '400': { description: Invalid scope }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
 
@@ -99260,7 +99936,9 @@ paths:
         under a folder, with their sizes and modes; never their content. Engine
         plug-in paths are listed with `hidden`, since engines never see them. At
         most 5,000 entries; the rest are counted in `omitted`. Only the session's
-        owner; org and user come from the credential.
+        owner. A file written by a run whose answer the chat hides from them is
+        left out, as it is by the content, archive and diff routes, unless the
+        revision before already held the same content; org and user come from the credential.
       operationId: getAgentHarnessWorkspaceFiles
       security:
         - bearerAuth: []
@@ -99279,7 +99957,7 @@ paths:
         '400': { description: "Invalid revision or folder" }
         '404': { description: "Session not found or not its owner; No such revision (AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND) or folder (AGENT_HARNESS_WORKSPACE_PATH_NOT_FOUND)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
     post:
       tags: [Agent Conversations]
       summary: Add the person's files to the session workspace as one version
@@ -99382,7 +100060,7 @@ paths:
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
         '422': { description: "The path is not canonical or traverses (AGENT_HARNESS_WORKSPACE_INVALID_CHANGE)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
 
   /agents/{agentKey}/conversations/{sessionId}/workspace/archive:
     get:
@@ -99414,7 +100092,7 @@ paths:
         '410': { description: "The session's workspace key was destroyed (AGENT_HARNESS_WORKSPACE_KEY_DESTROYED)" }
         '413': { description: "Larger than 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
 
   /agents/{agentKey}/conversations/{sessionId}/sandbox:
     get:
@@ -99440,7 +100118,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionSandbox' }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
 
   /agents/{agentKey}/conversations/{sessionId}/sandbox/kept:
@@ -99602,7 +100280,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionRepository' }
         '204': { description: The conversation has no repository }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:read }
+        '403': { description: "OAuth token lacks agent:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
     put:
       tags: [Agent Conversations]
@@ -99635,7 +100313,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentHarnessSessionRepository' }
         '400': { description: "Invalid body, or not a GitHub repository URL (AGENT_HARNESS_REPOSITORY_NOT_GITHUB)" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:execute }
+        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, the caller is not its owner, or no agent with this key that the caller may use (`Agent not found`)" }
         '409': { description: "AGENT_HARNESS_REPOSITORY_NEEDS_ENGINE (no coding engine), AGENT_HARNESS_REPOSITORY_TOOLSET_MISSING (not a signed-in GitHub connection the caller may use) or AGENT_HARNESS_REPOSITORY_LOCKED (the workspace holds another repository's clone)" }
         '503': { description: The toolset store or the conversation's workspace could not be read }
@@ -99655,7 +100333,7 @@ paths:
       responses:
         '204': { description: The conversation has no repository }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks agent:execute }
+        '403': { description: "OAuth token lacks agent:execute, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '404': { description: "Session was not found, or the caller is not its owner" }
         '409': { description: "The workspace holds the clone (AGENT_HARNESS_REPOSITORY_LOCKED)" }
 
@@ -100060,6 +100738,13 @@ paths:
                       items:
                         type: object
                         description: A checked source (`record-access-query.schema.json` CheckedSource)
+                    unnamedReads:
+                      type: boolean
+                      description: |
+                        Whether the parent, or a run before it in the conversation, asked for a child run, whose own
+                        reads the sources may not name. Unless it is false, a file the child makes says that its
+                        sources are not all known. Sent only to a Node that advertises `label_unnamed_reads`; a child
+                        pinned with it needs a worker advertising `inherited_unnamed_reads`.
                 inheritedGrants:
                   type: array
                   maxItems: 256
@@ -100941,7 +101626,7 @@ paths:
                   nextCursor: { type: string, nullable: true }
         '400': { description: "A state, kind, limit or cursor the route does not know" }
         '401': { description: Missing or invalid user token }
-        '403': { description: OAuth token lacks conversation:read }
+        '403': { description: "OAuth token lacks conversation:read, or the token is limited to certain knowledge and can't open or resume agent runs" }
         '503': { description: Agent runs are not available on this deployment }
   /agent-harness/admin/dependencies:
     get:
@@ -101082,7 +101767,10 @@ paths:
         newest first: finished and unfinished runs they did not watch end, workflow runs, shares, mentions,
         connector news. Asks are on the first page only; `cursor` continues the notices. A source that could not
         answer is named in `partial` and nothing of it is guessed. The person is the token's; nothing in the
-        request can name another.
+        request can name another. A token with a knowledge limit gets no approvals, questions or notices of agent
+        runs and workflows. Of the notices about a connector or collection and those of indexing it gets only the
+        ones about a connector or collection that its limit names as a whole. The counts leave the rest out, and the
+        routes that change or delete notices leave them alone.
       security:
         - bearerAuth: []
         - oauth2: [conversation:read]
@@ -101120,7 +101808,11 @@ paths:
       operationId: getInboxCount
       description: |
         G2: unread notices, asks waiting on the caller, and the badge (asks always; notices unless the caller paused
-        them). The same body is pushed as the `inboxCount` event on the notification socket whenever it changes.
+        them). The person's counts are pushed as the `inboxCount` event on the notification socket whenever they change.
+        For a token with a knowledge limit, approvals, questions, notices of agent runs and workflows, and working jobs
+        are not counted, and of the other notices only those its Inbox shows. The event always carries the counts of the
+        person without that limit: such a client reads its counts here, not from the event. An event with
+        `recount: true` is not complete: fetch the counts here with the session's own credential.
       security:
         - bearerAuth: []
         - oauth2: [conversation:read]
@@ -101144,7 +101836,9 @@ paths:
         `ids` (item ids `n:...`, at most 100), `all` (read: every unread; archive: every read; unarchive and restore:
         every archived) or `conversationId` (read only: that conversation's finished-run notices, when the caller
         opens it). Asks are not notices: they leave the Inbox when decided. An id of anyone else's matches nothing.
-        Answers the item ids changed (for an Undo) and the counts after.
+        Answers the item ids changed (for an Undo) and the counts after, as `GET /agent-harness/inbox/count` gives them
+        to this token. When anything changed, the person's open sessions are sent the `inboxCount` event with the
+        person's counts (with `recount: true` they are not complete: fetch them again).
       security:
         - bearerAuth: []
         - oauth2: [conversation:write]
@@ -101191,7 +101885,9 @@ paths:
       description: |
         UIP3-FU-2: deletes archived notices only, named by `ids` (item ids `n:...`, at most 100) or `all` (every
         archived notice, up to 500 a call). A notice that is not archived, or not the caller's, is left alone. Answers
-        the item ids deleted and the counts after (pushed to the caller's open sessions when anything went).
+        the item ids deleted and the counts after, as `GET /agent-harness/inbox/count` gives them to this token. When
+        anything went, the person's open sessions are sent the `inboxCount` event with the person's counts
+        (with `recount: true` they are not complete: fetch them again).
       security:
         - bearerAuth: []
         - oauth2: [conversation:write]
@@ -101560,6 +102256,7 @@ paths:
         appears only if the caller may still read every record it was derived from (checked
         now, with the caller's own credential); the caller's own pending and proposed memories
         of unknown provenance are listed too (`labelComplete: false`) so they can be reviewed.
+        For a token limited to certain knowledge, a memory of unknown provenance is not listed and not found.
       security:
         - bearerAuth: []
         - oauth2: [user:read]
@@ -101712,9 +102409,10 @@ paths:
       summary: Accept or reject one of the caller's proposed memories
       operationId: reviewOwnMemory
       description: |
-        `accepted` keeps the memory and lets later runs recall it; accepting one of unknown
-        provenance declassifies it (the caller vouches for it). `rejected` deletes it, only while it
-        is not accepted yet. Refused for OAuth-app tokens.
+        `accepted` keeps the memory for later runs: one learned from no source is given to them, one with
+        sources is found when a run looks it up. Accepting one of unknown
+        provenance declassifies it (the caller vouches for it). `rejected` deletes it, only while
+        it is not accepted yet. Refused for OAuth-app tokens.
       security:
         - bearerAuth: []
         - oauth2: [user:write]
@@ -101749,10 +102447,11 @@ paths:
       description: |
         Requires the attempt token of the attempt that owns the run (ADR-MEM-03 D3). Answers, best
         first, the memories the run could be given that `q` matches (BM25 over each memory's words),
-        under the same gates as recall read now: the org's policy and the person's own switch, no
+        those learned from sources too, which are only found here, under the same gates as recall read now: the org's policy and the person's own switch, no
         personal memory in a shared conversation, and each memory's label passing for the run's person
         with a short-lived credential of theirs. A run with no memory pin finds nothing. 503 when this
-        deployment cannot act as a run's person.
+        deployment cannot act as a run's person, or when the person's access to a memory's sources, or who
+        reads the conversation, cannot be checked now.
       security:
         - harnessAttemptToken: []
       parameters:
@@ -101781,11 +102480,12 @@ paths:
                         kind: { type: string, enum: [fact, preference] }
                         content: { type: string }
                         label: { type: object, description: The memory's confidentiality label (PipeshubTurnLabel) }
+                        unnamedReads: { type: boolean, description: "Whether its label may leave out something the turn that learned it was told; absent: not known" }
         '400': { description: Invalid query }
         '401': { description: Missing or invalid attempt token }
         '404': { description: Run not found }
         '409': { description: The attempt is not the run's current attempt }
-        '503': { description: "This deployment cannot act as a run's person, or the memory store is unavailable" }
+        '503': { description: "This deployment cannot act as a run's person, the memory store is unavailable, or the person's access to a memory's sources or who reads the conversation cannot be checked now" }
 
   /agent-harness/internal/runs/{runId}/memories/packet:
     post:
@@ -101821,6 +102521,10 @@ paths:
                   type: array
                   maxItems: 50
                   items: { type: string, minLength: 1, maxLength: 128 }
+                via:
+                  type: string
+                  enum: [push, tool]
+                  description: "Who asks: the pre-run packet (push, the default) or the run's `recall_memories` tool (memory v2 B2). Logged only; the gate is the same."
       responses:
         '200':
           description: The gate's answer
@@ -101957,13 +102661,12 @@ paths:
         Requires the attempt token of the attempt that owns the run. Answers the memories the
         run's spec pins (`x.pipeshub.memory.recalled`) that are still accepted and still the
         run's actor's (or the run's agent's), in pin order, with their content and label. A
-        memory deleted since admission is left out; a run in a shared conversation is never
-        served personal memory. Each memory's label is checked again for the run's person as they
-        are now, with a short-lived credential of theirs: a memory drawn from a source they can no
-        longer read is left out, and a person who cannot be acted as (deleted, disabled, org
-        inactive) is served none. Where this deployment cannot act as a run's person, only memories
-        drawn from no record are served. `proposed` lists what the run's turn has proposed so far,
-        from any of its runs, which a later pass is shown as known (ADR-MEM-02).
+        memory deleted since admission is left out, as is one learned from a source; a run in a
+        shared conversation is never served personal memory. Each memory's label is checked again
+        for the run's person as they are now, with a short-lived credential of theirs: a person who
+        cannot be acted as (deleted, disabled, org inactive) is served none. `proposed` lists what
+        the run's turn has proposed so far, from any of its runs, which a later pass is shown as
+        known (ADR-MEM-02).
       security:
         - harnessAttemptToken: []
       parameters:
@@ -101991,6 +102694,7 @@ paths:
                         kind: { type: string, enum: [fact, preference] }
                         content: { type: string }
                         label: { type: object, description: The memory's confidentiality label (PipeshubTurnLabel) }
+                        unnamedReads: { type: boolean, description: "Whether its label may leave out something the turn that learned it was told; absent: not known" }
                   proposed:
                     type: array
                     maxItems: 10
@@ -102057,7 +102761,7 @@ paths:
                   memoryId: { type: string }
                   status: { type: string, enum: [pending, proposed, accepted] }
                   created: { type: boolean }
-        '400': { description: "`HTTP_AGENT_HARNESS_MEMORY_INVALID`; `HTTP_AGENT_HARNESS_MEMORY_REPLACE_UNKNOWN`: `replaces` names a memory the run was not given in that scope; or an invalid request" }
+        '400': { description: "`HTTP_AGENT_HARNESS_MEMORY_INVALID`; `HTTP_AGENT_HARNESS_MEMORY_REPLACE_UNKNOWN`: `replaces` names no memory the run was given or can look up in that scope; or an invalid request" }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED`: the run's spec grants no write to that scope" }
         '404': { description: Run not found in the token tenant }
@@ -103847,7 +104551,7 @@ paths:
         '400': { description: "Malformed body (an unknown field, an empty audience, an unknown mode or container kind)" }
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_PUBLICATION_FORBIDDEN`: neither an owner of the container nor an org admin; or the token lacks kb:write" }
-        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED`: the org's Labs flag is off; `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`: no such container in the caller's org" }
+        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED`: the org's Labs flag is off; `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`: no such container in the caller's org, or the caller is a connected app whose knowledge limit does not cover it" }
         '422': { description: "`HTTP_AGENT_HARNESS_PUBLICATION_INVALID`: an expiry not in the future, more than 500 users and teams" }
         '503': { description: "Knowledge publications are not configured on this deployment, or the knowledge service is unavailable" }
     get:
@@ -103885,7 +104589,7 @@ paths:
         '400': { description: Malformed query }
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_PUBLICATION_FORBIDDEN`, or the token lacks kb:read" }
-        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED` or `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`" }
+        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED` or `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`: no such container, or the caller is a connected app whose knowledge limit does not cover it" }
         '503': { description: "Knowledge publications are not configured on this deployment, or the knowledge service is unavailable" }
   /agent-harness/publications/{publicationId}:
     delete:
@@ -103911,7 +104615,7 @@ paths:
               schema: { $ref: '#/components/schemas/KnowledgePublication' }
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_PUBLICATION_FORBIDDEN`, or the token lacks kb:write" }
-        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED` or `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`" }
+        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED` or `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`: no such publication, or the caller is a connected app whose knowledge limit does not cover its container" }
         '503': { description: "Knowledge publications are not configured on this deployment, or the knowledge service is unavailable" }
   /agent-harness/schedules:
     post:

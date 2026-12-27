@@ -70,6 +70,7 @@ class World(Harness):
         self.entered: dict[str, int] = defaultdict(int)
         self.graph.update_node = AsyncMock(side_effect=self._update)
         self.graph.update_node_fields_if = AsyncMock(side_effect=self._update_if)
+        self.graph.update_node_fields_if_match = AsyncMock(side_effect=self._update_if_match)
         self.graph.get_document = AsyncMock(side_effect=self._get)
         self.pipeline.bulk_delete_embeddings = AsyncMock(side_effect=self._bulk_delete)
         h = self.handler
@@ -159,6 +160,10 @@ class World(Harness):
         if collection == RECORDS and "indexingStatus" in updates:
             self.status_writes.append((key, updates["indexingStatus"]))
         return True
+
+    async def _update_if_match(self, key: str, collection: str, updates: dict[str, Any], expected: dict[str, Any], *_: object) -> bool:
+        doc = (self.apps if collection == APPS else self.records).get(key)
+        return doc is not None and all(doc.get(k) == v for k, v in expected.items()) and await self._update(key, collection, updates)
 
     async def _bulk_delete(self, vrids: list[str], **_: object) -> dict[str, Any]:
         for v in vrids:

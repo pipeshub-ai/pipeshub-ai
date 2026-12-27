@@ -1146,7 +1146,10 @@ class ConfluenceDataCenterPermissionsMixin:
                         # Create pseudo-group on-the-fly
                         pseudo_group = await self._create_pseudo_group(principal_id)
                     else:
-                        self.data_entities_processor.note_kept_user_groups(self.connector_id, [pseudo_group])
+                        # It stands for one account, its only member: there is no member list to read.
+                        self.data_entities_processor.note_kept_user_groups(
+                            self.connector_id, [pseudo_group], access_read=True
+                        )
 
                     if pseudo_group:
                         # Not the id: on Data Center it is the user key, which can be the username.
