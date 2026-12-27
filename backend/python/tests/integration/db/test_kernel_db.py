@@ -565,7 +565,39 @@ async def test_prepared_statements_behind_the_pooler(env, monkeypatch, max_prepa
 
         await asyncio.gather(*(one(i) for i in range(400)))
         await db.close()
+    # The pooler opens its second server connection on demand: on a busy host the units above may all be over, on the first one, before that login is. Here one client is made
+    # to go on to the other.
+    errors += await _errors_of_a_client_moved_to_the_other_server(env, port, pooler)
     assert (errors == 0) is works, f"errors={errors}"
+
+
+async def _errors_of_a_client_moved_to_the_other_server(env, port, pooler) -> int:
+    """The same statement in two transactions of one client, the second on the pooler's other server connection (of the two it may open): the errors it met. Two other
+    clients hold the server connections, so which one the client gets does not hang on timing."""
+    held = [await asyncpg.connect(env.dsn("query", port), statement_cache_size=0) for _ in range(2)]
+    db = KernelDB(DbConfig(service="query", dsn=env.dsn("query", port), pooler=pooler, pool_max=1))
+
+    async def read() -> int:
+        with as_org(ORGS[0]):
+            async with db.uow() as tx:
+                await tx.fetchval("SELECT count(*) FROM kx.docs WHERE id = $1", "none")
+                return await tx.fetchval("SELECT pg_backend_pid()")
+    try:
+        await db.start()
+        for con in held:
+            await con.execute("BEGIN; SELECT 1")
+        await held[0].execute("COMMIT")
+        first = await read()                              # on the only server connection that is free
+        await held[0].execute("BEGIN; SELECT 1")          # which is taken again
+        await held[1].execute("COMMIT")
+        assert await read() != first                      # on the other one
+    except (DbError, asyncpg.PostgresError, asyncpg.InterfaceError):
+        return 1
+    finally:
+        for con in held:
+            await con.close()
+        await db.close()
+    return 0
 
 
 async def test_application_name_follows_each_client_through_the_pooler(env, make) -> None:

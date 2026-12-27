@@ -336,7 +336,7 @@ export class PgUserRepository implements UserRepository, Importable {
 
   async getAccountState(id: string): Promise<UserAccountState | null> {
     const u = await this.getLiveById(id);
-    return u ? { kind: u.kind, isDisabled: u.isDisabled } : null;
+    return u ? { kind: u.kind, role: u.role, isDisabled: u.isDisabled } : null;
   }
 
   async getAuthSnapshot(

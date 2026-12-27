@@ -1,5 +1,8 @@
 """The memory projector's host in the harness worker (MEM-V2 V1.3): the wake-up consumer and the reconcile round.
 
+Its search (``MemoryIndexHost.searcher``) also serves the pre-run packet and ``recall_memories``, in the worker and in the
+query service's inline claimer (memory v2 B1i), which builds the same host but never projects: no consumer, no round.
+
 Why the worker: memory is a harness feature, the worker already holds the worker credential its authority reads Node
 with, and its PostgreSQL login (connectors) already has the watermark keys. On pgvector its vector store connects as the
 indexing login (``process_monitor.sh``, ``use_indexing_vector_login``): the vector store's write functions admit that one writer
@@ -138,6 +141,11 @@ class MemoryIndexHost:
     async def catch_up(self, org_id: str, partition: PartitionKey) -> PassResult:
         """The wake-up handler's projector: an org without the harness is acknowledged and left alone."""
         if not await self._on(org_id):
+            return PassResult(complete=True)
+        # A wake-up is a hint (unsigned while ENVELOPE_SIGN is off): a partition Node never marked costs this one read, and
+        # no call scope, embedder, dimension probe or state.
+        feed = await self._authority.changes_since(org_id, partition, 0)
+        if feed is not None and feed.seq == 0:
             return PassResult(complete=True)
         async with self._as_indexing(org_id):
             return await (await self._projector()).catch_up(org_id, partition)

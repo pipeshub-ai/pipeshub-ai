@@ -6,7 +6,7 @@
     "license-checker-rseidelsohn": "4.4.2"
   },
   "overrides": {
-    "glob": "14.0.9",
-    "minimatch": "11.0.13"
+    "glob": "14.0.7",
+    "minimatch": "11.0.10"
   }
 }

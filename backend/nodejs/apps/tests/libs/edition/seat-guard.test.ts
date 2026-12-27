@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import { noopEditionBoot } from '../../../src/libs/edition/edition-boot';
 import {
-  assertSeatFor,
+  addWithSeats,
   getSeatGuard,
   noopSeatGuard,
   setSeatGuard,
@@ -18,8 +18,9 @@ describe('seat guard seam', () => {
 
   it('the no-op guard allows everything', async () => {
     expect((await noopSeatGuard.check()).room).to.equal(Infinity);
-    await assertSeatFor();
-    await assertSeatFor('signIn');
+    expect(await addWithSeats(1, 'admin', async () => 'added')).to.equal(
+      'added',
+    );
     await noopSeatGuard.afterChange();
   });
 
@@ -29,6 +30,7 @@ describe('seat guard seam', () => {
         room: 0,
         refusal: { admin: 'full (admin)', signIn: 'full (sign-in)' },
       }),
+      oneAtATime: (add) => add(),
       afterChange: async () => {},
     });
     for (const [audience, words] of [
@@ -36,13 +38,15 @@ describe('seat guard seam', () => {
       ['signIn', 'full (sign-in)'],
     ] as const) {
       let error: unknown;
+      let added = false;
       try {
-        await assertSeatFor(audience);
+        await addWithSeats(1, audience, async () => (added = true));
       } catch (caught) {
         error = caught;
       }
       expect(error).to.be.instanceOf(ForbiddenError);
       expect((error as Error).message).to.equal(words);
+      expect(added).to.equal(false);
     }
   });
 });
