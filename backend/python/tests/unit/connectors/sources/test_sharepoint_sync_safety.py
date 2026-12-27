@@ -561,7 +561,11 @@ def _sync_points(stored: dict) -> SimpleNamespace:
         await update(key, sync_point_data)
         return True
 
-    return SimpleNamespace(read_sync_point=read, update_sync_point=update, update_sync_point_if=update_if)
+    async def delete(key: str) -> None:
+        stored.pop(key, None)
+
+    return SimpleNamespace(read_sync_point=read, update_sync_point=update, update_sync_point_if=update_if,
+                           delete_sync_point=delete)
 
 
 def _refuse(connector: object, keys: set[str]) -> set[str]:
@@ -1601,13 +1605,144 @@ class TestTokenFailure:
         connector.notify.assert_awaited_once()
 
 
+def _group_store(*, stored: object, deleted: bool | Exception) -> SimpleNamespace:
+    """A processor whose record group lookup answers ``stored`` and whose delete answers ``deleted`` (an exception is
+    raised by either)."""
+    return SimpleNamespace(
+        get_record_group_by_external_id=AsyncMock(side_effect=[stored] if isinstance(stored, Exception) else None,
+                                                  return_value=stored),
+        on_record_group_deleted=AsyncMock(side_effect=[deleted] if isinstance(deleted, Exception) else None,
+                                          return_value=deleted),
+        full_sync_running=MagicMock(return_value=False),
+    )
+
+
+class TestRemovedContainers:
+    """Each way the sync removes a site or library: the sync filters exclude it, or Graph answers 404 for it."""
+
+    @staticmethod
+    def _connector(processor: SimpleNamespace) -> object:
+        connector = _permission_connector(NOT_GRANTED)
+        connector.connector_id = "c1"
+        connector.sync_filters = _site_filter()
+        connector._withdrawn_site_ids, connector._gone_site_ids, connector._unread_site_ids = set(), set(), set()
+        connector._unconfirmed_libraries = set()
+        connector.data_entities_processor = processor
+        connector._health = SyncHealth()
+        connector._discovery_complete, connector._discovered_site_ids = True, set()
+        connector._graph_probe = AsyncMock(return_value=(True, None))
+        return connector
+
+    async def _remove(self, connector: object, how: str) -> bool:
+        """Run one removal of ``x``; whether the next run still has it to remove."""
+        point = connector.drive_delta_sync_point
+        if how == "filtered out":
+            tracker = ContainerTracker(point, "k")
+            await connector._remove_filtered_out(tracker, {"x"}, AsyncMock())
+            return "x" not in await tracker.known()
+        if how == "deleted library":
+            tracker = ContainerTracker(point, "sharepoint-known-libraries/site")
+            await tracker.remember({"x"})
+            await connector._remove_deleted_libraries("site", set())
+        else:
+            tracker = ContainerTracker(point, "sharepoint-known-sites")
+            await tracker.remember({"x"})
+            assert await connector._remove_deleted_sites() == []
+        return "x" in await tracker.known()
+
+    @pytest.mark.parametrize("how", ["filtered out", "deleted library", "deleted site"])
+    async def test_one_never_stored_is_not_deleted_and_not_tried_again(self, how: str) -> None:
+        processor = _group_store(stored=None, deleted=False)
+
+        assert await self._remove(self._connector(processor), how) is False
+
+        processor.get_record_group_by_external_id.assert_awaited_once_with("c1", "x")
+        processor.on_record_group_deleted.assert_not_awaited()
+
+    @pytest.mark.parametrize("how", ["filtered out", "deleted library", "deleted site"])
+    async def test_one_whose_delete_failed_is_deleted_by_the_next_run(self, how: str) -> None:
+        processor = _group_store(stored=object(), deleted=False)
+        connector = self._connector(processor)
+
+        assert await self._remove(connector, how) is True
+
+        processor.on_record_group_deleted.return_value = True
+        assert await self._remove(connector, how) is False
+        assert processor.on_record_group_deleted.await_count == 2
+
+    @pytest.mark.parametrize("how", ["filtered out", "deleted library", "deleted site"])
+    async def test_one_whose_delete_raised_is_deleted_by_the_next_run(self, how: str) -> None:
+        """A write conflict or a busy database is let through by the delete: a failed removal, not the end of the sync."""
+        processor = _group_store(stored=object(), deleted=RuntimeError("write conflict"))
+
+        assert await self._remove(self._connector(processor), how) is True
+
+        processor.on_record_group_deleted.assert_awaited_once_with("x", "c1")
+
+    async def test_a_delete_that_raised_still_drops_the_delta_tokens_and_leaves_the_others_to_be_removed(self) -> None:
+        processor = _group_store(stored=object(), deleted=True)
+        processor.on_record_group_deleted.side_effect = [RuntimeError("write conflict"), True]
+        connector = self._connector(processor)
+        tracker, forget = ContainerTracker(connector.drive_delta_sync_point, "k"), AsyncMock()
+
+        await connector._remove_filtered_out(tracker, {"x", "y"}, forget)
+
+        assert [c.args for c in forget.await_args_list] == [("x",), ("y",)]
+        assert await tracker.known() == {"y"}
+
+    async def test_a_failed_lookup_is_not_taken_for_an_absent_one(self) -> None:
+        processor = _group_store(stored=RuntimeError("database unavailable"), deleted=False)
+
+        assert await self._remove(self._connector(processor), "filtered out") is True
+
+        processor.on_record_group_deleted.assert_awaited_once_with("x", "c1")
+
+    async def test_a_failed_delete_still_drops_the_delta_tokens(self) -> None:
+        connector = self._connector(_group_store(stored=object(), deleted=False))
+        forget = AsyncMock()
+
+        await connector._remove_filtered_out(ContainerTracker(connector.drive_delta_sync_point, "k"), {"x"}, forget)
+
+        forget.assert_awaited_once_with("x")
+
+    @pytest.mark.parametrize("deleted", [True, False, RuntimeError("write conflict")])
+    @pytest.mark.parametrize("how", ["deleted library", "deleted site", "chosen site gone"])
+    async def test_one_answering_404_drops_the_delta_tokens_whether_or_not_its_delete_worked(
+        self, how: str, deleted: bool | Exception
+    ) -> None:
+        """A 404 can pass. Read by changes only after that, it would never list what the delete already removed."""
+        connector = self._connector(_group_store(stored=object(), deleted=deleted))
+        connector._forget_library, connector._forget_site = AsyncMock(), AsyncMock()
+
+        if how == "chosen site gone":
+            connector._gone_site_ids = {"x"}
+            await connector._delete_gone_sites()
+        else:
+            await self._remove(connector, how)
+
+        if how == "deleted library":
+            connector._forget_library.assert_awaited_once_with("site", "x")
+        else:
+            connector._forget_site.assert_awaited_once_with("x")
+
+    @pytest.mark.parametrize("deleted", [False, RuntimeError("write conflict")])
+    @pytest.mark.parametrize("how", ["filtered out", "deleted library", "deleted site"])
+    async def test_a_failed_delete_makes_the_run_incomplete(self, how: str, deleted: bool | Exception) -> None:
+        """Complete, the run would confirm the access of records that it still has to delete."""
+        connector = self._connector(_group_store(stored=object(), deleted=deleted))
+
+        await self._remove(connector, how)
+
+        assert not connector._health.complete
+
+
 class TestFilteredOutContainers:
     async def test_an_excluded_container_is_deleted_once_and_again_after_it_is_included_and_excluded_again(
         self,
     ) -> None:
         connector = _permission_connector(NOT_GRANTED)
         connector.connector_id = "c1"
-        connector.data_entities_processor = SimpleNamespace(on_record_group_deleted=AsyncMock())
+        connector.data_entities_processor = _group_store(stored=object(), deleted=True)
         forgotten: list[str] = []
 
         async def forget(group_id: str) -> None:
