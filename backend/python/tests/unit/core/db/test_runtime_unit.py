@@ -859,6 +859,7 @@ def test_statements_that_change_the_units_identity_are_refused_at_runtime() -> N
     "SELECT U&\"set\\005fconfig\"('jit', 'off', true)", "SELECT set_config(k, 'x', true) FROM unnest($1::text[]) k",
     "SELECT set_config(setting_name => 'jit', new_value => 'off', is_local => true)", "SELECT set_config('jit', 'off', true), set_config($1, $2, true)",
     "SET LOCAL \"app\".\"org_id\" = 'x'", "SET LOCAL \"app.org_id\" = 'x'", "SET/**/LOCAL/**/U&\"app\\002eorg_id\" = 'x'", "SET \"jit\" TO off", "SET LOCAL app .org_id = 'x'",
+    "SET\"app.org_id\"='x'", "SET\"app\".\"org_id\"='x'", "SET\"role\"='x'", "SET LOCAL\"jit\"=off", "SET LOCAL app.\"org_id\"='x'",
     # the unit's own
     "SELECT set_config('app.org_id', 'x', true)", "SELECT set_config('APP.Org_Lineage', 'x', true)", "SELECT set_config('Role', 'x', true)",
     "SELECT set_config('session_authorization', 'x', true)", "SELECT set_config('app.anything', 'x', false)", "SET LOCAL app.org_id TO DEFAULT", "SET ROLE NONE",
@@ -877,6 +878,8 @@ def test_statements_that_change_the_units_identity_are_refused_at_runtime() -> N
     "SELECT 1; RESET ALL", "SELECT '/*'; RESET ALL; SELECT '*/'", "SELECT \"a'b\"; RESET ALL; SELECT 'x'", "SELECT E'\\''; RESET ALL; SELECT 'x'",
     "SELECT 1 -- x\r; RESET ALL", "SELECT 1 AS a$$; RESET ALL; SELECT 2 AS b$$", "/* /* */ ' */ RESET ALL -- '", "SELECT '--'; RESET ALL",
     "SELECT '/*', set_config/**/('app.org_id', 'x', true), '*/'", "SELECT $a1$ ' $a1$; RESET ALL; SELECT ' '", "SELECT $é$ ' $é$; RESET ALL; SELECT ' '",
+    "SELECT E'x'\n'\\'';RESET ALL;SELECT 'x'", "SELECT E'x' \t-- it's\r\n -- '\n '\\'';RESET ALL;SELECT 'x'", "SELECT e'x'\n'y'\r'\\'';RESET ALL;SELECT 'x'",
+    "SELECT E'x' '\\'; RESET ALL; SELECT ''", "SELECT E'x' /* \n */ '\\'; RESET ALL; SELECT ''", "SELECT 'x'\n'\\'; RESET ALL; SELECT ''",
 ])
 async def test_a_unit_refuses_to_change_a_setting_except_by_its_plain_name(sql: str) -> None:
     con = MagicMock()
@@ -895,7 +898,7 @@ async def test_a_unit_refuses_to_change_a_setting_except_by_its_plain_name(sql: 
 @pytest.mark.parametrize("sql", [
     "/* pipeshub:a.b */ SELECT set_config('jit', 'off', true), set_config ( 'work_mem' , $1, true)", "SET LOCAL jit = off", "set local work_mem to '8MB'",
     "SELECT set_config('pipeshub.deletion_scope', $1, true)", "SET LOCAL auto_explain.log_format = json",
-    "SELECT 'RESET ALL; DO x' AS s, \"reset\" FROM t -- RESET ALL", "SELECT $q$; RESET ALL; $q$", "SELECT E'it\\'s; RESET ALL'", "SELECT a.reset, a.do FROM a",
+    "SELECT 'RESET ALL; DO x' AS s, \"reset\" FROM t -- RESET ALL", "SELECT $q$; RESET ALL; $q$", "SELECT E'it\\'s; RESET ALL'", "SELECT E'it'\n'\\'s; RESET ALL'", "SELECT a.reset, a.do FROM a",
     "INSERT INTO t (id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET \"role\" = $2", "INSERT INTO t (id) VALUES ($1) ON CONFLICT DO NOTHING",
     "WITH x AS (DELETE FROM t RETURNING 1) SELECT count(*) FROM x", "(SELECT 1) UNION (SELECT 2)", "(SELECT 1)", "EXPLAIN (FORMAT JSON) SELECT 1", "ANALYZE graph.nodes",
     # names that only contain one of the words

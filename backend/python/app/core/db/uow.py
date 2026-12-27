@@ -573,12 +573,15 @@ class _Text(NamedTuple):
     may_set_limit: bool  # it may change statement_timeout
 
 
-# What the server reads as one piece, left to right: comments, dollar-quoted bodies, strings (E'..' with its backslashes) and quoted names.
+# What the server reads as one piece, left to right: comments, dollar-quoted bodies, strings (E'..' with its backslashes, also where it goes
+# on after a line break) and quoted names.
 _NAME_CHAR = r"\w$\x80-\U0010ffff"
+_E_BODY = r"'(?:[^'\\]|\\.|'')*'"
+_NEXT_LINE = r"[ \t\f\v]*(?:--[^\n\r]*)?[\n\r](?:[ \t\n\r\f\v]|--[^\n\r]*[\n\r])*"
 _PIECES = re.compile(
     r"/\*.*?\*/|--[^\n\r]*"
     rf"|(?<![{_NAME_CHAR}])(\$(?:[A-Za-z_\x80-\U0010ffff][\w\x80-\U0010ffff]*)?\$).*?\1"
-    rf"|(?<![{_NAME_CHAR}])[eE]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"",
+    rf"|(?<![{_NAME_CHAR}])[eE]{_E_BODY}(?:{_NEXT_LINE}{_E_BODY})*|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"",
     re.S,
 )
 # The statements a unit runs. Anything else (RESET, DO, ALTER, CREATE FUNCTION, CALL, LOAD ..) can change a setting without naming it here.
@@ -597,7 +600,7 @@ def _piece(m: re.Match[str]) -> str:
     text = m.group()
     if text.startswith("/*") and "/*" in text[2:]:
         return ";/*"      # comments nest on the server, not here: such a text is refused, as no statement starts like this
-    return " " if text.startswith(("/*", "--")) else '""' if text.startswith('"') else "''"
+    return " " if text.startswith(("/*", "--")) else ' "" ' if text.startswith('"') else "''"      # SET"x" is SET "x"
 
 
 def _statements(sql: str) -> list[str]:
