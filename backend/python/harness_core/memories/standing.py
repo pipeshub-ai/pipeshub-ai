@@ -5,7 +5,8 @@ reads as an instruction about how to work. Pasted or quoted text in the person's
 label, so without this rule an instruction hidden in a pasted email could become a directive the person never wrote.
 
 Code finds the quoted ranges of the turn's message (``quoted_ranges``) by structure: fenced blocks, ``>`` lines,
-forwarded or replied mail (to the end of the message), and quoted spans of four or more words. A directive is kept
+forwarded or replied mail (to the end of the message), quoted spans of four or more words, and what a Slack thread says
+before the question. A directive is kept
 only when the person typed its words (``untrusted_directive``): none of its words is quoted only, and at least half of
 them are typed; a fact only when none of its words is quoted only (``quoted_only``), since the model picks the kind. The after-turn pass is shown the typed text alone (``typed_text``). Nothing here can see an attachment,
 a tool result or an earlier turn, which the second half of the rule covers, and an unmarked paste with no structure is
@@ -19,6 +20,7 @@ import re
 import unicodedata
 from typing import TYPE_CHECKING, Final
 
+from harness_core.context.thread_text import typed_question
 from harness_core.memories.types import MemoryRefused
 
 if TYPE_CHECKING:
@@ -86,6 +88,10 @@ def _lines(text: str) -> list[tuple[int, int, str]]:
 
 def quoted_ranges(text: str) -> list[tuple[int, int]]:
     """The ranges of ``text`` that are quoted or pasted, by structure; sorted, merged, deterministic."""
+    # What a Slack thread says stands before the question: nothing in it reaches into what was typed after.
+    lead = len(text) - len(typed_question(text))
+    if lead:
+        return _merged([(0, lead), *((s + lead, e + lead) for s, e in quoted_ranges(text[lead:]))])
     found: list[tuple[int, int]] = []
     lines = _lines(text)
     fence: int | None = None
