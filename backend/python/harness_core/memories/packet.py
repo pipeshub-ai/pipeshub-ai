@@ -289,6 +289,7 @@ class MemoryPacketStep:
         log: HarnessLog,
         deadline_s: float = DEADLINE_S,
         budget: int = PACKET_TOKENS,
+        candidates: int = SEARCH_LIMIT,
     ) -> None:
         self._host = host
         self._search = search
@@ -298,6 +299,7 @@ class MemoryPacketStep:
         self._log = log
         self._deadline_s = deadline_s
         self._budget = budget
+        self._candidates = candidates
 
     async def run(self, input_text: str) -> JsonValue:
         return await self.run_after_notes(input_text, ())
@@ -316,7 +318,7 @@ class MemoryPacketStep:
         seq = await self._host.probe()
         if seq is None:
             return packet_slot("off", self._run_id)
-        found = await self._search.search(packet_query(input_text, self._previous), seq, SEARCH_LIMIT)
+        found = await self._search.search(packet_query(input_text, self._previous), seq, self._candidates)
         given = [c for ref in noted_refs if (c := PacketCandidate.of_ref(ref)) is not None]
         # A passage is left out when an earlier note gave its words (the same span or one holding it); another span of the
         # same message still may be given.

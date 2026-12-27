@@ -17,6 +17,7 @@ import pytest
 from neo4j import AsyncGraphDatabase
 
 from app.config.constants.arangodb import CollectionNames as C
+from app.services.graph_db.arango.arango_http_client import ArangoQueryError
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.graph_db import people_merge_support as cases
 from tests.integration.real_graph import (
@@ -28,7 +29,7 @@ from tests.integration.real_graph import (
 from tests.support import it_backends
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -171,7 +172,21 @@ async def test_edges_move_in_bounded_batches(store: cases.Store, monkeypatch: py
 
 
 async def test_an_edge_without_an_edge_type_moves(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
-    await cases.check_null_edge_type(store, monkeypatch)
+    """Neo4j may hold one from before the edge schema. ArangoDB's own schema refuses to store one."""
+    g = store.graph
+    if isinstance(g, Neo4jProvider):
+        await cases.check_null_edge_type(store, monkeypatch, lambda record, person: g.client.execute_query(
+            "MATCH (r:Record {id: $r}), (p:Person {id: $p}) "
+            "CREATE (r)-[:ENTITYRELATIONS {createdAtTimestamp: 1, updatedAtTimestamp: 1}]->(p)",
+            parameters={"r": record, "p": person}))
+        return
+    k = await cases.seed_apps(g, store.org)
+    await cases.add_people(g, k, {"pC": (f"{k['conf']}:acc-4", 5, None)}, store.org)
+    with pytest.raises(ArangoQueryError, match="entity relations schema"):
+        await g.batch_create_entity_relations([
+            {"_from": f"{C.RECORDS.value}/{k['r1']}", "_to": f"{C.PEOPLE.value}/{k['pC']}", "createdAtTimestamp": 1,
+             "updatedAtTimestamp": 1}])
+    assert await store.edges(g, store.org) == []
 
 
 async def test_an_edge_between_the_two_nodes_is_dropped_not_looped(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -215,8 +230,22 @@ async def _neo4j_hold(graph: Neo4jProvider, folded: str) -> AsyncIterator[None]:
 
 
 async def _neo4j_blocked(graph: Neo4jProvider) -> int:
+    # A statement of its own may wait for a lock in its commit, which is shown as closing.
+    rows = await graph.client.execute_query(
+        "SHOW TRANSACTIONS YIELD status WHERE status STARTS WITH 'Blocked' OR status = 'Closing' RETURN count(*) AS n")
+    return int(rows[0]["n"])
+
+
+async def _neo4j_waiting(graph: Neo4jProvider) -> int:
+    """Transactions inside a statement that waits for a lock. A closing one may be an earlier read on its way out, so it doesn't show a meeting."""
     rows = await graph.client.execute_query("SHOW TRANSACTIONS YIELD status WHERE status STARTS WITH 'Blocked' RETURN count(*) AS n")
     return int(rows[0]["n"])
+
+
+def _blocked(graph: Any) -> Callable[[], Awaitable[int]]:  # noqa: ANN401
+    async def nobody() -> int:
+        return 0      # ArangoDB refuses a second writer after a short wait: its writer ends
+    return (lambda: _neo4j_waiting(graph)) if isinstance(graph, Neo4jProvider) else nobody
 
 
 async def _together(graph: Any, _org: str, folded: str, actors: list[Any]) -> list[Any]:  # noqa: ANN401
@@ -296,6 +325,7 @@ async def test_the_range_read_seeks_the_source_key_index(store: cases.Store) -> 
         assert any("IndexSeek" in o for o in operators), operators
         assert not any("LabelScan" in o or "AllNodesScan" in o for o in operators), operators
         return
+    await cases.seed_settled(store)      # among a handful of people every index costs the same, and any may be taken
     client = g.http_client
     real_aql = client.execute_aql
 
@@ -367,6 +397,38 @@ async def test_a_page_reads_no_further_than_its_limit(store: cases.Store) -> Non
     assert none == []
     read = [await _index_rows(g, query, params) for query, params in seen]
     assert len(read) == 3 and max(read) <= limit + 10, read
+
+
+async def test_a_batch_of_moves_reads_no_further_than_its_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A person named by 3,000 records: every batch would read all that are left if it sorted them first."""
+    limit = 100
+    async with contextlib.AsyncExitStack() as stack:
+        g = await _connect("neo4j", monkeypatch, stack)
+        org = f"org-pm-{uuid.uuid4().hex[:10]}"
+        stack.push_async_callback(_cleanup, g, org)
+        from_id, into_id = f"{org}-from", f"{org}-into"
+        await g.client.execute_query(
+            "CREATE (p:Person {id: $f, orgId: $org, sourceKey: '~merged:' + $i + ':' + $f}), (:Person {id: $i, orgId: $org, sourceKey: 'ns:a'}) "
+            "WITH p UNWIND range(1, 3000) AS n CREATE (:Record {id: $org + '-r' + n, orgId: $org})-[:ENTITYRELATIONS {edgeType: 'ASSIGNED_TO'}]->(p)",
+            parameters={"f": from_id, "i": into_id, "org": org})
+        real, seen = g.client.execute_query, []
+
+        async def capture(query: str, parameters: dict | None = None, **kw: Any) -> Any:  # noqa: ANN401
+            seen.append((query, parameters or {}))
+            return await real(query, parameters=parameters, **kw)
+        g.client.execute_query = capture
+        assert await g.move_merged_person_relations(org, from_id, into_id, limit=limit) == limit
+        g.client.execute_query = real
+        [(query, params)] = seen
+        assert await _index_rows(g, query, params) <= 2 * limit
+
+
+async def test_a_sync_and_a_drain_on_the_same_records_lose_nobody(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_a_sync_and_a_drain_on_the_same_records(store, monkeypatch, _blocked(store.graph))
+
+
+async def test_a_save_that_names_a_folded_person_is_moved_later(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.check_a_save_that_names_a_folded_person_is_moved_later(store, monkeypatch, _blocked(store.graph))
 
 
 async def test_an_upsert_of_the_key_racing_a_rekey_leaves_one_holder(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:

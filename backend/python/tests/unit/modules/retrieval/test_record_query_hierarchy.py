@@ -10,6 +10,7 @@ its own, a file attached to the epic, and a design page the epic links to.
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 from typing import Any
 from unittest.mock import AsyncMock
@@ -889,3 +890,61 @@ def test_every_work_root_type_either_has_a_fallback_or_needs_a_declaration() -> 
     fallback = {t for t, spec in RECORD_TYPES.items() if spec.family is Family.WORK and fallback_membership(t)}
     assert fallback == {"TICKET", "CASE", "DEAL"}
     assert all(fallback_membership(t) is None for t in ("ITERATION", "RELEASE", "PROJECT"))
+
+
+# ---------------------------------------------------------------- the latest months below a record
+
+
+def _month(n: int) -> str:
+    """The month ``n`` months after January 2023."""
+    return f"{2023 + n // 12}-{n % 12 + 1:02d}"
+
+
+def _stories_by_month() -> WorkGraph:
+    """An epic with open stories in 25 months, the five oldest the busiest, and a done one in each of 3 older and 3
+    later months; it links to all of them."""
+    g = WorkGraph()
+    g.add(Node("E", "Epic", item_type="EPIC"))
+    stories = [(n, k, "open") for n in range(3, 28) for k in range(3 if n < 8 else 1)]
+    stories += [(n, 0, "done") for n in (0, 1, 2, 28, 29, 30)]
+    for n, k, state in stories:
+        created = int(dt.datetime.fromisoformat(f"{_month(n)}-11T00:00:00+00:00").timestamp() * 1000)
+        g.add(Node(f"S{n}-{k}", "Story", state=state, updated=created), "E")
+        g.links.append(("E", f"S{n}-{k}", "BLOCKS"))
+    return g
+
+
+@pytest.mark.parametrize("below", [
+    {"field": "parent", "in": ["E"]}, {"inside": {"id": "E", "depth": 1}}, {"linked_to": {"ids": ["E"]}},
+], ids=["parent", "inside", "linked_to"])
+async def test_the_latest_months_hold_through_every_condition_the_engine_resolves(below: dict[str, Any]) -> None:
+    query = RecordQuery.model_validate({
+        "where": [below, {"field": "state_category", "in": ["open"]}], "group_by": {"month": "created"}, "top": 20, "limit": 0,
+    })
+    query.keep_latest_months()
+    result = await run_record_query(_stories_by_month(), context("tracker"), query)
+    assert [(x.key, x.count) for x in result.groups] == [(_month(n), 1) for n in range(8, 28)]
+    # The months of done stories are no groups: those records do not match.
+    assert (result.total, result.other.count, result.other_groups, result.other_groups_at_least) == (35, 15, 5, False)
+
+
+@pytest.mark.parametrize(("synced", "said"), [(1, [policy.STALE_MEMBERSHIP]), (2, [])])
+async def test_groups_within_a_record_whose_membership_awaits_a_full_sync_are_a_lower_bound(synced: int, said: list[str]) -> None:
+    async def declared(ctx: Any, connector_ids: Any) -> dict[str, ConnectorDeclaration]:  # noqa: ANN401
+        return {"tracker": ConnectorDeclaration("tracker", {"TICKET": DeclaredMembership(
+            Membership(MembershipKind.PARENT_CHILD), version=2)}, completed_version=synced)}
+
+    query = RecordQuery.model_validate({
+        "where": [{"inside": {"id": "E", "depth": 1}}], "group_by": {"month": "created"}, "top": 20, "limit": 0,
+    })
+    result = await run_record_query(_stories_by_month(), context("tracker"), query, declarations=declared)
+    assert (result.not_exact, result.other_groups, result.other_groups_at_least) == (said, 11, bool(said))
+
+
+async def test_latest_months_below_a_record_whose_walk_stopped_come_with_a_stopped_count() -> None:
+    query = RecordQuery.model_validate({
+        "where": [{"inside": {"id": "E", "depth": 1}}], "group_by": {"month": "created"}, "top": 20, "limit": 0,
+    })
+    query.keep_latest_months()
+    result = await run_record_query(_stories_by_month(), context("tracker"), query, walk_node_cap=10)
+    assert result.total < 46 and (result.approximate, result.other_groups_at_least) == (True, True)

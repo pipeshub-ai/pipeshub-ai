@@ -273,3 +273,49 @@ def test_np7_a_run_given_passages_makes_its_session_private_for_the_flow_rule() 
         "outcome": "results", "note": {"key": "memory.packet.run-1", "refs": ["packet:header", f"passage:{KEY}:0-5"],
                                        "hash": "sha256:" + "0" * 64}}}})])
     assert ledger.source_records("run-1") == frozenset({"memory:user:alice"})
+
+
+def test_np8_the_packet_s_budget_and_candidates_are_bounded_deployment_settings_with_unchanged_defaults() -> None:
+    from app.harness.assembly.assembler import PacketSettings, packet_settings_from_env
+
+    assert packet_settings_from_env({}) == PacketSettings(tokens=1_500, candidates=20), "unset: the shipped defaults"
+    assert packet_settings_from_env({"HARNESS_MEMORY_PACKET_TOKENS": " ", "HARNESS_MEMORY_PACKET_CANDIDATES": ""}) == (
+        PacketSettings(1_500, 20))
+    assert packet_settings_from_env({"HARNESS_MEMORY_PACKET_TOKENS": "28000", "HARNESS_MEMORY_PACKET_CANDIDATES": "50"}) == (
+        PacketSettings(28_000, 50))
+    assert packet_settings_from_env({"HARNESS_MEMORY_PACKET_TOKENS": "500", "HARNESS_MEMORY_PACKET_CANDIDATES": "1"}) == (
+        PacketSettings(500, 1))
+    assert packet_settings_from_env({"HARNESS_MEMORY_PACKET_TOKENS": "32000"}).tokens == 32_000
+    for name, bad in [("HARNESS_MEMORY_PACKET_TOKENS", "499"), ("HARNESS_MEMORY_PACKET_TOKENS", "32001"),
+                      ("HARNESS_MEMORY_PACKET_TOKENS", "1.5k"), ("HARNESS_MEMORY_PACKET_CANDIDATES", "0"),
+                      ("HARNESS_MEMORY_PACKET_CANDIDATES", "51"), ("HARNESS_MEMORY_PACKET_CANDIDATES", "-3")]:
+        with pytest.raises(ValueError, match=name):
+            packet_settings_from_env({name: bad})
+
+
+async def test_np9_the_step_asks_the_search_for_its_candidates_and_fits_its_budget() -> None:
+    from app.harness.assembly.assembler import PacketSettings
+
+    packet = run_packet(_run(), _claim(), _search)
+    (default,) = packet_steps(packet, _run(), LOG)
+    assert (default._budget, default._candidates) == (1_500, 20)
+    (wide,) = packet_steps(packet, _run(), LOG, PacketSettings(28_000, 50))
+    assert (wide._budget, wide._candidates) == (28_000, 50)
+
+    class Host:
+        async def probe(self) -> int:
+            return 7
+
+        async def serve(self, candidates: Sequence[PacketCandidate]) -> tuple[()]:
+            return ()
+
+    limits: list[int] = []
+
+    class Search:
+        async def search(self, query: str, seq: int, limit: int, **_: object) -> Any:  # noqa: ANN401
+            limits.append(limit)
+            from harness_core.memories.packet import SearchFound
+            return SearchFound("none", ())
+
+    await MemoryPacketStep(Host(), Search(), run_id="run-1", log=LOG, candidates=50).run("plans")
+    assert limits == [50]

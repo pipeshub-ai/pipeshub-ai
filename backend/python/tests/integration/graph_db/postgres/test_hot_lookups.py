@@ -39,6 +39,7 @@ async def world(pg_db) -> AsyncIterator[tuple[OrgBound, OrgBound]]:
         blocks.append({"_key": "bx", "orgId": p.org, "recordId": "r1", "connectorId": "c1"})            # no nameFolded, qualifiedName
         await p.batch_upsert_nodes(blocks, "blocks")
         await p.batch_upsert_nodes([{"_key": f"f{i}", "orgId": p.org, "filePath": f"src/p{i % 3}/f{i}.py"} for i in range(30)], "codeFiles")
+        await p.batch_upsert_nodes([{"_key": f"m{i}", "threadId": f"t{i % 3}", "conversationIndex": f"i{i}"} for i in range(9)], "mails")
     # a block of A alone, a code file of A alone
     await a.batch_upsert_nodes([{"_key": "only-a", "orgId": a.org, "recordId": "r1", "connectorId": "c1", "nameFolded": "n1"}], "blocks")
     await a.batch_upsert_nodes([{"_key": "fa", "orgId": a.org, "filePath": "src/only-a.py"}], "codeFiles")
@@ -82,6 +83,8 @@ def shapes(org) -> list[tuple[str, dict]]:
         ("codeFiles", {"orgId": org, "filePath": "src/p1/f4.py"}),
         ("codeFiles", {"orgId": org, "filePath": "src/only-a.py"}),
         ("codeFiles", {"orgId": org, "filePath": "src/none.py"}),
+        ("mails", {"threadId": "t1"}),
+        ("mails", {"threadId": "t1", "conversationIndex": "i4"}),
         ("blocks", {"orgId": org, "qualifiedName": "m::f3"}),                                       # no indexed key: the plain statement
         ("blocks", {"recordId": 5}),                                                               # not a string: the plain statement
         ("apps", {"orgId": org}),
@@ -123,9 +126,10 @@ async def test_a_hot_lookup_is_sent_to_its_vetted_read(world, monkeypatch) -> No
     await a.get_nodes_by_filters("codeFiles", {"orgId": a.org, "filePath": "src/p1/f4.py"})
     await a.get_nodes_by_filters("blocks", {"orgId": a.org, "recordId": "r1", "qualifiedName": "m::f3", "connectorId": "c1"})
     await a.get_documents_paginated("blocks", limit=5, filters={"orgId": a.org, "connectorId": "c1", "nameFolded": "n1"}, sort_field="_key")
+    await a.get_nodes_by_filters("mails", {"threadId": "t1", "conversationIndex": "i4"})
     await a.get_nodes_by_filters("blocks", {"orgId": a.org, "qualifiedName": "m::f3"})
-    assert [next((n for n in ("code_files_by_path", "blocks_by_record", "blocks_by_name") if n in s), "plain") for s in sent if "graph." in s] == [
-        "code_files_by_path", "blocks_by_record", "blocks_by_name", "plain"]
+    assert [next((n for n in ("code_files_by_path", "blocks_by_record", "blocks_by_name", "mails_by_thread") if n in s), "plain") for s in sent if "graph." in s] == [
+        "code_files_by_path", "blocks_by_record", "blocks_by_name", "mails_by_thread", "plain"]
 
 
 async def test_a_long_after_key_is_read_by_the_plain_statement_and_a_full_page_by_the_next_page_of_the_vetted_read(world, pg_db, monkeypatch) -> None:

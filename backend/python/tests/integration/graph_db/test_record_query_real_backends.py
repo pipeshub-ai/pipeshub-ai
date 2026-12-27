@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import datetime as dt
 import logging
 import random
 import re
@@ -2722,3 +2723,78 @@ async def test_the_role_prune_keeps_exactly_the_records_nobody_of_the_org_holds_
     # t5's assignee is another org's member: to this org nobody holds it.
     assert (seeded.rid("t5") in expected) is (role == "assignee")
     assert seeded.rid("t1") not in expected
+
+
+# ---------------------------------------------------------------- the latest months, and groups not shown
+
+
+async def _seed_line(g: Graph) -> None:
+    """Tickets labelled "line", each with a status of its own: one in each of the 24 months from January 2024, two more
+    in the first, one without a date, and one that ann cannot open in the month before and in the month after."""
+    def created(month: int) -> int:
+        # The last second of a month in UTC: another month in most zones east of it.
+        first_of_next = dt.datetime(2024 + (month + 1) // 12, (month + 1) % 12 + 1, 1, tzinfo=dt.UTC)
+        return int(first_of_next.timestamp() * 1000) - 1
+
+    months: list[int | None] = [*range(24), 0, 0, None, -1, 24]
+    specs = {
+        f"line{i:02d}": Spec("ticket", JIRA, "jira", None if m is None else created(m), 100_000 + i, readable=i < 27,
+                             ticket=_ticket("OPEN", f"Status {i}", "HIGH", labels=["line"]))
+        for i, m in enumerate(months)
+    }
+    await g.graph.batch_upsert_records([_record(g, name, spec) for name, spec in specs.items()])
+
+    def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
+                "createdAtTimestamp": 1, **attrs}
+
+    records, groups, group = C.RECORDS.value, C.RECORD_GROUPS.value, g.gid("jira")
+    held = [edge(g.rid(name), records, group, groups) for name in specs]
+    await g.graph.batch_create_edges(
+        [edge(group, groups, g.rid(name), records, relationshipType="PARENT_CHILD") for name in specs], C.NODE_RELATIONS.value)
+    await g.graph.batch_create_edges(held, C.BELONGS_TO.value)
+    await g.graph.batch_create_edges(held, C.INHERIT_PERMISSIONS.value)
+    await g.graph.batch_create_edges([
+        edge(g.nid("ann"), C.USERS.value, g.rid(name), records, type="USER", role="READER")
+        for name, spec in specs.items() if spec.readable
+    ], C.PERMISSION.value)
+
+
+async def test_the_latest_months_and_the_groups_not_shown_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_line(g)
+
+    async def run(group_by: dict[str, Any], *, latest: bool = False) -> Any:  # noqa: ANN401
+        query = RecordQuery.model_validate({"where": where, "group_by": group_by, "top": 20, "limit": 0})
+        if latest:
+            query.keep_latest_months()
+        # The product's deadline can stop the count on a server that has just started.
+        return await run_record_query(g.graph, _context(g), query, window=7, deadline_seconds=120)
+
+    months = [f"{2024 + n // 12}-{n % 12 + 1:02d}" for n in range(24)]
+    # The statuses rule out the other tickets, which were stored before labels were: the condition on the label alone
+    # cannot judge those.
+    line_only: dict[str, Any] = {"field": "labels", "in": ["line"]}
+    where = [line_only, {"field": "source_status", "in": [f"Status {i}" for i in range(29)]}]
+    line = await run({"month": "created"}, latest=True)
+    assert [(grp.key, grp.count) for grp in line.groups] == [(m, 1) for m in months[4:]]
+    assert (line.total, line.other.count, line.other_groups, line.other_groups_at_least) == (27, 6, 4, False)
+    assert [(grp.label, grp.count) for grp in line.unassigned] == [("(no created)", 1)]
+
+    ranked = await run({"month": "created"})
+    assert [(grp.key, grp.count) for grp in ranked.groups] == [(months[0], 3)] + [(m, 1) for m in months[1:20]]
+    assert (ranked.other, ranked.other_groups, ranked.other_groups_at_least) == (None, 4, False)
+
+    by_status = await run({"field": "source_status"})
+    assert (len(by_status.groups), by_status.other_groups, by_status.other_groups_at_least) == (20, 7, False)
+
+    where = [line_only]
+    unjudged = await run({"field": "source_status"})
+    assert set(unjudged.unknown) == {"labels"}
+    assert (unjudged.total, unjudged.other_groups, unjudged.other_groups_at_least) == (27, 7, True)
+
+    # Among the other records are files that classification has not finished: each may yet name an organisation.
+    by_organisation = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
+        "group_by": {"organization": True}, "limit": 0,
+    }), people_and_companies=True)
+    assert (by_organisation.other_groups, by_organisation.other_groups_at_least) == (0, True)

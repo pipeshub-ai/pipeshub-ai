@@ -88,6 +88,13 @@ describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
       expect(correctedEndpoint(undefined, { endpoint: BASE })).to.equal(undefined)
       expect(correctedEndpoint({ endpoint: `${BASE}/v1` }, { endpoint: undefined })).to.equal(undefined)
     })
+
+    it('answers at once for a long run of slashes', () => {
+      const started = Date.now()
+      const endpoint = `${BASE}/${'/'.repeat(300_000)}x`
+      expect(correctedEndpoint({ endpoint: `${endpoint}/v1` }, { endpoint })).to.equal(`${endpoint}/v1`)
+      expect(Date.now() - started).to.be.lessThan(2_000)
+    })
   })
 
   const add = async (store: ReturnType<typeof memoryStore>) => {
