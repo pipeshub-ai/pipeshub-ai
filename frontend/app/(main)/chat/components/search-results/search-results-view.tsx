@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Flex, Box, Text, Badge, Button, IconButton, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { SearchResultsExtras, useSearchFilterRowExtras } from '@/config';
+import { SearchResultCardExtras, SearchResultsExtras, useSearchFilterRowExtras } from '@/config';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { withCurrentOrgId } from '@/lib/navigation';
 import { SearchDegradedNote } from '../message-area/search-degraded-note';
@@ -481,6 +481,7 @@ export function SearchResultsView() {
               onPreview={handlePreview}
               onPickAuthor={pickAuthor}
               onPickModifier={pickModifier}
+              extras={<SearchResultCardExtras recordId={result.metadata.recordId} response={responseNow} />}
             />
           ))}
 

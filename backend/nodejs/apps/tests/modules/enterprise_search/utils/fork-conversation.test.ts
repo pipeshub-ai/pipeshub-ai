@@ -6,7 +6,7 @@ import { ChatSession } from '../../../../src/modules/enterprise_search/schema/ch
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import { ChatAnswerClosure } from '../../../../src/modules/enterprise_search/schema/chat.answer.closure.schema'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
-import { ConflictError, ForbiddenError, NotFoundError, InternalServerError } from '../../../../src/libs/errors/http.errors'
+import { ConflictError, ForbiddenError, NotFoundError, InternalServerError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors'
 import {
   buildForkTitle,
   forkTitleFor,
@@ -38,6 +38,8 @@ import { memoryClosureStore, type Row } from '../services/conversation/privacy/c
 import { conversationExtensions, useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import type { ChatSessionDto } from '../../../../src/libs/repositories/conversation/types'
+import { withMemories } from '../../../../src/modules/agent-harness/domain/sources-read'
+import { configureHeldSources } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import type { TurnSession } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { asRequestUser } from '../../../helpers/request-org-context'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
@@ -150,7 +152,8 @@ describe('copySessionUpToMessage', () => {
     const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
 
     const copy = store.messagesOf(result.conversation._id).find((m) => m.messageType === 'bot_response')
-    expect(copy).to.deep.include({ copied: true, sourcesRead, sourcesGiven })
+    // An ordinary chat's answer from before its list said so: the copy says that no memory reached it.
+    expect(copy).to.deep.include({ copied: true, sourcesRead: { ...sourcesRead, memories: false }, sourcesGiven })
   })
 
   it('a citation already redacted: rows that cite or read its record, or cannot say what they read, lose their tool results', async () => {
@@ -173,14 +176,43 @@ describe('copySessionUpToMessage', () => {
     store.addMessage(source, { messageType: 'bot_response', content: 'cites', citations: [{ citationId: marked._id }], parts, sourcesRead: { recordIds: ['gone-1'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'read it', parts, sourcesRead: { recordIds: ['gone-1'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'other', parts, sourcesRead: { recordIds: ['kept'] } })
-    const last = store.addMessage(source, { messageType: 'bot_response', content: 'unknown', parts })
+    store.addMessage(source, { messageType: 'bot_response', content: 'unknown', parts })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'remembered', parts, sourcesRead: withMemories({ recordIds: ['kept'], complete: true }) })
 
     const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
 
-    const kept = store.messagesOf(result.conversation._id)
+    const copies = store.messagesOf(result.conversation._id)
+    const kept = copies
       .filter((m) => JSON.stringify(m.parts ?? []).includes(preview))
       .map((m) => m.content)
-    expect(kept).to.deep.equal(['other'])
+    expect(kept).to.deep.equal(['other', 'remembered'])
+    // That a memory reached it goes with the copy.
+    expect(copies.find((m) => m.content === 'remembered')?.sourcesRead).to.include({ memories: true })
+  })
+
+  it("copies nothing while an older answer's run can't be asked whether a memory reached it, and all of it on the next try", async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Old', sessionType: 'chat' })
+    store.addMessage(source, { messageType: 'user_query', content: 'q' })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'a', runId: 'run-old', sourcesRead: { recordIds: [], complete: true } } as never)
+    sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
+    const copy = () => copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+    try {
+      configureHeldSources(undefined, async () => { throw new Error('journal down') })
+      const refused = await copy().catch((e: unknown) => e)
+      expect(refused).to.be.instanceOf(ServiceUnavailableError)
+      expect((refused as Error).message).to.equal('This conversation cannot be copied right now. Please try again in a moment.')
+      expect(store.sessions.map((x) => String(x._id)), 'no fork is left').to.deep.equal([String(source._id)])
+      configureHeldSources(undefined, async () => false)
+      const copies = store.messagesOf((await copy()).conversation._id)
+      expect(copies.map((m) => m.content)).to.deep.equal(['q', 'a'])
+      expect(copies[1]?.sourcesRead).to.include({ memories: false })
+    } finally {
+      configureHeldSources(undefined)
+    }
   })
 
   it('a row that read a record and was copied with its tool results before a later page showed the record redacted fails the fork', async () => {
@@ -1000,7 +1032,7 @@ describe('copySessionUpToMessage', () => {
       expect(more).to.deep.equal([])
       expect(theirs?.parts).to.deep.equal([{ type: 'text', content: FAILED, isFinal: true }])
       expect(own?.parts).to.deep.equal(keptParts)
-      expect(own?.sourcesRead).to.deep.equal(sourcesRead)
+      expect(own?.sourcesRead).to.deep.equal({ ...sourcesRead, memories: false })
     })
 
     it("a Compare branch: the owner's own row the same, another person's is a placeholder", async () => {
@@ -1819,7 +1851,7 @@ describe('who a copied row is by', () => {
     expect(byContent.get('The board deck leads.')).to.not.have.property('authorUserId')
     expect(String(byContent.get('The board deck leads.')?.requestedBy)).to.equal(String(owner))
     expect(byContent.get('And the budget?')).to.not.have.property('authorUserId')
-    expect(byContent.get('The board deck leads.')?.sourcesRead).to.deep.equal(sourcesRead)
-    expect(byContent.get('The budget is flat.')?.sourcesRead).to.deep.equal({ recordIds: ['rec-1'], complete: true })
+    expect(byContent.get('The board deck leads.')?.sourcesRead).to.deep.equal({ ...sourcesRead, memories: false })
+    expect(byContent.get('The budget is flat.')?.sourcesRead).to.deep.equal({ recordIds: ['rec-1'], complete: true, memories: false })
   })
 })

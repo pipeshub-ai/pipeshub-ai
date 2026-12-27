@@ -74,8 +74,8 @@ async def test_the_account_seen_later_keeps_the_address_in_either_order(drive: D
     items = {"present": ("acct-new", PRESENT), "past": ("acct-old", PAST)}
     for which in (("present", "past") if order == "present_first" else ("past", "present")):
         await _item(drive, which, guest, *items[which])
-    # Only where the holder's own grants went after its item was read.
-    assert await _full_sync_owed(drive) is (order == "present_first")
+    # The holder's own grants went after its item was read, or the earlier account's went and it may have another address.
+    assert await _full_sync_owed(drive)
     # The first time the address is seen with two accounts its user's grants go, fail-closed: one written by address
     # alone may have been the earlier account's. The present account's item comes back when it is read again.
     await _item(drive, "present", guest, *items["present"])

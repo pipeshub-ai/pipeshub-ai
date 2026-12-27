@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.config.constants.arangodb import CollectionNames
 from tests.integration.graph_db import artifact_source_access_support as cases
 from tests.integration.graph_db.authenticator_link_support import failing
 from tests.integration.real_graph import (
@@ -53,11 +54,15 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         w = cases.SourceWorld(graph, f"org-artsrc-{run}", run, monkeypatch)
 
         async def remove() -> None:
-            for collection, keys in w.seeded().items():
+            for collection, keys in {**w.seeded(), CollectionNames.ORGS.value: [w.org_id]}.items():
                 with contextlib.suppress(Exception):
                     await graph.delete_nodes_and_edges(keys, collection)
 
         cleanup.push_async_callback(remove)      # before seeding: a seed that fails partway is cleaned up too
+        # A grant on a file that belongs to no connector is written under its organization's document.
+        assert await graph.batch_upsert_nodes(
+            [{"id": w.org_id, "name": "Acme", "accountType": "individual", "isActive": True}], CollectionNames.ORGS.value,
+        )
         await w.seed(with_foreign=True)
         yield w
 

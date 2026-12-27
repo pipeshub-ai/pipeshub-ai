@@ -210,6 +210,10 @@ class DriveWorld:
         self.domains_unreadable = False
         # When set, the user listing is cut: these people are left out of it.
         self.cut_user_listing: Optional[set[str]] = None
+        self.user_listing_stops_early = False   # the empty page of a cut listing comes last, not first
+        self.outside_admin_units: set[str] = set()      # people a delegated admin is neither shown nor allowed to look up
+        # What the directory answers instead of someone's usual fields: {"alice@example.com": {"primaryEmail": ""}}.
+        self.directory_rows: dict[str, dict[str, Any]] = {}
         # The admin the service account acts as is a delegated admin (isAdmin false): users.list answers it with
         # the users of the organizational units it manages only.
         self.delegated_admin = False
@@ -786,17 +790,22 @@ class DriveWorld:
             "id": u.user_id, "primaryEmail": u.email, "name": {"fullName": u.name}, "suspended": u.suspended,
             "creationTime": "2023-01-01T00:00:00.000Z", "aliases": sorted(a for a, e in self.aliases.items() if e == u.email),
             "isAdmin": u.email == self.admin_email and not self.delegated_admin,
+            **self.directory_rows.get(u.email, {}),
         }
 
     def _admin_users(self, req: ApiRequest) -> object:
         if denied := self._admin_guard(req):
             return denied
-        users = [self._directory_user(u) for u in sorted(self.users.values(), key=lambda u: u.email)]
+        users = [self._directory_user(u) for u in sorted(self.users.values(), key=lambda u: u.email)
+                 if u.email not in self.outside_admin_units]
         if self.cut_user_listing is not None:
             # A cut listing: an empty page that still has a next token, then a listing without these people.
-            if not req.query.get("pageToken"):
+            first_page = not req.query.get("pageToken")
+            if first_page is not self.user_listing_stops_early:
                 return {"users": [], "nextPageToken": "0"}
             users = [u for u in users if u["primaryEmail"] not in self.cut_user_listing]
+            if self.user_listing_stops_early:
+                return {"users": users, "nextPageToken": "0"}
         return paginate(users, req.query, default_size=self.admin_page_size, key="users")
 
     def _admin_user(self, req: ApiRequest) -> object:
@@ -809,6 +818,8 @@ class DriveWorld:
         )
         if user is None:
             return google_error(404, "notFound", "Resource Not Found: userKey")
+        if user.email in self.outside_admin_units:
+            return google_error(403, "forbidden", "Not Authorized to access this resource/api")
         return self._directory_user(user)
 
     def _admin_groups(self, req: ApiRequest) -> object:

@@ -48,7 +48,7 @@ import { makeOrgContext, runWithOrgContext } from '../../src/libs/context/orgCon
 import { OutboxEvent } from '../../src/libs/repositories/outbox/schema/outbox.schema';
 import { copySessionUpToMessage } from '../../src/modules/enterprise_search/utils/fork-conversation';
 import { setMessageFields } from '../../src/libs/repositories/conversation/row-writer/mongo';
-import type { ConversationChange } from '../../src/libs/repositories/conversation';
+import type { ConversationChange, ConversationListSection } from '../../src/libs/repositories/conversation';
 import { CONVERSATION_ORG_ARGS, OrgLedger, inOrg, scoped } from './pg-store-harness';
 import {
   Fold,
