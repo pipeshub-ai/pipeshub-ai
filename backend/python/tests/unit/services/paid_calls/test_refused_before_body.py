@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING
 
 import httpx
 import pytest
@@ -15,6 +15,9 @@ from app.services.paid_calls.interface import TablePurpose
 from app.services.paid_calls.table_sites import MAX_VARIABLE_CHARS
 from tests.unit.services.paid_calls.support import caps, grant_token, make_world
 
+if TYPE_CHECKING:
+    from starlette.types import ASGIApp
+
 OCR_PAGE = "/paid/v1/ocr/page"
 JSON_ROUTES = ["/paid/v1/runs", "/paid/v1/runs/close", "/paid/v1/table/call"]
 MULTIPART = "multipart/form-data; boundary=b"
@@ -22,7 +25,7 @@ PART = b'--b\r\nContent-Disposition: form-data; name="image"; filename="p"\r\nCo
 
 
 async def _post(
-    app: Any, path: str, *, grant: str | None = None, length: int | None = None, chunks: list[bytes] | None = None,
+    app: ASGIApp, path: str, *, grant: str | None = None, length: int | None = None, chunks: list[bytes] | None = None,
 ) -> tuple[int, dict, int]:
     """``(status, body, body messages read)`` of a raw ASGI request: an HTTP client would hide what the app reads."""
     chunks = chunks or [b"{}"]
