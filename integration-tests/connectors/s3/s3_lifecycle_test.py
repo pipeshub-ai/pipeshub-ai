@@ -2,7 +2,8 @@
 
 """S3 connector lifecycle in PipesHub, on real AWS with the suite's read-only key.
 
-Writes nothing to S3: the connector is pointed at one bucket the key can read.
+Writes nothing to S3: the connector is pointed at one bucket the key can read. Other suites write
+to that bucket meanwhile, each in a run folder of its own (``helper.shared_bucket``).
 
   TC-LIFE-001  Disable stops syncing and keeps the data; re-enable resumes from the saved checkpoint
   TC-LIFE-002  Delete is refused while an agent uses the connector, naming the agent
@@ -20,11 +21,12 @@ import pytest
 import pytest_asyncio
 import requests
 
-from connectors.s3.s3_shared_account_test import _bucket_access, _wait_for_sync, s3_storage_key
+from connectors.s3.s3_shared_account_test import _bucket_access, _steady_since, _wait_for_sync, s3_storage_key
 from connectors.s3.s3_storage_helper import S3StorageHelper
 from helper.clients.agents_client import AgentsClient
 from helper.graph_provider import GraphProviderProtocol
 from helper.second_user import create_second_user, delete_second_user
+from helper.shared_bucket import files_to_count, not_one_record, record_changes
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 
 logger = logging.getLogger("s3-lifecycle-test")
@@ -34,16 +36,11 @@ logger = logging.getLogger("s3-lifecycle-test")
 async def synced(s3_storage: S3StorageHelper, pipeshub_client: PipeshubClient, graph_provider: GraphProviderProtocol):
     """A team S3 connector on the largest readable bucket (so a full sync runs long enough to watch), after its first sync."""
     readable, _, _ = _bucket_access(s3_storage)
-    files = {b: [k for k in keys if not k.endswith("/")] for b, keys in readable.items()}
-    files = {b: keys for b, keys in files.items() if keys}
-    if not files:
+    files = {b: sum(not k.endswith("/") for k in keys) for b, keys in readable.items()}
+    if not any(files.values()):
         pytest.skip("needs a key that can read at least one bucket with files")
-    bucket = max(files, key=lambda b: len(files[b]))
-    modified = {
-        o["Key"]: o["LastModified"]
-        for page in s3_storage._client.get_paginator("list_objects_v2").paginate(Bucket=bucket)
-        for o in page.get("Contents") or []
-    }
+    bucket = max(files, key=lambda b: files[b])
+    listed = {bucket: readable[bucket]}
     config = {
         "auth": {"accessKey": s3_storage_key("S3_ACCESS_KEY"), "secretKey": s3_storage_key("S3_SECRET_KEY")},
         "filters": {"sync": {"values": {"buckets": {"operator": "in", "value": [bucket], "type": "multiselect"}}}},
@@ -51,13 +48,17 @@ async def synced(s3_storage: S3StorageHelper, pipeshub_client: PipeshubClient, g
     started = int(time.time() * 1000)
     connector = pipeshub_client.create_connector("S3", f"s3-life-{uuid.uuid4().hex[:8]}", scope="team", config=config)
     state: dict[str, Any] = {
-        "connector_id": connector.connector_id, "bucket": bucket, "files": files[bucket], "modified": modified,
+        "connector_id": connector.connector_id,
+        "listed": listed,
+        "modified": {f"{bucket}/{key}": modified for key, (_etag, modified) in readable[bucket].items()},
     }
     try:
         pipeshub_client.toggle_sync(connector.connector_id, enable=True)
         _wait_for_sync(pipeshub_client, connector.connector_id, started)
-        state["records"] = await graph_provider.count_records(connector.connector_id)
-        assert state["records"] >= len(state["files"])
+        state["records"] = await graph_provider.fetch_record_external_ids(connector.connector_id)
+        state["files"] = _steady_since(s3_storage, listed)
+        missing = state["files"].difference(state["records"])
+        assert not missing, f"files in S3 throughout the sync that have no record: {sorted(missing)}"
         yield state
     finally:
         if not state.get("deleted"):
@@ -69,7 +70,7 @@ async def _settled_update_times(graph_provider: GraphProviderProtocol, cid: str,
     """Each file record's last update time, once no file is still waiting for or in indexing."""
     deadline = time.monotonic() + 900
     while True:
-        records = {k: await graph_provider.get_record_by_external_id(cid, f"{synced['bucket']}/{k}") for k in synced["files"]}
+        records = {f: await graph_provider.get_record_by_external_id(cid, f) for f in synced["files"]}
         busy = [k for k, r in records.items() if r is None or r.indexing_status in ("NOT_STARTED", "QUEUED", "IN_PROGRESS")]
         if not busy:
             return {k: r.updated_at for k, r in records.items()}
@@ -83,7 +84,7 @@ async def _settled_update_times(graph_provider: GraphProviderProtocol, cid: str,
 class TestS3Lifecycle:
     @pytest.mark.order(1)
     async def test_tc_life_001_disable_keeps_data_and_re_enable_resumes(
-        self, synced, pipeshub_client: PipeshubClient, graph_provider: GraphProviderProtocol,
+        self, synced, s3_storage: S3StorageHelper, pipeshub_client: PipeshubClient, graph_provider: GraphProviderProtocol,
     ) -> None:
         cid = synced["connector_id"]
         # Indexing writes to records too; only once it is done does a changed timestamp mean the sync re-sent one.
@@ -93,20 +94,30 @@ class TestS3Lifecycle:
 
         resync = pipeshub_client.request("POST", f"/api/v1/connectors/{cid}/resync", json={"connectorName": "S3", "fullSync": False})
         assert resync.status_code >= 400, f"a disabled connector must not sync; got HTTP {resync.status_code}"
-        assert await graph_provider.count_records(cid) == synced["records"], "disabling must keep the data"
+        kept = await graph_provider.fetch_record_external_ids(cid)
+        assert sorted(kept) == sorted(synced["records"]), "disabling must keep the data"
 
+        listed = {bucket: s3_storage.object_states(bucket) for bucket in synced["listed"]}
         started = int(time.time() * 1000)
         pipeshub_client.toggle_sync(cid, enable=True)
         finished = _wait_for_sync(pipeshub_client, cid, started)
 
         assert finished.get("lastSyncOutcome") == "succeeded", finished
-        assert await graph_provider.count_records(cid) == synced["records"]
-        after = {key: await graph_provider.get_record_by_external_id(cid, f"{synced['bucket']}/{key}") for key in before}
+        records = await graph_provider.fetch_record_external_ids(cid)
+        unchanged = synced["files"] & _steady_since(s3_storage, synced["listed"])
+        assert unchanged, "every file changed since the first sync, so there is nothing to compare the records with"
+        listed_throughout = _steady_since(s3_storage, listed)
+        changes = record_changes(kept, records, files_to_count(kept, unchanged, listed_throughout))
+        assert not changes, f"re-enable changed how many records a file or folder has (before, after): {changes}"
+        wrong = not_one_record(listed_throughout, records)
+        assert not wrong, f"files in S3 throughout the sync that do not have one record (file: records): {wrong}"
+        after = {file: await graph_provider.get_record_by_external_id(cid, file) for file in unchanged}
         assert all(r is not None and r.version == 0 for r in after.values())
         # Resumed from the saved checkpoint: objects older than it are not re-sent. Objects modified in
         # the checkpoint's own second are, by design (LastModified has one-second precision).
-        newest = max(synced["modified"][k] for k in before)
-        older = [k for k in before if synced["modified"][k] < newest]
+        # The checkpoint is at least the newest file of the first sync, also when another suite has deleted that one since.
+        newest = max(synced["modified"][k] for k in synced["files"])
+        older = [k for k in unchanged if synced["modified"][k] < newest]
         if not older:
             pytest.skip("every object of the bucket has the same LastModified second")
         resent = [k for k in older if after[k].updated_at != before[k]]

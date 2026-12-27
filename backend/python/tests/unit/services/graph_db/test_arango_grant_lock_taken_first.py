@@ -18,6 +18,7 @@ from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.services.graph_db.arango import arango_http_provider as module
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.grant_locks import retried_work, work
+from app.services.graph_db.conditions import EQ, Cond
 from tests.support.log_capture import logged_line
 
 HELD = Exception('Query failed (status=409): {"errorNum":1200,"errorMessage":"AQL: timeout waiting to lock key"}')
@@ -223,6 +224,92 @@ async def test_a_transaction_that_cannot_write_the_lock_documents_begins_as_it_i
         module._LOCKS_LOST.set((work(), frozenset({"apps/a1"})))
         assert await provider.begin_transaction(["records"], ["records"]) == "t1"
     provider.http_client.execute_aql.assert_not_awaited()
+
+
+async def _mark_deleting(p: ArangoHTTPProvider, collection: str = "apps") -> list[str]:
+    return await p.update_nodes_if(collection, {"a1": {"status": "DELETING"}}, [Cond("status", EQ, "SYNCING")])
+
+
+async def test_a_conditional_write_of_an_app_asks_again_in_new_transactions_while_a_sync_holds_it(provider: ArangoHTTPProvider) -> None:
+    """Well past the six tries it had: a sync's slice holds the document for many seconds."""
+    provider.http_client.execute_aql = AsyncMock(side_effect=[*[HELD] * 200, ["a1"]])
+    provider.http_client.begin_transaction = AsyncMock(side_effect=[f"t{n}" for n in range(1, 300)])
+
+    assert await _mark_deleting(provider) == ["a1"]
+
+    assert [c.kwargs["txn_id"] for c in provider.http_client.execute_aql.await_args_list] == [f"t{n}" for n in range(1, 202)]
+    assert [c.args[0] for c in provider.http_client.abort_transaction.await_args_list] == [f"t{n}" for n in range(1, 201)]
+    provider.http_client.commit_transaction.assert_awaited_once_with("t201")
+    waits = [c.args[0] for c in module.asyncio.sleep.await_args_list]
+    assert max(waits) <= 0.03, "the sync leaves the document free for some 50 ms: a longer wait misses it"
+
+
+async def test_a_conditional_write_of_an_app_gives_up_past_the_request_wait(provider: ArangoHTTPProvider, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "_REQUEST_LOCK_WAIT_SECONDS", 0.0)
+    provider.http_client.execute_aql = AsyncMock(side_effect=[HELD])
+    with pytest.raises(Exception, match="1200"):
+        await _mark_deleting(provider)
+    provider.http_client.abort_transaction.assert_awaited_once_with("t1")
+    provider.http_client.commit_transaction.assert_not_awaited()
+
+
+async def test_a_conditional_write_of_an_app_raises_any_other_failure_at_once(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = AsyncMock(side_effect=[OTHER])
+    with pytest.raises(Exception, match="1579"):
+        await _mark_deleting(provider)
+    provider.http_client.abort_transaction.assert_awaited_once_with("t1")
+
+
+async def test_a_conditional_write_of_a_record_stays_one_statement_of_its_own(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = AsyncMock(side_effect=[HELD, ["a1"]])
+    assert await _mark_deleting(provider, "records") == ["a1"]
+    provider.http_client.begin_transaction.assert_not_awaited()
+
+
+class _Hangs:
+    """A server call that is still open when its caller is cancelled."""
+
+    def __init__(self) -> None:
+        self.reached = asyncio.Event()
+
+    async def __call__(self, *_: object, **__: object) -> None:
+        self.reached.set()
+        await asyncio.Event().wait()
+
+
+async def _cancelled_at(hangs: _Hangs, work_: asyncio.Task) -> None:
+    await hangs.reached.wait()
+    work_.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await work_
+
+
+@pytest.mark.parametrize("step", ["execute_aql", "commit_transaction"])
+async def test_a_cancelled_conditional_write_of_an_app_ends_its_transaction(provider: ArangoHTTPProvider, step: str) -> None:
+    """The request is gone, but the document stays locked for everyone until the server drops the transaction."""
+    hangs = _Hangs()
+    setattr(provider.http_client, step, hangs)
+    await _cancelled_at(hangs, asyncio.create_task(_mark_deleting(provider)))
+    provider.http_client.abort_transaction.assert_awaited_once_with("t1")
+    provider.http_client.begin_transaction.assert_awaited_once()
+
+
+async def test_a_begin_cancelled_while_it_takes_the_lost_locks_ends_its_transaction(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = hangs = _Hangs()
+    with retried_work():
+        module._LOCKS_LOST.set((work(), frozenset({"apps/a1"})))
+        await _cancelled_at(hangs, asyncio.create_task(provider.begin_transaction(["records"], WRITE)))
+    provider.http_client.abort_transaction.assert_awaited_once_with("t1")
+
+
+@pytest.mark.parametrize("collection", ["apps", "organizations"])
+async def test_a_lock_document_is_updated_on_a_store_that_cannot_make_the_deletion_log(provider: ArangoHTTPProvider, collection: str) -> None:
+    """A delete marks its connector so. The mark logs no deletion, so it must not fail on the collections a delete needs."""
+    provider._ensure_deletion_log.side_effect = RuntimeError("the deletion log collection could not be created")
+    provider.http_client.execute_aql = AsyncMock(return_value=["k"])
+    assert await provider.update_nodes_if(collection, {"k": {"status": "DELETING"}}, [Cond("status", EQ, "SYNCING")]) == ["k"]
+    provider.http_client.begin_transaction.assert_awaited_once_with([], ["apps", "organizations"])
+    provider.http_client.commit_transaction.assert_awaited_once()
 
 
 async def test_an_app_that_comes_or_goes_writes_its_orgs_document_in_the_same_transaction(provider: ArangoHTTPProvider) -> None:
