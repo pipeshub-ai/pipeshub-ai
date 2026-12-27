@@ -1885,7 +1885,7 @@ def _cypher_expectations(expected: dict[str, Any], parameters: dict[str, Any], n
     same keys in another order are another text."""
     conditions = []
     for i, (field, value) in enumerate(expected.items()):
-        parameters[f"f{i}"] = field
+        parameters[f"f{i}"] = "id" if field == "_key" else field  # the key is stored as ``id`` here
         if value is None:
             conditions.append(f"{node}[$f{i}] IS NULL")
         else:
