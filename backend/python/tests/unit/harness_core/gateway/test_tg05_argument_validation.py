@@ -191,7 +191,7 @@ async def test_tg05_corrected_arguments_then_run() -> None:
 
 
 async def test_g148_a_tool_whose_schema_is_broken_is_refused_as_not_retryable() -> None:
-    """R49-5: no corrected arguments will ever be accepted, so the model is told not to retry. A call that reaches the
+    """No corrected arguments will ever be accepted, so the model is told not to retry. A call that reaches the
     broken reference is refused (decided per call, as jsonschema decides it)."""
     broken = {"type": "object", "properties": {"query": {"$ref": "#/$defs/missing"}}}
     endpoint, runs, log = validating_endpoint(broken)

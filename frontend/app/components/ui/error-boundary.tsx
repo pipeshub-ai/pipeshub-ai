@@ -4,6 +4,7 @@ import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { Button, Flex, Heading, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { announceRenderError } from '@/lib/utils/render-errors';
 
 /** A page's code split that did not arrive (a network change mid-load, or a deploy that replaced the files). */
 export function isChunkLoadError(error: Error | null | undefined): boolean {
@@ -49,6 +50,8 @@ export function ErrorFallback({
 }) {
   const { t } = useTranslation();
   useEffect(() => {
+    // Next's error pages render this directly, with no `componentDidCatch` of ours.
+    announceRenderError(error);
     reloadOnceForChunk(error);
   }, [error]);
   const digest = typeof error?.digest === 'string' && error.digest ? error.digest : null;
@@ -56,7 +59,7 @@ export function ErrorFallback({
     return (
       <Flex align="center" gap="3" wrap="wrap" role="alert" style={{ padding: 'var(--space-3)' }}>
         <Text size="2" color="gray">{t('common.errorBoundary.body')}</Text>
-        <Button size="2" variant="soft" onClick={reset}>{t('common.errorBoundary.retry')}</Button>
+        <Button size="2" variant="soft" color="gray" onClick={reset}>{t('common.errorBoundary.retry')}</Button>
       </Flex>
     );
   }
@@ -73,8 +76,8 @@ export function ErrorFallback({
       <Heading size="5">{t('common.errorBoundary.title')}</Heading>
       <Text size="2" color="gray">{t('common.errorBoundary.body')}</Text>
       <Flex gap="3">
-        <Button size="3" onClick={reset}>{t('common.errorBoundary.retry')}</Button>
-        <Button size="3" variant="soft" asChild>
+        <Button size="2" onClick={reset}>{t('common.errorBoundary.retry')}</Button>
+        <Button size="2" variant="soft" asChild>
           {documentNavigation ? (
             <a href="/chat/">{t('common.errorBoundary.goToChat')}</a>
           ) : (
@@ -108,6 +111,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, { error: 
 
   componentDidCatch(error: Error) {
     console.error('[ErrorBoundary]', error);
+    announceRenderError(error);
     this.props.onError?.(error);
   }
 

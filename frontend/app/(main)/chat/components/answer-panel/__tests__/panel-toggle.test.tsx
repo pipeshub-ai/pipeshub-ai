@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+
 let belowDesktop = false;
 vi.mock('@/lib/hooks/use-is-mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/hooks/use-is-mobile')>()),
@@ -12,6 +14,7 @@ vi.mock('@/lib/hooks/use-is-mobile', async (importOriginal) => ({
 
 import { useChatStore } from '../../../store';
 import { useAnswerPanelStore } from '../answer-panel-store';
+import { AnswerSidePanel } from '../answer-panel';
 import { ContextButton, PanelClose } from '../panel-toggle';
 
 const initialChatState = useChatStore.getState();
@@ -59,6 +62,25 @@ describe('PanelClose', () => {
     const close = screen.getByRole('button', { name: 'Close context' });
     expect(close.textContent).toContain('close');
     fireEvent.click(close);
+    expect(useAnswerPanelStore.getState().panelOpen).toBe(false);
+  });
+});
+
+describe('AnswerSidePanel', () => {
+  const escape = async () => {
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await act(() => new Promise<void>((resolve) => { setTimeout(resolve, 5); }));
+  };
+
+  it('Escape shuts the column, but only once a file preview over it is closed', async () => {
+    useAnswerPanelStore.setState({ panelOpen: true });
+    useChatStore.setState({ previewFile: { id: 'f1', name: 'handbook.pdf', url: '', type: 'application/pdf' } } as never);
+    render(<Theme><AnswerSidePanel slotId={slotId} /></Theme>);
+    await escape();
+    expect(useAnswerPanelStore.getState().panelOpen).toBe(true);
+
+    act(() => useChatStore.setState({ previewFile: null }));
+    await escape();
     expect(useAnswerPanelStore.getState().panelOpen).toBe(false);
   });
 });

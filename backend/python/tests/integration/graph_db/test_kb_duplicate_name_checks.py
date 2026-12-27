@@ -68,7 +68,7 @@ class _Kb:
     other_root_file: str
 
 
-def _record(kb_id: str, org_id: str, name: str, *, folder: bool = False) -> FileRecord:
+def _record(kb_id: str, org_id: str, name: str, *, folder: bool = False, extension: str | None = None) -> FileRecord:
     now = get_epoch_timestamp_in_ms()
     return FileRecord(
         org_id=org_id,
@@ -81,6 +81,7 @@ def _record(kb_id: str, org_id: str, name: str, *, folder: bool = False) -> File
         connector_id=kb_id,
         mime_type=FOLDER_MIME if folder else FILE_MIME,
         is_file=not folder,
+        extension=extension,
         created_at=now,
         updated_at=now,
         source_created_at=now,
@@ -175,7 +176,7 @@ async def kb(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
 
         legacy_file = await _store(graph, kb_id, _record(kb_id, org_id, "report.txt"), legacy=True)
         folder = await _store(graph, kb_id, _record(kb_id, org_id, "drafts", folder=True))
-        file_in_folder = await _store(graph, kb_id, _record(kb_id, org_id, "Report.txt"), parent=folder)
+        file_in_folder = await _store(graph, kb_id, _record(kb_id, org_id, "Report.txt", extension="TXT"), parent=folder)
         legacy_file_in_folder = await _store(
             graph, kb_id, _record(kb_id, org_id, "Notes.txt"), legacy=True, parent=folder,
         )
@@ -246,4 +247,10 @@ async def test_a_move_next_to_it_is_refused(kb: _Kb) -> None:
 async def test_an_upload_counts_it_as_an_existing_name(kb: _Kb) -> None:
     names = await kb.graph._fetch_existing_file_names_in_parent(kb_id=kb.kb_id, parent_folder_id=None)
 
-    assert ("report.txt", FILE_MIME) in names, names
+    assert ("report.txt", FILE_MIME, "") in names, names
+
+
+async def test_an_upload_compares_the_stored_extension_too(kb: _Kb) -> None:
+    names = await kb.graph._fetch_existing_file_names_in_parent(kb_id=kb.kb_id, parent_folder_id=kb.folder)
+
+    assert ("report.txt", FILE_MIME, "txt") in names, names

@@ -17,6 +17,8 @@ import uuid
 
 import pytest
 
+from tests.support.edition_defaults import compare_and_set_value
+
 
 class KvStoreContract:
     @pytest.fixture
@@ -67,3 +69,21 @@ class KvStoreContract:
         assert await store.delete_key(key) is True
         assert await store.get_key(key) is None
         assert await store.delete_key(key) is False
+
+    async def test_compare_and_set_keeps_the_key_s_expiry(self, store) -> None:
+        """A swap changes the value, not how long the key lives (Redis KEEPTTL, the etcd lease): a key written with a
+        TTL still expires when it would have, and one written without a TTL stays without. Runs on the plain store,
+        whose compare-and-set is the one under test."""
+        inner = store.store
+        expiring, lasting = (f"/it/cas-ttl/{uuid.uuid4().hex}" for _ in range(2))
+        await inner.create_key(expiring, {"n": 1}, ttl=2)
+        await inner.create_key(lasting, {"n": 1})
+
+        assert await compare_and_set_value(inner, expiring, {"n": 1}, {"n": 2}) is True
+        assert await compare_and_set_value(inner, lasting, {"n": 1}, {"n": 2}) is True
+        assert await inner.get_key(expiring) == {"n": 2}
+
+        await asyncio.sleep(4)
+        assert await inner.get_key(expiring) is None
+        assert await inner.get_key(lasting) == {"n": 2}
+        await inner.delete_key(lasting)

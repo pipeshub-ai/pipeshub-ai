@@ -77,9 +77,11 @@ def processor(store: _Store, captured: list[BlocksContainer], docling_inputs: li
     p._create_transform_context = lambda record, *_a: record
     sink = MagicMock()
     def sink_apply(ctx: object) -> None:
-        # What the real sink does at the end of a successful index: blocks stored, record COMPLETED.
-        captured.append(ctx.block_containers)  # type: ignore[attr-defined]
-        store.record["indexingStatus"] = "COMPLETED"
+        # What the real sink does at the end of a successful index: blocks stored, record COMPLETED, or
+        # EMPTY when the parse found no block and no group (IndexingPipeline.apply).
+        container = ctx.block_containers  # type: ignore[attr-defined]
+        captured.append(container)
+        store.record["indexingStatus"] = "COMPLETED" if container.blocks or container.block_groups else "EMPTY"
 
     sink.apply = AsyncMock(side_effect=sink_apply)
     p._pipeline = lambda: sink
@@ -135,7 +137,7 @@ async def service(ext: str, content: bytes, mime: str | None = None) -> BlocksCo
     """The blocks the parsing service's parser for this type returns, built as the indexer builds them."""
     from docling_core.types.doc.document import DoclingDocument
 
-    from app.modules.parsers.email.msg_parser import MsgParser
+    from app.modules.parsers.email.msg_parser import EmlParser, MsgParser
     from app.modules.parsers.ooxml.ooxml_package_parser import OoxmlPackageParser
     from app.modules.parsers.text.plain_text_parser import PlainTextParser
     from app.services.parsing.providers.local_docling_parser import LocalDoclingParser
@@ -149,6 +151,7 @@ async def service(ext: str, content: bytes, mime: str | None = None) -> BlocksCo
         "potx": OoxmlPackageParser(local, "slides"),
         "pptx": local,  # a macro-enabled deck is read by the pptx parser as it is
         "msg": MsgParser(SelectolaxHtmlParser(allow_remote_fetch=False)),
+        "eml": EmlParser(SelectolaxHtmlParser(allow_remote_fetch=False)),
         "log": PlainTextParser(),
         "cfg": PlainTextParser(),
     }

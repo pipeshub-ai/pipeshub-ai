@@ -11,7 +11,40 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from harness_core.contracts.generated.envelope import InlineEnvelope
 
 
-class Citation(BaseModel):
+class Span(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    start: Annotated[
+        StrictInt,
+        Field(
+            description='Non-negative integer within the IEEE-754 safe range, so it survives JavaScript.',
+            ge=0,
+            le=9007199254740991,
+        ),
+    ]
+    end: Annotated[
+        StrictInt,
+        Field(
+            description='Non-negative integer within the IEEE-754 safe range, so it survives JavaScript.',
+            ge=0,
+            le=9007199254740991,
+        ),
+    ]
+
+
+class Quote(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    exact: Annotated[StrictStr, Field(max_length=8192, min_length=1)]
+    prefix: Annotated[StrictStr | None, Field(max_length=1024)] = None
+    suffix: Annotated[StrictStr | None, Field(max_length=1024)] = None
+
+
+class PipeshubRecordCitation(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
         populate_by_name=True,
@@ -49,6 +82,187 @@ class Citation(BaseModel):
             pattern='^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$',
         ),
     ] = None
+    source_kind: Annotated[
+        Literal['indexed', 'attachment', 'generated', 'live', 'web'] | None,
+        Field(
+            alias='sourceKind',
+            description='Where the cited content came from; absent means indexed.',
+        ),
+    ] = None
+    external_revision_id: Annotated[
+        StrictStr | None,
+        Field(
+            alias='externalRevisionId',
+            description="The source's own revision token when the content was read (ETag, rev, change key); for chat, the message's content revision. Absent when unknown, never a stand-in id.",
+            max_length=1024,
+            min_length=1,
+        ),
+    ] = None
+    block_id: Annotated[
+        StrictStr | None,
+        Field(
+            alias='blockId',
+            description='Stable identity of the cited block; for chat, the message part version.',
+            max_length=1024,
+            min_length=1,
+        ),
+    ] = None
+    span: Annotated[
+        Span | None,
+        Field(description="Offsets in the block's normalised text, end excluded."),
+    ] = None
+    quote: Annotated[
+        Quote | None,
+        Field(
+            description='The verbatim text the citation rests on, with context to find it again (W3C TextQuoteSelector). A chat citation on an answer never carries one.'
+        ),
+    ] = None
+    block_hash: Annotated[
+        StrictStr | None,
+        Field(
+            alias='blockHash',
+            description="The block's reconciliation hash.",
+            pattern='^[a-z0-9]+-[A-Za-z0-9+/=_-]{8,256}$',
+        ),
+    ] = None
+    quote_hash: Annotated[
+        StrictStr | None,
+        Field(
+            alias='quoteHash',
+            description='Hash of the normalised quote.',
+            pattern='^[a-z0-9]+-[A-Za-z0-9+/=_-]{8,256}$',
+        ),
+    ] = None
+    record_hash: Annotated[
+        StrictStr | None,
+        Field(
+            alias='recordHash',
+            description='Hash of the whole item, when the source gives one.',
+            pattern='^[a-z0-9]+-[A-Za-z0-9+/=_-]{8,256}$',
+        ),
+    ] = None
+    fetched_at: Annotated[
+        StrictStr | None,
+        Field(
+            alias='fetchedAt',
+            description='When the quoted content was read.',
+            pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$',
+        ),
+    ] = None
+    indexed_at: Annotated[
+        StrictStr | None,
+        Field(
+            alias='indexedAt',
+            description='When that content was last synced from its source.',
+            pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$',
+        ),
+    ] = None
+
+
+class PipeshubChatCitation(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    citation_id: Annotated[
+        StrictStr,
+        Field(
+            alias='citationId',
+            description='Opaque identifier (org, session, run, attempt, invocation, record ...).',
+            pattern='^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$',
+        ),
+    ]
+    record_id: Annotated[
+        StrictStr,
+        Field(
+            alias='recordId',
+            description='Opaque identifier (org, session, run, attempt, invocation, record ...).',
+            pattern='^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$',
+        ),
+    ]
+    block_index: Annotated[
+        StrictInt | None,
+        Field(
+            alias='blockIndex',
+            description='Non-negative integer within the IEEE-754 safe range, so it survives JavaScript.',
+            ge=0,
+            le=9007199254740991,
+        ),
+    ] = None
+    virtual_record_id: Annotated[
+        StrictStr | None,
+        Field(
+            alias='virtualRecordId',
+            description='Opaque identifier (org, session, run, attempt, invocation, record ...).',
+            pattern='^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$',
+        ),
+    ] = None
+    source_kind: Annotated[
+        Literal['chat'],
+        Field(alias='sourceKind', description='A message of a conversation.'),
+    ]
+    external_revision_id: Annotated[
+        StrictStr | None,
+        Field(
+            alias='externalRevisionId',
+            description="The source's own revision token when the content was read (ETag, rev, change key); for chat, the message's content revision. Absent when unknown, never a stand-in id.",
+            max_length=1024,
+            min_length=1,
+        ),
+    ] = None
+    block_id: Annotated[
+        StrictStr | None,
+        Field(
+            alias='blockId',
+            description='Stable identity of the cited block; for chat, the message part version.',
+            max_length=1024,
+            min_length=1,
+        ),
+    ] = None
+    span: Annotated[
+        Span | None,
+        Field(description="Offsets in the block's normalised text, end excluded."),
+    ] = None
+    block_hash: Annotated[
+        StrictStr | None,
+        Field(
+            alias='blockHash',
+            description="The block's reconciliation hash.",
+            pattern='^[a-z0-9]+-[A-Za-z0-9+/=_-]{8,256}$',
+        ),
+    ] = None
+    quote_hash: Annotated[
+        StrictStr | None,
+        Field(
+            alias='quoteHash',
+            description='Hash of the normalised quote.',
+            pattern='^[a-z0-9]+-[A-Za-z0-9+/=_-]{8,256}$',
+        ),
+    ] = None
+    record_hash: Annotated[
+        StrictStr | None,
+        Field(
+            alias='recordHash',
+            description='Hash of the whole item, when the source gives one.',
+            pattern='^[a-z0-9]+-[A-Za-z0-9+/=_-]{8,256}$',
+        ),
+    ] = None
+    fetched_at: Annotated[
+        StrictStr | None,
+        Field(
+            alias='fetchedAt',
+            description='When the quoted content was read.',
+            pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$',
+        ),
+    ] = None
+    indexed_at: Annotated[
+        StrictStr | None,
+        Field(
+            alias='indexedAt',
+            description='When that content was last synced from its source.',
+            pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$',
+        ),
+    ] = None
 
 
 class PipeshubCitationRecordedData(BaseModel):
@@ -64,7 +278,9 @@ class PipeshubCitationRecordedData(BaseModel):
             pattern='^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$',
         ),
     ] = None
-    citations: Annotated[list[Citation], Field(min_length=1)]
+    citations: Annotated[
+        list[PipeshubRecordCitation | PipeshubChatCitation], Field(min_length=1)
+    ]
 
 
 class PipeshubCitationRecordedEvent(InlineEnvelope):

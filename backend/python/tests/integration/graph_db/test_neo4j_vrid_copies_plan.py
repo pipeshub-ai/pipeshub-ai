@@ -24,6 +24,7 @@ ORG, OTHER = "org-vcp-a", "org-vcp-b"
 RECORDS_EACH = 40_000
 VRIDS = 20_000
 ASKED = 1_000
+SEED_SLICE = 5_000
 # The seek reads about 25 db hits per vrid; the scan read 80,000 per vrid.
 MAX_DB_HITS = 100_000
 
@@ -54,12 +55,16 @@ async def test_copies_are_sought_per_vrid_not_scanned(monkeypatch: pytest.Monkey
     try:
         await provider.ensure_schema()
         await q("MATCH (n:Record) WHERE n.orgId IN $o DETACH DELETE n", parameters={"o": [ORG, OTHER]})
+        # One CREATE of 40,000 records is one transaction: with the 120 indexes on Record it holds more than the 200 MiB
+        # `db.memory.transaction.max` the real-store stack sets, and Neo4j refuses it (#7203 on main). Seed in slices.
         for org, prefix in ((ORG, "ra"), (OTHER, "rb")):
-            await q("""UNWIND range(0, $n - 1) AS i
-                    CREATE (:Record {id: $p + right('000000' + toString(i), 6), orgId: $org, connectorId: 'app-vcp',
-                                     virtualRecordId: 'sv-' + right('000000' + toString(i % $v), 6),
-                                     indexingStatus: 'COMPLETED', isDeleted: false, recordType: 'FILE'})""",
-                    parameters={"n": RECORDS_EACH, "org": org, "p": prefix, "v": VRIDS})
+            for start in range(0, RECORDS_EACH, SEED_SLICE):
+                await q("""UNWIND range($start, $stop - 1) AS i
+                        CREATE (:Record {id: $p + right('000000' + toString(i), 6), orgId: $org, connectorId: 'app-vcp',
+                                         virtualRecordId: 'sv-' + right('000000' + toString(i % $v), 6),
+                                         indexingStatus: 'COMPLETED', isDeleted: false, recordType: 'FILE'})""",
+                        parameters={"start": start, "stop": min(start + SEED_SLICE, RECORDS_EACH), "org": org, "p": prefix,
+                                    "v": VRIDS})
         await q("CALL db.awaitIndexes(300)")
         asked = sorted(f"sv-{i:06d}" for i in range(0, VRIDS, VRIDS // ASKED))
 

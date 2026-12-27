@@ -12,7 +12,8 @@ import { ConversationOperation } from '../../../../src/modules/enterprise_search
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { agentArchivesScope, agentListScope, chatListScope, ListScopeEnv, withListScope } from '../helpers/list-scope'
 import { turnDeps } from '../helpers/turn-deps'
-import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
+import { inRequestOrg } from '../../../helpers/request-org-context'
+import { FakeAIBackend, FakeSSEResponse, holdMetadataAs, InMemoryChatStore, METADATA_FORMS, oid, settle, textOf } from './chat-test-harness'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -133,7 +134,7 @@ interface JsonOutcome {
 async function callJson(handler: JsonHandler, req: never): Promise<JsonOutcome> {
   const res = new FakeSSEResponse()
   const next = sinon.stub()
-  await handler(req, res as never, next as never)
+  await inRequestOrg(handler)(req, res as never, next as never)
   await settle()
   return { status: res.statusCode, body: res.jsonBody, error: next.firstCall?.args[0] as JsonOutcome['error'] }
 }
@@ -182,7 +183,7 @@ async function callStream(handler: StreamHandler, req: never): Promise<FakeSSERe
   const res = new FakeSSEResponse()
   openedStreams.push(res)
   const next = sinon.stub()
-  await (handler as (...args: unknown[]) => Promise<void>)(req, res, next)
+  await inRequestOrg(handler as (...args: unknown[]) => Promise<void>)(req, res, next)
   await settle()
   if (next.called) refusals.set(res, next.firstCall.args[0] as Error)
   return res
@@ -643,6 +644,24 @@ describe('es_controller agent-chat sharing: read-only for recipients, owner-only
         expect(deletes(s)).to.deep.equal(['art', 'art'])
       })
 
+      it('a chat taken over takes back what each owner it had gave', async () => {
+        const s = setup()
+        withAttachment(s)
+        shareWith(s, RECIPIENT)
+        const earlier = 'e'.repeat(24)
+        Object.assign(s.store.session(s.agentChatId)!, { metadata: { handedOver: [{ from: earlier, seq: 1 }] } })
+
+        const out = await unshareRecipient(s)
+
+        expect(out.status).to.equal(200)
+        const askedAs = s.ai.calls.filter((c) => c.method === 'DELETE').map((c) => {
+          const token = String(new Headers(c.headers as never).get('authorization')).split('.')[1]!
+          return [(JSON.parse(Buffer.from(token, 'base64url').toString()) as { userId: string }).userId, ATT.test(c.url) ? 'att' : 'art']
+        })
+        const once = [[String(owner.userId), 'att'], [String(owner.userId), 'art'], [earlier, 'att'], [earlier, 'art']]
+        expect(askedAs).to.deep.equal([...once, ...once])
+      })
+
       it('an attachment added while the revokes run is revoked after the commit', async () => {
         const s = setup()
         withAttachment(s)
@@ -905,6 +924,27 @@ describe('es_controller agent-chat sharing: read-only for recipients, owner-only
 
       expect(asRecipient.error?.statusCode).to.equal(404)
       expect(asOwner.status).to.equal(200)
+    })
+
+    for (const form of METADATA_FORMS) it(`neither the owner nor a recipient is told whose chat it was before a hand-over (${form})`, async () => {
+      const s = setup()
+      shareWith(s, RECIPIENT)
+      const earlier = String(oid())
+      const chat = s.store.session(s.agentChatId)!
+      chat.set({
+        metadata: { handedOver: [{ from: earlier, seq: 1 }] },
+        failedRunBy: earlier,
+        conversationErrors: [{ message: 'The model is busy.', requestedBy: earlier }],
+      })
+      s.store.addMessage(chat, { messageType: 'user_query', content: 'asked before', authorUserId: earlier })
+      s.store.addMessage(chat, { messageType: 'bot_response', content: 'answered before', requestedBy: earlier })
+      holdMetadataAs(chat, form)
+      for (const user of [owner, recipient]) {
+        const out = await callJson(getHandler(), request(user, agentParams(s)))
+        expect(out.status).to.equal(200)
+        expect(textOf(out.body)).to.not.include(earlier)
+        expect(textOf(out.body), 'the earlier turns stay').to.include('asked before')
+      }
     })
 
     it('the plain-chat read route does not expose an agent chat shared with the recipient', async () => {

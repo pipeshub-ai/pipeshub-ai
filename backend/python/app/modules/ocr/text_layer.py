@@ -10,6 +10,7 @@ pdfium as the rasteriser, so Ghostscript is never needed, and the whole group is
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import os
 import signal
@@ -29,9 +30,13 @@ if TYPE_CHECKING:
     from app.modules.ocr.detector import PageVerdict
     from app.modules.ocr.result import OcrResult
 
+# Where ``write_text_layer`` puts the page numbers (of the file it was given) OCRmyPDF wrote a layer for, when the caller
+# set one: OCRmyPDF skips a page it judges too big or blank and still writes a valid PDF.
+layered_pages: contextvars.ContextVar[set[int] | None] = contextvars.ContextVar("ocr_layered_pages", default=None)
 PLUGIN_PATH: Final = str(Path(__file__).with_name("replay_plugin.py"))
 # The plugin's own copy of this name: it is loaded by path in the OCRmyPDF process and imports nothing from here.
 RESULT_ENV: Final = "PIPESHUB_OCR_RESULT_JSON"
+DONE_ENV: Final = "PIPESHUB_OCR_DONE"
 Mode = Literal["skip", "redo", "force"]
 _MODE_OF: Final[dict[str, Mode]] = {
     "no_text": "skip",
@@ -103,6 +108,21 @@ def _run(command: list[str], env: dict[str, str], timeout_s: float) -> int:
         raise
 
 
+# OCRmyPDF's ExitCode.invalid_output_pdf.
+_INVALID_OUTPUT = 4
+
+
+def _same_pages(source: str, target: str) -> bool:
+    """``target`` opens and has as many pages as ``source`` (read with pikepdf: nothing is rendered)."""
+    try:
+        import pikepdf
+
+        with pikepdf.open(source) as before, pikepdf.open(target) as after:
+            return len(after.pages) == len(before.pages) > 0
+    except Exception:
+        return False
+
+
 def write_text_layer(pdf: bytes, result: OcrResult, passes: Sequence[LayerPass], limits: OcrLimits, deadline_s: float) -> bytes:
     """A copy of ``pdf`` with ``result`` written as its text layer. ``pdf`` itself is never written.
 
@@ -117,6 +137,7 @@ def write_text_layer(pdf: bytes, result: OcrResult, passes: Sequence[LayerPass],
         result_path = os.path.join(workdir, "result.json")
         with open(result_path, "w", encoding="utf-8") as fh:
             json.dump(result.to_json(), fh)
+        done_path = os.path.join(workdir, "layered-pages.txt")
         current = os.path.join(workdir, "in-0.pdf")
         with open(current, "wb") as fh:
             fh.write(pdf)
@@ -127,6 +148,7 @@ def write_text_layer(pdf: bytes, result: OcrResult, passes: Sequence[LayerPass],
             "LC_ALL": "C.UTF-8",
             "OMP_THREAD_LIMIT": "1",
             RESULT_ENV: result_path,
+            DONE_ENV: done_path,
         }
         for index, layer_pass in enumerate(passes, start=1):
             target = os.path.join(workdir, f"out-{index}.pdf")
@@ -138,8 +160,17 @@ def write_text_layer(pdf: bytes, result: OcrResult, passes: Sequence[LayerPass],
                 code = _run(command, env, left)
             except subprocess.TimeoutExpired as exc:
                 raise TextLayerError("The text layer was not written in time", reason="timed_out") from exc
-            if code != 0 or not os.path.exists(target):
+            written = os.path.exists(target)
+            # OCRmyPDF checks its output and says it is invalid when the input already held a stream nobody can
+            # decode (a malformed CCITT image): the layer is written all the same, so it is kept when it has every page.
+            if not written or (code != 0 and not (code == _INVALID_OUTPUT and _same_pages(current, target))):
                 raise TextLayerError(f"OCRmyPDF exited with {code}", reason="failed")
             current = target
+        collector = layered_pages.get()
+        if collector is not None:
+            collector.add(0)  # "this writer reports its pages" (no page is 0): none listed means none was layered
+            if os.path.exists(done_path):
+                with open(done_path, encoding="ascii") as marks:
+                    collector.update(int(line) for line in marks.read().split())
         with open(current, "rb") as fh:
             return fh.read()

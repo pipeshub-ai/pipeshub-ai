@@ -36,7 +36,7 @@ describe('CPD-5 MongoHeadRevisions', () => {
       await CpOrgHeadModel.findOneAndUpdate(
         { _id: orgId },
         { $inc: { revision: 1 }, $set: { updatedAt: new Date() } },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       );
     },
     moveDeployment: () => new MongoDeploymentRevision().move(committingTx('any')),

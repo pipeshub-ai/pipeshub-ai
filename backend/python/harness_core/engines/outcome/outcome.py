@@ -33,12 +33,14 @@ Action = Literal["continue", "retry", "none"]
 @dataclass(frozen=True, slots=True)
 class Delivered:
     """What a run's outcome holds: ``file`` (the deliverable's, when one was written), the sources it gathered,
-    the notes it kept, and ``kept``: the work was saved for the run that continues it."""
+    the notes it kept, ``kept``: the work was saved for the run that continues it, and ``answered``: the run's answer
+    stands although the file it owes is not written (ADR-RUN-03 D6)."""
 
     file: ArtifactWritten | None = None
     sources: tuple[SourceGathered, ...] = ()
     notes: tuple[str, ...] = ()
     kept: bool = False
+    answered: bool = False
 
     @property
     def material(self) -> bool:
@@ -47,13 +49,16 @@ class Delivered:
 
     @property
     def continuable(self) -> bool:
-        """Whether a "continue" has something to start from: a file, the engine's notes, or the saved handoff."""
-        return self.file is not None or bool(self.notes) or self.kept
+        """Whether a "continue" has something to start from: a file, the engine's notes, the saved handoff, or the
+        answer the run gave."""
+        return self.file is not None or bool(self.notes) or self.kept or self.answered
 
     def wire(self) -> dict[str, JsonValue]:
         out: dict[str, JsonValue] = {"sources": len(self.sources), "notes": _bounded_notes(self.notes), "kept": self.kept}
         if self.file is not None:
             out["file"] = {"path": self.file.path[:WIRE_PATH_MAX], "revision": self.file.revision, "by": self.file.by}
+        if self.answered:
+            out["answered"] = True
         return out
 
 
@@ -125,12 +130,13 @@ def settle(
     owed: str | None,
     failure: str | None = None,
     kept: bool = False,
+    answered: bool = False,
 ) -> RunOutcome:
     """The run's outcome from its ledger. ``file``: the deliverable as delivered (the engine's, or what the wrap-up
     wrote in its place); ``owed``: the requested file the engine did not write (``OutcomeLedger.owed_after_cut`` or
-    ``owed_at_end``); ``failure``: why a run failed; ``kept``: its work was saved for a "continue". A limit makes the
+    ``owed_at_end``); ``failure``: why a run failed; ``kept``: its work was saved for a "continue"; ``answered``: its answer stands without the file. A limit makes the
     outcome partial, and so does a file the engine owed; ``missing`` is that file while nothing stands in for it."""
-    delivered = Delivered(file, ledger.sources, ledger.notes, kept)
+    delivered = Delivered(file, ledger.sources, ledger.notes, kept, answered)
     if failure is not None:
         return Failed(failure, delivered)
     missing = (owed,) if owed is not None and file is None else ()

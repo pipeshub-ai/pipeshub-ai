@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
+import { CitationSourceIcon } from './citation-source-icon';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
 import { CITATION_CHIP_TEXT, CITATION_NUMBER_CHIP, useCitationPopoverTrigger } from './citation-number-circle';
 import { CitationUnavailableBadge } from './citation-unavailable';
@@ -57,7 +57,7 @@ export const CITATION_PILL_FRAME: React.CSSProperties = {
 function InlineCitationBadgeImpl({ chunkIndex, occurrenceKey, citation, callbacks }: InlineCitationBadgeProps) {
   // A source the viewer of a shared conversation cannot read: only its number, nothing linked.
   if (citation?.unavailable) {
-    return <CitationUnavailableBadge chunkIndex={chunkIndex} />;
+    return <CitationUnavailableBadge chunkIndex={chunkIndex} deleted={citation.deleted === true} />;
   }
   // No citation data yet (early streaming): only the number, quiet, and nothing to open.
   if (!citation) {
@@ -108,7 +108,7 @@ function ResolvedCitationPill({
       style={{ ...CITATION_PILL_FRAME, cursor: 'pointer', font: 'inherit' }}
     >
       <span aria-hidden style={{ display: 'inline-flex', flexShrink: 0 }}>
-        <ConnectorIcon type={citation.connector || ''} size={14} />
+        <CitationSourceIcon citation={citation} size={14} />
       </span>
       <span style={CITATION_CHIP_TEXT}>{shown}</span>
       <DemoSourceBadge connectorId={citation.connectorId} />

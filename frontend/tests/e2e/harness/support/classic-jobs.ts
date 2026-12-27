@@ -174,9 +174,8 @@ export async function rowMark(page: Page, conversationId: string): Promise<{ sta
     return null;
   });
 }
-/** The sidebar's two entries under New chat / Search (D6). */
-export const needsYouEntry = (page: Page): Locator => page.getByRole('link', { name: /^Needs you/ });
-export const jobsEntry = (page: Page): Locator => page.getByRole('link', { name: /^Jobs/ });
+/** The sidebar's one entry for the Needs you and Jobs page; it opens on Needs you while something waits. */
+export const tasksEntry = (page: Page): Locator => page.getByRole('link', { name: /^Tasks/ });
 export const needsYouBadge = (page: Page): Locator => page.getByTestId(T.badge);
 /** "1 thing needs you" / "3 things need you" (`needsYou.badgeAria_*`). */
 export const badgeLabel = (count: number): string => (count === 1 ? '1 thing needs you' : `${count} things need you`);
@@ -638,6 +637,47 @@ export async function useLook(page: Page, look: Look): Promise<void> {
   await page.emulateMedia({ colorScheme: look.dark ? 'dark' : 'light' });
   await page.evaluate((dark) => localStorage.setItem('pipeshub-theme-preference', dark ? 'dark' : 'light'), look.dark);
   await page.reload();
+}
+
+/**
+ * Runs `check` on the page at `url` in a look. A phone look gets a touch screen, which some controls need to be 44 px
+ * and only a new context can have. Each page load replaces the session cookie, so only one of the two pages is open at
+ * a time and the phone's cookie is handed back. `preparePhone` runs on the phone's page before it loads `url`, for
+ * the routes the spec serves.
+ */
+export async function inLook(
+  page: Page,
+  look: Look,
+  url: string,
+  check: (view: Page) => Promise<void>,
+  preparePhone?: (phone: Page) => Promise<unknown>,
+): Promise<void> {
+  if (look.viewport.width > 428) {
+    await page.goto(url);
+    await useLook(page, look);
+    await check(page);
+    return;
+  }
+  await page.goto('about:blank');
+  const context = await page.context().browser()!.newContext({
+    storageState: await page.context().storageState(),
+    viewport: look.viewport,
+    isMobile: true,
+    hasTouch: true,
+  });
+  try {
+    await pinScriptedModel(context);
+    const phone = await context.newPage();
+    await preparePhone?.(phone);
+    await phone.goto(url);
+    await useLook(phone, look);
+    expect(await phone.evaluate(() => matchMedia('(pointer: coarse)').matches), 'the phone has a touch screen').toBe(true);
+    await check(phone);
+  } finally {
+    await page.context().addCookies(await context.cookies());
+    await context.close();
+  }
+  await page.goto(url);
 }
 
 /**

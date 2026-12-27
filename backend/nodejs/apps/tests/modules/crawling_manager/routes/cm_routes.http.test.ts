@@ -12,6 +12,8 @@ import { CrawlingWorkerService } from '../../../../src/modules/crawling_manager/
 import { ConnectorsCrawlingService } from '../../../../src/modules/crawling_manager/services/connectors/connectors'
 import { SyncEventProducer } from '../../../../src/modules/knowledge_base/services/sync_events.service'
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware'
+// The router resolves AuthMiddleware through src/config; bind it under that key.
+import { AuthMiddleware as ConfiguredAuthMiddleware } from '../../../../src/config'
 import { AuthTokenService } from '../../../../src/libs/services/authtoken.service'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import { INVALID_PATH_SEGMENT_MESSAGE } from '../../../../src/libs/middlewares/safe-path-params.middleware'
@@ -185,7 +187,7 @@ describe('Crawling manager over HTTP', () => {
       },
     } as unknown as OAuthTokenService
     const container = new Container()
-    container.bind(AuthMiddleware).toConstantValue(new AuthMiddleware(Logger.getInstance(), tokens, () => oauthService))
+    container.bind<AuthMiddleware>(ConfiguredAuthMiddleware).toConstantValue(new AuthMiddleware(Logger.getInstance(), tokens, () => oauthService))
     container.bind<AppConfig>('AppConfig').toConstantValue(config)
     container.bind(CrawlingSchedulerService).toConstantValue(service)
     const app = express()
@@ -769,7 +771,7 @@ describe('Crawling manager over HTTP', () => {
       const res = await send('POST', `/${TYPE}/drive-team/pause`, session(ADMIN_A))
       expect(res.status).to.equal(500)
       expect(errorMessage(res)).to.not.include('READONLY')
-      expect(scheduler.getPausedJobs().size).to.equal(0)
+      expect((await scheduler.getPausedJobs()).size).to.equal(0)
       const status = await send('GET', `/${TYPE}/drive-team/schedule`, session(ADMIN_A))
       expect((status.body.data as { state: string }).state).to.equal('delayed')
     })
@@ -785,7 +787,7 @@ describe('Crawling manager over HTTP', () => {
         expect(errorMessage(res)).to.include('could not be cancelled')
         expect(errorMessage(res)).to.not.include('READONLY')
       }
-      expect(scheduler.getPausedJobs().size).to.equal(0)
+      expect((await scheduler.getPausedJobs()).size).to.equal(0)
       expect(pendingRuns()).to.deep.equal([run])
       expect(run?.state).to.equal('delayed')
     })
@@ -801,7 +803,7 @@ describe('Crawling manager over HTTP', () => {
         expect(res.status, `${method} ${path}`).to.equal(500)
         expect(errorMessage(res)).to.include('could not be cancelled')
       }
-      expect(scheduler.getPausedJobs().size).to.equal(0)
+      expect((await scheduler.getPausedJobs()).size).to.equal(0)
       expect(pendingRuns()).to.deep.equal([run])
     })
 
@@ -815,7 +817,7 @@ describe('Crawling manager over HTTP', () => {
         expect(errorMessage(res)).to.include('schedule could not be removed')
         expect(errorMessage(res)).to.not.include('CLUSTERDOWN')
       }
-      expect(scheduler.getPausedJobs().size).to.equal(0)
+      expect((await scheduler.getPausedJobs()).size).to.equal(0)
       expect(await repeatables()).to.have.length(1)
       expect(pendingRuns()).to.have.length(1)
     })
@@ -829,7 +831,7 @@ describe('Crawling manager over HTTP', () => {
       })
 
       expect((await send('POST', `/${TYPE}/drive-team/pause`, session(ADMIN_A))).status).to.equal(200)
-      expect(scheduler.getPausedJobs().size).to.equal(1)
+      expect((await scheduler.getPausedJobs()).size).to.equal(1)
     })
 
     it('says so when the finished one-time run cannot be cleared, and queues nothing', async () => {

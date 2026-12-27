@@ -16,6 +16,7 @@ import {
   updateMessageById,
 } from '../../../../src/modules/enterprise_search/utils/utils'
 import { labelContentHash, labelStateOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
+import { itAsOrg } from '../../../helpers/request-org-context'
 
 const URI = process.env.MONGO_IT_URI
 const describeIfMongo = URI ? describe : describe.skip
@@ -39,6 +40,8 @@ const answer = (text: string) =>
 describeIfMongo('answer labels on a real MongoDB', function () {
   this.timeout(60000)
   const orgId = new mongoose.Types.ObjectId()
+  // Each test runs as a request of the org does: the stores act only for the org the call runs as.
+  const it = itAsOrg(String(orgId))
   const owner = new mongoose.Types.ObjectId()
 
   before(async () => {
@@ -88,7 +91,7 @@ describeIfMongo('answer labels on a real MongoDB', function () {
 
     const after = (await withLabel(first?._id)) as Row
     expect(after.labelVer).to.not.equal(before.labelVer)
-    expect(after.labelHistory).to.deep.equal([{ ver: before.labelVer, provenance: before.provenance }])
+    expect(after.labelHistory).to.deep.equal([{ ver: before.labelVer, provenance: before.provenance, steps: [] }])
     expect(labelStateOf(after)).to.equal('ok')
   })
 

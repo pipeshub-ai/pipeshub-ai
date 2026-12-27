@@ -1,3 +1,4 @@
+import { searchedScopeOf } from './ai-chat-payload';
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
 import {
@@ -41,11 +42,18 @@ import {
   appendMessages,
   asTurnSession,
   buildUserQueryMessage,
+  storedScopeOf,
   formatPreviousConversations,
   mirrorModelInfo,
   patchTurnSession,
 } from './utils';
-import { historyForModel, newReadable, viewerOf } from './viewer-redaction';
+import {
+  givenWithPicks,
+  historyForModel,
+  newReadable,
+  sourcesGivenBy,
+  viewerOf,
+} from './viewer-redaction';
 import { answersOnlyTurns, readByOthers } from './earlier-turns';
 import {
   includableRows,
@@ -89,7 +97,7 @@ export function turnCallerOf(
 const idOf = (value: StoredId): string | undefined =>
   isValidId(String(value)) ? String(value) : undefined;
 
-/** Appends the caller's `user_query` to an existing conversation and moves the session to `Inprogress`, as one write. */
+/** Appends the caller's `user_query` to an existing conversation and moves the session to `Inprogress`, unless another run has it, as one write. */
 export async function appendPlainFollowUp(
   input: FollowUpAppendInput,
 ): Promise<AppendedTurn> {
@@ -117,11 +125,13 @@ export async function appendPlainFollowUp(
   const authorUserId = idOf(input.userId);
   const userMessage = buildUserQueryMessage(
     body.query,
-    body.appliedFilters,
+    storedScopeOf(body, conversation.projectId != null),
     body.chatMode,
     input.attachments,
     input.command,
-    { authorUserId },
+    // The run's id too, so its asker can still stop it after a reload.
+    { authorUserId, ...sentRunId(body) },
+    body.reasoningEffort,
   );
   const sessionPatch = {
     status: CONVERSATION_STATUS.INPROGRESS,
@@ -135,10 +145,16 @@ export async function appendPlainFollowUp(
       conversation.orgId,
       [userMessage],
       tx,
+      input.gate,
     );
     if (
       !stored ||
-      !(await patchTurnSession(conversation, sessionPatch, {}, tx))
+      !(await patchTurnSession(
+        conversation,
+        sessionPatch,
+        input.gate.beside ? { beside: true } : {},
+        tx,
+      ))
     ) {
       throw new NotFoundError('Conversation not found');
     }
@@ -148,6 +164,8 @@ export async function appendPlainFollowUp(
     conversation,
     userRow,
     run: {
+      ...(input.gate.hold && { hold: input.gate.hold }),
+      ...(input.gate.beside && { beside: true }),
       requestedBy: authorUserId,
       inReplyTo: userRow._id,
       ...sentRunId(body),
@@ -178,16 +196,41 @@ export async function plainFollowUpContext(
   const { conversation, userRow } = turn;
   // The history's access check runs while the project loads: both come before the first token.
   let label: TurnLabel | undefined;
-  const [history, project] = await Promise.all([
+  const agentKey = (conversation as { agentKey?: unknown }).agentKey;
+  const isAgents = typeof agentKey === 'string' && agentKey !== '';
+  // A project's own sources are no more its asker's pick than an agent's are.
+  const agentChat = isAgents || conversation.projectId != null;
+  const sender = viewerOf(
+    String(turn.run.requestedBy ?? conversation.userId),
+    String(conversation.orgId),
+  );
+  const [{ history, sourcesGiven }, project] = await Promise.all([
     deps.feed
       .historyBefore(conversation._id, userRow.seq, {
         orgId: String(conversation.orgId),
         withLabels: true,
       })
-      .then((rows) => {
+      .then(async (rows) => {
         // What the stored history read (FG2): every row before the question, as regenerate reads it.
         label = historyLabel(rows);
-        return historyForSender(deps, turn, rows);
+        const given = await historyForSender(deps, turn, rows);
+        return {
+          history: given,
+          sourcesGiven: await givenWithPicks(
+            deps.appConfig,
+            sender,
+            userRow.appliedFilters,
+            sourcesGivenBy(sender, rows, given, {
+              ownerId: String(conversation.userId),
+              ...(isAgents && { agentKey }),
+              ...(agentChat && { agentChat }),
+            }),
+            {
+              agentChat,
+              sent: searchedScopeOf(req?.body as Record<string, unknown>),
+            },
+          ),
+        };
       }),
     loadProjectForSession(
       conversation.orgId.toString(),
@@ -203,6 +246,7 @@ export async function plainFollowUpContext(
       ? answersOnlyTurns(turns)
       : turns,
     ...(label !== undefined ? { historyLabel: label } : {}),
+    sourcesGiven,
     project,
   };
 }
@@ -234,6 +278,11 @@ export const historyForSender = async <M extends IMessage>(
     viewerOf(senderId, orgId),
     rows,
     known,
+    {
+      agentKey:
+        typeof agentKey === 'string' && agentKey !== '' ? agentKey : undefined,
+      ownerId: String(turn.conversation.userId),
+    },
   );
   return includableRows(
     {

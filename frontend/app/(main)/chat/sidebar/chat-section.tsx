@@ -42,6 +42,8 @@ interface ChatSectionBaseProps {
   emptyStateText?: string | null;
   /** Agent sidebar: agent-scoped row actions (delete only) */
   agentId?: string;
+  /** A project's rail: each row goes with its own agent or project, in its link and its menu (`ChatListRow`). */
+  scopedRows?: boolean;
   /** When true, a chevron toggle is shown and the section body can be collapsed */
   isCollapsible?: boolean;
   /** Initial collapsed state (defaults to false) */
@@ -95,6 +97,7 @@ export function ChatSection({
   pendingConversations = [],
   emptyStateText,
   agentId,
+  scopedRows = false,
   isCollapsible = false,
   defaultCollapsed = false,
   variant = 'default',
@@ -185,6 +188,7 @@ export function ChatSection({
                   onSelectConversation={onSelectConversation}
                   pendingConversations={label === 'Today' ? pendingConversations : undefined}
                   agentId={agentId}
+                  scopedRows={scopedRows}
                 />
               ))}
             </Flex>
@@ -202,6 +206,7 @@ export function ChatSection({
                   conversation={conv}
                   isActive={currentConversationId === conv.id}
                   agentId={agentId}
+                  scoped={scopedRows}
                   select={select}
                 />
               ))}

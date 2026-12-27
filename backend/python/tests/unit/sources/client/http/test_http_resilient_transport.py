@@ -1,6 +1,7 @@
 """Unit tests for app.sources.client.http.http_resilient_transport."""
 
 import asyncio
+import logging
 from contextlib import ExitStack
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ from app.connectors.core.sync.run_context import (
 )
 from app.sources.client.http.http_resilient_transport import ResilientHTTPTransport
 from app.sources.client.resilience import ResiliencePolicy
+from tests.support.log_capture import logged_line
 
 URL = "https://api.notion.com/v1/users/me"
 
@@ -266,6 +268,23 @@ class TestNetworkErrors:
             await _run(transport)
         assert transport.attempts == 3
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("max_retries", "level"),
+        [(0, logging.WARNING), (2, logging.ERROR)],
+        ids=["caller-owns-the-retries", "own-retries-exhausted"],
+    )
+    async def test_final_failure_level_follows_who_owns_the_retries(
+        self, transport_factory, caplog, max_retries: int, level: int
+    ) -> None:
+        attempts = max_retries + 1
+        transport = transport_factory(_policy(max_retries=max_retries), [httpx.ReadError("boom")] * attempts)
+        with caplog.at_level(logging.WARNING), pytest.raises(httpx.ReadError):
+            await _run(transport)
+        assert transport.attempts == attempts
+        line = logged_line(caplog.records, level, f"failed after {attempts} attempts", "ReadError")
+        assert line.getMessage() == f"GET {URL} failed after {attempts} attempts: ReadError"
+
 
 class TestRateLimiting:
     @pytest.mark.asyncio
@@ -302,8 +321,6 @@ class TestRateLimiting:
 class TestRetryLogRedaction:
     @pytest.mark.asyncio
     async def test_retry_warning_does_not_log_query_credentials(self, transport_factory, caplog):
-        import logging
-
         transport = transport_factory(_policy(), [_response(503), _response(200)])
         with caplog.at_level(logging.WARNING):
             await transport.handle_async_request(

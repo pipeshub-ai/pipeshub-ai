@@ -1,0 +1,128 @@
+"""A finished twin that is a repository file indexed to no points on purpose is reused without asking the store for its points.
+
+A translation catalog or a text file under ``locale/`` is COMPLETED with no vector points. The "has the twin lost its vectors" probe
+answered "none" for it every time, so each same-bytes copy was parsed and indexed again (to no points) behind a warning that
+nothing was wrong with. Any other twin is still probed, and still not reused when its points are gone: a table under ``locale/``
+is one of them, since only text blocks are left without points there.
+"""
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.events.dedup import DuplicateMatch
+from app.modules.pipeline import parser_identity as pi
+from tests.support.parser_identity_world import T0, World
+
+TWIN_VRID = "vr-twin"
+REPO = {"connectorName": "GITHUB", "recordType": "FILE", "mimeType": "text/plain"}
+
+
+@pytest.fixture(autouse=True)
+def _identity_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RECORD_PARSER_IDENTITY_WRITE", raising=False)
+    monkeypatch.delenv("USE_PARSING_SERVICE", raising=False)
+    pi.end_run_identity()
+
+
+def _twin(name: str, path: str) -> dict[str, Any]:
+    return {
+        **REPO, "_key": "rec-9", "orgId": "org-1", "recordName": name, "externalRecordId": path,
+        "indexingStatus": "COMPLETED", "hasIndexedCopy": True, "virtualRecordId": TWIN_VRID, "lastIndexTimestamp": T0 + 7,
+        "contentRev": "rev-twin", "extractionStatus": "COMPLETED", "summaryDocumentId": "sum",
+    }
+
+
+def _world(name: str, path: str) -> World:
+    """A record of the same bytes at ``path``, not yet on the twin's virtual record, and a store with no point of the twin's."""
+    world = World(node={**REPO, "recordName": name, "externalRecordId": path, "contentRev": "older", "indexingStatus": "QUEUED"})
+    ep = world.ep
+    ep._twin_shares_parser = AsyncMock(return_value=True)
+    ep._twin_connector_gone = AsyncMock(return_value=False)
+    ep.mark_record_status = AsyncMock()
+    ep._copy_twin_edges = AsyncMock()
+    ep._clear_pending = AsyncMock()
+    ep.sync_vector_membership = AsyncMock()
+    ep._sync_entities_for_attached_copy = AsyncMock()
+    ep._vrid_has_stored_content = AsyncMock(return_value=True)
+    ep._vrid_has_points_in = AsyncMock(return_value=False)
+    ep._reread_twin = AsyncMock(side_effect=lambda match, _doc: dict(match.record))
+    ep.update_record_fields = AsyncMock(side_effect=lambda doc, fields, **_k: world.state.update(fields) or True)
+    return world
+
+
+def _match(twin: dict[str, Any]) -> DuplicateMatch:
+    return DuplicateMatch(record=twin, same_collection=True, is_processed=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("twin_at", "copy_at"),
+    [
+        (("django.po", "locale/de/django.po"), ("django.po", "locale/at/django.po")),
+        (("notes.txt", "locale/en/notes.txt"), ("notes.txt", "locale/us/notes.txt")),
+        (("Helvetica.afm", "fonts/Helvetica.afm"), ("Helvetica.afm", "vendor/fonts/Helvetica.afm")),
+    ],
+    ids=["catalog", "under-locale", "font-metrics"],
+)
+async def test_a_copy_of_a_repo_file_without_points_attaches_without_a_points_probe(
+    twin_at: tuple[str, str], copy_at: tuple[str, str]
+) -> None:
+    world = _world(*copy_at)
+
+    decision = await world.ep._reuse_finished_duplicate(world.state, _match(_twin(*twin_at)))
+
+    assert decision.skip_indexing is True
+    assert decision.virtual_record_id == TWIN_VRID
+    assert decision.rebuild_shared_vrid is False
+    world.ep._vrid_has_points_in.assert_not_awaited()  # neither before the attach nor after the membership sync
+    assert world.state["virtualRecordId"] == TWIN_VRID
+    assert world.state["indexingStatus"] == "COMPLETED"
+
+
+@pytest.mark.asyncio
+async def test_a_twin_that_should_have_points_and_has_none_is_still_not_reused() -> None:
+    world = _world("notes.txt", "docs/copy/notes.txt")
+    world.ep._attach_to_finished_twin = AsyncMock()
+
+    decision = await world.ep._reuse_finished_duplicate(world.state, _match(_twin("notes.txt", "docs/notes.txt")))
+
+    assert decision.skip_indexing is False
+    assert decision.virtual_record_id is None
+    world.ep._vrid_has_points_in.assert_awaited_once()
+    world.ep._attach_to_finished_twin.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "mime"),
+    [
+        ("prices.csv", "text/csv"), ("prices.csv", "text/plain"), ("prices.tsv", "text/tab-separated-values"),
+        ("terms.md", "text/markdown"), ("guide.pdf", "application/pdf"),
+    ],
+)
+async def test_a_locale_file_that_can_hold_a_table_is_still_probed(name: str, mime: str) -> None:
+    """Its text blocks have no points but its table rows do: a twin that lost them is not reused."""
+    world = _world(name, f"locale/us/{name}")
+    world.state["mimeType"] = mime
+    world.ep._attach_to_finished_twin = AsyncMock()
+
+    decision = await world.ep._reuse_finished_duplicate(
+        world.state, _match({**_twin(name, f"locale/en/{name}"), "mimeType": mime}))
+
+    assert decision.skip_indexing is False
+    world.ep._vrid_has_points_in.assert_awaited_once()
+    world.ep._attach_to_finished_twin.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_twin_with_points_is_attached_with_the_check_after_the_membership_sync() -> None:
+    world = _world("notes.txt", "docs/copy/notes.txt")
+    world.ep._vrid_has_points_in = AsyncMock(return_value=True)
+
+    decision = await world.ep._reuse_finished_duplicate(world.state, _match(_twin("notes.txt", "docs/notes.txt")))
+
+    assert decision.skip_indexing is True
+    assert world.ep._vrid_has_points_in.await_count == 2  # before the attach, and after the membership sync

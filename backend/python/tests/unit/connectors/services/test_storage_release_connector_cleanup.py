@@ -160,37 +160,57 @@ class TestReleaseRetiresThePermissionEpoch:
 
 class TestConnectorFinisherForgetsTheReplaySets:
     @pytest.mark.asyncio
-    async def test_the_records_are_listed_before_the_graph_delete_and_their_stored_results_purged_after(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_the_records_are_listed_before_the_graph_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:
         order: list[str] = []
         _, graph, kafka = finisher_with(monkeypatch, {"success": True, "virtual_record_ids": []})
         delete = graph.delete_connector_instance
         graph.delete_connector_instance = AsyncMock(side_effect=lambda **k: order.append("graph") or delete.return_value)
-        config = MagicMock()
+        config = AsyncMock()
 
-        async def listed(g: object, c: object, *_a: object) -> list[str]:
+        async def listed(g: object, c: object, *_a: object, **_k: object) -> list[str]:
             assert (g, c) == (graph, config)
             order.append("listed")
             return ["r1"]
 
         monkeypatch.setattr(storage_release, "connector_record_ids", listed)
-        purge = AsyncMock()
-        monkeypatch.setattr(storage_release, "purge_paid_results", purge)
 
         assert await storage_release._connector_finisher(MagicMock(), graph, kafka, None, config)(ORG, KB) == {"success": True}
 
         assert order == ["listed", "graph"]
-        purge.assert_awaited_once_with(config, ANY, ORG, ["r1"])
 
-
+class TestConnectorFinisherRedactsTheConversations:
+    @pytest.mark.parametrize("result", [{"success": True, "virtual_record_ids": []}, {"success": False, "partial": True, "error": "x"}])
     @pytest.mark.asyncio
-    async def test_a_finish_that_stops_part_way_purges_the_results_of_what_it_did_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _, graph, kafka = finisher_with(monkeypatch, {"success": False, "partial": True, "error": "x"})
-        graph.get_document = AsyncMock(return_value={"_key": KB})
-        config = MagicMock()
+    async def test_the_listed_records_are_recorded_before_the_graph_delete_and_settled_after(self, monkeypatch: pytest.MonkeyPatch, result: dict) -> None:
+        order: list[str] = []
+        _, graph, kafka = finisher_with(monkeypatch, result)
+        graph.get_document = AsyncMock(return_value=DELETING_CONNECTOR)
+        delete = graph.delete_connector_instance
+        graph.delete_connector_instance = AsyncMock(side_effect=lambda **k: order.append("graph") or delete.return_value)
         monkeypatch.setattr(storage_release, "connector_record_ids", AsyncMock(return_value=["r1", "r2"]))
-        of_gone = AsyncMock()
-        monkeypatch.setattr(storage_release, "purge_paid_results_of_gone", of_gone)
+        record = AsyncMock(side_effect=lambda *_a, **k: order.append("record") or ["k1"])
+        settle = AsyncMock(side_effect=lambda *_a, **_k: order.append("settle"))
+        monkeypatch.setattr(storage_release, "record_redaction_intent", record)
+        monkeypatch.setattr(storage_release, "settle_after_delete", settle)
 
-        assert await storage_release._connector_finisher(MagicMock(), graph, kafka, None, config)(ORG, KB) == {"success": False}
+        await storage_release._connector_finisher(MagicMock(), graph, kafka, None, AsyncMock())(ORG, KB)
 
-        of_gone.assert_awaited_once_with(graph, config, ANY, ORG, ["r1", "r2"])
+        assert order == ["record", "graph", "settle"]
+        assert record.await_args.kwargs["record_ids"] == ["r1", "r2"]
+
+
+class TestTheFinisherRemovesThePushedFiles:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("removed", [True, False])
+    async def test_a_local_repositorys_files_go_before_its_graph_rows(self, monkeypatch: pytest.MonkeyPatch, removed: bool) -> None:
+        _, graph, kafka = finisher_with(monkeypatch, {"success": True, "virtual_record_ids": []})
+        graph.get_document = AsyncMock(return_value={**DELETING_CONNECTOR, "type": "Local Repository", "createdBy": "u1"})
+        monkeypatch.setattr(storage_release, "connector_record_ids", AsyncMock(return_value=[]))
+        remove = AsyncMock(return_value=removed)
+        monkeypatch.setattr("app.connectors.sources.local_repo.cleanup.remove_mirror", remove)
+        config = AsyncMock()
+
+        assert await storage_release._connector_finisher(MagicMock(), graph, kafka, None, config)(ORG, KB) == {"success": removed}
+
+        remove.assert_awaited_once_with(config, ANY, ORG, "u1", KB)
+        assert graph.delete_connector_instance.await_count == int(removed)

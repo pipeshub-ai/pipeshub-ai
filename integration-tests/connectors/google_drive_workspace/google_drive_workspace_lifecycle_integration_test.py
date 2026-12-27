@@ -3,7 +3,7 @@
 """Google Drive Workspace — item lifecycle against a real tenant.
 
 Covers the GD_Testing cases the folder-filter and entity suites do not: trash and
-restore (with the vector store checked, not just the graph), permanent folder
+restore (asked of search as the file's owner, not just of the graph), permanent folder
 delete, folder rename, same-named siblings, sharing with someone outside the
 Workspace (and that person signing up), and a Google Doc too large for files.export.
 
@@ -47,6 +47,7 @@ from connectors.google_drive_workspace.drive_workspace_test_utils import (  # no
     share_drive_item_with_user,
     sync_until,
     trash_drive_item,
+    trash_lifecycle_file,
     upload_drive_file_resumable,
 )
 from helper.clients.users_client import UsersClient  # noqa: E402
@@ -107,7 +108,7 @@ class TestDriveWorkspaceLifecycle:
         graph_provider: GraphProviderProtocol,
         vector_store: VectorStoreProbe,
     ) -> None:
-        """TC-DRV-LC-001 (GD N19): trashing a file deletes its record and its vectors."""
+        """TC-DRV-LC-001 (GD N19): trashing a file takes it from its owner: not found, not opened."""
         state = drive_workspace_lifecycle_connector
         connector_id = state["connector_id"]
         file_id = state["trash_file_id"]
@@ -117,17 +118,9 @@ class TestDriveWorkspaceLifecycle:
             timeout=_INDEXING_WAIT_SEC, pipeshub_client=pipeshub_client,
             description="trash-me.txt indexed before trash",
         )
-        assert record.virtual_record_id, "indexed record has no virtualRecordId"
-        await vector_store.assert_embeddings_present(record.virtual_record_id)
-
-        await trash_drive_item(drive_workspace_datasource, file_id)
-        await sync_until(
-            pipeshub_client, graph_provider, connector_id,
-            record_absent(graph_provider, connector_id, file_id),
-            description=f"trash-me.txt ({file_id}) removed after trash",
+        await trash_lifecycle_file(
+            drive_workspace_datasource, pipeshub_client, graph_provider, vector_store, state, record,
         )
-        await vector_store.assert_embeddings_gone(record.virtual_record_id)
-        state["trash_virtual_record_id"] = record.virtual_record_id
 
     @pytest.mark.order(2)
     async def test_tc_drv_lc_002_restore_resyncs_record(

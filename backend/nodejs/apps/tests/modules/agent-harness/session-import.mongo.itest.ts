@@ -42,6 +42,7 @@ import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
 import { testCipher } from './support/data-protection';
 import { createHash } from 'crypto';
+import { asRequestUser } from '../../helpers/request-org-context';
 
 const V2 = { ...HARNESS_ENABLED, harnessMajor: 2 as const };
 
@@ -191,6 +192,37 @@ describe('P1b T3 session import and rollback on a MongoDB replica set', function
       expect(label?.data).to.deep.equal({ transcriptDigest: digest, label: { complete: false, sources: [] } });
     });
 
+    it('the import names the records its unlabelled answers used, and stays unknown', async () => {
+      const h = harness();
+      const sessionId = await legacySession(h, [['What is the leave policy?', 'Twenty-five days.']]);
+      h.setSenderHistory(async () => ({ given: { recordIds: ['rec-a'], readCut: true, complete: true } }));
+      await h.admit({ sessionId, ...text('Make a file of that') });
+      const label = (await h.backend.journal.readStream(h.tenant.orgId, sessionId, 0, 100)).find(
+        (e) => e.type === 'x.pipeshub.history.labelled',
+      );
+      expect(label?.data?.['label']).to.deep.equal({ complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] });
+    });
+
+    it('a chat imported before its sources were named: the next turn of the same person names them, once', async () => {
+      const h = harness();
+      const sessionId = await legacySession(h, [['What is the leave policy?', 'Twenty-five days.']]);
+      const first = await h.admit({ sessionId, ...text('And sick leave?') });
+      await answer(h, first.run, 'Ten days.');
+      h.setSenderHistory(async () => ({ given: { recordIds: ['rec-a'], readCut: true, complete: true } }));
+      const request = { sessionId, idempotencyKey: 'report-1', ...text('Make a file of that') };
+      const next = await h.admit(request);
+      expect((await h.admit(request)).created).to.equal(false);
+
+      const labels = (await h.backend.journal.readStream(h.tenant.orgId, sessionId, 0, 100)).filter(
+        (e) => e.type === 'x.pipeshub.history.labelled',
+      );
+      expect(labels.map((e) => [e.runId, e.data?.['label']])).to.deep.equal([
+        [first.run.runId, { complete: false, sources: [] }],
+        [next.run.runId, { complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] }],
+      ]);
+      expect(await imports(h, sessionId)).to.have.length(1);
+    });
+
     it('UX2 VC-5: an import whose answers a durable run wrote carries their labels, read from Mongo', async () => {
       const h = harness();
       const sessionId = await legacySession(h, [['What is the leave policy?', 'Twenty-five days.']]);
@@ -323,11 +355,12 @@ describe('P1b T3 session import and rollback on a MongoDB replica set', function
       const first = await h.admit({ sessionId, ...text('q3') });
       await answer(h, first.run, 'a3');
       const a2 = await ChatSessionMessage.findOne({ sessionId, seq: 4 }).lean();
-      await updateMessageById(String(a2!._id), a2!.orgId, {
+      // As the legacy regenerate route writes it: in the chat's org.
+      await asRequestUser({ orgId: String(a2!.orgId) }, () => updateMessageById(String(a2!._id), a2!.orgId, {
         messageType: 'bot_response',
         content: 'a2, regenerated',
         citations: [],
-      } as unknown as IMessage);
+      } as unknown as IMessage));
 
       const expected = await legacyHistory(sessionId);
       const second = await h.admit({ sessionId, ...text('q4') });

@@ -32,7 +32,7 @@ describe('DeepSeek Harness engine name (WP-105)', () => {
     expect(RELEASE_ENGINES[0]?.kind).not.toBe('acp-dsh');
   });
 
-  it('there are ten supported locales', () => {
-    expect(SUPPORTED_LNG_KEYS).toHaveLength(10);
+  it('there are eleven supported locales', () => {
+    expect(SUPPORTED_LNG_KEYS).toHaveLength(11);
   });
 });

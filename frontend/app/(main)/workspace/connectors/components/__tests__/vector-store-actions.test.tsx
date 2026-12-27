@@ -22,6 +22,7 @@ vi.mock('@/lib/store/toast-store', () => ({
 // i18n in tests: return the English fallback, interpolating {{token}} so the
 // typed-confirmation prompt still names the literal the user must enter.
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({
     t: (_key: string, fallback?: string, opts?: Record<string, string>) => {
       if (!fallback) return _key;
@@ -136,5 +137,18 @@ describe('VectorStoreActions', () => {
     await waitFor(() => expect(cleanupVectorStore).toHaveBeenCalledTimes(1));
     expect(confirmButton(/delete embeddings/i)).toBeTruthy();
     expect(addToast).not.toHaveBeenCalled();
+  });
+});
+
+describe('VectorStoreActions when setup is missing', () => {
+  afterEach(cleanup);
+
+  it('closes the dialog, which would block the setup card', async () => {
+    reindexVectorStore.mockRejectedValueOnce({ code: 'SETUP_REQUIRED', details: { missing: ['embedding'] } });
+    renderActions();
+    openDialog(/reindex$/i);
+    typeConfirmation('REINDEX');
+    fireEvent.click(screen.getByRole('button', { name: /start reindex/i }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /start reindex/i })).toBeNull());
   });
 });

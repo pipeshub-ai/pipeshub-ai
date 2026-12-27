@@ -30,7 +30,7 @@ const PROPER = new Set(['PipesHub', 'PDF', 'Word']);
 describe('search narrowing copy', () => {
   it('every locale has every key, with plural forms for each locale', () => {
     expect(EN.size).toBeGreaterThan(30);
-    expect(Object.keys(all)).toHaveLength(10);
+    expect(Object.keys(all)).toHaveLength(11);
     for (const [lang, tree] of Object.entries(all)) {
       const have = leaves((tree.search as Tree) ?? {}, 'search');
       for (const key of singular) expect(have.has(key), `${lang} ${key}`).toBe(true);

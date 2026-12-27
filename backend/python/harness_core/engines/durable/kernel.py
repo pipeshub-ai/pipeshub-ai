@@ -185,7 +185,11 @@ from harness_core.journal.bounds import (
     bounded_child_document,
     bounded_text,
 )
-from harness_core.journal.children import child_result_document, child_workspace
+from harness_core.journal.children import (
+    child_result_document,
+    pins_history,
+    workspace_of_run,
+)
 from harness_core.journal.commit_parts import pack
 from harness_core.journal.ports import SealingContentStore
 from harness_core.journal.rejected import COMMIT_REJECTED, sealed_completion
@@ -235,12 +239,17 @@ from harness_core.kernel.durable.capability import (
     STORE_WAIT,
     TOOL_WITHDRAWN,
     capability_changes,
+    capability_schedule,
     capability_waits,
     recheck_delay,
     returned,
     withdrawn_servers,
 )
-from harness_core.kernel.durable.driver import MAX_ATTEMPTS, Disposition
+from harness_core.kernel.durable.driver import (
+    MAX_ATTEMPTS,
+    Disposition,
+    attempts_exhausted,
+)
 from harness_core.kernel.durable.lease import (
     JournalGone,
     Lease,
@@ -256,11 +265,13 @@ from harness_core.logs import HarnessLog
 from harness_core.sandbox.errors import (
     SandboxOutOfMemory,
     SandboxRefusal,
+    SandboxReleaseIncomplete,
 )
+from harness_core.security.labels import named_records
 from harness_core.telemetry import genai
 from harness_core.telemetry.memory import NOOP_TRACER
 from harness_core.telemetry.ports import RunRef
-from harness_core.workspace.forks import session_scope, session_workspace_id
+from harness_core.workspace.forks import session_scope
 from harness_core.workspace.sync.storage_classes import (
     STORAGE_RECORD_PATH,
     Reference,
@@ -316,6 +327,8 @@ EXECUTOR_ENGINE: Final = "executor_engine"
 ENGINE_INPUTS: Final = "engine_inputs"
 # WP-70: a normal turn end that still owes the requested file, as the wrap-up words it.
 UNFINISHED_END = cast("CutShort", UNFINISHED)
+# KEEP-ANSWER: a last text this long is an answer, not "done" or "waiting" (the placeholder file bound, reused).
+_ENGINE_ANSWER_MIN_BYTES: Final = PLACEHOLDER_MAX_BYTES
 ENGINE_PROFILE_MISSING = "engine_profile_missing"
 ENGINE_PROFILE_MISMATCH = "engine_profile_mismatch"
 ENGINE_FAILED = "engine_failed"
@@ -843,7 +856,7 @@ class _EngineAttemptRun:
             await self.sync()
             if self.state.terminal:
                 return Disposition(_terminal(self.state.status), self.state.outcome)
-            if self.claim.attempt > self.k.max_attempts:
+            if attempts_exhausted(self.claim.attempt - 1, self.k.max_attempts):
                 self.log.warning(
                     "engine.kernel.quarantine", reason="crash_loop", attempt=self.claim.attempt,
                     maxAttempts=self.k.max_attempts,
@@ -858,7 +871,13 @@ class _EngineAttemptRun:
             if isinstance(profile, str):
                 self.log.warning("engine.kernel.refused", reasonCode=profile)
                 return await self.terminate(Fail(profile), "failed")
-            await self._reap({"orgId": self.claim.org_id, "runId": self.claim.run_id})
+            try:
+                await self._reap({"orgId": self.claim.org_id, "runId": self.claim.run_id}, unsaved_waits=True)
+            except SandboxReleaseIncomplete:
+                # A sandbox the broker will not adopt still holds the run's only copy of its changes: no new sandbox
+                # starts over those folders until they are copied out.
+                if not self.state.cancel_requested:
+                    return await self._sandbox_wait()
             if self.state.cancel_requested:
                 return await self.terminate(Cancelled(), "cancelled")
             runtime = await self._assemble(profile)
@@ -868,11 +887,7 @@ class _EngineAttemptRun:
                     return withdrawn
                 return await self._loop(runtime, profile)
             finally:
-                if runtime.close is not None:
-                    try:
-                        await asyncio.shield(runtime.close())
-                    except Exception as exc:
-                        self.log.error("engine.kernel.close_failed", exc=exc, errorType=type(exc).__name__)
+                await self._close(runtime)
         except _Halt as halt:
             return halt.disposition
         except JournalGone:
@@ -935,29 +950,42 @@ class _EngineAttemptRun:
             raise _Halt(await self.terminate(Fail(code, str(refused)[:500]), "failed")) from None
         except CapabilityLost as lost:
             raise _Halt(await self._capability_lost(lost)) from None
-        self.content.inner = runtime.content
-        if isinstance(attempt.hold, _PresentingHold) and isinstance(runtime.tools, PinsToolList):
-            attempt.hold.served = runtime.tools
-        session: list[JournalEvent] | None = None
-        if runtime.ledger is not None or runtime.tool_pin is not None:
-            session = await self.leased(lambda: self.k.journal.read(self.claim.stream_id, after_seq=0), "journal.read")
-        if runtime.ledger is not None and session is not None:
-            # The session's whole stream: what earlier runs read may already be in the workspace.
-            runtime.ledger.apply(session)
-            self.ledger = runtime.ledger
-            self._level_events = runtime.level_events
-            await self._record_level()
-        if runtime.tool_pin is not None and session is not None and isinstance(runtime.tools, PinsToolList):
-            runtime.tool_pin.apply(session)
-            pinned = await runtime.tool_pin.pin(runtime.tools, self.content.put, self.content.get)
-            if pinned:
-                _ = await self.commit("tools", list(pinned))
-        if runtime.presenter is not None:
-            # The host's presentation for this attempt (it reads the attempt's stores for diffs).
-            self.sink.presenter = runtime.presenter
-        if runtime.workspaces is not None:
-            self.sink.parent_files = parent_reader(runtime.workspaces, self.claim.org_id, self.log)
+        # A runtime built but never returned is one the caller cannot close: a failure from here (the journal read,
+        # the level record, the tool pin's commit) closes it, its closers and usage scope included, then propagates.
+        try:
+            self.content.inner = runtime.content
+            if isinstance(attempt.hold, _PresentingHold) and isinstance(runtime.tools, PinsToolList):
+                attempt.hold.served = runtime.tools
+            session: list[JournalEvent] | None = None
+            if runtime.ledger is not None or runtime.tool_pin is not None:
+                session = await self.leased(lambda: self.k.journal.read(self.claim.stream_id, after_seq=0), "journal.read")
+            if runtime.ledger is not None and session is not None:
+                # The session's whole stream: what earlier runs read may already be in the workspace.
+                runtime.ledger.apply(session)
+                self.ledger = runtime.ledger
+                self._level_events = runtime.level_events
+                await self._record_level()
+            if runtime.tool_pin is not None and session is not None and isinstance(runtime.tools, PinsToolList):
+                runtime.tool_pin.apply(session)
+                pinned = await runtime.tool_pin.pin(runtime.tools, self.content.put, self.content.get)
+                if pinned:
+                    _ = await self.commit("tools", list(pinned))
+            if runtime.presenter is not None:
+                # The host's presentation for this attempt (it reads the attempt's stores for diffs).
+                self.sink.presenter = runtime.presenter
+            if runtime.workspaces is not None:
+                self.sink.parent_files = parent_reader(runtime.workspaces, self.claim.org_id, self.log)
+        except BaseException:
+            await self._close(runtime)
+            raise
         return runtime
+
+    async def _close(self, runtime: AssembledEngineRun) -> None:
+        if runtime.close is not None:
+            try:
+                await asyncio.shield(runtime.close())
+            except Exception as exc:
+                self.log.error("engine.kernel.close_failed", exc=exc, errorType=type(exc).__name__)
 
     def attempt(self, profile: EngineProfile) -> EngineAttempt:
         """The kernel's half of this attempt, bound to its fenced commit and the run's interactions."""
@@ -1118,7 +1146,6 @@ class _EngineAttemptRun:
             runtime.tools, self._before_call, self.sink.tool_result, self._calls, asked=self.sink.question,
             egress_flow=runtime.egress_flow,
         )
-        pinned_fork = child_workspace(self.claim.spec)
         # A run moved to its successor (D6) runs the successor's image: the old image and contract pins name another.
         pinned_image = image_pins(self.claim.spec) if self.resumed_from is None else ImagePins()
         deliverable = await self._deliverable(runtime)
@@ -1146,7 +1173,7 @@ class _EngineAttemptRun:
             restore=restore,
             resume_summary=resume_summary(self.state),
             labels=runtime.labels,
-            workspace=pinned_fork.workspace_id if pinned_fork is not None else None,
+            workspace=self._workspace_id(),
             inputs=self._inputs_to_seed(step),
             ledger=runtime.ledger,
             snapshot=self._restorable(runtime, carried_from, carried_snapshot),
@@ -1311,10 +1338,14 @@ class _EngineAttemptRun:
     def _restore(self, profile: EngineProfile) -> tuple[EngineStateBlob | None, str | None, ObjectRef | None]:
         """The run's last checkpoint; before its first completed turn, the state carried from the session (its own
         stream's runs, else what admission pinned for a ``code_task`` child), the run it came from and its
-        snapshot."""
+        snapshot. Nothing is carried to a run whose spec pins its earlier turns: an engine that ran before holds the
+        ones left out, in its state and in its sandbox."""
         if self.state.checkpoint is not None:
             return self.state.checkpoint, None, None
         if any(turn.completed for turn in self.state.turns):
+            return None, None, None
+        if pins_history(self.claim.spec):
+            self.log.info("engine.kernel.state_not_carried", reasonCode="history_pinned")
             return None, None, None
         kind = profile.engine.kind
         carried = self.session_runs.carried(self.claim.run_id, principal=self.claim.spec.principal_ref, engine_kind=kind)
@@ -1744,9 +1775,13 @@ class _EngineAttemptRun:
         file = await self._handoff(
             runtime, ledger, UNFINISHED, answered or "", calls, deliverable, wrote_outputs=False, synthesized=True
         )
-        settled = settle(ledger, file=file if answered else None, owed=owed, kept=_kept(ledger))
-        framed = PRESENTER.frame(settled, body=answered or "")
-        return framed.text, spent, _Settled(settled, ledger, file is not None, framed)
+        # ADR-RUN-03 D6 (KEEP-ANSWER): without a wrap-up answer, the engine's own last text is the answer when it is
+        # long enough to be one, followed by the note that the file is not written; a short remark ("done") is not.
+        whole = final_text.strip() if len(final_text.strip().encode()) >= _ENGINE_ANSWER_MIN_BYTES else ""
+        body = answered or whole
+        settled = settle(ledger, file=file if answered else None, owed=owed, kept=_kept(ledger), answered=bool(body))
+        framed = PRESENTER.frame(settled, body=body)
+        return framed.text, spent, _Settled(settled, ledger, file is not None or bool(framed.prose), framed)
 
     async def _deliverable(self, runtime: AssembledEngineRun) -> Deliverable:
         """What the run owes, read once per attempt (ADR-RUN-01 D1): the deliverable admission pinned (a run admitted
@@ -1875,7 +1910,10 @@ class _EngineAttemptRun:
                 reason=reason,
                 calls=calls,
                 wrote_outputs=wrote_outputs,
-                derivation=Derivation(task_id=self.claim.run_id, source_records=None),
+                derivation=Derivation(
+                    task_id=self.claim.run_id, source_records=None,
+                    named_records=named_records(self.ledger, self.claim.run_id),
+                ),
                 deliverable=deliverable,
                 banner=PRESENTER.banner(reason, synthesized=synthesized),
             )
@@ -1996,9 +2034,8 @@ class _EngineAttemptRun:
             return None
 
     def _workspace_id(self) -> str:
-        """The workspace the controller writes: the child's pinned fork, else the session's."""
-        fork = child_workspace(self.claim.spec)
-        return fork.workspace_id if fork is not None else session_workspace_id(self.claim.session_id)
+        """The workspace the controller writes: the child's pinned fork, else its principal's own in the session."""
+        return workspace_of_run(self.claim.spec, self.claim.session_id)
 
     async def _earlier_handoff(self, runtime: AssembledEngineRun) -> tuple[WorkspaceManifest, dict[str, JsonValue]] | None:
         """The handoff an earlier cut-short run left in this run's workspace, with the head it was read from."""
@@ -2339,7 +2376,7 @@ class _EngineAttemptRun:
         server no longer offers as approved never reaches here: the build withholds it (WP-79 D2)."""
         fields = {"reason": "pinned_capability_unavailable", "missing": list(lost.missing), "changed": list(lost.changed)}
         waited = await self.leased(lambda: capability_waits(self.k.journal, self.claim), "journal.read")
-        delay = recheck_delay(waited)
+        delay = recheck_delay(waited, capability_schedule([*lost.missing, *lost.changed]))
         if delay is not None:
             self.log.info("engine.kernel.capability_wait", recheck=waited + 1, delayS=delay, **fields)
             not_before = db_timestamp(self.store_time.now() + timedelta(seconds=delay))
@@ -2399,6 +2436,12 @@ class _EngineAttemptRun:
     async def _commit_rejected(self, refused: CommitRejected) -> Disposition:
         """A commit the journal refuses for good: the run fails once, with nothing more journaled than its end.
         Released, the next attempt would run the engine's whole turn again to be refused the same way."""
+        # A Stop that reached Node just before the commit explains the refusal: a run being cancelled only ends.
+        with contextlib.suppress(Exception):
+            await self.sync()
+            if self.state.cancel_requested:
+                self.log.info("engine.kernel.cancelled", during="commit")
+                return await self.terminate(Cancelled(), "cancelled")
         self.log.error("engine.kernel.commit_rejected", refusal=type(refused).__name__, reason=str(refused)[:200])
         try:
             return await self.terminate(Fail(COMMIT_REJECTED, str(refused)[:500] or None), "failed")
@@ -2416,12 +2459,17 @@ class _EngineAttemptRun:
         self.log.info("engine.kernel.release", reason=reason)
         return Disposition("released", reason)
 
-    async def _reap(self, labels: Mapping[str, str]) -> None:
+    async def _reap(self, labels: Mapping[str, str], *, unsaved_waits: bool = False) -> None:
         broker = self.k.broker
         if broker is None:
             return
         try:
             reaped = await broker.reap(labels=labels, older_than_s=0)
+        except SandboxReleaseIncomplete as exc:
+            if unsaved_waits:
+                raise
+            self.log.warning("engine.kernel.reap_failed", errorType=type(exc).__name__)
+            return
         except Exception as exc:
             self.log.warning("engine.kernel.reap_failed", errorType=type(exc).__name__)
             return

@@ -46,7 +46,7 @@ class TestTransportBackends:
         await cp.start()
         assert cp.transport_registry.has("openai")
 
-    async def test_ollama_transport_uses_default_base_url_when_unset(self) -> None:
+    async def test_ollama_transport_uses_default_base_url_mode(self) -> None:
         cp = ControlPlane(_minimal_cfg(transport="ollama", base_url=None))
         await cp.start()
         assert cp.transport_registry.has("ollama")

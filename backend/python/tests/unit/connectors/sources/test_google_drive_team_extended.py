@@ -19,6 +19,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
 
 
 # ---------------------------------------------------------------------------
@@ -118,6 +119,7 @@ def connector():
         dep.on_updated_record_permissions = AsyncMock()
         dep.add_permission_to_record = AsyncMock()
         dep.get_record_by_external_id = AsyncMock(return_value=None)
+        dep.inheritance_when_unreadable = AsyncMock(return_value=False)
 
         ds_provider = _make_mock_data_store_provider()
         config_service = AsyncMock()
@@ -135,6 +137,7 @@ def connector():
             scope="personal",
             created_by="test-user-id",
         )
+        stub_source_accounts(conn)
         conn.sync_filters = FilterCollection()
         conn.indexing_filters = FilterCollection()
         conn.admin_client = MagicMock()

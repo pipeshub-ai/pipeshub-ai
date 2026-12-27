@@ -53,8 +53,8 @@ async function s3Target(bucket: string): Promise<Target> {
   // The adapter reads these instead of a global SDK config, so every client
   // in this process talks to MinIO rather than AWS.
   const endpoint = requireEnv('STORAGE_IT_S3_ENDPOINT');
-  process.env.AWS_ENDPOINT_URL_S3 = endpoint;
-  process.env.AWS_S3_FORCE_PATH_STYLE = 'true';
+  process.env.PIPESHUB_STORAGE_S3_ENDPOINT = endpoint;
+  process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE = 'true';
   const accessKeyId = requireEnv('STORAGE_IT_S3_ACCESS_KEY');
   const secretAccessKey = requireEnv('STORAGE_IT_S3_SECRET_KEY');
   const client = new S3Client({
@@ -221,6 +221,35 @@ describe('Storage adapters against a real storage server', function () {
     const fetched = await fetchBytes(res.data as string);
     expect(fetched.status).to.equal(200);
     expect(fetched.body.equals(body)).to.equal(true);
+  });
+
+  it('cuts a link asked for 7 days to one hour, and the server still opens it', async () => {
+    const body = randomBytes(4096);
+    const url = await upload('capped.bin', body);
+
+    const res = await target.adapter.getSignedUrl(documentFor(target, url), undefined, undefined, 7 * 24 * 3600);
+
+    const link = new URL(res.data as string);
+    const seconds =
+      target.backend === 's3'
+        ? Number(link.searchParams.get('X-Amz-Expires'))
+        : (Date.parse(link.searchParams.get('se') as string) - Date.now()) / 1000;
+    expect(seconds).to.be.within(3500, 3600);
+    expect((await fetchBytes(link.toString())).body.equals(body)).to.equal(true);
+  });
+
+  // The server checks the expiry when a request starts, which is why a transfer longer than the hour still finishes.
+  it('finishes a download that started before the link expired, and refuses a new one after', async () => {
+    const body = randomBytes(32 * 1024 * 1024);
+    const url = await upload('slow.bin', body);
+    const res = await target.adapter.getSignedUrl(documentFor(target, url), undefined, undefined, 3);
+
+    const started = await fetch(res.data as string);
+    expect(started.status).to.equal(200);
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+
+    expect(Buffer.from(await started.arrayBuffer()).equals(body)).to.equal(true);
+    expect((await fetch(res.data as string)).status).to.equal(403);
   });
 
   it('names the download after the file, including non-English names', async () => {

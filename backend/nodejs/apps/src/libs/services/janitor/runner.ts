@@ -1,13 +1,18 @@
 import { randomUUID } from 'crypto';
 import type { Logger } from '../logger.service';
-import { spawnDetached, system } from '../../context/orgContext';
+import { spawnDetached, system, systemTick } from '../../context/orgContext';
 import {
   envSeconds,
   ResolvedRetention,
   taskSwitches,
   upperSnake,
 } from '../../janitor/data-retention';
-import { janitorMetrics } from '../telemetry/telemetry-impl';
+import {
+  ConfigStoreUnavailable,
+  SecretUnavailable,
+} from '../../errors/encryption.errors';
+import { emitPlatformEvent } from '../../platform-events';
+import { classifyError, levelFor } from '../../utils/error-class';
 import { JanitorLease, LeaseFactory, nullLease } from './lease';
 import { readRetention } from './settings';
 import { AttemptLedger, TaskState, loadState, saveState } from './state';
@@ -82,16 +87,54 @@ function isDue(state: TaskState, intervalMs: number, now: number): boolean {
   return state.lastRunAt === null || now - state.lastRunAt >= intervalMs;
 }
 
-/** Rejects when `work` has not settled in `ms`; the work itself is not cancelled. */
-function withinMs<T>(work: Promise<T>, ms: number): Promise<T> {
+/** The level and fields of a failure the janitor retries: an outage is a warning on each try, our own fault an error. */
+function describeFailure(error: unknown): {
+  level: ReturnType<typeof levelFor>;
+  fields: { error: string; error_class: string; reason?: string };
+} {
+  // A stored value we cannot decrypt is a 503 to a request, but no retry fixes it: our configuration, not an outage.
+  const errorClass =
+    error instanceof SecretUnavailable ? 'misconfigured' : classifyError(error);
+  const reason: unknown =
+    error instanceof ConfigStoreUnavailable ||
+    error instanceof SecretUnavailable
+      ? error.metadata?.reason
+      : undefined;
+  return {
+    level: levelFor(errorClass),
+    fields: {
+      error: error instanceof Error ? error.message : String(error),
+      error_class: errorClass,
+      ...(typeof reason === 'string' && { reason }),
+    },
+  };
+}
+
+/**
+ * Rejects when `work` has not settled in `ms`, and aborts `signal` then. The work is not cancelled: once the tick
+ * gives up, the lease is released and another replica may take the task, so a task with side effects checks
+ * `ctx.signal` before each one.
+ */
+function withinMs<T>(
+  work: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+): Promise<T> {
+  const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error(`batch took longer than ${String(ms)} ms`));
+      const error = new Error(`batch took longer than ${String(ms)} ms`);
+      // Settled first: work that an abort listener resolves would otherwise win the race and count as finished.
+      reject(error);
+      controller.abort(error);
     }, ms);
     timer.unref();
   });
-  return Promise.race([work, timeout]).finally(() => {
+  // A synchronous throw from `work` becomes a rejection here, so the timer below is still cleared.
+  const running = new Promise<T>((resolve) => {
+    resolve(work(controller.signal));
+  });
+  return Promise.race([running, timeout]).finally(() => {
     clearTimeout(timer);
   });
 }
@@ -160,17 +203,20 @@ export class JanitorRunner {
     if (this.stopped) return;
     // the timer outlives the caller's context: a tick must not carry whichever org was bound when it was created
     this.timer = spawnDetached(() =>
-      setTimeout(() => {
-        this.loop = this.runAll().finally(() => {
-          this.loop = null;
-          const tick = envSeconds('JANITOR_TICK_SECONDS');
-          this.schedule(
-            tick !== null && tick > 0
-              ? tick * 1000
-              : (this.opts.tickMs ?? DEFAULT_TICK_MS),
-          );
-        });
-      }, ms),
+      setTimeout(
+        systemTick(() => {
+          this.loop = this.runAll().finally(() => {
+            this.loop = null;
+            const tick = envSeconds('JANITOR_TICK_SECONDS');
+            this.schedule(
+              tick !== null && tick > 0
+                ? tick * 1000
+                : (this.opts.tickMs ?? DEFAULT_TICK_MS),
+            );
+          });
+        }, 'janitor'),
+        ms,
+      ),
     );
     this.timer.unref();
   }
@@ -195,11 +241,15 @@ export class JanitorRunner {
       try {
         await this.tick(task);
       } catch (error) {
-        this.opts.logger.error('Janitor tick failed', {
+        const { level, fields } = describeFailure(error);
+        this.opts.logger[level]('Janitor tick failed', {
           task: task.name,
-          error: error instanceof Error ? error.message : String(error),
+          ...fields,
         });
-        janitorMetrics.run(task.name, Outcome.FAILED);
+        emitPlatformEvent('janitor.task.ran', {
+          task: task.name,
+          outcome: Outcome.FAILED,
+        });
       }
     }
   }
@@ -222,7 +272,10 @@ export class JanitorRunner {
     const lease = this.leaseFor(task);
     if (!(await lease.tryAcquire())) {
       this.opts.logger.debug('Janitor task: not leader', { task: task.name });
-      janitorMetrics.run(task.name, Outcome.NOT_LEADER);
+      emitPlatformEvent('janitor.task.ran', {
+        task: task.name,
+        outcome: Outcome.NOT_LEADER,
+      });
       return Outcome.NOT_LEADER;
     }
     let outcome: Outcome;
@@ -233,7 +286,10 @@ export class JanitorRunner {
     } finally {
       if (task.leased) await lease.release();
     }
-    janitorMetrics.run(task.name, outcome);
+    emitPlatformEvent('janitor.task.ran', {
+      task: task.name,
+      outcome: outcome,
+    });
     return outcome;
   }
 
@@ -253,17 +309,17 @@ export class JanitorRunner {
       settings = await (this.opts.readSettings ?? readRetention)(settingsStore);
     } catch (error) {
       // Before setup there are no settings and nothing to clean: logged at debug, so a fresh install logs no error.
-      const log =
-        error instanceof JanitorNotSetUpError
-          ? this.opts.logger.debug.bind(this.opts.logger)
-          : this.opts.logger.error.bind(this.opts.logger);
-      log(
-        'Janitor task skipped: the data retention settings could not be read',
-        {
+      const message =
+        'Janitor task skipped: the data retention settings could not be read';
+      if (error instanceof JanitorNotSetUpError) {
+        this.opts.logger.debug(message, {
           task: task.name,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      );
+          error: error.message,
+        });
+      } else {
+        const { level, fields } = describeFailure(error);
+        this.opts.logger[level](message, { task: task.name, ...fields });
+      }
       state.service = 'node';
       state.lastOutcome = Outcome.SETTINGS_UNREADABLE;
       state.nextAt = now + Math.min(intervalMs, SETTINGS_RETRY_MS);
@@ -311,23 +367,25 @@ export class JanitorRunner {
       try {
         // A batch that hangs past the lease would let a second replica run the same cursor.
         result = await withinMs(
-          task.runBatch({
-            settings,
-            task: switches,
-            cursor: { ...state.cursor },
-            attempts: ledger,
-            now: new Date(this.clock()),
-            logger: this.opts.logger,
-          }),
+          (signal) =>
+            task.runBatch({
+              settings,
+              task: switches,
+              cursor: { ...state.cursor },
+              attempts: ledger,
+              now: new Date(this.clock()),
+              logger: this.opts.logger,
+              signal,
+            }),
           maxTickMs,
         );
       } catch (error) {
         return this.failed(task, state, counts, intervalMs, error);
       }
-      janitorMetrics.batch(
-        task.name,
-        Math.max(0, this.clock() - started) / 1000,
-      );
+      emitPlatformEvent('janitor.batch.finished', {
+        task: task.name,
+        durationSeconds: Math.max(0, this.clock() - started) / 1000,
+      });
       batches += 1;
       this.apply(task, state, counts, result, switches);
       let outcome: Outcome | null = null;
@@ -368,11 +426,19 @@ export class JanitorRunner {
       counts[k] = (counts[k] ?? 0) + Math.max(0, Math.trunc(result[k] || 0));
     state.lastCounts = { ...counts };
     for (const k of ['deleted', 'skipped', 'failed'] as const)
-      janitorMetrics.items(task.name, k, result[k] || 0, switches.dryRun);
+      emitPlatformEvent('janitor.items.processed', {
+        task: task.name,
+        result: k,
+        count: result[k] || 0,
+        dryRun: switches.dryRun,
+      });
     if (result.cursor !== undefined) state.cursor = result.cursor;
     if (result.backlog !== undefined) {
       state.backlog = result.backlog;
-      janitorMetrics.backlog(task.name, result.backlog);
+      emitPlatformEvent('janitor.backlog.measured', {
+        task: task.name,
+        pending: result.backlog,
+      });
     }
     if (switches.dryRun && result.deleted > 0)
       this.opts.logger.info(
@@ -400,11 +466,15 @@ export class JanitorRunner {
       BACKOFF_BASE_MS * 2 ** state.consecutiveFailures,
     );
     state.nextAt = this.clock() + backoff;
-    this.opts.logger.error('Janitor batch failed; it resumes from its cursor', {
-      task: task.name,
-      consecutiveFailures: state.consecutiveFailures,
-      error: error instanceof Error ? error.message : String(error),
-    });
+    const { level, fields } = describeFailure(error);
+    this.opts.logger[level](
+      'Janitor batch failed; it resumes from its cursor',
+      {
+        task: task.name,
+        consecutiveFailures: state.consecutiveFailures,
+        ...fields,
+      },
+    );
     await saveState(this.opts.stateStore, task.name, state);
     return Outcome.FAILED;
   }

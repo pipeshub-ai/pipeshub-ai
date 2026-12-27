@@ -161,7 +161,7 @@ describe('deciding through a session (P2.6c NA-2..NA-5)', () => {
     const resolve = sinon.stub().resolves(receipt);
     const warn = sinon.stub();
     const service = new SessionInteractionService({
-      executions: { get: sinon.stub().resolves(run) } as never,
+      executions: { get: sinon.stub().resolves(run), notApprovableAsks: sinon.stub().resolves(new Map()) } as never,
       interactions: { resolve } as never,
       sessions: {
         findStreamAccess: sinon

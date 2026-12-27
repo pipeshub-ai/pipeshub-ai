@@ -6,6 +6,7 @@ import pytest
 from app.connectors.sources.local_repo.code_rule import (
     NO_RULES,
     decide,
+    is_code_record,
     read_linguist,
     rules_digest,
 )
@@ -66,6 +67,13 @@ def test_unsetting_the_mark_on_a_name_that_only_looks_generated_still_leaves_out
     assert decide("gen/bundle.js", lambda: MINIFIED, rules)[2] == "generated"
     assert decide("third_party/lib.js", lambda: MINIFIED, rules)[2] == "generated"
     assert decide("gen/router.js", lambda: b"export const a = 1;\n", rules)[0] is True
+    # Python is never minified: long lines there are hand-written expressions or literals, so the forced-in file is kept.
+    assert decide("gen/consts.py", lambda: b"x = " + b"1 + " * 3000 + b"1\n", rules) == (True, FileRole.SOURCE, None)
+
+
+@pytest.mark.parametrize("rel", ["gen/foo.py", "pkg/foo_pb2.py"])
+def test_a_python_look_alike_with_long_lines_and_no_header_is_admitted(rel: str) -> None:
+    assert decide(rel, lambda: b"x = " + b"1 + " * 3000 + b"1\n") == (True, FileRole.SOURCE, None)
 
 
 def test_no_gitattributes_line_brings_in_a_credential_file() -> None:
@@ -107,3 +115,8 @@ def test_an_unreadable_gitattributes_is_an_error_not_no_rules(tmp_path) -> None:
             read_linguist(tmp_path)
     finally:
         attrs.chmod(0o600)
+
+
+def test_cython_sources_become_code_records() -> None:
+    assert is_code_record("sklearn/tree/_tree.pyx", lambda: b"def f():\n    pass\n")
+    assert is_code_record("sklearn/tree/_tree.pxd", lambda: b"cdef int n\n")

@@ -152,15 +152,17 @@ async def save_project_work_periods(
     project_key: str,
     versions: list[WorkPeriod] | None,
     sprints: list[WorkPeriod],
+    indexing_off: bool = False,
 ) -> None:
-    """Save a project's versions and sprints. ``versions`` None means the read failed,
+    """Save a project's versions and sprints. ``indexing_off``: the connector's indexing
+    filter leaves the project's issues out, and so these. ``versions`` None means the read failed,
     so they stay as stored. A failure here is logged, never raised: the issue sync
     of the project has already run and must not be failed by them. A keep that
     fails marks the full sync incomplete (``keep_stored_work_periods``), so its
     unlink leaves the project's periods alone."""
     common = {
         "connector_name": connector_name, "connector_id": connector_id, "group_external_id": project_id,
-        "group_type": RecordGroupType.PROJECT,
+        "group_type": RecordGroupType.PROJECT, "indexing_off": indexing_off,
     }
     if sprints:
         try:

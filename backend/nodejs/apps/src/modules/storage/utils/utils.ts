@@ -9,6 +9,7 @@ import {
   PreconditionFailedError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { StorageValidationError } from '../../../libs/errors/storage.errors';
 import { localEtagOf, normalizeEtag } from './storage-fingerprint';
 import { Logger } from '../../../libs/services/logger.service';
 import { releaseOnClientClose } from '../../../libs/utils/release-on-close';
@@ -20,11 +21,20 @@ import {
   StorageVendor,
 } from '../types/storage.service.types';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
-import { ErrorMetadata, withCause } from '../../../libs/errors/base.error';
+import {
+  ErrorMetadata,
+  withCause,
+  withLogMessage,
+} from '../../../libs/errors/base.error';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { storageCause } from '../providers/vendor-failure';
 import { createReadStream } from 'fs';
-import { STORAGE_WRITE_FAILED_MESSAGE } from '../constants/constants';
+import {
+  STORAGE_WRITE_FAILED_MESSAGE,
+  storageEtcdPaths,
+} from '../constants/constants';
+import type { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import fs from 'fs';
 import { StorageServiceAdapter } from '../adapter/base-storage.adapter';
 import {
@@ -46,6 +56,16 @@ export const storageUnavailable = (
 ): ServiceUnavailableError =>
   withCause(new ServiceUnavailableError(message), storageCause(failure));
 
+/**
+ * A document name as an HTTP header value: printable ASCII is sent as it is, anything else (and `%`) percent-encoded,
+ * so that `decodeURIComponent` gives the name back. A header cannot carry most other characters at all.
+ */
+export const documentNameHeader = (name: string): string =>
+  // Through UTF-8 first: `encodeURIComponent` throws on half a surrogate pair.
+  Buffer.from(name, 'utf8')
+    .toString('utf8')
+    .replace(/[^\x20-\x24\x26-\x7e]+/g, (run) => encodeURIComponent(run));
+
 /** Write a file to the storage vendor, or fail with a message the uploader can act on. */
 export async function writeToStorage(
   adapter: StorageServiceAdapter,
@@ -55,6 +75,8 @@ export async function writeToStorage(
   try {
     response = await adapter.uploadDocumentToStorageService(payload);
   } catch (error) {
+    // A path the store cannot hold is the caller's to change, not an outage.
+    if (error instanceof StorageValidationError) throw error;
     throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);
   }
   if (response.statusCode !== HTTP_STATUS.OK || !response.data) {
@@ -77,6 +99,57 @@ export function encodeRFC5987(str: string): string {
     .replace(/\(/g, '%28')
     .replace(/\)/g, '%29')
     .replace(/\*/g, '%2A');
+}
+
+/** The longest name a download is saved under, extension included (UTF-16 units, as the validators count). */
+export const DOWNLOAD_NAME_MAX_LENGTH = 255;
+
+/** `name` without control characters (CR/LF), double quotes as `_` (what browsers saved them as on the stream download), trimmed. */
+function strippedName(name: string): string {
+  return (
+    name
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .replace(/"/g, '_')
+      .trim()
+  );
+}
+
+/** `text` cut to `max` UTF-16 units, never between the halves of a surrogate pair (an emoji). */
+function truncated(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const end = /[\uD800-\uDBFF]/.test(text.charAt(max - 1)) ? max - 1 : max;
+  return text.slice(0, end).trimEnd();
+}
+
+/**
+ * A record name fit to send as a download's `fileName`: stripped as `downloadBaseName` strips it and at most
+ * `DOWNLOAD_NAME_MAX_LENGTH` long. Undefined when nothing is left, so no empty name is ever sent.
+ */
+export function downloadNameToSend(name: string): string | undefined {
+  const clean = truncated(strippedName(name), DOWNLOAD_NAME_MAX_LENGTH);
+  return clean === '' ? undefined : clean;
+}
+
+/**
+ * The name a browser saves a download under, without the stored extension: every provider appends
+ * `document.extension` itself, so `report.pdf` stays `report.pdf`, not `report.pdf.pdf`. Control characters
+ * (CR/LF) are dropped, double quotes become `_`, and the base is cut so that it and the extension fit `DOWNLOAD_NAME_MAX_LENGTH`.
+ * Undefined when nothing is left.
+ */
+export function downloadBaseName(
+  name: string,
+  extension: string | undefined,
+): string | undefined {
+  const clean = strippedName(name);
+  const suffix = extension ?? '';
+  const base = truncated(
+    suffix !== '' && clean.toLowerCase().endsWith(suffix.toLowerCase())
+      ? clean.slice(0, -suffix.length)
+      : clean,
+    Math.max(1, DOWNLOAD_NAME_MAX_LENGTH - suffix.length),
+  );
+  return base === '' ? undefined : base;
 }
 
 async function getDocumentInfoFromDb(
@@ -160,6 +233,7 @@ export function isValidStorageVendor(vendor: string): vendor is StorageVendor {
   const validStorageTypes = [
     StorageVendor.S3,
     StorageVendor.AzureBlob,
+    StorageVendor.Gcs,
     StorageVendor.Local,
   ];
   return validStorageTypes.includes(vendor as StorageVendor);
@@ -276,10 +350,16 @@ export function storedCopies(document: Document): Document[] {
       ? (document as unknown as { toObject: () => Document }).toObject()
       : document;
   const locations = [
-    { s3: base.s3, azureBlob: base.azureBlob, local: base.local },
+    {
+      s3: base.s3,
+      azureBlob: base.azureBlob,
+      gcs: base.gcs,
+      local: base.local,
+    },
     ...(base.versionHistory ?? []).map((version) => ({
       s3: version.s3,
       azureBlob: version.azureBlob,
+      gcs: version.gcs,
       local: version.local,
     })),
   ];
@@ -289,6 +369,7 @@ export function storedCopies(document: Document): Document[] {
     const key =
       location.s3?.url ??
       location.azureBlob?.url ??
+      location.gcs?.url ??
       location.local?.localPath ??
       location.local?.url;
     if (key === undefined || key === '' || seen.has(key)) {
@@ -455,12 +536,24 @@ export function getBaseUrl(url: string): string | undefined {
   return baseUrl;
 }
 
+/** The storage type saved at `/services/storage`, or undefined when none is (which means local). */
+export async function savedStorageType(
+  keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
+): Promise<string | undefined> {
+  const { storageType } = parseKvObject(
+    (await keyValueStoreService.get<string>(storageEtcdPaths)) || '{}',
+  ) as { storageType?: string };
+  return storageType ?? undefined;
+}
+
 export function getStorageVendor(storageType: string): StorageVendor {
   switch (storageType) {
     case 's3':
       return StorageVendor.S3;
     case 'azureBlob':
       return StorageVendor.AzureBlob;
+    case 'gcs':
+      return StorageVendor.Gcs;
     case 'local':
       return StorageVendor.Local;
     default:
@@ -506,12 +599,37 @@ export function parseByteRange(
   return { start, end: Math.min(end, size - 1) };
 }
 
+/**
+ * Whether the folder a stored local file sits in is there. Only then does a file the open cannot find mean the file is
+ * gone: a missing folder (an unmounted or unprovisioned storage root) is storage failing, not a missing document.
+ */
+function storedFolderPresent(stored: string): boolean {
+  try {
+    let file = stored.startsWith('file://')
+      ? decodeURIComponent(stored.slice(7))
+      : stored;
+    if (file.startsWith('//')) file = file.slice(1);
+    if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(file)) {
+      file = file.slice(1);
+    }
+    const folder = file.slice(
+      0,
+      Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')),
+    );
+    return fs.statSync(folder).isDirectory();
+  } catch {
+    return false; // unknown is not "gone"
+  }
+}
+
 export function serveFileFromLocalStorage(
   document: Document,
   res: Response,
   version?: number,
   ifMatch?: string,
   rangeHeader?: string,
+  ifRange?: string,
+  fileName?: string,
 ) {
   const localFilePath =
     version !== undefined
@@ -554,14 +672,33 @@ export function serveFileFromLocalStorage(
   }
 
   // Open the file once: its identity and its bytes then come from the same descriptor.
+  // Looked at before the open too: a folder that appears between the failed open and the check after it was not
+  // there when the file was looked for, so that is no proof the file is gone.
+  const folderBefore = storedFolderPresent(localFilePath);
   let fd: number;
   try {
     fd = fs.openSync(filePath, fs.constants.O_RDONLY);
   } catch (err) {
+    // Only a path that is not there is a missing file. Any other failure (EACCES, EMFILE, EIO) is the disk
+    // failing us, a 500 like any failed vendor read: a 404 would tell the reader the document is gone.
+    const code = (err as NodeJS.ErrnoException).code;
+    // ENOTDIR (a file where a folder should be) is no missing file: its folder is not there either.
+    const missing = code === 'ENOENT';
+    if (missing && !(folderBefore && storedFolderPresent(localFilePath))) {
+      throw withLogMessage(
+        withCause(
+          new InternalServerError('The file could not be read from storage'),
+          storageCause(err),
+        ),
+        'storage.local_folder_missing',
+      );
+    }
     throw withCause(
-      new NotFoundError(
-        `File not found or not accessible: ${document.documentName}${document.extension}`,
-      ),
+      missing
+        ? new NotFoundError(
+            `File not found: ${document.documentName}${document.extension}`,
+          )
+        : new InternalServerError('The file could not be read from storage'),
       storageCause(err),
     );
   }
@@ -585,7 +722,12 @@ export function serveFileFromLocalStorage(
   res.setHeader('Accept-Ranges', 'bytes');
 
   // One range of the same open file; the ETag above names exactly these bytes.
-  const range = parseByteRange(rangeHeader, size);
+  // With If-Range, only while it names this file by its strong tag; else the whole file (RFC 9110 13.1.5).
+  // A date never matches: no Last-Modified is sent.
+  const range =
+    ifRange === undefined || ifRange.trim() === `"${etag}"`
+      ? parseByteRange(rangeHeader, size)
+      : null;
   if (range === 'unsatisfiable') {
     fs.closeSync(fd);
     res.status(416);
@@ -598,7 +740,9 @@ export function serveFileFromLocalStorage(
   const mimeType = getMimeType(document.extension);
 
   // Encode filename for Content-Disposition header
-  const fullName = `${document.documentName}${document.extension}`;
+  // A stored document may lack an extension, whatever the schema type says.
+  const stored: { extension?: string } = document;
+  const fullName = `${fileName ?? document.documentName}${stored.extension ?? ''}`;
   const filenameStar = encodeRFC5987(fullName);
 
   setUntrustedContentHeaders(

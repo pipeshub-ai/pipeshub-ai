@@ -19,7 +19,11 @@ from app.agent_loop_lib.core.messages import ToolCall
 from tests.contracts import golden_support
 from tests.contracts.golden_support import Scenario
 from tests.contracts.test_durable_citations import ANSWER, CitedDocs
-from tests.contracts.test_durable_goldens import AGENT_SCENARIOS, run_durably
+from tests.contracts.test_durable_goldens import (
+    AGENT_SCENARIOS,
+    recorded_sources,
+    run_durably,
+)
 
 if TYPE_CHECKING:
     from harness_core.journal import JournalEvent
@@ -49,9 +53,12 @@ def _cited(t: ScriptedTransport) -> None:
 def _presented(events: list[JournalEvent]) -> list[tuple[str, dict[str, Any]]]:
     """What the run showed and decided, without attempt bookkeeping."""
     skip = {"run.claimed", "run.released", "run.attempt_started", "loop.state_saved"}
-    return [(e.type, dict(e.data)) for e in events if e.type.startswith("x.pipeshub.") or (
-        e.type not in skip and e.type.startswith(("tool.", "message.", "run.completed"))
-    )]
+    return [
+        (e.type, data)
+        for e in events
+        if e.type.startswith("x.pipeshub.") or (e.type not in skip and e.type.startswith(("tool.", "message.", "run.completed")))
+        for data in (recorded_sources([e]) if e.type == "x.pipeshub.citations.recorded" else [dict(e.data)])
+    ]
 
 
 def _tools_offered(transport: ScriptedTransport) -> list[list[str]]:

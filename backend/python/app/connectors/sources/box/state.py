@@ -299,7 +299,7 @@ class WalkState:
         try:
             doc = await self.sync_point.read_sync_point(ENGINE_KEY)
         except Exception as e:
-            error_class.log_failure(self.logger, "box.walk.repair_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.walk.repair_read_failed", e, include_error_text=False)
             return None
         return bool(doc) and doc.get("repair_done") is True
 
@@ -319,13 +319,14 @@ class WalkState:
         try:
             value = await self.config.get_config(self.path, use_cache=False, keep_in_cache=False, raise_on_error=True)
         except Exception as e:
-            error_class.log_failure(self.logger, "box.walk.checkpoint_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.walk.checkpoint_read_failed", e, include_error_text=False)
             return None
         return WalkCheckpoint.from_value(value)
 
     async def save_checkpoint(self, checkpoint: WalkCheckpoint) -> bool:
         try:
-            saved = await self.config.set_config(self.path, checkpoint.as_value(), keep_in_cache=False)
+            value = checkpoint.as_value()
+            saved = await self.config.update_config(self.path, lambda _current: value, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.walk.checkpoint_write_failed", e, include_error_text=False)
             saved = False
@@ -347,7 +348,7 @@ class WalkState:
         try:
             doc = await self.sync_point.read_sync_point(SCOPE_KEY)
         except Exception as e:
-            error_class.log_failure(self.logger, "box.walk.scope_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.walk.scope_read_failed", e, include_error_text=False)
             return None
         if not doc or "in_scope" not in doc:
             return None
@@ -364,7 +365,7 @@ class WalkState:
         try:
             value = await self.config.get_config(self.marks_path, use_cache=False, keep_in_cache=False, raise_on_error=True)
         except Exception as e:
-            error_class.log_failure(self.logger, "box.walk.marks_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.walk.marks_read_failed", e, include_error_text=False)
             return None
         return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
 
@@ -372,7 +373,7 @@ class WalkState:
         """Whether the store now holds ``marks``."""
         try:
             if marks:
-                saved = await self.config.set_config(self.marks_path, marks, keep_in_cache=False)
+                saved = await self.config.update_config(self.marks_path, lambda _current: marks, keep_in_cache=False)
             elif had_any:
                 saved = await self.config.delete_config(self.marks_path)
             else:
@@ -406,13 +407,14 @@ class WalkState:
                 self.found_owners_path, use_cache=False, keep_in_cache=False, raise_on_error=True,
             )
         except Exception as e:
-            error_class.log_failure(self.logger, "box.scope.found_owners_read_failed", e, include_error_text=False)
+            error_class.log_skipped_failure(self.logger, "box.scope.found_owners_read_failed", e, include_error_text=False)
             return OwnerScopeState(owners_key)
         return OwnerScopeState.from_value(value, owners_key)
 
     async def save_owner_scope(self, state: OwnerScopeState) -> bool:
         try:
-            return bool(await self.config.set_config(self.found_owners_path, state.as_value(), keep_in_cache=False))
+            value = state.as_value()
+            return bool(await self.config.update_config(self.found_owners_path, lambda _current: value, keep_in_cache=False))
         except Exception as e:
             error_class.log_failure(self.logger, "box.scope.found_owners_write_failed", e, include_error_text=False)
             return False

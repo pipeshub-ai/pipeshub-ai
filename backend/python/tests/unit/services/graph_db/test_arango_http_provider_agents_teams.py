@@ -12,7 +12,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.arango.arango_http_provider import (
+    ADDED_EDGE_COLLECTIONS,
+    ArangoHTTPProvider,
+)
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
 # ---------------------------------------------------------------------------
@@ -378,13 +381,14 @@ class TestDeleteNodesAndEdges:
         connected_provider.commit_transaction = AsyncMock()
         connected_provider.rollback_transaction = AsyncMock()
         connected_provider.delete_nodes = AsyncMock()
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
 
         with pytest.raises(Exception, match="fail"):
             await connected_provider.delete_nodes_and_edges(["k1"], "records")
 
         began = connected_provider.begin_transaction.await_args.kwargs
         assert set(began["write"]) == {
-            "records", "permission", "belongsTo", *RECORD_TYPE_COLLECTION_MAPPING.values()
+            "records", "permission", "belongsTo", *ADDED_EDGE_COLLECTIONS, *RECORD_TYPE_COLLECTION_MAPPING.values()
         }
         assert all(c.kwargs["txn_id"] == "own-txn" for c in connected_provider.http_client.execute_aql.await_args_list)
         connected_provider.rollback_transaction.assert_awaited_once_with("own-txn")
@@ -702,10 +706,10 @@ class TestFetchExistingFileNamesInParent:
     @pytest.mark.asyncio
     async def test_with_parent(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=[
-            {"name_lower": "file.pdf", "mime_type": "application/pdf"}
+            {"name_lower": "file", "mime_type": "application/pdf", "extension": "pdf"}
         ])
         result = await connected_provider._fetch_existing_file_names_in_parent("kb1", "parent1")
-        assert ("file.pdf", "application/pdf") in result
+        assert ("file", "application/pdf", "pdf") in result
 
     @pytest.mark.asyncio
     async def test_at_root(self, connected_provider):
@@ -1791,9 +1795,11 @@ class TestGetTeamOwnerRemovalInfo:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=[{
-            "ownersBeingRemoved": ["u1"], "totalOwnerCount": 2
+            "ownersBeingRemoved": ["u1"], "inactiveOwners": ["u1"], "totalOwnerCount": 2
         }])
         result = await connected_provider.get_team_owner_removal_info("t1", ["u1"])
+        assert result["inactive_owners"] == ["u1"]
+        assert "user != null AND user.isActive != false AND user.isDisabled != true" in connected_provider.execute_query.await_args.args[0]
         assert result["total_owner_count"] == 2
         assert "u1" in result["owners_being_removed"]
 
@@ -1814,9 +1820,13 @@ class TestGetTeamPermissionsAndOwnerCount:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=[{
-            "team": {"_key": "t1"}, "permissions": [{"userId": "u1", "role": "OWNER"}], "ownerCount": 1
+            "team": {"_key": "t1"}, "ownerCount": 1, "permissions": [
+                {"userId": "u1", "role": "OWNER"}, {"userId": "off", "role": "OWNER", "inactive": True},
+                {"userId": "gone", "role": "READER", "inactive": True},
+            ],
         }])
         result = await connected_provider.get_team_permissions_and_owner_count("t1", ["u1"])
+        assert result["inactive_owners"] == ["off"]
         assert result["owner_count"] == 1
         assert result["permissions"]["u1"] == "OWNER"
 
@@ -1892,16 +1902,18 @@ class TestCheckToolsetInstanceInUse:
 
 
 class TestCheckConnectorInUse:
+    @pytest.fixture(autouse=True)
+    def _in_one_organization(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.services.graph_db.arango.arango_http_provider.current_org_id", lambda: "org-1")
+
     @pytest.mark.asyncio
     async def test_in_use(self, connected_provider):
         connected_provider.http_client.execute_aql = AsyncMock(side_effect=[
             ["agentKnowledge/k1"],
             [{"agentId": "a1", "agentName": "Agent1"}],
         ])
-        with patch("app.services.graph_db.arango.arango_http_provider.dedupe_agents_by_id",
-                    return_value=["Agent1"]):
-            result = await connected_provider.check_connector_in_use("conn1")
-        assert "Agent1" in result
+        result = await connected_provider.check_connector_in_use("conn1")
+        assert [a["name"] for a in result] == ["Agent1"]
 
     @pytest.mark.asyncio
     async def test_not_in_use(self, connected_provider):

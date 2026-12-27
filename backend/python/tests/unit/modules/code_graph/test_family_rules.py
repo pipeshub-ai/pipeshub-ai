@@ -108,11 +108,11 @@ async def test_a_never_rule_keeps_bare_calls_off_methods(graph, index_file, over
     source = CLASS_A + b"\n\ndef go():\n    return run()\n"
     await index_file("a", "pkg/a.py", source, "python")
     await _build(graph)
-    assert _targets(graph, CALLS, "pkg/a.py") == {"pkg/a.py::method:A.run"}   # Python's rule today (D5)
+    assert _targets(graph, CALLS, "pkg/a.py") == set()   # Python's rule: a bare name never sees a class body
 
-    override("py", bare_call_reaches_method="never")
+    override("py", bare_call_reaches_method="any")
     await _build(graph)
-    assert _targets(graph, CALLS, "pkg/a.py") == set()
+    assert _targets(graph, CALLS, "pkg/a.py") == {"pkg/a.py::method:A.run"}
 
 
 @pytest.mark.asyncio

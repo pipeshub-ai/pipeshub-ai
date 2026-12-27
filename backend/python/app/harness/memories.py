@@ -17,6 +17,7 @@ from app.harness.journal_node.client import error_code
 from harness_core.contracts import validate_contract
 from harness_core.journal.types import JournalUnavailable, NewEvent
 from harness_core.memories.recall import MEMORY_SLOT
+from harness_core.memories.render import epoch_ms
 from harness_core.memories.types import (
     MEMORY_KINDS,
     MEMORY_SCOPES,
@@ -39,6 +40,12 @@ if TYPE_CHECKING:
 
 LOGGER = "app.harness.memories"
 RECALLED_EVENT = "x.pipeshub.memory.recalled"
+RUN_NOTICE = "x.pipeshub.run.notice"
+# A Node that accepts the notice below from a worker names this on its claims; an older Node refuses the code.
+MEMORY_UNAVAILABLE_NOTICE = "memory_unavailable_notice"
+# A Node that serves the pre-run memory packet's gate names this on its claims (memory v2 B1); a worker pushes none
+# under any other.
+MEMORY_PACKET = "memory_packet"
 _PATH = "/memories"
 
 
@@ -55,25 +62,34 @@ def _proposed(item: Mapping[str, JsonValue]) -> RecalledMemory:
     return RecalledMemory(memory_id=str(item["memoryId"]), scope=scope, kind=kind, content=str(item["content"]))
 
 
-def _recalled(item: Mapping[str, JsonValue]) -> RecalledMemory:
+def _recalled(item: Mapping[str, JsonValue], *, unnamed_reads: bool) -> RecalledMemory:
     scope, kind = item.get("scope"), item.get("kind")
     label = item.get("label")
     if scope not in MEMORY_SCOPES or kind not in MEMORY_KINDS or not isinstance(label, dict):
         raise MemoryUnavailable("invalid memory from Node")
+    if unnamed_reads and isinstance(item.get("unnamedReads"), bool):
+        # Beside the label, whose strict form an older worker would refuse with it.
+        label = {**label, "unnamedReads": item["unnamedReads"]}
     return RecalledMemory(
         memory_id=str(item["memoryId"]),
         scope=scope,
         kind=kind,
         content=str(item["content"]),
         label=cast("dict[str, JsonValue]", label),
+        # Reader first: a Node that does not send it yet, or sends something else, leaves it unknown.
+        learned_at=epoch_ms(item.get("createdAt")),
     )
 
 
 class NodeMemorySource:
     """One attempt's memory: the run's pinned memories and its proposals, through Node."""
 
-    def __init__(self, route: AttemptRoute) -> None:
+    def __init__(self, route: AttemptRoute, *, unnamed_reads: bool = False) -> None:
+        """``unnamed_reads``: the claim's journal accepts ``LABEL_UNNAMED_READS``. Without it what Node says of them is
+        left out, which reads as not known: with two Node versions running, the run's event may reach the older one,
+        which refuses a label that has the field."""
         self._route = route
+        self._unnamed_reads = unnamed_reads
         self._log = route.log(LOGGER)
 
     async def recall(self) -> Sequence[RecalledMemory]:
@@ -82,7 +98,7 @@ class NodeMemorySource:
             raise self._refusal(response, "memory.recall")
         try:
             items = cast("list[dict[str, JsonValue]]", response.json()["memories"])
-            return [_recalled(item) for item in items]
+            return [_recalled(item, unnamed_reads=self._unnamed_reads) for item in items]
         except (KeyError, TypeError, ValueError) as exc:
             self._log.warning("memory.unavailable", reason=MemoryUnavailable.reason_code, operation="memory.recall")
             raise MemoryUnavailable("invalid recall answer from Node") from exc
@@ -97,7 +113,7 @@ class NodeMemorySource:
             raise self._refusal(response, "memory.search")
         try:
             items = cast("list[dict[str, JsonValue]]", response.json()["memories"])
-            return [_recalled(item) for item in items]
+            return [_recalled(item, unnamed_reads=self._unnamed_reads) for item in items]
         except (KeyError, TypeError, ValueError) as exc:
             self._log.warning("memory.unavailable", reason=MemoryUnavailable.reason_code, operation="memory.search")
             raise MemoryUnavailable("invalid search answer from Node") from exc
@@ -202,6 +218,21 @@ def recalled_data(slots: Mapping[str, JsonValue]) -> dict[str, JsonValue] | None
     }
 
 
+def memory_unchecked_after_admission(slots: Mapping[str, JsonValue]) -> bool:
+    """Whether the run's recall found memory unavailable after its admission had checked it (the person not told yet)."""
+    slot = slots.get(MEMORY_SLOT)
+    return isinstance(slot, dict) and slot.get("unavailable") is True and slot.get("atAdmission") is not True
+
+
+def memory_unavailable_notice() -> NewEvent:
+    """The notice that the run's memory could not be checked after its admission (``x.pipeshub.run.notice``), the
+    same for a loop run and an engine run; Node writes it when it could not check at admission."""
+    data: dict[str, JsonValue] = {"code": "memory_unavailable"}
+    model = EVENT_MODELS[RUN_NOTICE]
+    _ = validate_contract(cast("type[BaseModel]", model.model_fields["data"].annotation), data)
+    return NewEvent(RUN_NOTICE, data, critical=False)
+
+
 def recalled_event_for(memories: Sequence[RecalledMemory], chars: int, *, truncated: bool) -> NewEvent | None:
     """The event for a run given memories outside the pre-run (an engine run's first turn), schema-checked."""
     if not memories:
@@ -221,4 +252,14 @@ def source_free(memories: Sequence[RecalledMemory]) -> list[RecalledMemory]:
     return [m for m in memories if m.label.get("complete") is True and m.label.get("sources") == []]
 
 
-__all__ = ["RECALLED_EVENT", "NodeMemorySource", "recalled_data", "recalled_event_for", "source_free"]
+__all__ = [
+    "MEMORY_PACKET",
+    "MEMORY_UNAVAILABLE_NOTICE",
+    "RECALLED_EVENT",
+    "NodeMemorySource",
+    "memory_unavailable_notice",
+    "memory_unchecked_after_admission",
+    "recalled_data",
+    "recalled_event_for",
+    "source_free",
+]

@@ -17,6 +17,7 @@ import pytest
 from app.config.constants.arangodb import ProgressStatus
 from app.utils.fetch_full_record import (
     NOT_INDEXED_YET,
+    PUBLICATION_ANSWER_ONLY,
     STORAGE_ERROR,
     UNAVAILABLE,
     _fetch_multiple_records_impl,
@@ -414,6 +415,130 @@ class TestParseNow:
         assert event["payload"]["parseNow"] is True and event["payload"]["requestedByUserId"] == "user-9"
         assert event["payload"]["contentRev"] == "rev-1" and "forceReindex" not in event["payload"]
 
+    @staticmethod
+    def _revoked_during_the_wait(docs: _Docs) -> MagicMock:
+        provider = _provider(docs)
+        polled = provider.get_document.side_effect
+
+        async def revoke_on_poll(*args, **kw) -> object:
+            if docs.reads.get("rec-1", 0) >= 1:
+                provider.access.revoke("rec-1")
+            return await polled(*args, **kw)
+
+        provider.get_document.side_effect = revoke_on_poll
+        return provider
+
+    # ``accessible``: the record-content routes pass the records their own check admitted before the wait.
+    @pytest.mark.parametrize("accessible", [None, {"rec-1"}])
+    async def test_access_revoked_during_the_wait_is_not_read(self, stored_content, accessible) -> None:
+        docs = _Docs({"rec-1": [_row("QUEUED"), _row("QUEUED"), _stored(_row("QUEUED"))]})
+        provider = self._revoked_during_the_wait(docs)
+        asker, _ = _asker()
+
+        result = await _parse_fetch(["rec-1"], docs, asker, provider=provider, accessible=accessible)
+
+        assert not result.get("records")
+        stored_content.assert_not_awaited()
+
+    # user-1 is a service agent with no access of its own; ``owned`` are the files its asker uploaded to the chat.
+    @pytest.mark.parametrize("kept", [True, False])
+    async def test_the_askers_own_upload_is_decided_again_after_the_wait(self, stored_content, kept) -> None:
+        docs = _Docs({"rec-1": [_row("QUEUED"), _row("QUEUED"), _stored(_row("QUEUED"))]})
+        provider, owned = _provider(docs, access=False), {"rec-1"}
+        polled = provider.get_document.side_effect
+
+        async def lost_on_poll(*args, **kw) -> object:
+            if docs.reads.get("rec-1", 0) >= 1 and not kept:
+                owned.clear()
+            return await polled(*args, **kw)
+
+        async def asker_uploads(ids: list[str]) -> set[str]:
+            return owned & set(ids)
+
+        provider.get_document.side_effect = lost_on_poll
+        asker, _ = _asker()
+
+        result = await _parse_fetch(["rec-1"], docs, asker, provider=provider, asker_uploads=asker_uploads)
+
+        assert bool(result.get("records")) is kept
+        if not kept:
+            stored_content.assert_not_awaited()
+
+    # The test_pb6 setup with a parse-now wait: a service-account agent (user-1) acting for a caller (user-9), whose own
+    # access to rec-1 is revoked during the wait. After it, the read gate decides as it did before it.
+    @pytest.mark.parametrize(("publications", "served", "reason"), [
+        ("on, none to the caller", False, UNAVAILABLE),
+        ("on, answer-only to the caller", False, PUBLICATION_ANSWER_ONLY),
+        ("off", True, None),  # the agent reads as its creator, before the wait and after it (test_fr6)
+    ])
+    async def test_after_the_wait_the_read_gate_decides_as_before_it(
+        self, stored_content, publications, served, reason,
+    ) -> None:
+        from app.harness.knowledge.read_gate import RecordReadGate
+        from harness_core.knowledge.publications import ReadGrant
+
+        class _Publications:
+            async def enabled(self) -> bool:
+                return publications != "off"
+
+            async def read_grants(self, user_id: str, _org: str, ids: list[str], *, own: set[str], **_: object) -> dict:
+                assert user_id == "user-9"
+                rest = ReadGrant("published_answer_only", "pub-1") if "answer-only" in publications else ReadGrant("denied")
+                return {rid: ReadGrant("own") if rid in own else rest for rid in ids}
+
+        docs = _Docs({"rec-1": [_row("QUEUED"), _row("QUEUED"), _stored(_row("QUEUED"))]})
+        provider = _provider(docs)
+        polled = provider.get_document.side_effect
+
+        async def caller_revoked_on_poll(*args, **kw) -> object:
+            if docs.reads.get("rec-1", 0) >= 1:
+                provider.access.revoke("rec-1", user="user-9")
+            return await polled(*args, **kw)
+
+        provider.get_document.side_effect = caller_revoked_on_poll
+        gate = RecordReadGate(provider, "org-1", "user-1", caller_user_id="user-9", publications=_Publications())
+        asker, _ = _asker()
+
+        result = await _parse_fetch(["rec-1"], docs, asker, provider=provider, gate=gate, caller_user_id="user-9")
+
+        assert bool(result.get("records")) is served
+        if reason is not None:
+            assert result["unavailable_reasons"]["rec-1"] == reason and "Plan" not in str(result)
+
+    async def test_a_caller_who_reads_it_through_a_full_publication_still_gets_it_after_the_wait(
+        self, stored_content,
+    ) -> None:
+        from app.harness.knowledge.read_gate import RecordReadGate
+        from harness_core.knowledge.publications import ReadGrant
+
+        class _PublishedToTheCaller:
+            async def enabled(self) -> bool:
+                return True
+
+            async def read_grants(self, user_id: str, _org: str, ids: list[str], **_: object) -> dict:
+                assert user_id == "user-9"
+                return {rid: ReadGrant("published_full", publication_id="pub-1") for rid in ids}
+
+        docs = _Docs({"rec-1": [_row("QUEUED"), _row("QUEUED"), _stored(_row("QUEUED"))]})
+        provider = _provider(docs)
+        provider.access.revoke("rec-1", user="user-9")  # no access of their own: only the publication
+        gate = RecordReadGate(provider, "org-1", "user-1", caller_user_id="user-9", publications=_PublishedToTheCaller())
+        asker, _ = _asker()
+
+        result = await _parse_fetch(["rec-1"], docs, asker, provider=provider, gate=gate, caller_user_id="user-9")
+
+        assert result["ok"] is True and result["records"][0]["id"] == "rec-1"
+
+    async def test_access_revoked_during_a_wait_that_times_out_describes_nothing(self) -> None:
+        docs = _Docs({"rec-1": [_row("QUEUED")]})
+        provider = self._revoked_during_the_wait(docs)
+        asker, _ = _asker(wait=0.05)
+
+        result = await _parse_fetch(["rec-1"], docs, asker, provider=provider)
+
+        assert "rec-1" not in (result.get("not_indexed_records") or {})
+        assert "Plan" not in str(result)
+
     async def test_ready_on_the_first_look_has_no_timeout_note(self, stored_content) -> None:  # R2
         docs = _Docs({"rec-1": [_row("QUEUED"), _stored(_row("QUEUED"))]})
         asker, send = _asker()
@@ -502,7 +627,7 @@ class TestParseNow:
         assert result["ok"] is True
         send.assert_not_awaited()
 
-    async def test_no_access_no_user_or_hidden_demo_never_ask(self) -> None:  # R9, L1
+    async def test_no_access_no_user_or_hidden_demo_never_ask(self) -> None:
         asker, send = _asker(wait=0.03)
         docs = _Docs({"rec-1": [_row("QUEUED")]})
 
@@ -516,7 +641,7 @@ class TestParseNow:
         assert no_user["unavailable_reasons"] == {"rec-1": UNAVAILABLE}
         assert hidden["unavailable_reasons"] == {"rec-1": UNAVAILABLE}
 
-    async def test_a_trashed_record_is_never_asked_for(self) -> None:  # R9, L1
+    async def test_a_trashed_record_is_never_asked_for(self) -> None:
         asker, send = _asker(wait=0.03)
 
         await _parse_fetch(["rec-1"], _Docs({"rec-1": [_row("QUEUED", isDeleted=True)]}), asker)
@@ -636,7 +761,7 @@ class TestParseNow:
         assert elapsed == pytest.approx(0.5)  # one 0.5 s deadline, not twelve (6 s)
         assert set(result["unavailable_reasons"].values()) == {PREPARING}
 
-    async def test_a_mixed_batch_keeps_the_requested_order(self, stored_content) -> None:  # R17
+    async def test_a_mixed_batch_keeps_the_requested_order(self, stored_content) -> None:
         docs = _Docs({
             "indexed": [_row("COMPLETED", virtualRecordId="vr-1")],
             "ready": [_row("QUEUED"), _stored(_row("QUEUED"))],
@@ -653,7 +778,7 @@ class TestParseNow:
         assert result["unavailable_reasons"] == {"slow": PREPARING, "denied": UNAVAILABLE}
         assert set(result["not_indexed_records"]) == {"slow"}
 
-    async def test_the_same_id_twice_is_asked_once(self) -> None:  # R18
+    async def test_the_same_id_twice_is_asked_once(self) -> None:
         docs = _Docs({"rec-1": [_row("QUEUED")]})
         asker, send = _asker(wait=0.03)
 
@@ -661,7 +786,7 @@ class TestParseNow:
 
         assert send.await_count == 1
 
-    async def test_a_repeat_while_the_event_is_in_flight_still_waits(self, stored_content) -> None:  # R18
+    async def test_a_repeat_while_the_event_is_in_flight_still_waits(self, stored_content) -> None:
         docs = _Docs({"rec-1": [_row("QUEUED"), _stored(_row("QUEUED"))]})
         asker, send = _asker()
         with patch.object(ParseNow, "_claim", AsyncMock(return_value=False)):

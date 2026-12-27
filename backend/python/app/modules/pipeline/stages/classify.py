@@ -48,7 +48,8 @@ from app.services.base_client import (
     ServiceUnavailableError,
 )
 from app.services.extraction.client import ExtractionClientError
-from app.services.llm_gateway.gateway import current_pause_fields
+from app.services.llm_gateway.gateway import current_job_trace, current_pause_fields
+from app.services.llm_gateway.wire import refused_by_allowance
 from app.services.messaging.error_classifier import is_budget_refusal
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 
@@ -187,6 +188,8 @@ class ClassifyStage:
             )
         except (RevisionSuperseded, RecordBusy, StoredRecordMissing, ValueError):
             return False
+        # An IndexingError (the summary point was not stored, even after its re-send) is left to reach the consumer, which retries the delivery:
+        # the kept output is still in the state, so the retry restores again. Returning False instead would run the stage and call the model.
         return True
 
     async def run(self, job: StageJob, io: ClassifyIO) -> StageResult:
@@ -273,11 +276,29 @@ class ClassifyStage:
                 waited_for="vector or graph database", output=classified,
             )
         except EntityLookupUnavailableError as exc:
+            if is_budget_refusal(exc):
+                # The lookup embeds the names first, and the gateway refused that call for budget (``run_lookup`` raises
+                # this error from the refusal). A retry is refused the same way and spends an attempt: wait for the budget
+                # as below, keeping the classification already paid for.
+                return StageResult.paused_for_budget(output=classified)
             # Nothing is written yet; resolution runs again on the retry.
             return StageResult(outcome=StageOutcome.RETRY, reason=f"Entity resolution could not run: {exc}")
         except StoredRecordMissing:
             return StageResult(outcome=StageOutcome.RETRY, reason="the stored record is not readable yet")
         except Exception as exc:
+            if refused_by_allowance(exc):
+                # A request of the save (the summary's embedding) was refused before it left: the run has used the failed
+                # sends its pause budget allows, so nothing more of it can be sent. The job waits for its next run like one
+                # whose model call was refused the same way, with the run's own counts, and keeps the classification already
+                # paid for so that run only saves it. Raised instead, the delivery was retried from the model call.
+                trace = current_job_trace()
+                if trace is not None:
+                    trace.note_unavailable(None, None, None)  # the sends were used: the pause carries the run's counts
+                paused = StageResult.paused_for(
+                    None, "Classification save deferred: this job has used the sends its pause budget allows",
+                    traced=current_pause_fields(),
+                )
+                return paused.model_copy(update={"output": classified})
             if not is_budget_refusal(exc):
                 raise
             # Entity resolution called the model during the save and the gateway refused: wait for the budget, keeping the

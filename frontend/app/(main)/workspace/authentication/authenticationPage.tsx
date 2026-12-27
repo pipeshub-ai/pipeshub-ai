@@ -6,14 +6,19 @@ import { useRouter } from 'next/navigation';
 import { useTranslation, Trans } from 'react-i18next';
 import {
   Box,
+  Callout,
   Flex,
   Text,
   Heading,
   Button,
   IconButton,
+  Link as RadixLink,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { EnterpriseFeatureNotice } from '@/config';
+import { planOf } from '@/app/(main)/workspace/enterprise/enterprise-overview';
+import { useLicenseNotice } from '@/app/components/license-notices/use-license-notice';
+import { Link } from '@/lib/navigation';
 import { SettingsSaveBar } from '../components/settings-save-bar';
 import { ConfirmationDialog } from '../components/confirmation-dialog';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
@@ -54,6 +59,8 @@ export default function AuthenticationPage() {
     }
   }, [isProfileInitialized, isAdmin, router]);
 
+  const overSeats = useLicenseNotice(isAdmin === true)?.seatLimit?.refusing === true;
+
   // ── State ─────────────────────────────────────────────────
   const [methods, setMethods] = useState<AuthMethodState[]>(
     ALL_AUTH_METHOD_TYPES.map((type) => ({ type, enabled: false })),
@@ -74,6 +81,10 @@ export default function AuthenticationPage() {
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  /** Without the stored policy every switch would show off, and a save would write that. */
+  const [loadFailed, setLoadFailed] = useState(false);
+  /** This page writes one step, so saving over a policy of several would drop the others. */
+  const [hasMoreSteps, setHasMoreSteps] = useState(false);
 
   // Configure panel
   const [panelOpen, setPanelOpen] = useState(false);
@@ -98,8 +109,11 @@ export default function AuthenticationPage() {
           AuthMethodsApi.getSignInRemovalStatus(),
         ]);
 
+      setLoadFailed(authResp.status === 'rejected');
+
       // Parse enabled methods
       if (authResp.status === 'fulfilled') {
+        setHasMoreSteps(authResp.value.authMethods.length > 1);
         const enabledTypes = new Set<string>();
         authResp.value.authMethods.forEach((step) =>
           step.allowedMethods.forEach((m) => enabledTypes.add(m.type)),
@@ -264,6 +278,19 @@ export default function AuthenticationPage() {
     );
   }
 
+  if (loadFailed) {
+    return (
+      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', width: '100%' }}>
+        <Text size="2" role="alert" style={{ color: 'var(--slate-11)' }}>
+          {t('workspace.authentication.loadError')}
+        </Text>
+        <Button variant="soft" color="gray" onClick={() => void loadData()}>
+          {t('action.tryAgain')}
+        </Button>
+      </Flex>
+    );
+  }
+
   // ── Render ────────────────────────────────────────────────
   return (
     <Box style={{ height: '100%', overflowY: 'auto', position: 'relative' }}>
@@ -333,7 +360,7 @@ export default function AuthenticationPage() {
               </Text>
             </Box>
 
-            {!isEditing && (
+            {!isEditing && !hasMoreSteps && (
               <Button
                 variant="outline"
                 color="gray"
@@ -356,6 +383,12 @@ export default function AuthenticationPage() {
 
           {/* Method rows */}
           <Flex direction="column" gap="2" style={{ padding: '12px 14px' }}>
+              {hasMoreSteps && (
+                <Callout.Root color="amber" size="1">
+                  <Callout.Icon><MaterialIcon name="info" size={16} /></Callout.Icon>
+                  <Callout.Text>{t('workspace.authentication.multiStepNotice')}</Callout.Text>
+                </Callout.Root>
+              )}
               {AUTH_METHOD_META.filter((meta) => !unavailableMethods.includes(meta.type)).map((meta) => {
                 const state = methods.find((m) => m.type === meta.type) ?? {
                   type: meta.type,
@@ -375,9 +408,26 @@ export default function AuthenticationPage() {
                   />
                 );
               })}
+              {/* SAML only while this installation's key doesn't turn it on: once it does, its row is above. */}
+              {unavailableMethods.includes('samlSso') && (
+                <EnterpriseFeatureNotice
+                  // Over their seats, they have the plan already: say what turned it off, not which plan to buy.
+                  availableIn={overSeats ? null : planOf('samlSso')}
+                  title={t('workspace.authentication.lockedSaml.title')}
+                  description={t(overSeats ? 'licenseNotices.seatsRefusing' : 'workspace.authentication.lockedSaml.description')}
+                  action={
+                    overSeats ? (
+                      <RadixLink asChild size="1" weight="medium" style={{ alignSelf: 'flex-start' }}>
+                        <Link href="/workspace/license/" className="touch-hit">{t('licenseNotices.openLicensePage')}</Link>
+                      </RadixLink>
+                    ) : undefined
+                  }
+                />
+              )}
               <EnterpriseFeatureNotice
-                title={t('workspace.authentication.enterpriseSso.title')}
-                description={t('workspace.authentication.enterpriseSso.description')}
+                availableIn={planOf('oidc')}
+                title={t('workspace.authentication.lockedOidc.title')}
+                description={t('workspace.authentication.lockedOidc.description')}
               />
             </Flex>
         </Flex>
@@ -420,7 +470,6 @@ export default function AuthenticationPage() {
         isSaving={isSaving}
         onDiscard={handleDiscard}
         onSave={handleSave}
-        saveLabel="Save"
       />
 
       {/* ── Configure side panel ── */}

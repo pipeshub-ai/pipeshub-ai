@@ -8,6 +8,7 @@ from app.config.configuration_service import ConfigurationService
 import logging
 
 from app.config.providers.etcd.etcd3_encrypted_store import Etcd3EncryptedKeyValueStore
+from app.utils.error_class import error_text
 
 async def main() -> None:
     # Set up logging
@@ -28,7 +29,7 @@ async def main() -> None:
         )
         print(f"Box client created successfully: {box_client}")
     except Exception as e:
-        logger.error(f"Failed to create Box client: {e}")
+        logger.error(f"Failed to create Box client: {error_text(e)}")
         print(f"❌ Error creating Box client: {e}")
         return
     

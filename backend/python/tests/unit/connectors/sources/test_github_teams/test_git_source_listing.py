@@ -160,6 +160,30 @@ def test_failed_fetch_leaves_previous_version_current_and_no_staging(tmp_path: P
     assert len(list(repo.list_tree(first))) > 0
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["published", "failed"])
+def test_on_end_runs_before_the_staging_dir_is_removed(tmp_path: Path, source, fails: bool) -> None:
+    """A sync run beats the staging dir's owner file while the listing fetch runs; ``on_end`` stops that beat, so it must
+    run while the dir is still there, on a published listing and on a failed one alike."""
+    from app.connectors.core.base.content_cache import lifecycle
+
+    src, head = source
+    runner = LocalRunner(src)
+    runner.fail_at = "before" if fails else None
+    seen: list[tuple[Path, bool]] = []
+
+    async def on_end(stage: Path) -> None:
+        seen.append((stage, layout.owner_file(stage).exists()))
+
+    repo = ListingRepo(tmp_path / "cache", runner, home=tmp_path / "home", claim=lifecycle.claim, on_end=on_end)
+    if fails:
+        with pytest.raises(ListingError):
+            run(repo.refresh(KEY, head, stop=Stop()))
+    else:
+        run(repo.refresh(KEY, head, stop=Stop()))
+    assert len(seen) == 1 and seen[0][1], "on_end ran once, while the staging dir and its owner file were still there"
+    assert seen[0][0].parent == tmp_path / "cache/org1/con1/42/staging" and not seen[0][0].exists()
+
+
 @pytest.mark.parametrize("window", ["after_rename", "pointer_tmp", "pointer_swapped"])
 def test_crash_windows_next_refresh_succeeds_and_pointer_names_a_complete_version(tmp_path: Path, source, monkeypatch, window) -> None:
     src, head = source

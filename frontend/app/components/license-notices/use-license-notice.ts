@@ -17,6 +17,16 @@ export interface LicenseNotice {
     keyDate: string | null;
     keyIncludesSync: boolean;
   } | null;
+  /**
+   * Set when the key in force stops allowing permission sync soon (`endsAt`, the end of its own grace) and no key
+   * takes over: its type, its end (`keyDate`), and whether that has passed.
+   */
+  syncEnding: {
+    endsAt: string;
+    keyType: string;
+    keyDate: string;
+    keyEnded: boolean;
+  } | null;
   permissionSync: boolean;
   notForProduction: boolean;
   connectors: {
@@ -37,9 +47,9 @@ export interface SeatLimitNotice {
   used: number;
   /** How many `used` is above `seats`; 0 when within. */
   over: number;
-  /** When new users start being refused; null when within. */
+  /** When the paid features stop; null when within. */
   refuseFrom: string | null;
-  /** New users are refused now. */
+  /** The paid features are off now. New users are refused whenever no seat is free. */
   refusing: boolean;
 }
 

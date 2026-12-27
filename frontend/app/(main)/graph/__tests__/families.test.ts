@@ -8,7 +8,10 @@ import {
   familyLabelKey,
   familyOf,
   groupTitleKey,
+  kindKey,
+  kindWord,
   linkWordKey,
+  nodeKind,
   onlyFamily,
   SIDES,
   toggleFamily,
@@ -81,6 +84,32 @@ describe('displayLabels', () => {
   });
 });
 
+describe('knowledge folders and same-name siblings', () => {
+  it('tells a folder from a file by the server flag, and names same-name siblings by their parent, then a short id', () => {
+    expect(nodeKind({ kind: 'record', properties: { isFolder: true } })).toBe('folder');
+    expect(nodeKind({ kind: 'record' })).toBe('file');
+    expect(nodeKind({ kind: 'app' })).toBe('app');
+    const uuid = (n: string) => `record:${n}-0000-4000-8000-000000000000`;
+    const nodes = {
+      'record_group:pa': { id: 'record_group:pa', kind: 'record_group', label: 'Level-A' },
+      'record_group:pb': { id: 'record_group:pb', kind: 'record_group', label: 'Level-B' },
+      [uuid('43bd7de6')]: { id: uuid('43bd7de6'), kind: 'record', label: 'Docs' },
+      [uuid('9f21c0aa')]: { id: uuid('9f21c0aa'), kind: 'record', label: 'Docs' },
+      [uuid('9f22c0aa')]: { id: uuid('9f22c0aa'), kind: 'record', label: 'Docs' },
+      [uuid('9f23c0aa')]: { id: uuid('9f23c0aa'), kind: 'record', label: 'Docs' },
+    };
+    const edges = {
+      e1: { id: 'e1', from: 'record_group:pa', to: uuid('43bd7de6'), type: 'PARENT_CHILD' },
+      e2: { id: 'e2', from: 'record_group:pb', to: uuid('9f21c0aa'), type: 'PARENT_CHILD' },
+    };
+    const names = displayLabels(nodes, edges);
+    expect(names[uuid('43bd7de6')]).toBe('Docs · Level-A');
+    expect(names[uuid('9f21c0aa')]).toBe('Docs · Level-B');
+    expect(names[uuid('9f22c0aa')]).toBe('Docs · #9f22');
+    expect(names[uuid('9f23c0aa')]).toBe('Docs · #9f23');
+  });
+});
+
 describe('edge cases', () => {
   it('keeps a narrower pick within the default families as written, rather than widening it to every type', () => {
     expect(toggleFamily(['CALLS', 'INHERITS'], 'imports')).toEqual(['CALLS', 'INHERITS', ...FAMILY_TYPES.imports]);
@@ -121,5 +150,29 @@ describe('edge cases', () => {
     const first = mergeExpand(emptyModel(), { source: 'code', nodeIds: ['a'] }, page(11, true, ['b', 'c']), spec);
     const last = mergeExpand(first, { source: 'code', nodeIds: ['a'], cursor: 'c' }, page(1, false, ['d']), spec);
     expect(last.groups[groupKey('a', 'in', 'calls')]).toMatchObject({ total: 3, exact: true });
+  });
+});
+
+describe('knowledge items read as what they are in their own system', () => {
+  const t = ((key: string, options?: { defaultValue?: string }) => options?.defaultValue ?? key) as never;
+
+  it('names a space, a ticket and a web page, and a folder stays a folder', () => {
+    expect(kindWord(t, { kind: 'record_group', properties: { subType: 'CONFLUENCE_SPACES' } })).toBe('Confluence space');
+    expect(kindWord(t, { kind: 'record', properties: { subType: 'TICKET' } })).toBe('ticket');
+    expect(kindWord(t, { kind: 'record', properties: { subType: 'WEBPAGE' } })).toBe('web page');
+    expect(kindWord(t, { kind: 'app', properties: { subType: 'GITHUB' } })).toBe('GitHub connector');
+    expect(kindWord(t, { kind: 'record', properties: { isFolder: true, subType: 'FILE' } })).toBe('graph.knowledge.folder');
+  });
+
+  it('reads a type it does not know in words, and says "group" for a container with no type', () => {
+    expect(kindWord(t, { kind: 'record', properties: { subType: 'SOME_NEW_THING' } })).toBe('some new thing');
+    expect(kindWord(t, { kind: 'record_group' })).toBe('group');
+  });
+
+  it('colours items by type, so a ticket and a page are not the same disc', () => {
+    expect(kindKey({ kind: 'record', properties: { subType: 'TICKET' } })).toBe('record:TICKET');
+    expect(kindKey({ kind: 'record', properties: { subType: 'FILE' } })).toBe('file');
+    expect(kindKey({ kind: 'record' })).toBe('file');
+    expect(kindKey({ kind: 'app', properties: { subType: 'GITHUB' } })).toBe('app');
   });
 });

@@ -45,7 +45,8 @@ import pytest
 import pytest_asyncio
 import requests
 from connectors.drupal_wiki.sim_instances import PEOPLE, TOKEN
-from helper.graph_provider_utils import async_poll_until
+from helper.graph_provider_utils import async_poll_until, wait_for_records_indexed
+from helper.indexing_wait import indexed_so_far
 from helper.pipeshub_users import ensure_pipeshub_user_exists
 from helper.source_credentials import source_unavailable
 from pipeshub_client import (  # type: ignore[import-not-found]
@@ -115,13 +116,9 @@ def apply_known(problems: list[dict[str, Any]], known: dict[str, Gap]) -> tuple[
     return failing, unused
 
 
-# The differences present in every comparison, each with the open pull request that fixes it. A test names the others
-# for itself (``assert_matches_source(known=...)``); either way the call fails once the gap no longer shows.
-SEED_SPECIAL_SPACES = frozenset({"Alice's workspace", "Trash", "System", "News drafts", "Desktop"})
-KNOWN_GAPS: dict[str, Gap] = {
-    # Every space type is synced, the trash and personal workspaces included; the wiki reads them to nobody else.
-    "STALE-GROUP": gap("#5799", names=SEED_SPECIAL_SPACES),
-}
+# The differences present in every comparison, each with the open pull request that fixes it (none now). A test names
+# the others for itself (``assert_matches_source(known=...)``), and its call fails once the gap no longer shows.
+KNOWN_GAPS: dict[str, Gap] = {}
 
 
 def succeeded(outcome: str | None) -> bool:
@@ -251,9 +248,9 @@ def _reason(want: Want, user: dict[str, Any] | None, finds: bool, expected: dict
 
 
 def compare(expected: dict[str, Any], scope: Scope, records: list[dict[str, Any]], readable: dict[str, set[str]],
-            group_names: list[str] | None = None, unlinked_groups: int = 0) -> list[dict[str, Any]]:
+            group_names: list[str] | None = None) -> list[dict[str, Any]]:
     """Every difference between PipesHub (live ``records`` of the connector, each with its parent's external id, the
-    record ids each probed email may read, and the names of the record groups) and the wiki's rules (``expected``)."""
+    record ids each probed email may read, and the names of the live record groups) and the wiki's rules (``expected``)."""
     wanted = wanted_records(expected, scope)
     by_email = {u["email"].lower(): u for u in expected["users"] if u["email"]}
     by_ext: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -296,10 +293,7 @@ def compare(expected: dict[str, Any], scope: Scope, records: list[dict[str, Any]
     if group_names is not None:
         have, want_names = Counter(group_names), Counter(s["name"] for s in expected["spaces"].values())
         problems += [{"type": "MISSING-GROUP", "name": n} for n in (want_names - have)]
-        # A full sync unlinks a space that is gone or left out (its node stays, with no edge to the app): that many
-        # of the extra groups are removed, the ones that are not the seed's special spaces first.
-        extra = sorted((have - want_names).elements(), key=lambda n: (n in SEED_SPECIAL_SPACES, n))
-        problems += [{"type": "STALE-GROUP", "name": n} for n in extra[unlinked_groups:]]
+        problems += [{"type": "STALE-GROUP", "name": n} for n in sorted((have - want_names).elements())]
     return problems
 
 
@@ -511,6 +505,13 @@ class DrupalWorld:
     async def record_for(self, external_id: str) -> dict[str, Any] | None:
         return next((r for r in await self.records(parents=False) if r["externalRecordId"] == external_id), None)
 
+    async def wait_indexed(self) -> None:
+        """Wait until indexing has finished with every record, however it ended. PipesHub does not reindex a record it is
+        indexing, and indexing reads the wiki as a reindex does."""
+        await wait_for_records_indexed(
+            self.graph, self.connector_id, [r["externalRecordId"] for r in await self.records(parents=False)], interval=1,
+            queue_progress=indexed_so_far(self.graph, self.connector_id))
+
     async def readable(self, records: list[dict[str, Any]]) -> dict[str, set[str]]:
         """For each probed email, the ids of ``records`` PipesHub's permission query lets them read."""
         ids = [r["id"] for r in records if r["id"]]
@@ -538,15 +539,19 @@ class DrupalWorld:
                     out[next(e for e in out if e.lower() == by_id[uid])].add(ext)
         return out
 
-    async def assert_kept_not_overshared(self, before: dict[str, set[str]], label: str) -> dict[str, set[str]]:
+    async def assert_kept_not_overshared(self, before: dict[str, set[str]], label: str,
+                                         withdrawn: dict[str, set[str]] | None = None) -> dict[str, set[str]]:
         """After a run that could not read everything: nothing held before was removed, and no one gained a read the
-        wiki does not give them now (a part of a change the run did read is not a gain). Returns what is held now."""
+        wiki does not give them now (a part of a change the run did read is not a gain). ``withdrawn``: the reads the
+        run must have taken away, exactly, because the wiki refused to say who has them. Returns what is held now."""
         after = await self.holdings()
         allowed = self.oracle_holdings()
         lost = {who: sorted(before[who] - after.get(who, set())) for who in before if before[who] - after.get(who, set())}
         over = {who: sorted(after[who] - before[who] - allowed.get(who, set())) for who in before
                 if who != "records" and after.get(who, set()) - before[who] - allowed.get(who, set())}
-        assert not lost and not over, f"{label}: PipesHub lost {lost} and over-shared {over}"
+        want_lost = {who: sorted(reads) for who, reads in (withdrawn or {}).items() if reads}
+        assert lost == want_lost and not over, (
+            f"{label}: PipesHub lost {lost} (expected: {want_lost}) and over-shared {over}")
         return after
 
     async def assert_holdings_kept(self, before: dict[str, set[str]], label: str, *, allow_gains: bool = False) -> None:
@@ -565,10 +570,8 @@ class DrupalWorld:
         expected = self.sim.expected(self.scope)
         records = await self.records()
         readable = await self.readable(records)
-        names = list(await self.graph.fetch_record_group_names(self.connector_id))
-        unlinked = (await self.graph.count_record_groups(self.connector_id)
-                    - await self.graph.count_record_groups(self.connector_id, scoped=True))
-        problems = compare(expected, self.scope, records, readable, names, unlinked_groups=unlinked)
+        names = list(await self.graph.fetch_record_group_names(self.connector_id, live_only=True))
+        problems = compare(expected, self.scope, records, readable, names)
         problems += [{"type": "SIM_UNMODELED", **e} for e in self.sim.call("GET", "/_sim/drupalwiki/gaps") or []]
         return problems
 

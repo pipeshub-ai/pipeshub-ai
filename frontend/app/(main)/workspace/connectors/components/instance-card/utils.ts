@@ -10,13 +10,13 @@ import type {
 } from '../../types';
 
 /**
- * When the connector last finished a sync. Instances whose last run predates that field
- * fall back to the doc's last write, which any settings change also moves.
+ * When the connector last finished a sync; undefined until a run finishes. The doc's last write
+ * is no stand-in: creating the connector or any settings change moves it.
  */
 export function lastSyncedAt(
   instance: Pick<ConnectorInstance, 'lastSyncFinishedAtTimestamp' | 'updatedAtTimestamp'>,
 ): number | undefined {
-  return instance.lastSyncFinishedAtTimestamp ?? instance.updatedAtTimestamp;
+  return instance.lastSyncFinishedAtTimestamp ?? undefined;
 }
 
 // ========================================

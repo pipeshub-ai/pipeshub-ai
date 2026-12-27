@@ -15,9 +15,13 @@ import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature-flags-store';
 import { debugLog } from '@/chat/debug-logger';
 import { ChatApi } from '@/chat/api';
+import { ProjectApi } from '@/chat/project-api';
+import { isGoneError } from '@/lib/api/api-error';
+import { getCurrentUserId } from '@/chat/utils/current-user-id';
 import { ChatSectionElement } from './chat-section-element';
+import { projectRowToConversation } from './project-rail-rows';
 import type { Conversation } from '@/chat/types';
-import { startListRead, withHeldTitles } from '@/chat/utils/held-titles';
+import { startListRead, withHeldTitles, withHeldTitlesBy } from '@/chat/utils/held-titles';
 import { chatSlots } from '@/config';
 import { MORE_CHATS_PAGE_SIZE, SIDEBAR_LISTS_STALE_MS } from '../constants';
 import { buildChatHref } from '@/chat/build-chat-url';
@@ -26,8 +30,58 @@ import { useDebouncedSearch } from '@/knowledge-base/hooks/use-debounced-search'
 interface MoreChatsSidebarProps {
   /** Which rail section the user opened "More" from */
   sectionType: MoreChatsSection;
+  /** The project whose rail opened it: the panel lists that section of the project's chats. */
+  projectId?: string;
   /** Called to navigate back to the main sidebar view */
   onBack: () => void;
+}
+
+/** One page of the list a More chats panel shows. */
+interface MoreChatsPage {
+  rows: Conversation[];
+  page: number;
+  hasNextPage: boolean;
+}
+
+/**
+ * One page of a section's chats: the main rail's (`GET /conversations`), or a project's (`GET /projects/:id/conversations`,
+ * Your chats being its `own` section), with the titles renamed here since the read began kept. `quiet`: a failure shows
+ * no toast. A project's first page that is refused shows none either: the panel says it. The project route has no
+ * search, so a project's list is never searched.
+ */
+async function fetchMoreChatsPage(
+  page: number,
+  o: { sectionType: MoreChatsSection; projectId?: string; search?: string; excludeProjectChats: boolean; quiet: boolean },
+): Promise<MoreChatsPage> {
+  const read = startListRead();
+  const { projectId } = o;
+  if (projectId) {
+    const result = await ProjectApi.listConversations(
+      projectId,
+      { page, limit: MORE_CHATS_PAGE_SIZE, section: o.sectionType === 'your' ? 'own' : 'shared' },
+      { suppressErrorToast: o.quiet ? true : isGoneError },
+    );
+    const userId = getCurrentUserId();
+    const at = result.pagination?.page ?? page;
+    return {
+      rows: withHeldTitlesBy(result.conversations, read, (row) => row._id).map((row) =>
+        projectRowToConversation(row, userId, projectId),
+      ),
+      page: at,
+      hasNextPage: at < (result.pagination?.totalPages ?? at),
+    };
+  }
+  const result = await ChatApi.fetchConversations(page, MORE_CHATS_PAGE_SIZE, {
+    source: o.sectionType === 'your' ? 'owned' : 'shared',
+    search: o.search,
+    excludeProjectChats: o.excludeProjectChats,
+    ...(o.quiet && { suppressErrorToast: true }),
+  });
+  return {
+    rows: withHeldTitles(result.conversations, read),
+    page: result.pagination.page,
+    hasNextPage: result.pagination.hasNextPage,
+  };
 }
 
 /** The chat row's height, so a skeleton fills the list with as many rows as fit. */
@@ -53,9 +107,16 @@ const startedList = { key: -1, query: '' };
  * (here or in the rail) shows in both at once. Shared chats and Your chats list only their unpinned ones, since every
  * pin leads its list in the rail, so a pin or an unpin moves a row out of the panel or back into it.
  *
+ * Opened from a project's rail (`projectId`), it lists that section of the project's chats, with the rows the project's
+ * rail gives them (their own project or agent) and no search, which the project's list does not offer.
+ *
  * Wrapped in React.memo to prevent parent-cascade re-renders.
  */
-export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({ sectionType, onBack }: MoreChatsSidebarProps) {
+export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({
+  sectionType,
+  projectId,
+  onBack,
+}: MoreChatsSidebarProps) {
   debugLog.tick('[sidebar] [MoreChatsSidebar]');
 
   const router = useRouter();
@@ -82,7 +143,8 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({ sectionTy
   const endMoreChatsLoad = useChatStore((s) => s.endMoreChatsLoad);
   const { rows, isLoading, isLoadingMore, hasNextPage, page } = moreChats;
 
-  const searching = debouncedSearch.trim().length > 0;
+  const search = projectId ? '' : debouncedSearch.trim();
+  const searching = search.length > 0;
   const listedRows = useMemo(() => rows.filter((c) => c.isPinned !== true), [rows]);
   const visibleRows = chatSlots.useVisibleConversations(listedRows);
   // Nothing shows for a load faster than the show delay; past it, the skeleton fills the list.
@@ -93,6 +155,9 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({ sectionTy
   const sentinelRef = useRef<HTMLDivElement>(null);
   // After a failed page, wait for the next scroll before asking again, so a failing server is not polled.
   const pausedAfterFailure = useRef(false);
+  /** The list whose project answered 403/404: deleted, or no longer this person's to open. */
+  const [goneList, setGoneList] = useState<number | null>(null);
+  const gone = goneList !== null && goneList === moreChats.key;
   const [listHeight, setListHeight] = useState(0);
   const skeletonRows = skeletonRowsFor(listHeight);
 
@@ -105,13 +170,12 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({ sectionTy
     return () => observer.disconnect();
   }, []);
 
-  const source = sectionType === 'your' ? 'owned' : 'shared';
-  const excludeProjectChats = sectionType === 'your' && projectsEnabled;
+  const excludeProjectChats = !projectId && sectionType === 'your' && projectsEnabled;
 
   // Fetch page 1 on mount AND when search query changes
   useEffect(() => {
-    // Projects decides what Your chats leaves out, so it is part of what the list asked for.
-    const listQuery = [sectionType, projectsEnabled, debouncedSearch.trim()].join('|');
+    // Projects decides what Your chats leaves out, so it is part of what the list asked for, as is the project.
+    const listQuery = [sectionType, projectsEnabled, search, projectId ?? ''].join('|');
     const listed = useChatStore.getState().moreChats;
     // Shown again with this query's rows still listed (or its first page still loading): they stay, and page 1 loads
     // again only once they are stale, and only while it is the one page loaded: reading page 1 again under later
@@ -123,30 +187,43 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({ sectionTy
     const key = reuse ? listed.key : startMoreChatsList();
     Object.assign(startedList, { key, query: listQuery });
     pausedAfterFailure.current = false;
-    const search = debouncedSearch.trim() || undefined;
-    const read = startListRead();
 
     (async () => {
       try {
-        const result = await ChatApi.fetchConversations(1, MORE_CHATS_PAGE_SIZE, {
-          source,
-          search,
+        const first = await fetchMoreChatsPage(1, {
+          sectionType,
+          projectId,
+          search: search || undefined,
           excludeProjectChats,
+          quiet: false,
         });
-        setMoreChatsPage(key, withHeldTitles(result.conversations, read), result.pagination.page, result.pagination.hasNextPage);
-      } catch {
-        // A refresh that fails keeps the rows on screen.
-        if (reuse) useChatStore.getState().endMoreChatsLoad(key);
-        else setMoreChatsPage(key, [], 1, false);
+        setMoreChatsPage(key, first.rows, first.page, first.hasNextPage);
+      } catch (error) {
+        if (projectId && isGoneError(error)) {
+          // Forgotten, so the panel shown again asks again.
+          startedList.query = '';
+          setGoneList(key);
+          setMoreChatsPage(key, [], 1, false);
+        } else if (reuse) {
+          // A refresh that fails keeps the rows on screen.
+          useChatStore.getState().endMoreChatsLoad(key);
+        } else {
+          setMoreChatsPage(key, [], 1, false);
+        }
       }
     })();
-  }, [debouncedSearch, projectsEnabled, source, excludeProjectChats, startMoreChatsList, setMoreChatsPage]);
+  }, [search, projectsEnabled, sectionType, projectId, excludeProjectChats, startMoreChatsList, setMoreChatsPage]);
 
-  const handleSelect = (id: string) => {
+  const handleSelect = (conv: Conversation) => {
     if (sectionType === 'your') {
-      moveConversationToTop(id);
+      moveConversationToTop(conv.id);
     }
-    router.push(buildChatHref({ conversationId: id }));
+    // A project's chat opens in its project, or with its agent, as from the project's rail.
+    router.push(
+      projectId
+        ? buildChatHref({ agentId: conv.agentKey, projectId: conv.projectId, conversationId: conv.id })
+        : buildChatHref({ conversationId: conv.id }),
+    );
     onBack();
     if (isMobile) closeMobileSidebar();
   };
@@ -158,29 +235,31 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({ sectionTy
     const { key } = list;
     const nextPage = list.page + 1;
     setMoreChatsLoadingMore(key, true);
-    const read = startListRead();
     try {
-      const result = await ChatApi.fetchConversations(nextPage, MORE_CHATS_PAGE_SIZE, {
-        source,
-        search: debouncedSearch.trim() || undefined,
+      const next = await fetchMoreChatsPage(nextPage, {
+        sectionType,
+        projectId,
+        search: search || undefined,
         excludeProjectChats,
         // A later page that fails says nothing: the rows already shown stay, and scrolling asks again.
-        suppressErrorToast: true,
+        quiet: true,
       });
-      setMoreChatsPage(key, withHeldTitles(result.conversations, read), nextPage, result.pagination.hasNextPage);
+      setMoreChatsPage(key, next.rows, nextPage, next.hasNextPage);
     } catch {
       // Keep the rows; scrolling again asks again.
       pausedAfterFailure.current = true;
       endMoreChatsLoad(key);
     }
-  }, [source, debouncedSearch, excludeProjectChats, setMoreChatsLoadingMore, setMoreChatsPage, endMoreChatsLoad]);
+  }, [sectionType, projectId, search, excludeProjectChats, setMoreChatsLoadingMore, setMoreChatsPage, endMoreChatsLoad]);
 
   const renderRow = (conv: Conversation) => (
     <ChatSectionElement
       key={conv.id}
       conversation={conv}
       isActive={currentConversationId === conv.id}
-      onClick={() => handleSelect(conv.id)}
+      onClick={() => handleSelect(conv)}
+      // A project's row, as its rail draws it: its link and menu go with its project, or with its agent.
+      {...(projectId && { agentId: conv.agentKey, projectId: conv.projectId })}
     />
   );
 
@@ -227,18 +306,20 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({ sectionTy
     >
       {/* A full-height column: the search stays put and only the list below it scrolls */}
       <Flex direction="column" gap="3" style={{ height: '100%', minHeight: 0 }}>
-        <TextField.Root
-          size="2"
-          placeholder={t('nav.searchChatsPlaceholder')}
-          aria-label={t('nav.searchChats')}
-          value={searchInput}
-          onChange={(e) => setSearchInput(e.target.value)}
-          style={{ width: '100%', flexShrink: 0 }}
-        >
-          <TextField.Slot side="left">
-            <MaterialIcon name="search" size={18} color="var(--text-secondary)" />
-          </TextField.Slot>
-        </TextField.Root>
+        {!projectId && (
+          <TextField.Root
+            size="2"
+            placeholder={t('nav.searchChatsPlaceholder')}
+            aria-label={t('nav.searchChats')}
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            style={{ width: '100%', flexShrink: 0 }}
+          >
+            <TextField.Slot side="left">
+              <MaterialIcon name="search" size={18} color="var(--text-secondary)" />
+            </TextField.Slot>
+          </TextField.Root>
+        )}
 
         {/* Chat list: rows sit flush, one 36px row after another, like the skeleton */}
         <Flex
@@ -267,7 +348,7 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({ sectionTy
               style={{ padding: 'var(--space-4) var(--space-3)' }}
             >
               <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                {searching ? t('message.noResults') : t('chat.noChatsYet')}
+                {gone ? t('chat.projects.unavailable') : searching ? t('message.noResults') : t('chat.noChatsYet')}
               </Text>
             </Flex>
           )}

@@ -105,6 +105,12 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect(JSON.stringify(r.red.find((x) => x.check === 'id_shape')!.data)).to.contain('"type":"string"');
     });
 
+    it('admits the composed string ids of redactedRecords (<org>/<record>)', async () => {
+      const org = new ObjectId();
+      await col('redactedRecords').insertOne({ _id: `${String(org)}/Rec-AbC`, orgId: org, recordId: 'Rec-AbC', at: new Date() });
+      expect(reds(await run())).to.not.include('id_shape');
+    });
+
     it('refuses two users with one address in one organisation', async () => {
       const u = await col('users').findOne({});
       await col('users').insertOne({ ...u, _id: new ObjectId(), slug: 'user-3001' });

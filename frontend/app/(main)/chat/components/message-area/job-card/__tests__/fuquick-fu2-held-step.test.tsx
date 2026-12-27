@@ -9,7 +9,8 @@ import { render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { i18n } from '@/lib/i18n';
 import type { MessagePart, SSEEngineProgressEvent } from '../../../../types';
-import { stepsOf, withHeldAsks } from '../../child-run-panel';
+import { stepsOf } from '../../child-run-panel';
+import { withHeldAsks } from '../../../../engine-steps';
 import { AgentActivityTimeline } from '../../agent-activity';
 import fixture from '../../../activity-panel/__tests__/data/fu5-opencode-ticket-frames.json';
 
@@ -34,6 +35,13 @@ describe('FUQUICK-FU-2: a gated call in the job card reads as waiting on its ask
     });
   });
 
+  it('FQ2-4: an ended job whose held call never reported an end still waits on its open ask', () => {
+    const ended = stepsOf([{ type: 'engine_task', runId: 'job', frames: fixed }], true).steps;
+    expect(ended[0]).toMatchObject({ status: 'completed' });
+    expect(withHeldAsks(ended, [{ interactionId: ASK, status: 'pending' }])[0]).toMatchObject({ status: 'awaiting_approval' });
+    expect(withHeldAsks(ended, [{ interactionId: ASK, status: 'approved' }])[0]).toMatchObject({ status: 'completed' });
+  });
+
   it('FQ2-2: the later telling wins, and an ask that names no step changes nothing', () => {
     const told = [
       { interactionId: ASK, status: 'pending' },
@@ -46,7 +54,7 @@ describe('FUQUICK-FU-2: a gated call in the job card reads as waiting on its ask
   });
 
   it('FQ2-3: drawn, the held step shows the approval chip in plain words and no spinning row', () => {
-    const spinning = () => document.querySelectorAll('[style*="spin"]').length;
+    const spinning = () => document.querySelectorAll('.trail-node-running, [style*="spin"]').length;
     const { unmount } = render(
       <Theme>
         <AgentActivityTimeline parts={steps()} isNested />

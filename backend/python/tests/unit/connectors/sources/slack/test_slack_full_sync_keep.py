@@ -9,6 +9,7 @@ from app.connectors.sources.slack.common import full_sync_keep
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
 from app.connectors.sources.slack.individual.connector import SlackIndividualConnector
 from app.connectors.sources.slack.team.connector import SlackConnector
+from tests.support.config_double import bridge_cas
 
 
 class _Host(SlackFullSyncKeepMixin):
@@ -21,6 +22,7 @@ class _Host(SlackFullSyncKeepMixin):
         self.config_service.get_config = AsyncMock(return_value=None)
         self.config_service.set_config = AsyncMock(return_value=True)
         self.config_service.delete_config = AsyncMock(return_value=True)
+        bridge_cas(self.config_service)  # update_config through the double's set_config
         self.data_entities_processor = MagicMock()
         self.data_entities_processor.full_sync_running = MagicMock(return_value=True)
         self.data_entities_processor.get_records_by_status = AsyncMock(return_value=[])

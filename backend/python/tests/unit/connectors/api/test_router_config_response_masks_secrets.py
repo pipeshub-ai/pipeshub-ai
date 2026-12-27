@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from app.config.redaction import REDACTED_PLACEHOLDER
 from app.connectors.api.router import (
@@ -22,6 +23,7 @@ from app.connectors.api.router import (
     update_connector_instance_config,
     update_connector_instance_filters_sync_config,
 )
+from tests.support.config_double import bridge_cas
 
 _ROUTER = "app.connectors.api.router"
 _CONFIG_PATH = "/services/connectors/conn1/config"
@@ -96,7 +98,7 @@ def _instance(auth_type: str = "API_TOKEN") -> dict[str, Any]:
 
 def _config_service(auth_type: str = "API_TOKEN") -> AsyncMock:
     stored = {_CONFIG_PATH: _stored_config(auth_type), _OAUTH_APPS_PATH: _oauth_apps()}
-    svc = AsyncMock()
+    svc = bridge_cas(AsyncMock())
     svc.get_config = AsyncMock(side_effect=lambda path, **kwargs: stored.get(path, kwargs.get("default", {})))
     svc.set_config = AsyncMock(return_value=True)
     return svc
@@ -192,15 +194,24 @@ async def test_each_save_answers_with_secrets_masked(route: str, save: _Save, bo
 
 async def test_auth_save_that_sends_the_mask_keeps_the_stored_secrets() -> None:
     config_service = _config_service()
-    body = {"auth": {"apiToken": REDACTED_PLACEHOLDER, "tokenSecret": REDACTED_PLACEHOLDER, "baseUrl": "https://new.atlassian.net"}}
+    body = {"auth": {"apiToken": REDACTED_PLACEHOLDER, "tokenSecret": REDACTED_PLACEHOLDER, "baseUrl": "https://ACME.atlassian.net/"}}
 
     result = await update_connector_instance_auth_config("conn1", _request(config_service, body), AsyncMock())
 
     saved_auth = _saved(config_service)["auth"]
     assert saved_auth["apiToken"] == _STORED_API_TOKEN
     assert saved_auth["tokenSecret"] == _STORED_TOKEN_SECRET
-    assert saved_auth["baseUrl"] == "https://new.atlassian.net"
+    assert saved_auth["baseUrl"] == "https://ACME.atlassian.net/"
     assert result["config"]["auth"]["apiToken"] == REDACTED_PLACEHOLDER
+
+
+async def test_auth_save_that_sends_the_mask_for_a_new_address_is_refused() -> None:
+    body = {"auth": {"apiToken": REDACTED_PLACEHOLDER, "tokenSecret": REDACTED_PLACEHOLDER, "baseUrl": "https://new.atlassian.net"}}
+
+    with pytest.raises(HTTPException) as caught:
+        await update_connector_instance_auth_config("conn1", _request(_config_service(), body), AsyncMock())
+
+    assert caught.value.detail == "Enter the credentials again to use this new endpoint."
 
 
 async def test_auth_save_with_a_new_secret_replaces_the_stored_one() -> None:
@@ -306,3 +317,35 @@ async def test_config_save_that_switches_oauth_app_signs_the_connector_out() -> 
     assert saved["oauth"] is None
     updates = request.app.state.connector_registry.update_connector_instance.await_args.kwargs["updates"]
     assert updates["isAuthenticated"] is False
+
+
+async def test_a_stored_config_that_cannot_be_read_is_a_503_not_an_empty_form() -> None:
+    from fastapi import HTTPException
+
+    from app.utils.encryption.encryption_service import SecretUnavailable
+
+    config_service = _config_service()
+    config_service.get_config = AsyncMock(side_effect=SecretUnavailable(_CONFIG_PATH, "tag_failure"))
+
+    with patch(f"{_ROUTER}.is_request_admin", return_value=True), pytest.raises(HTTPException) as raised:
+        await get_connector_instance_config("conn1", _request(config_service, {}, role="admin"))
+
+    assert raised.value.status_code == 503
+    assert raised.value.detail["code"] == "CONFIG_UNREADABLE"
+
+
+async def test_a_store_failure_on_the_config_read_is_an_error_not_an_empty_form() -> None:
+    from fastapi import HTTPException
+
+    async def get_config(path: str, default: Any = None, **kwargs: Any) -> Any:  # noqa: ANN401
+        if kwargs.get("raise_on_error"):
+            raise ConnectionError("store down")
+        return default  # what the store answers on an outage when the caller does not ask it to raise
+
+    config_service = _config_service()
+    config_service.get_config = AsyncMock(side_effect=get_config)
+
+    with patch(f"{_ROUTER}.is_request_admin", return_value=False), pytest.raises(HTTPException) as raised:
+        await get_connector_instance_config("conn1", _request(config_service, {}))
+
+    assert raised.value.status_code == 503  # unavailable, retried: never the empty form

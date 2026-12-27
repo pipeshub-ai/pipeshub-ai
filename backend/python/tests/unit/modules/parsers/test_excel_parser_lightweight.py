@@ -199,21 +199,124 @@ async def test_a_sheet_with_unique_headers_reads_as_before(parser: ExcelParser) 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("rows", "expected"),
+    ("rows", "private_rows", "cloud_rows"),
     [
         (
             [["Quarterly sales", None, None], ["Region", "Q1", "Q2"], ["North", 10, 20]],
+            ["Region: North, Q1: 10, Q2: 20"],
             ["Quarterly sales: Region, col_1: Q1, col_2: Q2", "Quarterly sales: North, col_1: 10, col_2: 20"],
         ),
-        ([["Name", "Alice"], ["Age", 30], ["City", "Oslo"]], ["Name: Age, Alice: 30", "Name: City, Alice: Oslo"]),
+        (
+            [["Name", "Alice"], ["Age", 30], ["City", "Oslo"]],
+            ["Name: Alice", "Age: 30", "City: Oslo"],
+            ["Name: Age, Alice: 30", "Name: City, Alice: Oslo"],
+        ),
+        (
+            [["Department", "2023", None], [None, "Budget", "Actual"], ["Sales", 100, 90]],
+            ["Department: Sales, 2023 Budget: 100, 2023 Actual: 90"],
+            ["Department: null, 2023: Budget, col_2: Actual", "Department: Sales, 2023: 100, col_2: 90"],
+        ),
     ],
-    ids=["title-row", "key-value"],
+    ids=["title-row", "key-value", "two-row-header"],
 )
-async def test_a_title_row_or_a_key_value_sheet_keeps_every_value_under_the_first_row(
-    parser: ExcelParser, rows: list[list[object]], expected: list[str],
+async def test_a_private_mode_labels_by_layout_and_the_cloud_reads_the_first_row_as_before(
+    rows: list[list[object]], private_rows: list[str], cloud_rows: list[str],
 ) -> None:
-    """With no model the first row with a value names the columns, even when it is a title or the first pair of a
-    key-value sheet. Golden: every value reaches the text; the labels are the first row's."""
-    parser.load_workbook_from_binary(_xlsx_bytes(rows))
+    """In a Private mode a title row is a caption, a key-value sheet labels each row by itself, and a header over two
+    rows names each column by both. The cloud's chat attachments keep the first row as header: golden, as base."""
+    private = ExcelParser(logger=MagicMock(), config_service=MagicMock())
+    private.load_workbook_from_binary(_xlsx_bytes(rows))
+    cloud = ExcelParser(logger=MagicMock(), config_service=MagicMock())
+    cloud.load_workbook_from_binary(_xlsx_bytes(rows))
 
-    assert _texts(await parser.create_blocks_lightweight()) == expected
+    assert _texts(await private.create_blocks_lightweight(private=True)) == private_rows
+    assert _texts(await cloud.create_blocks_lightweight()) == cloud_rows
+
+
+@pytest.mark.asyncio
+async def test_the_title_rows_are_the_table_s_caption_and_lead_its_summary(parser: ExcelParser) -> None:
+    rows = [["Quarterly Sales Report 2024"], ["Prepared by Finance"], [], ["Region", "Revenue"], ["EU", 1000]]
+    parser.load_workbook_from_binary(_xlsx_bytes(rows))
+    container = await parser.create_blocks_plain()
+
+    [table] = [g for g in container.block_groups if g.type == GroupType.TABLE]
+    assert table.name == "Quarterly Sales Report 2024. Prepared by Finance"
+    assert table.data["table_summary"] == (
+        "Quarterly Sales Report 2024. Prepared by Finance. A table with 1 row and columns: Region, Revenue."
+    )
+    assert [b.data["row_number"] for b in container.blocks] == [5]
+
+
+@pytest.mark.asyncio
+async def test_a_key_value_sheet_names_its_two_columns(parser: ExcelParser) -> None:
+    parser.load_workbook_from_binary(_xlsx_bytes([["Company", "Acme"], ["Founded", 1999], ["City", "Pune"]]))
+    container = await parser.create_blocks_plain()
+
+    [table] = [g for g in container.block_groups if g.type == GroupType.TABLE]
+    assert table.data["column_headers"] == ["Label", "Value"]
+    assert [b.data["row_number"] for b in container.blocks] == [1, 2, 3]
+
+
+def _merged_and_formatted_xlsx() -> bytes:
+    from datetime import datetime
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Team", "Member", "Since", "Share"])
+    ws.append(["Platform", "Asha", datetime(2024, 3, 15), 0.125])  # noqa: DTZ001 - a sheet date has no zone
+    ws.append([None, "Ben", datetime(2023, 1, 2), 0.5])  # noqa: DTZ001 - a sheet date has no zone
+    ws.merge_cells("A2:A3")
+    for row in ws.iter_rows(min_row=2):
+        row[2].number_format = "yyyy-mm-dd"
+        row[3].number_format = "0.0%"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_merged_cells_dates_and_percentages_read_as_the_sheet_shows_them(parser: ExcelParser) -> None:
+    """A merged label is in every row it covers; a date and a percentage read as formatted, not as raw numbers."""
+    parser.load_workbook_from_binary(_merged_and_formatted_xlsx())
+
+    assert _texts(await parser.create_blocks_lightweight(private=True)) == [
+        "Team: Platform, Member: Asha, Since: 2024-03-15, Share: 12.5%",
+        "Team: Platform, Member: Ben, Since: 2023-01-02, Share: 50.0%",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_cloud_chat_attachment_reads_cells_raw_as_before(parser: ExcelParser) -> None:
+    """Golden, as base: no merged value past the range's first cell, the raw date and fraction."""
+    parser.load_workbook_from_binary(_merged_and_formatted_xlsx())
+
+    assert _texts(await parser.create_blocks_lightweight()) == [
+        "Team: Platform, Member: Asha, Since: 2024-03-15 00:00:00, Share: 0.125",
+        "Team: null, Member: Ben, Since: 2023-01-02 00:00:00, Share: 0.5",
+    ]
+
+
+@pytest.mark.parametrize(("private", "share"), [(True, "12.5%"), (False, 0.125)], ids=["private", "cloud"])
+def test_the_model_path_shows_a_percentage_in_a_private_mode_only(parser: ExcelParser, private: bool, share: object) -> None:
+    """The cells the model path describes: a date as formatted and a merged cell as its range's value (as before), and
+    a percentage as shown in a Private mode; the cloud keeps the raw fraction."""
+    parser.load_workbook_from_binary(_merged_and_formatted_xlsx())
+    parser._private_mode = private
+    sheet = parser.workbook["Sheet"]
+
+    assert [parser._process_cell(sheet.cell(2, c), None, 2, c)["value"] for c in (1, 2, 3, 4)] == [
+        "Platform", "Asha", "2024-03-15", share,
+    ]
+    assert parser._process_cell(sheet.cell(3, 1), None, 3, 1)["value"] == "Platform"
+    parser.workbook.close()
+
+
+@pytest.mark.parametrize(
+    ("value", "number_format", "shown"),
+    [(0.125, "0%", "13%"), (0.345, "0.0%", "34.5%"), (0.005, "0%", "1%"), (0.5, "0%", "50%"),
+     (0.125, "0.00\\%", 0.125), (0.125, '0.0"%"', 0.125), (-0.125, "0%", "-13%"), (1, "0%", "100%")],
+)
+def test_a_percentage_rounds_half_up_as_excel_shows_it(value: float, number_format: str, shown: object) -> None:
+    from app.modules.parsers.excel.excel_parser import _percent
+
+    assert _percent(value, number_format) == shown

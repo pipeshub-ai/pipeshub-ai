@@ -43,10 +43,12 @@ async def _first_use(pdf: str) -> dict[str, object]:
     from app.embedding_main import local_reranker, model_manager
     from app.modules.parsers.pdf.docling_processor import _parse_document_file_in_worker
     from app.modules.reranker.local_model import CPU_RERANKER_MODEL
+    from app.utils.lazy_heavy import ensure_docling
 
     vectors = await model_manager.encode(PRIVATE_MODE_EMBEDDING_MODEL, ["where is the invoice?", "Rechnung"])
     scores = await local_reranker.scores(CPU_RERANKER_MODEL, "where is the invoice?", ["the invoice is attached", "weather"])
-    parsed = _parse_document_file_in_worker("probe.pdf", pdf)
+    await ensure_docling()  # the converter choice refuses to import docling on the loop thread
+    parsed = await asyncio.to_thread(_parse_document_file_in_worker, "probe.pdf", pdf)
     return {
         "embed_dims": [len(v) for v in vectors],
         "rerank_scores": len(scores),

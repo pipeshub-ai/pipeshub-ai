@@ -44,6 +44,7 @@ const shortDate = (iso: string) => new Date(iso).toLocaleDateString('en-US', { d
 
 const notice = (over: Partial<LicenseNotice> = {}): LicenseNotice => ({
   upgradeGrace: null,
+  syncEnding: null,
   permissionSync: true,
   notForProduction: false,
   connectors: { limited: 0, restoring: 0, items: [] },
@@ -82,7 +83,7 @@ describe('polling', () => {
 });
 
 describe('LicenseBanners', () => {
-  it('shows nothing with enforcement off and no key (the server says nothing applies)', () => {
+  it('shows nothing when the server says nothing applies', () => {
     for (const role of ['admin', 'member'] as const) {
       as(role);
       served.notice = notice();
@@ -134,6 +135,26 @@ describe('LicenseBanners', () => {
     expect(container.textContent).toContain(`Your license key ended on ${shortDate(ended)}`);
     expect(screen.queryByText('Install a license key')).toBeNull();
     expect(screen.getByText('Open license settings').closest('a')?.getAttribute('href')).toBe('/workspace/license/');
+  });
+
+  it('a key running out: says when it ends and when permission sync stops; a member nothing', () => {
+    as('admin');
+    const ended = inDays(-2);
+    const stops = inDays(12);
+    served.notice = notice({ syncEnding: { endsAt: stops, keyType: 'trial', keyDate: ended, keyEnded: true } });
+    const { container } = show(<LicenseBanners />);
+    expect(container.textContent).toContain(`Your license key ended on ${shortDate(ended)}`);
+    expect(container.textContent).toContain(`until ${shortDate(stops)}`);
+    expect(container.textContent).not.toContain('upgrade grace');
+    expect(screen.getByText('Open license settings').closest('a')?.getAttribute('href')).toBe('/workspace/license/');
+    cleanup();
+    served.notice = notice({
+      syncEnding: { endsAt: inDays(6), keyType: 'development', keyDate: inDays(3), keyEnded: false },
+    });
+    expect(show(<LicenseBanners />).container.textContent).toContain(`Your license key ends on ${shortDate(inDays(3))}`);
+    cleanup();
+    as('member');
+    expect(show(<LicenseBanners />).container.textContent).toBe('');
   });
 
   it('a dismissed countdown comes back at the next reminder', () => {
@@ -212,23 +233,23 @@ describe('LicenseBanners', () => {
       refusing,
     });
 
-    it('during the warning: an admin gets the count, the seats and the last day new users can be added', () => {
+    it('during the warning: an admin gets the count, the seats and the day the paid features stop', () => {
       as('admin');
       const until = inDays(9);
       served.notice = notice({ seatLimit: seats(false, until) });
       const { container } = show(<LicenseBanners />);
       expect(container.textContent).toContain(
-        `Your install has 12 active users; your license covers 10. New users can be added until ${shortDate(until)}.`,
+        `Your install has 12 users, counting invited and deactivated ones; your license covers 10. No new users can be added, and paid features stop on ${shortDate(until)}.`,
       );
       expect(screen.getByText('Open license settings').closest('a')?.getAttribute('href')).toBe('/workspace/license/');
     });
 
-    it('once refused: an admin is told new users cannot be added', () => {
+    it('once the paid features stopped: an admin is told so', () => {
       as('admin');
       served.notice = notice({ seatLimit: seats(true) });
       const { container } = show(<LicenseBanners />);
       expect(container.textContent).toContain(
-        "Your install is over its licensed users. New users can't be added until you remove users or install a key with more users.",
+        "Your install is over its licensed users. New users can't be added and paid features are off until you remove users (deactivating them does not free a seat) or license more users.",
       );
       expect(container.textContent).not.toContain('active users');
     });
@@ -242,9 +263,25 @@ describe('LicenseBanners', () => {
 
     it('within the seats: nothing', () => {
       as('admin');
-      served.notice = notice({ seatLimit: { seats: 10, used: 10, over: 0, refuseFrom: null, refusing: false } });
+      served.notice = notice({ seatLimit: { seats: 10, used: 9, over: 0, refuseFrom: null, refusing: false } });
       const { container } = show(<LicenseBanners />);
       expect(container.textContent).toBe('');
+    });
+
+    it('all seats in use: an admin is told before anyone is refused; dismissed, it is back when the seats change', () => {
+      as('admin');
+      const full = (seats: number) =>
+        notice({ seatLimit: { seats, used: seats, over: 0, refuseFrom: null, refusing: false } });
+      served.notice = full(10);
+      const { container } = show(<LicenseBanners />);
+      expect(container.textContent).toContain('All 10 seats on your license are in use');
+      fireEvent.click(screen.getByLabelText('Dismiss'));
+      expect(container.textContent).toBe('');
+      cleanup();
+      expect(show(<LicenseBanners />).container.textContent).toBe('');
+      cleanup();
+      served.notice = full(12);
+      expect(show(<LicenseBanners />).container.textContent).toContain('All 12 seats');
     });
   });
 });
@@ -305,6 +342,19 @@ describe('ConnectorLicenseBadge', () => {
     expect((await screen.findAllByText(new RegExp(words))).length).toBeGreaterThan(0);
     if (key === 'startsLater') expect(screen.queryAllByText(/which needs a license key/)).toHaveLength(0);
     if (words.startsWith('does not')) expect(screen.queryAllByText(/after the upgrade grace ends/)).toHaveLength(0);
+  });
+
+  it('explains a connector that will be limited when the key in force runs out, with that date', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    as('admin');
+    const stops = inDays(12);
+    served.notice = notice({
+      syncEnding: { endsAt: stops, keyType: 'trial', keyDate: inDays(-2), keyEnded: true },
+      connectors: { limited: 0, restoring: 0, items },
+    });
+    show(<ConnectorLicenseBadge connectorId="a" />);
+    fireEvent.focus(screen.getByText('Will be limited'));
+    expect((await screen.findAllByText(new RegExp(`from ${shortDate(stops)}`))).length).toBeGreaterThan(0);
   });
 
   it('shows nothing on an unlisted connector (storage and database ones never are), nor to a member', () => {

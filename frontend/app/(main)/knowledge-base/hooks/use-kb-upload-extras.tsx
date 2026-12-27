@@ -26,7 +26,7 @@ export function useKbUploadExtras(_kbId: string | null): KbUploadExtras {
         <Text size="1" style={{ color: 'var(--slate-11)' }}>
           {t('kb.uploadExtrasNotice')}
         </Text>
-        <EnterpriseBadge tooltip={t('kb.uploadExtrasNoticeEnterprise')} />
+        <EnterpriseBadge availableIn="enterprise" tooltip={t('kb.uploadExtrasNoticeEnterprise')} />
       </Flex>
     ) : null,
   };

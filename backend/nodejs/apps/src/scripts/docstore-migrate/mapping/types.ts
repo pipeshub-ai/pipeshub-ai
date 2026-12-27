@@ -114,6 +114,8 @@ export interface CollectionMapping {
   held?: Array<{ path: string; reason: string }>;
   /** The generic document-by-document comparison does not apply; `verify-identity.ts` compares this collection (credentials per address, slug counters). */
   custom?: boolean;
+  /** `_id` is a case-sensitive string the collection composes (`<org>/<record>`), not an ObjectId: preflight admits it and its case is kept. */
+  stringId?: boolean;
   /** The id a source document is known by in the table (default: its `_id`); the decoder's `_id` is this too. */
   sourceKey?: (doc: Record<string, unknown>) => string;
   /** The table key of a source `_id` (lower-case text) when the two differ: the outbox folds an ObjectId into a bigint. */

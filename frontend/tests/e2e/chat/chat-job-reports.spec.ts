@@ -331,7 +331,7 @@ test.describe('Chat — finished jobs report back in finish order (BGUI-6)', () 
       await expect(first.getByText('the cost section is missing', { exact: false })).toHaveCount(0);
       const notes = reports.nth(2).getByTestId('artifact-card');
       await expect(notes).toContainText('board-notes.md');
-      await expect(notes.getByRole('button', { name: 'Download artifact' })).toBeVisible();
+      await expect(notes.getByRole('button', { name: 'Download board-notes.md' })).toBeVisible();
 
       const later = page.locator('[data-testid="turn-jobs"]').nth(1);
       const own = later.getByTestId('job-report');
@@ -342,7 +342,7 @@ test.describe('Chat — finished jobs report back in finish order (BGUI-6)', () 
       if (phone) {
         const box = await own.getByRole('button', { name: 'Check the EU invoices', exact: true }).boundingBox();
         expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
-        const row = await reports.nth(0).getByRole('button', { name: 'Download artifact' }).boundingBox();
+        const row = await reports.nth(0).getByRole('button', { name: 'Download q3-invoices.csv' }).boundingBox();
         expect(row?.height ?? 0).toBeGreaterThanOrEqual(44);
         const working = await own.getByRole('button', { name: '2 working files' }).boundingBox();
         expect(working?.height ?? 0).toBeGreaterThanOrEqual(44);
@@ -374,13 +374,13 @@ test.describe('Chat — finished jobs report back in finish order (BGUI-6)', () 
       await reply.scrollIntoViewIfNeeded();
       await shoot(page, `12-reply-chips-${l.name}`);
 
-      await reply.locator('.citation-number-circle').first().click();
+      await reply.getByRole('button', { name: /^Citation 1: / }).click();
       const popover = page.locator('[data-radix-popper-content-wrapper]').filter({ hasText: 'prints every amount in USD' });
       await expect(popover).toBeVisible();
       await expect(popover.getByRole('link', { name: /open in/i })).toHaveAttribute('href', BILLING_DOCS);
       await shoot(page, `13-reply-popover-${l.name}`);
       // One popover at a time, as in the chat's answer: the next chip's replaces it.
-      await reply.locator('.citation-number-circle').nth(1).click();
+      await reply.getByRole('button', { name: /^Citation 2: / }).click();
       await expect(popover).toHaveCount(0);
       const own = page.locator('[data-radix-popper-content-wrapper]').filter({ hasText: 'ecb.europa' });
       await expect(own).toBeVisible();
@@ -390,7 +390,7 @@ test.describe('Chat — finished jobs report back in finish order (BGUI-6)', () 
   }
 
   for (const l of LOOKS) {
-    test(`BGUI-13: the chat's own answer names each source it links, and its tabs count them (${l.name})`, async ({ page }) => {
+    test(`BGUI-13: the chat's own answer names each source it links, and its sources list them (${l.name})`, async ({ page }) => {
       await mockBackend(page);
       await look(page, l);
       await page.goto(`/chat/?conversationId=${SESSION_ID}`);
@@ -400,24 +400,34 @@ test.describe('Chat — finished jobs report back in finish order (BGUI-6)', () 
       await expect(answer).toContainText(/dollars,\s*Billing templates – Acme…\s*1/);
       await expect(answer).toContainText(/is right\.\s*ecb\.europa\s*2/);
       await expect(answer).not.toContainText('](http');
-      await expect(answer.locator(`a[href="${ECB}"]`).first()).toBeAttached();
+      // A phone keeps the tabs on the answer; on a desktop the column beside the chat holds them, without counts.
+      const phone = l.viewport.width < 500;
       const tabs = page.getByRole('tablist', { name: 'Answer views' }).nth(1);
-      await expect(tabs.getByRole('tab', { name: /sources/i })).toContainText('2');
-      await expect(tabs.getByRole('tab', { name: /citation/i })).toContainText('2');
+      if (phone) {
+        await expect(tabs.getByRole('tab', { name: /sources/i })).toContainText('2');
+        await expect(tabs.getByRole('tab', { name: /citation/i })).toContainText('2');
+      }
       expect(await axeViolations(page, ['[data-testid="chat-answer"]'])).toEqual([]);
       await answer.scrollIntoViewIfNeeded();
       await shoot(page, `15-answer-chips-${l.name}`);
 
-      await answer.locator('.citation-number-circle').nth(1).click();
+      await answer.getByRole('button', { name: /^Citation 2: / }).click();
       const own = page.locator('[data-radix-popper-content-wrapper]').filter({ hasText: 'ecb.europa' });
       await expect(own).toBeVisible();
       await expect(own.getByRole('link', { name: /open in/i })).toHaveAttribute('href', ECB);
       await shoot(page, `16-answer-own-link-${l.name}`);
       await page.keyboard.press('Escape');
 
-      const sources = tabs.getByRole('tab', { name: /sources/i });
-      await sources.click();
-      await expect(page.locator(`[id="${await sources.getAttribute('aria-controls')}"]`)).toContainText('ecb.europa');
+      if (phone) {
+        const sources = tabs.getByRole('tab', { name: /sources/i });
+        await sources.click();
+        await expect(page.locator(`[id="${await sources.getAttribute('aria-controls')}"]`)).toContainText('ecb.europa');
+      } else {
+        await page.getByTestId('answer-sources').last().click();
+        const column = page.getByTestId('answer-side-panel');
+        await expect(column).toContainText('Billing templates – Acme Docs');
+        await expect(column).toContainText('ecb.europa');
+      }
       await shoot(page, `17-answer-sources-${l.name}`);
     });
   }

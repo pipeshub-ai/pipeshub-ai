@@ -185,8 +185,7 @@ async def test_a_skill_the_caller_cannot_see_answers_as_a_missing_one(world, pri
     if _may_see(principal, skill):
         assert seen.status_code == 200, (seen.status_code, seen.text)
         return
-    # `versions` answers an empty history for a missing name; every other route is a 404.
-    assert missing.status_code == (200 if surface == "versions" else 404)
+    assert missing.status_code == 404
     assert seen.status_code == missing.status_code, (seen.status_code, seen.text)
     assert seen.json() == json.loads(missing.text.replace("no-such-skill", skill))
     assert seen_calls == missing_calls, "an invisible skill costs other reads than a missing one"
@@ -196,7 +195,7 @@ async def test_a_skill_the_caller_cannot_see_answers_as_a_missing_one(world, pri
 @pytest.mark.parametrize("principal", [p for p in USERS if p not in REFUSED_BY_SCOPE])
 async def test_the_listing_and_search_show_only_what_the_caller_may_see(world, principal) -> None:
     listed = await _get(world, principal, "/api/v1/skills/")
-    found = await _get(world, principal, "/api/v1/skills/search", params={"q": "Use when", "limit": 100})
+    found = await _get(world, principal, "/api/v1/skills/_search", params={"q": "Use when", "limit": 100})
     assert listed.status_code == found.status_code == 200
     listed_names = {s["name"] for s in listed.json()["skills"]}
     found_names = {r["skill"]["name"] for r in found.json()["results"]}

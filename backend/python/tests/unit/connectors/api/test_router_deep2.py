@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from tests.support.config_double import bridge_cas
 from tests.unit.connectors.services.local_run_stub import end_local_run, local_run
 
 _OAUTH_REGISTRY_PATCH = (
@@ -180,6 +181,7 @@ class TestHandleOAuthCallbackDeep:
                 {"auth": {"clientId": "cid"}, "credentials": {"access_token": "new"}},  # cache refresh
             ]
         )
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         mock_token = _make_token()
@@ -206,8 +208,9 @@ class TestHandleOAuthCallbackDeep:
             )
 
         assert result["success"] is True
-        # set_config should have been called to refresh cache
-        config_service.set_config.assert_called()
+        # the cache is refreshed by an uncached read, not by writing the config back
+        config_service.set_config.assert_not_called()
+        assert any(call.kwargs.get("use_cache") is False for call in config_service.get_config.call_args_list)
 
     async def test_config_cache_refresh_failure_continues(self):
         """Lines 4297-4298: cache refresh failure is logged but doesn't fail the callback."""
@@ -235,6 +238,7 @@ class TestHandleOAuthCallbackDeep:
             raise RuntimeError("cache refresh error")
 
         config_service.get_config = AsyncMock(side_effect=config_side_effect)
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         mock_token = _make_token()
@@ -280,6 +284,7 @@ class TestHandleOAuthCallbackDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {"clientId": "cid"}}
         )
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         mock_token = _make_token()
@@ -328,6 +333,7 @@ class TestHandleOAuthCallbackDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {"clientId": "cid"}}
         )
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         mock_token = _make_token()
@@ -373,6 +379,7 @@ class TestHandleOAuthCallbackDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {"clientId": "cid"}}
         )
+        bridge_cas(config_service)
 
         mock_oauth_provider = AsyncMock()
         mock_oauth_provider.handle_callback = AsyncMock(
@@ -414,6 +421,7 @@ class TestHandleOAuthCallbackDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {"clientId": "cid"}}
         )
+        bridge_cas(config_service)
 
         mock_oauth_provider = AsyncMock()
         mock_oauth_provider.handle_callback = AsyncMock(
@@ -570,6 +578,7 @@ class TestGetConnectorInstanceFiltersDeep:
 
         config_service = req.app.container.config_service()
         config_service.get_config = AsyncMock(return_value={})  # no "auth" key
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
@@ -596,6 +605,7 @@ class TestGetConnectorInstanceFiltersDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {"api_token": "tok123"}}
         )
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
              patch(
@@ -629,6 +639,7 @@ class TestGetConnectorInstanceFiltersDeep:
         config_service.get_config = AsyncMock(
             return_value={"credentials": {"access_token": "tok"}}
         )
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
              patch(
@@ -847,6 +858,7 @@ class TestSaveConnectorInstanceFiltersDeep:
         config_service.get_config = AsyncMock(
             return_value={"filters": {}}
         )
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(
             side_effect=RuntimeError("etcd write error")
         )
@@ -955,6 +967,7 @@ class TestToggleConnectorInstanceDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {"client_id": "cid", "adminEmail": "admin@test.com"}}
         )
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
              patch(_TIMESTAMP_PATCH, return_value=1000), \
@@ -990,6 +1003,7 @@ class TestToggleConnectorInstanceDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {}}  # missing client_id and adminEmail
         )
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
@@ -1023,6 +1037,7 @@ class TestToggleConnectorInstanceDeep:
         config_service.get_config = AsyncMock(
             return_value={"credentials": {"access_token": "tok123"}}
         )
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
              patch(_TIMESTAMP_PATCH, return_value=1000), \
@@ -1056,6 +1071,7 @@ class TestToggleConnectorInstanceDeep:
 
         config_service = req.app.container.config_service()
         config_service.get_config = AsyncMock(return_value={"credentials": {}})
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
@@ -1608,10 +1624,11 @@ class TestGetAllOAuthConfigsDeep:
         mock_registry = MagicMock()
         mock_registry.get_oauth_connectors.return_value = ["GMAIL"]
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             side_effect=RuntimeError("etcd timeout")
         )
+        bridge_cas(config_service)
 
         with patch(_OAUTH_REGISTRY_PATCH, return_value=mock_registry):
             result = await get_all_oauth_configs(
@@ -1623,14 +1640,15 @@ class TestGetAllOAuthConfigsDeep:
 
     async def test_parallel_fetch_exception_results_logged(self):
         """Lines 5898-5901: asyncio.gather result is an Exception, gets logged."""
-        from app.connectors.api.router import get_all_oauth_configs
         import asyncio
+
+        from app.connectors.api.router import get_all_oauth_configs
 
         req = _make_request()
         mock_registry = MagicMock()
         mock_registry.get_oauth_connectors.return_value = ["GMAIL", "DRIVE"]
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
 
         async def config_side_effect(path, *args, **kwargs):
             if "gmail" in path:
@@ -1638,6 +1656,7 @@ class TestGetAllOAuthConfigsDeep:
             raise RuntimeError("DRIVE etcd error")
 
         config_service.get_config = AsyncMock(side_effect=config_side_effect)
+        bridge_cas(config_service)
 
         with patch(_OAUTH_REGISTRY_PATCH, return_value=mock_registry):
             result = await get_all_oauth_configs(
@@ -1704,8 +1723,9 @@ class TestCreateOrUpdateOAuthConfigDeep:
             # no "config" key
         }
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[existing_config])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         with patch(
@@ -1737,8 +1757,9 @@ class TestCreateOrUpdateOAuthConfigDeep:
         """Line 6051: oauth_configs is not a list -> reset to []."""
         from app.connectors.api.router import _create_or_update_oauth_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value="not_a_list")
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         with patch(
@@ -1773,8 +1794,9 @@ class TestCreateOrUpdateOAuthConfigDeep:
             "config": {},
         }
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[existing_config])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         with patch(
@@ -1804,8 +1826,9 @@ class TestCreateOrUpdateOAuthConfigDeep:
         """Line 6038-6040: logger=None creates a default logger."""
         from app.connectors.api.router import _create_or_update_oauth_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         with patch(
@@ -1850,8 +1873,9 @@ class TestCreateOAuthConfigErrorPath:
             },
         )
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
 
         mock_registry = MagicMock()
         mock_registry.get_metadata.side_effect = RuntimeError("registry crash")
@@ -1874,10 +1898,11 @@ class TestListOAuthConfigsErrorPath:
 
         req = _make_request()
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             side_effect=RuntimeError("etcd error")
         )
+        bridge_cas(config_service)
 
         with pytest.raises(HTTPException) as exc_info:
             await list_oauth_configs(
@@ -1899,10 +1924,11 @@ class TestGetOAuthConfigByIdErrorPath:
 
         req = _make_request()
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             side_effect=RuntimeError("etcd error")
         )
+        bridge_cas(config_service)
 
         with pytest.raises(HTTPException) as exc_info:
             await get_oauth_config_by_id(
@@ -1923,10 +1949,11 @@ class TestUpdateOAuthConfigErrorPath:
 
         req = _make_request(is_admin=True, body={"oauthInstanceName": "Updated"})
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             side_effect=RuntimeError("etcd read error")
         )
+        bridge_cas(config_service)
 
         with pytest.raises(HTTPException) as exc_info:
             await update_oauth_config(
@@ -1947,10 +1974,11 @@ class TestDeleteOAuthConfigErrorPath:
 
         req = _make_request(is_admin=True)
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             side_effect=RuntimeError("etcd error")
         )
+        bridge_cas(config_service)
 
         with pytest.raises(HTTPException) as exc_info:
             await delete_oauth_config(

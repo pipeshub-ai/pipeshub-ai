@@ -50,9 +50,16 @@ def in_worker() -> bool:
     return os.environ.get(_IN_WORKER_ENV) == str(os.getpid())  # not its children, which inherit it
 
 
-def write_frame(stream: BinaryIO, obj: object) -> None:
+def encode_frame(obj: object) -> tuple[bytes, bytes]:
+    """``obj`` as one frame, its length header and its pickle, written one after the other: joined, a large job's
+    pickle (a PDF) would be copied whole once more. Raises when ``obj`` cannot be pickled, before anything is written."""
     payload = pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL)
-    stream.write(_LENGTH.pack(len(payload)))
+    return _LENGTH.pack(len(payload)), payload
+
+
+def write_frame(stream: BinaryIO, obj: object) -> None:
+    header, payload = encode_frame(obj)
+    stream.write(header)
     stream.write(payload)
     stream.flush()
 
@@ -92,6 +99,11 @@ def _answer(request: bytearray) -> tuple[bool, object, str]:
         return False, _portable(exc), traceback.format_exc()
 
 
+# Between the service (0) and the OCR pdfium process (1000): in a 1.5 GB container a 0.8 GB worker then scores
+# 0.8 + 0.75 GB against 0.55 + 1.5 GB for its pdfium process, so the kernel picks the pdfium process.
+WORKER_OOM_SCORE_ADJ = 500
+
+
 def _exit_with_parent(parent_pid: int) -> None:
     """Exit once the parent is gone. A worker mid-parse never reads its pipe,
     so it would not see an OOM-killed service go, and would keep parsing,
@@ -107,15 +119,39 @@ def _exit_with_parent(parent_pid: int) -> None:
     os._exit(0)
 
 
-def main(request_fd: int, reply_fd: int) -> None:
-    # When memory runs out the kernel should kill the worker, which fails one
-    # file, not the service beside it. Before the non-dumpable mark, which
-    # hands /proc/self to root.
+def _log_like_the_service() -> None:
+    """Lines a job logs here (an OCR pre-flight's warnings) reach the service's output with its level, time, fields
+    and redaction, not as bare text through ``logging.lastResort``."""
     try:
-        with open("/proc/self/oom_score_adj", "w") as adj:
-            adj.write("1000")
-    except OSError:
+        from app.utils.logger import create_logger
+
+        create_logger("parse_worker")
+    except Exception:  # never stop a worker over its logging
         pass
+
+
+def _rank_for_the_oom_killer() -> None:
+    """When memory runs out the kernel should kill the worker, which fails one file, not the service beside it; and
+    before the worker, the pdfium process an OCR job starts (1000, ocr/render.py), which fails one page. The worker
+    starts at its service's rank (inherited: a CI runner starts its jobs at 500), so it goes above that, never
+    level with it, and below the pdfium process. Raised only: lowering it needs a privilege."""
+    try:
+        with open("/proc/self/oom_score_adj") as adj:
+            inherited = int(adj.read().strip() or 0)
+        with open("/proc/self/oom_score_adj", "w") as adj:
+            adj.write(str(_worker_rank(inherited)))
+    except (OSError, ValueError):
+        pass
+
+
+def _worker_rank(inherited: int) -> int:
+    """Above the service's ``inherited`` rank and below the pdfium process's 1000 (at most 999)."""
+    return min(999, max(WORKER_OOM_SCORE_ADJ, inherited + 1))
+
+
+def main(request_fd: int, reply_fd: int) -> None:
+    # Before the non-dumpable mark, which hands /proc/self to root.
+    _rank_for_the_oom_killer()
     # This process was handed the service's environment, secrets included, and
     # exec reset the non-dumpable mark the service set on itself. Without it a
     # same-uid process (a tool the service runs) can read /proc/<pid>/environ.
@@ -133,6 +169,8 @@ def main(request_fd: int, reply_fd: int) -> None:
     requests = os.fdopen(request_fd, "rb")
     replies = os.fdopen(reply_fd, "wb")
     write_frame(replies, os.getpid())
+    # After the worker says it is up (a start is held to a time limit), before its first job.
+    _log_like_the_service()
     while True:
         try:
             request = read_frame(requests)

@@ -23,6 +23,7 @@ from app.harness.contracts.generated.pipeshub.citation_source import (
 )
 from app.models.entities import Record, RecordType
 from app.modules.authz.chat_content_access import NoChatContentAccess
+from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.services.record_content.authorizer import TieredRecordAuthorizer
 from app.services.record_content.models import (
     RecordAccessDeniedError,
@@ -144,6 +145,16 @@ async def test_an_actor_without_a_user_node_reads_nothing(graph, access):
 
 
 @pytest.mark.asyncio
+async def test_a_record_the_check_could_not_decide_is_an_outage_to_open_and_left_out_of_a_batch(graph) -> None:
+    graph.check_access = AsyncMock(return_value=AccessCheck(node_ids=frozenset({"rec2"}), undecided=frozenset({"rec1"})))
+    authorizer = TieredRecordAuthorizer(graph)
+    with pytest.raises(RecordContentUnavailableError):
+        await authorizer.authorize(_make_actor(), _make_record())
+    graph.get_typed_records_batch = AsyncMock(return_value={rid: _make_record(record_id=rid) for rid in ("rec1", "rec2")})
+    assert await authorizer.readable(_make_actor(), ["rec1", "rec2"]) == {"rec2"}
+
+
+@pytest.mark.asyncio
 async def test_service_account_denied_by_tier3(graph):
     """Service account with no user node + tier 3 also denies → error."""
     from app.services.artifact_registry.access import ArtifactNotFoundError
@@ -188,7 +199,7 @@ class _Graph:
     def tier3(self) -> list[str]:
         return [rid for _, _, rid in self.access.asked_about]
 
-    async def get_typed_records_batch(self, record_ids: list[str]) -> dict:
+    async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict:
         self.batches.append(list(record_ids))
         return {rid: self.records[rid] for rid in record_ids if rid in self.records}
 
@@ -610,3 +621,48 @@ async def test_otherwise_a_grant_on_another_record_still_grants() -> None:
     access = _EdgesGrantNoChatContent(False)
     await _authorize(graph, access, _stored_record(is_deleted=False))
     assert access.asked == 0
+
+
+class _ChatReaders:
+    """An access under which an edge on chat content grants nothing; it reads ``readers`` (record ids) itself."""
+
+    graph_grants_chat_content = False
+
+    def __init__(self, readers: set[str]) -> None:
+        self.readers = set(readers)
+
+    async def can_read_chat_content(self, graph, *, record, **_: object) -> bool:
+        return record.id in self.readers
+
+
+def _chat_attachment(record_id: str) -> object:
+    record = _make_record(record_id=record_id)
+    record.connector_name = "ATTACHMENTS"
+    return record
+
+
+@pytest.mark.asyncio
+async def test_the_batch_check_applies_the_chat_content_rule_as_authorize_does() -> None:
+    """An edge alone on a chat attachment does not make it readable in the batch; the access's own reader is."""
+    records = {rid: _chat_attachment(rid) for rid in ("edge-only", "reader")}
+    records["doc"] = _make_record(record_id="doc")
+    graph = _Graph(records, edges={("key-user1", "edge-only"), ("key-user1", "reader"), ("key-user1", "doc")})
+    authorizer = TieredRecordAuthorizer(graph, _ChatReaders({"reader"}))
+    sources = [PipeshubRecordSource(kind="attachment", record_id=rid) for rid in ("edge-only", "reader", "doc")]
+
+    assert await authorizer.decide(_make_actor(), sources) == ["denied", "readable", "readable"]
+    assert await authorizer.readable(_make_actor(), ["edge-only", "reader", "doc"]) == {"reader", "doc"}
+
+
+@pytest.mark.asyncio
+async def test_a_batch_read_that_fails_is_not_an_answer_of_no_records() -> None:
+    """The stores answer a failed batch read with nothing unless they are asked to raise."""
+
+    class Down:
+        async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict:
+            if raise_on_error:
+                raise ConnectionError("graph down")
+            return {}
+
+    with pytest.raises(ConnectionError):
+        await TieredRecordAuthorizer(Down()).readable(_make_actor(), ["r-1"])

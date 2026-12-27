@@ -95,9 +95,11 @@ def index_owner_file(index_path: Path) -> Path:
     return index_path.with_name(index_path.name + ".owner.json")
 
 
-def write_owner(path: Path, owner: OwnerFile) -> None:
-    """Atomically: a reader sees the old file or the new one, never a half-written one."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+def write_owner(path: Path, owner: OwnerFile, *, create_parent: bool = True) -> None:
+    """Atomically: a reader sees the old file or the new one, never a half-written one. ``create_parent=False``: a
+    directory that is gone stays gone (``FileNotFoundError``)."""
+    if create_parent:
+        path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as handle:
@@ -129,9 +131,10 @@ def read_owner(path: Path) -> OwnerFile | None:
 
 
 def beat(path: Path, owner: OwnerFile) -> OwnerFile:
-    """The next heartbeat, written; returns the owner as written."""
+    """The next heartbeat, written; returns the owner as written. Raises ``FileNotFoundError`` when the directory is gone:
+    a heartbeat never makes a directory its work has removed."""
     nxt = replace(owner, heartbeat=owner.heartbeat + 1)
-    write_owner(path, nxt)
+    write_owner(path, nxt, create_parent=False)
     return nxt
 
 

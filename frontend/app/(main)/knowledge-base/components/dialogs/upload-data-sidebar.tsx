@@ -66,6 +66,54 @@ export interface UploadFileItem {
   filesWithPaths?: FileWithPath[]; // For folder uploads with path preservation
 }
 
+function toFileItem(file: File): UploadFileItem {
+  return { id: createUploadItemId('file'), name: file.name, size: file.size, type: 'file', file };
+}
+
+/** The files in a dropped folder, with their paths inside it. */
+async function readFolder(folder: FileSystemDirectoryEntry, path = ''): Promise<FileWithPath[]> {
+  const found: FileWithPath[] = [];
+  for (const entry of await readAllEntries(folder.createReader())) {
+    const relativePath = path ? `${path}/${entry.name}` : entry.name;
+    if (entry.isDirectory) {
+      found.push(...(await readFolder(entry as FileSystemDirectoryEntry, relativePath)));
+    } else if (entry.isFile) {
+      const file = await new Promise<File>((resolve, reject) => {
+        (entry as FileSystemFileEntry).file(resolve, reject);
+      });
+      found.push({ file, relativePath });
+    }
+  }
+  return found;
+}
+
+/** The files and folders of a drop. The browser empties the drop at the first `await`, so its entries are taken before it. */
+export async function readDroppedItems(drop: DataTransfer): Promise<UploadFileItem[]> {
+  const dropped: UploadFileItem[] = [];
+  const folders: FileSystemDirectoryEntry[] = [];
+  for (const item of Array.from(drop.items)) {
+    const entry = item.webkitGetAsEntry?.();
+    if (entry?.isDirectory) {
+      folders.push(entry as FileSystemDirectoryEntry);
+    } else {
+      const file = item.getAsFile();
+      if (file) dropped.push(toFileItem(file));
+    }
+  }
+  for (const folder of folders) {
+    const filesWithPaths = await readFolder(folder);
+    if (filesWithPaths.length === 0) continue;
+    dropped.push({
+      id: createUploadItemId('folder'),
+      name: folder.name,
+      size: filesWithPaths.reduce((sum, f) => sum + f.file.size, 0),
+      type: 'folder',
+      filesWithPaths,
+    });
+  }
+  return dropped;
+}
+
 interface DropZoneProps {
   type: 'file' | 'folder';
   onDrop: (items: UploadFileItem[]) => void;
@@ -96,13 +144,7 @@ function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
 
   const processFiles = useCallback(
     (files: FileList | File[]) => {
-      const items: UploadFileItem[] = Array.from(files).map((file) => ({
-        id: createUploadItemId('file'),
-        name: file.name,
-        size: file.size,
-        type: 'file' as const,
-        file,
-      }));
+      const items = Array.from(files).map(toFileItem);
 
       if (items.length > 0) {
         onDrop(items);
@@ -117,61 +159,12 @@ function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
       e.stopPropagation();
       setIsDragOver(false);
 
-      const { items, files } = e.dataTransfer;
+      const { files } = e.dataTransfer;
 
-      if (type === 'folder' && items) {
-        const folderItems: UploadFileItem[] = [];
-
-        for (let i = 0; i < items.length; i++) {
-          const item = items[i];
-          const entry = item.webkitGetAsEntry?.();
-
-          if (entry?.isDirectory) {
-            const folderFiles: FileWithPath[] = [];
-            let totalSize = 0;
-
-            const readDirectory = async (
-              dirEntry: FileSystemDirectoryEntry,
-              currentPath: string = ''
-            ): Promise<void> => {
-              const reader = dirEntry.createReader();
-              const entries = await readAllEntries(reader);
-              for (const childEntry of entries) {
-                if (childEntry.isFile) {
-                  const fileEntry = childEntry as FileSystemFileEntry;
-                  const file = await new Promise<File>((res, rej) => {
-                    fileEntry.file((f) => res(f), rej);
-                  });
-                  const relativePath = currentPath
-                    ? `${currentPath}/${file.name}`
-                    : file.name;
-                  folderFiles.push({ file, relativePath });
-                  totalSize += file.size;
-                } else if (childEntry.isDirectory) {
-                  const newPath = currentPath
-                    ? `${currentPath}/${childEntry.name}`
-                    : childEntry.name;
-                  await readDirectory(childEntry as FileSystemDirectoryEntry, newPath);
-                }
-              }
-            };
-
-            await readDirectory(entry as FileSystemDirectoryEntry);
-
-            if (folderFiles.length > 0) {
-              folderItems.push({
-                id: createUploadItemId('folder'),
-                name: entry.name,
-                size: totalSize,
-                type: 'folder',
-                filesWithPaths: folderFiles,
-              });
-            }
-          }
-        }
-
-        if (folderItems.length > 0) {
-          onDrop(folderItems);
+      if (type === 'folder') {
+        const folders = (await readDroppedItems(e.dataTransfer)).filter((item) => item.type === 'folder');
+        if (folders.length > 0) {
+          onDrop(folders);
         }
       } else if (type === 'file' && files) {
         processFiles(files);
@@ -254,15 +247,12 @@ function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
           aria-label={type === 'file' ? t('kb.upload.addFiles') : t('kb.upload.addFolder')}
           data-testid={`upload-add-${type}-compact`}
           style={{
-            cursor: 'pointer',
-            backgroundColor: 'var(--emerald-9)',
-            color: 'white',
             whiteSpace: 'nowrap',
             flexShrink: 0,
             padding: '0 var(--space-2)',
           }}
         >
-          <MaterialIcon name="add" size={16} color="white" />
+          <MaterialIcon name="add" size={16} />
         </Button>
       </>
     );
@@ -301,7 +291,7 @@ function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
         background: isDragOver ? 'var(--accent-a2)' : 'rgba(255, 255, 255, 0.00)',
         padding: isEmpty ? 'var(--space-8)' : 'var(--space-4)',
         cursor: 'pointer',
-        transition: 'all 0.15s ease',
+        transition: 'background-color 150ms ease, border-color 150ms ease',
         height: '100%',
         display: 'flex',
         alignItems: 'center',
@@ -775,6 +765,8 @@ export interface UploadDataSidebarProps {
   /** Folder levels that can still be added under the upload target. */
   remainingFolderLevels?: number;
   maxFolderDepth?: number;
+  /** What was dropped on the page behind the panel; each new list is added to the selection. */
+  droppedItems?: UploadFileItem[];
   /** Extra content above the footer. Editions plug it in via config.ts. */
   extras?: React.ReactNode;
 }
@@ -786,6 +778,7 @@ export function UploadDataSidebar({
   isSaving = false,
   remainingFolderLevels = Infinity,
   maxFolderDepth,
+  droppedItems,
   extras,
 }: UploadDataSidebarProps) {
   const { t } = useTranslation();
@@ -801,6 +794,17 @@ export function UploadDataSidebar({
   const handleAddFolders = useCallback((items: UploadFileItem[]) => {
     setFolderItems((prev) => [...prev, ...items]);
   }, []);
+
+  useEffect(() => {
+    if (!droppedItems) return;
+    // By id: React runs effects twice in development.
+    const added = (prev: UploadFileItem[], type: UploadFileItem['type']) => [
+      ...prev,
+      ...droppedItems.filter((item) => item.type === type && !prev.some((p) => p.id === item.id)),
+    ];
+    setFileItems((prev) => added(prev, 'file'));
+    setFolderItems((prev) => added(prev, 'folder'));
+  }, [droppedItems]);
 
   const handleRemoveFile = useCallback((id: string) => {
     setFileItems((prev) => prev.filter((item) => item.id !== id));
@@ -1126,7 +1130,7 @@ export function UploadDataSidebar({
           }}
         >
           <Button
-            variant="soft"
+            variant="outline"
             color="gray"
             size={isMobile ? '3' : '2'}
             data-testid="upload-sidebar-cancel"

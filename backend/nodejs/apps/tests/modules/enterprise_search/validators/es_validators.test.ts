@@ -51,6 +51,8 @@ import {
   updateAgentSchema,
   listAgentsQuerySchema,
   REASONING_EFFORT_VALUES,
+  agentCreateConversationSchema,
+  agentAddMessageSchema,
 } from '../../../../src/modules/enterprise_search/validators/es_validators'
 
 describe('enterprise_search/validators/es_validators', () => {
@@ -306,7 +308,7 @@ describe('enterprise_search/validators/es_validators', () => {
           body: { query: 'hello', ...body, keywordSearchBudget: 'short' },
         })
         expect(result.success, JSON.stringify(result.error?.issues)).to.be.true
-        expect(result.data.body.keywordSearchBudget).to.equal('short')
+        expect((result.data as { body: { keywordSearchBudget: string } }).body.keywordSearchBudget).to.equal('short')
       })
     }
 
@@ -368,7 +370,10 @@ describe('enterprise_search/validators/es_validators', () => {
         'AgentAddMessageRequest', 'SemanticSearchRequest', 'RetrieveRequest',
       ]) {
         const field = spec.components.schemas[name].properties.codeVectorScope
-        expect(field, name).to.include({ type: 'string', default: 'units' })
+        expect(field, name).to.include({ type: 'string' })
+        // The SDKs send a declared default with every request, so the description states it instead.
+        expect(field, name).to.not.have.property('default')
+        expect(field.description, name).to.include('`units` (the default')
         expect(field.enum, name).to.deep.equal(['units', 'summary'])
       }
     })
@@ -425,11 +430,12 @@ describe('enterprise_search/validators/es_validators', () => {
       })
     }
 
-    it('should reject an omitted universal stream chatMode', () => {
+    it('runs an omitted universal stream chatMode in agent mode', () => {
       const result = enterpriseSearchStreamCreateSchema.safeParse({
         body: { query: 'hello' },
       })
-      expect(result.success).to.be.false
+      expect(result.success).to.be.true
+      expect((result as any).data.body.chatMode).to.equal('agent')
     })
 
     it('keeps the answer to a tool approval card', () => {
@@ -446,6 +452,18 @@ describe('enterprise_search/validators/es_validators', () => {
       })
       expect(agent.success).to.be.true
       expect((agent as any).data.body.toolApproval).to.deep.equal({ approvalId: 'ap-2', decision: 'deny' })
+    })
+
+    it('never takes the card\'s row from the caller: the turn guard sets it', () => {
+      const conversationId = '650000000000000000000c01'
+      const toolApproval = { approvalId: 'ap-1', decision: 'allow', cardRowId: '650000000000000000000a01' }
+      for (const [route, result] of [
+        ['chat', addMessageStreamParamsSchema.safeParse({ params: { conversationId }, body: { query: 'Tool approval: allow', chatMode: 'agent', toolApproval } })],
+        ['agent', agentAddMessageParamsSchema.safeParse({ params: { agentKey: 'a1', conversationId }, body: { query: 'Tool approval: allow', chatMode: AGENT_CHAT_MODES[0], toolApproval } })],
+      ] as const) {
+        expect(result.success, route).to.be.true
+        expect((result as any).data.body.toolApproval, route).to.deep.equal({ approvalId: 'ap-1', decision: 'allow' })
+      }
     })
 
     it('refuses a decision a card doesn\'t offer', () => {
@@ -710,20 +728,10 @@ describe('enterprise_search/validators/es_validators', () => {
       })
     })
 
-    it('should reject search with XSS patterns', () => {
-      const result = listAgentsQuerySchema.safeParse({
-        query: { search: '<script>alert(1)</script>' },
-      })
-
-      expect(result.success).to.be.false
-    })
-
-    it('should reject search with format specifiers', () => {
-      const result = listAgentsQuerySchema.safeParse({
-        query: { search: 'hello %s' },
-      })
-
-      expect(result.success).to.be.false
+    it('takes any text as a search word: it is only compared with names', () => {
+      for (const search of ['<b>', 'onboarding=2026', '50 %x']) {
+        expect(listAgentsQuerySchema.safeParse({ query: { search } }).data?.query.search).to.equal(search)
+      }
     })
   })
 
@@ -810,6 +818,21 @@ describe('enterprise_search/validators/es_validators', () => {
       const data = { body: { query: '' } }
       const result = enterpriseSearchSearchSchema.safeParse(data)
       expect(result.success).to.be.false
+    })
+
+    it('rejects a query of only spaces', () => {
+      expect(enterpriseSearchSearchSchema.safeParse({ body: { query: '  \n ' } }).success).to.be.false
+    })
+
+    it('keeps a projectId, so a search can run inside a project', () => {
+      const result = enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', projectId: '507f1f77bcf86cd799439011' } })
+      expect(result.success && result.data.body.projectId).to.equal('507f1f77bcf86cd799439011')
+    })
+
+    it('rejects a projectId that is not a project id', () => {
+      for (const projectId of ['', 'not-an-id', 123]) {
+        expect(enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', projectId } }).success, String(projectId)).to.be.false
+      }
     })
 
     it('should reject a query over 100000 characters, like a chat question', () => {
@@ -1150,16 +1173,21 @@ describe('enterprise_search/validators/es_validators', () => {
         ).to.equal(true)
       })
 
-      it('nested people ids count toward the 200 cap', () => {
-        const apps = Array.from({ length: 190 }, (_, i) => nodeId(i))
-        const withPeople = (count: number) => ({
-          apps,
-          people: [{ roles: ['author'], ids: Array.from({ length: count }, (_, i) => `p${i}`) }],
+      // A person refines the sources picked: 200 sources and a people filter are not refused, in search or chat.
+      it('people ids do not count toward the 200 cap, sources still do', () => {
+        const withPeople = (sources: number) => ({
+          apps: Array.from({ length: sources }, (_, i) => nodeId(i)),
+          people: [
+            { roles: ['author'], ids: ['p1'] },
+            { roles: ['editor'], ids: ['p2'] },
+          ],
         })
-        const parse = (filters: unknown) =>
-          enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', filters } }).success
-        expect(parse(withPeople(10))).to.equal(true)
-        expect(parse(withPeople(11))).to.equal(false)
+        const parse = (filters: unknown) => [
+          enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', filters } }).success,
+          enterpriseSearchStreamCreateSchema.safeParse({ body: { query: 'q', filters } }).success,
+        ]
+        expect(parse(withPeople(200))).to.deep.equal([true, true])
+        expect(parse(withPeople(201))).to.deep.equal([false, false])
       })
 
       it('should send the same people through search and the chat schemas', () => {
@@ -1188,6 +1216,26 @@ describe('enterprise_search/validators/es_validators', () => {
   })
 
   describe('addMessageParamsSchema', () => {
+    it('should keep whether the question’s project chat was narrowed', () => {
+      const appliedFilters = { apps: [], kb: [], narrowed: false }
+      const result = addMessageParamsSchema.safeParse({
+        params: { conversationId: '507f1f77bcf86cd799439011' },
+        body: { query: 'follow up', appliedFilters },
+      })
+      expect(result.success).to.be.true
+      if (result.success) expect(result.data.body.appliedFilters).to.deep.equal(appliedFilters)
+    })
+
+    it('should keep which sources named with @ were picked for the chat too', () => {
+      const appliedFilters = { apps: [{ id: 'a1', mentioned: true, picked: true }], kb: [] }
+      const result = addMessageParamsSchema.safeParse({
+        params: { conversationId: '507f1f77bcf86cd799439011' },
+        body: { query: 'follow up', appliedFilters },
+      })
+      expect(result.success).to.be.true
+      if (result.success) expect(result.data.body.appliedFilters).to.deep.equal(appliedFilters)
+    })
+
     it('should accept attachments and chatMode with query', () => {
       const data = {
         params: { conversationId: '507f1f77bcf86cd799439011' },
@@ -1261,12 +1309,13 @@ describe('enterprise_search/validators/es_validators', () => {
       })
     }
 
-    it('should reject an omitted universal follow-up chatMode', () => {
+    it('runs an omitted universal follow-up chatMode in agent mode', () => {
       const result = addMessageStreamParamsSchema.safeParse({
         params,
         body: { query: 'follow up' },
       })
-      expect(result.success).to.be.false
+      expect(result.success).to.be.true
+      expect((result as any).data.body.chatMode).to.equal('agent')
     })
 
     it('should leave the non-stream add-message schema backward compatible', () => {
@@ -1295,6 +1344,15 @@ describe('enterprise_search/validators/es_validators', () => {
       conversationId: '507f1f77bcf86cd799439011',
       messageId: '507f1f77bcf86cd799439012',
     }
+
+    // The route passes it to applyProjectScope, as a send does: without it the turn is the whole project again.
+    it('keeps noSources on the regenerate body', () => {
+      const result = regenerateAnswersParamsSchema.safeParse({
+        params: regenParams,
+        body: { filters: { apps: [], kb: [] }, noSources: true },
+      })
+      expect(result.success && result.data.body.noSources).to.equal(true)
+    })
 
     it('keeps an edited question on the regenerate body', () => {
       const result = regenerateAnswersParamsSchema.safeParse({
@@ -1444,7 +1502,7 @@ describe('enterprise_search/validators/es_validators', () => {
   describe('agentCapabilities — survives unknown-key stripping', () => {
     // The validation middleware replaces req.body with the parsed result, so a
     // field absent from the schema is deleted before the controller reads it.
-    const caps = { internalSearch: false, webSearch: false, deepSearch: false }
+    const caps = { internalSearch: false, webSearch: false, deepSearch: false, actions: false }
 
     it('is preserved on the new-conversation stream body', () => {
       const result = enterpriseSearchStreamCreateSchema.safeParse({
@@ -1534,6 +1592,25 @@ describe('enterprise_search/validators/es_validators', () => {
     })
   })
 
+  it('refuses more than 1024 actions on every turn schema, before a turn is stored', () => {
+    const params = { agentKey: 'a1', conversationId: '507f1f77bcf86cd799439011' }
+    const tools = Array.from({ length: 1025 }, (_, i) => `t.${i}`)
+    for (const schema of [
+      enterpriseSearchStreamCreateSchema,
+      addMessageStreamParamsSchema,
+      agentStreamCreateSchema,
+      agentAddMessageParamsSchema,
+      agentCreateConversationSchema,
+      agentAddMessageSchema,
+    ]) {
+      expect(schema.safeParse({ params, body: { query: 'q', tools: tools.slice(1) } }).success).to.be.true
+      const refused = schema.safeParse({ params, body: { query: 'q', tools } })
+      expect(refused.error?.issues[0]?.message).to.equal(
+        'Too many actions: maximum 1024 actions are allowed per request.',
+      )
+    }
+  })
+
   describe('agent stream schemas — attachments', () => {
     it('should accept agent create body with attachments via enterpriseSearchCreateBodySchema', () => {
       const data = {
@@ -1590,12 +1667,13 @@ describe('enterprise_search/validators/es_validators', () => {
       })
     }
 
-    it('should reject an omitted agent chatMode', () => {
+    it('runs an omitted agent chatMode in quick mode, as the non-streaming routes do', () => {
       const result = agentStreamCreateSchema.safeParse({
         params: validParams,
         body: { query: 'hello' },
       })
-      expect(result.success).to.be.false
+      expect(result.success).to.be.true
+      expect((result as any).data.body.chatMode).to.equal('quick')
     })
 
     it('should strip quickMode and caller context from agent stream create body', () => {
@@ -1653,12 +1731,13 @@ describe('enterprise_search/validators/es_validators', () => {
       })
     }
 
-    it('should reject an omitted agent follow-up chatMode', () => {
+    it('runs an omitted agent follow-up chatMode in quick mode', () => {
       const result = agentAddMessageParamsSchema.safeParse({
         params: validParams,
         body: { query: 'follow up' },
       })
-      expect(result.success).to.be.false
+      expect(result.success).to.be.true
+      expect((result as any).data.body.chatMode).to.equal('quick')
     })
   })
 

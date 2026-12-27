@@ -18,6 +18,7 @@ import re
 from typing import TYPE_CHECKING
 
 from app.services.graph_db.neo4j import neo4j_provider
+from tests.support import edition_defaults
 from tests.support.function_sources import functions_of_source, segment, split_lines
 from tests.unit.schema.test_writer_payload_audit import _AUDITED_CYPHER_WRITERS
 
@@ -52,6 +53,9 @@ UNTOUCHED = {
     "cypher_scope_fill": "a code file's connector and group copy (no name, stub flag or edge)",
     "_mark_skipped_orgs_due": "a sync point's retryAt (no record, name, stub flag or edge)",
     "_cypher_code_file_scope": "a code file's connector and group copy",
+    "_cypher_attr_bump": "a record's attrRev and changedAt (no name, stub flag or edge)",
+    "_cypher_log_deletion": "a deletion log node (no record, name, stub flag or edge); the delete it goes with is its caller's",
+    "log_scope_deletion": "a deletion log node (no record, name, stub flag or edge)",
     "backfill_role_carriers": "an App's role carriers and their cursor",
     "backfill_indexed_copy_flags": "a record's indexed-copy flag",
     "batch_create_entity_relations": "entity relation edges",
@@ -64,6 +68,7 @@ UNTOUCHED = {
     "settle_owed_copy": "a record's extraction outcome and owed-enrichment markers",
     "stage_state_followers_cas": "a stage state's follower progress",
     "compare_and_set_indexing_status": "a record's indexing status and run fields",
+    "get_nodes_to_compare_and_set": "a lock flag on the nodes it reads, set and removed",
     "create_organization_if_absent": "Organization nodes",
     "create_taxonomy_node_if_absent": "taxonomy nodes",
     "delete_node_if_match": "deletes a node: its edges and their index entries go with it",
@@ -75,6 +80,8 @@ UNTOUCHED = {
     "hard_delete_agent": "an agent, its toolsets, MCP servers and their tools (none is a browse's child), and their lock flag",
     "reap_stale_external_app_relations": "user-app edges (their own flag, to lock them) and the people they stranded; neither is a browse's child",
     "lock_external_app_memberships": "the lock flag of user-app edges, set and removed; never a browse's child",
+    "write_resolved_values": "a record's fixed resolved value properties and its lock flag, set and removed; no name, stub flag or edge",
+    "get_nodes_to_compare_and_set": "a lock flag on the nodes it reads, set and removed (no name, stub flag or edge)",
     "_copy_relationships_of_type_fenced": "taxonomy edges of a record (and its id, set to itself to take the write lock); never a browse's child",
     "stash_external_memberships": "a note on permission edges (keptExternal); never a browse's child",
     "restore_external_memberships": "clears that note on permission edges; never a browse's child",
@@ -88,6 +95,7 @@ UNTOUCHED = {
     "replace_record_entity_relations": "entity relation edges",
     "reset_indexing_status_for_connector": "records' indexing status and run fields",
     "retag_push_record": "a record's external revision",
+    "set_connector_declaration": "an App's connector declaration",
     "set_directory_link": "AUTHENTICATED_AS edges",
     "stage_state_compare_and_set": "StageState nodes",
     "stage_state_create": "StageState nodes",
@@ -100,13 +108,19 @@ UNTOUCHED = {
     "update_agent_permission": "permission edges' roles",
     "update_drive_sync_state": "a drive edge's sync state",
     "update_kb_permission": "permission edges' roles",
+    "set_project_files_team_level": "team grants' roles on a knowledge base App, and a lock flag set and removed",
+    "_limit_project_files": "permission edges to a knowledge base App (their roles, or the edges themselves), and a lock flag set and removed",
     "update_knowledge_base": "a knowledge base App",
+    "create_sync_point_if_absent": "SyncPoint nodes",
     "update_sync_point_if": "SyncPoint nodes",
     "update_user_sync_state": "a user's edge sync state",
     "upsert_authenticated_as": "AUTHENTICATED_AS edges",
     "upsert_person_by_email": "Person nodes",
     "upsert_person_by_source_key": "Person nodes",
+    "mark_people_merged": "Person nodes",
+    "move_merged_person_relations": "entity relationships of Person nodes",
     "upsert_sync_point": "SyncPoint nodes",
+    **edition_defaults.neo4j_untouched_writers_extra(),
 }
 
 
@@ -151,6 +165,12 @@ def test_no_writer_is_listed_as_untouched_once_it_keeps_the_stamps_or_is_gone() 
     assert sorted(set(UNTOUCHED) - set(_AUDITED_CYPHER_WRITERS)) == []
 
 
+def test_a_writer_this_build_lists_as_untouched_is_one_it_audited() -> None:
+    """An edition's writers enter the audited set through ``edition_defaults.neo4j_audited_writers_extra``; one it lists as
+    untouched must be among them, as an OSS one must be in the audited literal."""
+    assert sorted(set(edition_defaults.neo4j_untouched_writers_extra()) - edition_defaults.neo4j_audited_writers_extra()) == []
+
+
 def test_a_writer_that_stamps_apart_does_so_on_every_way_out() -> None:
     """A return before the stamp statement leaves what the writer moved unstamped on that path (a migration that found nothing left to move
     after an earlier run moved the edges and stopped before its stamp)."""
@@ -177,10 +197,12 @@ _MAP_SET = re.compile(r"\bSET\s+(?:[^\n]*?,\s*)?(\w+)\s*(\+=|=)\s*(\$\w+|\w+\.\w
 # Whole-map writes whose map no caller supplies, or which never reach a record, a group or a hierarchy edge.
 MAPS_OF_ITS_OWN = {
     "_move_stub_edges_query": "a user stub's edges, moved with their own properties",
+    "_cypher_replace_keeping": "the record's own stored counter and claims; its one caller (update_node_if_match) scrubs the replacement",
     "_record_group_link_cypher": "a map of timestamps the method builds",
     "backfill_role_carriers": "an App's role carrier properties, named by the method (roleCarrier:RECORD_TYPE:EDGE_TYPE)",
     "batch_create_entity_relations": "entity relation edges",
     "create_organization_if_absent": "Organization nodes",
+    "create_sync_point_if_absent": "SyncPoint nodes",
     "ensure_app_membership": "a principal's edge to an App",
     "link_record_to_group": "a map of fixed keys the method builds",
     "stage_state_compare_and_set": "StageState nodes",
@@ -258,6 +280,8 @@ NO_DOCUMENT_HANDED_OUT = {
     "delete_all_edges_for_node": "returns counts",
     "hard_delete_agent": "agent nodes and edges: returns counts",
     "get_person_nodes": "returns rows of named fields of User and Person nodes",
+    "move_merged_person_relations": "copies a moved relationship's own properties onto its replacement; returns a count",
+    "mark_people_merged": "returns ids and counts; its lookup subquery returns nodes only to the next clause",
 }
 
 

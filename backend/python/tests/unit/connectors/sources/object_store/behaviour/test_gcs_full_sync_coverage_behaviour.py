@@ -5,6 +5,8 @@ unless the connector reports the read incomplete. A record still in GCS that the
 sync skipped after an error would lose its edges and become unreadable.
 """
 
+from unittest.mock import AsyncMock
+
 import pytest
 from object_store_behaviour_fakes import (
     BUCKET,
@@ -186,9 +188,14 @@ class TestFullSyncCoverage:
             return Response(False, error="GCS API error: 503 Service Unavailable")
 
         connector.data_source.list_buckets = fail_to_list
-        unlinked = await full_sync(connector, db)
+        connector.notify = AsyncMock()
+        connector.data_store_provider.sync_points.clear()
+        graph = runner_graph()
+        with pytest.raises(ConnectionError, match="Failed to list"):
+            await run_full_sync_task(connector, graph)
 
-        assert unlinked == set()
+        # The run failed, so the step that unlinks what it did not see never ran.
+        graph.unlink_nodes_missed_by_full_sync.assert_not_awaited()
         assert connector.full_sync_coverage().complete is False
 
     @pytest.mark.asyncio

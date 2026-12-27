@@ -26,6 +26,7 @@ from app.modules.retrieval.context.evidence import (
     RERANK_TIMEOUT_S,
     rerank_time_budget_s,
 )
+from app.utils.embedding_server_client import embedding_server_auth_headers
 from tests.support.eventually import until
 
 if TYPE_CHECKING:
@@ -71,7 +72,7 @@ async def _listening() -> AsyncIterator[None]:
 
 def _client() -> HttpReranker:
     def factory(url: str, timeout: float) -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), timeout=timeout)
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), headers=embedding_server_auth_headers(), timeout=timeout)
 
     return HttpReranker(
         url="http://embedding/v1/rerank", model=CPU_RERANKER_MODEL, wire_format=CohereWireFormat(),
@@ -116,7 +117,7 @@ class TestWarmBeforeReady:
     def test_a_mode_without_the_local_reranker_does_not_load_it_at_start(self, monkeypatch, floor) -> None:
         monkeypatch.setenv("PIPESHUB_AI_MODE", floor)
         loader = MagicMock()
-        with _server(LocalReranker(threads=1, loader=loader)), TestClient(app) as client:
+        with _server(LocalReranker(threads=1, loader=loader)), TestClient(app, headers=embedding_server_auth_headers()) as client:
             assert client.get("/health").json()["reranker"]["state"] == "not_loaded"
         loader.assert_not_called()
 
@@ -125,7 +126,7 @@ class TestWarmBeforeReady:
     ) -> None:
         monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
         loader = MagicMock(side_effect=RuntimeError(missing_model_message(CPU_RERANKER_MODEL)))
-        with _server(LocalReranker(threads=1, loader=loader)), TestClient(app) as client:
+        with _server(LocalReranker(threads=1, loader=loader)), TestClient(app, headers=embedding_server_auth_headers()) as client:
             health = client.get("/health")
             assert health.status_code == 200
             assert health.json()["reranker"] == {"model": CPU_RERANKER_MODEL, "state": "unavailable"}

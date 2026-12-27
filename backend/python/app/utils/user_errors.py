@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
@@ -36,6 +37,10 @@ from app.modules.parsers.worker_deaths import is_retrying_death
 from app.services.base_client import ServiceCallError
 from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.parsing.interface import ParseErrorCode
+from app.services.vector_db.embedder_fingerprint import (
+    EmbedderLabelMissingError,
+    EmbedderMismatchError,
+)
 from app.utils.api_call import ApiCallError
 from app.utils.embedding_retry import is_quota_exhausted
 
@@ -50,6 +55,10 @@ RETRIES_EXHAUSTED = (
     "Indexing kept failing after several tries. Try Reindex; if it keeps failing, "
     "ask your admin for help."
 )
+SERVER_TOO_BUSY = (
+    "PipesHub was too busy to read this file: it waited for a free slot several times and gave up. Nothing is "
+    "wrong with the file. Try Reindex when fewer files are being indexed."
+)
 TEMPORARY_PROBLEM = (
     "PipesHub had a temporary problem while indexing this file. Try Reindex in a few minutes."
 )
@@ -63,6 +72,15 @@ PASSWORD_PROTECTED = (
     "then upload it again."
 )
 FILE_TOO_LARGE = "This file is too large to index. Split it into smaller files and upload them."
+# A connector refused to send the file for its size and gave no reason of its own: the file stays at its source.
+SOURCE_FILE_TOO_LARGE = (
+    "This file is over its connector's size limit, so its content is not indexed. It can still be found by its name."
+)
+# The connector's source failed or did not answer on every try. ``for_synced_item`` names the source.
+SOURCE_UNAVAILABLE = (
+    "The source this file comes from could not be reached or did not respond properly, so the file isn't "
+    "searchable. Try Reindex later; if it keeps failing, ask your admin for help."
+)
 PROCESSING_TIMED_OUT = (
     "This file took too long to process. Try Reindex; if it keeps failing, split it "
     "into smaller files and upload them."
@@ -80,10 +98,22 @@ EMBEDDING_UNAVAILABLE = (
     "Try Reindex; if it keeps failing, an admin can check the embedding model in "
     "Workspace → AI Models."
 )
+# The write was refused because the search index's entry names no embedding model (EmbedderLabelMissingError).
+INDEX_MODEL_LABEL_MISSING = (
+    "This file wasn't indexed because the search index is missing its embedding-model label. "
+    "An admin can restore the label, then Reindex the file."
+)
+# The write was refused because the index holds vectors of another embedding model (EmbedderMismatchError).
+INDEX_BUILT_WITH_ANOTHER_MODEL = (
+    "This file wasn't indexed because the knowledge base was indexed with a different embedding model than the one "
+    "now configured. An admin can switch back to that model, or reindex."
+)
 CONNECTOR_OFF = (
     "This file's connector is turned off, so it wasn't indexed. Turn the connector on "
     "again (or ask your admin to), and the file will be indexed."
 )
+# The reason of a record whose indexing was stopped by hand (AUTO_INDEX_OFF). Its queued messages are then skipped.
+INDEXING_STOPPED = "Indexing of this file was stopped by an administrator. Reindex it to start again."
 CONNECTOR_REMOVED = "The connector this file came from was removed, so the file won't be indexed."
 ENRICHMENT_STOPPED_CONNECTOR_OFF = (
     "This file is searchable, but its connector was turned off before PipesHub finished "
@@ -161,6 +191,7 @@ PARSE_WORKER_KILLED_RETRYING = (
     "which is not a problem with the file. PipesHub will retry it automatically."
 )
 WAITING_FOR_PARSING_CAPACITY = "Waiting for parsing capacity. Indexing continues automatically."
+WAITING_FOR_AI_SETTINGS = "Waiting for the workspace's AI settings to be readable. Indexing continues automatically."
 
 
 def _queued_reason_of(exc: BaseException | None) -> str | None:
@@ -178,6 +209,20 @@ def _queued_reason_of(exc: BaseException | None) -> str | None:
             return reason
         exc = exc.__cause__
     return None
+
+
+def _waits_for_capacity(exc: BaseException | None) -> bool:
+    """Whether ``exc``, or an exception it was explicitly raised from, is a wait for capacity: a parse slot or a share
+    of the memory budget (``waits_for_capacity``). By attribute, as ``_queued_reason_of``: those classes live in
+    modules that import this one. Only ``__cause__`` is followed: an error raised while a wait was being handled is
+    its own verdict."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if getattr(exc, "waits_for_capacity", False) is True:
+            return True
+        exc = exc.__cause__
+    return False
 
 
 def retry_reason(exc: BaseException | None) -> str:
@@ -212,10 +257,22 @@ _STORED_AS_WRITTEN = frozenset({
 })
 
 
-def unsupported_file_type(extension: str | None) -> str:
+def unsupported_file_type(extension: str | None, *, envelope: str | None = None) -> str:
     ext = (extension or "").strip().lstrip(".").lower()
+    if envelope and ext == envelope:
+        return (
+            f"PipesHub reads a signed file (.{envelope}) when its name says what it holds, like contract.pdf.{envelope}. "
+            "Rename the file that way to make it searchable."
+        )
     what = f".{ext} files" if ext and ext not in {"unknown", "none"} else "this type of file"
     return f"PipesHub can't read {what} yet. Convert the file to PDF, DOCX or TXT to make it searchable."
+
+
+def signed_file_without_content() -> str:
+    return (
+        "This signed file (.p7m) holds no document PipesHub can read: the signature is kept apart from the file it "
+        "signs, or the file is encrypted. Add the original document to make it searchable."
+    )
 
 
 def _size_label(size: int) -> str:
@@ -286,6 +343,21 @@ def is_page_detection_failed_note(value: object) -> bool:
     return value == _PAGE_DETECTION_FAILED_NOTE
 
 
+_IMAGES_WITHOUT_ADDRESS_NOTE = (
+    "Some images could not be read because their full web address (starting with https://) is not given, "
+    "so they are missing from search and chat."
+)
+
+
+def images_without_address_note() -> str:
+    """The note on a record whose images were left out because it does not say where on the web they are."""
+    return _IMAGES_WITHOUT_ADDRESS_NOTE
+
+
+def is_images_without_address_note(value: object) -> bool:
+    return value == _IMAGES_WITHOUT_ADDRESS_NOTE
+
+
 def is_unreadable_pages_note(value: object) -> bool:
     return isinstance(value, str) and value.endswith(_UNREADABLE_PAGES_SUFFIX)
 
@@ -296,6 +368,93 @@ def partly_indexed_text() -> str:
     return (
         "Only the first and last part of this file is indexed "
         f"(file is larger than {_size_label(TEXT_LOG_MAX_BYTES)})."
+    )
+
+
+_STORAGE_LIMIT = re.compile(r"larger than (?:the )?(\d[\d,]*(?:\.\d+)?\s?(?:[KMGTP]i?B|bytes|B)\b)", re.IGNORECASE)
+
+
+def storage_limit(detail: str | None) -> str | None:
+    """The size limit the storage service named in its refusal ("46 MiB"), or None."""
+    match = _STORAGE_LIMIT.search(detail or "")
+    return match.group(1) if match else None
+
+
+def stored_content_too_large(limit: str | None) -> str:
+    """The reason for a file whose indexed content (its rows, pages or text) is more than storage takes for one
+    record: the file itself was accepted, so the reason names the limit that refused it."""
+    what = f"the {limit} limit" if limit else "the limit"
+    return (
+        f"This file's indexed content (its text, rows or pages) is larger than {what} PipesHub can store for "
+        "one file, so it couldn't be saved. Split it into smaller files and upload them."
+    )
+
+
+# A picture read by the local OCR route (a Private AI mode) that has nothing to index. Not failures: the record ends
+# EMPTY with one of these as its reason.
+IMAGE_HAS_NO_TEXT = "This image contains no text, so there is nothing in it to search."
+IMAGE_TEXT_NOT_READ = (
+    "The text in this image could not be read: it may be in a script PipesHub can't read yet, or reading it took "
+    "too long. Try Reindex; if it keeps happening, convert the image to a PDF with text."
+)
+IMAGE_TOO_WIDE = (
+    "This image is too wide or too tall to read its text (more than 65 thousand pixels on a side). "
+    "Split it into smaller images, or save it as a PDF, and upload it again."
+)
+IMAGE_TOO_LARGE_FOR_MEMORY = (
+    "This image is too large for the configured memory to read its text. Save a smaller copy and upload it again, "
+    "or ask your admin to raise the memory limit for reading images."
+)
+_UNREAD_FRAME_REASONS = {
+    "pixel_budget": "over the pixel limit for one picture",
+    "image_too_large": "over the pixel limit for one picture",
+    "page_cap": "past the page limit",
+    "image_too_wide": "wider or taller than 65 thousand pixels",
+    "memory_limit": "over the memory limit for reading pictures",
+}
+
+
+def is_image_partly_read_note(value: object) -> bool:
+    return isinstance(value, str) and value.startswith("Read the text of ") and " pages of this image;" in value
+
+
+def image_partly_read(read: int, frames: int, reasons: object, max_megapixels: float) -> str:
+    """The note on a picture whose text was read on some pages only: how many, and why the rest were not."""
+    why = sorted({_UNREAD_FRAME_REASONS.get(str(r), "unreadable") for r in reasons})  # type: ignore[attr-defined]
+    limit = f" ({max_megapixels:g} megapixels)" if "over the pixel limit for one picture" in why else ""
+    return f"Read the text of {read} of {frames} pages of this image; the others were {' or '.join(why)}{limit}."
+
+
+def image_too_large_to_read(max_megapixels: float) -> str:
+    return (
+        f"This image is too large to read its text (more than {max_megapixels:g} megapixels a page). "
+        "Save a smaller copy and upload it again."
+    )
+
+
+def image_over_its_caps(reasons: object, max_megapixels: float, max_pages: int) -> str:
+    """The reason for a picture of which no page was read because of the caps, naming the cap that stopped it: one
+    page over the pixel limit, the pixels of all its pages together, or the number of pages."""
+    found = {str(r) for r in reasons}  # type: ignore[attr-defined]
+    if "image_too_large" in found:
+        return image_too_large_to_read(max_megapixels)
+    if "pixel_budget" in found:
+        return (
+            f"This image is too large to read its text (its pages together are more than {max_megapixels:g} "
+            "megapixels). Save a smaller copy, or fewer pages, and upload it again."
+        )
+    return (
+        f"This image has more pages than are read (the limit is {max_pages}), and none of the pages read had text. "
+        "Split it into smaller files and upload them."
+    )
+
+
+def text_encoding_not_read(extension: str | None) -> str:
+    ext = (extension or "").strip().lstrip(".").lower()
+    what = f".{ext} file" if ext and ext not in {"unknown", "none"} else "file"
+    return (
+        f"This {what} is UTF-16 text with no byte-order mark, an encoding PipesHub can't read here. "
+        "Save it as UTF-8 (or as UTF-16 with a byte-order mark) and upload it again."
     )
 
 
@@ -335,17 +494,28 @@ _CODE_REPO_CONNECTORS = frozenset({
 
 def for_synced_item(
     reason: str, record_type: str | None, source: str | None, connector: str | None = None,
+    *, has_indexed_copy: bool = False,
 ) -> str:
     """``reason`` for an item a connector synced from ``source``.
 
     The reasons below tell someone to upload the file again, which they never
-    did and can't do for a synced item. Any other reason is returned as it is.
+    did and can't do for a synced item, or leave out which source failed. Any
+    other reason is returned as it is.
     ``connector`` is the record's connector type, which decides whether the
     item can be reindexed on its own.
+    ``has_indexed_copy``: a version indexed before is still searchable, so an
+    outage at the source does not say the item isn't.
     """
     src = source or "the source"
     code_repo = (connector or "").strip().upper() in _CODE_REPO_CONNECTORS
     retry = "Reindex the whole repository from the knowledge hub" if code_repo else "Try Reindex"
+    if reason == SOURCE_UNAVAILABLE:
+        what = "file" if record_type in _SYNCED_FILE_TYPES else _SYNCED_ITEM_KINDS.get(record_type or "", "item")
+        effect = "search still uses the copy indexed earlier" if has_indexed_copy else "it isn't searchable"
+        return (
+            f"PipesHub couldn't get this {what} from {src}, which could not be reached or did not respond "
+            f"properly, so {effect}. {retry} later; if it keeps failing, ask your admin for help."
+        )
     if record_type in _SYNCED_FILE_TYPES:
         return {
             UNREADABLE_FILE: (
@@ -763,6 +933,16 @@ def provider_response_status(exc: BaseException) -> int | None:
     return next((status for e in _chain(exc) if not _ours(e) and (status := _status_code(e)) is not None), None)
 
 
+def provider_denied_model(exc: BaseException) -> bool:
+    """A gateway's 403 for a model this key may not call, or has no model by that name.
+
+    LiteLLM marks it ``key_model_access_denied`` (``team_``, ``user_``, ``org_`` for the other scopes).
+    """
+    return any(
+        not _ours(e) and str(getattr(e, "type", "") or "").endswith("model_access_denied") for e in _chain(exc)
+    )
+
+
 def _llm_not_configured(exc: BaseException) -> bool:
     try:
         from app.utils.llm import LLMNotConfiguredError
@@ -817,16 +997,21 @@ def to_user_reason(
     name) instead, see ``for_synced_item``.
     """
     reason = _reason(exc)
+    # Storage refused the file's indexed content for its size: the reason names the limit it gave.
+    refusal = too_large_refusal(exc) if reason == FILE_TOO_LARGE else None
+    limit = storage_limit(refusal.detail or str(refusal)) if refusal is not None else None
     if record is not None and record.get("origin") == OriginTypes.CONNECTOR.value:
         record_type = record.get("recordType")
         connector = record.get("connectorName")
-        return for_synced_item(
+        synced = for_synced_item(
             reason,
             record_type if isinstance(record_type, str) else None,
             source,
             connector if isinstance(connector, str) else None,
+            has_indexed_copy=record.get("hasIndexedCopy") is True,
         )
-    return reason
+        return f"{synced} PipesHub stores at most {limit} of indexed content for one item." if limit else synced
+    return stored_content_too_large(limit) if refusal is not None else reason
 
 
 def is_password_protected(exc: BaseException | None) -> bool:
@@ -856,10 +1041,16 @@ def _reason(exc: BaseException | None) -> str:
     if is_retrying_death(exc):
         return PARSE_WORKER_OUT_OF_MEMORY
 
+    # A wait for capacity, however it was wrapped, is not a fact about the file.
+    if _waits_for_capacity(exc):
+        return SERVER_TOO_BUSY
+
     for e in chain:
         # The source refused the item, and the connector said why in its own words.
         if isinstance(e, ApiCallError) and e.source_reason:
             return e.source_reason
+        if isinstance(e, ApiCallError) and e.source_outage:
+            return SOURCE_UNAVAILABLE
         if isinstance(e, PasswordProtectedError):
             return PASSWORD_PROTECTED
         # ParseError raised in-process, or ParsingClientError carrying the
@@ -869,7 +1060,7 @@ def _reason(exc: BaseException | None) -> str:
             return unsupported_file_type(details.get("extension"))
         # A file found damaged says why in its own words, ahead of the processing error
         # that wraps it in-process (which would read as a generic unreadable file).
-        if getattr(e, "code", None) == ParseErrorCode.PARSE_FAILED:
+        if getattr(e, "code", None) in (ParseErrorCode.PARSE_FAILED, ParseErrorCode.POD_MEMORY_TOO_SMALL):
             user_reason = (getattr(e, "details", None) or {}).get("user_reason")
             if isinstance(user_reason, str) and user_reason:
                 return user_reason
@@ -881,6 +1072,10 @@ def _reason(exc: BaseException | None) -> str:
             return e.args[0]
         if isinstance(e, EmbeddingNotConfiguredError):
             return EMBEDDING_NOT_CONFIGURED
+        if isinstance(e, EmbedderLabelMissingError):
+            return INDEX_MODEL_LABEL_MISSING
+        if isinstance(e, EmbedderMismatchError):
+            return INDEX_BUILT_WITH_ANOTHER_MODEL
         if isinstance(e, MultimodalModelNotConfiguredError):
             return SCANNED_DOCUMENT_NEEDS_OCR
         if isinstance(e, AISettingsUnavailableError):

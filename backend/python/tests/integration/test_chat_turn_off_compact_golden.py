@@ -34,11 +34,15 @@ from tests.integration.test_chat_stream_agent_loop_e2e import (  # noqa: F401  (
 )
 from tests.integration.test_chat_turn_layout_golden import _ConfigWithoutMode, _graph
 from tests.support.chat_turn_fixtures import FRONTEND, stable
+from tests.support.edition_defaults import (
+    edition_chat_driver,  # noqa: F401 - a fixture, used by name
+    golden_snapshot,
+)
 from tests.support.loop_caller import loop_caller_verified  # noqa: F401 - a fixture, used by name
 
-pytestmark = pytest.mark.usefixtures("loop_caller_verified")
+pytestmark = pytest.mark.usefixtures("loop_caller_verified", "edition_chat_driver")
 
-_SNAPSHOT = Path(__file__).parent / "golden" / "chat_turn_off_compact.json"
+_SNAPSHOT = golden_snapshot(Path(__file__).parent / "golden" / "chat_turn_off_compact.json")
 _TIME = {"currentTime": "2026-12-04T10:00:00+00:00", "timezone": "UTC"}
 _FETCH = "knowledgegraph__fetch_record"
 _PLAN_ID = "rec-plan-0009"
@@ -76,6 +80,11 @@ class _DeniedGate:
         from harness_core.knowledge.publications import ReadGrant
 
         return {rid: ReadGrant("denied") for rid in ids}
+
+
+async def _still_readable(context: Any, _requested: list[str]) -> dict[str, str]:  # noqa: ANN401 - the agent context
+    """The records shown before can still be read: only the id asked for is refused."""
+    return dict(context.tool_state.get("known_record_names") or {})
 
 
 class _GpuLargeConfig(_ConfigWithoutMode):
@@ -123,6 +132,7 @@ async def _run(case: dict[str, Any], config: type) -> dict[str, Any]:
         ))),
         patch("app.agents.chat_modes.setup.prefetch_retrieval", new=prefetch),
         patch("app.utils.fetch_full_record.RecordReadGate", _DeniedGate),
+        patch("app.agents.actions.knowledge_graph.ops.fetch._readable_known_names", new=_still_readable),
     ):
         response = await askAIStream(
             request=_request({**case["body"], **_TIME}), retrieval_service=_mock_retrieval_service(),

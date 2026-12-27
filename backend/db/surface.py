@@ -357,13 +357,18 @@ def _window_roles(conn: psycopg.Connection) -> set[str]:
     return {row[0], *row[1]} if row else set()
 
 
+# The jobs that copy an existing install into PostgreSQL: the document store, and the graph store (its copy reads the write capture).
+MIGRATION_JOBS = ("docstore_migration", "graph_migration")
+
+
 def _migration_roles(conn: psycopg.Connection) -> set[str]:
-    """While a document-store migration job is running its import role may be able to log in: the move scripts enable that login, and the
-    reverse follower keeps it for as long as the bridge release runs. The job is started and ended by the migrate login alone."""
+    """While a migration job (``MIGRATION_JOBS``) is running the import role may be able to log in: the move scripts enable that login,
+    the reverse follower keeps it for as long as the bridge release runs, and the graph copy for as long as it follows the capture. A job
+    is started and ended by the migrate login alone; one of each kind runs at a time, so ending one does not end the other's window."""
     if not conn.execute("SELECT to_regclass('platform.jobs') IS NOT NULL AND to_regclass('kernel.settings') IS NOT NULL").fetchone()[0]:
         return set()
     row = conn.execute("SELECT s.importer FROM kernel.settings s WHERE EXISTS "
-                       "(SELECT 1 FROM platform.jobs j WHERE j.kind = 'docstore_migration' AND j.status = 'running')").fetchone() \
+                       "(SELECT 1 FROM platform.jobs j WHERE j.kind = ANY(%s) AND j.status = 'running')", (list(MIGRATION_JOBS),)).fetchone() \
         if conn.execute("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'kernel' AND table_name = 'settings' AND column_name = 'importer')").fetchone()[0] else None
     return {row[0]} if row else set()
 
@@ -378,6 +383,13 @@ def violations(conn: psycopg.Connection, extra: Iterable[str] = ()) -> list[tupl
     if _managed(conn):
         expected = {x for x in expected if not x.startswith("lofunctions ")}
     live = set(live_lines(conn))
+    if bootstrap_admin_oid(conn) is not None:
+        # Where only the platform's administrator may create extensions (Cloud SQL, AlloyDB) it installs the ones the migrations would
+        # create too, and the migrations' IF NOT EXISTS leaves its own in place: its line stands for the migrations' owner's.
+        for line in [x for x in expected if x.startswith("extension ") and x.endswith(" owner=pipeshub_owner")]:
+            theirs = line.removesuffix("pipeshub_owner") + BOOTSTRAP_SUPERUSER
+            if theirs in live:
+                expected = (expected - {line}) | {theirs}
     for role in _window_roles(conn) | _migration_roles(conn):
         # quoted as the role query renders it, so "role <name> login=" names exactly this role (a longer name differs at its first
         # character after the identifier)

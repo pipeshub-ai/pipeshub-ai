@@ -24,6 +24,7 @@ from app.models.blocks import (
 )
 from app.utils.indexing_helpers import generate_simple_row_text
 from app.utils.logger import create_logger
+from app.utils.error_class import error_text
 
 logger = create_logger("sql_table_parser")
 
@@ -111,7 +112,7 @@ class SQLTableParser:
             raw = json.load(file_stream)
             data = SQLTableInput.model_validate(raw)
         except Exception as e:
-            logger.error(f"Failed to parse JSON stream: {e}")
+            logger.error(f"Failed to parse JSON stream: {error_text(e)}")
             return BlocksContainer(blocks=[], block_groups=[])
 
         if not data.columns:

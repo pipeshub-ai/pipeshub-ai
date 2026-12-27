@@ -153,8 +153,29 @@ describe('DetailPanel', () => {
     expect(screen.getByRole('button', { name: /^Calls/ }).textContent).toContain('1');
     fireEvent.click(types);
     expect(a.onOnly).toHaveBeenCalledWith('block:main', 'in', 'types');
-    fireEvent.click(screen.getByRole('button', { name: en.graph.ui.moreRow }));
+    // Paging a group is the panel's "Load more", as in the data explorer's inspector.
+    fireEvent.click(screen.getByRole('button', { name: en.graph.ui.loadMore }));
     expect(a.onShowMore).toHaveBeenCalledWith(IN_TYPES);
+  });
+
+  it('offers Preview on a file record only', () => {
+    const onPreview = vi.fn();
+    const nodes = {
+      'record:r1': { id: 'record:r1', kind: 'record', label: 'Plan.pdf' },
+      'record:f1': { id: 'record:f1', kind: 'record', label: 'Docs', properties: { isFolder: true } },
+      'team:t1': { id: 'team:t1', kind: 'team', label: 'Alpha' },
+    };
+    const model = { ...emptyModel(), nodes };
+    const preview = { name: en.filePreview.preview };
+    for (const id of ['record:f1', 'team:t1']) {
+      ui(<DetailPanel model={model} selection={id} {...actions()} knowledge onPreview={onPreview} />);
+      expect(screen.queryByRole('button', preview)).toBeNull();
+      cleanup();
+    }
+    ui(<DetailPanel model={model} selection="record:r1" {...actions()} knowledge onPreview={onPreview} />);
+    // The button's icon is a ligature, so its name ends with the word.
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`${en.filePreview.preview}$`) }));
+    expect(onPreview).toHaveBeenCalledWith('record:r1');
   });
 
   it('says what a selected link is: both ends, its kind in words, how it was found and where', () => {
@@ -241,27 +262,23 @@ describe('Toolbar', () => {
   const props = () => ({
     direction: 'any' as const,
     includeTests: false,
-    canBack: false,
-    canForward: true,
     hasGraph: true,
     tableView: false,
     tableOnly: false,
     onDirection: vi.fn(),
     onIncludeTests: vi.fn(),
-    onBack: vi.fn(),
-    onForward: vi.fn(),
     onFit: vi.fn(),
     onToggleView: vi.fn(),
   });
 
-  it('disables back with no history and wires the controls', () => {
+  it('wires the controls, and leaves Back and Forward to the browser', () => {
     const p = props();
     ui(<Toolbar {...p} />);
-    expect((screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Forward' }));
+    // The browser's history already holds every node that was centred: a button that repeated it was never the way in.
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Forward' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: en.graph.ui.showTable }));
     fireEvent.click(screen.getByRole('button', { name: 'Fit to view' }));
-    expect(p.onForward).toHaveBeenCalled();
     expect(p.onToggleView).toHaveBeenCalled();
     expect(p.onFit).toHaveBeenCalled();
   });

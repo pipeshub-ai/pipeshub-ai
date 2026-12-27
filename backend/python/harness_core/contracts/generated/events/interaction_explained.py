@@ -154,6 +154,13 @@ class InteractionExplainedData(BaseModel):
             max_length=64,
         ),
     ] = None
+    not_approvable: Annotated[
+        Literal['shared_sources', 'shared_answer', 'shared_skill'] | None,
+        Field(
+            alias='notApprovable',
+            description="Approving can't make this call run here, so the card offers no Allow (the person may still deny it): a check the call meets only after a person approves it will refuse it. shared_sources: the conversation is shared and the run used sources not everyone in it can open, so nothing it read may leave from here; shared_answer: the call would send on text of an answer someone shared only with the person; shared_skill: the call would write a skill other people load, from a run that used sources not everyone can open. Never names a source or a person. Written only to a journal whose claim names approval_not_approvable.",
+        ),
+    ] = None
     rule_grant: Annotated[
         RuleGrant | None,
         Field(

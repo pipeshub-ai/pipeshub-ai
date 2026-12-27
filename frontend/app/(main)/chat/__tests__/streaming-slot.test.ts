@@ -196,6 +196,23 @@ describe('a new conversation, start to finish', () => {
     expect(useChatStore.getState().conversations.map((c) => c.id)).toEqual(['conv-real']);
   });
 
+  it('keeps the empty scope of a project question asked with every source off on the question, for the next one', async () => {
+    const appliedOf = (id: string) =>
+      (slot(id).messages.find((m) => m.role === 'user')?.metadata?.custom as { appliedFilters?: unknown } | undefined)?.appliedFilters;
+    const empty = { apps: [], kb: [] };
+    respondWith([frame('RUN_FINISHED', { result: { conversation: finishedConversation('Revenue was $4.2M.') } })]);
+    const off = newSlot();
+    const run = streamMessageForSlot(off, Q, { ...request(), filters: empty, noSources: true, appliedFilters: empty });
+    expect(appliedOf(off)).toEqual(empty);
+    await run;
+
+    respondWith([frame('RUN_FINISHED', { result: { conversation: finishedConversation('Revenue was $4.2M.') } })]);
+    const plain = newSlot();
+    const plainRun = streamMessageForSlot(plain, Q, { ...request(), filters: empty });
+    expect(appliedOf(plain)).toBeUndefined();
+    await plainRun;
+  });
+
   it("keeps an answer that finishes after sign-out out of the next person's Recents", async () => {
     const slotId = newSlot();
     let release!: () => void;
@@ -517,6 +534,30 @@ describe('an existing conversation', () => {
 });
 
 describe('when the answer fails', () => {
+  it('keeps an answer the run gave before an added message, with the message', async () => {
+    const slotId = newSlot();
+    const input = { messageSeq: 1, content: 'And 2 + 100?', runId: 'root' };
+    respondWith([
+      frame('RUN_STARTED', { runId: 'root' }),
+      frame('TEXT_MESSAGE_START', { runId: 'root', messageId: 'm1' }),
+      frame('TEXT_MESSAGE_CONTENT', { runId: 'root', messageId: 'm1', delta: 'An essay.' }),
+      frame('TEXT_MESSAGE_END', { runId: 'root', messageId: 'm1' }),
+      frame('CUSTOM', { name: 'user_input', value: input, runId: 'root' }),
+      frame('TEXT_MESSAGE_START', { runId: 'root', messageId: 'm2' }),
+      frame('TEXT_MESSAGE_CONTENT', { runId: 'root', messageId: 'm2', delta: 'Half of' }),
+      frame('RUN_ERROR', { message: 'It kept failing.', code: 'quarantined' }),
+    ]);
+
+    await streamMessageForSlot(slotId, Q, request());
+
+    const failed = slot(slotId).messages.at(-1);
+    const kept = (failed?.metadata?.custom as { persistedParts?: MessagePart[] }).persistedParts ?? [];
+    expect(kept.map((part) => [part.type, part.content])).toEqual([
+      ['text', 'An essay.'],
+      ['user_input', 'And 2 + 100?'],
+    ]);
+  });
+
   it("replaces the empty placeholder with the server's error", async () => {
     const slotId = newSlot();
     respondWith([

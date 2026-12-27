@@ -28,7 +28,9 @@ from app.services.redis.config import (
     RedisConnectionConfig,
 )
 from app.services.redis.connection_provider import IRedisConnectionProvider
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
+from app.utils.store_tls import TLS_MIN_VERSION
 
 logger = create_logger("redis_cluster_provider")
 
@@ -94,7 +96,7 @@ class ClusterRedisProvider(IRedisConnectionProvider):
             "startup_nodes": self._startup_nodes(),
             "max_connections": _UNBOUNDED_NODE_CONNECTIONS,
             "decode_responses": options.decode_responses,
-            "protocol": RESP_PROTOCOL,
+            "protocol": options.protocol or RESP_PROTOCOL,
             "socket_timeout": options.socket_timeout_seconds,
             "socket_connect_timeout": options.socket_connect_timeout_seconds,
             "read_from_replicas": self._config.scale_reads in ("slave", "all"),
@@ -105,7 +107,10 @@ class ClusterRedisProvider(IRedisConnectionProvider):
             # Not connection_error_retry_attempts: later redis-py releases
             # dropped it, and RedisCluster raises TypeError on it. A Retry is
             # what that argument built in 5.x.
-            "retry": Retry(default_backoff(), max(1, options.retry_attempts)),
+            # Exactly the requested count, zero included: a best-effort client (``ADVISORY_OPTIONS``) must not try a timed-out command again.
+            # (``cluster_error_retry_attempts`` above is kept at one for older redis-py, whose pipeline loop needs it; redis-py 8.1 ignores it once
+            # ``retry`` is passed, so this is the count that counts.)
+            "retry": Retry(default_backoff(), options.retry_attempts),
         }
         if self._config.username:
             kwargs["username"] = self._config.username
@@ -114,6 +119,7 @@ class ClusterRedisProvider(IRedisConnectionProvider):
         if self._config.tls:
             kwargs["ssl"] = True
             kwargs["ssl_cert_reqs"] = "required" if self._config.tls_reject_unauthorized else None
+            kwargs["ssl_min_version"] = TLS_MIN_VERSION
             if self._config.tls_ca_path:
                 kwargs["ssl_ca_certs"] = self._config.tls_ca_path
         if self._config.nat_map:
@@ -256,7 +262,7 @@ class ClusterRedisProvider(IRedisConnectionProvider):
         try:
             return bool(await self.get_client().ping())
         except Exception as exc:
-            logger.debug("Redis Cluster ping failed: %s", exc)
+            logger.debug("Redis Cluster ping failed: %s", error_text(exc))
             return False
 
     async def close(self) -> None:
@@ -270,7 +276,7 @@ class ClusterRedisProvider(IRedisConnectionProvider):
             try:
                 await client.aclose()
             except Exception as exc:
-                logger.debug("Error closing Redis Cluster client: %s", exc)
+                logger.debug("Error closing Redis Cluster client: %s", error_text(exc))
 
     @property
     def is_cluster(self) -> bool:

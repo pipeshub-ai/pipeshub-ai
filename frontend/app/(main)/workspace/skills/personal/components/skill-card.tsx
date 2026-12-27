@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Flex, Switch, Text } from '@radix-ui/themes';
+import { Badge, Button, Flex, IconButton, Switch, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { CONTENT_FLAGGED, type SkillMetadata, type SkillTrustStanding } from '../types';
@@ -39,13 +39,19 @@ interface SkillCardProps {
   /** Omitted for deprecated/candidate skills, and for builtins unless the
    *  caller is an org admin — see `canToggleSkillAvailability`. */
   onToggleAvailability?: (skill: SkillMetadata, nextEnabled: boolean) => void;
+  /** Opens the sharing panel; shown on the caller's own custom skills only. */
+  onShare?: (skill: SkillMetadata) => void;
 }
+
+/** A skill someone shared with the caller: as an editor or a viewer. */
+export const isSharedWithMe = (skill: Pick<SkillMetadata, 'role'>): boolean =>
+  skill.role === 'editor' || skill.role === 'viewer';
 
 // ========================================
 // SkillCard
 // ========================================
 
-export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardProps) {
+export function SkillCard({ skill, onManage, onToggleAvailability, onShare }: SkillCardProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const isAdmin = useUserStore(selectIsAdmin) === true;
@@ -55,10 +61,14 @@ export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardPr
   const isDisabled = skill.status === 'disabled';
   const canToggleAvailability =
     canToggleSkillAvailability(skill, isAdmin) && !!onToggleAvailability;
+  const sharedWithMe = isSharedWithMe(skill);
+  const canShare = !!onShare && !isBuiltin && !sharedWithMe;
 
   return (
     <Flex
       direction="column"
+      // A click anywhere on the card opens it; the View/Manage button is the keyboard way in.
+      onClick={onManage}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{
@@ -90,6 +100,22 @@ export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardPr
             <MaterialIcon name={SOURCE_ICON[skill.source] ?? 'psychology'} size={16} color="var(--gray-11)" />
           </Flex>
           <Flex align="center" gap="2">
+            {canShare && (
+              <IconButton
+                size="1"
+                variant="ghost"
+                color="gray"
+                aria-label={t('workspace.skills.sharing.share')}
+                title={t('workspace.skills.sharing.share')}
+                data-testid="skill-share-button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onShare(skill);
+                }}
+              >
+                <MaterialIcon name="share" size={16} color="var(--gray-11)" />
+              </IconButton>
+            )}
             {canToggleAvailability && (
               // A visible caption, not just the screen-reader name; the label row is the tap area on phones.
               <Text
@@ -151,6 +177,17 @@ export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardPr
             {skill.description}
           </Text>
           {skill.review && skill.review.state !== 'trusted' && <ReviewNotice standing={skill.review} />}
+          {sharedWithMe && (
+            <Flex align="center" gap="1" data-testid="skill-shared-badge" style={{ marginTop: 4 }}>
+              <MaterialIcon name="group" size={14} color="var(--gray-11)" />
+              <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                {t('workspace.skills.sharing.sharedBy', {
+                  author: skill.author || t('workspace.skills.sharing.formerMember'),
+                  role: t(skill.role === 'editor' ? 'workspace.skills.sharing.editor' : 'workspace.skills.sharing.viewer'),
+                })}
+              </Text>
+            </Flex>
+          )}
           <Flex align="center" gap="2" style={{ marginTop: 4 }}>
             <Text size="1" style={{ color: 'var(--gray-11)' }}>v{skill.version}</Text>
             {skill.category && (
@@ -160,7 +197,7 @@ export function SkillCard({ skill, onManage, onToggleAvailability }: SkillCardPr
         </Flex>
       </Flex>
 
-      <ManageButton onClick={onManage} readOnly={isBuiltin} />
+      <ManageButton onClick={onManage} readOnly={isBuiltin || skill.role === 'viewer'} />
     </Flex>
   );
 }
@@ -186,39 +223,21 @@ function ReviewNotice({ standing }: { standing: SkillTrustStanding }) {
 function ManageButton({ onClick, readOnly }: { onClick: () => void; readOnly: boolean }) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const [isHovered, setIsHovered] = useState(false);
 
   return (
-    <button
+    <Button
       type="button"
+      size="2"
+      variant="soft"
+      color="gray"
       onClick={(e) => {
         e.stopPropagation();
         onClick();
       }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        appearance: 'none',
-        margin: 0,
-        font: 'inherit',
-        outline: 'none',
-        border: '1px solid var(--accent-a6)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 'var(--space-2)',
-        width: '100%',
-        height: isMobile ? 44 : 'var(--space-6)',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? 'var(--accent-a4)' : 'var(--accent-a3)',
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease',
-      }}
+      style={{ width: '100%', height: isMobile ? 44 : undefined }}
     >
-      <MaterialIcon name={readOnly ? 'visibility' : 'settings'} size={16} color="var(--accent-11)" />
-      <span style={{ fontSize: 14, fontWeight: 500, lineHeight: '20px', color: 'var(--accent-11)' }}>
-        {readOnly ? t('workspace.skills.cta.view') : t('workspace.skills.cta.manage')}
-      </span>
-    </button>
+      <MaterialIcon name={readOnly ? 'visibility' : 'settings'} size={16} color="currentColor" />
+      {readOnly ? t('workspace.skills.cta.view') : t('workspace.skills.cta.manage')}
+    </Button>
   );
 }

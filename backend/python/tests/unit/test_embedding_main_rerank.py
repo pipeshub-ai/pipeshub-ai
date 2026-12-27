@@ -13,6 +13,7 @@ from app.modules.reranker.local_model import (
     MAX_RERANK_DOCUMENTS,
     LocalReranker,
 )
+from app.utils.embedding_server_client import embedding_server_auth_headers
 
 
 @pytest.fixture
@@ -23,7 +24,7 @@ def client() -> Iterator[tuple[TestClient, MagicMock]]:
         patch("app.embedding_main._local_model_in_use", new_callable=AsyncMock, return_value=False),
         patch("app.embedding_main.ConfigurationService", return_value=MagicMock(spec=ConfigurationService)),
         patch("app.embedding_main.local_reranker", reranker),
-        TestClient(app) as test_client,
+        TestClient(app, headers=embedding_server_auth_headers()) as test_client,
     ):
         yield test_client, reranker
 

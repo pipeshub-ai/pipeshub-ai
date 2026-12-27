@@ -13,6 +13,7 @@ import pytest
 
 from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
 from app.services.vector_db.strategy import QueryContext, RecordContext
+from app.utils.embedding_server_client import embedding_server_auth_headers
 
 # Literals, not the constants: the cloud answer must stay byte-identical to what it was before this rule.
 LARGE = "BAAI/bge-large-en-v1.5"
@@ -174,6 +175,7 @@ def test_the_prefetch_covers_the_fallback(fallback, stored, monkeypatch) -> None
         return stored
 
     monkeypatch.setattr(prefetch, "_saved_settings", read)
+    monkeypatch.setattr(prefetch, "ocr_gaps", list)  # the OCR models are the prefetch tests' (tests/unit/ai_mode)
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
     assert prefetch.embedder() == fallback
@@ -336,7 +338,7 @@ async def test_the_embedding_server_answers_an_invalid_floor_with_the_reason(mon
         patch.object(em, "_local_model_in_use", AsyncMock(return_value=False)),
         patch.object(em, "_warm_local_reranker", AsyncMock()),
         patch.object(em, "logger") as logger,
-        TestClient(em.app, raise_server_exceptions=False) as client,
+        TestClient(em.app, raise_server_exceptions=False, headers=embedding_server_auth_headers()) as client,
     ):
         answers = [client.get("/health"), client.get("/v1/models")]
     for answer in answers:
@@ -371,7 +373,7 @@ def test_a_saved_local_entry_of_another_provider_is_the_model_warmed_and_prefetc
         patch.object(em, "ConfigurationService", return_value=config),
         patch.object(em, "EncryptedKeyValueStore", MagicMock()),
         patch.object(em, "_warm_local_reranker", AsyncMock()),
-        TestClient(em.app),
+        TestClient(em.app, headers=embedding_server_auth_headers()),
     ):
         pass
     manager.warmup.assert_awaited_once_with("org/st-model")
@@ -398,7 +400,7 @@ def test_a_settings_read_lost_after_local_was_decided_warms_the_floors_fallback(
         patch.object(em, "ConfigurationService", return_value=config),
         patch.object(em, "EncryptedKeyValueStore", MagicMock()),
         patch.object(em, "_warm_local_reranker", AsyncMock()),
-        TestClient(em.app),
+        TestClient(em.app, headers=embedding_server_auth_headers()),
     ):
         pass
     manager.warmup.assert_awaited_once_with(fallback)

@@ -135,7 +135,10 @@ async function pinButtonInTheCorner(page: Page) {
 
 /** Likes the answer from the keyboard, so the pointer stays where it rests; the app thanks them in a toast. */
 async function likeFromTheKeyboard(page: Page) {
-  await page.getByRole('button', { name: 'Like', exact: true }).focus();
+  // Like sits behind the answer's ⋯ until it is set.
+  await page.getByTestId('answer-more').last().focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('menuitem', { name: 'Like', exact: true }).focus();
   await page.keyboard.press('Enter');
   await page.getByRole('button', { name: 'Excellent answer' }).focus();
   await page.keyboard.press('Enter');

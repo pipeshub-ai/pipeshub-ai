@@ -2,12 +2,13 @@
 
 import { useTranslation } from 'react-i18next';
 
-import React, { useState, useMemo, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useCallback, useEffect, useId } from 'react';
 import { Flex, Box, Text, Badge, Button, Popover, Checkbox, RadioGroup, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { MOBILE_SHEET_Z_INDEX } from '@/app/components/ui/mobile-bottom-sheet';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 /**
  * Option item for the filter dropdown
@@ -23,6 +24,12 @@ export interface FilterOption {
   iconColor?: string;
   /** Optional custom icon element (takes priority over icon string) */
   customIcon?: React.ReactNode;
+  /** Optional hover text explaining what the option covers; a local search matches it too */
+  description?: string;
+  /** A section heading shown above the first option of a run with this group (multi-select only). */
+  group?: string;
+  /** One line under that heading. */
+  groupNote?: string;
 }
 
 /**
@@ -65,6 +72,8 @@ export interface FilterDropdownProps {
   hasMore?: boolean;
   /** Optional server-provided message for an empty result set. */
   emptyMessage?: string;
+  /** A line under the options, such as that only the first page of matches is listed. */
+  listNote?: string;
   /**
    * First page / non-append fetch in progress (server-side `onSearch` / `onPopoverOpenChange`).
    * Avoids flashing “No results” before options arrive; optional banner when only prior selections exist.
@@ -93,6 +102,8 @@ export interface FilterDropdownProps {
    * `single`: radio single-select (one value at a time).
    */
   selectionMode?: 'single' | 'multiple';
+  /** Height the options list may grow to before it scrolls (default: 200px, 320px on phones) */
+  listMaxHeight?: string;
 }
 
 /**
@@ -144,6 +155,7 @@ export function FilterDropdown({
   isLoadingMore = false,
   hasMore = false,
   emptyMessage,
+  listNote,
   isLoadingOptions = false,
   portalContainer,
   onPopoverOpenChange,
@@ -152,6 +164,7 @@ export function FilterDropdown({
   triggerTitle,
   summaryBelowTrigger = false,
   selectionMode = 'multiple',
+  listMaxHeight,
 }: FilterDropdownProps) {
   const { t } = useTranslation();
   // Phones get 44px option rows.
@@ -210,10 +223,23 @@ export function FilterDropdown({
     if (isServerSearch) return options; // server already filtered
     if (!searchQuery.trim()) return options;
     const lowerQuery = searchQuery.toLowerCase();
-    return options.filter((option) =>
-      option.label.toLowerCase().includes(lowerQuery)
+    return options.filter(
+      (option) =>
+        option.label.toLowerCase().includes(lowerQuery) ||
+        !!option.description?.toLowerCase().includes(lowerQuery)
     );
   }, [options, searchQuery, isServerSearch]);
+
+  const groupIdBase = useId();
+  /** The ids of the heading (and note) above option `i`'s run of its group, for `aria-describedby`. */
+  const groupDescription = (i: number): string | undefined => {
+    const group = filteredOptions[i]?.group;
+    if (!group) return undefined;
+    let start = i;
+    while (start > 0 && filteredOptions[start - 1].group === group) start -= 1;
+    const head = `${groupIdBase}-${start}`;
+    return filteredOptions[start].groupNote ? `${head} ${head}-note` : head;
+  };
 
   // Debounced search for server-side mode
   const handleSearchChange = useCallback(
@@ -241,10 +267,21 @@ export function FilterDropdown({
   useEffect(() => {
     if (prevOpenRef.current && !isOpen) {
       setSearchQuery('');
+      // A search still waiting for its pause must not land after the reset: it would show the old text's results.
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
       if (isServerSearch) onSearch!('');
     }
     prevOpenRef.current = isOpen;
   }, [isOpen, isServerSearch, onSearch]);
+
+  // Nothing waits past the component: a pending search would call into a list that is gone.
+  useEffect(
+    () => () => {
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    },
+    []
+  );
 
   const selectOption = (value: string) => {
     if (isSingleSelect) {
@@ -554,6 +591,8 @@ export function FilterDropdown({
       )}
 
       <Popover.Content
+        // The popover is a dialog: it takes the filter's name, as its trigger does.
+        aria-label={label}
         side="bottom"
         align="start"
         sideOffset={4}
@@ -601,15 +640,10 @@ export function FilterDropdown({
           gap="1"
           className="no-scrollbar"
           onScroll={handleScroll}
-          style={{ maxHeight: isMobile ? '320px' : '200px', overflowY: 'auto' }}
+          style={{ maxHeight: listMaxHeight ?? (isMobile ? '320px' : '200px'), overflowY: 'auto' }}
         >
           {isLoadingOptions && filteredOptions.length === 0 ? (
-            <Flex align="center" justify="center" gap="2" style={{ padding: '20px 12px' }}>
-              <Spinner size={14} />
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                {t('filterDropdown.loadingOptions')}
-              </Text>
-            </Flex>
+            <ListSkeleton variant="menu-row" count={4} statusLabel={t('filterDropdown.loadingOptions')} />
           ) : null}
           {isLoadingOptions && filteredOptions.length > 0 ? (
             <Flex
@@ -639,6 +673,7 @@ export function FilterDropdown({
               {filteredOptions.map((option) => (
                 <Flex
                   key={option.value}
+                  title={option.description}
                   align="center"
                   gap="2"
                   onClick={() => selectOption(option.value)}
@@ -674,9 +709,22 @@ export function FilterDropdown({
               ))}
             </RadioGroup.Root>
           ) : (
-            filteredOptions.map((option) => (
+            filteredOptions.map((option, i) => (
+              <React.Fragment key={option.value}>
+              {option.group && option.group !== filteredOptions[i - 1]?.group && (
+                <Box role="presentation" style={{ padding: 'var(--space-2) var(--space-2) var(--space-1)' }}>
+                  <Text id={`${groupIdBase}-${i}`} as="p" size="1" weight="medium" color="gray">
+                    {option.group}
+                  </Text>
+                  {option.groupNote && (
+                    <Text id={`${groupIdBase}-${i}-note`} as="p" size="1" color="gray">
+                      {option.groupNote}
+                    </Text>
+                  )}
+                </Box>
+              )}
               <Flex
-                key={option.value}
+                title={option.description}
                 align="center"
                 gap="2"
                 onClick={() => selectOption(option.value)}
@@ -693,6 +741,8 @@ export function FilterDropdown({
                 <Checkbox
                   size="1"
                   aria-label={option.label}
+                  // A grouped option's heading and note are read with it: the checkboxes alone cannot tell the groups apart.
+                  aria-describedby={groupDescription(i)}
                   checked={selectedValues.includes(option.value)}
                   onCheckedChange={() => selectOption(option.value)}
                   onClick={(e) => e.stopPropagation()}
@@ -711,6 +761,7 @@ export function FilterDropdown({
                   {option.label}
                 </Text>
               </Flex>
+              </React.Fragment>
             ))
           )}
           {isLoadingMore && (
@@ -724,6 +775,11 @@ export function FilterDropdown({
           {filteredOptions.length === 0 && !isLoadingMore && !isLoadingOptions && (
             <Text size="2" style={{ color: 'var(--slate-11)', padding: '8px' }}>
               {hasMore && onLoadMore ? t('filterDropdown.nothingYet') : emptyMessage || t('message.noResults')}
+            </Text>
+          )}
+          {listNote && filteredOptions.length > 0 && !isLoadingOptions && (
+            <Text as="p" size="1" style={{ color: 'var(--slate-11)', padding: 'var(--space-1) var(--space-2)' }}>
+              {listNote}
             </Text>
           )}
           {/* Always offered while more remain: a list that does not scroll (empty or short) never fires the scroll handler. */}

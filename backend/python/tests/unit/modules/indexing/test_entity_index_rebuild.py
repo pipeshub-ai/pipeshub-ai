@@ -35,6 +35,9 @@ from app.modules.transformers.entity_vectorstore import (
     EntityPointRef,
     EntityWriteOutcome,
 )
+from app.services.model_identity.call_context import ModelCallContext, peek_call_context
+from app.services.model_identity.principal import PrincipalKind
+from app.services.model_identity.workload import Workload
 from tests.support.entity_vector_db import recreate_lock_redis
 
 if TYPE_CHECKING:
@@ -76,6 +79,14 @@ class FakeGraph:
         self.lookups: list[tuple[str, list[str]]] = []
         # Organisations not listed are CRM accounts a connector knows.
         self.org_reach: dict[str, dict[str, Any]] = {}
+
+    async def get_all_orgs(
+        self, *, active: bool = True, is_external: bool = False, transaction: str | None = None, raise_on_error: bool = False,
+    ) -> list[dict]:
+        return [
+            dict(doc) for doc in self.docs[ORGS].values()
+            if bool(doc.get("isExternal")) == is_external and (not active or doc.get("isActive"))
+        ]
 
     async def get_entity_index_candidate(
         self, collection: str, marker: str, *, sweep_before: int | None = None,
@@ -1031,6 +1042,169 @@ class TestLoop:
         assert busy < idle
         assert store.version_reads > 0
 
+    @staticmethod
+    async def _sleeps_of(graph: FakeGraph, store: FakeStore, count: int) -> list[float]:
+        """The loop's first ``count`` waits after its startup grace, over real ticks."""
+        sleeps: list[float] = []
+
+        async def _sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) > count:
+                raise asyncio.CancelledError
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(return_value=store)
+        container.config_service = MagicMock(return_value=None)
+        with patch.object(mod.asyncio, "sleep", _sleep), \
+             patch.object(mod, "MODEL_CHECK_SECONDS", float("inf")), \
+             patch.object(mod, "VectorMembershipBackfillLeaderLock", lambda *_args, **_kwargs: FakeLock()), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, graph)
+        return sleeps[1:]
+
+    async def test_a_pass_with_failures_waits_longer_before_each_retry(self) -> None:
+        """At the busy interval, one short outage of the embedding provider used up every attempt within seconds."""
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1")]
+        store.fail_ids = {"r1"}
+
+        # Each attempt is two ticks: the record groups (none), then the records.
+        waits = await self._sleeps_of(graph, store, 6)
+
+        busy, idle = mod.BUSY_INTERVAL_SECONDS, mod.IDLE_INTERVAL_SECONDS
+        assert waits == [busy, idle * 2, busy, idle * 4, busy, busy]
+        assert graph.docs[APPS]["app-1"][EntityIndexState.EXHAUSTED] is True
+
+    async def test_a_model_changed_during_the_pause_after_a_tick_ends_the_retry_wait(self) -> None:
+        """The sleep took the version it found as its start, so a change just before it cost the whole retry wait."""
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1")]
+        store.fail_ids = {"r1"}
+        version = "a"
+        store.embedding_config_version = AsyncMock(side_effect=lambda: version)  # type: ignore[method-assign]
+        sleeps: list[float] = []
+
+        async def _sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) > 3:
+                raise asyncio.CancelledError
+
+        async def _pause(_self: object) -> None:
+            nonlocal version
+            if len(sleeps) == 2:  # after the tick that ended the pass with failures
+                version = "b"
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(return_value=store)
+        container.config_service = MagicMock(return_value=None)
+        with patch.object(mod.asyncio, "sleep", _sleep), patch.object(mod.LoopShare, "pause", _pause), \
+             patch.object(mod, "VectorMembershipBackfillLeaderLock", lambda *_args, **_kwargs: FakeLock()), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, graph)
+
+        # One check of the model, then the next tick: not the rest of the retry wait.
+        assert sleeps[1:] == [mod.BUSY_INTERVAL_SECONDS, mod.MODEL_CHECK_SECONDS, mod.BUSY_INTERVAL_SECONDS]
+
+    async def test_a_clean_pass_keeps_the_busy_interval(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1")]
+        assert await self._sleeps_of(graph, store, 2) == [mod.BUSY_INTERVAL_SECONDS] * 2
+
+    def test_the_longest_retry_wait_stays_inside_the_leader_lease(self) -> None:
+        """Past the lease another replica would take over and retry at once."""
+        from app.modules.indexing.vector_membership_backfill import _LEADER_TTL_SECONDS
+
+        assert mod.IDLE_INTERVAL_SECONDS * mod._BACKOFF_FACTOR ** (MAX_ATTEMPTS - 1) < _LEADER_TTL_SECONDS
+
+    async def test_failed_ticks_leave_one_change_listener_and_none_once_the_loop_ends(self) -> None:
+        """Failed ticks keep the one rebuilder, so listeners (and the rebuilders they would keep alive) do not pile up
+        while the store keeps failing, and it stops following the change feed once the loop ends."""
+        from tests.support.embedding_config import config_service
+
+        config = config_service()
+        before = len(config._change_listeners)
+        listening: list[int] = []
+        ticks = 0
+
+        async def _tick(self: EntityIndexRebuilder) -> str:
+            nonlocal ticks
+            ticks += 1
+            listening.append(len(config._change_listeners) - before)
+            raise RuntimeError("db down")
+
+        async def _sleep(_seconds: float) -> None:
+            if ticks >= 6:
+                raise asyncio.CancelledError
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(return_value=FakeStore())
+        container.config_service = MagicMock(return_value=config)
+        with patch.object(mod.asyncio, "sleep", _sleep), \
+             patch.object(mod, "MODEL_CHECK_SECONDS", float("inf")), \
+             patch.object(EntityIndexRebuilder, "tick", _tick), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, FakeGraph())
+
+        assert listening == [1] * 6
+        assert len(config._change_listeners) == before
+
+    async def test_a_failed_tick_keeps_the_rebuilder_with_a_new_lock(self) -> None:
+        """The rebuilder holds each org's setting and the changes announced for them: a new one would read every org's
+        setting again, so a failed tick keeps it and hands it the new lock and the store as resolved now."""
+        seen: list[tuple[EntityIndexRebuilder, object, object]] = []
+        outcomes = iter([RuntimeError("db down"), "idle"])
+
+        async def _tick(self: EntityIndexRebuilder) -> str:
+            seen.append((self, self.lock, self.store))
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        async def _sleep(_seconds: float) -> None:
+            if len(seen) >= 2:
+                raise asyncio.CancelledError
+
+        first, second = FakeStore(), FakeStore()
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(side_effect=[first, second])
+        with patch.object(mod.asyncio, "sleep", _sleep), \
+             patch.object(mod, "MODEL_CHECK_SECONDS", float("inf")), \
+             patch.object(EntityIndexRebuilder, "tick", _tick), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, FakeGraph())
+
+        (kept, lock_before, store_before), (again, lock_after, store_after) = seen
+        assert again is kept
+        assert lock_after is not lock_before
+        assert (store_before, store_after) == (first, second)
+
+    async def test_a_rebuilder_dropped_without_close_stops_listening_when_it_is_collected(self) -> None:
+        import gc
+
+        from tests.support.embedding_config import config_service
+
+        config = config_service()
+        before = len(config._change_listeners)
+        for _ in range(5):
+            EntityIndexRebuilder(
+                logger=logging.getLogger("entity-index-test"), graph_provider=FakeGraph(), store=FakeStore(),
+                lock=FakeLock(), config_service=config, extra_swept_collections={},
+            )
+        gc.collect()
+        assert len(config._change_listeners) == before
+
     async def test_a_model_switch_ends_the_wait_early(self) -> None:
         """Recreating the collection promptly shortens the time every other
         store refuses entity calls after a switch."""
@@ -1055,6 +1229,37 @@ class TestLoop:
         assert store.recreate_requests == []
         assert await _rebuilder(graph, store).tick() == "idle"
         assert store.recreate_requests == [True]
+
+    async def test_the_shared_model_is_read_as_the_services_own_work_and_the_passes_are_not(self) -> None:
+        """The fingerprint and the stamp have no org; unbound, they would read as a request that lost its org. The
+        binding ends with them: a pass runs for the org it belongs to."""
+        seen: dict[str, ModelCallContext | None] = {}
+
+        class _Store(FakeStore):
+            async def embedding_fingerprint(self, *, recreate: bool = False) -> str:
+                seen["fingerprint"] = peek_call_context()
+                return await super().embedding_fingerprint(recreate=recreate)
+
+            async def collection_stamp(self) -> str:
+                seen["stamp"] = peek_call_context()
+                return await super().collection_stamp()
+
+            async def recreate_stale_collection(self, org_id: str) -> None:
+                seen["pass"] = peek_call_context()
+                await super().recreate_stale_collection(org_id)
+
+        graph = FakeGraph()
+        graph.docs[ORGS]["org-1"] = _org()
+
+        assert await _rebuilder(graph, _Store()).tick() == "taxonomy"
+
+        for call in ("fingerprint", "stamp"):
+            ctx = seen[call]
+            assert ctx is not None, call
+            assert (ctx.workload, ctx.principal.kind, ctx.principal.org_id) == (
+                Workload.SYSTEM, PrincipalKind.SERVICE, "",
+            )
+        assert seen["pass"] is None
 
     async def test_store_unavailable_skips_the_tick(self) -> None:
         sleeps: list[float] = []

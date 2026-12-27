@@ -2763,6 +2763,47 @@ class TestDeleteAgent:
                 "a1", "k1", "o1", transaction="txn-1"
             )
 
+    @pytest.mark.asyncio
+    async def test_names_who_it_was_shared_with_read_before_the_delete(self) -> None:
+        import json
+
+        from app.api.routes.agent import delete_agent
+
+        services = self._services({"name": "Helper"})
+        graph = services["graph_provider"]
+        order: list[str] = []
+        graph.get_edges_to_node = AsyncMock(side_effect=lambda *_a, **_k: order.append("read") or [
+            {"_from": "users/k1"}, {"_from": "users/k2"}, {"from_collection": "teams", "from_id": "t1"},
+        ])
+        graph.get_document = AsyncMock(side_effect=lambda key, _c: {"userId": f"user-{key}"})
+        graph.delete_agent = AsyncMock(side_effect=lambda *_a, **_k: order.append("delete") or True)
+
+        with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+             patch("app.api.routes.agent._get_user_context", return_value={"userId": "u1", "orgId": "o1"}), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"email": "a@b.com", "_key": "k1"}):
+            body = json.loads((await delete_agent(MagicMock(), "a1")).body)
+
+        assert (body["notifyUsers"], body["notifyTeams"], body["name"]) == (["user-k1", "user-k2"], ["t1"], "Helper")
+        assert order == ["read", "delete"]
+
+    @pytest.mark.asyncio
+    async def test_still_deletes_when_who_it_was_shared_with_cannot_be_read(self) -> None:
+        import json
+
+        from app.api.routes.agent import delete_agent
+
+        services = self._services({"name": "Helper"})
+        services["graph_provider"].get_edges_to_node = AsyncMock(side_effect=RuntimeError("store down"))
+
+        with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+             patch("app.api.routes.agent._get_user_context", return_value={"userId": "u1", "orgId": "o1"}), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"email": "a@b.com", "_key": "k1"}):
+            response = await delete_agent(MagicMock(), "a1")
+
+        assert response.status_code == 200
+        assert "notifyUsers" not in json.loads(response.body)
+        services["graph_provider"].delete_agent.assert_awaited_once()
+
     @staticmethod
     def _services(agent: dict) -> dict:
         services = {"graph_provider": AsyncMock(), "logger": MagicMock(), "config_service": resolver_ready(MagicMock())}
@@ -2866,6 +2907,7 @@ class TestDeleteAgent:
 # ===========================================================================
 
 
+@pytest.mark.usefixtures("_caller_org_bound")
 class TestCreateAgent:
     @pytest.mark.asyncio
     async def test_empty_models_allowed_falls_back_to_org_default(self) -> None:
@@ -3058,6 +3100,7 @@ class TestUpdateAgent:
                 [{"from_id": "o1", "from_collection": "organizations", "to_id": "a1",
                   "to_collection": "agentInstances"}],
                 "permission",
+                transaction=None,
             )
             services["graph_provider"].delete_edge.assert_not_awaited()
 
@@ -3122,6 +3165,7 @@ class TestUpdateAgent:
         services["graph_provider"].get_org_apps = AsyncMock(return_value=[{"_key": "google_drive"}])
 
         request = MagicMock()
+        request.state.user = {"userId": "u1", "orgId": "o1"}
         body = json.dumps({"knowledge": [{"connectorId": "google_drive", "filters": {}}]})
         request.body = AsyncMock(return_value=body.encode())
 
@@ -3278,6 +3322,7 @@ class TestAgentChat:
 # ===========================================================================
 
 
+@pytest.mark.usefixtures("_caller_org_bound")
 class TestCreateAgentWithToolsetsAndKnowledge:
     @pytest.mark.asyncio
     async def test_with_toolsets_and_knowledge(self) -> None:
@@ -3292,6 +3337,7 @@ class TestCreateAgentWithToolsetsAndKnowledge:
         services["graph_provider"].get_org_apps = AsyncMock(return_value=[{"_key": "google_drive"}])
 
         request = MagicMock()
+        request.state.user = {"userId": "u1", "orgId": "o1"}
         body = json.dumps({
             "name": "Agent With Tools",
             "models": [{"modelKey": "mk1", "modelName": "mn1", "isReasoning": True}],
@@ -3338,6 +3384,7 @@ class TestCreateAgentWithToolsetsAndKnowledge:
             services["graph_provider"].rollback_transaction.assert_awaited()
 
 
+@pytest.mark.usefixtures("_caller_org_bound")
 class TestCreateAgentTransactionOutcome:
     """Every way the create's transaction can end: commit, rollback on an
     ordinary failure, rollback on cancellation, and a begin that never opened."""
@@ -3438,6 +3485,18 @@ class TestCreateAgentTransactionOutcome:
         graph.commit_transaction.assert_awaited_once_with("txn-1")
         # ArangoDB leaves the transaction open after a failed commit.
         graph.rollback_transaction.assert_awaited_once_with("txn-1")
+
+
+async def test_a_create_with_no_organization_bound_is_a_failure_not_an_outage_to_retry() -> None:
+    from app.utils.user_messages import action_failed
+
+    graph = TestCreateAgentTransactionOutcome._graph()
+
+    with pytest.raises(HTTPException) as exc:
+        await TestCreateAgentTransactionOutcome._create(graph)
+
+    assert (exc.value.status_code, exc.value.detail) == (500, action_failed("create this agent"))
+    graph.begin_transaction.assert_not_awaited()
 
 
 # ===========================================================================
@@ -3850,6 +3909,8 @@ class TestUpdateAgentToolsetDeletion:
         services["graph_provider"].begin_transaction = AsyncMock(return_value="txn-1")
         services["graph_provider"].get_edges_from_node = AsyncMock(side_effect=RuntimeError("db error"))
         services["graph_provider"].rollback_transaction = AsyncMock()
+        services["graph_provider"].opens_explicit_transaction = MagicMock(return_value=True)
+        services["graph_provider"].is_write_conflict = MagicMock(return_value=False)
 
         request = MagicMock()
         request.body = AsyncMock(return_value=b'{"toolsets":[]}')
@@ -4300,6 +4361,7 @@ class TestCreateKnowledgeEdgesFullCoverage:
 
 @pytest.mark.usefixtures("org_wide_service_account_agents")
 class TestServiceAccountAgentRoutes:
+    @pytest.mark.usefixtures("_caller_org_bound")
     @pytest.mark.asyncio
     async def test_create_agent_service_account_forces_org_permission(self) -> None:
         from app.api.routes.agent import create_agent

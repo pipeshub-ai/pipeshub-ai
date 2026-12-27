@@ -4,6 +4,7 @@ Google Cloud Storage Data Source
 Provides a data source class for interacting with Google Cloud Storage API.
 """
 
+import asyncio
 from datetime import timedelta
 from http import HTTPStatus
 from typing import Any, AsyncIterator, Dict, Optional
@@ -57,6 +58,10 @@ class GCSDataSource:
         Returns:
             GCSResponse with list of bucket information
         """
+        return await asyncio.to_thread(self._list_buckets_now)
+
+    def _list_buckets_now(self) -> GCSResponse:
+        """Blocking body of ``list_buckets``; runs in a worker thread."""
         try:
             client = self._get_storage_client()
             buckets = list(client.list_buckets())
@@ -78,7 +83,7 @@ class GCSDataSource:
             return self._handle_response(data={"Buckets": bucket_list})
 
         except GoogleAPIError as e:
-            return self._handle_response(error=f"GCS API error: {str(e)}")
+            return self._handle_response(error=f"GCS API error: {str(e)}", status_code=getattr(e, "code", None))
         except Exception as e:
             return self._handle_response(error=f"Unexpected error: {str(e)}")
 
@@ -87,6 +92,10 @@ class GCSDataSource:
 
         Use when the connector syncs a known set of buckets and ``list_buckets`` would be wasteful.
         """
+        return await asyncio.to_thread(self._get_bucket_properties_now, bucket_name)
+
+    def _get_bucket_properties_now(self, bucket_name: str) -> GCSResponse:
+        """Blocking body of ``get_bucket_properties``; runs in a worker thread."""
         try:
             client = self._get_storage_client()
             bucket = client.get_bucket(bucket_name)
@@ -103,9 +112,11 @@ class GCSDataSource:
             return self._handle_response(data=bucket_info)
 
         except NotFound:
-            return self._handle_response(error=f"Bucket not found: {bucket_name}")
+            return self._handle_response(
+                error=f"Bucket not found: {bucket_name}", status_code=HTTPStatus.NOT_FOUND.value
+            )
         except GoogleAPIError as e:
-            return self._handle_response(error=f"GCS API error: {str(e)}")
+            return self._handle_response(error=f"GCS API error: {str(e)}", status_code=getattr(e, "code", None))
         except Exception as e:
             return self._handle_response(error=f"Unexpected error: {str(e)}")
 
@@ -117,6 +128,24 @@ class GCSDataSource:
         max_results: Optional[int] = None,
         page_token: Optional[str] = None,
         versions: bool = False
+    ) -> GCSResponse:
+        """List blobs (objects) in a bucket, in a worker thread: the SDK's request and page read block.
+
+        See ``_list_blobs_now`` for the arguments and the answer.
+        """
+        return await asyncio.to_thread(
+            self._list_blobs_now, bucket_name, prefix, delimiter, max_results, page_token, versions=versions
+        )
+
+    def _list_blobs_now(
+        self,
+        bucket_name: str,
+        prefix: Optional[str],
+        delimiter: Optional[str],
+        max_results: Optional[int],
+        page_token: Optional[str],
+        *,
+        versions: bool,
     ) -> GCSResponse:
         """List blobs (objects) in a bucket.
 
@@ -178,9 +207,11 @@ class GCSDataSource:
             })
 
         except NotFound:
-            return self._handle_response(error=f"Bucket not found: {bucket_name}")
+            return self._handle_response(
+                error=f"Bucket not found: {bucket_name}", status_code=HTTPStatus.NOT_FOUND.value
+            )
         except GoogleAPIError as e:
-            return self._handle_response(error=f"GCS API error: {str(e)}")
+            return self._handle_response(error=f"GCS API error: {str(e)}", status_code=getattr(e, "code", None))
         except Exception as e:
             return self._handle_response(error=f"Unexpected error: {str(e)}")
 
@@ -270,6 +301,15 @@ class GCSDataSource:
         Returns:
             GCSResponse with blob content and metadata
         """
+        return await asyncio.to_thread(self._get_blob_now, bucket_name, blob_name, generation)
+
+    def _get_blob_now(
+        self,
+        bucket_name: str,
+        blob_name: str,
+        generation: Optional[int] = None
+    ) -> GCSResponse:
+        """Blocking body of ``get_blob``; runs in a worker thread."""
         try:
             client = self._get_storage_client()
             bucket = client.bucket(bucket_name)
@@ -312,6 +352,15 @@ class GCSDataSource:
         Returns:
             GCSResponse with blob metadata
         """
+        return await asyncio.to_thread(self._head_blob_now, bucket_name, blob_name, generation)
+
+    def _head_blob_now(
+        self,
+        bucket_name: str,
+        blob_name: str,
+        generation: Optional[int] = None
+    ) -> GCSResponse:
+        """Blocking body of ``head_blob``; runs in a worker thread."""
         try:
             client = self._get_storage_client()
             bucket = client.bucket(bucket_name)
@@ -365,6 +414,18 @@ class GCSDataSource:
         Returns:
             GCSResponse with the signed URL
         """
+        return await asyncio.to_thread(self._generate_signed_url_now, bucket_name, blob_name, expiration, method, content_type, response_disposition)
+
+    def _generate_signed_url_now(
+        self,
+        bucket_name: str,
+        blob_name: str,
+        expiration: int = 3600,
+        method: str = "GET",
+        content_type: Optional[str] = None,
+        response_disposition: Optional[str] = None
+    ) -> GCSResponse:
+        """Blocking body of ``generate_signed_url``; runs in a worker thread."""
         try:
             client = self._get_storage_client()
             bucket = client.bucket(bucket_name)
@@ -418,6 +479,16 @@ class GCSDataSource:
         Returns:
             GCSResponse indicating success or failure
         """
+        return await asyncio.to_thread(self._download_blob_to_file_now, bucket_name, blob_name, destination_file, generation)
+
+    def _download_blob_to_file_now(
+        self,
+        bucket_name: str,
+        blob_name: str,
+        destination_file: str,
+        generation: Optional[int] = None
+    ) -> GCSResponse:
+        """Blocking body of ``download_blob_to_file``; runs in a worker thread."""
         try:
             client = self._get_storage_client()
             bucket = client.bucket(bucket_name)
@@ -452,6 +523,13 @@ class GCSDataSource:
         Returns:
             GCSResponse with bucket location information
         """
+        return await asyncio.to_thread(self._get_bucket_location_now, bucket_name)
+
+    def _get_bucket_location_now(
+        self,
+        bucket_name: str
+    ) -> GCSResponse:
+        """Blocking body of ``get_bucket_location``; runs in a worker thread."""
         try:
             client = self._get_storage_client()
             bucket = client.get_bucket(bucket_name)

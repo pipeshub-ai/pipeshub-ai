@@ -18,6 +18,7 @@ from app.modules.retrieval.entity_permissions import (
     search_entities_for_user,
 )
 from app.modules.retrieval.title_hits import (
+    MAX_EXACT_NAMES,
     MAX_UNINDEXED_MATCHES,
     TITLE_BLOCK_HEADER,
     TITLE_SEARCH_TOP_K,
@@ -146,7 +147,7 @@ class TestUnindexedMatches:
         )
         assert [m.record_id for m in matches] == ["off", "low"]
         assert matches[0].connector == "Team KB"
-        assert matches[0].note == not_indexed_note(OFF)
+        assert matches[0].note == not_indexed_note(OFF, listing=True)
         assert "automatic indexing is off" in matches[0].note
 
     @pytest.mark.asyncio
@@ -196,7 +197,7 @@ class TestUnindexedMatches:
         (match,) = unindexed_matches([hit], _context())
         assert match.payload() == {
             "recordId": "r1", "recordName": "doc r1", "connector": "Team KB", "connectorId": KB,
-            "recordType": "FILE", "indexingStatus": OFF, "note": not_indexed_note(OFF),
+            "recordType": "FILE", "indexingStatus": OFF, "note": not_indexed_note(OFF, listing=True),
         }
 
 
@@ -357,6 +358,26 @@ class TestADelegatedCallerBoundsTheTitles:
             )
 
     @pytest.mark.asyncio
+    async def test_unread_publications_keep_the_titles_the_caller_reads_themselves(self) -> None:
+        store, graph = _unindexed("a", "b")
+        gate = _Gate({"creator": {"a", "b"}, "caller": {"b"}})
+        gate.install(graph)
+        from harness_core.knowledge.publications import ReadGrant
+
+        publications = gate.publications()
+
+        async def unread(user_id: str, org_id: str, record_ids: list[str], *, own: set[str]) -> dict:
+            if not own.intersection(record_ids):
+                raise RuntimeError("publications unavailable")
+            return {rid: ReadGrant("own") for rid in record_ids if rid in own}
+
+        publications.read_grants = AsyncMock(side_effect=unread)
+        found = await find_title_matches(
+            store, graph, _context(), "plan", TitleScope("creator", caller_user_id="caller"), publications=publications,
+        )
+        assert [m.record_id for m in found] == ["b"]
+
+    @pytest.mark.asyncio
     async def test_without_an_entity_store_there_is_nothing(self) -> None:
         _, graph = _unindexed("a")
         assert await find_title_matches(None, graph, _context(), "plan", TitleScope("creator", caller_user_id="caller")) == []
@@ -373,3 +394,69 @@ class TestTheGateKnowsWhenTheCallerBounds:
         gate = RecordReadGate(MagicMock(), ORG, "creator", caller_user_id=caller, publications=_Gate({}).publications(on=on))
         assert await gate.bounded_by_caller() is bounded
 
+
+
+class TestARecordNamedExactlyAsTheQuery:
+    """The lookup reads the names of indexed records too: one that is the query itself is what the person asked for."""
+
+    @staticmethod
+    async def _exact(query: str, mime: str | None = "text/plain", **names: str) -> tuple[str, ...]:
+        rows = {
+            key: _row(key, recordName=name, virtualRecordId=f"v-{key}", mimeType=mime, indexingStatus=COMPLETED, hasIndexedCopy=True)
+            for key, name in names.items()
+        }
+        store = _store(*((key, 0.9 - i / 10) for i, key in enumerate(rows)))
+        matches = await find_unindexed_matches(store, _graph(rows), _context(), query)
+        assert matches == []
+        return matches.exact
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("query", [
+        "Ferry timetable 2027.txt", "Ferry timetable 2027", "  ferry  TIMETABLE 2027.TXT ", '"Ferry timetable 2027.txt"',
+    ])
+    @pytest.mark.parametrize("stored", ["Ferry timetable 2027", "Ferry timetable 2027.txt"])
+    async def test_case_spaces_quotes_and_a_missing_extension_do_not_matter(self, query: str, stored: str) -> None:
+        """An upload is stored without its extension, a synced file with it."""
+        assert await self._exact(query, other="Bus timetable", r1=stored) == ("v-r1",)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("query", "stored"), [
+        ("ferry", "Ferry timetable"), ("Ferry timetable for May", "Ferry timetable"),
+        ("report.pdf", "report.docx"), ("release 1.2", "release 1"), ("", ""),
+        ("report v1.2b", "report v1"), ("report v1", "report v1.2b"), ("node", "node.js"),
+        (".pdf", ""), ("", ".pdf"), (".pdf", ".docx"),
+    ])
+    async def test_a_name_that_only_resembles_the_query_is_left_to_the_ranking(self, query: str, stored: str) -> None:
+        assert await self._exact(query, r1=stored) == ()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("query", "stored", "mime", "same"), [
+        ("node.js", "node", "text/plain", False), ("node.js", "node", "application/javascript", True),
+        ("budget.xlsx", "budget", "application/pdf", False), ("budget.xlsx", "budget", None, False),
+        ("budget.PDF", "budget", "application/pdf; charset=binary", True), ("plan.jpg", "plan", "image/jpeg", True),
+        ("node.js", "node.js", "application/pdf", True),
+    ])
+    async def test_a_typed_extension_is_the_records_own_type(
+        self, query: str, stored: str, mime: str | None, same: bool,
+    ) -> None:
+        assert await self._exact(query, mime, r1=stored) == (("v-r1",) if same else ())
+
+    @pytest.mark.asyncio
+    async def test_the_list_is_bounded_and_in_a_fixed_order(self) -> None:
+        names = {f"r{n}": "readme" for n in range(9)}
+        assert await self._exact("readme", **names) == tuple(f"v-r{n}" for n in range(MAX_EXACT_NAMES))
+
+    @pytest.mark.asyncio
+    async def test_a_record_the_person_cannot_read_a_folder_or_one_without_text_is_not_among_them(self) -> None:
+        done = {"indexingStatus": COMPLETED, "hasIndexedCopy": True, "recordName": "plan"}
+        rows = {
+            "folder": _row("folder", virtualRecordId="v1", mimeType="text/directory", **done),
+            "waiting": _row("waiting", virtualRecordId="v2", recordName="plan", indexingStatus=QUEUED, hasIndexedCopy=None),
+            "secret": _row("secret", virtualRecordId="v3", **done),
+        }
+        graph = entity_graph(
+            lambda refs, org, **k: {key: [row] for key, row in rows.items()}, app_level=(KB,), denied=("secret",),
+        )
+        matches = await find_unindexed_matches(_store(*((k, 0.9) for k in rows)), graph, _context(), "plan")
+        assert matches.exact == ()
+        assert [m.record_id for m in matches] == ["waiting"]

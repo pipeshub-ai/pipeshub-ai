@@ -20,6 +20,7 @@ import asyncio
 import time
 import weakref
 from collections import Counter
+from collections.abc import Callable  # noqa: TC003
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -83,6 +84,8 @@ class SearchPage:
     skipped: int = 0
     # Where a page placed past every row it was asked to pass over starts: the cursor a read of that page alone resumes from.
     placed_cursor: str | None = None
+    # The cursor that goes on after the first ``count`` of ``rows``: for a caller that shows fewer than it read.
+    cursor_after: Callable[[int], str] | None = None
 
 
 def _connector_key(app_id: str) -> str:
@@ -129,6 +132,8 @@ async def search_page(
         sort_dir = cursor.sort_order or sort_dir
 
     filters = dict(filters or {})
+    # `ext` belongs to the cursor alone: no provider is given it.
+    provider_filters = {k: v for k, v in filters.items() if k != "ext"}
     direction = cursor.direction if cursor else "next"
     if skip and direction != "next":
         raise ValueError("skip places a page going forward only")
@@ -167,7 +172,7 @@ async def search_page(
     results = await _run(
         provider, targets,
         org_id=org_id, access=access, limit=limit + skip,
-        sort_field=sort_field, sort_dir=sort_dir, filters=filters,
+        sort_field=sort_field, sort_dir=sort_dir, filters=provider_filters,
         after=cursor.boundary.as_after() if cursor else None,
         direction=direction, include_total=not reuse_total and not recount,
         max_concurrency=max_concurrency,
@@ -179,7 +184,7 @@ async def search_page(
         counted = await _run(
             provider, recounted,
             org_id=org_id, access=access, limit=1,
-            sort_field=sort_field, sort_dir=sort_dir, filters=filters,
+            sort_field=sort_field, sort_dir=sort_dir, filters=provider_filters,
             after=None, direction="next", include_total=True,
             max_concurrency=max_concurrency,
             user_key=user_key, grants_read=None if grants_read is None else {}, max_depth=max_depth,
@@ -323,6 +328,8 @@ async def search_page(
         scan_cursor=(next_cursor if direction == "next" else prev_cursor) if not shown and stalled is not None else None,
         skipped=placed,
         placed_cursor=placed_cursor,
+        # No live set, as for ``placed_cursor``: a page read from here asks every connector.
+        cursor_after=lambda count: issue(Boundary.of(shown[count - 1]), "next", seen_before + count, None),
     )
 
 

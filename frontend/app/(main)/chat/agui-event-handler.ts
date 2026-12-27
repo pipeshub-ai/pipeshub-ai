@@ -70,6 +70,8 @@ interface AGUIStreamState {
  */
 export interface AGUIHandlerCheckpoint {
   textBuffer: string;
+  /** How much of `textBuffer` the server had tidied; absent in a state saved before this was kept. */
+  settledLength?: number;
   rawTextReceived: number;
   state: AGUIStreamState;
   parts: MessagePart[];
@@ -326,13 +328,15 @@ class LivePartsBuilder {
    * newly settled a part, so callers know whether the live answer buffer
    * mirroring that text needs clearing too — no-ops (returns `false`) if
    * the last text part is already `settled`/`isFinal` or there isn't one,
-   * making repeat calls (e.g. a 2nd tool call in the same turn) safe. */
-  settleLastRootText(): boolean {
+   * making repeat calls (e.g. a 2nd tool call in the same turn) safe.
+   * `cited`: the text as the server numbered it, with its sources, which the
+   * next answer's own numbering replaces in the stream. */
+  settleLastRootText(cited?: Pick<MessagePart, 'content' | 'citations'>): boolean {
     for (let i = this.parts.length - 1; i >= 0; i -= 1) {
       const part = this.parts[i];
       if (part.type !== 'text') continue;
       if (part.isFinal || part.settled) return false;
-      this.parts[i] = { ...part, settled: true };
+      this.parts[i] = { ...part, ...cited, settled: true };
       return true;
     }
     return false;
@@ -544,6 +548,12 @@ class LivePartsBuilder {
     this.openToolCalls.set(toolCallId, part);
   }
 
+  /** A call that acts outside the chat was let through, whoever allowed it: its reply isn't regenerated. */
+  handleToolCallAllowed({ toolCallId }: { toolCallId?: unknown }): void {
+    const part = typeof toolCallId === 'string' ? this.openToolCalls.get(toolCallId) : undefined;
+    if (part) part.approved = true;
+  }
+
   handleToolCallArgs(data: AGUIEventEnvelope): void {
     const toolCallId = typeof data.toolCallId === 'string' ? data.toolCallId : undefined;
     if (!toolCallId) return;
@@ -646,7 +656,13 @@ class LivePartsBuilder {
 
   handleReasoningEnd(data: AGUIEventEnvelope): void {
     const runId = typeof data.runId === 'string' ? data.runId : undefined;
-    this.openTurnParts.delete(`${runId ?? ''}:reasoning`);
+    const key = `${runId ?? ''}:reasoning`;
+    const part = this.openTurnParts.get(key);
+    this.openTurnParts.delete(key);
+    // A copy, as `settleLastRootText` makes: the thinking row reads `settled` to stop saying "Thinking".
+    const container = this.containerFor(runId);
+    const i = part ? container.lastIndexOf(part) : -1;
+    if (i >= 0) container[i] = { ...container[i], settled: true };
   }
 
   /** New top-level array reference each call so consumers (React state
@@ -731,7 +747,7 @@ export function createAGUIEventHandler(
   const resume = options.resumeFrom;
   let textBuffer = resume?.textBuffer ?? '';
   // How much of `textBuffer` is the server's tidied answer; the rest is raw text streamed since.
-  let settledLength = 0;
+  let settledLength = resume?.settledLength ?? 0;
   let rawTextReceived = resume?.rawTextReceived ?? 0;
   let awaitingRetryAfterDiscard = false;
   let state: AGUIStreamState = resume
@@ -1059,8 +1075,9 @@ export function createAGUIEventHandler(
           // The run took a message the user sent while it worked: whatever
           // streamed before was not the answer (a new turn follows).
           if (textBuffer) {
-            partsBuilder.settleLastRootText();
-            textBuffer = '';
+            const numbered = state.citations.length > 0 && settledLength === textBuffer.length;
+            partsBuilder.settleLastRootText(numbered ? { content: textBuffer, citations: state.citations } : undefined);
+            resetText();
             rawTextReceived = 0;
             state = { ...state, normalizedAnswer: '', rawLength: 0 };
             callbacks.onChunk?.({ chunk: '', accumulated: '', citations: state.citations });
@@ -1080,6 +1097,9 @@ export function createAGUIEventHandler(
             partsBuilder.handleSlashCommand(data);
             emitParts();
           }
+        } else if (name === 'tool_call_allowed') {
+          partsBuilder.handleToolCallAllowed((value ?? {}) as { toolCallId?: unknown });
+          emitParts();
         } else if (name === 'message_discarded') {
           const runId = typeof data?.runId === 'string' ? data.runId : undefined;
           const discarded = (value ?? {}) as { messageId?: unknown };
@@ -1190,6 +1210,8 @@ export function createAGUIEventHandler(
           waiting_provider: providerWaitText(snapshot?.retry_at, (options.now ?? Date.now)()),
           waiting_sandbox: sandboxWaitText(snapshot?.retry_at, (options.now ?? Date.now)()),
           waiting_store: i18n.t('chatStream.storeWait'),
+          // A pinned tool or connection is re-checked a bounded number of times before the run fails (PA-7).
+          waiting_capability: i18n.t('chatStream.capabilityWait'),
           // ADR-OPS-01 D6: its coding engine version was retired; the notice beside it says what happens next.
           waiting_engine_version: i18n.t('chatStream.engineVersionWait'),
         };
@@ -1225,6 +1247,7 @@ export function createAGUIEventHandler(
   return Object.assign(handle, {
     checkpoint: (): AGUIHandlerCheckpoint => ({
       textBuffer,
+      settledLength,
       rawTextReceived,
       state: { ...state },
       endedRootMessageId,

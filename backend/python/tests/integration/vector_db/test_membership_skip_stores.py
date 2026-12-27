@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.modules.indexing.embed_resume import end_attempt, mark_fresh_vrid
+from app.services.permissions.fakes import InMemoryStampGraph
+from app.services.permissions.ports import StampApp, StampNode
 from app.services.vector_db import membership_seq as seq
 from tests.integration.vector_db.test_pointed_blocks_stores import (
     container,
@@ -52,6 +54,16 @@ class _Graph:
 
     async def get_edges_from_node(self, *a: Any, **k: Any) -> list:
         return []
+
+    def permission_stamp_graph(self) -> InMemoryStampGraph:
+        """Scope fields are stamped by default: the one record, in a connector whose membership admits it."""
+        app, group = self.connector, f"rg-{self.connector}"
+        nodes = {
+            app: StampNode(app, "app", app),
+            group: StampNode(group, "group", app, parents=(app,), belongs_app=True),
+            RID: StampNode(RID, "record", app, parents=(group,), inherits=frozenset({group}), groups=(group,), vrid=VRID, belongs_app=True),
+        }
+        return InMemoryStampGraph(ORG, {app: StampApp("GOOGLE_DRIVE", True, False)}, nodes)
 
 
 class _Locator:
@@ -98,7 +110,7 @@ async def _index_first(svc: Any, col: str, graph: _Graph, *, change_during_write
     seq.set_refused_mark_writer(graph)  # type: ignore[arg-type]  # after the store: building one registers its own graph
     store.collection_locator = _Locator(col)  # type: ignore[assignment]
     store._resync_membership_after_write = type(store)._resync_membership_after_write.__get__(store)  # type: ignore[method-assign]
-    store._cleanup_orphaned_embeddings_if_needed = AsyncMock()
+    store._cleanup_orphaned_embeddings_if_needed = AsyncMock(return_value=False)  # the record is still there: nothing released
     mark = await seq.write_refused_mark()
     token = await seq.membership_seq().open_token(VRID)
     mark_fresh_vrid(VRID, token=token, mark=mark)

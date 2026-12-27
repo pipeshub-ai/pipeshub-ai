@@ -7,10 +7,12 @@ against one provider. Each test here fails on the mistake it names; the negative
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -145,7 +147,9 @@ def _answers(port: int) -> bool:
 async def test_load_is_counted_at_receipt_not_at_completion() -> None:
     """A request still in flight is already offered, in the second it arrived."""
     client = await _client(base_ms=1500.0)
+    t0 = client.server.app[fp.BOX]["state"].t0
     try:
+        sent = time.monotonic()
         slow = asyncio.create_task(_post(client))
         deadline = asyncio.get_running_loop().time() + 10
         while True:
@@ -153,8 +157,12 @@ async def test_load_is_counted_at_receipt_not_at_completion() -> None:
             if stats["offered_requests"] or asyncio.get_running_loop().time() > deadline:
                 break
             await asyncio.sleep(0)
+        seen = time.monotonic()
         assert stats["offered_requests"] == 1, "the request in flight was not counted at receipt"
-        assert stats["timeline"]["0"][fp.OFF_REQ] == 1
+        # The provider's clock starts before the server does, so on a busy host the receipt can fall after second 0.
+        rows = {int(k): r[fp.OFF_REQ] for k, r in stats["timeline"].items() if r[fp.OFF_REQ]}
+        assert len(rows) == 1 and set(rows.values()) == {1}, rows
+        assert int(sent - t0) <= next(iter(rows)) <= int(seen - t0), (rows, sent - t0, seen - t0)
         assert await slow == 200
     finally:
         await client.close()
@@ -475,6 +483,38 @@ def test_the_driver_runs_where_the_vector_traffic_governor_is_absent(monkeypatch
     monkeypatch.setitem(sys.modules, "app.services.vector_db.traffic", None)       # an import of it raises ImportError
     marker = object()
     assert driver._governed(marker) is marker
+
+
+async def test_the_production_store_builds_for_every_provider_the_scenarios_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stub worker never reaches ``_build_store``, so a missing import or a changed ``VectorStore`` would otherwise
+    fail only in the nightly job, in every index and query process. Built unlimited: a limited row needs the shared store."""
+    from unittest.mock import AsyncMock
+
+    from app.modules.transformers.vectorstore import VectorStore
+    from app.services.vector_db.sparse_embeddings import SparseEmbedder
+
+    # The dense build is what this checks. The BM25 model is on disk only in the shard that runs its golden test
+    # (unit-test.yml, needs_bm25), and a unit test cannot download it.
+    monkeypatch.setattr(SparseEmbedder, "_ensure_initialized", AsyncMock())
+
+    root = logging.getLogger()
+    level = root.level
+    client = await _client()
+    server = str(client.make_url("")).rstrip("/")
+    by_provider = {sc.provider: replace(sc, unlimited_provider=True) for sc in (*SCENARIOS.values(), *PARITY.values())}
+    try:
+        for sc in by_provider.values():
+            for model in ("text-embedding-3-small", "query-text-embedding-3-small"):
+                vs, vsmod = await driver._build_store(sc, server, model)
+                assert isinstance(vs, VectorStore) and vsmod.VectorStore is VectorStore
+                assert vs.dense_embeddings is not None and vs.embedding_provider == sc.provider
+                assert vs.embedding_size == fp.Settings().dim, "the dimension comes from a probe of the fake provider"
+        stats = await (await client.get("/stats")).json()
+    finally:
+        await client.close()
+        root.setLevel(level)
+    assert set(by_provider) == {"openAI", "openAICompatible"}
+    assert stats["offered_requests"] == 2 * len(by_provider), "one dimension probe per store, sent to the fake provider"
 
 
 def test_driver_reports_a_process_that_fails_to_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

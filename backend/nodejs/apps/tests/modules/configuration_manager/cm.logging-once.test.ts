@@ -7,6 +7,7 @@ import type { AddressInfo } from 'net'
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { Container } from 'inversify'
 import { createConfigurationManagerRouter } from '../../../src/modules/configuration_manager/routes/cm_routes'
+import { createDataCollectionRouter } from '../../../src/plugins/telemetry/settings/data-collection.routes'
 import { requestContextMiddleware } from '../../../src/libs/middlewares/request.context'
 import { accessLog } from '../../../src/libs/middlewares/access-log.middleware'
 import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware'
@@ -26,6 +27,7 @@ import { testControlPlane } from '../control-plane/support/in-memory'
 import { InMemoryHeadRevisions } from '../control-plane/support/head-revisions-contract'
 import AmazonS3Adapter from '../../../src/modules/storage/providers/s3.provider'
 import { StorageUploadError } from '../../../src/libs/errors/storage.errors'
+import { ContainerClient } from '@azure/storage-blob'
 // The S3 settings check reads createS3Service off this exports object at call time.
 const s3Provider = require('../../../src/modules/storage/providers/s3.provider') as typeof import('../../../src/modules/storage/providers/s3.provider')
 
@@ -108,6 +110,8 @@ async function serve(kv: unknown, backendUrl: string, aiEvents: Events = events(
   app.use(requestContextMiddleware)
   app.use(accessLog())
   app.use(express.json())
+  // As the app mounts them: the usage telemetry plug-in's Data Collection routes in front of the configuration routes.
+  app.use('/api/v1/configurationManager', createDataCollectionRouter(container))
   app.use('/api/v1/configurationManager', router)
   app.use(ErrorMiddleware.handleError())
   const server = await new Promise<http.Server>((resolve) => {
@@ -290,6 +294,36 @@ describe('Configuration manager routes log each failure once', function () {
     }
   })
 
+  it('an Azure storage save the check refuses is answered 400 by the route: the check\'s WARN is its one line', async () => {
+    const KEY_TEXT = 'Server failed to authenticate the request for account n5a9acct'
+    sinon
+      .stub(ContainerClient.prototype, 'getProperties')
+      .rejects(Object.assign(new Error(KEY_TEXT), { statusCode: 403, code: 'AuthenticationFailed', details: { errorCode: 'AuthenticationFailed' } }))
+    const kv = new MemoryKvStore()
+    const s = await serve(kv, backend.url)
+    try {
+      const r = await send(s, 'POST', '/storageConfig', {
+        storageType: 'azureBlob',
+        accountName: 'n5a9acct',
+        accountKey: Buffer.from('n5a9-not-a-key').toString('base64'),
+        containerName: 'files',
+      })
+      expect(r.status).to.equal(400)
+      expect(JSON.parse(r.text).error.message).to.not.contain(KEY_TEXT)
+      expect(kv.values.size, 'nothing saved').to.equal(0)
+      expect(written(r.lines)).to.not.contain(KEY_TEXT)
+      expect(failureLines(r.lines)).to.deep.equal([])
+      expect(fromController(r.lines)).to.deep.equal([])
+      const end = r.lines.filter((x) => x.message === 'http.request.end')
+      expect(end.map((x) => [x.status, x.error_class, x.outcome])).to.deep.equal([[400, 'bad_request', 'failure']])
+      expect(r.lines.filter((x) => x.service === 'AzureBlobHealthCheck' && level(x) === 'warn').map((x) => [x.message, x.status, x.metadata])).to.deep.equal([
+        ['Azure Blob Storage settings check failed', 403, { outcome: 'refused', code: 'AuthenticationFailed' }],
+      ])
+    } finally {
+      await s.close()
+    }
+  })
+
   describe('AI model health checks', () => {
     let kv: MemoryKvStore
     let s: Served
@@ -415,38 +449,24 @@ describe('Configuration manager routes log each failure once', function () {
     afterEach(() => s.close())
     const unparsable = () => encryptor().encrypt(`{"botToken":${STORED_TEXT}}`)
 
-    it('Slack bot settings: one ERROR (the middleware\'s), the stored text in no line', async () => {
-      kv.values.set(configPaths.slackBot, unparsable())
-      const r = await send(s, 'GET', '/slack-bot')
-      expect(r.status).to.equal(500)
-      expect(fromController(r.lines)).to.deep.equal([])
-      const errors = r.lines.filter((x) => level(x) === 'error')
-      expect(errors.map((x) => x.message)).to.deep.equal(['http.request.error'])
-      expect((errors[0]!.metadata.error as any).cause).to.include({ name: 'SyntaxError', message: 'response was not valid JSON' })
-      expect(written(r.lines)).to.not.contain(STORED_TEXT)
-    })
-
-    it('metrics collection settings: one WARN, then the empty config; the stored text in no line', async () => {
-      kv.values.set(configPaths.metricsCollection, unparsable())
-      const r = await send(s, 'GET', '/metricsCollection')
-      expect(r.status).to.equal(200)
-      const mine = fromController(r.lines)
-      expect(mine.map((x) => [level(x), x.message])).to.deep.equal([
-        ['warn', 'Failed to parse metrics collection config, using empty config'],
-      ])
-      expect(mine[0]!.metadata.error).to.include({ message: 'response was not valid JSON' })
-      expect(written(r.lines)).to.not.contain(STORED_TEXT)
-    })
-
-    it('platform settings: one WARN, then the defaults; the stored text in no line', async () => {
-      kv.values.set(configPaths.platform.settings, unparsable())
-      const r = await send(s, 'GET', '/platform/settings')
-      expect(r.status).to.equal(200)
-      const warns = r.lines.filter((x) => level(x) === 'warn')
-      expect(warns.map((x) => x.message)).to.deep.equal(['Failed to decrypt/parse platform settings; using defaults'])
-      expect(warns[0]!.metadata.error).to.include({ message: 'response was not valid JSON' })
-      expect(written(r.lines)).to.not.contain(STORED_TEXT)
-    })
+    for (const [name, key, path] of [
+      ['Slack bot', configPaths.slackBot, '/slack-bot'],
+      ['metrics collection', configPaths.metricsCollection, '/metricsCollection'],
+      ['platform', configPaths.platform.settings, '/platform/settings'],
+    ] as const) {
+      it(`${name} settings: 503, never the empty settings or the defaults; one line, the stored text in no line`, async () => {
+        const stored = unparsable()
+        kv.values.set(key, stored)
+        const r = await send(s, 'GET', path)
+        expect(r.status).to.equal(503)
+        expect(JSON.parse(r.text).error.code).to.equal('CONFIG_UNREADABLE')
+        expect(fromController(r.lines).filter(atLeastInfo)).to.deep.equal([])
+        expect(failureLines(r.lines)).to.have.length(1)
+        expect(written(r.lines)).to.not.contain(STORED_TEXT)
+        expect(r.text).to.not.contain(STORED_TEXT)
+        expect(kv.values.get(key), 'left as it is').to.equal(stored)
+      })
+    }
   })
 
   describe('AI service and embedding server proxies', () => {

@@ -211,6 +211,47 @@ class TestReasoningEffortKwargs:
         result = _reasoning_effort_kwargs("none", config, provider="anthropic")
         assert result == {"reasoning_effort": "low"}
 
+    @pytest.mark.parametrize(
+        ("model", "thinking", "temperature", "output_config"),
+        [
+            # langchain adds no thinking for 4.6, so it is sent explicitly
+            ("claude-sonnet-4-6", {"type": "adaptive"}, None, {"effort": "high"}),
+            ("claude-opus-4-6", {"type": "adaptive"}, None, {"effort": "high"}),
+            # 4.5 and older 400 on adaptive; 5.x thinks by default
+            ("claude-opus-4-5", None, 0.2, {"effort": "high"}),
+            # Sonnet/Haiku 4.5 400 on `output_config.effort`
+            ("claude-haiku-4-5", None, 0.2, None),
+            ("claude-sonnet-4-5", None, 0.2, None),
+            ("claude-sonnet-5-5", None, None, {"effort": "high"}),
+        ],
+    )
+    def test_anthropic_request_payload_thinking(self, model, thinking, temperature, output_config) -> None:
+        from langchain_core.messages import HumanMessage
+
+        config = {"isReasoning": True, "configuration": {"apiKey": "k", "model": model}}
+        llm = get_generator_model("anthropic", config, model, "high")
+        payload = llm._get_request_payload([HumanMessage("hi")])
+        assert payload.get("thinking") == thinking
+        assert payload.get("temperature") == temperature
+        assert payload.get("output_config") == output_config
+
+    def test_claude_46_effort_off_sends_no_thinking(self) -> None:
+        config = {"isReasoning": True, "allowDisabledReasoning": True}
+        assert _reasoning_effort_kwargs(
+            "none", config, provider="anthropic", model_name="claude-sonnet-4-6",
+        ) == {}
+
+    def test_claude_46_on_azure_drops_temperature(self) -> None:
+        config = {
+            "isReasoning": True,
+            "configuration": {"apiKey": "k", "model": "claude-opus-4-6", "endpoint": "https://x.services.ai.azure.com/anthropic"},
+        }
+        with patch("langchain_anthropic.ChatAnthropic") as mock_cls:
+            get_generator_model("azureAI", config, "claude-opus-4-6", "high")
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["thinking"] == {"type": "adaptive"}
+        assert "temperature" not in kwargs
+
     def test_max_mapped_to_high_for_gemini(self):
         """Gemini's highest thinking_level is 'high'."""
         config = {"isReasoning": True}
@@ -1226,7 +1267,7 @@ class TestGetGeneratorModel:
         assert call_kwargs["reasoning"] == "high"
 
     @patch("langchain_ollama.ChatOllama")
-    def test_ollama_reasoning_effort_defaults_to_high_when_unset(self, mock_cls):
+    def test_ollama_reasoning_effort_defaults_to_high_mode(self, mock_cls):
         mock_cls.return_value = MagicMock()
         config = self._base_config("gpt-oss:20b")
         config["isReasoning"] = True
@@ -1518,7 +1559,7 @@ class TestGetGeneratorModel:
     @patch("langchain_anthropic.ChatAnthropic")
     def test_anthropic_reasoning_effort_passed_when_reasoning_capable(self, mock_cls):
         mock_cls.return_value = MagicMock()
-        config = self._base_config("claude-4.5-sonnet")
+        config = self._base_config("claude-opus-4-5")
         config["isReasoning"] = True
         get_generator_model(LLMProvider.ANTHROPIC.value, config, reasoning_effort="medium")
         call_kwargs = mock_cls.call_args.kwargs
@@ -1823,6 +1864,37 @@ class TestDefaultTemperatureProviderGating:
         get_generator_model(LLMProvider.LITELLM_PROXY.value, config)
         call_kwargs = mock_cls.call_args.kwargs
         assert call_kwargs["temperature"] == 0.6
+
+    @pytest.mark.parametrize("model", [
+        "bedrock/us.anthropic.claude-opus-5-5",
+        "us.anthropic.claude-fable-5-2",
+        "claude-haiku-5-5",
+        "bedrock/us.openai.gpt-6.2-astra",
+        "openai.gpt-6-luna",
+        "gpt-6.1-sol",
+    ])
+    def test_litellm_proxy_sends_no_temperature_to_models_that_refuse_it(self, model) -> None:
+        """LiteLLM answers 400 UnsupportedParamsError for temperature=0.2 on these."""
+        from langchain_core.messages import HumanMessage
+
+        llm = get_generator_model(LLMProvider.LITELLM_PROXY.value, self._base_config(model))
+
+        assert "temperature" not in llm._get_request_payload([HumanMessage(content="hi")])
+
+    @pytest.mark.parametrize("model", [
+        "claude-sonnet-4-5",
+        "bedrock/us.openai.gpt-oss-120b",
+        "qwen-plus",
+        # Non-reasoning chat variants take a temperature.
+        "gpt-5-chat-latest",
+        "openai/gpt-5.2-chat-latest",
+    ])
+    def test_litellm_proxy_keeps_the_configured_temperature_for_other_models(self, model) -> None:
+        from langchain_core.messages import HumanMessage
+
+        llm = get_generator_model(LLMProvider.LITELLM_PROXY.value, self._base_config(model))
+
+        assert llm._get_request_payload([HumanMessage(content="hi")])["temperature"] == 0.6
 
     @patch("langchain_openai.ChatOpenAI")
     def test_openrouter_is_reasoning_flag_alone_does_not_force_temperature(self, mock_cls):

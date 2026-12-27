@@ -19,13 +19,19 @@ export interface LicenseStatusView {
   status: LicenseStatus;
   license: LicenseView | null;
   upcoming: LicenseView | null;
-  /** Null while no license has started and enforcement is off: everything works as before license keys. */
+  /** Null only until the first license check, moments after the first start. */
   permissionSync: { allowed: boolean; until: string | null } | null;
   ignored: number;
   /** Any installed key here, ended or upcoming included, is a development key: billing issues one only once. */
   hadDevelopmentKey: boolean;
-  /** Null until enforcement is on; `endsAt` null for an install that needs no grace. */
+  /** Any installed key here, ended included, was bought: billing gives a paid install no development key. */
+  hadPurchasedKey: boolean;
+  /** Null until the first check; `endsAt` null for an install that needs no grace. */
   upgradeGrace: { endsAt: string | null; affected: boolean | null } | null;
+  /** People holding a seat of the key in force; null when nothing caps seats. */
+  seatLimit: { used: number } | null;
+  /** What support needs to move a subscription here; null until this install first talked to the billing service. */
+  installId: string | null;
 }
 
 export interface InstallResult {
@@ -49,10 +55,12 @@ export type CheckoutPoll =
 export interface SubscriptionView {
   /** Stripe's status: `active`, `past_due`, `canceled`, ... */
   status: string;
-  plan: 'enterprise_monthly' | 'enterprise_annual' | string;
+  plan: 'business_monthly' | 'business_annual' | string;
   seats: number;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
+  /** The lower seat count that starts at `currentPeriodEnd`; null while no decrease is waiting. */
+  renewalSeats: number | null;
   licenseExpiresAt: string;
 }
 
@@ -64,4 +72,10 @@ export interface SubscriptionAnswer {
   keyUpdated: boolean;
 }
 
-export type Plan = 'enterprise_monthly' | 'enterprise_annual';
+export type Plan = 'business_monthly' | 'business_annual';
+
+/** Prices per seat in the currency's smallest unit, and the launch offer while it runs. */
+export interface PlansView {
+  plans: { id: Plan; unitAmount: number; currency: string }[];
+  launchOffer: { percentOff: number; endsAt: string } | null;
+}

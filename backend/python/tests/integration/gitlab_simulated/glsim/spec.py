@@ -36,6 +36,8 @@ def spec() -> dict[str, Any]:
     sup = json.loads((ROOT / "supplement.json").read_text())
     for path, ops in sup["paths"].items():
         raw["paths"].setdefault(path, {}).update(ops)
+    for name, definition in sup.get("new_definitions", {}).items():
+        raw["definitions"].setdefault(name, definition)  # an entity the document leaves out, written from its docs page
     for name, props in sup.get("definition_fixes", {}).items():
         if not name.startswith("_"):
             raw["definitions"][name]["properties"].update(props)

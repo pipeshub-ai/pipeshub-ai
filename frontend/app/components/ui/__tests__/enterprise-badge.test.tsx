@@ -32,8 +32,8 @@ describe('for someone who is not an admin', () => {
     showEnterprise = false;
     const { container } = render(
       <Theme>
-        <EnterpriseBadge />
-        <EnterpriseFeatureNotice title="Organization approval rules" description="Decide which tools run." />
+        <EnterpriseBadge availableIn="enterprise" />
+        <EnterpriseFeatureNotice availableIn="enterprise" title="Organization approval rules" description="Decide which tools run." />
       </Theme>
     );
     expect(screen.queryByText(en.common.enterprise.label)).toBeNull();
@@ -43,10 +43,20 @@ describe('for someone who is not an admin', () => {
 });
 
 describe('EnterpriseBadge', () => {
+  it('says "Available in Business and Enterprise" for a feature Business has too', () => {
+    render(
+      <Theme>
+        <EnterpriseBadge availableIn="business" />
+      </Theme>
+    );
+    expect(screen.getByText(en.common.enterprise.labelBusiness)).toBeTruthy();
+    expect(screen.queryByText(en.common.enterprise.label)).toBeNull();
+  });
+
   it('says "Available in EE" as text', () => {
     render(
       <Theme>
-        <EnterpriseBadge />
+        <EnterpriseBadge availableIn="enterprise" />
       </Theme>
     );
     expect(screen.getByText(en.common.enterprise.label)).toBeTruthy();
@@ -57,7 +67,7 @@ describe('EnterpriseFeatureNotice', () => {
   it('names the feature, says what it does, and where it is available', () => {
     render(
       <Theme>
-        <EnterpriseFeatureNotice title="Organization approval rules" description="Decide which tools run." />
+        <EnterpriseFeatureNotice availableIn="enterprise" title="Organization approval rules" description="Decide which tools run." />
       </Theme>
     );
     const notice = screen.getByTestId('enterprise-feature-notice');
@@ -70,6 +80,7 @@ describe('EnterpriseFeatureNotice', () => {
     render(
       <Theme>
         <EnterpriseFeatureNotice
+          availableIn="enterprise"
           title="SAML"
           description="Sign in through your identity provider."
           action={<a href="mailto:sales@pipeshub.com">Talk to sales</a>}
@@ -82,10 +93,22 @@ describe('EnterpriseFeatureNotice', () => {
     expect(screen.getAllByRole('link')).toHaveLength(1);
   });
 
+  it('for a feature Business has too: says so, and links to the plans by that name', () => {
+    render(
+      <Theme>
+        <EnterpriseFeatureNotice availableIn="business" title="SAML" description="Sign in through your identity provider." />
+      </Theme>
+    );
+    const notice = screen.getByTestId('enterprise-feature-notice');
+    expect(notice.textContent).toContain(en.common.enterprise.labelBusiness);
+    const link = screen.getByRole('link', { name: en.workspace.enterprise.seePlans });
+    expect(link.getAttribute('href')?.replace(/\/$/, '')).toBe('/workspace/enterprise');
+  });
+
   it('links to the Enterprise Edition page when it is given no action', () => {
     render(
       <Theme>
-        <EnterpriseFeatureNotice title="SAML" description="Sign in through your identity provider." />
+        <EnterpriseFeatureNotice availableIn="enterprise" title="SAML" description="Sign in through your identity provider." />
       </Theme>
     );
     const link = screen.getByRole('link', { name: en.workspace.enterprise.seeWhatsInEnterprise });
@@ -96,7 +119,7 @@ describe('EnterpriseFeatureNotice', () => {
   it('offers no next step when told to show none', () => {
     render(
       <Theme>
-        <EnterpriseFeatureNotice title="SAML" description="Sign in through your identity provider." action={null} />
+        <EnterpriseFeatureNotice availableIn="enterprise" title="SAML" description="Sign in through your identity provider." action={null} />
       </Theme>
     );
     expect(screen.queryByRole('link')).toBeNull();

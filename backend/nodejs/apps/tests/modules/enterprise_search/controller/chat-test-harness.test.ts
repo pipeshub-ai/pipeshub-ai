@@ -394,7 +394,7 @@ describe('chat test harness: the in-memory store only keeps what was really save
       const before = await ChatSession.findOneAndUpdate({ _id: session._id }, { $set: { title: 'new' } }, { returnDocument: 'before' })
       expect(before?.title).to.equal('old')
       expect(session.title).to.equal('new')
-      const after = await ChatSession.findOneAndUpdate({ _id: session._id }, { $set: { title: 'newer' } }, { new: true })
+      const after = await ChatSession.findOneAndUpdate({ _id: session._id }, { $set: { title: 'newer' } }, { returnDocument: 'after' })
       expect(after?.title).to.equal('newer')
     })
 
@@ -420,7 +420,10 @@ describe('chat test harness: the in-memory store only keeps what was really save
     it('operators the store does not understand throw instead of passing', async () => {
       // Manual: the server rejects or evaluates these; the harness must never silently ignore them
       const { session } = seed()
-      expect(() => matchesFilter({ a: 1 }, { a: { $not: { $gt: 2 } } })).to.throw('does not understand $not')
+      // $not reads as the server does: true when its condition fails, a missing field included
+      expect(matchesFilter({ a: 1 }, { a: { $not: { $gt: 2 } } })).to.equal(true)
+      expect(matchesFilter({ a: 3 }, { a: { $not: { $gt: 2 } } })).to.equal(false)
+      expect(matchesFilter({}, { a: { $not: { $gt: 2 } } })).to.equal(true)
       expect(() => matchesFilter({ a: 1 }, { $where: 'true' })).to.throw('does not understand $where')
       expect(() => matchesFilter({ a: 1 }, { a: { $mod: [2, 1] } })).to.throw('does not understand $mod')
       let error: unknown

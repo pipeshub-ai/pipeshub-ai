@@ -7,6 +7,10 @@ import {
   historyTurns,
 } from '../../../../src/modules/enterprise_search/utils/utils'
 import { IMessage, IMessagePart } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
+import { answersOnlyTurns } from '../../../../src/modules/enterprise_search/utils/earlier-turns'
+import { asHistory, harnessLedgerAfter } from '../../../../src/libs/repositories/agent-harness/history-source/mongo'
+import { EMPTY_LEDGER, planSessionImport } from '../../../../src/modules/agent-harness/domain/session-import'
+import { projectHistoryTurns, withoutSandboxCommands } from '../../../../src/modules/agent-harness/domain/session-audience'
 import { STEERED_SCENARIOS } from '../../../contracts/support/durable'
 import { GOLDEN_DIR } from '../../../contracts/support/golden'
 import { persistedRun } from '../../../contracts/support/surfaces'
@@ -220,6 +224,21 @@ describe('history turns: a durable answer steered while it ran (MG-3b)', () => {
     ])
   })
 
+  it("a copy of someone else's answer gives the model its last reply alone until it is judged for its reader, and all of it then", () => {
+    const copy = (mark: object) =>
+      answer([
+        { type: 'text', content: 'THE STORY' } as IMessagePart,
+        { ...input('Shorter.', 1), ...mark },
+        { type: 'text', content: 'The final answer.', isFinal: true } as IMessagePart,
+      ])
+    const whole = [['bot_response', 'THE STORY'], ['user_query', 'Shorter.'], ['bot_response', 'The final answer.']]
+    const said = (turns: ReturnType<typeof historyTurns>) => turns.map((t) => [t.role, t.content])
+    expect(said(historyTurns(copy({ askedBy: 'someone' })))).to.deep.equal([whole[2]])
+    for (const mark of [{ askedByOther: true }, { askedByOther: false }]) expect(said(historyTurns(copy(mark)))).to.deep.equal(whole)
+    // A durable run's import: the admission's own check stands for the judgement.
+    expect(said(asHistory({ ...copy({ askedBy: 'someone' }), seq: 1 } as never).turns as never)).to.deep.equal(whole)
+  })
+
   it('a message taken before the first model call, or two at one boundary, are consecutive user turns', () => {
     const turns = historyTurns(answer([input('first', 1), input('second', 2), { type: 'text', content: 'The final answer.', isFinal: true } as IMessagePart]))
     expect(turns.map((t) => [t.role, t.content])).to.deep.equal([
@@ -252,4 +271,127 @@ describe('history turns: a durable answer steered while it ran (MG-3b)', () => {
       expect(roles.slice(at + 1)).to.deep.equal(['bot_response'])
     })
   }
+})
+
+describe('history turns: an answer removed because a file it used was deleted', () => {
+  // As the redaction leaves it (`rowWithoutRecords`): no text, no tool results or references, `sourceRemoved: true`.
+  const removed = (over: Partial<IMessage> = {}): IMessage =>
+    ({
+      _id: 'a1',
+      messageType: 'bot_response',
+      content: '',
+      sourceRemoved: true,
+      parts: [{ type: 'tool_call', toolCallId: 't1', toolName: 'docs__search', status: 'completed' }, { type: 'text', content: '' }],
+      ...over,
+    }) as unknown as IMessage
+  const asked = { _id: 'q1', messageType: 'user_query', content: 'What do the 2027 bands say?' } as unknown as IMessage
+  const next = [
+    { _id: 'q2', messageType: 'user_query', content: 'And the review date?' },
+    { _id: 'a2', messageType: 'bot_response', content: 'March 3.' },
+  ] as unknown as IMessage[]
+  const removedTurn = (turns: ReadonlyArray<Record<string, unknown>>) => turns.find((t) => t['status'] === 'source_removed')
+
+  it('classic, follow-up, regenerate and non-streaming chat (formatPreviousConversations): a marked turn with no content', () => {
+    const turns = formatPreviousConversations([asked, removed(), ...next])
+    expect(turns.map((t) => [t.role, t.content, t.status])).to.deep.equal([
+      ['user_query', 'What do the 2027 bands say?', undefined],
+      ['bot_response', '', 'source_removed'],
+      ['user_query', 'And the review date?', undefined],
+      ['bot_response', 'March 3.', undefined],
+    ])
+    expect(removedTurn(turns)).to.not.have.property('tool_results')
+    expect(removedTurn(turns)).to.not.have.property('referenceData')
+  })
+
+  it('is marked over a stopped status, and never sends text that reached the row', () => {
+    const turns = historyTurns(removed({ status: 'stopped', content: 'Band 3 starts at' }))
+    expect(turns).to.deep.equal([{ content: '', role: 'bot_response', status: 'source_removed' }])
+  })
+
+  it('a steered answer: its last segment is the marked turn, the steering message stays', () => {
+    const turns = historyTurns(
+      removed({
+        parts: [
+          { type: 'text', content: '' },
+          { type: 'user_input', content: 'and Q3?', messageSeq: 1, consumed: true },
+          { type: 'text', content: '', isFinal: true },
+        ] as IMessagePart[],
+      }),
+    )
+    expect(turns.map((t) => [t.role, t.content, t.status])).to.deep.equal([
+      ['user_query', 'and Q3?', undefined],
+      ['bot_response', '', 'source_removed'],
+    ])
+  })
+
+  it('a steered answer gives a later one no steps, those before the added message included', () => {
+    const turns = historyTurns(
+      removed({
+        parts: [
+          { type: 'tool_call', toolCallId: 't1', toolName: 'docs__search', status: 'completed', artifactId: 'art-1' },
+          { type: 'user_input', content: 'and Q3?', messageSeq: 1, consumed: true },
+          { type: 'text', content: '', isFinal: true },
+        ] as IMessagePart[],
+      }),
+    )
+    expect(turns).to.deep.equal([
+      { content: 'and Q3?', role: 'user_query' },
+      { content: '', role: 'bot_response', status: 'source_removed' },
+    ])
+  })
+
+  it('a row the reader check withheld keeps its mark', () => {
+    const turns = formatPreviousConversations([asked, removed({ answerHidden: { redacted: true, reason: 'no_longer_accessible' } } as Partial<IMessage>)])
+    expect(removedTurn(turns)).to.include({ content: '', status: 'source_removed' })
+  })
+
+  it('the agent harness admission (asHistory, then the sender projection and answers-only): the mark survives', () => {
+    const imported = [asked, removed(), ...next].flatMap((m, i) => asHistory({ ...m, seq: i + 1 } as IMessage & { seq: number }).turns)
+    expect(removedTurn(imported)).to.include({ content: '', status: 'source_removed' })
+    const projected = answersOnlyTurns(projectHistoryTurns(withoutSandboxCommands(imported), '', ''))
+    expect(removedTurn(projected)).to.include({ content: '', status: 'source_removed' })
+  })
+
+  describe('an answer that kept no whole list of what its run read', () => {
+    const FOUND = 'What the search returned.'
+    const steps = (toolName: string) =>
+      [{ type: 'tool_call', toolCallId: 't1', toolName, status: 'completed', resultPreview: FOUND }, { type: 'text', content: 'It is so.' }] as IMessagePart[]
+    const said = (over: Record<string, unknown>) =>
+      ({ _id: 'a1', seq: 2, messageType: 'bot_response', content: 'It is so.', citations: [], ...over }) as unknown as IMessage & { seq: number }
+
+    it('goes to the agent harness as its text, without what its steps returned; one with a list goes whole', () => {
+      for (const over of [{}, { sourcesRead: { recordIds: [], complete: false } }, { sourcesGiven: { recordIds: [], complete: true } }]) {
+        const given = asHistory(said({ ...over, parts: steps('knowledgegraph__search'), referenceData: [{ name: FOUND }] }))
+        expect(given.unlisted, JSON.stringify(over)).to.equal(true)
+        expect(given.turns).to.have.length(1)
+        expect(given.turns[0]).to.deep.include({ role: 'bot_response', content: 'It is so.' })
+        expect(JSON.stringify(given.turns)).to.not.include(FOUND)
+      }
+      for (const over of [
+        { sourcesRead: { recordIds: ['rec-1'], complete: true }, parts: steps('knowledgegraph__search') },
+        { label: { complete: true, sources: [] }, parts: steps('knowledgegraph__search') },
+        { parts: steps('web_search') },
+      ]) {
+        const given = asHistory(said(over))
+        expect(given).to.not.have.property('unlisted')
+        expect(JSON.stringify(given.turns), JSON.stringify(over)).to.include(FOUND)
+      }
+    })
+
+    it('a chat the harness wrote it in is imported once without them, and is then up to date', () => {
+      const rows = [{ ...asked, seq: 1 } as IMessage & { seq: number }, said({ parts: steps('jira__search') })]
+      const written = harnessLedgerAfter(EMPTY_LEDGER, 0, rows)
+      const history = { messages: rows.map(asHistory), lastSeq: 2, ledger: written }
+      const { plan, ledger } = planSessionImport(history, true)
+      expect(plan?.replacesHistory).to.equal(true)
+      expect(plan?.turns.map((t) => t.content)).to.deep.equal([asked.content, 'It is so.'])
+      expect(JSON.stringify(plan)).to.not.include(FOUND)
+      expect(planSessionImport({ ...history, ledger }, true).plan).to.equal(null)
+    })
+  })
+
+  it('an answer no redaction removed carries no mark', () => {
+    expect(formatPreviousConversations([asked, ...next]).some((t) => t.status === 'source_removed')).to.equal(false)
+    expect(historyTurns({ messageType: 'bot_response', content: 'a', sourceRemoved: { scope: 'whole' } } as unknown as IMessage)[0]).to.not.have.property('status')
+  })
 })

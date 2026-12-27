@@ -67,10 +67,19 @@ describe('LottieLoader accessibility and reduced motion', () => {
   it('a bare loader is art: no live region, hidden from assistive technology', async () => {
     fetchMock.mockResolvedValue({ ok: true, arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)) });
     setReduced(false);
-    const { container, queryByRole, findByTestId } = render(<LottieLoader />);
-    await findByTestId('lottie');
+    const { container, queryByRole } = render(<LottieLoader />);
+    expect(container.querySelector('svg.loader-mark')).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(queryByRole('status')).toBeNull();
     expect(container.firstElementChild?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('the drawn mark fills a box sized by style, as the chat home sizes its 80px mark', () => {
+    setReduced(false);
+    const { container } = render(<LottieLoader style={{ width: 80, height: 80 }} />);
+    const svg = container.querySelector('svg.loader-mark');
+    expect(svg?.getAttribute('width')).toBe('100%');
+    expect((svg?.parentElement as HTMLElement).style.width).toBe('80px');
   });
 
   it.each([

@@ -16,7 +16,13 @@ from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from app.config.configuration_service import ConfigurationService
-from app.config.constants.arangodb import FOLDER_MIME_TYPES, AppGroups, Connectors, OriginTypes
+from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
+    AppGroups,
+    Connectors,
+    OriginTypes,
+    PermissionModel,
+)
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.connectors.core.base.connector.connector_service import BaseConnector
@@ -24,8 +30,8 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.error.stream_errors import to_internal_service_error
 from app.connectors.core.interfaces.connector.apps import App
-from app.config.constants.arangodb import PermissionModel
 from app.connectors.core.registry.connector_builder import (
     ConnectorBuilder,
     ConnectorScope,
@@ -37,9 +43,10 @@ from app.models.entities import Record
 from app.services.storage_documents import StorageDocuments, StorageUploadError
 from app.utils.api_call import make_api_call
 from app.utils.content_tag import SERVED_VERSION_TIMEOUT_SECONDS
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.jwt import generate_jwt
 from app.utils.storage_download import is_signed_url_reply
-from app.connectors.core.base.error.stream_errors import to_internal_service_error
+from app.utils.http_client_events import aiohttp_tracing
 
 if TYPE_CHECKING:
     from app.services.storage_documents import StorageDocumentInfo
@@ -166,7 +173,7 @@ class KnowledgeBaseConnector(BaseConnector):
             # Call storage service to get the signed URL
             download_endpoint = f"{storage_url}/api/v1/document/internal/{record.external_record_id}/download"
 
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage")) as session:
                 async with session.get(
                     download_endpoint,
                     headers={"Authorization": f"Bearer {storage_token}"}
@@ -185,7 +192,7 @@ class KnowledgeBaseConnector(BaseConnector):
                         else:
                             # Local storage: the endpoint serves the file directly
                             # Return None to indicate we need to handle this differently in stream_record
-                            self.logger.info(f"Local storage detected for record {record.id}, will stream with auth")
+                            self.logger.debug(f"Local storage detected for record {record.id}, will stream with auth")
                             return None
                     else:
                         error_text = await response.text()
@@ -193,6 +200,8 @@ class KnowledgeBaseConnector(BaseConnector):
                             f"Storage service returned {response.status} for record {record.id}: {error_text}"
                         )
                         return None
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to get signed URL for record {record.id}: {e}", exc_info=True)
             return None
@@ -361,7 +370,7 @@ class KnowledgeBaseConnector(BaseConnector):
         """Reindex KB records by publishing them to the indexing service."""
         # Exclude folders — they can't be indexed
         file_records = [r for r in record_results if r.mime_type not in FOLDER_MIME_TYPES]
-        self.logger.info(
+        self.logger.debug(
             f"Reindexing {len(file_records)} KB records "
             f"({len(record_results) - len(file_records)} folders excluded)"
         )

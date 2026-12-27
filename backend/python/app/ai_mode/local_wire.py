@@ -34,6 +34,7 @@ import httpx
 
 from app.ai_mode import cache_params, runtime
 from app.ai_mode.budget import (
+    ANSWER_FLOOR_TOKENS_PER_S,
     THINKING_DECODE_TOKENS_PER_S,
     UNCHANGED,
     EndpointBudget,
@@ -256,16 +257,39 @@ def _timings_from(chunk: bytes) -> dict[str, Any] | None:
     return timings if isinstance(timings, dict) else None
 
 
+def _answer_time(body: Mapping[str, Any]) -> float | None:
+    """Seconds an answer that has started may take: the output limit the request is sent with, written at
+    `ANSWER_FLOOR_TOKENS_PER_S`. That limit already holds a thinking call's cap (`_apply_thinking` adds it). None when
+    the request sets no output limit."""
+    options = body.get("options")
+    limits = [body.get(name) for name in cache_params.OUTPUT_FIELDS]
+    limits.append(options.get("num_predict") if isinstance(options, Mapping) else None)
+    known = [limit for limit in limits if isinstance(limit, int) and limit > 0]
+    return min(known) / ANSWER_FLOOR_TOKENS_PER_S if known else None
+
+
 class _CallStream(httpx.AsyncByteStream):
     """The answer's bytes, passed through unchanged. Ends the call at its deadline, releases the slot when the body
     is done or abandoned, and reads the server's timings on the way. With ``renew`` (a call without a deadline), the
-    slot's lease is renewed while bytes keep coming, so it is never taken back from an open answer."""
+    slot's lease is renewed while bytes keep coming, so it is never taken back from an open answer.
 
-    def __init__(self, inner: Any, done: Any, deadline: float | None, renew: Any = None) -> None:  # noqa: ANN401
+    The deadline is for an answer that never starts (a busy or stalled server). Once the first bytes come, an answer
+    still being written is not cut off at it: the call may run until ``answer_s`` after them (its output limit at the
+    floor rate), and ``hold`` keeps the slot's lease that long. A server silent for ``idle_s`` (the call's time limit)
+    after that has stalled, and the call ends."""
+
+    def __init__(
+        self, inner: Any, done: Any, deadline: float | None, renew: Any = None,  # noqa: ANN401
+        *, answer_s: float | None = None, hold: Any = None, idle_s: float | None = None,  # noqa: ANN401
+    ) -> None:
         self._inner = inner
         self._done = done
         self._deadline = deadline
         self._renew = renew
+        self._answer_s = answer_s
+        self._hold = hold
+        self._idle_s = idle_s
+        self._answering = False
         self._tail = b""
         self._buffered: list[bytes] = []
         self._size = 0
@@ -292,18 +316,31 @@ class _CallStream(httpx.AsyncByteStream):
             if self._renew is not None:
                 self._renew()
                 remaining = STREAM_IDLE_S if remaining is None else min(remaining, STREAM_IDLE_S)
+            if self._answering and self._idle_s is not None and remaining is not None:
+                remaining = min(remaining, self._idle_s)
             try:
                 chunk = await asyncio.wait_for(iterator.__anext__(), remaining)
             except StopAsyncIteration:
                 break
             except (TimeoutError, httpx.ReadTimeout) as exc:
                 raise _timed_out() from exc
+            if self._answer_s is not None and self._deadline is not None:
+                self._started_answer()
             self._scan(chunk)
             yield chunk
         if self.timings is None and _TIMINGS_MARK in self._tail:
             self.timings = _timings_from(self._tail)
         if self.timings is None and self._buffered and self._size < _MAX_BUFFERED_BODY:
             self.timings = _timings_from(b"".join(self._buffered))
+
+    def _started_answer(self) -> None:
+        answer_s, self._answer_s = self._answer_s, None
+        if answer_s is None or self._deadline is None:
+            return
+        self._answering = True
+        self._deadline = max(self._deadline, time.monotonic() + answer_s)
+        if self._hold is not None:
+            self._hold(self._deadline - time.monotonic() + LEASE_GRACE_S)
 
     async def aclose(self) -> None:
         if self._closed:
@@ -450,7 +487,13 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         renew = None
         if lease_pool is not None and lease is not None and deadline is None:
             renew = functools.partial(lease_pool.renew, lease, LEASE_TTL_WITHOUT_TIMEOUT_S)
-        response.stream = _CallStream(response.stream, done, deadline, renew)
+        hold = functools.partial(lease_pool.renew, lease) if lease_pool is not None and lease is not None else None
+        # Only a streamed answer the server accepted earns its writing time; an error or a whole body keeps the deadline.
+        streamed = body.get("stream", ollama) is True and response.is_success
+        response.stream = _CallStream(
+            response.stream, done, deadline, renew, answer_s=_answer_time(body) if streamed else None, hold=hold,
+            idle_s=timeout,
+        )
         return response
 
     def _observe(

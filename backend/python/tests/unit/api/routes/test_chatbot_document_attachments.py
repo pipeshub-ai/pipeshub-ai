@@ -321,6 +321,8 @@ async def test_upload_xlsx_dispatches_to_lightweight_parser():
         out = await upload_chat_attachments(req, gp, AsyncMock())
 
     mock_xlsx.assert_awaited_once()
+    # a mode that cannot be read (this mock config) reads the attachment as the cloud does
+    assert mock_xlsx.await_args.kwargs == {"private": False}
     assert out["attachments"][0]["extension"] == "xlsx"
     assert out["attachments"][0]["parseMode"] == "excel_lightweight"
     assert out["attachments"][0]["ocrMode"] == "excel_lightweight"
@@ -978,3 +980,70 @@ def test_the_chat_pdf_page_cap_is_fifty_pages() -> None:
     from app.api.routes.chatbot import CHAT_PDF_PAGE_CAP
 
     assert CHAT_PDF_PAGE_CAP == 50
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "private"), [("cpu", True), ("gpu_small", True), ("cloud", False), (None, False)])
+async def test_a_spreadsheet_attachment_is_read_as_its_org_s_ai_mode_reads_it(mode: str | None, private: bool) -> None:
+    from app.ai_mode import runtime
+    from app.api.routes.chatbot import _private_ai_mode
+    from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig
+
+    config = FakeAiConfig(mode)
+    runtime._resolvers.pop(id(config), None)
+    try:
+        assert await _private_ai_mode(config, "org-1") is private  # type: ignore[arg-type]
+    finally:
+        runtime._resolvers.pop(id(config), None)
+
+
+@pytest.mark.asyncio
+async def test_the_private_flag_reaches_both_spreadsheet_readers() -> None:
+    from app.api.routes.chatbot import _build_csv_blocks, _build_excel_blocks
+    from app.modules.parsers.csv.csv_parser import CSVParser
+    from app.modules.parsers.excel.excel_parser import ExcelParser
+
+    with patch.object(ExcelParser, "load_workbook_from_binary"), \
+         patch.object(ExcelParser, "create_blocks_lightweight", new_callable=AsyncMock) as excel, \
+         patch.object(CSVParser, "parse_to_blocks_lightweight", new_callable=AsyncMock) as csv:
+        await _build_excel_blocks(b"x", "a.xlsx", MagicMock(), private=True)
+        await _build_csv_blocks(b"a,b", "a.csv", MagicMock(), "text/csv", private=True)
+
+    assert excel.await_args.kwargs["private"] is True
+    assert csv.await_args.kwargs["private"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("private", [True, False])
+@pytest.mark.parametrize(
+    ("file_name", "mime", "builder"),
+    [("sales.csv", "text/csv", "_build_csv_blocks"),
+     ("budget.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "_build_excel_blocks")],
+)
+async def test_an_uploaded_table_is_read_in_its_org_s_ai_mode(file_name: str, mime: str, builder: str, private: bool) -> None:
+    from app.api.routes.chatbot import upload_chat_attachments
+
+    content = b"name,amount\nAlice,10\n"
+    req = MagicMock()
+    req.json = AsyncMock(return_value={"attachments": [{
+        "fileName": file_name, "mimeType": mime, "size": len(content),
+        "contentBase64": base64.b64encode(content).decode("ascii"),
+    }]})
+    req.state.user = {"orgId": "org-1", "userId": "user-1", "isServiceAccount": False}
+    req.app.container = MagicMock()
+    gp = AsyncMock()
+    gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+    fake_blocks = BlocksContainer(blocks=[], block_groups=[])
+
+    with patch("app.api.routes.chatbot.BlobStorage") as mock_bs_cls, \
+         patch("app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()), \
+         patch("app.api.routes.chatbot.SinkOrchestrator", return_value=AsyncMock()), \
+         patch("app.api.routes.chatbot.convert_record_dict_to_record", return_value=MagicMock(block_containers=fake_blocks)), \
+         patch("app.api.routes.chatbot.TransformContext", MagicMock(side_effect=lambda **_: MagicMock())), \
+         patch("app.api.routes.chatbot._private_ai_mode", AsyncMock(return_value=private)) as mode, \
+         patch(f"app.api.routes.chatbot.{builder}", new_callable=AsyncMock, return_value=fake_blocks) as build:
+        mock_bs_cls.return_value = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("ext", None)))
+        await upload_chat_attachments(req, gp, AsyncMock())
+
+    assert mode.await_args.args[1] == "org-1"
+    assert build.await_args.kwargs == {"private": private}

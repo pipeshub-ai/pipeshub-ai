@@ -1,10 +1,11 @@
+import type { PinnedTurnRows } from '../../transport/pinned-history';
 import type { AccessGroupsPolicy } from '../../../control-plane';
 import type { Heads, ResolvedRunConfig } from '../../../control-plane';
 import type { RunSurface } from '../../domain/admission';
 import type { AgentRunDefinition } from '../../domain/agent-definition';
 import type { PinnedEngineProfile } from '../../domain/engine-profiles';
 import type { RunInputSnapshot } from '../../domain/execution';
-import type { MemoryAdmission } from '../../domain/memory';
+import type { MemoryPins } from '../../domain/memory';
 import type { PinnedModelAccess } from '../../domain/model-access';
 import type { ExecutorKind, RunVia } from '../../domain/run-spec';
 import type { RunNotice } from '../../domain/execution';
@@ -52,6 +53,13 @@ export interface SubmitDurableRun {
     /** A stored `/review`'s fresh expansion, made by the route (LC2FIX): asked in place of what its message keeps. */
     query?: string;
   };
+  /**
+   * The earlier turns the host chose for this run's model (`AdmitRunCommand.pinnedHistory`); absent: the session's
+   * history as admission reads it.
+   */
+  pinnedHistory?: ReadonlyArray<Record<string, unknown>>;
+  /** What the host stores on the turn's rows (`AdmitRunCommand.turnRows`); only with `pinnedHistory`. */
+  turnRows?: PinnedTurnRows;
   /** A schedule's firing (P8a): admitted into a new session as `runKind: scheduled`. */
   trigger?: RunTrigger;
   /** The agent version the schedule pinned (OWD-14); absent: the agent's latest published version. */
@@ -110,7 +118,7 @@ export interface PolicyContext {
   modelAccess: PinnedModelAccess | null;
   executor: ExecutorKind;
   agentCode: boolean | undefined;
-  memory: MemoryAdmission | undefined;
+  memory: MemoryPins | undefined;
   /** A queued next run decided again as it drains (SS2), not a turn just sent. */
   readonly draining: boolean;
   /** What the control plane resolved the turn's route on (CPD-10): the pin is made on the same facts and snapshot. */

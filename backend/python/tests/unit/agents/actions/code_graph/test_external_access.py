@@ -25,7 +25,7 @@ from app.models.entities import RecordType
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
-from .conftest import CONN, ORG, USER
+from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider
 from .test_repo_identity import BLOBS, MAIN, TwoRepos
 
 MIRROR = "conn-mirror"
@@ -245,6 +245,45 @@ async def test_read_names_the_repo_and_reads_only_its_file(blobs) -> None:
     body = res.json()
     assert body["repo"] == "acme/admin"
     assert "admin" in json.dumps(body) and "'shop'" not in json.dumps(body)
+
+
+def _with_template(deny=()) -> Repos:
+    """acme/admin's non-code file, filed in the repo group rather than its "Code repository" child (as the
+    local folder connector files it), plus the same path in acme/shop, which must never be read for acme/admin."""
+    graph = Repos(deny=deny)
+    graph.get_nodes_by_field_prefix = QueryGraphProvider.get_nodes_by_field_prefix.__get__(graph)  # the path search lists files by prefix
+    for rid, group in (("rec-tmpl", "g-admin"), ("rec-tmpl-shop", "g-shop")):
+        graph.records[rid] = {"_key": rid, "orgId": ORG, "connectorId": CONN, "recordGroupId": group,
+                              "virtualRecordId": f"v-{rid}", "externalRecordId": "templates/base.html",
+                              "recordType": RecordType.FILE.value}
+    return graph
+
+
+@pytest.fixture
+def template_blobs(monkeypatch) -> None:
+    from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+
+    store = FakeBlobStore({**BLOBS.records, **{
+        f"v-{rid}": {"block_containers": plain_text_to_blocks(f"<p>{repo}</p>\n").model_dump(mode="json")}
+        for rid, repo in (("rec-tmpl", "admin"), ("rec-tmpl-shop", "shop"))}})
+    monkeypatch.setattr(routes, "BlobStorage", lambda **_: store)
+
+
+async def test_read_and_search_reach_a_non_code_file_in_the_repos_other_group(template_blobs) -> None:
+    client = _client(_with_template())
+    read = client.post("/api/v1/code-graph/read", json={"repo": "acme/admin", "file_path": "templates/base.html"})
+    assert read.status_code == 200, read.text
+    assert "<p>admin</p>" in json.dumps(read.json()) and "shop" not in json.dumps(read.json())
+    found = client.post("/api/v1/code-graph/search", json={
+        "repo": "acme/admin", "pattern": "<p>", "mode": "text", "path": "templates/base.html"})
+    assert found.status_code == 200, found.text
+    assert [m["line"] for m in found.json()["matches"]] == [1] and "shop" not in json.dumps(found.json())
+
+
+async def test_a_non_code_file_the_caller_cannot_read_stays_a_miss(template_blobs) -> None:
+    read = _client(_with_template(deny={"rec-tmpl"})).post(
+        "/api/v1/code-graph/read", json={"repo": "acme/admin", "file_path": "templates/base.html"})
+    assert "admin</p>" not in read.text and "shop" not in read.text
 
 
 async def test_outline_and_entry_points_routes_answer_for_one_repo(blobs) -> None:

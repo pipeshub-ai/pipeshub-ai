@@ -390,6 +390,34 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
       await store.disconnect()
     })
 
+    it('MEM-V2-CIT-3b: dropIdleGroup drops one group of a topic with its deliveries, only once no consumer touched it', async () => {
+      const t = topic()
+      const idle = new Consumer({ groupId: 'idle', clientId: 'c1', claimMinIdleMs: 30000 }, logger)
+      await idle.subscribe([t], true)
+      await idle.disconnect()
+      const kept: number[] = []
+      await consume('kept', t, async (m) => { kept.push(m.value.payload.i) })
+      await new Producer(logger).publish(t, msg(1))
+      await until(() => kept.length === 1)
+      // Read as the queue reads (its role), which a plain login cannot.
+      const count = (sql: string, group: string) =>
+        ensurePgRuntime().withUow({ preOrg: true, write: false }, async (tx) =>
+          Number((await tx.query<{ n: string }>(sql, [t, group])).rows[0]!.n)) as Promise<number>
+      const groupRows = (g: string) => count('SELECT count(*) AS n FROM platform.queue_groups WHERE topic = $1 AND group_id = $2', g)
+      const deliveries = (g: string) => count('SELECT count(*) AS n FROM platform.queue_deliveries WHERE topic = $1 AND group_id = $2', g)
+      try {
+        expect(await deliveries('idle')).to.equal(1)
+        // seen within the window: a process may still read it
+        expect(await new PgQueueAdminService().dropIdleGroup('idle', t, 3600)).to.equal(false)
+        expect(await groupRows('idle')).to.equal(1)
+        expect(await new PgQueueAdminService().dropIdleGroup('idle', t, 0)).to.equal(true)
+        expect([await groupRows('idle'), await deliveries('idle')]).to.deep.equal([0, 0])
+        expect(await groupRows('kept')).to.equal(1)
+      } finally {
+        // nothing to close: the runtime's own pool
+      }
+    })
+
     it('carries headers and lists its topics', async () => {
       const t = topic()
       let seen: Record<string, string> | undefined

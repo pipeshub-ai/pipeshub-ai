@@ -27,6 +27,7 @@ from app.modules.retrieval.entity_permissions import (
     search_entities_for_user,
 )
 from app.services.graph_db.common.utils import PermittedEntityRows
+from app.utils.turn_memo import one_call
 from harness_core.testing.virtual_time import run_on_virtual_time
 from tests.unit.modules.retrieval.entity_access_fakes import (
     RESOLVED_ACCESS,
@@ -106,7 +107,7 @@ class TestGetEntityAccessContext:
         graph = MagicMock()
         graph.get_entity_access_context = AsyncMock()
         with pytest.raises(EntityAccessError):
-            await get_entity_access_context({}, graph, org_id="", user_id=USER)
+            await get_entity_access_context(graph, org_id="", user_id=USER)
         graph.get_entity_access_context.assert_not_called()
 
     @pytest.mark.asyncio
@@ -114,36 +115,37 @@ class TestGetEntityAccessContext:
         graph = MagicMock()
         graph.get_entity_access_context = AsyncMock(return_value=None)
         with pytest.raises(EntityAccessError):
-            await get_entity_access_context({}, graph, org_id=ORG, user_id=USER)
+            await get_entity_access_context(graph, org_id=ORG, user_id=USER)
 
     @pytest.mark.asyncio
     async def test_provider_error_raises_access_error(self) -> None:
         graph = MagicMock()
         graph.get_entity_access_context = AsyncMock(side_effect=RuntimeError("db down"))
         with pytest.raises(EntityAccessError):
-            await get_entity_access_context({}, graph, org_id=ORG, user_id=USER)
+            await get_entity_access_context(graph, org_id=ORG, user_id=USER)
 
     @pytest.mark.asyncio
-    async def test_classifies_apps_and_caches_per_scope(self) -> None:
+    async def test_classifies_apps_and_reads_once_per_scope_in_a_tool_call(self) -> None:
         graph = MagicMock()
         graph.get_entity_access_context = AsyncMock(return_value={
             "user_key": "ukey",
             "apps": [
                 {"id": "kb-1", "name": "Team KB", "type": "KB", "permissionModel": None},
                 {"id": "s3-1", "name": "S3", "type": "S3", "permissionModel": "APP_LEVEL"},
-                {"id": "conf-1", "name": "Confluence", "type": "CONFLUENCE", "permissionModel": "RECORD_LEVEL"},
+                # limited to its creator: the stored model is not honoured
+                {"id": "conf-1", "name": "Confluence", "type": "CONFLUENCE", "permissionModel": "APP_LEVEL", "accessLimit": "CREATOR"},
                 {"id": "drive-1", "name": "Drive", "type": "DRIVE"},
             ],
             "record_group_ids": ["space-a", ""],
         })
-        state: dict = {}
 
-        context = await get_entity_access_context(
-            state, graph, org_id=ORG, user_id=USER, source_ids=["conf-1", "kb-1", "s3-1", "drive-1"],
-        )
-        again = await get_entity_access_context(
-            state, graph, org_id=ORG, user_id=USER, source_ids=["drive-1", "s3-1", "kb-1", "conf-1"],
-        )
+        with one_call():
+            context = await get_entity_access_context(
+                graph, org_id=ORG, user_id=USER, source_ids=["conf-1", "kb-1", "s3-1", "drive-1"],
+            )
+            again = await get_entity_access_context(
+                graph, org_id=ORG, user_id=USER, source_ids=["drive-1", "s3-1", "kb-1", "conf-1"],
+            )
 
         assert context.app_level_app_ids == {"kb-1", "s3-1"}
         assert context.record_level_app_ids == {"conf-1", "drive-1"}
@@ -159,7 +161,7 @@ class TestGetEntityAccessContext:
         graph.get_entity_access_context = AsyncMock()
 
         context = await get_entity_access_context(
-            {}, graph, org_id=ORG, user_id=USER, source_ids=[], strict=True,
+            graph, org_id=ORG, user_id=USER, source_ids=[], strict=True,
         )
 
         assert context.app_ids == frozenset()
@@ -174,26 +176,28 @@ class TestGetEntityAccessContext:
         })
 
         context = await get_entity_access_context(
-            {}, graph, org_id=ORG, user_id=USER, source_ids=["conf-1"], strict=True,
+            graph, org_id=ORG, user_id=USER, source_ids=["conf-1"], strict=True,
         )
 
         assert context.app_ids == {"conf-1"}
         graph.get_entity_access_context.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_exclusions_are_forwarded_and_part_of_the_cache_key(self) -> None:
+    async def test_exclusions_and_the_user_are_never_shared_in_a_tool_call(self) -> None:
         graph = MagicMock()
         graph.get_entity_access_context = AsyncMock(return_value={
             "user_key": "ukey", "apps": [], "record_group_ids": [],
         })
-        state: dict = {}
 
-        await get_entity_access_context(state, graph, org_id=ORG, user_id=USER)
-        await get_entity_access_context(
-            state, graph, org_id=ORG, user_id=USER, exclude_app_ids={"demo-1", ""},
-        )
+        with one_call():
+            await get_entity_access_context(graph, org_id=ORG, user_id=USER)
+            await get_entity_access_context(graph, org_id=ORG, user_id="someone-else")
+            await get_entity_access_context(graph, org_id="another-org", user_id=USER)
+            await get_entity_access_context(
+                graph, org_id=ORG, user_id=USER, exclude_app_ids={"demo-1", ""},
+            )
 
-        assert graph.get_entity_access_context.await_count == 2
+        assert graph.get_entity_access_context.await_count == 4
         assert graph.get_entity_access_context.call_args.kwargs == {
             "exclude_app_ids": frozenset({"demo-1"}),
         }
@@ -203,7 +207,7 @@ class TestGetEntityAccessContext:
         store = MagicMock()
         store.search_entities_passes = AsyncMock()
         context = await get_entity_access_context(
-            {}, MagicMock(), org_id=ORG, user_id=USER, strict=True,
+            MagicMock(), org_id=ORG, user_id=USER, strict=True,
         )
 
         hits = await search_entities_for_user(store, MagicMock(), context, "legal")
@@ -889,6 +893,26 @@ class TestReadableMatchesCutAtTheLimit:
         store, graph = self._search()
         cut = (await search_entities_for_user(store, graph, _context(), "acme", top_k=3)).cut
         assert [h.entity_id for h in cut] == [*(f"o{i}" for i in range(3, 9)), "u-ann", "rec-1", "rec-2"]
+
+    @pytest.mark.asyncio
+    async def test_a_small_limit_still_checks_enough_matches_to_see_one_cut(self) -> None:
+        """At a limit of 1 the store is asked for more than three matches, so a readable
+        match ranked below refused ones is still confirmed and reported as cut."""
+        ranked = [_hit("t1", "topic", 0.9), *(_hit(f"hidden-{i}", "topic", 0.8 - i / 100) for i in range(3))]
+        ranked.append(_hit("u-ann", "person", 0.5))
+        candidates = {h["entityId"]: [_row(f"r-{h['entityId']}", "conf-1")] for h in ranked}
+        graph = _graph(candidates=lambda refs, org, **k: candidates, permitted={"r-t1", "r-u-ann"})
+        store = MagicMock()
+
+        async def _passes(query: str, org_id: str, passes: list, *, top_k: int, **kwargs: object) -> list[list[dict]]:
+            return [ranked[:top_k] if i == 0 else [] for i in range(len(passes))]
+
+        store.search_entities_passes = AsyncMock(side_effect=_passes)
+
+        hits = await search_entities_for_user(store, graph, _context(), "watcher", top_k=1)
+
+        assert [h.entity_id for h in hits] == ["t1"]
+        assert [h.entity_id for h in hits.cut] == ["u-ann"]
 
     @pytest.mark.asyncio
     async def test_matches_left_unchecked_by_the_deadline_are_never_cut_hits(self, monkeypatch) -> None:

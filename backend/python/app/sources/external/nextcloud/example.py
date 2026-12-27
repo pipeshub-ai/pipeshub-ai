@@ -13,6 +13,7 @@ from app.sources.client.nextcloud.nextcloud import (
     NextcloudTokenConfig
 )
 from app.sources.external.nextcloud.nextcloud import NextcloudDataSource 
+from app.utils.error_class import error_text
 
 # Setup Logging
 logging.basicConfig(level=logging.INFO, format='%(message)s')
@@ -206,12 +207,12 @@ async def main():
         print("\n✨ ALL TESTS PASSED SUCCESSFULLY! ✨")
 
     except Exception as e:
-        logger.error(f"\n❌ TEST FAILED: {e}")
+        logger.error(f"\nTEST FAILED: {error_text(e)}")
         # Try to clean up anyway
         try:
              await ds.delete_resource(user_id=TARGET_USER, path=TEST_FOLDER)
         except Exception as cleanup_error:
-            logger.warning(f"⚠️ Cleanup failed: {cleanup_error}")
+            logger.warning(f"Cleanup failed: {error_text(cleanup_error)}")
     finally:
         await client.get_client().close()
 

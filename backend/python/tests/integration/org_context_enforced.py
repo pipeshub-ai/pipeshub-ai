@@ -4,26 +4,19 @@ from collections.abc import Iterator
 
 import pytest
 
-from app.core import org_context
-
-
-class _Recording:
-    """Records each violation the code counts, whatever metrics backend the telemetry setting chose (a no-op one keeps no value)."""
-
-    def __init__(self, inner: object) -> None:
-        self.inner, self.seen = inner, []
-
-    def inc(self, *labels: str, value: float = 1.0) -> None:
-        self.seen.append(labels)
-        self.inner.inc(*labels, value=value)
+from app import platform_events
 
 
 @pytest.fixture(autouse=True)
 def enforced_org_context(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Enforce (the default) refuses an access with no org or another org's; the count also catches one whose refusal the code
-    swallowed, which a passing test would otherwise hide."""
+    """Enforce (the default) refuses an access with no org or another org's; the announced violation also catches one
+    whose refusal the code swallowed, which a passing test would otherwise hide. Recorded whatever listens to it, so it
+    holds with telemetry on or off."""
     monkeypatch.delenv("ORG_CONTEXT_MODE", raising=False)
-    counted = _Recording(org_context.VIOLATIONS)
-    monkeypatch.setattr(org_context, "VIOLATIONS", counted)
-    yield
-    assert counted.seen == [], f"an org-scoped access ran with no org or another org's: {counted.seen}"
+    seen: list[tuple[object, object]] = []
+    stop = platform_events.on("org_context.violated", lambda _name, payload: seen.append((payload.get("kind"), payload.get("site"))))
+    try:
+        yield
+    finally:
+        stop()
+    assert seen == [], f"an org-scoped access ran with no org or another org's: {seen}"

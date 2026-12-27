@@ -466,11 +466,7 @@ class PrecisionGuard:
             return await self._settle(collection, org, precision, fence, extras, exc)
         except asyncio.CancelledError:
             # Cancelled while confirming again or removing: what is not known to be settled is recorded (a key-value write, shielded and bounded).
-            for extra in extras:
-                try:
-                    await run_despite_cancellation(self.note_debt(collection, org, precision, fence, extra))
-                except BaseException:
-                    self._logger.error("Could not record the points of a cancelled batch in '%s' as debt", collection, exc_info=True)
+            await self.note_debts(collection, org, [(precision, extra) for extra in extras], fence, cancelled=True)
             raise
 
     async def _settle(
@@ -547,6 +543,56 @@ class PrecisionGuard:
                 "Could not record the points of an unconfirmed batch in '%s'; a retry or the leak check removes them", collection,
                 exc_info=True,
             )
+
+    async def note_debts(
+        self, collection: str, org: str | None, entries: list[tuple[str, dict]], fence: Fence, *, cancelled: bool = False,
+    ) -> None:
+        """Record a debt entry for each ``(precision, extra)`` of a write that may still land, and never leave one in flight.
+
+        Every entry is written in a task of its own, shielded from the caller's cancellation, and the caller waits for all of them:
+        without a bound while it is not cancelled (the error it raises next must not leave an entry still being written), and for at
+        most ``CANCELLED_NOTE_TIMEOUT_SECONDS`` once it is: from a cancellation handler (``cancelled``), or after a cancellation that
+        arrives while it waits. That cancellation is raised once the entries are written; a cancellation handler raises its own.
+        Raises nothing else: ``note_debt`` logs a failed entry, and an entry still being written when the bound ends is logged.
+        """
+        if not entries:
+            return
+        written = asyncio.gather(*(
+            spawn_in_request(self.note_debt(collection, org, precision, fence, extra), name="unconfirmed-write-debt")
+            for precision, extra in entries
+        ), return_exceptions=True)
+        loop = asyncio.get_running_loop()
+        # One deadline for the whole cleanup, set when the writer is first cancelled: a later cancellation waits only for what is
+        # left of it, so the bound is never restarted.
+        deadline = loop.time() + CANCELLED_NOTE_TIMEOUT_SECONDS if cancelled else None
+        interrupted: asyncio.CancelledError | None = None
+        while not written.done():
+            try:
+                if deadline is None:
+                    await asyncio.shield(written)
+                else:
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        break
+                    await asyncio.wait_for(asyncio.shield(written), remaining)
+            except asyncio.CancelledError as exc:
+                interrupted = interrupted or exc
+                if deadline is None:
+                    deadline = loop.time() + CANCELLED_NOTE_TIMEOUT_SECONDS
+            except TimeoutError:
+                break
+        if not written.done():
+            self._logger.error(
+                "The debt entries of an unconfirmed batch in '%s' were still being written when its writer left", collection,
+            )
+        else:
+            for result in written.result():
+                if isinstance(result, BaseException):
+                    self._logger.error(
+                        "Could not record the points of an unconfirmed batch in '%s' as debt", collection, exc_info=result,
+                    )
+        if interrupted is not None and not cancelled:
+            raise interrupted
 
     async def drain_debt(self, collection: str, org: str | None, *, throttle: bool = False) -> None:
         """Settle the debt of this organisation's unconfirmed batches: remove the points only on a definite verdict.

@@ -54,6 +54,18 @@ describe('ConfigSuccessDialog', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Web' })));
   });
 
+  it('says why the last start failed and keeps the start button to try again', () => {
+    const { onStartSyncing } = renderDialog({ error: 'Check the server address.' });
+    expect(screen.getByRole('alert').textContent).toBe('Check the server address.');
+    fireEvent.click(screen.getByRole('button', { name: 'Start syncing now' }));
+    expect(onStartSyncing).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows no alert without an error', () => {
+    renderDialog();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('renders nothing while closed', () => {
     renderDialog({ open: false });
     expect(screen.queryByRole('dialog')).toBeNull();

@@ -1,10 +1,15 @@
 """process_monitor.sh turns the model hub clients offline for every Python service in a Private AI mode, and only then."""
 
+import contextlib
+import os
 import pathlib
+import signal
 import subprocess
-import time
 
 import pytest
+
+from tests.support.settle import SETTLE_S
+from tests.unit.deployment.test_process_monitor_stop import _wait_for
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[5] / "deployment" / "process_monitor.sh"
 OFFLINE = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1",
@@ -21,7 +26,8 @@ def _service_env(tmp_path: pathlib.Path, env: dict[str, str]) -> dict[str, str]:
     seen = tmp_path / "embedding.env"
     python = bin_dir / "python"
     python.write_text(
-        f'#!/bin/bash\ncase "$*" in *app.capacity*) exit 0 ;; *app.embedding_main*) env > {seen} ;; esac\n'
+        # written whole, then renamed: the test kills the session as soon as the file appears
+        f'#!/bin/bash\ncase "$*" in *app.capacity*) exit 0 ;; *app.embedding_main*) env > {seen}.part && mv {seen}.part {seen} ;; esac\n'
         "exec sleep 60\n"
     )
     python.chmod(0o755)
@@ -31,18 +37,23 @@ def _service_env(tmp_path: pathlib.Path, env: dict[str, str]) -> dict[str, str]:
     (bin_dir / "curl").chmod(0o755)
     script = tmp_path / "process_monitor.sh"
     script.write_text(SCRIPT.read_text().replace("/app/", f"{app}/"))
-    proc = subprocess.Popen(
-        ["bash", str(script)],
-        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "CHECK_INTERVAL": "1", "STARTUP_POLL_SECONDS": "1",
-             "AGENT_HARNESS_WORKER_ENABLED": "false", **env},
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
-    deadline = time.monotonic() + 20
-    while not seen.exists() and time.monotonic() < deadline and proc.poll() is None:
-        time.sleep(0.1)  # polling a file the stub writes; no event to wait on across processes
-    proc.terminate()
-    proc.communicate(timeout=20)
-    assert seen.exists(), "the embedding server was not started"
+    # Its own session, killed whole: the test reads the embedding server's start, not the monitor's stop. A SIGTERM
+    # here lands while the script is still starting services, and its stop waits for every child: one started but not
+    # yet recorded by PID is never signalled, and its stub sleeps 60 s.
+    with (tmp_path / "monitor.out").open("w") as sink:
+        proc = subprocess.Popen(
+            ["bash", str(script)],
+            env={"PATH": f"{bin_dir}:/usr/bin:/bin", "CHECK_INTERVAL": "1", "STARTUP_POLL_SECONDS": "1",
+                 "AGENT_HARNESS_WORKER_ENABLED": "false", **env},
+            stdout=sink, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+    try:
+        _wait_for(lambda: seen.exists() or proc.poll() is not None, SETTLE_S)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+    assert seen.exists(), "the embedding server was not started:\n" + (tmp_path / "monitor.out").read_text()
     return dict(line.split("=", 1) for line in seen.read_text().splitlines() if "=" in line)
 
 

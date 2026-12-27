@@ -25,12 +25,22 @@ if TYPE_CHECKING:
 RUN_DIR = Path(sys.argv[1]).resolve() if __name__ == "__main__" else Path()
 if __name__ == "__main__":
     os.environ["E2E_STATE_DIR"] = str(RUN_DIR.parent)
+# The runner's directory holds a ``scripts.py``; left on ``sys.path`` (or as ``sys.modules["scripts"]``) by an importing test it breaks every later
+# ``scripts.<name>`` import of ``backend/python/scripts``. A run needs the directory for good; an import by a test gets it for these two imports only.
+_PATH, _SCRIPTS = list(sys.path), sys.modules.get("scripts")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "integration-tests/harness/e2e"))
 
 from lane import Api, Frame, Stack, StackError, wait_until  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from human_pages import KNOWLEDGE  # noqa: E402
+
+if __name__ != "__main__":
+    sys.path[:] = _PATH
+    if _SCRIPTS is None:
+        sys.modules.pop("scripts", None)
+    else:
+        sys.modules["scripts"] = _SCRIPTS
 
 TERMINAL = frozenset({"RUN_FINISHED", "RUN_ERROR", "complete", "error"})
 PROCESSES = {"connectors": "http://localhost:8088/health", "query": "http://localhost:8000/health",

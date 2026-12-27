@@ -3,16 +3,25 @@ import { InvalidTokenError } from '../../../libs/errors/oauth.errors';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { createKeyedRateLimiter } from '../../../libs/middlewares/rate-limit.middleware';
 import { Logger } from '../../../libs/services/logger.service';
+import { getRootId } from '../../../libs/context/request-context';
 
-/** A JSON-RPC error with no id: what an MCP client reads when the HTTP layer refuses a request. */
+/**
+ * A JSON-RPC error with no id: what an MCP client reads when the HTTP layer refuses a request.
+ * `data.requestId` is the id the logs hold for it, for the caller to quote.
+ */
 export function sendMcpError(
   res: Response,
   status: number,
   message: string,
 ): void {
+  const requestId = getRootId();
   res.status(status).json({
     jsonrpc: '2.0',
-    error: { code: -32000, message },
+    error: {
+      code: -32000,
+      message,
+      ...(requestId ? { data: { requestId } } : {}),
+    },
     id: null,
   });
 }
@@ -75,6 +84,7 @@ export function mcpRateLimiters(
       message:
         'Too many requests with an invalid or expired token from this address. Try again in a minute.',
       countOnlyFailures: true,
+      countVerifiedCaller: true,
       // A request with no token is the discovery probe every MCP client sends first; only a
       // token that was refused counts.
       isFailure: (req, res) =>

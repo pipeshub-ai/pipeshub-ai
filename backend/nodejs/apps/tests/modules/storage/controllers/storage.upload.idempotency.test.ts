@@ -13,6 +13,7 @@ import {
 import { STORAGE_WRITE_FAILED_MESSAGE } from '../../../../src/modules/storage/constants/constants'
 import { DocumentModel } from '../../../../src/modules/storage/schema/document.schema'
 import { useInertWriteState } from '../../../support/inert-write-state'
+import { withTokenOrg } from '../../../helpers/request-org-context'
 
 // A retried upload (same Idempotency-Key) must never store a second document,
 // and must be able to finish what a failed attempt left behind.
@@ -41,13 +42,14 @@ describe('UploadDocumentService.handleDocumentUpload with an Idempotency-Key', (
 
   const response = () => ({ json: sinon.stub(), status: sinon.stub().returnsThis() }) as any
 
-  const service = () => new UploadDocumentService(
+  // As the route runs it: in the org of the signed-in request.
+  const service = () => withTokenOrg(new UploadDocumentService(
     adapter,
     { buffer: Buffer.from('{"a":1}'), originalname: 'record_1.json', size: 7, mimetype: 'application/json' } as any,
     StorageVendor.S3,
     { get: sinon.stub(), set: sinon.stub() } as any,
     { storageType: 's3', endpoint: 'http://localhost:3000' } as any,
-  )
+  ))
 
   const unfinished = (fields: Record<string, unknown> = {}) => ({
     _id: 'doc-1',
@@ -134,7 +136,7 @@ describe('UploadDocumentService.handleDocumentUpload with an Idempotency-Key', (
     expect(deleteOne.called).to.be.false
     const first = create.firstCall.args[0] as any
     // It released its lease rather than leaving the key blocked.
-    expect(updateOne.firstCall.args[0]).to.deep.equal({ _id: 'doc-1', uploadLeaseToken: first.uploadLeaseToken })
+    expect(updateOne.firstCall.args[0]).to.deep.equal({ _id: 'doc-1', orgId: '507f1f77bcf86cd799439011', uploadLeaseToken: first.uploadLeaseToken })
 
     // Retry: finds the unfinished document, claims it, and finishes it.
     const reclaimed = unfinished({ idempotencyFingerprint: first.idempotencyFingerprint })
@@ -233,7 +235,7 @@ describe('UploadDocumentService.handleDocumentUpload with an Idempotency-Key', (
       expect(error.message).to.not.include('disk full')
     }
     // Only a document with no stored file may be removed.
-    expect(deleteOne.calledOnceWithExactly({ _id: 'doc-1', s3: { $exists: false } })).to.be.true
+    expect(deleteOne.calledOnceWithExactly({ _id: 'doc-1', orgId: '507f1f77bcf86cd799439011', s3: { $exists: false } })).to.be.true
     expect(updateOne.called).to.be.false
     expect(findOne.called).to.be.false
   })

@@ -1,5 +1,7 @@
 'use client';
 
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
+
 /**
  * Shared web-URL resolution for record / file preview surfaces.
  *
@@ -20,15 +22,14 @@ function normalizeWebUrlCandidate(
   raw: string,
   origin?: string,
 ): string | null {
-  const url = raw.trim();
+  const url = safeRecordUrl(raw);
   if (!url) return null;
 
   if (/^https?:\/\//i.test(url)) return url;
 
-  // Relative UPLOAD paths — kept relative so consumers can apply withCurrentOrgId / useOrgHref.
-  if (origin === 'UPLOAD') {
-    return url.startsWith('/') ? url : `/${url}`;
-  }
+  // Relative UPLOAD paths (safeRecordUrl returns them with a leading slash) — kept relative so consumers can apply
+  // withCurrentOrgId / useOrgHref.
+  if (origin === 'UPLOAD') return url;
 
   return null;
 }

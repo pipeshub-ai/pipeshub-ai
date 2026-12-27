@@ -30,15 +30,19 @@ from app.harness.assembly.code_task import (
 from app.harness.assembly.code_task import PROMPT_SECTION as CODE_TASK_SECTION
 from app.harness.assembly.deep_route import ROUTE_KEY
 from app.harness.assembly.prompt_shown import PROMPT_SHOWN_SLOT, prompt_shown
+from harness_core.gates.plan import SUBMIT_PLAN
 from harness_core.kernel.durable.slots import PRE_RUN_SLOT_PREFIX
+from harness_core.tools.budget import MAX_TOOLS_PER_REQUEST
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
     from pydantic import JsonValue
 
+    from app.agent_loop_lib.agent.spec import AgentSpec
     from app.agent_loop_lib.core.messages import AssistantMessage, Message, ToolCall
     from app.agent_loop_lib.core.types import AgentTurn, Goal
+    from app.agent_loop_lib.runtime.runtime import AgentRuntime
     from app.agent_loop_lib.tools.registry import ToolRegistry
     from app.agents.agent_loop.domain_agents import DomainAgentPlan
     from app.agents.agent_loop.mcp_lazy import LazyMcpServers
@@ -100,9 +104,10 @@ def run_transports(
     to Opik as legacy's factory traces them, when the deployment does. Each transport
     is wrapped in ``UsageReportingTransport`` (its ``llm_call.end`` line); with ``usage_sink``
     (an opted-in ``run_usage``), each call's usage is also reported as legacy's factory reports it."""
+    from app.agents.agent_loop.agent_call_events import ModelCallRequest, principal_key
     from app.agents.agent_loop.factory import DIRECT_TRANSPORT, LANGCHAIN_TRANSPORT
     from app.agents.agent_loop.usage_transport import with_usage_reporting
-    from app.harness.assembly.model import build_transport
+    from app.harness.assembly.model import build_transport, run_cache_principal
     from harness_core.models.transports.opik_tracing import traced_transport_factory
     from harness_core.models.transports.registry import TransportRegistry
 
@@ -111,7 +116,7 @@ def run_transports(
     transport: LLMTransport = model.transport or traced_transport_factory(
         lambda: build_transport(
             model.raw_llm, model_name=model_name(run), model_key=run.model.model_key,
-            cache_scope=(run.org_id, run.session_id),
+            cache_scope=(run.org_id, run.session_id), cache_principal=run_cache_principal(run),
         )[0],
         opik_active=traced,
         project_name=project,
@@ -119,8 +124,14 @@ def run_transports(
     registry = TransportRegistry()
     # Always wrapped, as legacy's factory is: each call logs its `llm_call.end`; usage is reported only when opted in.
     sink = usage_sink or _no_usage_report
+    # What each model call announces. One object for both registrations: a run whose main calls use both still opens
+    # its conversation once.
+    model_calls = ModelCallRequest(
+        conversation_id=run.session_id, principal_key=principal_key(run.org_id, run_cache_principal(run)),
+        opening=not run.previous_conversations,
+    )
     for provider in (LANGCHAIN_TRANSPORT, DIRECT_TRANSPORT):
-        registry.register(provider, with_usage_reporting(lambda transport=transport: transport, sink))
+        registry.register(provider, with_usage_reporting(lambda transport=transport: transport, sink, model_calls=model_calls))
     return registry
 
 
@@ -424,10 +435,21 @@ def goal_from_slot(slot: JsonValue, query: str) -> Goal:
     )
 
 
-def _with_delegation(schemas: list[Any] | None, offered: list[Any] | None) -> list[Any] | None:
-    """The disclosed tools plus ``code_task``, which no registry holds: the kernel offers it beside them (CTL-6)."""
-    extra = [s for s in offered or [] if s.name == CODE_TASK]
-    return [*(schemas or []), *extra] if extra else schemas
+# The tools no registry holds that the kernel offers beside the disclosed ones: ``code_task`` (CTL-6) and the plan
+# gate's ``submit_plan``, the one tool a run held to "Approve plan first" acts through.
+_KERNEL_TOOLS = frozenset({CODE_TASK, SUBMIT_PLAN})
+
+
+def _turn_tools(
+    disclosure: Disclosure, spec: AgentSpec, runtime: AgentRuntime, offered: list[Any] | None
+) -> list[Any]:
+    """The disclosed tools plus the kernel's own (``_KERNEL_TOOLS``) it offers beside them, within the one request's
+    limit (``MAX_TOOLS_PER_REQUEST``): the kernel's tools always go, so the disclosed ones are cut to leave them room."""
+    from app.agent_loop_lib.agent.tool_loop import tool_schemas_for_turn
+
+    extra = [s for s in offered or [] if s.name in _KERNEL_TOOLS]
+    schemas = tool_schemas_for_turn(disclosure, spec, runtime, limit=MAX_TOOLS_PER_REQUEST - len(extra))
+    return [*schemas, *extra]
 
 
 class PipesHubTurnShaper:
@@ -478,7 +500,7 @@ class PipesHubTurnShaper:
         self._plan = plan
         self._content = content
         self._log = log
-        self._builder = PipesHubPromptBuilder(env.context)
+        self._builder = PipesHubPromptBuilder(env.context, step_footer=False)
         # Deep mode's planning tools resolve the run's model through the runtime (K-L).
         self._runtime = AgentRuntime(
             transport_registry=transports,
@@ -700,7 +722,7 @@ class PipesHubTurnShaper:
         ]
 
     def _footers(self, messages: list[Message], state: RunState, spec: Any) -> list[Message]:  # noqa: ANN401
-        """``Agent.step``'s step footer on each of this run's tool results."""
+        """The loop footer on each of this run's tool results."""
         from app.agent_loop_lib.core.messages import ToolMessage
 
         footers = self._step_footers(messages, state, spec)
@@ -713,8 +735,8 @@ class PipesHubTurnShaper:
 
     def _step_footers(self, messages: list[Message], state: RunState, spec: Any) -> dict[str | None, str]:  # noqa: ANN401
         from app.agent_loop_lib.core.messages import ToolMessage
-        from harness_core.kernel.core.turn_limit import next_stale_rounds, step_footer
-        from harness_core.kernel.durable.director import is_synthetic, model_turn_index
+        from harness_core.kernel.core.turn_limit import next_stale_rounds, stale_footer
+        from harness_core.kernel.durable.director import is_synthetic
         from harness_core.tools.tags import TAG_LIFECYCLE_TERMINAL
 
         results = {m.tool_call_id: m for m in messages if isinstance(m, ToolMessage)}
@@ -731,7 +753,7 @@ class PipesHubTurnShaper:
             stale = next_stale_rounds(
                 stale, [(results[i.call_id].is_error, results[i.call_id].content) for i in batch]
             )
-            footer = step_footer(model_turn_index(state, turn), spec.max_turns, stale)
+            footer = stale_footer(stale)
             for inv in batch:
                 terminal = TAG_LIFECYCLE_TERMINAL in self._registry.tags_for_name(inv.name)
                 footers[inv.call_id] = "" if terminal else footer
@@ -781,7 +803,6 @@ class PipesHubTurnShaper:
     async def shape(self, call: ModelCall, turn: int, state: RunState) -> ModelCall:
         from app.agent_loop_lib.agent import hook_dispatch
         from app.agent_loop_lib.agent.prompt import build_system_prompt
-        from app.agent_loop_lib.agent.tool_loop import tool_schemas_for_turn
         from app.agent_loop_lib.context.base import ContextBudget
         from app.agent_loop_lib.core.messages import UserMessage
         from harness_core.kernel.core.tokens import (
@@ -799,8 +820,7 @@ class PipesHubTurnShaper:
             messages[call.input_index] = UserMessage(content=goal.request_text())
         messages = self._footers(messages, state, spec)
         self._restore_tool_images(messages)
-        schemas = tool_schemas_for_turn(self._disclosure, spec, self._runtime)
-        schemas = _with_delegation(schemas, call.tools)
+        schemas = _turn_tools(self._disclosure, spec, self._runtime, call.tools)
         system = build_system_prompt(
             spec, self._runtime, goal, scope.todos, scope.extra_prompt_sections
         )
@@ -842,6 +862,7 @@ class PipesHubTurnShaper:
             messages=messages,
             system_blocks=system_blocks,
             tool_list_key=self.tool_list_key(slots),
+            kept_tools=_KERNEL_TOOLS,
         )
 
     def _shown(self, turn: int, system: str, blocks: list[str] | None) -> dict[str, JsonValue]:
@@ -863,27 +884,20 @@ class PipesHubTurnShaper:
         """The context compiler's host bands (P4.1, flag ``HARNESS_CONTEXT_COMPILER``): the
         prompt builder's stable block as the system band, the disclosed tools by registry
         path, as a note the volatile block (time included), and the shaper's step footer on
-        each of this run's results, with the deadline warning on the newest (P4.8: fixed once
+        each of this run's results (P4.8: fixed once
         its batch is complete, so it is history, not tail). What ``shape`` does to history the compiler
         does as steps (P4.5, P4.8): the run's input renders as the goal, attachment images
         join it (L0), tool-result images follow their results for a provider that drops them
         (L0.1), each result is capped (L1) and L3's tools are never cleared. The other
         PRE_MODEL shapers do not run here."""
         from app.agent_loop_lib.agent.prompt import build_system_prompt
-        from app.agent_loop_lib.agent.tool_loop import tool_schemas_for_turn
-        from app.agent_loop_lib.core.messages import ToolMessage
         from app.agents.agent_loop.factory import UNCLEARED_RESULT_TOOLS
         from harness_core.context.results import RESULT_CAP_STATE, loop_result_cap
         from harness_core.context.types import HostBands, ToolEntry
-        from harness_core.kernel.durable.director import model_turn_index
-        from harness_core.kernel.hooks.builtin.turn_guards import (
-            DEADLINE_WARNING_TURNS_LEFT,
-            deadline_note,
-        )
 
         slots = {**state.slots, **call.slots}
         scope, spec = await self._open(turn, slots, state)
-        schemas = _with_delegation(tool_schemas_for_turn(self._disclosure, spec, self._runtime), call.tools) or []
+        schemas = _turn_tools(self._disclosure, spec, self._runtime, call.tools)
         blocks = getattr(spec.system_prompt, "build_blocks", None)
         if callable(blocks):
             stable, volatile = cast(
@@ -895,13 +909,6 @@ class PipesHubTurnShaper:
             stable = build_system_prompt(spec, self._runtime, scope.goal, scope.todos, scope.extra_prompt_sections)
             volatile = ""
         footers = self._step_footers(list(call.messages), state, spec)
-        # The PRE_MODEL deadline note (`install_turn_guards`), which the compiled path does not dispatch, on the
-        # newest result's footer as legacy sends it (SYNC2-F2). A compiled footer is journaled once shown, so the
-        # note stays on that result in later requests, where legacy's next request drops it.
-        due = spec.max_turns is not None and spec.max_turns - model_turn_index(state, turn) == DEADLINE_WARNING_TURNS_LEFT
-        last = call.messages[-1] if call.messages else None
-        if due and isinstance(last, ToolMessage):
-            footers[last.tool_call_id] = footers.get(last.tool_call_id, "") + deadline_note(scope)
         tool_state = self._env.context.tool_state
         system = "\n\n".join(part for part in (stable, volatile) if part)
         shown = self._shown(turn, system, [stable, volatile])
@@ -921,6 +928,7 @@ class PipesHubTurnShaper:
             keep_results=UNCLEARED_RESULT_TOOLS,
             result_footers={call_id: footer for call_id, footer in footers.items() if call_id and footer},
             tool_list_key=self.tool_list_key(slots),
+            kept_tools=_KERNEL_TOOLS,
             slots={PROMPT_SHOWN_SLOT: shown},
         )
 

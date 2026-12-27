@@ -1,6 +1,8 @@
 """Indexing-filter reads shared by the code-repository connectors."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from app.connectors.core.registry.filters import (
     FilterCategory,
     FilterCollection,
@@ -12,6 +14,9 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
 )
 from app.modules.parsers.code_parser.path_match import refusal
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 
 def code_indexing_flags(indexing_filters: FilterCollection | None) -> tuple[bool, bool]:
@@ -58,45 +63,89 @@ def code_indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
     return _stored_code_flags(old_values) != _stored_code_flags(new_values)
 
 
+def _loaded_values(stored: dict | None) -> dict:
+    """The indexing rows the loaders apply: only those under ``values`` (``load_connector_filters`` ignores flat rows)."""
+    values = (stored or {}).get("values")
+    return values if isinstance(values, dict) else {}
+
+
 def indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
-    """Whether a save changed any indexing filter row, as stored config dicts (wrapped in ``values`` or flat)."""
-    return _stored_values(old) != _stored_values(new)
+    """Whether a save changed the indexing filter rows the loaders apply, as stored config dicts. A flat row the
+    loaders ignored that a save moves under ``values`` takes effect, so it is a change."""
+    return _loaded_values(old) != _loaded_values(new)
+
+
+_REF_KEYS = (SyncFilterKey.BRANCH.value, SyncFilterKey.PINNED_REVISIONS.value)
+# What a repository decides for itself on its next run: it compares the refs and the Include entries of its own checkpoint with the ones now saved,
+# and re-lists only when its own differ. A change to anything else (an Exclude entry, the repository selection, a window) is the connector's.
+_REPOSITORY_KEYS = (*_REF_KEYS, SyncFilterKey.INCLUDE_PATHS.value)
+
+
+def _without_ref_filters(filters: dict | None, keys: tuple[str, ...] = _REF_KEYS) -> dict:
+    filters = dict(filters or {})
+    values = filters.get("values")
+    if isinstance(values, dict):
+        kept = {k: v for k, v in values.items() if k not in keys}
+        if kept:
+            filters["values"] = kept
+        else:
+            filters.pop("values")  # no filters left: the same as never having saved any
+    return filters
+
+
+def _only_pins(filters: dict | None) -> bool:
+    """A first save that holds nothing but pinned revisions or Include entries: each repository acts on its own entries, so none is a reason to walk everything."""
+    values = (filters or {}).get("values")
+    return isinstance(values, dict) and bool(values) and set(values) <= {SyncFilterKey.PINNED_REVISIONS.value, SyncFilterKey.INCLUDE_PATHS.value}
 
 
 def sync_filters_changed_beyond_branch(old: dict | None, new: dict | None) -> bool:
-    """Whether a save changed the sync filters, as stored config dicts, other than the branch.
+    """Whether a save changed the sync filters, as stored config dicts, other than the branch, the pinned revisions and the Include entries.
 
-    A branch change alone needs no full resync: each code connector keeps the
-    branch it synced in its checkpoint, and on a different one syncs the
-    difference between the two heads. The full resync deleted that checkpoint
-    and the code graph's build state with it, so every file was walked and every
-    edge rebuilt.
+    A branch or pin change alone needs no full resync: each code connector keeps the ref it synced in its checkpoint, and
+    on a different one syncs the difference between the two commits. The full resync deleted that checkpoint and the code
+    graph's build state with it, so every file was walked and every edge rebuilt.
     """
-    def without_branch(filters: dict | None) -> dict:
-        filters = dict(filters or {})
-        values = filters.get("values")
-        if isinstance(values, dict):
-            filters["values"] = {k: v for k, v in values.items() if k != SyncFilterKey.BRANCH.value}
-        return filters
-
-    return without_branch(old) != without_branch(new)
+    return _without_ref_filters(old, _REPOSITORY_KEYS) != _without_ref_filters(new, _REPOSITORY_KEYS)
 
 
 def code_filters_need_full_sync(old_config: dict | None, new_config: dict | None) -> bool:
     """Whether saving ``new_config`` over ``old_config`` makes the next sync a full one.
 
     One decision for every route that writes filters: a first save of sync filters, a change of any sync filter other
-    than the branch, and a change of the code indexing switches all re-walk the repositories, whose prune then removes
-    what the new filters no longer keep.
+    than the branch, the pins and the Include entries, and a change of the code indexing switches all re-walk the
+    repositories, whose prune then removes what the new filters no longer keep. A repository whose own Include entries
+    changed lists itself again on its next run, from the entries its checkpoint remembers.
     """
     old_filters = (old_config or {}).get("filters") or {}
     new_filters = (new_config or {}).get("filters") or {}
     old_sync, new_sync = old_filters.get("sync") or {}, new_filters.get("sync") or {}
     return (
+        # Not the Include entries: a repository whose own entries changed re-lists itself (its checkpoint remembers the ones it was synced under),
+        # and the others are left alone. A change of anything else still walks every repository.
         sync_filters_changed_beyond_branch(old_sync, new_sync)
-        or (not old_sync and bool(new_sync))
+        or (not old_sync and bool(new_sync) and not _only_pins(new_sync))
         or code_indexing_filters_changed(old_filters.get("indexing"), new_filters.get("indexing"))
     )
+
+
+#: Paths no Exclude should leave out all of together: a file at the root, a nested one, a deep one, a dotfile, a document, a root file and a nested one with no dot in their names, and a root file and a nested one with an extension no list of real ones names
+#: (an admin who excludes the languages they do not index must not be told they excluded everything). An entry that
+#: keeps none of them leaves out every file of every repository (``*``, ``**/**``, ``/**/*``, ``?*``, ...), whatever its spelling.
+PROBE_PATHS = ("main.py", "src/app.py", "a/b/c/d.py", ".github/ci.yml", "docs/guide.md", "lib/Makefile", "Makefile", "q.zz9", "zz9/q.zz9")
+
+
+def excludes_every_probe(entries: str | Iterable[str]) -> bool:
+    """Whether these Exclude entries, taken together, leave out every probe path."""
+    from app.modules.parsers.code_parser.path_policy import PathPolicy
+
+    policy = PathPolicy(exclude_globs=(entries,) if isinstance(entries, str) else tuple(entries))
+
+    def kept(path: str) -> bool:      # a file is left out when its folder is: the walk never enters it
+        folders = path.split("/")[:-1]
+        return policy.keeps_file(path) and all(policy.keeps_folder("/".join(folders[: i + 1])) for i in range(len(folders)))
+
+    return not any(kept(path) for path in PROBE_PATHS)
 
 
 def exclude_path_problems(sync_values: object, stored_sync_values: object = None) -> list[str]:
@@ -113,13 +162,23 @@ def exclude_path_problems(sync_values: object, stored_sync_values: object = None
         return [str(v).strip() for v in items if v is not None and str(v).strip()]
 
     stored = set(values(stored_sync_values))
-    bad = [f"{v!r}: {why}" for v in values(sync_values) if v not in stored and (why := refusal(v)) is not None]
-    if not bad:
-        return []
-    return [
-        "Exclude Paths entries not accepted (git reads these differently from this connector, so they would not "
-        "exclude what you expect): " + "; ".join(bad)
-    ]
+    sent = values(sync_values)
+    added = [v for v in sent if v not in stored]
+    bad = [f"{v!r}: {why}" for v in added if (why := refusal(v)) is not None]
+    problems: list[str] = []
+    if bad:
+        problems.append(
+            "Exclude Paths entries not accepted (git reads these differently from this connector, so they would not "
+            "exclude what you expect): " + "; ".join(bad)
+        )
+    # The list as a whole, stored entries and new ones: each entry may keep something and together they keep nothing, which would empty every
+    # repository on the next sync with nothing to say so. A list that already left out everything before this save is not held against it.
+    # Every entry counts, also a stored one the grammar now refuses: the sync still applies it with its older reading (``PathPolicy``).
+    if added and not bad and excludes_every_probe(sent) and not excludes_every_probe([v for v in sent if v in stored]):
+        problems.append(
+            "Exclude Paths would leave out every file of every repository (with " + ", ".join(repr(v) for v in added) + " added): remove or narrow an entry"
+        )
+    return problems
 
 
 def exclude_paths_filter_field() -> FilterField:
@@ -136,6 +195,47 @@ def exclude_paths_filter_field() -> FilterField:
         ),
         option_source_type=OptionSourceType.MANUAL,
         default_operator=ListOperator.IN.value,
+    )
+
+
+def pinned_revisions_filter_field(*, nested: bool = False) -> FilterField:
+    """The "Pinned revisions" sync filter of the code connectors: one entry per repository (``nested``: a GitLab project path)."""
+    repo, unit, units = ("group/project", "project", "Projects") if nested else ("owner/repo", "repository", "Repositories")
+    return FilterField(
+        name=SyncFilterKey.PINNED_REVISIONS.value,
+        display_name="Pinned Revisions",
+        filter_type=FilterType.LIST,
+        category=FilterCategory.SYNC,
+        description=(
+            f"Sync a {unit} at a fixed tag or commit instead of its branch. One entry per {unit}: "
+            f"`{repo}@v1.2.0` for a tag, or `{repo}@<40-character commit id>` for a commit; a commit must be on "
+            f"the {unit}'s default branch, or on the branch or tag you add as `~<branch>` "
+            f"(`{repo}@<commit>~release/1.2`). {units} without an entry follow their branch."
+        ),
+        option_source_type=OptionSourceType.MANUAL,
+        default_operator=ListOperator.IN.value,
+        allowed_operators=[ListOperator.IN.value],  # the entries are read as a selection; "not in" would be read as the opposite of what it says
+    )
+
+
+def include_paths_filter_field(*, nested: bool = False) -> FilterField:
+    """The "Include paths" sync filter of the code connectors: one entry per repository and path (``nested``: a GitLab project path)."""
+    repo, unit, units = ("group/project", "project", "Projects") if nested else ("owner/repo", "repository", "Repositories")
+    return FilterField(
+        name=SyncFilterKey.INCLUDE_PATHS.value,
+        display_name="Include Paths",
+        filter_type=FilterType.LIST,
+        category=FilterCategory.SYNC,
+        description=(
+            f"Sync only these paths of a {unit}: `{repo}:chrome/`, `{repo}:base/allocator`, "
+            f"`{repo}:components/*/content`. A path is matched from the {unit} root, whole; a directory that "
+            "matches includes everything below it, and a trailing `/` does not restrict a pattern to directories. "
+            f"Several entries for one {unit} add up. {units} without an entry are synced in full. "
+            "Exclude Paths, credential files and the built-in rules still apply."
+        ),
+        option_source_type=OptionSourceType.MANUAL,
+        default_operator=ListOperator.IN.value,
+        allowed_operators=[ListOperator.IN.value],  # the entries are read as a selection; "not in" would be read as the opposite of what it says
     )
 
 

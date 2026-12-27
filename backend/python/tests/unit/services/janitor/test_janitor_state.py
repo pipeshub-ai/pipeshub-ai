@@ -16,6 +16,7 @@ from app.services.janitor.state import (
     save_state,
     state_key,
 )
+from tests.support.config_double import bridge_cas
 
 NOW = 1_800_000_000_000
 
@@ -43,7 +44,7 @@ def test_state_key_is_plaintext_for_node() -> None:
 
 
 async def test_load_and_save() -> None:
-    config = AsyncMock()
+    config = bridge_cas(AsyncMock())  # save_state writes with update_config, through the mock's set_config
     config.get_config.return_value = None
     assert await load_state(config, "heartbeat") == TaskState()
     config.get_config.assert_awaited_with("/services/janitor/heartbeat/state", use_cache=False, raise_on_error=True)
@@ -54,10 +55,12 @@ async def test_load_and_save() -> None:
 
 
 async def test_unreadable_state_raises_and_unsaved_state_raises() -> None:
-    config = AsyncMock()
+    config = bridge_cas(AsyncMock())
     config.get_config.side_effect = RuntimeError("down")
     with pytest.raises(RuntimeError):
         await load_state(config, "heartbeat")
+    config.get_config.side_effect = None
+    config.get_config.return_value = None
     config.set_config.return_value = False
     with pytest.raises(JanitorStateError):
         await save_state(config, "heartbeat", TaskState())

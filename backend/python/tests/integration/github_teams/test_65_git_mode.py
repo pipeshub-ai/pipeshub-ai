@@ -128,3 +128,19 @@ async def test_a_renamed_repository_is_fetched_again_under_its_new_name(world, o
     await world.sync()
     assert any(f"/acme/{new_name}.git" in p for p in world.git_host.paths), "the retry under the new name never happened"
     assert not rest_code_reads(world, mark)
+
+
+async def test_full_sync_keeps_unchanged(world, org) -> None:
+    """A platform full sync with nothing changed in the repository still leaves every code record visible to a reader: the
+    unlink after a full sync removes what the sync did not write, so a record git skips as unchanged must be noted kept."""
+    gh, repo = world.gh, org["repo"]
+    gh.commit(repo, code_files(30))
+    await world.sync()
+    before = {k for k in await world.live_docs() if "/blob/" in k}
+    assert len(before) >= 30
+    await world.sync(full=True)
+    after = {k for k in await world.live_docs() if "/blob/" in k}
+    assert not before - after, f"a full sync with no change lost {sorted(before - after)[:5]}"
+    diff = await world.diff()
+    assert diff.clean(), diff
+    assert world.git_host.bodies, "the control: git mode ran"

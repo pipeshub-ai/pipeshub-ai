@@ -14,6 +14,7 @@ from harness_core.models.openai_hosts import (
 __all__ = [
     "OPENAI_API_HOST",
     "endpoint_path_problem",
+    "endpoint_with_v1",
     "is_openai_api_host",
     "is_openai_api_url",
     "openai_wrong_host",
@@ -106,3 +107,27 @@ def endpoint_path_problem(provider: str | None, endpoint: object) -> str | None:
         f"The endpoint {endpoint!r} includes the API path \"{suffix}\". Enter only the base URL, "
         f"{base!r}, in Workspace > AI Models; the path is added for each request."
     )
+
+
+# Self-hosted OpenAI-compatible servers (vLLM, TGI, llama.cpp) serve the API
+# under /v1; a base URL without it reaches routes the server does not have, and
+# its 404 reads as "model not found".
+_V1_PROVIDERS = frozenset({"openAICompatible"})
+_VERSION_SEGMENT = re.compile(r"^v\d+[a-z0-9]*$", re.IGNORECASE)
+
+
+def endpoint_with_v1(provider: str | None, endpoint: object) -> str | None:
+    """*endpoint* with ``/v1`` added, when *provider* expects it and the path ends in no API version; else None."""
+    if provider not in _V1_PROVIDERS or not isinstance(endpoint, str):
+        return None
+    endpoint = endpoint.strip()
+    try:
+        url = urlparse(endpoint)
+    except ValueError:
+        return None
+    if url.scheme not in ("http", "https") or not url.netloc or url.query or url.fragment:
+        return None
+    last = url.path.rstrip("/").rsplit("/", 1)[-1]
+    if _VERSION_SEGMENT.match(last) or endpoint_path_problem(provider, endpoint) is not None:
+        return None
+    return f"{endpoint.rstrip('/')}/v1"

@@ -232,7 +232,20 @@ describe('answer label: archived versions', () => {
     const old = stored()
     const history = archivedLabelHistory(old)
     expect(history).to.have.length(1)
-    expect(history?.[0]).to.deep.equal({ ver: old.labelVer, runId: 'run-1', provenance: old.provenance })
+    expect(history?.[0]).to.deep.equal({ ver: old.labelVer, runId: 'run-1', provenance: old.provenance, steps: [{ type: 'text' }] })
+  })
+
+  it('it keeps which tools the version called and what its list said of them, without what either named', () => {
+    const call = { type: 'tool_call', toolName: 'jira__search_issues', status: 'failed', args: { q: 'secret' }, resultPreview: 'secret' }
+    const parts = [call, { type: 'sub_agent', parts: [call], content: 'secret' }, null]
+    const kept = { type: 'tool_call', toolName: 'jira__search_issues', status: 'failed' }
+    const entryOf = (sourcesRead: unknown) => archivedLabelHistory(stored({ parts, sourcesRead }))?.[0]
+    const entry = entryOf({ recordIds: ['secret'], complete: false, callsCounted: true })
+    expect(entry?.steps).to.deep.equal([kept, { type: 'sub_agent', parts: [kept] }])
+    expect(entry?.sourcesRead).to.deep.equal({ recordIds: [], complete: false, callsCounted: true })
+    expect((entryOf({ recordIds: ['live:x'], complete: true })?.sourcesRead as { recordIds: string[] }).recordIds).to.deep.equal(['live:'])
+    expect(entryOf('unreadable')?.sourcesRead).to.deep.equal({})
+    expect(entryOf(undefined)).to.not.have.property('sourcesRead')
   })
 
   // Try again redoes a failed run in its place; the failure is no version of the answer.

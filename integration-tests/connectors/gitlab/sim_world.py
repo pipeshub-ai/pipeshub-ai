@@ -5,10 +5,10 @@
 The simulator answers GitLab's REST API v4, the GraphQL repository tree and the OAuth provider, with users, nested
 groups, projects of three visibilities, members at every access level, issues (confidential ones too), merge
 requests, notes (internal ones too), a small git repository per project and uploads. The PipesHub container reaches it
-by its compose service name (``GITLAB_SIM_CONNECTOR_URL``, ``http://gitlab-sim``): a private address, which PipesHub
-allows for a self-hosted source unless PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on, and the app container opts into plain
-http for a trusted network (``PIPESHUB_GITLAB_ALLOW_INSECURE_HTTP``, set by the compose overlay). This process drives
-the simulator through its control API on the published port (``GITLAB_SIM_URL``).
+through the compose overlay's TLS front (``GITLAB_SIM_CONNECTOR_URL``, ``https://gitlab-sim.internal``), because an
+OAuth app's instance URL must be https: a private address, which PipesHub allows for a self-hosted source unless
+PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on. This process drives the simulator through its control API on the published port
+(``GITLAB_SIM_URL``).
 
 Each test loads an instance, creates a connector for one project of it (the connector syncs exactly one repository),
 syncs, changes the instance and syncs again. After a sync the simulator's oracle (``/_sim/gitlab/expected``: GitLab's
@@ -37,6 +37,7 @@ files) and an upload linked only from internal notes have none (the connector ma
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -70,7 +71,7 @@ logger = logging.getLogger("gitlab-sim")
 
 CONNECTOR_TYPE = "GitLab"
 SIM_URL_ENV = "GITLAB_SIM_URL"
-CONNECTOR_URL = os.getenv("GITLAB_SIM_CONNECTOR_URL", "http://gitlab-sim")
+CONNECTOR_URL = os.getenv("GITLAB_SIM_CONNECTOR_URL", "https://gitlab-sim.internal")
 SYNC_TIMEOUT_SEC = int(os.getenv("GITLAB_SIM_SYNC_TIMEOUT_SEC", "600"))
 SYNC_POLL_SEC = 1
 SETTLE_TIMEOUT_SEC = int(os.getenv("GITLAB_SIM_SETTLE_TIMEOUT_SEC", "90"))
@@ -432,6 +433,26 @@ class GitLabWorld:
         if not all(op["op"] == "advance" for op in ops):
             self.sim.g("POST", "/ops", [{"op": "advance", "seconds": 5}])
         return self.sim.g("POST", "/ops", list(ops))["results"]
+
+    async def confirm_deletions(self, project: str = "widgets", *, issues: int = 0, mrs: int = 0) -> None:
+        """Let the 15 minutes pass that the connector waits between the two 404s that remove a deleted issue or merge
+        request (``DELETION_LAG_S``), and run again. The first 404s wait in the check's stored state, with their time
+        (``deletion_state.py``): exactly ``issues`` and ``mrs`` of them, or the run before this did not see the deletions."""
+        for suffix, want in (("work-items", issues), ("merge-requests", mrs)):
+            key = f"GITLAB/{self.key(project)}-{suffix}-deletion-check/"
+            point = await self.graph.get_sync_point(self.connector_id, key)
+            state = json.loads(point["s"]) if point else {}
+            waiting = state.get("confirm") or []
+            assert len(waiting) == want, f"{len(waiting)} of the {suffix} wait for a second 404, not {want}: {waiting}"
+            if not want:
+                continue
+            state["confirm"] = [[iid, at - 16 * 60 * 1000] for iid, at in waiting]
+            full_key = point["syncPointKey"]
+            ok = await self.graph.upsert_sync_point(
+                full_key, {"orgId": self.client.org_id, "connectorId": self.connector_id, "syncPointKey": full_key,
+                           "s": json.dumps(state, separators=(",", ":"), sort_keys=True)}, collection="syncPoints")
+            assert ok, f"could not write the deletion check's state {full_key}"
+        assert succeeded(await self.sync()), "the run that confirms the deletions did not succeed"
 
     def behaviours(self, values: dict[str, Any]) -> None:
         self.sim.g("PUT", "/behaviours", values)

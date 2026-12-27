@@ -46,10 +46,12 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.sync.run_context import set_run_sync_id
 from app.models.entities import RecordType
 from app.sources.external.github.github_async import GhObject
+from app.utils.error_class import log_skipped_part
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_redaction import redact_urls_in_text
 
 from .models import GitHubLiterals, path_from_external_id
+from .pins import PinError
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
@@ -137,7 +139,7 @@ class TimestampBackfill:
                 c.connector_id, _resume_hint(e.failure),
             )
         except Exception as e:
-            self.logger.error("Code file timestamp backfill failed for connector %s: %s", c.connector_id, e, exc_info=True)
+            log_skipped_part(self.logger, e, "Code file timestamp backfill failed for connector %s: %s", c.connector_id, e)
         finally:
             self._task = None
 
@@ -156,7 +158,7 @@ class TimestampBackfill:
             await self._backfill_folders_safely(repo, external_group_id)
             raise
         except Exception as e:
-            self.logger.error("Code file timestamp backfill failed for repo %s: %s", repo.full_name, e, exc_info=True)
+            log_skipped_part(self.logger, e, "Code file timestamp backfill failed for repo %s: %s", repo.full_name, e)
             return
         await self._backfill_folders_safely(repo, external_group_id)
 
@@ -164,7 +166,7 @@ class TimestampBackfill:
         try:
             await self._backfill_folder_timestamps(repo, external_group_id)
         except Exception as e:
-            self.logger.error("Code file timestamp backfill failed for repo %s: %s", repo.full_name, e, exc_info=True)
+            log_skipped_part(self.logger, e, "Code file timestamp backfill failed for repo %s: %s", repo.full_name, e)
 
     async def _backfill_file_timestamps(self, repo: GhObject, external_group_id: str) -> None:
         """Fill dates for code files still missing them, from commit history."""
@@ -199,7 +201,12 @@ class TimestampBackfill:
             history.mark_walked(repo, head_sha)  # only once its dates are written: a cut-short write walks again
         undated = [path for path in file_paths if path not in from_history]
         owner, name = repo.owner.login, repo.name
-        ref = c.repos.branch_for(repo)
+        try:
+            ref = await c.repos.ref_of(repo)
+        except PinError as why:
+            # A pinned repository's dates are read at the pinned commit or not at all, never from the moving branch.
+            self.logger.warning("Commit dates of %s not backfilled: %s", repo.full_name, why)
+            return
         alias_batch = _AliasBatch()
         for offset in range(0, len(undated), _BATCH_SIZE):
             await c.runtime.refresh_token_if_needed()

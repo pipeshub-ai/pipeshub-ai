@@ -22,7 +22,6 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.sync.sync_coordinator import leader_owner_identity
 from app.connectors.services.connector_intents import (
     ConnectorIntentStore,
-    held_by_another_org,
     owner_of,
 )
 from app.core.org_context import for_org
@@ -30,6 +29,7 @@ from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
 )
 from app.services.graph_db.common.app_visibility import is_app_deleting
+from app.services.graph_db.common.utils import held_by_another_org
 from app.services.messaging.utils import MessagingUtils
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -165,7 +165,7 @@ class LateWriteSweeper:
                 # Raised, not None: a failed read must never pass for a gone app.
                 app = await self.graph.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
                 if app is not None:
-                    if held_by_another_org(app, org_id):
+                    if await held_by_another_org(self.graph, connector_id, app, org_id):
                         self.logger.warning(
                             "Late-write sweep skipped; the connector is another org's | org=%s connector=%s",
                             org_id, connector_id,
@@ -197,15 +197,16 @@ class LateWriteSweeper:
             )
             # On Arango a writer still running surfaces as a write conflict that raises here, so a
             # failed pass restarts the quiet clock instead of counting toward it.
-            await self._reschedule({**intent, "lastFoundAt": now}, now)
+            await self._reschedule(intent, now, {"lastFoundAt": now})
             return "retrying"
         if removed:
             self.logger.warning(
                 "Late-write sweep removed %d record(s), block(s), stage state(s) and stored file(s) written after the delete "
                 "| org=%s connector=%s", removed, org_id, connector_id,
             )
-        if removed or left:
-            intent = {**intent, "lastFoundAt": now}
+        found = {"lastFoundAt": now} if removed or left else None
+        if found:
+            intent = {**intent, **found}
         quiet_since = max(requested, int(intent.get("lastFoundAt") or 0))
         if not left and now - quiet_since >= QUIET_MS:
             await self._clear(intent)
@@ -218,7 +219,7 @@ class LateWriteSweeper:
                 "its delete (%d left after the last pass)", connector_id, org_id, left,
             )
             return "given_up"
-        await self._reschedule(intent, now)
+        await self._reschedule(intent, now, found)
         return "swept"
 
     async def _sweep_pass(self, intent: dict[str, Any], org_id: str, connector_id: str) -> tuple[int, int]:
@@ -282,10 +283,10 @@ class LateWriteSweeper:
             deleted += int(result.get("successfully_deleted") or 0)
         return deleted
 
-    async def _reschedule(self, intent: dict[str, Any], now: int) -> None:
+    async def _reschedule(self, intent: dict[str, Any], now: int, fields: dict[str, Any] | None = None) -> None:
         delay = retry_delay_ms(int(intent.get("attempts") or 0))
         try:
-            await _STORE.reschedule(self.config_service, intent, next_attempt_at=now + delay)
+            await _STORE.reschedule(self.config_service, intent, next_attempt_at=now + delay, fields=fields)
         except Exception:
             self.logger.warning(
                 "Late-write sweep intent not updated | connector=%s", intent.get("connectorId"), exc_info=True,

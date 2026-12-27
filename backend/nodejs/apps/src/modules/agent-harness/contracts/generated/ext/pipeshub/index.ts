@@ -93,6 +93,7 @@ export { pipeshubTelemetryRecordedEventSchema } from './events/x-pipeshub-teleme
 export { pipeshubToolCallPresentedEventSchema } from './events/x-pipeshub-tool-call-presented';
 export { pipeshubToolResultPresentedEventSchema } from './events/x-pipeshub-tool-result-presented';
 export { pipeshubToolUnavailableEventSchema } from './events/x-pipeshub-tool-unavailable';
+export { pipeshubMemoryScopeRefSchema } from './memory-scope';
 export { pipeshubRecordAccessAnswerSchema } from './record-access-answer';
 export { pipeshubRecordAccessQuerySchema } from './record-access-query';
 export { pipeshubRunSpecExtensionSchema } from './run-spec';
@@ -159,6 +160,7 @@ export type { PipeshubTelemetryRecordedEvent } from './events/x-pipeshub-telemet
 export type { PipeshubToolCallPresentedEvent } from './events/x-pipeshub-tool-call-presented';
 export type { PipeshubToolResultPresentedEvent } from './events/x-pipeshub-tool-result-presented';
 export type { PipeshubToolUnavailableEvent } from './events/x-pipeshub-tool-unavailable';
+export type { PipeshubMemoryScopeRef } from './memory-scope';
 export type { PipeshubRecordAccessAnswer } from './record-access-answer';
 export type { PipeshubRecordAccessQuery } from './record-access-query';
 export type { PipeshubRunSpecExtension } from './run-spec';

@@ -143,7 +143,9 @@ class ToolParameter:
     "object", "properties": {...}}`` for an array of objects); ignored for
     other types.
 
-    ``max_items`` caps the length of an ``ARRAY`` parameter (``maxItems``).
+    ``max_items`` caps the length of an ``ARRAY`` parameter. ``validate`` enforces it; ``to_schema`` does not
+    send it as ``maxItems``, because some models read that keyword as an argument name and send ``maxItems``
+    itself, which ``validate`` then refuses as unexpected. State the cap in the description instead.
 
     ``properties``/``required_properties`` describe the field schema for
     ``ParameterType.OBJECT`` parameters — each value in ``properties`` is
@@ -198,10 +200,18 @@ class ToolOutput:
     sources: list[Source] = field(default_factory=list)
     # Why it failed, as the person reads it (ERR-UX); ``error`` stays the detail the model reads.
     error_code: ToolErrorCode | None = None
+    # Failure text the tool wrote for the caller from its own input (never exception text): the person sees it.
+    public_reason: str | None = None
     # A ``rate_limited`` failure: how long the service asked to wait.
     retry_after_s: float | None = None
     cause: BaseException | None = None
     """The exception behind a failed output; the executor logs it once. Never shown to the model."""
+    read_hosts: tuple[str, ...] = ()
+    """The hosts a page fetch read from: the one it was asked for, the ones it was redirected
+    to and those of the images sent with the page. Set by
+    the fetch itself, never read out of the text; the run's review of the page decides by them. Never shown or stored."""
+    read_addresses: tuple[str, ...] = ()
+    """The addresses that page fetch connected to, redirects included; empty when it cannot tell. As ``read_hosts``."""
     end_fields: Mapping[str, object] = field(default_factory=dict)
     """For the executor's ``tool_call.end`` line: ``reason``, ``error_class``, ``status``,
     ``mcp_reason`` (other keys are dropped). Enums and ids only, never arguments or content."""
@@ -437,8 +447,6 @@ class Tool(ABC):
             }
             if param.items is not None:
                 prop["items"] = param.items
-            if param.max_items is not None:
-                prop["maxItems"] = param.max_items
             if param.properties is not None:
                 prop["properties"] = param.properties
                 if param.required_properties:

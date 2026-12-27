@@ -117,7 +117,7 @@ Install Python 3.12, or use WSL2 and follow the Linux steps.
 
 ### Environment files
 
-Copy `backend/env.template` into both backend trees. Defaults are `DATA_STORE=neo4j`, `MESSAGE_BROKER=redis`, and `KV_STORE_TYPE=redis`.
+Copy `backend/env.template` into both backend trees. Defaults are `DATA_STORE=neo4j`, `MESSAGE_BROKER=redis`, and `KV_STORE_TYPE=redis`. Then set `SECRET_KEY` in both copies to one output of `openssl rand -base64 32`: a first start refuses the template's value.
 
 ```bash
 cp backend/env.template backend/nodejs/apps/.env
@@ -128,31 +128,31 @@ Passwords and the Qdrant API key in those files must match the containers in the
 
 ### Default stores
 
-Start Redis, Qdrant, Neo4j, and MongoDB. Passwords and keys must match the `.env` files above.
+Start Redis, Qdrant, Neo4j, and MongoDB. Passwords and keys must match the `.env` files above. `127.0.0.1:` keeps each one to this computer: Docker publishes past the host's firewall otherwise. Use Docker Engine 28 or newer: older ones let machines on the same network segment reach these ports too.
 
 **Redis** (config KV and Redis Streams as the event bus):
 
 ```bash
-docker run -d --name redis --restart always -p 6379:6379 redis:7.4.12-bookworm
+docker run -d --name redis --restart always -p 127.0.0.1:6379:6379 redis:7.4.12-bookworm
 ```
 
 **Qdrant** (vectors). The API key must match `QDRANT_API_KEY` in `.env`:
 
 ```bash
-docker run -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.20.2
+docker run -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.20.2
 ```
 
 **Neo4j** (graph). The password must match `NEO4J_PASSWORD` in `.env`. Neo4j Desktop is fine instead of the container; Bolt stays on `localhost:7687`.
 
 ```bash
-docker run -d --name neo4j --restart always -p 7474:7474 -p 7687:7687 \
+docker run -d --name neo4j --restart always -p 127.0.0.1:7474:7474 -p 127.0.0.1:7687:7687 \
   -e NEO4J_AUTH=neo4j/your_neo4j_password neo4j:5.26.0
 ```
 
 **MongoDB** (sessions and metadata). Username and password must match `MONGO_URI` in `.env`:
 
 ```bash
-docker run -d --name mongodb --restart always -p 27017:27017 \
+docker run -d --name mongodb --restart always -p 127.0.0.1:27017:27017 \
   -e MONGO_INITDB_ROOT_USERNAME=admin \
   -e MONGO_INITDB_ROOT_PASSWORD=password \
   mongo:8.0.17
@@ -218,7 +218,7 @@ npm ci
 PORT=3001 npm run dev
 ```
 
-Open `http://localhost:3001`. On Windows PowerShell, use `Copy-Item` instead of `cp` and `$env:PORT = '3001'`.
+Open `http://localhost:3001`. Creating the first account asks for a setup token: set `PIPESHUB_SETUP_TOKEN` in `backend/.env`, or copy the one the API logs when it first starts. On Windows PowerShell, use `Copy-Item` instead of `cp` and `$env:PORT = '3001'`.
 
 ### Health check
 
@@ -311,7 +311,7 @@ from checkout, which call the licence check's routes. Any other screen there is 
 | Node | `backend/nodejs/apps/src/libs/services/telemetry/modules/auth-metrics.ts` | `addAuthAttemptMethods`: sign-in methods an edition offers, added to `pipeshub_auth_attempts_total`'s `method` label set when its module loads (lowercase names, checked once), so its sign-ins are counted with `recordAuthAttempt` like this build's | This build's methods only; any other name reads `other` |
 | Python | `backend/python/app/services/graph_db/` providers | `_asking_user` and `_user_anchor` (Neo4j), `_user_anchor_filter` (ArangoDB): how the virtual-record-id reads resolve and match the asking user; a subclass may narrow them and bind what it adds | Match by user id |
 | Node | `backend/nodejs/apps/src/modules/storage/` | `StorageContainer.createStorageController` (a subclass returns its own `StorageController`); in that controller, `readConfiguredStorageType` (every storage-type read), `getStorageConfig`, `uploadSizeLimitBytes` and `watchStorageType`. Export the subclassed container through `src/config.ts` | The configured key-value store's storage type and the platform upload limit |
-| Frontend | `frontend/config.ts` | Component and hook slots, and the stores (`useAuthStore`, `useOrgStore`). `workspaceNavExtras`: workspace sidebar entries, each placed in a section (after a named entry, or at the end); an entry for a built-in route replaces that entry. Shared code takes every name it re-exports from `@/config`, never from the module behind it (`frontend/lib/__tests__/config-seam-imports.test.ts`) | Slots render nothing; no extra entries |
+| Frontend | `frontend/config.ts` | Component and hook slots, and the stores (`useAuthStore`, `useOrgStore`). `workspaceNavExtras`: workspace sidebar entries, each placed in a section (after a named entry, or at the end); an entry for a built-in route replaces that entry. `useComposerFilterGroups`: more groups of results under the chat composer's Filters search field, with their chosen values (counted in the button's badge) and how to clear them. Shared code takes every name it re-exports from `@/config`, never from the module behind it (`frontend/lib/__tests__/config-seam-imports.test.ts`) | Slots render nothing; no extra entries; the Filters search lists people only |
 | Frontend | `frontend/config-pages.ts` | Pages | This build's pages |
 
 Contracts follow one directory convention instead of a file. An edition's repository may hold
@@ -399,7 +399,7 @@ workflow*, and (where the workflow has a push trigger) on every push to `main`.
 | Label | Runs |
 | --- | --- |
 | `ci:full` | Every heavy workflow below |
-| `ci:db` | pg-runtime, node-pg-runtime, pg-stores, pgvector-provider, db-migrations, docstore-migrate, permission-conformance, postgres-image, backend-matrix, storage-backends |
+| `ci:db` | pg-runtime, node-pg-runtime, pg-stores, pgvector-provider, db-migrations, docstore-migrate, graph-migrate, permission-conformance, postgres-image, backend-matrix, storage-backends, graph-migrate-neo4j |
 | `ci:harness` | Agent harness infrastructure, harness E2E and the harness fault suite |
 | `ci:e2e` | E2E smoke, Published Hub and ARM64 first-run, integration and SDK tests, the Helm install, desktop and native bundle builds |
 | `ci:sdk` | Only the SDK tests (TypeScript, Python and Go) |

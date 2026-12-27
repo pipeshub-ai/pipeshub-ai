@@ -7,19 +7,20 @@ from the release's toolset registry, and the routes the runner drives.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-E2E = Path(__file__).resolve().parents[5] / "integration-tests" / "harness" / "e2e"
-sys.path.insert(0, str(E2E))
+from tests.unit.harness.e2e_isolation import e2e_on_path
 
-import mcp_rows  # noqa: E402
-import mcp_stack  # noqa: E402
-from driver import Paths  # noqa: E402
-from observe import Observation  # noqa: E402
+E2E = Path(__file__).resolve().parents[5] / "integration-tests" / "harness" / "e2e"
+
+with e2e_on_path(E2E):
+    import mcp_rows
+    import mcp_stack
+    from driver import Paths
+    from observe import Observation
 
 Json = dict[str, Any]
 

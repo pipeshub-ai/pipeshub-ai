@@ -1437,6 +1437,17 @@ describe('slack-bot/helpers', () => {
     });
 
     describe('resolveSlackArtifactLink', () => {
+      it('never returns a signed storage link, with or without a recordId', () => {
+        for (const downloadUrl of [
+          'https://bucket.s3.amazonaws.com/o/f.pdf?X-Amz-Expires=3600&X-Amz-Signature=abc',
+          'https://account.blob.core.windows.net/c/f.pdf?se=2030-01-01&sig=abc',
+          'https://storage.googleapis.com/b/f.pdf?X-Goog-Signature=abc',
+        ]) {
+          expect(resolveSlackArtifactLink({ downloadUrl })).to.equal(null);
+          expect(resolveSlackArtifactLink({ recordId: 'r1', downloadUrl })).to.match(/\/record\/r1$/);
+        }
+      });
+
       it('uses recordId when available', () => {
         const result = resolveSlackArtifactLink({ recordId: 'r1' });
         expect(result).to.include('/record/r1');
@@ -2034,5 +2045,39 @@ describe('slack-bot/helpers', () => {
       const result = await resolveSlackBotForEvent(() => null);
       expect(result).to.equal(null);
     });
+  });
+});
+
+describe('Slack error for missing setup', () => {
+  const refused = (status: number, data: unknown) =>
+    new AxiosError('refused', undefined, undefined, undefined, { status, data } as never);
+  const body = (missing: string, canFix = true) => ({
+    error: { code: 'SETUP_REQUIRED', message: 'No AI model is connected yet.', details: { missing: [missing], canFix } },
+  });
+  const saved = process.env.FRONTEND_PUBLIC_URL;
+  before(() => {
+    process.env.FRONTEND_PUBLIC_URL = 'https://hub.example.com/';
+  });
+  after(() => {
+    if (saved === undefined) delete process.env.FRONTEND_PUBLIC_URL;
+    else process.env.FRONTEND_PUBLIC_URL = saved;
+  });
+
+  it('links the page that sets it up, also when the body arrives as a stream', async () => {
+    const data = Readable.from([JSON.stringify(body('llm'))]);
+    expect(await resolveSlackErrorMessageAsync(refused(424, data))).to.equal(
+      'No AI model is connected yet.\nOpen PipesHub: https://hub.example.com/workspace/ai-models',
+    );
+  });
+
+  it('gives a member the words without a link', async () => {
+    expect(await resolveSlackErrorMessageAsync(refused(424, body('llm', false)))).to.equal('No AI model is connected yet.');
+  });
+
+  it('links the app for storage, and adds nothing to other errors', async () => {
+    expect(await resolveSlackErrorMessageAsync(refused(424, body('storage')))).to.match(
+      /Open PipesHub: https:\/\/hub\.example\.com$/,
+    );
+    expect(await resolveSlackErrorMessageAsync(refused(400, { message: 'Bad input' }))).to.equal('Bad input');
   });
 });

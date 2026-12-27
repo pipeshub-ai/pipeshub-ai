@@ -7,6 +7,7 @@ import type {
   InstallResult,
   LicenseStatusView,
   Plan,
+  PlansView,
   SubscriptionAnswer,
   SubscriptionView,
 } from './types';
@@ -63,6 +64,12 @@ export const LicenseApi = {
     return data;
   },
 
+  /** GET /api/v1/license/plans — prices per seat and the launch offer, for the buy form. */
+  async plans(): Promise<PlansView> {
+    const { data } = await apiClient.get<PlansView>(`${LICENSE_URL}/plans`, { suppressErrorToast: true });
+    return data;
+  },
+
   /** POST /api/v1/license/checkout — the address to send the browser to for payment. */
   async checkout(plan: Plan, seats: number): Promise<{ url: string; launchOffer: boolean }> {
     const { data } = await apiClient.post<{ url: string; launchOffer: boolean }>(
@@ -96,11 +103,11 @@ export const LicenseApi = {
     return data;
   },
 
-  /** POST /api/v1/license/subscription/seats — changes the seats and installs the new key. */
-  async changeSeats(seats: number): Promise<InstallResult & { subscription: SubscriptionView }> {
+  /** POST /api/v1/license/subscription/seats — changes the seats and installs the new key. `paidSeats` is the count shown. */
+  async changeSeats(seats: number, paidSeats: number): Promise<InstallResult & { subscription: SubscriptionView }> {
     const { data } = await apiClient.post<InstallResult & { subscription: SubscriptionView }>(
       `${LICENSE_URL}/subscription/seats`,
-      { seats },
+      { seats, paidSeats },
       { suppressErrorToast: true },
     );
     return data;

@@ -24,14 +24,14 @@ const validate = async (query: Record<string, unknown>) => {
 describe('GET /search/people', () => {
   afterEach(() => sinon.restore())
 
-  it('forwards and validates q, limit, agentKey, connectorIds', async () => {
+  it('forwards and validates q, limit, agentKey, connectorIds, members', async () => {
     const sent: Array<{ uri: string; method: string; query: unknown; body: unknown }> = []
     sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
       sent.push({ uri: this.uri, method: this.method, query: this.queryParams, body: this.body })
       return { statusCode: 200, data: [{ id: 'u-1', name: 'Priya Shah', isCurrentUser: false }] } as any
     })
 
-    const { req, error } = await validate({ q: 'pri', agentKey: 'ag-1', role: 'editor', limit: '5', connectorIds: 'app-1,kb-2', orgId: 'other', userId: 'x' })
+    const { req, error } = await validate({ q: 'pri', agentKey: 'ag-1', role: 'editor', limit: '5', connectorIds: 'app-1,kb-2', members: 'true', orgId: 'other', userId: 'x' })
     expect(error).to.equal(undefined)
     expect(req.query.limit).to.equal(5)
     req.headers = { authorization: 'Bearer t' }
@@ -47,7 +47,7 @@ describe('GET /search/people', () => {
     expect(sent[0]!.uri).to.equal('http://ai:8000/api/v1/search/people')
     expect(sent[0]!.method).to.equal(HttpMethod.GET)
     // only the five named parameters; an org or user in the query never reaches the AI service
-    expect(sent[0]!.query).to.deep.equal({ q: 'pri', agentKey: 'ag-1', role: 'editor', limit: 5, connectorIds: 'app-1,kb-2' })
+    expect(sent[0]!.query).to.deep.equal({ q: 'pri', agentKey: 'ag-1', role: 'editor', limit: 5, connectorIds: 'app-1,kb-2', members: 'true' })
     expect(sent[0]!.body).to.equal(undefined)
 
     // an empty answer passes through as an empty list
@@ -68,6 +68,7 @@ describe('GET /search/people', () => {
     ['connector ids with a slash', { q: 'pri', connectorIds: '../x' }],
     ['more than 100 connector ids', { q: 'pri', connectorIds: Array.from({ length: 101 }, (_, i) => `a${i}`).join(',') }],
     ['connector ids over 8000 characters', { q: 'pri', connectorIds: 'a'.repeat(8001) }],
+    ['members not a boolean', { q: 'pri', members: 'yes' }],
   ] as const) {
     it(`refuses ${what} with a 400`, async () => {
       const { error } = await validate(query as Record<string, unknown>)
@@ -111,7 +112,7 @@ describe('GET /search/people', () => {
     expect(next.firstCall.args[0]).to.be.instanceOf(Error)
   })
 
-  it('matches the published spec: the same five parameters and bounds, behind the semantic scopes', () => {
+  it('matches the published spec: the same parameters and bounds, behind the semantic scopes', () => {
     const spec: any = yaml.load(
       readFileSync(join(__dirname, '..', '..', '..', 'src', 'modules', 'api-docs', 'pipeshub-openapi.yaml'), 'utf8'),
     )
@@ -122,8 +123,9 @@ describe('GET /search/people', () => {
     expect(params.q.schema.maxLength).to.equal(200)
     expect(params.role.schema.enum).to.deep.equal(['author', 'editor'])
     expect(params.connectorIds.schema.maxLength).to.equal(8000)
+    expect(params.members.schema.type).to.equal('boolean')
     expect(op.security).to.deep.include({ oauth2: ['semantic:read'] })
     expect(op.responses['200'].content['application/json'].schema.items.$ref).to.equal('#/components/schemas/PersonOption')
-    expect(Object.keys(spec.components.schemas.PersonOption.properties).sort()).to.deep.equal(['id', 'isCurrentUser', 'name'])
+    expect(Object.keys(spec.components.schemas.PersonOption.properties).sort()).to.deep.equal(['id', 'isCurrentUser', 'linked', 'name'])
   })
 })

@@ -25,6 +25,8 @@ interface StoredRepeatable {
 export class FakeQueueStore {
   readonly jobs = new Map<string, FakeJob>()
   readonly repeatables = new Map<string, StoredRepeatable>()
+  /** The paused schedules, kept next to the queue. */
+  readonly paused = new Map<string, unknown>()
   private counter = 0
   /** When set, every queue call rejects, as it would with Redis unreachable. */
   failWith: Error | null = null
@@ -255,5 +257,6 @@ export const schedulerOver = (store: FakeQueueStore): { service: CrawlingSchedul
   const service = new CrawlingSchedulerService(REDIS_CONFIG)
   const queue = new FakeCrawlingQueue(store)
   Reflect.set(service, 'queue', queue)
+  Reflect.set(service, 'pausedJobs', store.paused)
   return { service, queue }
 }

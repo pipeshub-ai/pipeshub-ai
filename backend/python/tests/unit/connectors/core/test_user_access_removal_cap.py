@@ -16,8 +16,10 @@ from app.connectors.core.base.user_access import (
     prune_removals,
     removal_path,
 )
+from tests.support.config_double import bridge_cas_class
 
 
+@bridge_cas_class  # the code writes with update_config; the fake keeps what it saved
 class _Store:
     """The four calls ``user_access`` makes, over a dict, listing keys under an org scope as some stores do."""
 

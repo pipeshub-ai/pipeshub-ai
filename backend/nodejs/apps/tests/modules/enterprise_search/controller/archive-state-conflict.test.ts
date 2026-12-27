@@ -10,6 +10,7 @@ import {
 import { ConflictError, NotFoundError } from '../../../../src/libs/errors/http.errors'
 import { withOwnerGrant } from '../helpers/conversation-grant'
 import { FakeSSEResponse, oid } from './chat-test-harness'
+import { asRequestUser } from '../../../helpers/request-org-context'
 
 // Archiving what is already archived, or unarchiving what is not, conflicts with
 // the target's state: 409 with the same words, never a 400 (API1-P9 B9 ES-5).
@@ -32,7 +33,8 @@ const request = (): never =>
 
 const refusalOf = async (handler: Handler): Promise<unknown> => {
   const next = sinon.stub()
-  await handler(request(), new FakeSSEResponse() as never, next as never)
+  // Behind the auth middleware, in the org of `req.user`.
+  await asRequestUser({ orgId: ORG, userId: USER }, () => handler(request(), new FakeSSEResponse() as never, next as never))
   expect(next.calledOnce, 'the handler passes one error on').to.equal(true)
   return next.firstCall.args[0]
 }

@@ -27,7 +27,7 @@ function QuickFiltersNotice() {
   const { t } = useTranslation();
   return (
     <Box style={{ padding: 'var(--space-2) 0' }}>
-      <EnterpriseFeatureNotice title={t('chat.quickFilters.title')} description={t('chat.quickFilters.description')} />
+      <EnterpriseFeatureNotice availableIn="enterprise" title={t('chat.quickFilters.title')} description={t('chat.quickFilters.description')} />
     </Box>
   );
 }

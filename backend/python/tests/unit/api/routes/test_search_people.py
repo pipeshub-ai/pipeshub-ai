@@ -91,7 +91,7 @@ async def test_limit_capped_after_the_access_check() -> None:
 
 
 async def test_names_known_only_through_unreadable_records_never_push_a_readable_one_out() -> None:
-    """R1-4 (probe R-3a): 250 non-members named "Priya A###", each linked only to an unreadable mail, sort before the
+    """250 non-members named "Priya A###", each linked only to an unreadable mail, sort before the
     readable "Priya Zed". Every name match is read before the check, so she is listed."""
     senders = [node(f"p-a{i:03d}", f"Priya A{i:03d}") for i in range(250)]
     zed = node("p-zed", "Priya Zed")
@@ -102,7 +102,7 @@ async def test_names_known_only_through_unreadable_records_never_push_a_readable
 
 
 async def test_an_exact_hit_known_only_through_unreadable_records_never_hides_a_prefix_hit() -> None:
-    """R1-4 (probe R-3b): a non-member named exactly "Priya", linked only to an unreadable mail, must not hide the
+    """A non-member named exactly "Priya", linked only to an unreadable mail, must not hide the
     readable "Priya Zed"."""
     world = World(people=[node("p-priya-x", "Priya"), node("p-zed", "Priya Zed")],
                   links={"p-priya-x": authored("m0"), "p-zed": authored("z0")}, readable={"z0"})
@@ -111,7 +111,7 @@ async def test_an_exact_hit_known_only_through_unreadable_records_never_hides_a_
 
 
 async def test_unreadable_namesakes_never_hide_a_readable_person() -> None:
-    """R1-2 (probe R-1c): 120 members named "Priya A###" with 100 unreadable records each, and "Priya Zed" whose one
+    """120 members named "Priya A###" with 100 unreadable records each, and "Priya Zed" whose one
     readable record sits behind 25 unreadable ones. No round cap or count decides: she is listed, as in the deleted
     world."""
     namesakes = [node(f"u-a{i:03d}", f"Priya A{i:03d}", f"pa{i}@acme.test") for i in range(120)]
@@ -124,7 +124,7 @@ async def test_unreadable_namesakes_never_hide_a_readable_person() -> None:
 
 
 async def test_name_and_id_come_only_from_nodes_linked_to_a_readable_record() -> None:
-    """R1-3 (probe R-2): two non-member nodes share an email; "Alex Codename" is linked only to an unreadable record.
+    """Two non-member nodes share an email; "Alex Codename" is linked only to an unreadable record.
     The listed name and id are those of "Alex Smith", whose record is readable."""
     world = World(people=[node("p-a", "Alex Codename", "alex@outside.test"), node("p-b", "Alex Smith", "alex@outside.test")],
                   links={"p-a": authored("r2"), "p-b": authored("r1")}, readable={"r1"})
@@ -202,7 +202,7 @@ async def test_the_read_is_bounded_by_the_name_never_the_readable_set() -> None:
 async def test_a_name_that_matches_many_nodes_is_read_in_full_and_cut_after_the_access_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """R1-10: no count is taken before the access check. 2,500 "Sam" members, only the last 30 readable, the directory
+    """No count is taken before the access check. 2,500 "Sam" members, only the last 30 readable, the directory
     read in pages of 100: the 20 listed are the first readable ones by name, as in the deleted world."""
     monkeypatch.setattr(people_lookup, "DIRECTORY_PAGE", 100)
     # This case is about counts, not time: the fake store is slow on 2,500 refs under a loaded worker.
@@ -377,7 +377,7 @@ async def test_generated_worlds_answer_as_with_unreadable_records_deleted(seed: 
 
 
 async def _main_lookup(world: World, q: str, roles: tuple[str, ...], limit: int = 20) -> list[dict]:
-    """The matching before this change (R1-10 reference): ``people_filter.readable_people_named`` over the reader-checked
+    """The matching before this change (the reference): ``people_filter.readable_people_named`` over the reader-checked
     map of readable records, then the same grouping, caller-first name order and cut."""
     from app.modules.retrieval.people_filter import readable_people_named
     from app.modules.retrieval.person_roles import edge_types_for
@@ -436,7 +436,7 @@ _PARITY_QUERIES = ("pr", "pri", "priya", "PRIYA", "priya shah", "priya  shah", "
 
 
 async def test_email_widening_keeps_a_user_the_name_rules_do_not_name() -> None:
-    """R1-10, email widening: "Ana" is named; "Banana Split" shares her email and holds the fragment only mid-word, and
+    """Email widening: "Ana" is named; "Banana Split" shares her email and holds the fragment only mid-word, and
     "Zed Other" shares it with no fragment at all. Each joins her group when readable, as before; an unreadable sharer
     never does, and the email reads come after the access check (none for a name nobody readable holds)."""
     ana, banana, zed = node("u-ana", "Ana", "m1@acme.test"), node("u-banana", "Banana Split", "m1@acme.test"), node("u-zed", "Zed Other", "M1@acme.test ")
@@ -451,7 +451,7 @@ async def test_email_widening_keeps_a_user_the_name_rules_do_not_name() -> None:
 
 @pytest.mark.parametrize("seed", range(40))
 async def test_matching_and_order_equal_the_lookup_before_this_change(seed: int) -> None:
-    """R1-10: the bounded lookup keeps the matching of the lookup it replaces: exact before prefix over readable nodes
+    """The bounded lookup keeps the matching of the lookup it replaces: exact before prefix over readable nodes
     only, a prefix of any word of the name or of the email's local part from 3 characters, every user of a matched
     email, the caller first, then by display name, then id; and the cut after the access check."""
     world = _parity_world(seed)
@@ -493,7 +493,7 @@ class _Route:
         self._patch.stop()
 
     async def call(self, **params: object) -> list:
-        args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, **params}
+        args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, "members": True, **params}
         return await et.search_people(_request(), graph_provider=self.graph, **args)
 
 
@@ -503,16 +503,20 @@ def _priya_world() -> World:
 
 
 async def test_short_q_400_empty_q_self_only_limit_capped() -> None:
-    """TS-PPL-02."""
+    """TS-PPL-02 (the empty q is PPL-RECENT)."""
     with _Route(_priya_world()) as route:
         for q in ("p", "  p "):
             with pytest.raises(HTTPException) as short:
                 await route.call(q=q)
             assert short.value.status_code == 400
+        # An empty q lists the caller first, then recent readable authors (test_search_people_recent.py); it never
+        # reads the directory by name.
         me = await route.call(q="")
-        assert [p.model_dump() for p in me] == [{"id": ME_KEY, "name": "Ada Lovelace", "isCurrentUser": True}]
+        assert me[0].model_dump() == {"id": ME_KEY, "name": "Ada Lovelace", "isCurrentUser": True, "linked": True}
+        assert [p.id for p in me if p.linked] == [ME_KEY, "u-priya"]
+        # Then the org's other members (test_search_people_members.py).
+        assert [(p.id, p.linked) for p in me[2:]] == [("u-pradeep", False)]
         route.graph.find_named_nodes.assert_not_awaited()
-        route.graph.get_entity_access_context.assert_not_awaited()
     # the declared bound: FastAPI answers 422 above 20
     api = next(r for r in et.router.routes if getattr(r, "path", "") == "/search/people")
     limit = next(p for p in api.dependant.query_params if p.name == "limit")
@@ -520,11 +524,18 @@ async def test_short_q_400_empty_q_self_only_limit_capped() -> None:
 
 
 async def test_route_lists_readable_people_only() -> None:
-    """TS-ISO-02: no match, an unreadable-only person and another org's name all answer [] the same way."""
+    """TS-ISO-02: no match and another org's name answer [] the same way. A member linked only to unreadable records is
+    listed as any member with nothing readable is (``linked`` false), so the answer tells nothing of those records."""
     with _Route(_priya_world()) as route:
         assert [p.id for p in await route.call(q="priya")] == ["u-priya"]
-        for q in ("pradeep", "nobody here", "sam@globex.test"):
+        for q in ("nobody here", "sam@globex.test"):
             assert await route.call(q=q) == []
+        unreadable = [p.model_dump() for p in await route.call(q="pradeep")]
+    no_records = _priya_world()
+    no_records.links.pop("u-pradeep")
+    with _Route(no_records) as route:
+        assert [p.model_dump() for p in await route.call(q="pradeep")] == unreadable == [
+            {"id": "u-pradeep", "name": "Pradeep Rao", "isCurrentUser": False, "linked": False}]
         args, _ = route.graph.get_entity_access_context.await_args
         assert args[:2] == (USER, ORG)
 
@@ -584,6 +595,7 @@ class _Agents:
     def __init__(self, *, agent: dict | None, can_use: bool) -> None:
         self.agent, self.can_use = agent, can_use
         self.resolved = AsyncMock(return_value={"apps": ["app-1"], "kb": []})
+        self.for_chat = AsyncMock(side_effect=lambda a, *_, **__: a)
 
     def patches(self, graph: MagicMock) -> object:
         from contextlib import ExitStack
@@ -595,7 +607,7 @@ class _Agents:
         stack = ExitStack()
         stack.enter_context(patch.object(agent_routes, "_get_user_document", AsyncMock(return_value={"_key": ME_KEY, "email": "ada@acme.test"})))
         stack.enter_context(patch.object(agent_routes, "_require_live_person", MagicMock()))
-        stack.enter_context(patch.object(agent_routes, "agent_for_chat", AsyncMock(side_effect=lambda a, *_, **__: a)))
+        stack.enter_context(patch.object(agent_routes, "agent_for_chat", self.for_chat))
         stack.enter_context(patch.object(agent_routes, "_resolve_turn_filters", self.resolved))
         stack.enter_context(patch("app.api.middlewares.identified_caller.refuse_unidentified_caller", MagicMock()))
         return stack
@@ -636,9 +648,25 @@ async def test_agent_scope_reads_the_agents_knowledge_as_the_caller() -> None:
     kwargs = agents.resolved.await_args.kwargs
     assert kwargs["agent_knowledge"] == [{"connectorId": "app-1"}] and kwargs["requested_filters"] is None
     assert kwargs["retrieval_user_id"] == USER and kwargs["caller_user_id"] == USER
+    # No skill is used here, so none is read.
+    assert agents.for_chat.await_args.kwargs["skills"] is False
     # The probe reads the agent's knowledge, as the caller.
     args, _ = route.graph.get_entity_access_context.await_args
     assert args[:3] == (USER, ORG, ["app-1"])
+
+
+async def test_agent_scope_narrows_the_recent_authors() -> None:
+    """With an agentKey the empty-q list reads the agent's knowledge only (here app-2)."""
+    world = World(users=[node(ME_KEY, "Ada Lovelace", "ada@acme.test"), PRIYA, PRADEEP],
+                  links={"u-priya": authored("a1"), "u-pradeep": authored("b1")}, readable={"a1", "b1"},
+                  apps=(APP, "app-2"), record_apps={"b1": "app-2"})
+    agents = _Agents(agent={"_key": "ag-1", "orgId": ORG, "knowledge": [{"connectorId": "app-2"}]}, can_use=True)
+    agents.resolved = AsyncMock(return_value={"apps": ["app-2"], "kb": []})
+    with _Route(world) as route, agents.patches(route.graph):
+        got = await route.call(q="", agentKey="ag-1")
+        assert [p.id for p in got if p.linked] == [ME_KEY, "u-pradeep"]
+        # Priya authored only outside the agent's knowledge: a member with nothing readable there.
+        assert [(p.id, p.linked) for p in got[2:]] == [("u-priya", False)]
 
 
 async def test_route_keeps_to_connector_ids_and_bounds_them() -> None:
@@ -646,9 +674,9 @@ async def test_route_keeps_to_connector_ids_and_bounds_them() -> None:
     world = World(users=[node(ME_KEY, "Ada Lovelace", "ada@acme.test"), PRIYA], links={"u-priya": authored("b0")},
                   readable={"b0"}, apps=(APP, "app-2"), record_apps={"b0": "app-2"})
     with _Route(world) as route:
-        assert [p.id for p in await route.call(q="priya", connectorIds="app-2")] == ["u-priya"]
-        assert await route.call(q="priya", connectorIds=APP) == []
-        assert await route.call(q="priya", connectorIds="app-9,") == []
+        assert [(p.id, p.linked) for p in await route.call(q="priya", connectorIds="app-2")] == [("u-priya", True)]
+        assert [(p.id, p.linked) for p in await route.call(q="priya", connectorIds=APP)] == [("u-priya", False)]
+        assert [(p.id, p.linked) for p in await route.call(q="priya", connectorIds="app-9,")] == [("u-priya", False)]
         with pytest.raises(HTTPException) as raised:
             await route.call(q="priya", connectorIds=",".join(f"app-{i}" for i in range(101)))
         assert raised.value.status_code == 400 and "app-" not in str(raised.value.detail)
@@ -656,7 +684,7 @@ async def test_route_keeps_to_connector_ids_and_bounds_them() -> None:
 
 def test_route_matches_the_published_spec() -> None:
     """The Python route takes exactly the parameters, bounds and response fields the OpenAPI spec publishes, and the
-    spec names every 4xx the route gives (R1-7)."""
+    spec names every 4xx the route gives."""
     from pathlib import Path
 
     import yaml

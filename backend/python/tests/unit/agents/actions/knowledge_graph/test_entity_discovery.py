@@ -24,6 +24,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
 )
 from app.modules.agents.context.named_sources import NAMED_SOURCES_KEY, NamedSources
 from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     EntityAccessError,
@@ -822,15 +823,50 @@ class TestTheAppsItNames:
             _hit("c1", "category", records=[_row("r5", "drive-9")]),
         ]
         ledger = _Shown()
+        state = _state()
 
         with bind_ledger(ledger):
-            _, text = await execute_search_entities(_state(), "legal")
+            _, text = await execute_search_entities(state, "legal")
 
         listed = json.loads(text)["results"][3]
         assert listed["apps"] == ["Team Drive"] and "records" not in listed
+        assert "drive-9" in sources_read_of_state(state)["recordIds"]
         assert "drive-9" in ledger.nodes
         assert ledger.records == {"r1", "r2", "r3"}
         assert "conf-1" not in ledger.nodes
+
+    @pytest.mark.asyncio
+    async def test_the_records_its_names_come_from_are_among_what_was_read(self, patched) -> None:
+        patched[1].return_value = [
+            *(_hit(f"p{i}", "person", records=[_row(f"r{i}")]) for i in range(1, 5)),
+            _hit("kb-9", "record_group"),
+        ]
+        state = _state()
+
+        _, text = await execute_search_entities(state, "who")
+
+        assert "r4" not in text and "name p4" in text
+        # p4's record is not listed, but the result names the app it is in: the app is among what was read too.
+        assert json.loads(text)["results"][3]["apps"] == ["Confluence"]
+        assert sources_read_of_state(state) == {"recordIds": ["conf-1", "kb-9", "r1", "r2", "r3", "r4"], "complete": True}
+
+    @pytest.mark.asyncio
+    async def test_a_group_found_with_records_is_named_itself(self, patched) -> None:
+        patched[1].return_value = [_hit("kb-9", "record_group", records=[_row("r1")])]
+        state = _state()
+
+        await execute_search_entities(state, "who")
+
+        assert sources_read_of_state(state) == {"recordIds": ["kb-9", "r1"], "complete": True}
+
+    @pytest.mark.asyncio
+    async def test_a_name_with_no_record_to_name_leaves_what_was_read_incomplete(self, patched) -> None:
+        patched[1].return_value = [_hit("p1", "person", records=[_row("r1")]), _hit("p2", "person")]
+        state = _state()
+
+        await execute_search_entities(state, "who")
+
+        assert sources_read_of_state(state) == {"recordIds": ["r1"], "complete": False}
 
     def test_the_app_a_native_kind_names_alone_is_labelled(self) -> None:
         hit = replace(_hit("rb1", "named_entity"), custom_kind="runbook", custom_kind_app_id="conf-1")

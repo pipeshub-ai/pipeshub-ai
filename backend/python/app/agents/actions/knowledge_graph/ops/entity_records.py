@@ -21,8 +21,11 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     ENTITY_INDEX_CACHE_KEY,
+    dated_cursor,
+    dates_note,
     limited_scope_note,
     load_entity_access_context,
+    undated_cursor,
 )
 from app.agents.actions.knowledge_graph.views import (
     CITE_NOTE,
@@ -32,7 +35,7 @@ from app.agents.actions.knowledge_graph.views import (
     _trunc,
 )
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
-from app.models.entities import resolve_weburl
+from app.models.entities import shown_web_url
 from app.models.source_dates import RecordDates
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
@@ -50,6 +53,7 @@ from app.modules.retrieval.entity_permissions import (
     count_accessible_entity_records,
     first_readable_offsets,
     list_accessible_entity_records,
+    readable_names,
 )
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.utils.chat_helpers import (
@@ -124,7 +128,9 @@ async def execute_find_records_by_entity(
     wanted_types = [str(t).strip().upper() for t in (record_types or []) if str(t).strip()] or None
     bounded_limit = min(max(1, limit or _DEFAULT_LIMIT), _MAX_LIMIT)
     try:
-        context = await load_entity_access_context(state)
+        # The turn's dates hold the listing, its total and the alias counts, in the store's query.
+        context = await load_entity_access_context(state, turn_dates=True)
+        cursor = undated_cursor(cursor, context)
         page = await _first_readable_page(
             state, context, resolved_id, resolved_type, wanted_types, bounded_limit, cursor,
             allowed_types=policy.entity_types,
@@ -141,8 +147,8 @@ async def execute_find_records_by_entity(
         # After a page of results, "none found" reads as "this entity is empty"
         # and contradicts what the caller was just shown; it depends only on the call.
         if cursor:
-            return True, NO_FURTHER_RECORDS_MSG
-        empty = " ".join(filter(None, (NO_ACCESSIBLE_RECORDS_MSG, limited_scope_note(context))))
+            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, dates_note(context))))
+        empty = " ".join(filter(None, (NO_ACCESSIBLE_RECORDS_MSG, limited_scope_note(context), dates_note(context))))
         note, _ = await _first_page_counts(state, context, resolved_id, resolved_type, wanted_types, page)
         return True, empty + note
 
@@ -151,7 +157,12 @@ async def execute_find_records_by_entity(
         state, record_ids, names={r["_key"]: r.get("recordName") or "" for r in page.records if r.get("_key")},
     )
     note_retrieved_by(state, "entity", graph_record_refs(page.records))
-    name = indexed.get("name") if indexed.get("type") == resolved_type else None
+    name = None
+    if indexed.get("name") and indexed.get("type") == resolved_type:
+        # Remembered from an earlier call: shown only as a record of this page spells it.
+        name = (await readable_names(
+            state["graph_provider"], context.org_id, {resolved_id: indexed["name"]}, {resolved_id: resolved_type}, record_ids,
+        )).get(resolved_id)
     # Quoted outside the chat too, where "this topic" would point at nothing.
     said = f"{_preposition(resolved_type)} " + (f'{resolved_type} "{_trunc(name)}"' if name else f"a {resolved_type}")
     cite_refs = await cite_listed_records(
@@ -168,7 +179,7 @@ async def execute_find_records_by_entity(
         entity_ref=raw_id,
         entity_type=resolved_type,
         entity_name=name,
-        next_cursor=page.next_cursor,
+        next_cursor=dated_cursor(page.next_cursor, context),
         capped=page.capped,
         # Later pages carry no total: the first page stated it.
         shown=f"{len(page.records)} shown" if cursor else _shown(len(page.records), total, wanted_types),
@@ -337,6 +348,24 @@ async def _first_readable_page(
     )
 
 
+async def current_entity_name(
+    state: "ChatState", context: EntityAccessContext, entity_id: str, entity_type: str, name: str,
+    *, allowed_types: frozenset[str],
+) -> str | None:
+    """``name``, remembered from an earlier call, as it may be used now: ``readable_names`` over the newest records linking
+    the entity that the user can open, so a topic or named entity takes their spelling and other types keep ``name``.
+    None when the user can open no such record, or none spells it."""
+    page = await _first_readable_page(
+        state, context, entity_id, entity_type, None, _DEFAULT_LIMIT, None, allowed_types=allowed_types,
+    )
+    record_ids = [r["_key"] for r in page.records if r.get("_key")]
+    if not record_ids:
+        return None
+    return (await readable_names(
+        state["graph_provider"], context.org_id, {entity_id: name}, {entity_id: entity_type}, record_ids,
+    )).get(entity_id)
+
+
 def _render_page(
     records: list[dict[str, Any]],
     context: EntityAccessContext,
@@ -364,6 +393,8 @@ def _render_page(
         lines.append(f"More records may exist: {_continue_call(entity_ref, entity_type, next_cursor)}")
     if capped:
         lines.append(_CAPPED_NOTE)
+    if note := dates_note(context):
+        lines.append(note)
     record_ids = [r["_key"] for r in records[:_MAX_READ_HINT_IDS]]
     lines.append(
         f"Next: {_read_hint(record_ids, shortener)}, or knowledgegraph__navigate(node_id=...) "
@@ -425,7 +456,8 @@ def record_line(
     dated = _listing_date(record)
     if dated:
         parts.append(f"{dated[0]}: {_compact_date(dated[1])}")
-    url = None if record.get("hideWeburl") else resolve_weburl(record.get("webUrl"), frontend_url)
+    url = shown_web_url(record.get("webUrl"), record.get("hideWeburl"), record.get("connectorName"),
+                        record.get("_key") or record.get("id"), frontend_url, connector_id=record.get("connectorId"))
     if url:
         parts.append(f"url={url}")
     return " | ".join(parts)
@@ -450,8 +482,9 @@ async def resolve_entity_virtual_ids(
     each ``(entity_id, entity_type)`` of a type the request's policy allows, used
     to scope ``search(entity_ids=[...])``.
     Bounded per call; raises ``EntityAccessError`` on failure so search never
-    silently widens to an unscoped query."""
-    context = await load_entity_access_context(state)
+    silently widens to an unscoped query. The turn's dates hold the records listed, so its newest records outside them
+    never fill the scope before the ones inside."""
+    context = await load_entity_access_context(state, turn_dates=True)
     graph_provider = state["graph_provider"]
     allowed_types = knowledge_graph_policy_in(state).scope_types
     seen: set[str] = set()

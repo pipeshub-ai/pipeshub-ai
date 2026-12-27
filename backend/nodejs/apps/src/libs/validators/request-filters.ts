@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { emailCheck, guidCheck, integerCheck } from '../utils/zod-formats';
 import { PERSON_ROLES } from './person-roles';
+import { turnDateFieldsSchema } from './turn-dates';
 import { redactTokens } from '../../modules/agent-harness/domain/token-redaction';
 
 /**
@@ -260,17 +261,12 @@ const peopleSchema = z
     }),
   );
 
-/** Ids a filter value selects: a list counts its entries, `people` its ids and emails. */
-const selectedIds = (key: string, value: unknown): number => {
-  if (key === 'people' && Array.isArray(value)) {
-    return value.reduce<number>(
-      (count, clause: PeopleClause) =>
-        count + (clause.ids?.length ?? 0) + (clause.emails?.length ?? 0),
-      0,
-    );
-  }
-  return Array.isArray(value) ? value.length : 0;
-};
+/**
+ * Ids a filter value selects: a list counts its entries. `people` counts none: its clauses have their own bounds
+ * (5 of 20 ids and 20 emails), and a refinement by person must not be refused for the sources it narrows.
+ */
+export const selectedIds = (key: string, value: unknown): number =>
+  key !== 'people' && Array.isArray(value) ? value.length : 0;
 
 const filtersShape = {
   apps: z
@@ -314,7 +310,35 @@ export const REQUEST_FILTER_KEYS = Object.keys(filtersShape).filter(
  * records (with everything under them) and single records — plus `entityFilters`. Classification
  * names (departments, topics...) are internal-only for now. A key outside this list is refused with the allowed list.
  */
-export const requestFiltersSchema = z
+/** Keys whose `null` means "not given". */
+const NULL_AS_ABSENT = new Set([
+  'apps',
+  'kb',
+  'recordGroups',
+  'records',
+  'recordsExact',
+  'entityFilters',
+]);
+
+/**
+ * `null` means "not given": JSON clients and generated SDKs send an unset field as null. A null
+ * `filters`, or a null source list in it, is dropped before the schema reads it, so the request runs
+ * as if the field were left out (in an agent chat: the agent's own sources). An empty list keeps its
+ * meaning: nothing of that kind. Any other key keeps its null, so the schema still refuses it: a null
+ * `people` (as the query service does, tests/contract/people-filter-cases.json), `where`, or a key
+ * outside the list.
+ */
+const withoutNulls = (value: unknown): unknown => {
+  if (value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).filter(
+      ([k, v]) => v !== null || !NULL_AS_ABSENT.has(k),
+    ),
+  );
+};
+
+const filtersObjectSchema = z
   .object(filtersShape)
   .loose()
   .superRefine((filters, ctx) => {
@@ -339,6 +363,10 @@ export const requestFiltersSchema = z
   )
   .optional();
 
+export const requestFiltersSchema = z
+  .preprocess(withoutNulls, filtersObjectSchema)
+  .optional();
+
 /**
  * One Author clause as the composer shows it. `labels` are the display names the
  * client chose, so a replayed chat shows the same chips. Nothing server-side reads
@@ -351,16 +379,20 @@ const appliedPeopleClauseSchema = z.object({
 });
 
 /** Rich filter node (appliedFilters) — used for display/persistence only. */
+// The display fields are optional: a scope stored from an API caller's ids holds the id alone
+// (stored-scope.ts), and asking again resends the stored scope as it is.
 const appliedFilterNodeSchema = z.object({
   id: z.string(),
-  name: z.string(),
-  nodeType: z.string(),
-  connector: z.string(),
+  name: z.string().optional(),
+  nodeType: z.string().optional(),
+  connector: z.string().optional(),
   // For the chip's file-type icon.
   extension: z.string().optional(),
   mimeType: z.string().optional(),
   // Named in the question with @, so it is shown as a chip there.
   mentioned: z.boolean().optional(),
+  // For one named with @: whether it is also part of the chat's own selection, which a reopened chat goes on with.
+  picked: z.boolean().optional(),
 });
 
 /**
@@ -373,5 +405,10 @@ export const appliedFiltersSchema = z.object({
   recordGroups: z.array(appliedFilterNodeSchema).optional(),
   records: z.array(appliedFilterNodeSchema).optional(),
   recordsExact: z.array(appliedFilterNodeSchema).optional(),
+  // Project chats: whether the chat's sources were narrowed. The lists alone can't say so once a source is named.
+  narrowed: z.boolean().optional(),
   people: z.array(appliedPeopleClauseSchema).max(5).optional(),
+  // The date bounds the turn ran with, for the composer's chip on replay. The turn's own top-level fields are what
+  // search holds to; the server stores these from them (stored-scope.ts), never the other way round.
+  ...turnDateFieldsSchema,
 });

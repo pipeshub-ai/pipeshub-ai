@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { readdirSync, readFileSync } from 'fs';
+import { readdirSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { schemaRequirements } from '../../../src/libs/repositories/doc-store';
 
@@ -69,6 +69,34 @@ describe('doc-store schema epochs follow the migrations', () => {
     for (const [col, revision] of addedBy) {
       if (new RegExp(`\\b${col}\\b`).test(pg)) {
         expect(required, `a store that names ${col} needs epoch ${revision}`).to.be.at.least(revision);
+      }
+    }
+  });
+
+  it('the harness epoch covers every table a harness revision creates that the Node code names', () => {
+    const dir = join(VERSIONS, 'harness');
+    const createdBy = new Map<string, number>();
+    for (const f of readdirSync(dir).filter((x) => /^\d{4}_.*\.sql$/.test(x))) {
+      const text = readFileSync(join(dir, f), 'utf8');
+      for (const m of text.matchAll(/CREATE TABLE(?: IF NOT EXISTS)?\s+harness\.([a-z_]+)/gi)) {
+        createdBy.set(m[1]!, Number(f.slice(0, 4)));
+      }
+    }
+    const sources: string[] = [];
+    const walk = (d: string): void => {
+      for (const e of readdirSync(d)) {
+        const full = join(d, e);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (e.endsWith('.ts')) sources.push(readFileSync(full, 'utf8'));
+      }
+    };
+    walk(join(__dirname, '../../../src'));
+    const code = sources.join('\n');
+    const required = schemaRequirements().harness?.requires ?? 0;
+    expect(createdBy.has('memories'), 'the parse sees the harness tables').to.equal(true);
+    for (const [table, revision] of createdBy) {
+      if (new RegExp(`\\bharness\\.${table}\\b`).test(code)) {
+        expect(required, `code that names harness.${table} needs epoch ${revision}`).to.be.at.least(revision);
       }
     }
   });

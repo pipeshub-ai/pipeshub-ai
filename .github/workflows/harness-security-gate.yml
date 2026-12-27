@@ -81,6 +81,8 @@ jobs:
           sudo /usr/local/bin/runsc install
           sudo systemctl restart docker
           docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'
+          # Recorded as the installer does: the broker reads runsc's default syscall filter from it.
+          echo "SANDBOX_RUNSC_RELEASE=$(/usr/local/bin/runsc --version | sed -n 's/^runsc version //p' | head -n 1)" >> "$GITHUB_ENV"
 
       - name: Run the gVisor lane
         run: python3 scripts/security_gate.py run gvisor

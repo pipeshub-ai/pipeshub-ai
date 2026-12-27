@@ -5,6 +5,7 @@
 
 import {
   keyTakesOver,
+  syncEndingFor,
   upgradeGraceNotice,
   type UpgradeGraceNotice,
 } from './license-notice';
@@ -61,6 +62,8 @@ export interface GraceReminderDeps {
     keyDate: string | null;
     /** Whether the key dated ahead turns permission sync on; false with no such key. */
     keyIncludesSync: boolean;
+    /** Set when the key in force runs out, not the upgrade grace: its type, and whether its end (`keyDate`) passed. */
+    keyEnd?: { keyType: string; keyEnded: boolean };
   }): Promise<ReminderOutcome>;
   log: {
     info(message: string, meta?: Record<string, unknown>): void;
@@ -87,6 +90,24 @@ export function graceReminderSubject(
     : `The upgrade grace ends in ${days}: your license key does not include copying access`;
 }
 
+/** What the mail calls the key: trial, development key or license key. */
+export const keyEndKeyName = (keyType: string): string =>
+  keyType === 'trial'
+    ? 'trial'
+    : keyType === 'development'
+      ? 'development key'
+      : 'license key';
+
+/** The subject when the key in force runs out and permission sync stops with it. */
+export function keyEndReminderSubject(
+  keyType: string,
+  keyEnded: boolean,
+  daysLeft: number,
+): string {
+  const days = `${String(daysLeft)} ${daysLeft === 1 ? 'day' : 'days'}`;
+  return `Permission sync stops in ${days}: your ${keyEndKeyName(keyType)} ${keyEnded ? 'has ended' : 'is ending'}`;
+}
+
 /** Whole days, rounded up, until the grace ends. */
 export const graceDaysLeft = (endsAt: string, now: Date): number =>
   Math.ceil((Date.parse(endsAt) - now.getTime()) / DAY_MS);
@@ -106,7 +127,8 @@ const toldNoMail = new Set<string>();
 /**
  * Mails the install's admins the reminder due now, while the upgrade grace runs
  * with no licence key in force, unless a key dated ahead takes over before it
- * ends (as the banner decides, `keyTakesOver`). Each reminder is claimed in the
+ * ends (as the banner decides, `keyTakesOver`); or, outside that grace, while
+ * the key in force runs out and permission sync stops with it (`syncEndingFor`). Each reminder is claimed in the
  * store before it is sent, so restarts and other replicas never send it again.
  * Each admin is mailed separately; the reminder counts as sent when one admin
  * got it, and when nobody did, a send that can be retried gives the claim back.
@@ -119,12 +141,37 @@ export async function sendGraceReminder(
   const now = await licenseNow(deps.store, clock);
   const view = await licenseStatus(deps.store, now);
   const grace = upgradeGraceNotice(view, now);
-  if (grace === null || keyTakesOver(view, grace)) return null;
-  const { endsAt } = grace;
+  if (grace !== null && keyTakesOver(view, grace)) return null;
+  // Without the upgrade grace: the key in force running out, which stops permission sync the same way.
+  const ending =
+    grace === null ? await syncEndingFor(deps.store, view, now) : null;
+  const target = grace
+    ? {
+        endsAt: grace.endsAt,
+        claim: '',
+        mail: {
+          key: grace.key,
+          keyDate: grace.keyDate,
+          keyIncludesSync: grace.keyIncludesSync,
+        },
+      }
+    : ending && {
+        endsAt: ending.endsAt,
+        // Per stop date: a later key can run out too, and needs its own reminders.
+        claim: `keyEnd/${String(Date.parse(ending.endsAt))}/`,
+        mail: {
+          key: 'ended' as const,
+          keyDate: ending.keyDate,
+          keyIncludesSync: false,
+          keyEnd: { keyType: ending.keyType, keyEnded: ending.keyEnded },
+        },
+      };
+  if (!target) return null;
+  const { endsAt } = target;
   const daysLeft = graceDaysLeft(endsAt, now);
   const days = dueReminder(daysLeft);
   if (days === null) return null;
-  const key = `${GRACE_REMINDERS_KEY}/${String(days)}`;
+  const key = `${GRACE_REMINDERS_KEY}/${target.claim}${String(days)}`;
   if ((await deps.store.read(key)) !== null) return null;
 
   if (!(await deps.mailConfigured())) {
@@ -154,9 +201,7 @@ export async function sendGraceReminder(
           to: [email],
           daysLeft,
           endsAt,
-          key: grace.key,
-          keyDate: grace.keyDate,
-          keyIncludesSync: grace.keyIncludesSync,
+          ...target.mail,
         }),
       );
     } catch (error) {

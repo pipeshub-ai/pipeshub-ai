@@ -16,6 +16,8 @@ from app.config.constants.arangodb import (
     OriginTypes,
 )
 from app.core.org_context import current_org_id
+from app.services.graph_db import attr_rev
+from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -24,6 +26,7 @@ from app.services.graph_db.common.utils import (
     deleted_record_taxonomy_refs,
     soft_delete_request_result,
 )
+from app.services.graph_db.deletion_log import SCOPE_CONNECTOR, SCOPE_ORG
 from app.services.graph_db.postgres.base import PgBase, _doc, _j
 from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS, _remove_records
 from app.services.graph_db.postgres.records import _TYPE_COLLS
@@ -42,15 +45,6 @@ if TYPE_CHECKING:
 _ORG_FIELD = "orgId"  # the org property of a graph document
 # The roles that may delete a connector's record on a user's request, as on ArangoDB (Drive, Gmail, Outlook, Local FS); a connector not listed needs
 # OWNER or WRITER, so a user who can only view a record never deletes it.
-_DELETE_ROLES = {
-    Connectors.GOOGLE_DRIVE.value: ("OWNER", "WRITER", "FILEORGANIZER"),
-    Connectors.GOOGLE_MAIL.value: ("OWNER", "WRITER"),
-    Connectors.OUTLOOK.value: ("OWNER",),
-    Connectors.OUTLOOK_INDIVIDUAL.value: ("OWNER",),
-    Connectors.LOCAL_FS.value: ("OWNER",),
-}
-_DEFAULT_DELETE_ROLES = ("OWNER", "WRITER")
-
 
 _CHUNK = 5000      # nodes removed per statement (and per transaction, when a connector is deleted in batches)
 _HANDLES = "connectorDeleteHandles"      # the ids a delete in batches must still name after the nodes are gone: written in the transaction that removes them
@@ -104,6 +98,18 @@ async def _remove_unlinked_labels(tx: Tx, org: str, coll: str, keys: list[str]) 
         RETURNING t.id""", org, coll, keys, TAXONOMY_EDGE_COLLECTIONS[coll])]
     await _sweep_edges(tx, org, _EDGE_COLLS, [f"{coll}/{k}" for k in gone])
     return len(gone)
+
+
+async def _purge_scope(tx: Tx, org: str, scope: str, connector_id: str | None) -> None:
+    """One deletion log row of ``scope`` for the purge this transaction is part of, and no row per node it removes
+    (``graph.deletion_log_nodes`` reads the setting): a reader of the log drops the whole connector or org at once. Written in
+    every transaction of a purge, so a node one of them removes is never left without a row that covers it. Nothing while the
+    release switch is off, as the trigger writes nothing then."""
+    if not attr_rev.ATTR_REV_WRITE:
+        return
+    await tx.execute("/* pipeshub:graph.deletion_scope */ SELECT set_config('pipeshub.deletion_scope', $1, true)", scope)
+    await tx.execute("""/* pipeshub:graph.deletion_log_scope */ INSERT INTO graph.deletion_log (org_id, scope, connector_id, deleted_at)
+        VALUES ($1, $2, $3, (extract(epoch FROM clock_timestamp()) * 1000)::bigint)""", org, scope, connector_id)
 
 
 async def _delete_connector(tx: Tx, org: str, connector_id: str) -> dict[str, Any]:
@@ -177,9 +183,19 @@ async def _delete_connector_atomically(tx: Tx, org: str, connector_id: str, *, s
     """``_delete_connector`` as one unit inside a caller's transaction: a failure part way rolls back to the savepoint, so the caller's later commit
     keeps none of it. Without a caller's transaction the unit itself rolls back on the error."""
     if not savepoint:
-        return await _delete_connector(tx, org, connector_id)
+        return await _delete_connector_logged(tx, org, connector_id)
     async with tx.savepoint("connector_delete"):
-        return await _delete_connector(tx, org, connector_id)
+        return await _delete_connector_logged(tx, org, connector_id)
+
+
+async def _delete_connector_logged(tx: Tx, org: str, connector_id: str) -> dict[str, Any]:
+    await _purge_scope(tx, org, SCOPE_CONNECTOR, connector_id)
+    out = await _delete_connector(tx, org, connector_id)
+    # The caller's transaction goes on: its later deletes are of other nodes, each logged on its own. Reset on success only: a
+    # failed statement leaves the transaction aborted, where the reset would fail too and replace the delete's error, and the
+    # rollback to the savepoint (or of the whole unit) undoes the setting anyway.
+    await tx.execute("/* pipeshub:graph.deletion_scope */ SELECT set_config('pipeshub.deletion_scope', '', true)")
+    return out
 
 
 async def _stash(tx: Tx, org: str, connector_id: str, kind: str, ids: list[str]) -> None:
@@ -288,7 +304,10 @@ async def _delete_in_batches(q: Callable[..., Awaitable[Any]], org: str, connect
     """``delete_connector_instance`` without a caller's transaction; ``q(fn, None, write=True)`` runs ``fn`` in a transaction of its own.
     A failure after the grants are gone answers ``partial``: the connector is still there, closed to its users, and a call finishes it."""
     async def run(fn: Callable[[Tx], Awaitable[Any]]) -> Any:      # noqa: ANN401
-        return await q(fn, None, write=True)
+        async def unit(tx: Tx) -> Any:      # noqa: ANN401
+            await _purge_scope(tx, org, SCOPE_CONNECTOR, connector_id)
+            return await fn(tx)
+        return await q(unit, None, write=True)
 
     removed = {"records": 0, "recordGroups": 0, "roles": 0, "groups": 0}
     typed = blocks = 0
@@ -361,7 +380,7 @@ class DeleteMixin(PgBase):
     async def _refuse_without_delete_role(self, record_id: str, record: dict, user_id: str, transaction: str | None) -> dict | None:
         """A refusal unless the user holds a deleting role on the record (granted to them or to a source account they are linked to in the record's connector, or to
         a group, role or team that still exists and that either holds a USER permission on, as the access check reads membership); a role that cannot be read refuses."""
-        user = await self.get_user_by_user_id(user_id)
+        user = await self.get_user_by_user_id(user_id, org_id=current_org_id(), transaction=transaction)
         if not user:
             return {"success": False, "code": 404, "reason": f"User not found: {user_id}"}
         user_key = user.get("id") or user.get("_key")
@@ -377,8 +396,7 @@ class DeleteMixin(PgBase):
                     WHERE b.org_id = $1 AND b.coll = 'permission' AND b.to_coll = p.from_coll AND b.to_id = p.from_id
                     AND b.doc->>'type' = 'USER')
                   AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = p.from_coll AND g.id = p.from_id)))""", current_org_id(), record_id, user_key, record.get("connectorId") or "", transaction=transaction)
-        allowed = _DELETE_ROLES.get(record.get("connectorName", ""), _DEFAULT_DELETE_ROLES)
-        if not any(r["role"] in allowed for r in rows):
+        if not may_delete(record.get("connectorName", ""), {r["role"] for r in rows}):
             return {"success": False, "code": 403, "reason": "User lacks permission to delete this record"}
         return None
 
@@ -421,7 +439,7 @@ class DeleteMixin(PgBase):
                         "code": 404,
                         "reason": f"Knowledge base context not found for record {record_id}",
                     }
-                user = await self.get_user_by_user_id(user_id)
+                user = await self.get_user_by_user_id(user_id, org_id=org_id, transaction=transaction)
                 if not user:
                     return {
                         "success": False,
@@ -476,7 +494,7 @@ class DeleteMixin(PgBase):
             if soft_delete:
                 deleted_by = None
                 if DeleteSource(delete_source) is DeleteSource.USER:
-                    deleter = await self.get_user_by_user_id(user_id) or {}
+                    deleter = await self.get_user_by_user_id(user_id, org_id=org_id, transaction=transaction) or {}
                     deleted_by = deleter.get("id") or deleter.get("_key")
                 # What the hard delete removes: the record and its direct attachments, as on
                 # ArangoDB. One statement marks them all with one batch, so a restore of the
@@ -508,7 +526,7 @@ class DeleteMixin(PgBase):
             attachment_ids, attachment_payloads = await self._attachments_to_delete(
                 record_id, org_id, transaction
             )
-            taxonomy_refs = await deleted_record_taxonomy_refs(self, [record], self.logger)
+            taxonomy_refs = await deleted_record_taxonomy_refs(self, [record], self.logger, transaction=transaction)
 
             # Create event payload for router to publish
             event_data = None
@@ -598,7 +616,7 @@ class DeleteMixin(PgBase):
                 visibility=RecordVisibility.LIVE if soft_delete else RecordVisibility.ALL,
             )
             if not record:
-                self.logger.warning(f"⚠️ Record {external_id} not found for connector {connector_id}")
+                self.logger.warning(f"Record {external_id} not found for connector {connector_id}")
                 return None
 
             if soft_delete:
@@ -754,6 +772,7 @@ class DeleteMixin(PgBase):
         limit = max(1, int(budget))
 
         async def go(tx: Tx) -> int:
+            await _purge_scope(tx, org, SCOPE_ORG, None)
             rows = await tx.fetch("""/* pipeshub:graph.org_erase_page */ SELECT coll, id FROM graph.nodes WHERE org_id = $1
                 AND NOT (coll = $2 AND id = $1) ORDER BY coll, id LIMIT $3""", org, orgs, limit)
             if not rows:
@@ -768,8 +787,59 @@ class DeleteMixin(PgBase):
                 removed = int(await tx.fetchval("""/* pipeshub:graph.org_erase_edges */ WITH d AS (DELETE FROM graph.edges WHERE org_id = $1
                     AND (coll, from_id, from_coll, to_id, to_coll, ekey) IN (SELECT coll, from_id, from_coll, to_id, to_coll, ekey FROM graph.edges
                     WHERE org_id = $1 LIMIT $2) RETURNING 1) SELECT count(*) FROM d""", org, limit) or 0)
+            if not removed:
+                # the org is gone, and its vectors with it (org_purge): nothing is left for a reader of its rows to drop
+                await tx.execute("/* pipeshub:graph.deletion_log_purge */ DELETE FROM graph.deletion_log WHERE org_id = $1", org)
             return removed
         return await self._q(go, None, write=True)
+
+    async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int,
+                                after_row: str | None = None) -> list[dict[str, Any]]:
+        """See the interface: keyset on ``deletion_log_at`` (org_id, deleted_at, id); ``rowId`` is the row's identity."""
+        org = current_org_id()
+        if org_id != org:
+            raise ValueError("read_deletion_log reads the bound org only")
+        try:
+            after = None if after_row is None else int(after_row)
+        except ValueError:
+            raise ValueError("read_deletion_log takes a rowId this store handed out") from None
+        rows = await self._drows("""/* pipeshub:graph.deletion_log_read */ SELECT id, scope, coll, connector_id, node_id, deleted_at
+            FROM graph.deletion_log WHERE org_id = $1 AND deleted_at >= $2 AND ($4::bigint IS NULL OR (deleted_at, id) > ($2, $4::bigint))
+            ORDER BY deleted_at, id LIMIT $3""", org, int(since_ms), int(limit), after)
+        return [{"orgId": org, "scope": r["scope"], "coll": r["coll"], "connectorId": r["connector_id"], "nodeId": r["node_id"],
+                 "deletedAt": int(r["deleted_at"]), "rowId": str(r["id"])} for r in rows]
+
+    async def log_scope_deletion(self, org_id: str, scope: str, connector_id: str | None = None,
+                                 transaction: str | None = None) -> None:
+        """See the interface. The row only: the per-node rows of the purge's own deletes are written by the trigger unless the purge
+        runs through ``_purge_scope``."""
+        org = current_org_id()
+        if org_id != org:
+            raise ValueError("log_scope_deletion writes the bound org only")
+        if scope not in (SCOPE_CONNECTOR, SCOPE_ORG) or (scope == SCOPE_CONNECTOR and not connector_id):
+            raise ValueError("log_scope_deletion takes a connector row with its connector, or an org row")
+        if not attr_rev.ATTR_REV_WRITE:
+            return
+        await self._q(lambda tx: tx.execute("""/* pipeshub:graph.deletion_log_scope */ INSERT INTO graph.deletion_log
+            (org_id, scope, connector_id, deleted_at) VALUES ($1, $2, $3, (extract(epoch FROM clock_timestamp()) * 1000)::bigint)""",
+                                            org, scope, connector_id), transaction, write=True)
+
+    async def trim_deletion_log(self, org_id: str, *, before_ms: int, limit: int) -> int:
+        """See the interface: oldest first in the reader's order, through ``deletion_log_at``."""
+        org = current_org_id()
+        if org_id != org:
+            raise ValueError("trim_deletion_log trims the bound org only")
+        return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.deletion_log_trim */ WITH d AS (DELETE FROM graph.deletion_log
+            WHERE org_id = $1 AND id IN (SELECT id FROM graph.deletion_log WHERE org_id = $1 AND deleted_at < $2 ORDER BY deleted_at, id LIMIT $3)
+            RETURNING 1) SELECT count(*) FROM d""", org, int(before_ms), max(1, int(limit))), None, write=True) or 0)
+
+    async def purge_deletion_log(self, org_id: str) -> int:
+        """See the interface."""
+        org = current_org_id()
+        if org_id != org:
+            raise ValueError("purge_deletion_log removes the bound org's rows only")
+        return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.deletion_log_purge */ WITH d AS (DELETE FROM graph.deletion_log
+            WHERE org_id = $1 RETURNING 1) SELECT count(*) FROM d""", org), None, write=True) or 0)
 
     async def count_org_nodes(self, org_id: str) -> int:
         """See the interface: the nodes left in the bound org's partition. Nodes only, as on every backend; the stray edges are

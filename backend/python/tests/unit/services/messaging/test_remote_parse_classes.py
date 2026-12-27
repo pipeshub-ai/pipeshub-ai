@@ -143,7 +143,7 @@ def test_the_remote_place_is_the_parse_steps_only_place(remote: None) -> None:
         host = _host()
         ctx = cc.class_context(host, _large(1))
         admission = await cc.acquire_parsing_slot(host, ParseTier.HEAVY, 150 * MIB, timeout=1, **cc.class_kwargs(ctx))
-        fifo_free = rc.remote_parse_slots(4)._free
+        fifo_free = 4 - rc.remote_parse_slots(4).in_use
         gates = wiring.parse_engine_stats()["gates"]
         remote_running = sum(row["running"] for row in gates["remote_parse"].values())
         local_running = sum(row["running"] for row in gates.get("heavy_parse", {}).values())

@@ -65,7 +65,7 @@ interface Drawn {
 /** Every node and group decoration the model draws, by element id. */
 function drawnNodes(model: GraphModel, labels: EngineLabels): Map<string, Drawn> {
   const out = new Map<string, Drawn>();
-  const names = displayLabels(model.nodes);
+  const names = displayLabels(model.nodes, model.edges);
   for (const [id, n] of Object.entries(model.nodes)) {
     out.set(id, { cell: model.positions[id] ?? { c: 0, r: 0 }, data: { id, label: names[id], w: width(names[id], 12), wf: width(names[id], 14), kind: n.kind ?? '', file: n.file ?? '', line: n.line } });
   }

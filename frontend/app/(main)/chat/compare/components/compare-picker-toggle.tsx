@@ -11,14 +11,18 @@ import { MAX_COMPARE_MODELS } from '../types';
 
 /**
  * Compare is offered in the plain assistant, in any mode: flag on,
- * at least two configured models, not in a saved agent's chat, and not in a
- * chat others read.
+ * at least two configured models, not in a saved agent's chat, not in a
+ * chat others read, and not in a temporary one.
  */
 export function useCompareAvailable(ctxKey: string): boolean {
   const flagOn = useFeatureFlagsStore(selectChatCompareEnabled);
   const modelCount = useChatStore((s) => s.settings.availableModels[ASSISTANT_CTX]?.models.length ?? 0);
   const openToOthers = useChatStore((s) => chatOpenToOthers(s.activeSlotId ? s.slots[s.activeSlotId] : undefined));
-  return flagOn && ctxKey === ASSISTANT_CTX && modelCount >= MAX_COMPARE_MODELS && !openToOthers;
+  const temporary = useChatStore((s) => {
+    const slot = s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
+    return Boolean(slot?.isTemporaryChat || slot?.openedTemporaryChat);
+  });
+  return flagOn && ctxKey === ASSISTANT_CTX && modelCount >= MAX_COMPARE_MODELS && !openToOthers && !temporary;
 }
 
 const toOverride = (m: AvailableLlmModel): ModelOverride => ({
@@ -55,10 +59,11 @@ export function CompareToggle({
       gap="1"
       data-testid="compare-toggle"
       style={{
-        padding: 'var(--space-3) var(--space-4)',
-        borderRadius: 'var(--radius-1)',
-        border: '1px solid var(--olive-3)',
-        backgroundColor: 'var(--olive-2)',
+        flexShrink: 0,
+        padding: 'var(--space-3)',
+        borderRadius: 'var(--radius-2)',
+        border: '1px solid var(--border-subtle)',
+        backgroundColor: 'var(--surface-raised)',
       }}
     >
       <Flex align="center" justify="between" gap="3">

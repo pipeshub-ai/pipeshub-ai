@@ -3,6 +3,7 @@ export const storageTypes = {
   S3: 's3',
   GCP: 'gcp',
   AZURE_BLOB: 'azureBlob',
+  GCS: 'gcs',
 };
 
 export const authTypes = {
@@ -49,6 +50,19 @@ export const AI_MODEL_TYPES = [
 ] as const;
 
 export type AIModelType = (typeof AI_MODEL_TYPES)[number];
+
+/**
+ * The types the AI service can health-check. Adding, batch-adding and updating
+ * a model save it only after its check passes, so those accept only these types.
+ */
+export const HEALTH_CHECKED_MODEL_TYPES = [
+  'llm',
+  'embedding',
+  'imageGeneration',
+  'tts',
+  'stt',
+  'decision',
+] as const satisfies readonly AIModelType[];
 
 export function isAIModelType(value: string): value is AIModelType {
   return (AI_MODEL_TYPES as readonly string[]).includes(value);
@@ -121,6 +135,11 @@ export interface PlatformFeatureFlagDef {
   requiresAgentHarness?: boolean;
   /** Labs marks it **Beta**: a feature still in beta, whether or not it is the agent harness's. */
   beta?: boolean;
+  /**
+   * Why the feature cannot be used when the documents live in PostgreSQL
+   * (`DOC_STORE=postgres`), as shown in Labs; the flag is then off and locked.
+   */
+  unavailableOnPostgres?: string;
 }
 
 export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
@@ -186,6 +205,8 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
       'Let users send one question to two configured models at once and choose the better answer. Disable to hide Compare models in chat and reject its requests.',
     defaultEnabled: false,
     beta: true,
+    unavailableOnPostgres:
+      'Not available yet when PipesHub stores its data in PostgreSQL.',
   },
   {
     key: 'ENABLE_PROMPT_LIBRARY',
@@ -201,7 +222,6 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     description:
       'Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them. Disable to hide Skills everywhere and stop agents from loading skill tools.',
     defaultEnabled: true,
-    beta: true,
   },
   {
     key: 'ENABLE_SOFT_DELETE',
@@ -248,6 +268,14 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     label: 'Exact Record Queries in the Knowledge Graph',
     description:
       'Let agents filter, count, total and group records exactly (for example by status, priority, dates, amount, person or organisation) with one tool that reads every record the user may open, instead of counting search results. Needs Knowledge Graph Entity Tools; not available when the knowledge graph is stored in PostgreSQL.',
+    defaultEnabled: false,
+    advanced: true,
+  },
+  {
+    key: 'ENABLE_SEARCH_RERANK',
+    label: 'Rerank Search Results',
+    description:
+      'Before search results reach a chat, an agent or a caller of the search API (which the MCP server uses), send the top passages (with the question) to the reranking service configured for this deployment (RERANKER_URL and RERANKER_MODEL) and use the order it returns. The passages leave PipesHub for that service. The number of results does not change, and if the service fails or is slow the usual order is kept. Where the deployment gives agent harness runs the earlier conversations of their person (HARNESS_MEMORY_PACKET), the recall_memories tool also sends the matching passages of those conversations, with the question. Does nothing when no reranking service is configured, and never applies in a Private AI mode.',
     defaultEnabled: false,
     advanced: true,
   },
@@ -314,6 +342,14 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     description:
       'Store, for each connector, who can see which of its records and how they sort, refreshed after every sync, and build the All Records page from that instead of working out access on every request. The page shows the same records either way. The page is built the usual way for a connector that is syncing or cannot use the cache (permissions set on whole groups, items in several places), and for a search, a filter other than source or connector, or sorting by size or type. Neo4j only. Disable to always build the page on each request.',
     defaultEnabled: false,
+  },
+  {
+    key: 'ENABLE_KNOWLEDGE_GRAPH_VIEW',
+    label: 'Knowledge Graph',
+    description:
+      'Show the Knowledge graph page: explore apps, records, topics, categories, departments, named entities and people as connected nodes, next to the code graph. Each person sees only what they already have permission to open, admins included. While off, neither graph is shown.',
+    defaultEnabled: false,
+    beta: true,
   },
 ];
 

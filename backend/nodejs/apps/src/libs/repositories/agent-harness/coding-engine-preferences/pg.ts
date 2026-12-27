@@ -4,7 +4,11 @@ import type {
   StoredCodingEngines,
 } from '../../../../modules/agent-harness/ports/coding-engines';
 import type { SessionRepository } from '../../../../modules/agent-harness/domain/repository';
-import type { PersonalMemoryChoice } from '../../../../modules/agent-harness/ports/memory-store';
+import type {
+  AgentMemoryOptIn,
+  PersonalAgentMemoryOptIns,
+  PersonalMemoryChoice,
+} from '../../../../modules/agent-harness/ports/memory-store';
 import { getConversationRepository } from '../../conversation';
 import { getOrgRepository } from '../../org';
 import { getUserRepository } from '../../user';
@@ -24,6 +28,8 @@ type Choices = Partial<{
   codingEnginePin: string;
   repository: SessionRepository;
   harnessMemoryOff: boolean;
+  /** As the user document holds it on MongoDB, so a copy between the stores carries it unchanged. */
+  harnessMemoryAgents: Array<AgentMemoryOptIn & { agentKey: string }>;
 }>;
 
 const stringOrNull = (value: unknown): string | null =>
@@ -37,8 +43,87 @@ const stringOrNull = (value: unknown): string | null =>
  * their own memory switch, so their erasure removes it with their engine choice.
  */
 export class PgCodingEnginePreferences
-  implements CodingEnginePreferences, PersonalMemoryChoice
+  implements
+    CodingEnginePreferences,
+    PersonalMemoryChoice,
+    PersonalAgentMemoryOptIns
 {
+  async agentMemoryOptIn(
+    orgId: string,
+    userId: string,
+    agentKey: string,
+  ): Promise<AgentMemoryOptIn | null> {
+    const [user, mine] = await Promise.all([
+      inBoundOrgUnit(orgId, () => getUserRepository().getLive(orgId, userId)),
+      this.choices(orgId, userSubject(userId)),
+    ]);
+    const found = mine.harnessMemoryAgents?.find(
+      (entry) => entry.agentKey === agentKey,
+    );
+    return user === null || found === undefined
+      ? null
+      : {
+          definitionVersion: found.definitionVersion,
+          grantedAt: found.grantedAt,
+        };
+  }
+
+  /** Each entry is rewritten from the row it updates, so two writes for different agents never lose each other. */
+  async writeAgentMemoryOptIn(
+    orgId: string,
+    userId: string,
+    agentKey: string,
+    optIn: AgentMemoryOptIn | null,
+  ): Promise<void> {
+    if (
+      (await inBoundOrgUnit(orgId, () =>
+        getUserRepository().getLive(orgId, userId),
+      )) === null
+    )
+      throw new HarnessNotFoundError('User not found');
+    const subject = userSubject(userId);
+    const entry =
+      optIn === null
+        ? null
+        : docParam({
+            agentKey,
+            definitionVersion: optIn.definitionVersion,
+            grantedAt: optIn.grantedAt,
+          });
+    await orgOrJobsUnit(
+      undefined,
+      orgId,
+      REASON,
+      { write: true },
+      async (k) => {
+        if (entry !== null) {
+          await k.query(
+            `/* pipeshub:harness.personal_choices_agent_memory_row */ INSERT INTO harness.personal_choices
+             (org_id, subject, doc, region) VALUES ($1, $2, '{}'::jsonb, $3)
+           ON CONFLICT (org_id, subject) DO NOTHING`,
+            [orgId, subject, rowRegion()],
+          );
+        }
+        // Computed from the row being updated, so a concurrent write for another agent is re-read, never lost. Every
+        // entry but this agent's, then this agent's when set; an empty list is no field, as on MongoDB.
+        await k.query(
+          `/* pipeshub:harness.personal_choices_agent_memory */ UPDATE harness.personal_choices AS c
+            SET doc = (
+              SELECT CASE WHEN t.list = '[]'::jsonb THEN c.doc - 'harnessMemoryAgents'
+                          ELSE c.doc || jsonb_build_object('harnessMemoryAgents', t.list) END
+                FROM (SELECT COALESCE(
+                               (SELECT jsonb_agg(e)
+                                  FROM jsonb_array_elements(COALESCE(c.doc->'harnessMemoryAgents', '[]'::jsonb)) e
+                                 WHERE e->>'agentKey' IS DISTINCT FROM $3::text),
+                               '[]'::jsonb)
+                             || CASE WHEN $4::jsonb IS NULL THEN '[]'::jsonb ELSE jsonb_build_array($4::jsonb) END AS list) t)
+          WHERE c.org_id = $1 AND c.subject = $2`,
+          [orgId, subject, agentKey, entry],
+        );
+      },
+    );
+  }
+
   async memoryOff(orgId: string, userId: string): Promise<boolean> {
     const [user, mine] = await Promise.all([
       inBoundOrgUnit(orgId, () => getUserRepository().getLive(orgId, userId)),

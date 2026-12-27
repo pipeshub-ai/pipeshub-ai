@@ -1,4 +1,8 @@
-"""Command line: run | compare | doctor | sources."""
+"""Command line: run | compare | doctor | sources | soak.
+
+Imports of the load-test machinery (client, runner, scenario, sources) are
+lazy, so `lt soak ...` runs with the standard library alone.
+"""
 
 from __future__ import annotations
 
@@ -7,12 +11,6 @@ import os
 import sys
 from pathlib import Path
 
-from . import compare as compare_mod
-from . import report as report_mod
-from . import sources as sources_mod
-from .client import Client
-from .runner import RunError, Runner
-from .scenario import Scenario, ScenarioError
 from .target import Target
 
 HERE = Path(__file__).resolve().parent.parent
@@ -47,6 +45,12 @@ def _resolve_scenario(value: str) -> Path:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    from . import report as report_mod
+    from . import sources as sources_mod
+    from .client import Client
+    from .runner import RunError, Runner
+    from .scenario import Scenario
+
     scenario = Scenario.load(_resolve_scenario(args.scenario))
     for override in ("units", "scale", "repeat", "warmup", "seed"):
         value = getattr(args, override, None)
@@ -88,6 +92,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
+    from . import compare as compare_mod
+
     baseline, candidate = Path(args.baseline), Path(args.candidate)
     out = Path(args.out) if args.out else candidate / "compare.html"
     path = compare_mod.write(baseline, candidate, out)
@@ -98,6 +104,9 @@ def cmd_compare(args: argparse.Namespace) -> int:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
+    from . import sources as sources_mod
+    from .client import Client
+
     base_url = args.base_url or os.getenv("PIPESHUB_BASE_URL") or "http://localhost:3000"
     target = Target(base_url=base_url, container=args.container)
     problems = target.preflight()
@@ -133,6 +142,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 def cmd_rereport(args: argparse.Namespace) -> int:
     """Rebuild report.html from result.json + on-disk containers.jsonl."""
     import json
+
+    from . import report as report_mod
 
     runs_root = Path(args.runs)
     targets = [Path(p) for p in args.run] if args.run else sorted(runs_root.glob("*"))
@@ -188,6 +199,8 @@ def cmd_ledger(args: argparse.Namespace) -> int:
 
 
 def cmd_sources(_: argparse.Namespace) -> int:
+    from . import sources as sources_mod
+
     for name, cls in sorted(sources_mod.registry.sources.items()):
         flag = "deterministic" if cls.deterministic else "NOT comparable between runs"
         compose = f"compose/{cls.compose_file}" if cls.compose_file else "no backing service"
@@ -195,11 +208,88 @@ def cmd_sources(_: argparse.Namespace) -> int:
     return 0
 
 
+def _seconds(text: str) -> float:
+    """`90`, `90s`, `45m`, `6h`."""
+    units = {"s": 1, "m": 60, "h": 3600}
+    text = text.strip().lower()
+    return float(text[:-1]) * units[text[-1]] if text and text[-1] in units else float(text)
+
+
+def cmd_soak_run(args: argparse.Namespace) -> int:
+    import signal
+    import threading
+
+    from . import soak, soak_report
+
+    thresholds = soak_report.load_thresholds(args.thresholds and Path(args.thresholds))
+    plan = soak.SoakPlan(
+        duration_s=_seconds(args.duration),
+        interval_s=_seconds(args.interval),
+        segment_s=_seconds(args.segment),
+        label_filter=args.filter or (f"label=com.docker.compose.project={args.project}" if args.project else None),
+        classified=tuple(c for c in (args.classified or "").split(",") if c),
+        max_output_mb=args.max_output_mb,
+        coarsen=args.coarsen,
+        attach_window_s=thresholds["logs"]["attach_window_s"],
+    )
+    stop = threading.Event()
+
+    def _stop(signum, _frame) -> None:
+        stop.set()
+
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _stop)
+    out = Path(args.out)
+    target = Target(base_url="", container="", docker=args.docker)
+    try:
+        summary = soak.run_soak(
+            target, soak.RealClock(), out, plan, stop, Path(args.stop_file) if args.stop_file else None
+        )
+    except soak.SoakRefused as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    verdict = soak_report.write(out, thresholds)
+    print(f"stopped: {summary['reason']}  segments: {summary['segments']}  bytes: {summary['bytes']}")
+    print(f"verdict: {verdict.verdict}")
+    print(f"report:  {out / 'report.html'}")
+    return {"pass": 0, "fail": 1, "inconclusive": 3}[verdict.verdict]
+
+
+def cmd_soak_mark(args: argparse.Namespace) -> int:
+    from . import soak
+
+    row = soak.mark(
+        Path(args.out),
+        args.kind,
+        args.label,
+        expect=soak.parse_expect(args.expect),
+        until_s=args.until and _seconds(args.until),
+        warmup_s=args.warmup and _seconds(args.warmup),
+    )
+    print(f"marked {row['kind']} {row['label']}")
+    return 0
+
+
+def cmd_soak_report(args: argparse.Namespace) -> int:
+    from . import soak_report
+
+    verdict = soak_report.write(Path(args.out), soak_report.load_thresholds(args.thresholds and Path(args.thresholds)))
+    for check in verdict.checks:
+        print(f"{check.status:<12} {check.name}: {check.detail}")
+    print(f"verdict: {verdict.verdict}")
+    print(f"report:  {Path(args.out) / 'report.html'}")
+    return {"pass": 0, "fail": 1, "inconclusive": 3}[verdict.verdict]
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="lt", description=__doc__)
     parser.add_argument("--base-url", help="Pipeshub base URL (default $PIPESHUB_BASE_URL or localhost:3000)")
-    parser.add_argument("--container", default=os.getenv("LT_CONTAINER", "pipeshub-ai"),
-                        help="name of the container running the services")
+    parser.add_argument(
+        "--container",
+        default=os.getenv("LT_CONTAINER", "pipeshub-ai"),
+        help="name of the container running the services",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="execute a scenario and write a report")
@@ -216,7 +306,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--chaos",
         action="store_true",
         help="fire every sync trigger twice ~200ms apart to force overlapping "
-             "syncs; record counts must still come out identical",
+        "syncs; record counts must still come out identical",
     )
     run.set_defaults(func=cmd_run)
 
@@ -230,9 +320,7 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--source", help="also preflight this load source")
     doc.set_defaults(func=cmd_doctor)
 
-    boot = sub.add_parser(
-        "bootstrap", help="create the org + OAuth client on a fresh stack and write .env"
-    )
+    boot = sub.add_parser("bootstrap", help="create the org + OAuth client on a fresh stack and write .env")
     boot.add_argument("--email", help=f"admin email (default {bootstrap_default('email')})")
     boot.add_argument("--password", help="admin password (must satisfy the backend policy)")
     boot.add_argument("--org-name", help="registered org name")
@@ -252,12 +340,45 @@ def build_parser() -> argparse.ArgumentParser:
 
     src = sub.add_parser("sources", help="list available load sources")
     src.set_defaults(func=cmd_sources)
+
+    soak_p = sub.add_parser("soak", help="measure a running stack for hours, then give a verdict")
+    soak_sub = soak_p.add_subparsers(dest="soak_command", required=True)
+    sr = soak_sub.add_parser("run", help="collect samples, logs and container state")
+    sr.add_argument("--out", required=True, help="run directory (created)")
+    sr.add_argument("--duration", default="1h", help="e.g. 90s, 45m, 6h")
+    sr.add_argument("--interval", default="5s")
+    sr.add_argument("--segment", default="10m", help="agent segment length: bounds what a killed host leaves behind")
+    sr.add_argument("--project", help="compose project name selecting the containers")
+    sr.add_argument("--filter", help="a `docker ps --filter` value instead of --project")
+    sr.add_argument("--classified", help="comma-separated containers whose logs are classified (the app image)")
+    sr.add_argument("--max-output-mb", type=float, default=500.0)
+    sr.add_argument(
+        "--coarsen", action="store_true", help="raise the interval for this run if the plan is over the output cap"
+    )
+    sr.add_argument("--stop-file", help="the run ends when this file appears")
+    sr.add_argument("--thresholds", help="JSON merged over soak_thresholds.json")
+    sr.add_argument("--docker", default="docker", help="docker binary")
+    sr.set_defaults(func=cmd_soak_run)
+    sm = soak_sub.add_parser("mark", help="declare a phase (idle, load, fault) and the faults it expects")
+    sm.add_argument("kind", choices=["idle", "load", "fault"])
+    sm.add_argument("label")
+    sm.add_argument("--out", required=True)
+    sm.add_argument("--expect", action="append", default=[], help="restart:<service>:<n> or oom:<container>:<n>")
+    sm.add_argument("--until", help="the expectations end this long after the mark (default: next mark)")
+    sm.add_argument("--warmup", help="leak warm-up for this phase, e.g. 2m (default from the thresholds)")
+    sm.set_defaults(func=cmd_soak_mark)
+    sp = soak_sub.add_parser("report", help="rebuild verdict.json and report.html from a run directory")
+    sp.add_argument("--out", required=True)
+    sp.add_argument("--thresholds")
+    sp.set_defaults(func=cmd_soak_report)
     return parser
 
 
 def bootstrap_default(key: str) -> str:
-    from .bootstrap import DEFAULTS
-
+    try:
+        from .bootstrap import DEFAULTS
+    except ImportError:  # `lt soak` must build its parser with the standard library alone
+        return "see bootstrap.py"
     return DEFAULTS[key]
 
 
@@ -266,7 +387,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (ScenarioError, KeyError, FileNotFoundError) as exc:
+    except (KeyError, FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:

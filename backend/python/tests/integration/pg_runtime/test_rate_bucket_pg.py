@@ -8,6 +8,7 @@ migration tooling, ``RATE_BUCKET_PG_RAW_URL`` (a throwaway server) runs the same
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 import uuid
@@ -147,20 +148,26 @@ class _Fixed:
 
 
 async def test_the_advisory_lock_serialises_concurrent_updates(make_state, key) -> None:
-    """8 concurrent DEBITs lose no update: the TAT advanced by exactly the sum of the charges."""
+    """8 concurrent DEBITs lose no update. Each DEBIT, under the key's lock, reads the database clock and sets
+    TAT = max(TAT, now) + unit, so the batch ends at max(TAT before, clock before) + 8 units, plus at most the batch's own
+    duration if the clock overtook the TAT inside it. The setup's duration does not matter; a lost update is a unit short
+    whenever the batch takes less than a unit (117 ms)."""
     engines = [rb.PgEngine(await make_state()) for _ in range(4)]
     unit = 60e6 / (600 * 0.85)
     args = rb._args("DEBIT", LIMITS_RPM, member="p", cost_r=1)
     await engines[0].call(key, args)
     state = await make_state()
 
-    async def tat() -> float:
+    async def tat_and_clock() -> tuple[float, int]:
         async with state.locked("emb:" + key.pk) as tx:
-            return float(__import__("json").loads(await tx.get(f"emb:{key.pk}:s"))["tr"])
+            return float(json.loads(await tx.get(f"emb:{key.pk}:s"))["tr"]), await tx.now_us()
 
-    before = await tat()
+    before, start = await tat_and_clock()
     await asyncio.gather(*(engines[i % 4].call(key, args) for i in range(8)))
-    assert await tat() - before == pytest.approx(8 * unit, abs=50_000)
+    after, end = await tat_and_clock()
+    rounding = 8 * 0.5  # the TAT is stored as whole microseconds after each DEBIT
+    excess = after - (max(before, start) + 8 * unit)
+    assert -rounding <= excess <= end - start + rounding, (excess, end - start)
 
 
 async def test_rows_expire_and_members_are_listed(make_state, key) -> None:

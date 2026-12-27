@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from pydantic import AliasChoices, BaseModel, Field, ValidationError, model_validator
 
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 from app.utils.url_fetcher import IPAddress, vetted_addresses
 
 logger = logging.getLogger(__name__)
@@ -139,7 +140,7 @@ class PostgreSQLClient:
         if pool_acquire_timeout <= 0:
             raise ValueError("pool_acquire_timeout must be > 0")
 
-        logger.debug(f"🔧 [PostgreSQLClient] Initializing with host={host}, port={port}, database={database}, user={user}")
+        logger.debug(f"[PostgreSQLClient] Initializing with host={host}, port={port}, database={database}, user={user}")
 
         self.host = host
         self.port = port
@@ -155,22 +156,22 @@ class PostgreSQLClient:
         self._pool: asyncpg.Pool | None = None
         self._connect_lock = asyncio.Lock() # Serialize pool creation so concurrent connect() calls create only one pool.
 
-        logger.info(f"🔧 [PostgreSQLClient] Initialized successfully for {user}@{host}:{port}/{database}")
+        logger.info(f"[PostgreSQLClient] Initialized successfully for {user}@{host}:{port}/{database}")
 
     async def connect(self) -> PostgreSQLClient:
         """Initialize the asyncpg connection pool."""
         if self._pool is not None and not self._pool.is_closing():
-            logger.debug("🔧 [PostgreSQLClient] Pool already initialized")
+            logger.debug("[PostgreSQLClient] Pool already initialized")
             return self
 
         async with self._connect_lock:
             if self._pool is not None and not self._pool.is_closing():
-                logger.debug("🔧 [PostgreSQLClient] Pool already initialized")
+                logger.debug("[PostgreSQLClient] Pool already initialized")
                 return self
 
             try:
                 logger.debug(
-                    f"🔧 [PostgreSQLClient] Initializing pool to "
+                    f"[PostgreSQLClient] Initializing pool to "
                     f"{self.host}:{self.port}/{self.database} "
                     f"(min={self.min_pool_size}, max={self.max_pool_size})"
                 )
@@ -195,11 +196,11 @@ class PostgreSQLClient:
                     connect=partial(connect_to_checked_address, public_only=self.public_only),
                 )
 
-                logger.info("🔧 [PostgreSQLClient] PostgreSQL connection pool ready")
+                logger.info("[PostgreSQLClient] PostgreSQL connection pool ready")
                 return self
 
             except Exception as e:
-                logger.error(f"🔧 [PostgreSQLClient] Pool initialization failed: {e}")
+                logger.error(f"[PostgreSQLClient] Pool initialization failed: {error_text(e)}")
                 raise ConnectionError(f"Failed to connect to PostgreSQL: {e}") from e
 
     async def close(self) -> None:
@@ -211,9 +212,9 @@ class PostgreSQLClient:
         self._pool = None
         try:
             await pool.close()
-            logger.info("🔧 [PostgreSQLClient] Connection pool closed")
+            logger.info("[PostgreSQLClient] Connection pool closed")
         except Exception as e:
-            logger.warning(f"🔧 [PostgreSQLClient] Failed to close pool gracefully: {e}")
+            logger.warning(f"[PostgreSQLClient] Failed to close pool gracefully: {error_text(e)}")
             pool.terminate()
 
     def is_connected(self) -> bool:
@@ -280,7 +281,7 @@ class PostgreSQLClient:
             # UndefinedTableError, the acquire timeout above) is what the
             # streaming path maps to a status, and a RuntimeError wrapper
             # destroys it.
-            logger.error(f"🔧 [PostgreSQLClient] Query execution failed: {e}")
+            logger.error(f"[PostgreSQLClient] Query execution failed: {error_text(e)}")
             raise
 
     async def execute_query_raw(
@@ -325,7 +326,7 @@ class PostgreSQLClient:
                     raw_rows = [tuple(row) for row in rows]
                     return (columns, raw_rows)
         except Exception as e:
-            logger.error(f"🔧 [PostgreSQLClient.execute_query_raw] Query execution failed: {e}")
+            logger.error(f"[PostgreSQLClient.execute_query_raw] Query execution failed: {error_text(e)}")
             raise
 
     async def execute_read_only_query(
@@ -600,7 +601,7 @@ class PostgreSQLClientBuilder(IClient):
         """
         try:
             logger.debug(
-                f"🔧 [PostgreSQLClientBuilder] build_from_services called with "
+                f"[PostgreSQLClientBuilder] build_from_services called with "
                 f"connector_instance_id: {connector_instance_id}"
             )
             
@@ -611,7 +612,7 @@ class PostgreSQLClientBuilder(IClient):
             
             config = PostgreSQLConnectorConfig.model_validate(config_dict)
             logger.debug(
-                f"🔧 [PostgreSQLClientBuilder] Validated config - "
+                f"[PostgreSQLClientBuilder] Validated config - "
                 f"host: '{config.auth.host}', port: {config.auth.port}, "
                 f"database: '{config.auth.database}'"
             )
@@ -628,16 +629,16 @@ class PostgreSQLClientBuilder(IClient):
             )
             
             logger.info(
-                f"🔧 [PostgreSQLClientBuilder] Successfully built client for "
+                f"[PostgreSQLClientBuilder] Successfully built client for "
                 f"{config.auth.user}@{config.auth.host}:{config.auth.port}/{config.auth.database}"
             )
             return cls(client=client)
             
         except ValidationError as e:
-            logger.error(f"Invalid PostgreSQL connector configuration: {e}")
+            logger.error(f"Invalid PostgreSQL connector configuration: {error_text(e)}")
             raise ValueError("Invalid PostgreSQL connector configuration") from e
         except Exception as e:
-            logger.error(f"Failed to build PostgreSQL client from services: {str(e)}")
+            logger.error(f"Failed to build PostgreSQL client from services: {error_text(e)}")
             raise
     
     @staticmethod
@@ -675,7 +676,7 @@ class PostgreSQLClientBuilder(IClient):
                 )
             return config
         except Exception as e:
-            logger.error(f"Failed to get PostgreSQL connector config: {e}")
+            logger.error(f"Failed to get PostgreSQL connector config: {error_text(e)}")
             instance_msg = f" for instance {connector_instance_id}" if connector_instance_id else ""
             raise ValueError(
                 f"Failed to get PostgreSQL connector configuration{instance_msg}"

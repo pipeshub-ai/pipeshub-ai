@@ -210,4 +210,15 @@ describe('ERR-UX: the live stream', () => {
       message: 'File storage is not responding; the task will carry on once it is back…',
     });
   });
+
+  it('waiting_capability says a connected app or tool is awaited, not that the run waits to start', async () => {
+    await i18n.changeLanguage('en-US');
+    const { spies, callbacks: cb } = callbacks();
+    const handle = createAGUIEventHandler(cb);
+    handle(frame('STATE_SNAPSHOT', { snapshot: { status: 'waiting_capability', retry_at: '2026-10-10T12:00:30.000Z' } }));
+    expect(spies.onStatus).toHaveBeenLastCalledWith({
+      status: 'waiting_capability',
+      message: 'Waiting for a connected app or tool this agent uses to become available…',
+    });
+  });
 });

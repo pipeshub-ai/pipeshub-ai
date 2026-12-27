@@ -11,6 +11,7 @@ import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { i18n } from '@/lib/i18n';
 import { ApprovalCard } from '../approval-card';
+import { goesTo } from '../../../interaction-wording';
 import type { ApprovalReason, PendingApproval } from '../../../types';
 
 const h = React.createElement;
@@ -170,6 +171,22 @@ describe('the harness approval card, in the legacy card’s look', () => {
   it('LOOK-7: the web read and the upload hold name their place in their own words, not "Goes to"', () => {
     renderCard({ approval: jira({ toolName: 'web_search', displayName: undefined, reason: { ...flow, destination: 'example.com' } }) });
     expect(screen.queryByTestId('approval-goes-to')).toBeNull();
+  });
+
+  it('LOOK-9: PipesHub’s own schedule and memory cards say no "Goes to": the destination the server names is their title', () => {
+    renderCard({
+      approval: jira({ toolName: 'schedule_delete', displayName: undefined, args: '{"id":"s1"}', reason: { ...flow, destination: 'Delete a schedule' } }),
+    });
+    expect(screen.getByTestId('approval-header')).toBeTruthy();
+    expect(screen.queryByTestId('approval-goes-to')).toBeNull();
+    for (const [toolName, destination] of [
+      ['schedule_create', 'Set up a schedule'],
+      ['pipeshub@schedules/update', 'Change a schedule'],
+      ['pipeshub@memory/forget_memory', 'Forget a memory'],
+    ] as const) {
+      expect(goesTo({ toolName, reason: { ...flow, destination } }), toolName).toBeUndefined();
+    }
+    expect(goesTo({ toolName: 'jira__create_issue', reason: flow })).toBe('PST');
   });
 });
 

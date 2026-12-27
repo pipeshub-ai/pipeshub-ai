@@ -70,13 +70,13 @@ File and folder names are kebab-case (`kb-data-table.tsx`), hooks are `use-*.ts`
 ## i18n
 
 - Every user-facing string goes through `useTranslation()` and a key in `lib/i18n/locales/en-US.json`. Code outside React (`lib/api`, `lib/utils`) calls `i18n.t` from `@/lib/i18n` when it builds the text, never in a module-level constant (that freezes the language it loaded in), and never passes the server's own words to `t`. A table of such lines uses getters (`STREAM_ERROR_MESSAGES` in `lib/api/stream-errors.ts`), and code never compares display text to tell errors apart: it reads a status or a field such as `StreamError.kind`.
-- There are 10 locales: `en-US` (source), `en-IN`, `de-DE`, `es-ES`, `hi-IN`, `ko-KR`, `zh-CN`, `zh-TW`, `zh-SG`, `cs-CZ`. `lib/i18n/locale-policy.json` gates all of them on parity with `en-US`, so a new key must be added to every locale file. A plural key gets each locale's own categories (`Intl.PluralRules`), not a copy of the `en-US` ones: `es-ES` also needs `_many`, `cs-CZ` `_few` and `_many`, Chinese and Korean only `_other`. Run `npm run i18n:check` and `npm run i18n:keys` after editing strings.
+- There are 11 locales: `en-US` (source), `en-IN`, `de-DE`, `es-ES`, `hi-IN`, `ko-KR`, `zh-CN`, `zh-TW`, `zh-SG`, `cs-CZ`, `it-IT`. `lib/i18n/locale-policy.json` gates all of them on parity with `en-US`, so a new key must be added to every locale file. A plural key gets each locale's own categories (`Intl.PluralRules`), not a copy of the `en-US` ones: `es-ES` and `it-IT` also need `_many`, `cs-CZ` `_few` and `_many`, Chinese and Korean only `_other`. Run `npm run i18n:check` and `npm run i18n:keys` after editing strings.
 - Adding a language: follow `docs/i18n-guide.md` (locale file, `lib/i18n/supported-languages.ts`, `lib/i18n/locales/index.ts`).
 
 ## State
 
 - Zustand. Page stores live in the page's `store.ts`; global stores in `lib/store/`. Most stores use the `immer` and `devtools` middleware; follow the store next to yours.
-- `lib/store/auth-store.ts` holds the access token in memory and is read by the API client; the refresh token is an HttpOnly cookie (desktop: the OS keychain), never in web storage (ADR-WEB-02, enforced by `lib/__tests__/no-token-in-web-storage.test.ts`). Use stores instead of prop drilling across more than a couple of levels.
+- `lib/store/auth-store.ts` holds the access token in memory and is read by the API client; the refresh token is an HttpOnly cookie (desktop: the OS keychain), never in web storage (ADR-WEB-02, enforced by `lib/__tests__/no-token-in-web-storage.test.ts`). At page load `restoreSession` keeps asking while the server gives no verdict on the session (429, 408, 5xx, offline): `isHydrated` stays false and `sessionCheck` is set, so a guard shows `LoadingScreen` and never `/login`; only a refusal ends the session (a 401, or a 400, 403 or 404 with this server's error code). `lib/api/refresh-cycle.ts` decides when to ask again: always once more within the 60 s the server takes a replaced refresh token. Use stores instead of prop drilling across more than a couple of levels.
 
 ## API and data fetching
 

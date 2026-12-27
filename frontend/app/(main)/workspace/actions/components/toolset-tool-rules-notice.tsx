@@ -28,7 +28,7 @@ export function ToolsetToolRulesNotice({ open, onOpenChange, instanceName, conta
           <Text size="2" style={{ color: 'var(--gray-11)' }}>
             {t('workspace.actions.toolRules.defaults')}
           </Text>
-          <EnterpriseFeatureNotice
+          <EnterpriseFeatureNotice availableIn="enterprise"
             title={t('workspace.actions.toolRules.enterpriseTitle')}
             description={t('workspace.actions.toolRules.enterpriseDescription')}
           />

@@ -24,6 +24,7 @@ from app.exceptions.indexing_exceptions import (
 )
 from app.exceptions.storage_exceptions import StorageRequestRejectedError
 from app.utils import user_errors as ue
+from app.utils.api_call import ApiCallError
 from app.utils.llm import LLMNotConfiguredError
 
 _REQUEST = httpx.Request("POST", "https://api.example.com/v1/embeddings")
@@ -468,6 +469,35 @@ class TestSyncedItems:
         assert "from Jira" in synced
         assert not _JARGON.search(synced), synced
 
+    @pytest.mark.parametrize(
+        ("record_type", "connector", "what", "step"),
+        [
+            (RecordTypes.CODE_FILE.value, Connectors.GITLAB.value, "file", "Reindex the whole repository from the knowledge hub later"),
+            (RecordTypes.TICKET.value, Connectors.GITLAB.value, "ticket", "Reindex the whole repository from the knowledge hub later"),
+            (RecordTypes.FILE.value, "DRIVE", "file", "Try Reindex later"),
+            ("SOMETHING_NEW", None, "item", "Try Reindex later"),
+        ],
+    )
+    def test_a_source_that_was_down_is_named(self, record_type: str, connector: str | None, what: str, step: str) -> None:
+        error = _wrapped(Exception("x"), ApiCallError("status 502", status_code=502, source_outage=True))
+        reason = ue.to_user_reason(error, record=_synced(record_type, connector), source="Acme")
+        assert reason.startswith(f"PipesHub couldn't get this {what} from Acme, which could not be reached")
+        assert f"{step}; if it keeps failing" in reason
+        assert not _JARGON.search(reason), reason
+
+    @pytest.mark.parametrize(
+        ("indexed_before", "effect"),
+        [
+            (True, "so search still uses the copy indexed earlier."),
+            (False, "so it isn't searchable."),
+            (None, "so it isn't searchable."),
+        ],
+    )
+    def test_a_source_that_was_down_leaves_an_earlier_copy_searchable(self, indexed_before: bool | None, effect: str) -> None:
+        record = {**_synced(RecordTypes.FILE.value, "DRIVE"), "hasIndexedCopy": indexed_before}
+        error = ApiCallError("status 502", status_code=502, source_outage=True)
+        assert effect in ue.to_user_reason(error, record=record, source="Acme")
+
     def test_an_unknown_source_still_reads_as_a_sentence(self) -> None:
         assert ue.for_synced_item(ue.UNREADABLE_FILE, RecordTypes.TICKET.value, None).startswith(
             "We couldn't read this ticket from the source:"
@@ -736,12 +766,43 @@ class TestRateLimitedSource:
 class TestStorageRefusal:
     """A record the storage service refuses is reported for what it is, not as a temporary problem."""
 
-    def test_a_record_refused_as_too_large_says_the_file_is_too_large(self) -> None:
+    def test_a_record_refused_as_too_large_names_the_limit_storage_gave(self) -> None:
         from app.exceptions.storage_exceptions import StorageRequestRejectedError
-        from app.utils.user_errors import FILE_TOO_LARGE, to_user_reason
+        from app.utils.user_errors import stored_content_too_large, to_user_reason
 
         error = StorageRequestRejectedError("refused (HTTP 400): larger than the 30 MB limit", 400, too_large=True)
-        assert to_user_reason(error) == FILE_TOO_LARGE
+        assert to_user_reason(error) == stored_content_too_large("30 MB")
+        assert "30 MB" in to_user_reason(error)
+
+    def test_the_limit_comes_from_the_storage_service_s_own_answer(self) -> None:
+        from app.exceptions.storage_exceptions import StorageRequestRejectedError
+        from app.utils.user_errors import to_user_reason
+
+        error = StorageRequestRejectedError(
+            "Failed to upload record: the storage service refused it (HTTP 413)", 413, too_large=True,
+            detail="The upload is larger than 46 MiB. Send fewer or smaller files.",
+        )
+        wrapped = RuntimeError("Failed to save record")
+        wrapped.__cause__ = error
+        assert "larger than the 46 MiB limit" in to_user_reason(wrapped)
+        synced = to_user_reason(
+            wrapped, record={"origin": "CONNECTOR", "recordType": "FILE", "connectorName": "DRIVE"}, source="Drive",
+        )
+        assert synced.startswith("This file from Drive is too large to index")
+        assert synced.endswith("PipesHub stores at most 46 MiB of indexed content for one item.")
+
+    def test_a_refusal_with_no_size_in_it_still_says_what_was_too_large(self) -> None:
+        from app.exceptions.storage_exceptions import StorageRequestRejectedError
+        from app.utils.user_errors import stored_content_too_large, to_user_reason
+
+        assert to_user_reason(StorageRequestRejectedError("refused (HTTP 413)", 413, too_large=True)) == (
+            stored_content_too_large(None)
+        )
+
+    def test_other_too_large_reasons_keep_their_words(self) -> None:
+        from app.utils.user_errors import FILE_TOO_LARGE, to_user_reason
+
+        assert to_user_reason(MemoryError()) == FILE_TOO_LARGE
 
     def test_another_refusal_is_a_plain_failure_not_a_temporary_one(self) -> None:
         from app.exceptions.storage_exceptions import StorageRequestRejectedError
@@ -844,3 +905,13 @@ class TestPasswordIsOnlyEverATypedVerdict:
     def test_the_same_words_in_a_plain_error_do_not(self) -> None:
         exc = _wrapped(DocumentProcessingError("Failed to process document"), ValueError("File has not been decrypted"))
         assert ue.to_user_reason(exc) != ue.PASSWORD_PROTECTED
+
+
+@pytest.mark.parametrize(
+    ("detail", "limit"),
+    [("The upload is larger than 46 MiB.", "46 MiB"), ("larger than 1,024 MiB", "1,024 MiB"),
+     ("larger than the 30 MB limit", "30 MB"), ("larger than 500 bytes", "500 bytes"), ("larger than 1.5 GB", "1.5 GB"),
+     ("larger than 2 KB", "2 KB"), ("no size here", None)],
+)
+def test_the_storage_limit_is_named_in_every_unit(detail: str, limit: str | None) -> None:
+    assert ue.storage_limit(detail) == limit

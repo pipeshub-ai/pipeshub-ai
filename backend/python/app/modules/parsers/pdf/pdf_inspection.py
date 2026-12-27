@@ -24,6 +24,7 @@ from pdfminer.utils import apply_matrix_pt
 
 from app.modules.parsers.encryption import open_pdfium_document
 from app.modules.parsers.pdf.ocr_handler import OCRStrategy
+from app.modules.parsers.pdf.pdfium_lock import PDFIUM_LOCK
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -109,27 +110,29 @@ def quick_facts(content: bytes | str, sample_pages: int = 8) -> PdfFacts:
         document.close()
 
 
-def text_layer_char_counts(content: bytes) -> list[int] | None:
+def text_layer_char_counts(content: bytes, *, warn: bool = True) -> list[int] | None:
     """pdfium's count of text-layer characters on each page; None when pdfium cannot read it."""
     try:
-        document = pypdfium2.PdfDocument(content)
-        try:
-            counts: list[int] = []
-            for page in document:
-                textpage = page.get_textpage()
-                try:
-                    counts.append(textpage.count_chars())
-                finally:
-                    textpage.close()
-                    page.close()
-            return counts
-        finally:
-            document.close()
+        with PDFIUM_LOCK:
+            document = pypdfium2.PdfDocument(content)
+            try:
+                counts: list[int] = []
+                for page in document:
+                    textpage = page.get_textpage()
+                    try:
+                        counts.append(textpage.count_chars())
+                    finally:
+                        textpage.close()
+                        page.close()
+                return counts
+            finally:
+                document.close()
     except Exception:
-        _logger.warning(
-            "Could not read the PDF's text layer with pdfium; checking every page with pdfplumber",
-            exc_info=True,
-        )
+        if warn:
+            _logger.warning(
+                "Could not read the PDF's text layer with pdfium; checking every page with pdfplumber",
+                exc_info=True,
+            )
         return None
 
 
@@ -412,17 +415,43 @@ def textless_pages(content: bytes, max_pages: int) -> TextlessScan:
     )
 
 
+def has_scanned_page(content: bytes) -> bool:
+    """True when a page of *content* is mostly a picture with little or no text layer: a scan between text pages.
+
+    Run in a parse worker. A blank page and a page of drawn lines are not scans. Only pages with little text are
+    opened, and the look stops at the first scan. A page or a file that cannot be read says nothing here.
+    """
+    counts = text_layer_char_counts(content, warn=False) or []
+    candidates = [index for index, chars in enumerate(counts) if chars < TEXTLESS_PAGE_MAX_CHARS]
+    if not candidates:
+        return False
+    with pdfplumber.open(io.BytesIO(content)) as pdf:
+        pages = pdf.pages
+        for index in candidates:
+            if index >= len(pages):
+                break
+            try:
+                if image_share(drawn_content(pages[index])) >= TEXTLESS_PAGE_IMAGE_SHARE:
+                    return True
+            except Exception:
+                _logger.warning("Could not inspect a page for a picture", exc_info=True)
+            finally:
+                pages[index].close()
+    return False
+
+
 def extract_pages(content: bytes, page_numbers: Sequence[int]) -> bytes:
     """A PDF holding only the 1-based *page_numbers* of *content*, in the order given."""
-    source = open_pdfium_document(content)
-    try:
-        target = pypdfium2.PdfDocument.new()
+    with PDFIUM_LOCK:
+        source = open_pdfium_document(content)
         try:
-            target.import_pages(source, [n - 1 for n in page_numbers])
-            out = io.BytesIO()
-            target.save(out)
-            return out.getvalue()
+            target = pypdfium2.PdfDocument.new()
+            try:
+                target.import_pages(source, [n - 1 for n in page_numbers])
+                out = io.BytesIO()
+                target.save(out)
+                return out.getvalue()
+            finally:
+                target.close()
         finally:
-            target.close()
-    finally:
-        source.close()
+            source.close()

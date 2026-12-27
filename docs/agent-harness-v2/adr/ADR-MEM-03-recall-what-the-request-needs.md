@@ -66,6 +66,19 @@ the pin's slice, in Node, over the memory store's own list (no new store, no ind
   fewer eligible memories is given exactly the same set as today, only ordered differently. The pin stays fixed for
   the run (journal replay and every attempt see the same text).
 
+**Given only when learned from no source** (2026-12-23). A run is given a memory only when the turn it was learned in
+is known to have read nothing; one with sources is found by `recall_memories` (D3). A given memory's sources count for
+the answer, so a standing preference learned beside a private file made every later answer, on any subject, readable
+only by who can open that file. Looked up, it counts for the answer that used it alone. The rule holds for a person's,
+a conversation's and an agent's memories, before the bounds above are filled, and again when the worker fetches the
+pin. A correction may name a memory with sources, though no pin holds it. As ADR-MEM-02's pass is not shown those
+either, an exact repeat of one takes its place at settlement (`replaces`); a reworded repeat is kept beside it.
+A label without sources is not taken at its word: when the journal of the conversation or of a child names anything
+read, the question brought a file or a record, or an earlier answer the turn was given used one, the memory says
+`unnamedReads` and is only looked up. A journal that cannot be read counts the same. A source picked as a filter only
+narrows a search, so it is none. Looked up, a memory that does not say `unnamedReads: false` leaves the list of what
+that answer read incomplete, so the answer is shown to the person who asked and to nobody else.
+
 ADR-MEM-02's pass benefits at no cost: its "known" list is the run's recalled set, so a candidate is checked against
 the memories most like the message, not the newest 20.
 
@@ -168,6 +181,19 @@ before that is not in the given notes.
   the store contract on all three. `deleteOwn` and a rejection bury; accepting on review lifts the tombstone;
   settlement turns an `accepted` into `proposed` for a buried match and logs `buried`. Erasure of the person, the
   conversation and the org takes the tombstones in the same unit.
+
+- **A correction that waits (the held state).** `replaces` retires a memory only while it is still current and
+  accepted, in the write that accepts the correction. When another correction replaced it first, or it was deleted or
+  sent back to review, the correction is held instead: `proposed`, `settleReason: target_changed`, naming in
+  `currentHead` the version it would replace now (null: none is left). Its card quotes that version, and an accept or
+  an edit must name it (`expectedCurrentMemoryId`) or answers `MEMORY_CHANGED`. A version sent back to review counts as
+  the memory it would itself replace; only when that is gone is it named, and accepting the correction then retires it
+  though it was never accepted. Counting it as none was rejected: the correction and that version could both be
+  accepted, two current versions of one fact. A reject deletes only what is still unaccepted, checked by the delete.
+  An edit lands only while the correction is still held naming the version its card showed, checked by the write; one
+  saved while that version is replaced answers the correction held again naming the current one. A lineage longer than
+  the lookup follows names the furthest version it read, never none: only a version that is gone is shown as deleted.
+  A correction that was itself replaced neither retires nor gives back the memory it replaced.
 
 ## Deviations
 

@@ -26,8 +26,8 @@ OUTSIDER = "outsider@corp.example"
 # The PipesHub account the suite's API client signs in as: a streamed record is read as this person, so every account
 # makes them a Zendesk admin (who reads every ticket and article).
 CLIENT_EMAIL = os.getenv("PIPESHUB_TEST_USER_EMAIL", "pipeshub-it@example.com")
-# Where the platform's OAuth callback is served: FRONTEND_PUBLIC_URL of the stack plus the connector callback path.
-REDIRECT_URI = "http://localhost:25200/connectors/oauth/callback/Zendesk"
+# Where the platform's OAuth callback is served: the address this suite opens the app on, plus the connector callback path.
+REDIRECT_URI = os.getenv("PIPESHUB_BASE_URL", "http://localhost:3000").rstrip("/") + "/connectors/oauth/callback/Zendesk"
 OAUTH = {"client_id": "pipeshub-client", "client_secret": "pipeshub-secret", "access_token": "zd-sim-access-1",
          "refresh_token": "zd-sim-refresh-1", "redirect_uri": REDIRECT_URI, "user": "admin", "scope": "read"}
 

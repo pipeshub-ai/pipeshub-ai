@@ -40,3 +40,15 @@ async def test_arango_list_keeps_active_users_only() -> None:
     assert "user.isActive == true" in users_block
     teams_block = query[query.index("LET teams"):query.index("FOR perm_data")]
     assert "isActive" not in teams_block, "teams have no active flag and must stay listed"
+
+
+@pytest.mark.asyncio
+async def test_arango_names_a_team_level_only_for_a_projects_files() -> None:
+    provider = ArangoHTTPProvider(MagicMock(), MagicMock())
+    provider.execute_query = AsyncMock(return_value=[])
+
+    await provider.list_kb_permissions("kb-1")
+
+    query = provider.execute_query.await_args.args[0]
+    assert ('teamRole: perm.type == "TEAM" AND kb_doc.isHidden != null AND kb_doc.isHidden != false ? perm.role : null'
+            in query)

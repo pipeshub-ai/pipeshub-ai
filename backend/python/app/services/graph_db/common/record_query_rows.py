@@ -11,7 +11,9 @@ from app.modules.retrieval.record_fields import (
     ORGANIZATION_EDGES,
     PERSON_EDGES,
 )
+from app.services.graph_db.common.record_visibility import is_searchable_record
 from app.services.graph_db.taxonomy import TAXONOMY_ENTITY_TYPES
+from app.utils.not_indexed import is_index_pending
 
 if TYPE_CHECKING:
     from app.modules.retrieval.record_query.pushdown import Pushdown
@@ -47,8 +49,8 @@ CLASSIFICATION_UNDECIDED: tuple[str, ...] = CLASSIFICATION_PENDING + CLASSIFICAT
 
 __all__ = [
     "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "pushed_list_property", "ORGANIZATION_EDGES", "PERSON_EDGES",
-    "WALK_EDGES_PER_NODE", "WALK_PARENTS_PER_RECORD", "WALK_RELATION", "CandidateKey", "RecordCandidates", "Seed", "WalkEdge",
-    "bounded_walk", "walk_levels", "with_walked_records", "classification_failed", "classification_pending", "classified_entities", "matches_nothing",
+    "WALK_EDGES_PER_NODE", "WALK_PARENTS_PER_RECORD", "CandidateKey", "RecordCandidates", "Seed", "WalkEdge",
+    "bounded_walk", "walk_levels", "with_walked_records", "classification_failed", "classification_pending", "classified_entities", "has_searchable_text", "matches_nothing", "never_has_text",
     "record_query_seed",
 ]
 
@@ -69,6 +71,18 @@ def classification_pending(row: dict[str, Any]) -> bool:
     return status is None or status in CLASSIFICATION_PENDING
 
 
+def has_searchable_text(row: dict[str, Any]) -> bool:
+    """Whether search can read the row's record now: indexed, or still holding an indexed copy."""
+    return is_searchable_record(row)
+
+
+def never_has_text(row: dict[str, Any]) -> bool:
+    """A record indexing will not make searchable without someone acting on it: failed, unsupported, empty, off, paused, skipped. A row
+    with no indexing status says nothing either way."""
+    status = row.get("indexingStatus")
+    return status is not None and not is_searchable_record(row) and not is_index_pending(status)
+
+
 def classification_failed(row: dict[str, Any]) -> bool:
     return row.get("extractionStatus") in CLASSIFICATION_FAILED
 
@@ -87,8 +101,9 @@ class CandidateKey(NamedTuple):
 
 class WalkEdge(NamedTuple):
     """A record a ``walk`` reached and one record directly above it in
-    the walk: its PARENT_CHILD parent, or the root it is a member of over a
-    link. A record with several parents in the walk has an edge for each."""
+    the walk: the record that contains it (its parent, or the record an
+    attachment hangs off), or the root it is a member of over a link. A record with several parents in the walk has an
+    edge for each, and so has a root that another root may reach."""
 
     id: str
     parent_id: str
@@ -109,11 +124,8 @@ class RecordCandidates:
     walk_capped: bool = False
 
 
-# The node relation a walk follows; attachments and every other relation stay
-# out, as do records of a type the walk does not enter.
-WALK_RELATION = "PARENT_CHILD"
-# Edges a walk reads per node it may keep: a diamond reaches one
-# record from several parents, and each edge counts against the bound.
+# Edges or visits a walk reads per node it may keep: a diamond reaches one
+# record from several parents, and each counts against the bound.
 WALK_EDGES_PER_NODE = 2
 # Parents a backend that reads a walked record's parents reads for each one.
 WALK_PARENTS_PER_RECORD = 20
@@ -134,8 +146,10 @@ def with_walked_records(pushed: Pushdown, edges: tuple[WalkEdge, ...]) -> Pushdo
 
 def bounded_walk(roots: list[str], edges: list[WalkEdge], cap: int) -> tuple[tuple[WalkEdge, ...], bool]:
     """``edges`` kept to the first ``cap`` records they reach, in walk order,
-    each once, and whether a record was dropped. An edge to a root, or from a
-    record that is neither a root nor kept, is dropped too."""
+    each once, and whether a record was dropped. An edge from a record that is
+    neither a root nor kept is dropped too. A root does not count against
+    ``cap``, and an edge to one is kept only when there is another root it may
+    be reached from: the only root is never within itself."""
     root_set = set(roots)
     kept: dict[str, None] = {}
     capped = False
@@ -147,7 +161,8 @@ def bounded_walk(roots: list[str], edges: list[WalkEdge], cap: int) -> tuple[tup
             continue
         kept[edge.id] = None
     known = root_set | kept.keys()
-    return tuple(dict.fromkeys(e for e in edges if e.id in kept and e.parent_id in known)), capped
+    reached = known if len(root_set) > 1 else kept.keys()
+    return tuple(dict.fromkeys(e for e in edges if e.id in reached and e.parent_id in known)), capped
 
 
 @dataclass(frozen=True)

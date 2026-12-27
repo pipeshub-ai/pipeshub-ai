@@ -7,6 +7,7 @@ import { SecretKeyRotation } from '../../../src/modules/agent-harness/applicatio
 import { ConfigStoreReencryptStep } from '../../../src/modules/agent-harness/application/secret-key-rotation-steps';
 import {
   cipherRing,
+  embeddingServerKey,
   hashedSecret,
   platformCipherKey,
   SecretKeyRingError,
@@ -88,6 +89,14 @@ describe('SEC-D-05: the platform cipher key is HKDF of the secret, and the SHA-2
     expect(platformCipherKey(STRONG)).to.equal(
       '3f9d988e2f25dc0fedd5e25858e5a67fbd3f6b2a3f77501607406e48fa940cec',
     );
+  });
+
+  it('the embedding server key is its own HKDF of the secret, and matches the Python twin', () => {
+    // The same vector as test_secret_key_strength.py::test_embedding_server_key_vector: the server checks what Node sends.
+    expect(embeddingServerKey(STRONG)).to.equal(
+      '5d825b28262544bebcdd96fb687c1b23e1ddc19b31ef330661784873d050a68c',
+    );
+    expect(embeddingServerKey(STRONG)).to.not.equal(platformCipherKey(STRONG));
   });
 
   it('writes under HKDF; SECRET_KEY_KDF=sha256 keeps the writer on the old key for a rolling upgrade', () => {

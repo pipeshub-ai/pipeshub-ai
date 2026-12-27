@@ -144,7 +144,7 @@ DELETE_CALLS = {"batch_delete_edges", "delete_edge", "delete_edges_from", "delet
 # Provider methods that remove edges or nodes people read through (a connector with its apps, a group, a role, a record
 # group, a team's or a knowledge base's members): every caller outside the providers is flagged like a direct edge delete.
 COMPOUND_DELETES = {"delete_connector_instance", "delete_user_group_by_id", "remove_user_access_to_connector",
-                    "remove_unlinked_user_access_to_connector", "remove_grants_on_records_owned_by",
+                    "remove_grants_on_records_owned_by",
                     "remove_kb_permission", "delete_team_member_edges", "delete_all_team_permissions", "delete_kb_hub_app",
                     "reap_stale_external_app_relations"}
 # `delete_nodes_and_edges` and `delete_node_if_match` (which also removes every edge of the node) are flagged when
@@ -159,7 +159,7 @@ AGENT = "agent and skill edges, not records: no viewer scope reads them"
 NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_sync_relation_edges": AGENT,
     "agents/agent_loop/skills/graph_store.py::remove_candidate": "a learning-loop candidate, which holds no edges",
-    "modules/agents/service/agent_service.py::update": "agent sharing edges, not records: no viewer scope reads them",
+    "modules/agents/service/agent_service.py::_update": "agent sharing edges, not records: no viewer scope reads them",
     "connectors/core/base/data_processor/data_source_entities_processor.py::_drop_shared_groups": SYNC,
     "connectors/core/sync/shares_outside_window.py::settle_shares_outside_window": SYNC,
     "connectors/core/registry/connector_registry.py::discard_connector_instance":
@@ -182,10 +182,16 @@ NO_BUMP = {
     "agents/knowledge_cleanup.py::_drop_one": AGENT,
     "agents/agent_loop/skills/graph_store.py::_erase_skill": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
-    "agents/agent_loop/skills/graph_store.py::transfer_skill_author": AGENT,
+    "agents/agent_loop/skills/graph_store.py::move_skills": AGENT,
+    "agents/agent_loop/skills/graph_store.py::move_edges": AGENT,
+    "services/principal_lifecycle/project_access.py::write": "the write of `end_project_file_access`, which bumps after the commit",
     "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
         "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
     ),
+    "services/principal_lifecycle/user_transfer.py::drop_membership": "a membership, of a removed person during the hand-over; `give_back_handover` bumps for them and for the heir",
+    "services/principal_lifecycle/user_handover.py::write": "the writes of `_give_back_team`, which bumps after the commit, and `give_back_item`",
+    "services/principal_lifecycle/user_handover.py::give_back_item": "its callers bump once the items are back, or when one failed: `give_back_handover`, and `give_to_project_owner` of the operator command",
+    "scripts/leftover_memberships.py::write": "an operator's removal of a leftover membership: `remove` bumps after the commit, and when it failed",
     # The harness's versioned agents (update_agent writes through the draft).
     "harness/knowledge/directory.py::_erase": (
         "publication edges of a container being deleted or an org being erased; no viewer scope reads publications "
@@ -198,7 +204,7 @@ NO_BUMP = {
     "connectors/core/base/data_store/graph_data_store.py::delete_user_group_by_id": STORE,
     "connectors/core/base/data_store/graph_data_store.py::reap_stale_external_app_relations": STORE,
     "connectors/core/base/data_store/graph_data_store.py::remove_user_access_to_connector": STORE,
-    "connectors/core/base/data_store/graph_data_store.py::remove_unlinked_user_access_to_connector": STORE,
+
     "connectors/core/base/data_store/graph_data_store.py::remove_grants_on_records_owned_by": STORE,
     "migrations/kb_apps_migration.py::_migrate_org":
         "one-off startup migration of legacy knowledge bases; a scope cached before it expires with its entry TTL",
@@ -291,14 +297,20 @@ NEW_RECORD = "owner edge of a record or artifact created in the same request: no
 HELPER = "helper: every route or method that calls it bumps (checked by the guard on its callers)"
 CREATE_NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_create_owner_permission_edge": AGENT,
-    "agents/agent_loop/skills/graph_store.py::transfer_skill_author": AGENT,
+    "agents/agent_loop/skills/graph_store.py::move_skills": AGENT,
+    "agents/agent_loop/skills/graph_store.py::move_edges": AGENT,
     "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
         "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
     ),
+    "services/principal_lifecycle/user_handover.py::write": "the writes of `_give_back_team`, which bumps after the commit, and `give_back_item`",
+    "services/principal_lifecycle/user_handover.py::give_back_item": "its callers bump once the items are back, or when one failed: `give_back_handover`, and `give_to_project_owner` of the operator command",
+    "services/principal_lifecycle/user_transfer.py::_give_team": "a deleted user's team going to an heir: `transfer_user_ownership` bumps after the commit",
+    "services/principal_lifecycle/user_transfer.py::write": "the writes of `_give_team`, after which `transfer_user_ownership` bumps, and `_move_item`: process_event bumps after them",
     "api/routes/agent.py::clone_agent_template": AGENT,
     "api/routes/agent.py::create_agent_template": AGENT,
     "modules/agents/service/agent_service.py::_create_once": AGENT,
-    "modules/agents/service/agent_service.py::update": AGENT,
+    "modules/agents/service/agent_service.py::open_agent": AGENT,
+    "modules/agents/service/agent_service.py::_update": AGENT,
     "modules/agents/service/agent_service.py::write_agent": AGENT,
     "services/chat_attachments/uploads.py::write_attachment_graph": NEW_RECORD,
     "api/routes/entity.py::write_team": HELPER,

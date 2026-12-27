@@ -30,6 +30,8 @@ class CONFIG:
     # use their own per-agent `sendUserContext` field instead of this flag.
     ENABLE_USER_CONTEXT = "ENABLE_USER_CONTEXT"
     ENABLE_KNOWLEDGE_PUBLICATIONS = "ENABLE_KNOWLEDGE_PUBLICATIONS"
+    # The knowledge tab of the graph page. Defaults to disabled; admins turn it on in Labs.
+    ENABLE_KNOWLEDGE_GRAPH_VIEW = "ENABLE_KNOWLEDGE_GRAPH_VIEW"
     # The org's agent harness (ADR-OPS-08), with the server switch AGENT_HARNESS_WORKER_ENABLED: read only through
     # ``is_agent_harness_on``. Defaults to disabled; admins turn it on in Labs.
     ENABLE_AGENT_HARNESS = "ENABLE_AGENT_HARNESS"
@@ -70,3 +72,7 @@ class CONFIG:
     # find_records (exact filters, totals and groups over records) in place of
     # find_records_by_entity; see docs/record-query.md. Defaults to disabled.
     KNOWLEDGE_GRAPH_RECORD_QUERY = "KNOWLEDGE_GRAPH_RECORD_QUERY"
+    # Outside the Private AI modes, chat and agent searches send their top passages to
+    # the rerank service the deployment names (RERANKER_URL, RERANKER_MODEL) and use its
+    # order; see docs/ai-models.md. Defaults to disabled.
+    ENABLE_SEARCH_RERANK = "ENABLE_SEARCH_RERANK"

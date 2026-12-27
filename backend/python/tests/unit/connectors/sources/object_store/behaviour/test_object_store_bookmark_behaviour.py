@@ -141,7 +141,7 @@ class TestChangesDuringTheListing:
         """The resumed run bookmarks by the start of the listing it resumes, not its own start."""
         await self._synced(connector, store)
         store.fail_page = 1
-        await connector.run_incremental_sync()
+        await sync_with_failed_listing(connector)
         store.fail_page = None
         store.put("b.txt", "b, second revision")
         store.clock += timedelta(minutes=30)

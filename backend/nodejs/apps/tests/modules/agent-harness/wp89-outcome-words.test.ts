@@ -100,6 +100,10 @@ describe('WP89-N (ADR-RUN-01 D1): the chat words the settled outcome', () => {
     const completion = buildCompletion(timeline) as Record<string, unknown>;
     const view = outcomeView(SETTLED)!;
     expect(view).to.deep.include({ kind: 'partial', reason: 'time', action: 'continue', missing: 'report.md', sources: 3, kept: true });
+    expect(view).to.not.have.property('answered');
+    // KEEP-ANSWER (ADR-RUN-03 D6): a run whose answer stands without its file says so, for the chat's wording.
+    const kept = { ...SETTLED, outcome: { ...SETTLED.outcome, delivered: { ...SETTLED.outcome.delivered, answered: true } } };
+    expect(outcomeView(kept)).to.deep.include({ answered: true, missing: 'report.md' });
     expect(completion['answer']).to.equal('');
     expect(completion['runOutcome']).to.deep.equal(view);
     const final = buildParts(timeline).find((part) => part['isFinal'] === true);

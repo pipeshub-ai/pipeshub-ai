@@ -1,5 +1,4 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
-import { docStore } from '../../../libs/repositories/store-select';
 import { injectable, inject } from 'inversify'
 import crypto from 'crypto'
 import { Logger } from '../../../libs/services/logger.service'
@@ -59,11 +58,9 @@ export class FirstPartyDeviceAppService {
       return null;
     }
     // Discovery and the device endpoint arrive with no session: the server itself runs this as that organisation.
-    return docStore() === 'postgres'
-      ? forEnumeratedOrg(orgId, 'oauth.first_party_device', () =>
-          this.ensure(orgId),
-        )
-      : this.ensure(orgId);
+    return forEnumeratedOrg(orgId, 'oauth.first_party_device', () =>
+      this.ensure(orgId),
+    );
   }
 
   private async ensure(orgId: string): Promise<string | null> {
@@ -138,7 +135,10 @@ export class FirstPartyDeviceAppService {
       return;
     }
     try {
-      await getOAuthAppRepository().addAllowedScopes(app._id, missing);
+      // The scope top-up runs as the org the stored app names, as the store scopes its update.
+      await forEnumeratedOrg(app.orgId, 'oauth.first_party_device', () =>
+        getOAuthAppRepository().addAllowedScopes(app._id, missing),
+      );
       this.logger.info('First-party device app gained new preset scopes', {
         client_id: app.clientId,
         scopes: missing,

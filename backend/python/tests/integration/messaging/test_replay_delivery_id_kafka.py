@@ -157,6 +157,9 @@ def _record_handler(record: dict[str, Any], redis_at: tuple[str, int]):  # noqa:
         return clients[loop]
 
     handler._redis_client = redis_client
+    # The replay set reads and writes through its own client (#7754: no retries, short limits); the handler builds it from the
+    # configuration service, which here names no Redis, so it is the test's Redis as well.
+    handler._advisory_redis = redis_client
     return handler
 
 

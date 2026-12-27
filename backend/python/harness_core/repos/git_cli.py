@@ -301,7 +301,7 @@ _SIGXFSZ: Final = int(getattr(signal, "SIGXFSZ", 25))
 def classify_failure(stderr: str, returncode: int | None = None, *, hit_file_limit: bool = False) -> GitFailure:
     """The class of a failed git command from its stderr (and exit code): ``redirect``, ``ref_not_found``,
     ``not_our_ref``, ``object_format``, ``auth``, ``not_found``, ``fsck(<msg-id>)``, ``tls``, ``disk``, ``memory``, ``http_status(<n>)``,
-    ``stopped``, ``other``. A 401 is reported by git as a refused prompt, a 404 as a missing repository: the words
+    ``stopped``, ``transport``, ``other``. A 401 is reported by git as a refused prompt, a 404 as a missing repository: the words
     are matched, not only numbers. ``hit_file_limit``: the caller saw a file stop growing exactly at the
     ``ulimit -f`` it ran under; git reports the index-pack it lost to SIGXFSZ only as ``invalid index-pack output``
     (exit 128), so that text with a file at the limit is a disk breach. The host's own ``remote:`` lines never take
@@ -336,6 +336,8 @@ def classify_failure(stderr: str, returncode: int | None = None, *, hit_file_lim
         return GitFailure("http_status", status[1])
     if returncode is not None and returncode < 0:
         return GitFailure("stopped", str(-returncode))
+    if re.search(r"could not resolve (host|proxy)|failed to connect to|couldn't connect to server|connection (refused|reset|timed out)|network is unreachable", text):
+        return GitFailure("transport")  # curl's words: the host could not be reached (not a local failure)
     return GitFailure("other")
 
 

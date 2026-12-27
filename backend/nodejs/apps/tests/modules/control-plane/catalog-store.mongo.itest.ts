@@ -38,14 +38,21 @@ const indexNames = async (): Promise<string[]> =>
 describe('control-plane catalog on a MongoDB replica set (CPD-2)', function () {
   this.timeout(60_000);
 
-  before(async () => {
+  // A hang guard, as connectHarnessMongo's: the hooks build and drop indexes on the MongoDB every lane
+  // shares, which builds three at a time whoever asked. A hook that times out leaves the default
+  // connection on this database, so the next suite's connect lands in it while it is being dropped.
+  const HOOK_TIMEOUT_MS = 300_000;
+
+  before(async function () {
+    this.timeout(HOOK_TIMEOUT_MS);
     await mongoose.connect(uri(), {
       dbName: `cp_catalog_it_${Date.now()}_${process.pid}`,
     });
     await CATALOG_MIGRATION.up(db());
   });
 
-  after(async () => {
+  after(async function () {
+    this.timeout(HOOK_TIMEOUT_MS);
     if (mongoose.connection.readyState === mongoose.ConnectionStates.connected)
       await mongoose.connection.dropDatabase();
     await mongoose.disconnect();

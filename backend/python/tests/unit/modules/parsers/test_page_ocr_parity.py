@@ -73,6 +73,8 @@ PAGE_OCR_CALLERS = {"app/events/processor.py", "app/services/parsing/providers/p
 def _callers(name: str) -> set[str]:
     found: set[str] = set()
     for path in APP.rglob("*.py"):
+        if path.relative_to(APP).parts[0] == "ee":
+            continue  # a separately licensed tree: its parse callers sit outside this shared inventory
         source = path.read_text(encoding="utf-8-sig")
         if name not in source:
             continue

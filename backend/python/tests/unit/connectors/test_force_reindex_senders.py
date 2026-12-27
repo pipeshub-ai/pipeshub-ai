@@ -1,4 +1,4 @@
-"""D-180: each sender of a reindex event is classified, and behaves as classified.
+"""Each sender of a reindex event is classified, and behaves as classified.
 
 * a user's Force reindex (the API, then the connector walk): refresh, every stored paid result is paid again;
 * storage cleanup (stored bytes lost or removed): refresh, nothing stored can be trusted;

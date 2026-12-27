@@ -24,12 +24,14 @@ from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
     EntityFilterUnavailableError,
 )
+from app.utils.logger import log_record_fields
 from tests.support.graph_read_errors import CASES, GRAPH_KEY, SENTINELS, wrapped
 from tests.support.log_capture import (
     HANDLER_HELPERS,
     assert_not_logged,
     assert_text_free,
     failure_line,
+    logged_line,
 )
 from tests.unit.modules.retrieval.test_narrow_access_fallback import (
     ORG,
@@ -43,6 +45,9 @@ from tests.unit.modules.retrieval.test_narrow_access_fallback import (
 from tests.unit.modules.retrieval.test_narrow_access_fallback import (
     _service as _narrow_service,
 )
+
+# These tests describe the container path, which a deployment turns on.
+pytestmark = pytest.mark.usefixtures("container_filter_on")
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -291,13 +296,39 @@ async def test_an_unverifiable_container_page_is_degraded_with_one_line(log, cau
 
 
 @pytest.mark.parametrize(("error", "error_class", "level"), CASES)
+async def test_a_failed_record_read_is_a_failed_search_not_deleted_records(log, error, error_class, level) -> None:
+    corpus = _corpus(6, records=20)
+    graph = _graph(_Access(set(corpus.vrids), set(corpus.vrids)))
+    graph.get_records_by_record_ids = _failing(error)
+
+    response = await _search(_narrow(_FakeStore(list(corpus.points)), graph, containers=False), 5)
+
+    assert graph.get_records_by_record_ids.await_args.kwargs["raise_on_error"] is True
+    assert response["status"] == Status.ERROR.value
+    failure_line(log.records, "search.failed", error_class, level, *SENTINELS)
+    assert not [r for r in log.records if r.getMessage() == "search.records_gone"]
+
+
+async def test_records_deleted_since_they_were_matched_are_one_warning(log) -> None:
+    corpus = _corpus(6, records=20)
+    graph = _graph(_Access(set(corpus.vrids), set(corpus.vrids)))
+    graph.get_records_by_record_ids = AsyncMock(return_value=[])
+
+    response = await _search(_narrow(_FakeStore(list(corpus.points)), graph, containers=False), 5)
+
+    assert response["status"] == Status.ACCESSIBLE_RECORDS_NOT_FOUND.value
+    gone = logged_line(log.records, logging.WARNING, "search.records_gone")
+    assert log_record_fields(gone)["records"] > 0
+
+
+@pytest.mark.parametrize(("error", "error_class", "level"), CASES)
 async def test_a_failed_batch_fetch_falls_back_per_id_with_one_line(log, error, error_class, level) -> None:
     corpus = _corpus(6, records=20)
     graph = _graph(_Access(set(corpus.vrids), set(corpus.vrids)))
     bare = graph.get_records_by_record_ids.side_effect
 
-    async def files_without_mime(record_ids: list[str], org_id: str) -> list[dict]:
-        return [{**r, "recordType": "FILE", "mimeType": None} for r in await bare(record_ids, org_id)]
+    async def files_without_mime(record_ids: list[str], org_id: str, **kwargs: object) -> list[dict]:
+        return [{**r, "recordType": "FILE", "mimeType": None} for r in await bare(record_ids, org_id, **kwargs)]
 
     graph.get_records_by_record_ids = AsyncMock(side_effect=files_without_mime)
     graph.get_nodes_by_field_in = AsyncMock(side_effect=error())

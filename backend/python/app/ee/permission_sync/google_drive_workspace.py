@@ -14,7 +14,6 @@ import asyncio
 import hashlib
 import json
 import secrets
-from collections.abc import Iterable
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Optional
 
@@ -29,6 +28,11 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     PERMISSION_HIERARCHY,
 )
+from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
+from app.connectors.sources.google.common.access_problems import (
+    AccessProblem,
+    classify_access_problem,
+)
 from app.connectors.sources.google.common.impersonation import (
     MAX_IMPERSONATION_CANDIDATES,
 )
@@ -37,10 +41,10 @@ from app.connectors.sources.google.drive.team.drive_access import (
     item_inherits_parent,
 )
 from app.connectors.sources.google.drive.utils import drive_full_sync_reconciler
-from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
 from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     drive_error_reasons,
     is_permission_denied_403,
+    is_unrecognised_403,
 )
 from app.models.entities import (
     AppUser,
@@ -51,6 +55,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
 if TYPE_CHECKING:
@@ -103,6 +108,9 @@ DRIVE_DIRECT_MEMBERS_MARK = "drive-members"
 # a clean "no" from each of them shows the share is gone; more than one allows for a person who cannot use Drive.
 AUDIENCE_PROBES = 3
 
+# People asked at a time whether they can open an item whose stored grants are being settled.
+HOLDER_CHECKS = 10
+
 # Set when a drive's items were synced under assumed restrictions: the next answer that has them lists it in full.
 DRIVE_RESTRICTIONS_ASSUMED = "assumed"
 
@@ -117,13 +125,6 @@ HOLDER_RECHECK_SYNC_POINT_KEY = "drive_holder_recheck"
 
 # The ids of the items that failed in the listing this task is reading (each user's sync runs in its own task).
 _failed_items: ContextVar[set[str] | None] = ContextVar("drive_failed_items", default=None)
-
-
-def _note_grants(permissions: Iterable[Permission]) -> None:
-    """The connector's reindex ledger (its ``_note_grants``), read at call time: the connector module imports this one."""
-    from app.connectors.sources.google.drive.team.connector import _note_grants as note
-
-    note(permissions)
 
 FILTER_CLEANUP_PAGE_SIZE = 500
 
@@ -211,14 +212,14 @@ class GoogleDriveWorkspacePermissionsMixin:
         try:
             domains = await self._workspace_domains()
         except Exception as e:
-            self.logger.warning(f"Workspace domains could not be read; the domain groups only narrow this run: {e}")
+            self.logger.warning(f"Workspace domains could not be read; the domain groups only narrow this run: {error_text(e)}")
             domains, domains_read = set(), False
         # Outside the try: a licence that cannot be read is never a reach answer, so the groups are not written.
         unlicensed = await self._copies_no_source_access()
         try:
             reach = await self._domain_reach(domains, enabled, unlicensed=unlicensed)
         except Exception as e:
-            self.logger.warning(f"Could not settle how far domain shares reach; each reaches its own domain only: {e}")
+            self.logger.warning(f"Could not settle how far domain shares reach; each reaches its own domain only: {error_text(e)}")
             reach = {}
         audiences = {ALL_MEMBERS_GROUP_ID: ("Workspace members", enabled)}
         audiences.update({
@@ -256,7 +257,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             try:
                 saved = await self.drive_delta_sync_point.read_sync_point(AUDIENCE_DIGESTS_SYNC_POINT_KEY) or {}
             except Exception as e:
-                self.logger.warning(f"Could not read which discoverable-share groups are up to date; writing them all: {e}")
+                self.logger.warning(f"Could not read which discoverable-share groups are up to date; writing them all: {error_text(e)}")
                 saved = {}
             now = get_epoch_timestamp_in_ms()
             full = now - int(saved.get("written_at") or 0) >= AUDIENCE_REWRITE_MAX_AGE_MS
@@ -266,7 +267,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             # their members and every grant made to them.
             unchanged = set(digests) - set(changed)
             self.data_entities_processor.note_kept_user_groups(
-                self.connector_id, [g for g in all_stored if g.source_user_group_id in unchanged]
+                self.connector_id, [g for g in all_stored if g.source_user_group_id in unchanged],
+                access_read=True,  # worked out above, and the same people as were written
             )
             if changed:
                 # Forgotten first: a write that fails part way may have stored some of them, and none may then be
@@ -298,7 +300,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             # Like a group that failed in the listing: the stored groups stay as they were, grants are still
             # written to them, and the run is reported incomplete so the write is tried again.
             self._sync_ledger.note_incomplete()
-            self.logger.error(f"Error writing the discoverable-share groups; the stored ones are kept: {e}", exc_info=True)
+            self.logger.error(f"Error writing the discoverable-share groups; the stored ones are kept: {error_text(e)}", exc_info=True)
             return
         self._audience_groups = set(audiences)
         self._audience_members = {g: {(u.email or "").lower() for u in members} for g, (_, members) in audiences.items()}
@@ -401,7 +403,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                         )
                     # Otherwise nothing was learned: the stored answer stands and is asked again next run.
                     if result is not None:
-                        self.logger.info(
+                        self.logger.debug(
                             f"A share with {domain} {'does not reach' if result is False else 'reaches'} the people of "
                             f"{other}{'' if result is False or covered else '; asked again next run, of other people'}"
                         )
@@ -452,7 +454,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             except Exception as e:
                 if isinstance(e, HttpError) and e.resp.status == HttpStatusCode.NOT_FOUND.value:
                     continue  # deleted, or no longer the owner's: it makes room for another file
-                self.logger.warning(f"Could not read file {candidate['file_id']} to check how far a share with {domain} reaches: {e}")
+                self.logger.warning(f"Could not read file {candidate['file_id']} to check how far a share with {domain} reaches: {error_text(e)}")
                 keep.append(candidate)
                 continue
             if candidate.get("view") != view[0]:
@@ -518,10 +520,10 @@ class GoogleDriveWorkspacePermissionsMixin:
                     raise
                 answer = False
             if await self._owner_view(owner_source, file_id) != before:
-                self.logger.info(f"File {file_id} changed while checking how far a share with {domain} reaches; asked again later")
+                self.logger.debug(f"File {file_id} changed while checking how far a share with {domain} reaches; asked again later")
                 return None, email
         except Exception as e:
-            self.logger.warning(f"Could not check how far a share with {domain} reaches with file {file_id}: {e}")
+            self.logger.warning(f"Could not check how far a share with {domain} reaches with file {file_id}: {error_text(e)}")
             return None, email
         return answer, email
 
@@ -562,7 +564,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                             # The group keeps its stored members, and the run is not a complete read.
                             self._sync_ledger.note_incomplete()
                             self.logger.error(
-                                f"Error processing group {group.get('id', 'unknown')}: {e}",
+                                f"Error processing group {group.get('id', 'unknown')}: {error_text(e)}",
                                 exc_info=True
                             )
                             continue
@@ -572,17 +574,17 @@ class GoogleDriveWorkspacePermissionsMixin:
                     if not page_token:
                         break
 
-                    self.logger.info(f"Processed {len(groups_data)} groups (total so far: {total_groups_processed})")
+                    self.logger.debug(f"Processed {len(groups_data)} groups (total so far: {total_groups_processed})")
 
                 except Exception as e:
-                    self.logger.error(f"Error fetching groups page: {e}", exc_info=True)
+                    self.logger.error(f"Error fetching groups page: {error_text(e)}", exc_info=True)
                     raise
 
             self.logger.info(f"Successfully synced {total_groups_processed} user groups")
             await self._remove_deleted_groups(listed_group_ids)
 
         except Exception as e:
-            self.logger.error(f"Error syncing user groups: {e}", exc_info=True)
+            self.logger.error(f"Error syncing user groups: {error_text(e)}", exc_info=True)
             raise
 
     async def _remove_deleted_groups(self, listed_group_ids: set[str]) -> None:
@@ -609,7 +611,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             if state != "gone":
                 kept.append(group)
                 continue
-            self.logger.info(f"Group {group_id} was deleted in Google Workspace; removing it and its access")
+            self.logger.debug(f"Group {group_id} was deleted in Google Workspace; removing it and its access")
             await self.data_entities_processor.on_user_group_deleted(group.source_user_group_id, self.connector_id)
         # A kept group was not rewritten this run, so the full sync's unlink would otherwise drop its members.
         self.data_entities_processor.note_kept_user_groups(self.connector_id, kept)
@@ -622,13 +624,13 @@ class GoogleDriveWorkspacePermissionsMixin:
             answer = await self.admin_data_source.members_list(groupKey=group_id, maxResults=1)
         except HttpError as e:
             if e.resp.status != HttpStatusCode.NOT_FOUND.value:
-                self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {e}")
+                self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {error_text(e)}")
                 return "kept"
             try:
                 await self.admin_data_source.groups_get(groupKey=group_id)
             except HttpError as again:
                 if again.resp.status != HttpStatusCode.NOT_FOUND.value:
-                    self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {again}")
+                    self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {error_text(again)}")
                     return "kept"
                 return "gone"
             self.logger.warning(f"Group {group_id} is missing from the listing but still exists; keeping it")
@@ -651,15 +653,15 @@ class GoogleDriveWorkspacePermissionsMixin:
             try:
                 app_users = await self._group_app_users(group_id, conclusive=True)
             except Exception as e:
-                self.logger.warning(f"Could not read all members of group {group_id}; keeping it as stored: {e}")
+                self.logger.warning(f"Could not read all members of group {group_id}; keeping it as stored: {error_text(e)}")
                 return False
         try:
             await self.data_entities_processor.on_new_user_groups([(group, app_users)])
         except Exception as e:
             self._sync_ledger.note_incomplete()
-            self.logger.error(f"Could not write the members of group {group_id}: {e}", exc_info=True)
+            self.logger.error(f"Could not write the members of group {group_id}: {error_text(e)}", exc_info=True)
             return False
-        self.logger.info(f"Group {group_id} is missing from the listing; wrote its {len(app_users)} current members")
+        self.logger.debug(f"A group is missing from the listing; wrote its {len(app_users)} current members")
         return True
 
     async def _process_group(self, group: dict) -> None:
@@ -687,7 +689,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 try:
                     source_created_at = parse_timestamp(creation_time)
                 except Exception as e:
-                    self.logger.warning(f"Failed to parse creation time for group {group_id}: {e}")
+                    self.logger.warning(f"Failed to parse creation time for group {group_id}: {error_text(e)}")
 
             user_group = AppUserGroup(
                 source_user_group_id=group_id,
@@ -708,7 +710,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             self.logger.debug(f"Processed group '{group_name}' with {len(app_users)} direct user members")
 
         except Exception as e:
-            self.logger.error(f"Error processing group {group.get('id', 'unknown')}: {e}", exc_info=True)
+            self.logger.error(f"Error processing group {group.get('id', 'unknown')}: {error_text(e)}", exc_info=True)
             raise
 
     async def _group_app_users(self, group_id: str, *, conclusive: bool = False) -> list[AppUser]:
@@ -774,7 +776,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 self._track_external_collaborator(EntityType.USER, member_email)
 
             except Exception as e:
-                self.logger.error(f"Error processing group member {member.get('id', 'unknown')}: {e}", exc_info=True)
+                self.logger.error(f"Error processing group member {member.get('id', 'unknown')}: {error_text(e)}", exc_info=True)
                 continue
         return app_users
 
@@ -802,7 +804,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 group = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, drive_id)
                 exists = await self._shared_drive_exists(drive_id) if group is not None else False
                 if exists is False:
-                    self.logger.info(f"Shared drive {drive_id} is gone or not this Workspace's; folder {folder_id} is dropped")
+                    self.logger.debug(f"Shared drive {drive_id} is gone or not this Workspace's; folder {folder_id} is dropped")
                     continue
                 if exists is None:  # unknown this run: kept, and its members are not read
                     if state.get("stripped"):  # grants to give back are waiting on it
@@ -900,7 +902,6 @@ class GoogleDriveWorkspacePermissionsMixin:
                 ]
                 if named:
                     await self.data_entities_processor.add_permission_to_record(record, named)
-                    _note_grants(named)
             except Exception as e:
                 self.logger.warning(
                     f"The grants of {record.external_record_id} below limited folder {folder_id} could not be given "
@@ -977,7 +978,10 @@ class GoogleDriveWorkspacePermissionsMixin:
                 return None
         # A suspended owner keeps no grant: their access was taken off when they were suspended.
         proven = [
-            Permission(email=o["emailAddress"], type=PermissionType.OWNER, entity_type=EntityType.USER)
+            # The owner as the metadata names it (``owners[].permissionId``): an earlier account of a re-used address
+            # then fails closed instead of taking the current holder's id.
+            Permission(email=o["emailAddress"], external_id=o.get("permissionId") or None, type=PermissionType.OWNER,
+                       entity_type=EntityType.USER)
             for o in metadata.get("owners") or []
             if o.get("emailAddress") and not self._is_inactive_email(o["emailAddress"])
         ]
@@ -992,7 +996,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             readers.add(user_email.lower())
         owners = {(p.email or "").lower() for p in proven}
         proven += [
-            Permission(email=email, type=PermissionType.READ, entity_type=EntityType.USER)
+            Permission(email=email, external_id=self._listed_id(email), type=PermissionType.READ, entity_type=EntityType.USER)
             for email in sorted(readers - owners)
         ]
         self.logger.warning(
@@ -1152,7 +1156,6 @@ class GoogleDriveWorkspacePermissionsMixin:
                 best[email] = p
         if best:
             await self.data_entities_processor.add_permission_to_record(record, list(best.values()))
-            _note_grants(best.values())
         for group in held:
             if group.external_id not in kept_groups:
                 await self.data_entities_processor.delete_group_permission_from_record(
@@ -1292,7 +1295,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 continue
             try:
                 if not await self._user_can_open(record, by_email[email], sources, trashed_opens=True):
-                    self.logger.info(f"Removing a grant on {record.record_name}: its holder can no longer open it")
+                    self.logger.debug(f"Removing a grant on {record.record_name}: its holder can no longer open it")
                     await self.data_entities_processor.delete_permission_from_record(
                         record_id=record.id, user_email=holder.email, connector_id=record.connector_id
                     )
@@ -1344,7 +1347,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 asked += secrets.SystemRandom().sample(pool, min(max(AUDIENCE_PROBES - len(asked) + (only is not None), 0), len(pool)))
             found = [await answer(e) for e in asked]
             if any(answers[e] is False for e in asked if e in own):
-                self.logger.info(f"Removing a group's grant on {record.record_name}: a member can no longer open it")
+                self.logger.debug(f"Removing a group's grant on {record.record_name}: a member can no longer open it")
                 try:
                     await self.data_entities_processor.delete_group_permission_from_record(
                         record.id, group_id, record.connector_id
@@ -1358,6 +1361,108 @@ class GoogleDriveWorkspacePermissionsMixin:
         if undecided:
             # The item fails (and is read again by id), or the change or parked item stays listed.
             raise _RemovalUndecided(f"Whether a member of a group granted on {record.record_name} can open it is unknown")
+
+    async def _settles_stored_grants(self) -> bool:
+        """Whether this run is a full sync that can lift the connector's access limit: what is stored on an item whose
+        sharing nobody can read is then settled person by person (`_settle_stored_grants`)."""
+        processor = self.data_entities_processor
+        return (
+            processor.full_sync_running(self.connector_id)
+            and bool(await processor.get_access_limit(self.connector_id))
+            and not await self._copies_no_source_access()
+        )
+
+    async def _settle_stored_grants(self, record: Record, *, reader: str | None = None) -> bool:
+        """Replace an item's stored grants by those Drive confirms now, by asking everyone they name or reach. Returns
+        whether someone opens it (in the trash, nobody does, though its grants stay).
+
+        A few of a group's people opening the item does not show that the group still grants it: the group may have been
+        replaced at the source by shares to most of them. So a group keeps its grant only when every person in it was
+        asked and opens the item. Otherwise it goes, and each of its people who opens the item gets a read grant of
+        their own. A person's own grant stays, with its role, only when they open the item. Someone who cannot be asked
+        (outside the synced users, or refused by Google) confirms nothing. ``reader`` just read the
+        item. A check that fails for another reason raises, so the item is checked again. So does an item nobody opens
+        while someone was refused or a group's people are unknown: that is no "it is gone". Before it raises, only the
+        own grants of the people Drive clearly said cannot open it go: their answer needs nobody else's. Everything
+        else stays as stored, groups included.
+
+        shortcut: one files.get per person and item, HOLDER_CHECKS at a time, and a client kept per person for the run;
+        batch them per person if a large group on many such items makes this full sync too slow."""
+        processor = self.data_entities_processor
+        synced = await self._synced_user_emails()
+        by_email = {u.email.lower(): u for u in self.synced_users if u.email}
+        reader = (reader or "").lower()
+        holders = await processor.get_users_with_permission_to_node(
+            record.id, CollectionNames.RECORDS.value, raise_on_error=True
+        )
+        person_roles, group_roles = await processor.get_roles_on_record(record.id)
+        # Per group: everyone it holds; None when that is not known.
+        people: dict[str, set[str] | None] = {}
+        for group_id in group_roles:
+            if _is_audience_group(group_id):
+                own, more = self._audience_people(group_id)
+                people[group_id] = {*own, *more}
+            else:
+                await self._synced_group_members(group_id)
+                people[group_id] = self._group_people.get(group_id)
+        named = {(h.email or "").lower() for h in holders} | set(person_roles)
+        everyone = named.union(*(p for p in people.values() if p))
+        opened = {reader} & everyone
+        ask = sorted(e for e in everyone - opened if e in synced and e in by_email)
+
+        async def state_of(email: str) -> str:
+            try:
+                return await self._file_state_for(record, by_email[email], self._holder_sources)
+            except Exception as e:
+                # Refused for this person (Drive is off for them, say), or no such account: asking again answers the same.
+                if (isinstance(e, HttpError) and is_unrecognised_403(e)) or (
+                    classify_access_problem(e, personal=False, impersonating_admin=False) is AccessProblem.USER_UNAVAILABLE
+                ):
+                    return "refused"
+                raise
+
+        states: dict[str, str] = {}
+
+        async def drop_not_found() -> None:
+            for holder in holders:
+                if states.get((holder.email or "").lower()) == "not_found":
+                    await processor.delete_permission_from_record(
+                        record_id=record.id, user_email=holder.email, connector_id=record.connector_id
+                    )
+
+        for start in range(0, len(ask), HOLDER_CHECKS):
+            batch = ask[start:start + HOLDER_CHECKS]
+            answers = await asyncio.gather(*(state_of(e) for e in batch), return_exceptions=True)
+            states.update((e, a) for e, a in zip(batch, answers, strict=True) if isinstance(a, str))
+            if failure := next((a for a in answers if isinstance(a, BaseException)), None):
+                await drop_not_found()
+                raise failure
+        opened |= {e for e, state in states.items() if state in ("open", "trashed")}
+        if not opened and not reader:
+            unknown = [
+                g for g, members in people.items()
+                if members is None or (_is_audience_group(g) and g not in self._audience_members)
+            ]
+            try:
+                if unknown or "refused" in states.values():
+                    raise _RemovalUndecided(f"Nobody asked said whether {record.record_name} is still there")
+                self._raise_if_cut_listing_left_out(record, everyone, None)
+            except _RemovalUndecided:
+                await drop_not_found()
+                raise
+
+        kept_groups = {g for g, members in people.items() if members and members <= opened}
+        through_groups = set().union(*(people[g] for g in kept_groups))
+        await processor.replace_record_grants(record, [
+            *(Permission(external_id=g, email=g, type=PermissionType(group_roles[g]), entity_type=EntityType.GROUP)
+              for g in sorted(kept_groups)),
+            *(Permission(email=e, external_id=self._listed_id(e), type=PermissionType(person_roles.get(e, PermissionType.READ.value)),
+                         entity_type=EntityType.USER)
+              for e in sorted(opened) if e in person_roles or e not in through_groups),
+        ])
+        if gone := (len(group_roles) - len(kept_groups)) + len(set(person_roles) - opened):
+            self.logger.debug(f"{gone} stored grant(s) on {record.record_name} were not confirmed and were removed")
+        return bool(reader) or "open" in states.values()
 
     async def _queue_limited_subtree(self, drive_id: str, folder_id: str) -> None:
         """Note a folder that turned limited on the checkpoint at once: the user's feed checkpoint can move past
@@ -1572,7 +1677,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                 elif not is_fallback_permissions:
                     # Nobody can read it: only the reader's own access is known.
                     restrict = (await self._restriction_filter(item_drive_id, is_drive=False))[0]
-                    own = [Permission(email=user_email, type=PermissionType.READ, entity_type=EntityType.USER)]
+                    own = [Permission(email=user_email, external_id=self._listed_id(user_email), type=PermissionType.READ,
+                                      entity_type=EntityType.USER)]
                     new_permissions = await restrict(own) if user_email else []
                     is_fallback_permissions, individually_shared_emails = True, []
                 if managed is None and read_as["inherits_from_drive"] and user_email and (
@@ -1619,7 +1725,6 @@ class GoogleDriveWorkspacePermissionsMixin:
                             if _role_rank(p) > _role_rank(None, held.get((p.email or "").lower()))
                         ]:
                             await self.data_entities_processor.add_permission_to_record(existing_record, raising)
-                            _note_grants(raising)
                     elif user_email and member_reads_through_drive and not keeps_own_grant:
                         # They reach it from the drive (a grant of their own, from an earlier sync, would outlast a
                         # limited folder): their own stored grant goes, everyone else's stays.
@@ -1637,9 +1742,14 @@ class GoogleDriveWorkspacePermissionsMixin:
                         # A check that fails is listed and asked again on later runs; the item is still written,
                         # so one undecided answer does not hold the reader's feed.
                         try:
-                            await self._drop_grants_of_people_who_cannot_open(
-                                existing_record, self._holder_sources, skip_email=user_email
-                            )
+                            if file_id not in self._sharing_read and await self._settles_stored_grants():
+                                await self._settle_stored_grants(existing_record, reader=user_email)
+                                self.data_entities_processor.note_records_grants_read(
+                                    self.connector_id, [existing_record.id])
+                            else:
+                                await self._drop_grants_of_people_who_cannot_open(
+                                    existing_record, self._holder_sources, skip_email=user_email
+                                )
                         except Exception as e:
                             self.logger.warning(
                                 f"Could not check who can still open {existing_record.record_name} "
@@ -1654,6 +1764,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                     metadata_changed = True
             else:
                 permissions_changed = True
+                self._sharing_read.add(file_id)
                 file_record.inherit_permissions = item_inherits_parent(
                     saw_permission_details=bool(getattr(new_permissions, "saw_permission_details", False)),
                     inherited_permissions_disabled=limited_access,
@@ -1665,7 +1776,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         except Exception as e:
             # Not written without its grants: the caller counts the item as failed and holds the checkpoint.
             self.logger.warning(
-                f"Failed to fetch permissions for file {file_id} ({metadata.get('name', 'unknown')}): {e}"
+                f"Failed to fetch permissions for file {file_id} ({metadata.get('name', 'unknown')}): {error_text(e)}"
             )
             raise
         return new_permissions, individually_shared_emails, permissions_changed, is_updated, metadata_changed

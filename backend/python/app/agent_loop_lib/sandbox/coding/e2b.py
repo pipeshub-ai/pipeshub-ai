@@ -80,7 +80,7 @@ class E2BCodingSandbox(CodingSandboxBackend):
         api_key: str | None = None,
         template: str = "base",
         e2b_timeout: int = 300,
-        allow_internet_access: bool = True,
+        allow_internet_access: bool = False,
         package_allowlist: list[str] | None = None,
         package_denylist: list[str] | None = None,
         context: SandboxContext | None = None,
@@ -108,7 +108,7 @@ class E2BCodingSandbox(CodingSandboxBackend):
         api_key: str | None = None,
         template: str = "base",
         e2b_timeout: int = 300,
-        allow_internet_access: bool = True,
+        allow_internet_access: bool = False,
         context: SandboxContext | None = None,
         created_at: float | None = None,
     ) -> "E2BCodingSandbox":
@@ -183,7 +183,7 @@ class E2BCodingSandbox(CodingSandboxBackend):
 
     @classmethod
     def describe_capabilities(
-        cls, *, allow_internet_access: bool = True, e2b_timeout: int = 300,
+        cls, *, allow_internet_access: bool = False, e2b_timeout: int = 300,
     ) -> SandboxCapabilities:
         """See `LocalCodingSandbox.describe_capabilities`."""
         return SandboxCapabilities(
@@ -308,11 +308,12 @@ class E2BCodingSandbox(CodingSandboxBackend):
         if not to_install:
             return InstallResult(success=True, installed=[])
 
+        # shortcut: no hash pinning (agent picks packages at runtime); upgrade by installing the allowlist from a hashed lock or baking it into the sandbox image
         if language == "typescript":
             await self._ensure_node_project()
             cmd = "npm install --ignore-scripts --no-audit --no-fund " + _shell_words(to_install)
         else:
-            cmd = "pip install --no-cache-dir " + _shell_words(to_install)
+            cmd = "pip install --no-cache-dir --only-binary=:all: " + _shell_words(to_install)
 
         stdout, stderr, exit_code = await self._run_command(cmd, timeout=float(self._e2b_timeout))
         success = exit_code == 0

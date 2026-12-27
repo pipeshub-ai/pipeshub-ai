@@ -9,6 +9,7 @@ import type { ActivityCommand, ActivityFile, ActivityTask } from '../../types';
 import { CodeTaskDiff } from '../message-area/code-task-diff';
 import type { ActivitySection } from './activity-panel-store';
 import { useRowState } from '../virtual-rows';
+import { Fold } from '@/app/components/ui/fold';
 
 /** The rows and folds the answer's panel and a job's tabs share. */
 
@@ -71,7 +72,7 @@ export function Section({
           ) : null}
         </button>
       </h3>
-      {open ? (
+      <Fold open={open}>
         <Flex id={contentId} direction="column" gap="2" style={{ paddingBottom: 'var(--space-3)' }}>
           {caption ? (
             <Text size="1" color="gray">
@@ -80,7 +81,7 @@ export function Section({
           ) : null}
           {children}
         </Flex>
-      ) : null}
+      </Fold>
     </Box>
   );
 }
@@ -163,11 +164,11 @@ export function FileRow({ file }: { file: ActivityFile }) {
         <span style={{ flex: 1, minWidth: 0, fontFamily: 'monospace', fontSize: 12, wordBreak: 'break-all' }}>{file.path}</span>
         <Icon name={open ? 'expand_less' : 'expand_more'} color="var(--gray-11)" />
       </button>
-      {open ? (
+      <Fold open={open}>
         <Box id={diffId} style={{ marginTop: 'var(--space-2)' }}>
           <CodeTaskDiff file={file} />
         </Box>
-      ) : null}
+      </Fold>
     </Box>
   );
 }

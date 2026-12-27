@@ -27,6 +27,7 @@ Object.defineProperty(window, 'matchMedia', {
 });
 
 const LABEL = en.chat.citationUnavailable;
+const DELETED_LABEL = en.chat.citationDeleted;
 
 const readable = {
   citationId: 'c1',
@@ -99,8 +100,58 @@ describe('a citation the shared viewer cannot read', () => {
     expect(locales.length).toBeGreaterThan(1);
     for (const file of locales) {
       const locale = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')) as { chat: Record<string, unknown> };
-      const text = locale.chat.citationUnavailable;
-      expect(typeof text === 'string' && text.length > 0, file).toBe(true);
+      for (const key of ['citationUnavailable', 'citationDeleted']) {
+        const text = locale.chat[key];
+        expect(typeof text === 'string' && text.length > 0, `${file} ${key}`).toBe(true);
+      }
     }
+  });
+});
+
+describe('a citation of a deleted record', () => {
+  // What the conversation store keeps once the record is deleted: its place, no text.
+  const deleted = {
+    citationId: 'c9',
+    citationData: {
+      _id: 'c9',
+      content: '',
+      chunkIndex: 3,
+      citationType: 'vectordb|document',
+      metadata: { recordId: 'r9', recordName: '', orgId: 'o1', mimeType: 'application/pdf', recordDeleted: true, previewRenderable: false, hideWeburl: true },
+    },
+  };
+
+  it('keeps its number, shows as unavailable and is no source', () => {
+    const maps = buildCitationMapsFromApi([readable, deleted] as unknown as CitationApiResponse[]);
+    expect(maps.citationsOrder[3]).toBe('c9');
+    expect(maps.citations['c9']).toMatchObject({ chunkIndex: 3, unavailable: true, deleted: true, recordId: '', recordName: '', content: '' });
+    expect(maps.sourcesOrder).toEqual(['r1']);
+  });
+
+  it('says "source deleted" inline, not that the reader lacks access, with no link', () => {
+    const maps = buildCitationMapsFromApi([deleted] as unknown as CitationApiResponse[]);
+    render(
+      <Theme>
+        <InlineCitationBadge chunkIndex={3} citation={maps.citations['c9']} />
+      </Theme>,
+    );
+    const badge = screen.getByTestId('citation-unavailable');
+    expect(badge.textContent).toContain(DELETED_LABEL);
+    expect(badge.textContent).not.toContain(LABEL);
+    expect(badge.textContent).toContain('3');
+    expect(badge.querySelector('a')).toBeNull();
+  });
+
+  it('says "source deleted" in the Citations tab, beside a withheld one that keeps its own label', () => {
+    const maps = buildCitationMapsFromApi([readable, withheld, deleted] as unknown as CitationApiResponse[]);
+    render(
+      <Theme>
+        <CitationsTab citationMaps={maps} />
+      </Theme>,
+    );
+    const cards = screen.getAllByTestId('citation-unavailable-card').map((card) => card.textContent ?? '');
+    expect(cards).toHaveLength(2);
+    expect(cards.filter((text) => text.includes(DELETED_LABEL))).toHaveLength(1);
+    expect(cards.filter((text) => text.includes(LABEL))).toHaveLength(1);
   });
 });

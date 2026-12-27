@@ -29,8 +29,8 @@ export type ActorReader = (
   actorId: string,
 ) => Promise<ActorRecord | null>;
 
-export const mongoActorReader: ActorReader = (_orgId, actorId) =>
-  Users.findOne({ _id: actorId })
+export const mongoActorReader: ActorReader = (orgId, actorId) =>
+  Users.findOne({ _id: actorId, orgId })
     .select('orgId email fullName role kind isDisabled isDeleted')
     .lean<ActorRecord>()
     .exec();

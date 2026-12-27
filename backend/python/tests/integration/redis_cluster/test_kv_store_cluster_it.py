@@ -14,6 +14,7 @@ import json
 import pytest
 
 from app.config.providers.redis.redis_store import RedisDistributedKeyValueStore
+from tests.support.edition_defaults import compare_and_set_value
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -67,10 +68,10 @@ class TestKvStoreOnARealCluster:
 
     async def test_compare_and_set_on_a_real_cluster(self, store) -> None:
         """The swap is a Lua script with its key in KEYS, which the cluster client routes to the key's slot."""
-        assert await store.compare_and_set("/cas", None, {"n": 1}) is True
-        assert await store.compare_and_set("/cas", None, {"n": 2}) is False
-        assert await store.compare_and_set("/cas", {"n": 0}, {"n": 2}) is False
-        assert await store.compare_and_set("/cas", {"n": 1}, {"n": 2}) is True
+        assert await compare_and_set_value(store, "/cas", None, {"n": 1}) is True
+        assert await compare_and_set_value(store, "/cas", None, {"n": 2}) is False
+        assert await compare_and_set_value(store, "/cas", {"n": 0}, {"n": 2}) is False
+        assert await compare_and_set_value(store, "/cas", {"n": 1}, {"n": 2}) is True
         assert (await store.get_key("/cas")) == {"n": 2}
 
     @pytest.mark.parametrize("expected", [{"n": 0}, None], ids=["present", "absent"])
@@ -80,7 +81,7 @@ class TestKvStoreOnARealCluster:
             if expected is not None:
                 await store.create_key(key, expected)
 
-            results = await asyncio.gather(*(store.compare_and_set(key, expected, {"n": f"w{i}"}) for i in range(8)))
+            results = await asyncio.gather(*(compare_and_set_value(store, key, expected, {"n": f"w{i}"}) for i in range(8)))
 
             assert results.count(True) == 1, results
             assert (await store.get_key(key)) == {"n": f"w{results.index(True)}"}

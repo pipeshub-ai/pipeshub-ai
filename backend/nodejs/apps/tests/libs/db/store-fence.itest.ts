@@ -318,7 +318,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         const t = await admin(async (c) => (await c.query(DOCSTORE_TABLES_SQL)).rows.map((r) => `${r.nspname}.${r.relname}`).filter((n) => !EXTRA_MODULE_TABLES.has(n)))
         expect(t).to.deep.equal([
           'content.documents', 'content.project_members', 'content.projects', 'content.prompts',
-          'conversation.answer_closures', 'conversation.chat_messages', 'conversation.chat_session_members', 'conversation.chat_sessions', 'conversation.citations',
+          'conversation.answer_closures', 'conversation.chat_messages', 'conversation.chat_session_members', 'conversation.chat_sessions', 'conversation.citation_verifications', 'conversation.citations',
+          'conversation.redacted_records',
           'conversation.semantic_search_members', 'conversation.semantic_searches',
           'identity.org_auth_config', 'identity.org_logos', 'identity.org_slugs', 'identity.orgs', 'identity.session_families', 'identity.slug_counters', 'identity.used_reset_links',
           'identity.user_activities', 'identity.user_credentials', 'identity.user_group_members', 'identity.user_groups', 'identity.user_pictures', 'identity.users', 'integrations.slack_threads', 'integrations.slack_user_links', 'oauth.access_tokens',

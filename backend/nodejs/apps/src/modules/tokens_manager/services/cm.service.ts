@@ -1,4 +1,12 @@
+import { isDeepStrictEqual } from 'util';
+import {
+  type StoredConfig,
+  NO_CHANGE,
+  decodeStored,
+  updateConfig,
+} from '../../../libs/secrets/updateConfig';
 import { randomBytes } from 'crypto';
+import { ConfigConflict } from '../../../libs/errors/encryption.errors';
 
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { Logger } from '../../../libs/services/logger.service';
@@ -9,10 +17,8 @@ import { configPaths } from '../../configuration_manager/paths/paths';
 import { DefaultMcpScopes } from '../../oauth_provider/config/scopes.config';
 import { normalizeUrl } from '../utils/utils';
 import { envFlag } from '../../../libs/utils/env-flags';
-import { safeCause } from '../../../libs/errors/backend-error';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 
-// JSON.parse's message quotes the start of what it read: here, decrypted config. Log `safeCause(error)`, never the error.
 const logger = Logger.getInstance({ service: 'ConfigService' });
 
 // Define interfaces for all service configurations
@@ -77,23 +83,42 @@ export interface KafkaConfig {
   };
 }
 
+export const KAFKA_CONFIG_FROM_ENV = 'KAFKA_CONFIG_FROM_ENV';
+
+/**
+ * Whether brokers, TLS and login come from the environment at every start, as one set (the Helm chart sets this for an
+ * external Kafka). Only "true" says so; any other value stops the service, as in the Python services.
+ */
+export const kafkaConfigFromEnv = (): boolean => {
+  const value = process.env[KAFKA_CONFIG_FROM_ENV] ?? '';
+  if (value !== '' && value !== 'true') {
+    throw new Error(`${KAFKA_CONFIG_FROM_ENV} must be "true" or unset`);
+  }
+  return value === 'true';
+};
+
 /**
  * SEC-D-06: the broker login the environment declares wins over a stored one for the same brokers, so an install
  * whose Kafka config was stored before the bundled broker required SCRAM (or before KAFKA_PASSWORD rotated) moves
  * onto the login without anyone editing the store. A config pointing at other brokers (an admin's external Kafka)
  * is the admin's, and stays as stored. Returns null when nothing changes.
+ *
+ * Without a login, only KAFKA_SSL=true is followed: Compose sets KAFKA_SSL=false by default, and that must not turn
+ * off TLS a stored config has.
  */
 export const reconcileKafkaLogin = (
   stored: KafkaConfig,
   fromEnv: KafkaConfig,
 ): KafkaConfig | null => {
-  if (!fromEnv.sasl) return null;
   const brokerSet = (brokers: string[] = []): string =>
     brokers
       .map((b) => b.trim())
       .sort()
       .join(',');
   if (brokerSet(stored.brokers) !== brokerSet(fromEnv.brokers)) return null;
+  if (!fromEnv.sasl) {
+    return fromEnv.ssl && !stored.ssl ? { ...stored, ssl: true } : null;
+  }
   const login = stored.sasl;
   if (
     login &&
@@ -195,25 +220,47 @@ export class ConfigService {
     configPath: string,
     fallbackEnvVars: Record<string, any>,
   ): Promise<T> {
-    try {
-      const encryptedConfig =
-        await this.keyValueStoreService.get<string>(configPath);
+    // The environment is the answer only when nothing is stored. A stored value that cannot be read
+    // (wrong SECRET_KEY, damaged) raises SecretUnavailable: it is never replaced by the environment.
+    const encryptedConfig =
+      await this.keyValueStoreService.get<string>(configPath);
 
-      // If config exists in ETCD
-      if (encryptedConfig) {
-        return JSON.parse(this.encryptionService.decrypt(encryptedConfig)) as T;
-      }
-      const fallbackConfig = fallbackEnvVars as T;
-      await this.saveConfigToEtcd(configPath, fallbackConfig);
-
-      return fallbackConfig;
-    } catch (error) {
-      logger.warn('Stored config unreadable; using the environment defaults', {
-        path: configPath,
-        error: safeCause(error),
-      });
-      return fallbackEnvVars as T;
+    if (encryptedConfig) {
+      return decodeStored<T>(
+        configPath,
+        encryptedConfig,
+        this.encryptionService,
+      );
     }
+    const fallbackConfig = fallbackEnvVars as T;
+    await this.saveConfigToEtcd(configPath, fallbackConfig);
+
+    return fallbackConfig;
+  }
+
+  /**
+   * Read-modify-write of the endpoints record through updateConfig: written only if nobody changed it since it was
+   * read, and not written at all when nothing changed. Returns the record as it is stored afterwards.
+   */
+  private async updateEndpoints(
+    mutate: (endpoints: StoredConfig) => void,
+  ): Promise<StoredConfig> {
+    let result: StoredConfig = {};
+    await updateConfig<StoredConfig>(
+      this.keyValueStoreService,
+      this.encryptionService,
+      configPaths.endpoint,
+      (current) => {
+        const next = structuredClone(current ?? {});
+        mutate(next);
+        result = next;
+        return current !== null &&
+          JSON.stringify(next) === JSON.stringify(current)
+          ? NO_CHANGE
+          : next;
+      },
+    );
+    return result;
   }
 
   // Save config to ETCD
@@ -221,17 +268,16 @@ export class ConfigService {
     configPath: string,
     config: T,
   ): Promise<void> {
-    try {
-      // Encrypt the config before saving
-      const encryptedConfig = this.encryptionService.encrypt(
-        JSON.stringify(config),
-      );
-
-      // Save to key-value store
-      await this.keyValueStoreService.set(configPath, encryptedConfig);
-    } catch (error) {
-      throw error;
-    }
+    // Written only when the stored value differs; a stored value that cannot be read raises instead of being replaced.
+    await updateConfig<T>(
+      this.keyValueStoreService,
+      this.encryptionService,
+      configPath,
+      (current) =>
+        current !== null && JSON.stringify(current) === JSON.stringify(config)
+          ? NO_CHANGE
+          : config,
+    );
   }
 
   // SMTP Configuration
@@ -240,13 +286,34 @@ export class ConfigService {
       configPaths.smtp,
     );
     if (encryptedConfig) {
-      const config = JSON.parse(
-        this.encryptionService.decrypt(encryptedConfig),
-      ) as SmtpConfig;
+      const config = decodeStored<SmtpConfig>(
+        configPaths.smtp,
+        encryptedConfig,
+        this.encryptionService,
+      );
       // An admin turned email off: the mail service must behave as if none is set.
       return config.enabled === false ? null : config;
     }
     return null;
+  }
+
+  // The environment is the whole configuration. The record follows it, for whatever reads the record only.
+  private async storeDeclaredKafkaConfig(
+    fromEnv: KafkaConfig,
+  ): Promise<KafkaConfig> {
+    const brokers = fromEnv.brokers.map((b) => b.trim()).filter(Boolean);
+    if (brokers.length === 0) {
+      throw new Error(`${KAFKA_CONFIG_FROM_ENV}=true needs KAFKA_BROKERS`);
+    }
+    const declared: KafkaConfig = { ...fromEnv, brokers };
+    const stored = await this.getEncryptedConfig<KafkaConfig>(
+      configPaths.broker.kafka,
+      declared,
+    );
+    if (!isDeepStrictEqual(stored, declared)) {
+      await this.saveConfigToEtcd(configPaths.broker.kafka, declared);
+    }
+    return declared;
   }
 
   // Kafka Configuration (supports standard Kafka and AWS MSK with SASL/SCRAM)
@@ -258,12 +325,16 @@ export class ConfigService {
       ssl: process.env.KAFKA_SSL === 'true',
       ...(process.env.KAFKA_USERNAME && {
         sasl: {
-          mechanism: (process.env.KAFKA_SASL_MECHANISM || 'scram-sha-512') as 'plain' | 'scram-sha-256' | 'scram-sha-512',
+          mechanism: (process.env.KAFKA_SASL_MECHANISM || 'scram-sha-512') as
+            'plain' | 'scram-sha-256' | 'scram-sha-512',
           username: process.env.KAFKA_USERNAME,
           password: process.env.KAFKA_PASSWORD!,
         },
       }),
     };
+    if (kafkaConfigFromEnv()) {
+      return this.storeDeclaredKafkaConfig(fromEnv);
+    }
     const config = await this.getEncryptedConfig<KafkaConfig>(
       configPaths.broker.kafka,
       fromEnv,
@@ -300,7 +371,6 @@ export class ConfigService {
 
   // MongoDB Configuration
   public async getMongoConfig(): Promise<MongoConfig> {
-    
     await this.saveConfigToEtcd(configPaths.db.mongodb, {
       uri: process.env.MONGO_URI!,
       db: MONGO_DB_NAME,
@@ -358,170 +428,102 @@ export class ConfigService {
   // Get Common Backend URL
 
   public async getAuthBackendUrl(): Promise<string> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    let parsedUrl = parseKvObject(url);
-
-    // Preserve existing `auth` object if it exists, otherwise create a new one
-    parsedUrl.auth = {
-      ...parsedUrl.auth,
-      endpoint:
-        normalizeUrl(parsedUrl.auth?.endpoint) ||
-        `http://localhost:${process.env.PORT ?? 3000}`,
-    };
-
-    // Save the updated object back to configPaths.endpoint
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const parsedUrl = await this.updateEndpoints((parsedUrl) => {
+      // Preserve existing `auth` object if it exists, otherwise create a new one
+      parsedUrl.auth = {
+        ...parsedUrl.auth,
+        endpoint:
+          normalizeUrl(parsedUrl.auth?.endpoint) ||
+          `http://localhost:${process.env.PORT ?? 3000}`,
+      };
+    });
 
     return parsedUrl.auth.endpoint;
   }
 
   public async getCommunicationBackendUrl(): Promise<string> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    let parsedUrl = parseKvObject(url);
-
-    // Preserve existing `auth` object if it exists, otherwise create a new one
-    parsedUrl.communication = {
-      ...parsedUrl.communication,
-      endpoint:
-        normalizeUrl(parsedUrl.communication?.endpoint) ||
-        `http://localhost:${process.env.PORT ?? 3000}`,
-    };
-
-    // Save the updated object back to configPaths.endpoint
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const parsedUrl = await this.updateEndpoints((parsedUrl) => {
+      // Preserve existing `auth` object if it exists, otherwise create a new one
+      parsedUrl.communication = {
+        ...parsedUrl.communication,
+        endpoint:
+          normalizeUrl(parsedUrl.communication?.endpoint) ||
+          `http://localhost:${process.env.PORT ?? 3000}`,
+      };
+    });
 
     return parsedUrl.communication.endpoint;
   }
 
   public async getKbBackendUrl(): Promise<string> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    let parsedUrl = parseKvObject(url);
-
-    // Preserve existing `auth` object if it exists, otherwise create a new one
-    parsedUrl.kb = {
-      ...parsedUrl.kb,
-      endpoint:
-        normalizeUrl(parsedUrl.kb?.endpoint) ||
-        `http://localhost:${process.env.PORT ?? 3000}`,
-    };
-
-    // Save the updated object back to configPaths.endpoint
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const parsedUrl = await this.updateEndpoints((parsedUrl) => {
+      // Preserve existing `auth` object if it exists, otherwise create a new one
+      parsedUrl.kb = {
+        ...parsedUrl.kb,
+        endpoint:
+          normalizeUrl(parsedUrl.kb?.endpoint) ||
+          `http://localhost:${process.env.PORT ?? 3000}`,
+      };
+    });
 
     return parsedUrl.kb.endpoint;
   }
 
   public async getEsBackendUrl(): Promise<string> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    let parsedUrl = parseKvObject(url);
-
-    // Preserve existing `auth` object if it exists, otherwise create a new one
-    parsedUrl.es = {
-      ...parsedUrl.es,
-      endpoint:
-        normalizeUrl(parsedUrl.es?.endpoint) ||
-        `http://localhost:${process.env.PORT ?? 3000}`,
-    };
-
-    // Save the updated object back to configPaths.endpoint
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const parsedUrl = await this.updateEndpoints((parsedUrl) => {
+      // Preserve existing `auth` object if it exists, otherwise create a new one
+      parsedUrl.es = {
+        ...parsedUrl.es,
+        endpoint:
+          normalizeUrl(parsedUrl.es?.endpoint) ||
+          `http://localhost:${process.env.PORT ?? 3000}`,
+      };
+    });
 
     return parsedUrl.es.endpoint;
   }
 
   public async getCmBackendUrl(): Promise<string> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    let parsedUrl = parseKvObject(url);
-
-    // Preserve existing `auth` object if it exists, otherwise create a new one
-    parsedUrl.cm = {
-      ...parsedUrl.cm,
-      endpoint:
-        normalizeUrl(parsedUrl.cm?.endpoint) ||
-        `http://localhost:${process.env.PORT ?? 3000}`,
-    };
-
-    // Save the updated object back to configPaths.endpoint
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const parsedUrl = await this.updateEndpoints((parsedUrl) => {
+      // Preserve existing `auth` object if it exists, otherwise create a new one
+      parsedUrl.cm = {
+        ...parsedUrl.cm,
+        endpoint:
+          normalizeUrl(parsedUrl.cm?.endpoint) ||
+          `http://localhost:${process.env.PORT ?? 3000}`,
+      };
+    });
 
     return parsedUrl.cm.endpoint;
   }
 
   public async getTokenBackendUrl(): Promise<string> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    let parsedUrl = parseKvObject(url);
-
-    // Preserve existing `auth` object if it exists, otherwise create a new one
-    parsedUrl.tokenBackend = {
-      ...parsedUrl.tokenBackend,
-      endpoint:
-        normalizeUrl(parsedUrl.tokenBackend?.endpoint) ||
-        `http://localhost:${process.env.PORT ?? 3000}`,
-    };
-
-    // Save the updated object back to configPaths.endpoint
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const parsedUrl = await this.updateEndpoints((parsedUrl) => {
+      // Preserve existing `auth` object if it exists, otherwise create a new one
+      parsedUrl.tokenBackend = {
+        ...parsedUrl.tokenBackend,
+        endpoint:
+          normalizeUrl(parsedUrl.tokenBackend?.endpoint) ||
+          `http://localhost:${process.env.PORT ?? 3000}`,
+      };
+    });
 
     return parsedUrl.tokenBackend.endpoint;
   }
 
   public async getConnectorUrl(): Promise<string> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    let parsedUrl = parseKvObject(url);
-
-    // Preserve existing `auth` object if it exists, otherwise create a new one
-    parsedUrl.connectors = {
-      ...parsedUrl.connectors,
-      endpoint: normalizeUrl(process.env.CONNECTOR_BACKEND!) || normalizeUrl(parsedUrl.connectors?.endpoint),
-      publicEndpoint:
-        normalizeUrl(process.env.CONNECTOR_PUBLIC_BACKEND!) ||
-        normalizeUrl(parsedUrl.connectors?.publicEndpoint),
-    };
-
-    // Save the updated object back to configPaths.endpoint
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const parsedUrl = await this.updateEndpoints((parsedUrl) => {
+      // Preserve existing `auth` object if it exists, otherwise create a new one
+      parsedUrl.connectors = {
+        ...parsedUrl.connectors,
+        endpoint:
+          normalizeUrl(process.env.CONNECTOR_BACKEND!) ||
+          normalizeUrl(parsedUrl.connectors?.endpoint),
+        publicEndpoint:
+          normalizeUrl(process.env.CONNECTOR_PUBLIC_BACKEND!) ||
+          normalizeUrl(parsedUrl.connectors?.publicEndpoint),
+      };
+    });
     return parsedUrl.connectors.endpoint;
   }
   public async getConnectorPublicUrl(): Promise<string> {
@@ -529,122 +531,77 @@ export class ConfigService {
       (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
       '{}';
 
-    let parsedUrl = parseKvObject(url);
-    return normalizeUrl(parsedUrl.connectors.publicEndpoint) || normalizeUrl(process.env.CONNECTOR_PUBLIC_BACKEND!);
+    const parsedUrl = parseKvObject(url);
+    return (
+      normalizeUrl(parsedUrl.connectors.publicEndpoint) ||
+      normalizeUrl(process.env.CONNECTOR_PUBLIC_BACKEND!)
+    );
   }
 
   public async getIndexingUrl(): Promise<string> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    let parsedUrl = parseKvObject(url);
-
-    // Preserve existing `auth` object if it exists, otherwise create a new one
-    parsedUrl.indexing = {
-      ...parsedUrl.indexing,
-      endpoint: normalizeUrl(process.env.INDEXING_BACKEND!) || normalizeUrl(parsedUrl.indexing?.endpoint),
-    };
-
-    // Save the updated object back to configPaths.endpoint
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const parsedUrl = await this.updateEndpoints((parsedUrl) => {
+      // Preserve existing `auth` object if it exists, otherwise create a new one
+      parsedUrl.indexing = {
+        ...parsedUrl.indexing,
+        endpoint:
+          normalizeUrl(process.env.INDEXING_BACKEND!) ||
+          normalizeUrl(parsedUrl.indexing?.endpoint),
+      };
+    });
     return parsedUrl.indexing.endpoint;
   }
   public async getIamBackendUrl(): Promise<string> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    let parsedUrl = parseKvObject(url);
-
-    // Preserve existing `auth` object if it exists, otherwise create a new one
-    parsedUrl.iam = {
-      ...parsedUrl.iam,
-      endpoint:
-        normalizeUrl(parsedUrl.iam?.endpoint) ||
-        `http://localhost:${process.env.PORT ?? 3000}`,
-    };
-
-    // Save the updated object back to configPaths.endpoint
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const parsedUrl = await this.updateEndpoints((parsedUrl) => {
+      // Preserve existing `auth` object if it exists, otherwise create a new one
+      parsedUrl.iam = {
+        ...parsedUrl.iam,
+        endpoint:
+          normalizeUrl(parsedUrl.iam?.endpoint) ||
+          `http://localhost:${process.env.PORT ?? 3000}`,
+      };
+    });
 
     return parsedUrl.iam.endpoint;
   }
   public async getStorageBackendUrl(): Promise<string> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    let parsedUrl = parseKvObject(url);
-
-    // Preserve existing `auth` object if it exists, otherwise create a new one
-    parsedUrl.storage = {
-      ...parsedUrl.storage,
-      endpoint:
-        normalizeUrl(parsedUrl.storage?.endpoint) ||
-        `http://localhost:${process.env.PORT ?? 3000}`,
-    };
-
-    // Save the updated object back to configPaths.endpoint
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const parsedUrl = await this.updateEndpoints((parsedUrl) => {
+      // Preserve existing `auth` object if it exists, otherwise create a new one
+      parsedUrl.storage = {
+        ...parsedUrl.storage,
+        endpoint:
+          normalizeUrl(parsedUrl.storage?.endpoint) ||
+          `http://localhost:${process.env.PORT ?? 3000}`,
+      };
+    });
 
     return parsedUrl.storage.endpoint;
   }
 
   public async getFrontendUrl(): Promise<string> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    let parsedUrl = parseKvObject(url);
-
-    // Preserve existing `auth` object if it exists, otherwise create a new one
-    parsedUrl.frontend = {
-      ...parsedUrl.frontend,
-      publicEndpoint: resolveFrontendPublicUrl(
-        parsedUrl.frontend?.publicEndpoint,
-      ),
-    };
-
-    // Save the updated object back to configPaths.endpoint
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const parsedUrl = await this.updateEndpoints((parsedUrl) => {
+      // Preserve existing `auth` object if it exists, otherwise create a new one
+      parsedUrl.frontend = {
+        ...parsedUrl.frontend,
+        publicEndpoint: resolveFrontendPublicUrl(
+          parsedUrl.frontend?.publicEndpoint,
+        ),
+      };
+    });
 
     return parsedUrl.frontend.publicEndpoint;
   }
 
   public async getAiBackendUrl(): Promise<string> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    let parsedUrl = parseKvObject(url);
-
-    // Preserve existing `auth` object if it exists, otherwise create a new one
-    parsedUrl.queryBackend = {
-      ...parsedUrl.queryBackend,
-      endpoint:
-        normalizeUrl(process.env.QUERY_BACKEND!) ||
-        normalizeUrl(parsedUrl.queryBackend?.endpoint) ||
-        `http://localhost:8000`,
-    };
-
-    // Save the updated object back to configPaths.endpoint
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const parsedUrl = await this.updateEndpoints((parsedUrl) => {
+      // Preserve existing `auth` object if it exists, otherwise create a new one
+      parsedUrl.queryBackend = {
+        ...parsedUrl.queryBackend,
+        endpoint:
+          normalizeUrl(process.env.QUERY_BACKEND!) ||
+          normalizeUrl(parsedUrl.queryBackend?.endpoint) ||
+          `http://localhost:8000`,
+      };
+    });
 
     return parsedUrl.queryBackend.endpoint;
   }
@@ -690,25 +647,15 @@ export class ConfigService {
   }
 
   public async getStorageConfig(): Promise<DefaultStorageConfig> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    let parsedUrl = parseKvObject(url);
-
-    // Preserve existing `auth` object if it exists, otherwise create a new one
-    parsedUrl.storage = {
-      ...parsedUrl.storage,
-      endpoint:
-        normalizeUrl(parsedUrl.storage?.endpoint) ||
-        `http://localhost:${process.env.PORT ?? 3000}`,
-    };
-
-    // Save the updated object back to configPaths.endpoint
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const parsedUrl = await this.updateEndpoints((parsedUrl) => {
+      // Preserve existing `auth` object if it exists, otherwise create a new one
+      parsedUrl.storage = {
+        ...parsedUrl.storage,
+        endpoint:
+          normalizeUrl(parsedUrl.storage?.endpoint) ||
+          `http://localhost:${process.env.PORT ?? 3000}`,
+      };
+    });
     let storageConfig =
       (await this.keyValueStoreService.get<string>(
         configPaths.storageService,
@@ -718,11 +665,15 @@ export class ConfigService {
     let storageType = parsedConfig.storageType;
     if (!storageType) {
       storageType = 'local';
-      await this.keyValueStoreService.set<string>(
+      // Only if nobody has stored a storage type since the read above.
+      await updateConfig<StoredConfig>(
+        this.keyValueStoreService,
+        this.encryptionService,
         configPaths.storageService,
-        JSON.stringify({
-          storageType,
-        }),
+        (current) =>
+          current?.storageType
+            ? NO_CHANGE
+            : { ...(current ?? {}), storageType },
       );
     }
     return { storageType, endpoint: parsedUrl.storage.endpoint };
@@ -736,7 +687,9 @@ export class ConfigService {
     return seeded || randomKeyGenerator();
   }
 
-  private applySigningSecretsRotation(parsedKeys: Record<string, string>): boolean {
+  private applySigningSecretsRotation(
+    parsedKeys: Record<string, string>,
+  ): boolean {
     const rotateId = process.env.ROTATE_SIGNING_SECRETS?.trim();
     if (!rotateId || parsedKeys[SIGNING_SECRETS_ROTATE_ID_FIELD] === rotateId) {
       return false;
@@ -757,47 +710,35 @@ export class ConfigService {
     field: 'jwtSecret' | 'scopedJwtSecret' | 'cookieSecret',
     envName: string,
   ): Promise<string> {
-    for (let attempt = 0; attempt < SIGNING_SECRETS_CAS_MAX_RETRIES; attempt++) {
-      const encryptedCurrent =
-        (await this.keyValueStoreService.get<string>(configPaths.secretKeys)) ??
-        null;
-      let parsedKeys: Record<string, string> = {};
-      if (encryptedCurrent) {
-        parsedKeys = JSON.parse(
-          this.encryptionService.decrypt(encryptedCurrent),
-        );
-      }
-
-      let dirty = this.applySigningSecretsRotation(parsedKeys);
-      if (!parsedKeys[field]) {
-        parsedKeys[field] = this.secretFromEnvOrGenerated(envName);
-        dirty = true;
-      }
-      if (!dirty) {
-        return parsedKeys[field];
-      }
-
-      const encryptedUpdated = this.encryptionService.encrypt(
-        JSON.stringify(parsedKeys),
-      );
-      const wrote = await this.keyValueStoreService.compareAndSet(
+    let value = '';
+    try {
+      await updateConfig<Record<string, string>>(
+        this.keyValueStoreService,
+        this.encryptionService,
         configPaths.secretKeys,
-        encryptedCurrent,
-        encryptedUpdated,
+        (current) => {
+          const parsedKeys: Record<string, string> = { ...(current ?? {}) };
+          let dirty = this.applySigningSecretsRotation(parsedKeys);
+          if (!parsedKeys[field]) {
+            parsedKeys[field] = this.secretFromEnvOrGenerated(envName);
+            dirty = true;
+          }
+          value = parsedKeys[field];
+          return dirty ? parsedKeys : NO_CHANGE;
+        },
+        { maxAttempts: SIGNING_SECRETS_CAS_MAX_RETRIES },
       );
-      if (wrote) {
-        return parsedKeys[field];
-      }
-
-      if (attempt === SIGNING_SECRETS_CAS_MAX_RETRIES - 1) {
+    } catch (error) {
+      if (error instanceof ConfigConflict) {
+        // The tsconfig lib predates ErrorOptions, so the cause cannot be passed; the message is what callers log.
+        // eslint-disable-next-line preserve-caught-error
         throw new Error(
           'Failed to persist signing secrets due to concurrent modification. Please retry.',
         );
       }
-      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+      throw error;
     }
-
-    throw new Error('Failed to persist signing secrets.');
+    return value;
   }
 
   public async getJwtSecret(): Promise<string> {
@@ -827,21 +768,10 @@ export class ConfigService {
    * multiple service instances start concurrently.
    */
   public async initializeOAuthIssuer(): Promise<void> {
-    const url =
-      (await this.keyValueStoreService.get<string>(configPaths.endpoint)) ||
-      '{}';
-
-    const parsedUrl = parseKvObject(url);
-
-    parsedUrl.oauthProvider = {
-      ...parsedUrl.oauthProvider,
-      issuer: await this.getOAuthIssuer(),
-    };
-
-    await this.keyValueStoreService.set<string>(
-      configPaths.endpoint,
-      JSON.stringify(parsedUrl),
-    );
+    const issuer = await this.getOAuthIssuer();
+    await this.updateEndpoints((endpoints) => {
+      endpoints.oauthProvider = { ...endpoints.oauthProvider, issuer };
+    });
   }
 
   /**
@@ -870,35 +800,33 @@ export class ConfigService {
     return scopes.length > 0 ? scopes : DefaultMcpScopes;
   }
 
+  /** `MCP_SCOPES_VERSION`: the shipped list the operator's `MCP_SCOPES` was copied from; unset when the line predates it. */
+  public getMcpScopesVersion(): Promise<string | undefined> {
+    return Promise.resolve(process.env.MCP_SCOPES_VERSION);
+  }
+
   public async getDeploymentConfig(): Promise<Record<string, string>> {
+    // A store failure or an unreadable value propagates; the fields Python owns are never replaced by nothing.
     let config: Record<string, string> = {};
-
-    try {
-      const raw = await this.keyValueStoreService.get<string>(configPaths.deployment);
-      if (raw) {
-        let parsed = JSON.parse(raw);
-        if (typeof parsed === 'string') {
-          parsed = JSON.parse(parsed);
-        }
-        if (typeof parsed === 'object' && parsed !== null) {
-          config = parsed;
-        }
-      }
-    } catch (error) {
-      logger.warn(
-        'Deployment config unreadable; rewriting it with the Node-owned keys only',
-        { error: safeCause(error) },
-      );
-      config = {};
-    }
-
-    // Node.js owns messageBrokerType and kvStoreType — always overwrite from env
-    config.messageBrokerType = (process.env.MESSAGE_BROKER || 'redis').toLowerCase();
-    config.kvStoreType = (process.env.KV_STORE_TYPE || 'redis').toLowerCase();
-
-    // dataStoreType and vectorDbType are owned by Python — never set defaults here
-
-    await this.keyValueStoreService.set(configPaths.deployment, JSON.stringify(config));
+    await updateConfig<Record<string, string>>(
+      this.keyValueStoreService,
+      this.encryptionService,
+      configPaths.deployment,
+      (current) => {
+        const next = { ...(current ?? {}) };
+        // Node.js owns messageBrokerType and kvStoreType: always overwrite from env
+        next.messageBrokerType = (
+          process.env.MESSAGE_BROKER || 'redis'
+        ).toLowerCase();
+        next.kvStoreType = (process.env.KV_STORE_TYPE || 'redis').toLowerCase();
+        // dataStoreType and vectorDbType are owned by Python: never set defaults here
+        config = next;
+        return current !== null &&
+          JSON.stringify(next) === JSON.stringify(current)
+          ? NO_CHANGE
+          : next;
+      },
+    );
 
     return config;
   }

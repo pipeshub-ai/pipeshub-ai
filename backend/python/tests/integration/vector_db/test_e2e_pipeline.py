@@ -145,8 +145,10 @@ class TestRedisE2E:
             )
             results = (await redis_service.query_nearest_points(col, [req]))[0]
             assert len(results) > 0
-            top_id = results[0].id
-            assert top_id == point_id("p1")  # Python doc should rank highest
+            # The Python doc ranks highest. Another document can tie with it exactly (first on one leg, second on the other,
+            # so the same fused score); a tie is in id order, so the assertion is on the set of points that share the best score.
+            best = results[0].score
+            assert point_id("p1") in {r.id for r in results if r.score == best}
         finally:
             await redis_service.delete_collection(col)
 

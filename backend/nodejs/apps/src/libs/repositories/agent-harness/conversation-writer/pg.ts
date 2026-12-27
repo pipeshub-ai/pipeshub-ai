@@ -1,8 +1,8 @@
+import { writerOf } from '../../conversation/chat-files';
 import {
   getConversationRepository,
   type HarnessSessionRow,
   type NewMessage,
-  type RunStateChange,
 } from '../../conversation';
 import type { Tx } from '../../uow';
 import type {
@@ -14,7 +14,6 @@ import type {
 import {
   buildAIFailureResponseMessage,
   buildAIResponseMessage,
-  buildSessionError,
   buildUserQueryMessage,
   classifiedFailureChange,
   REGENERATE_TAIL_MESSAGES,
@@ -24,17 +23,29 @@ import { NotFoundError } from '../../../errors/http.errors';
 import type { HarnessRun } from '../../../../modules/agent-harness/domain/execution';
 import type { TurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
 import type { AccountedConversation } from '../../../../modules/agent-harness/domain/session-import';
+import { addedMessages } from '../../../../modules/agent-harness/domain/steering';
 import type {
   ConversationRef,
   ConversationStatus,
   ConversationWriter,
+  RetractedTurn,
   RunTranscript,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
-import { isAnswerRow } from './answer-rows';
+import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
+import { isAnswerRow, withAsker } from './answer-rows';
 import { appendAccountedPg, lockAccounted } from '../history-source/pg';
 import { hasValidIds, sessionIs } from '../chat-session-repository/pg';
-import { runFailureFields } from './mongo';
+import {
+  askerFields,
+  failed,
+  failureSources,
+  runFailedOn,
+  runFailureFields,
+  senderFields,
+  withHostFields,
+} from './mongo';
+import { hostRowFields } from '../../../../modules/agent-harness/application/host-answer-fields';
 
 type DurableRun = Pick<
   HarnessRun,
@@ -70,6 +81,8 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
     accounted?: AccountedConversation,
   ): Promise<string> {
     const message: NewMessage = {
+      // The host's first: a field the harness writes itself is never the host's to set.
+      ...((turn.hostFields ?? {}) as Partial<NewMessage>),
       ...buildUserQueryMessage(
         turn.query,
         turn.appliedFilters,
@@ -79,6 +92,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         >[3],
         turn.command,
       ),
+      ...(turn.filesPutBy?.length ? { filesPutBy: turn.filesPutBy } : {}),
       ...(turn.senderId !== undefined ? { senderId: turn.senderId } : {}),
     };
     const known = accounted ?? (await lockAccounted(ref, tx));
@@ -96,32 +110,39 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
     return stored._id;
   }
 
-  async hasAnswer(
+  async findAnswer(
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<boolean> {
-    if (!hasValidIds(answerId)) return false;
+  ): Promise<StoredAnswer | null> {
+    if (!hasValidIds(answerId)) return null;
     const found = await getConversationRepository().findMessage(
       ref.sessionId,
       ref.orgId,
       answerId,
       tx,
     );
-    return found != null && isAnswerRow(found.messageType);
+    return found != null && isAnswerRow(found.messageType)
+      ? withAsker(ref, found, tx)
+      : null;
   }
 
   async retractLastAnswer(
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<UserTurn | null> {
+  ): Promise<RetractedTurn | null> {
     if (!hasValidIds(answerId)) return null;
     const repo = getConversationRepository();
     const tail = (
       await repo.listMessages(
         ref.sessionId,
-        { orgId: ref.orgId, limit: REGENERATE_TAIL_MESSAGES, order: 'desc' },
+        {
+          orgId: ref.orgId,
+          limit: REGENERATE_TAIL_MESSAGES,
+          order: 'desc',
+          withSenders: true,
+        },
         tx,
       )
     ).map((row) => row.dto);
@@ -131,6 +152,15 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       .slice(answerAt + 1)
       .find((m) => m.messageType === 'user_query');
     if (question === undefined) return null;
+    // Read before the row goes: the question is written again below everything, as a new row of whoever asks now.
+    const filesPutBy = question.attachments?.length
+      ? await repo.whoPutQuestionFiles(
+          ref.orgId,
+          ref.sessionId,
+          question._id,
+          tx,
+        )
+      : undefined;
     // The tail is newest first, so every row from the question on is in it.
     await repo.deleteMessages(
       tail.filter((m) => m.seq >= question.seq).map((m) => m._id),
@@ -138,7 +168,10 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       tx,
       ref.sessionId,
     );
+    const askedBy = writerOf(question);
     return {
+      questionId: question._id,
+      ...(askedBy !== null ? { askedBy } : {}),
       query: question.content,
       ...(question.appliedFilters !== undefined
         ? {
@@ -152,7 +185,9 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       attachments: (question.attachments ?? []) as unknown as Array<
         Record<string, unknown>
       >,
+      ...(filesPutBy ? { filesPutBy } : {}),
       ...(question.command ? { command: question.command } : {}),
+      added: addedMessages(tail[answerAt].parts),
     };
   }
 
@@ -181,28 +216,32 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         tx,
         accounted,
         [
-          buildAIFailureResponseMessage(
-            transcript.message,
-            transcript.parts as IMessagePart[] | undefined,
-            runFailureFields(run.runId, transcript),
-          ),
+          withHostFields(run, {
+            ...buildAIFailureResponseMessage(
+              transcript.message,
+              transcript.parts as IMessagePart[] | undefined,
+              runFailureFields(run.runId, transcript),
+            ),
+            ...askerFields(run),
+            ...failureSources(run, transcript),
+          }),
         ],
-        failed(transcript.message, transcript.code),
+        failed(run, transcript.message, transcript.code),
       );
       return true;
     }
     // The legacy stream persisted each question card before the answer.
-    const questions = transcript.questions.map(
-      (question) =>
-        ({
-          messageType: 'tool_call',
-          content: '',
-          tools: [
-            { toolName: 'ask_user_question', toolResult: question.toolData },
-          ],
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        }) as unknown as IMessage,
+    const questions = transcript.questions.map((question) =>
+      withHostFields(run, {
+        messageType: 'tool_call',
+        content: '',
+        tools: [
+          { toolName: 'ask_user_question', toolResult: question.toolData },
+        ],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...askerFields(run),
+      } as unknown as IMessage),
     );
     return this.saveAnswer(
       run,
@@ -257,13 +296,22 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       Object.assign(answer, {
         runId: run.runId,
         // The answer is the collaborator's turn too: history read for anyone else stubs it.
-        ...(run.sessionRole === 'collaborator'
-          ? { senderId: run.actorId }
-          : {}),
+        ...(answer.messageType === 'error'
+          ? askerFields(run)
+          : senderFields(run)),
         ...(label !== undefined ? { label } : {}),
         // Its run was given what earlier turns' tools returned: shown to its asker alone.
         ...(run.earlierResults === true ? { earlierResults: true } : {}),
+        // What the earlier answers its run was given used: it is judged by them too.
+        ...(run.sourcesGiven !== undefined
+          ? { sourcesGiven: run.sourcesGiven }
+          : {}),
       });
+      // A turn whose host pinned it: the host's fields, as its own routes store them.
+      Object.assign(
+        answer,
+        hostRowFields(run, answer as unknown as Record<string, unknown>, label),
+      );
     }
     const change = classifiedFailureChange(data);
     await appendAccountedPg(
@@ -275,11 +323,8 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         ...(modelInfo !== undefined ? { modelInfo } : {}),
         lastActivityAt: Date.now(),
         status: change.status,
-        ...(change.failReason !== undefined
-          ? { failReason: change.failReason }
-          : {}),
-        ...(change.appendError !== undefined
-          ? { appendError: change.appendError }
+        ...(change.status === CONVERSATION_STATUS.FAILED
+          ? runFailedOn(run, change.failReason, change.appendError)
           : {}),
       },
     );
@@ -313,11 +358,3 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
     );
   }
 }
-
-/** What marking a conversation failed sets on it (markConversationFailed). */
-const failed = (reason: string, code: string): RunStateChange => ({
-  status: CONVERSATION_STATUS.FAILED,
-  failReason: reason,
-  lastActivityAt: Date.now(),
-  appendError: buildSessionError(reason, code),
-});

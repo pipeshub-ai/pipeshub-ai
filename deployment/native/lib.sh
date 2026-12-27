@@ -20,7 +20,7 @@ os=$(uname -s | tr '[:upper:]' '[:lower:]'); arch=$(uname -m); jobs=$( (nproc ||
 adhoc_sign() {
   local f
   while IFS= read -r f; do
-    file -b "$f" | grep -q Mach-O || continue
+    file -b "$f" | grep Mach-O >/dev/null || continue
     codesign --force -s - "$f" || { echo "adhoc_sign: could not sign $f" >&2; return 1; }
   done < <(find "$1" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' -o -name '*.node' \))
 }

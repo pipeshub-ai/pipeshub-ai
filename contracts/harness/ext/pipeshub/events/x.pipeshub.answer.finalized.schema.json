@@ -201,6 +201,10 @@
               "maxLength": 4000
             }
           }
+        },
+        "sourceRemoved": {
+          "description": "Set when the run used a record that was since deleted (it read or cited it): a redaction removed the answer whole, so its answer, part texts, reasoning and citations are empty. The web chat words it in the reader's language, and a later turn's history marks the answer as removed. Absent on an answer no redaction changed.",
+          "const": true
         }
       }
     },

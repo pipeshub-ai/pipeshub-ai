@@ -45,6 +45,7 @@ function world() {
     get: sinon.stub().resolves(run),
     controlReceipt: sinon.stub().resolves(null),
     control,
+    notApprovableAsks: sinon.stub().resolves(new Map()),
   };
   const logged: unknown[] = [];
   const logger = {

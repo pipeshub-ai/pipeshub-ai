@@ -4,6 +4,8 @@ export const CONVERSATION_ERROR_CODES = {
   NOT_FOUND: 'CONVERSATION_NOT_FOUND',
   RUN_LOST: 'RUN_LOST',
   DUPLICATE_MESSAGE: 'DUPLICATE_MESSAGE',
+  APPROVAL_NOT_ALLOWED: 'APPROVAL_NOT_ALLOWED',
+  APPROVAL_CARD_CLOSED: 'APPROVAL_CARD_CLOSED',
 } as const;
 
 /** No details: a 404 must not tell a stranger whether the conversation exists. */
@@ -37,5 +39,24 @@ export class DuplicateMessageError extends DomainHttpError {
       409,
       { ...(conversationId && { conversationId }), messageId, answered },
     );
+  }
+}
+
+/** An answer to an approval card someone else's question asked for: only its asker answers it, so nothing ran. */
+export class ApprovalNotAllowedError extends DomainHttpError {
+  constructor(message: string) {
+    super(CONVERSATION_ERROR_CODES.APPROVAL_NOT_ALLOWED, message, 403);
+  }
+}
+
+/**
+ * An answer to an approval card that is not open in this chat: none there, already answered, passed by, or expired
+ * (`details.reason` says which), so nothing ran.
+ */
+export class ApprovalCardClosedError extends DomainHttpError {
+  constructor(message: string, reason: string) {
+    super(CONVERSATION_ERROR_CODES.APPROVAL_CARD_CLOSED, message, 409, {
+      reason,
+    });
   }
 }

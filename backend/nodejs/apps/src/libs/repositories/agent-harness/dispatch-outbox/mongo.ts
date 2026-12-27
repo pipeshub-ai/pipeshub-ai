@@ -11,6 +11,7 @@ import {
 import { dispatchMessage } from '../../../../modules/agent-harness/adapters/messaging/dispatch-envelope';
 import { durableCommits } from '../durable-transaction/mongo';
 import { createInTransaction } from '../transaction-writes/mongo';
+import { withRequestIdHeader } from '../../../context/request-context';
 
 /**
  * Writes dispatches to the shared outbox that OutboxDispatcher delivers, and
@@ -33,12 +34,17 @@ export class MongoDispatchOutbox implements DispatchOutbox<Tx> {
     }));
     durableCommits.defer(tx, () => this.ready.notify(notices));
     const now = new Date();
-    const events = records.map((record) => ({
-      ...dispatchMessage(record),
-      status: 'pending' as const,
-      attempts: 0,
-      nextAttemptAt: now,
-    }));
+    const events = records.map((record) => {
+      const message = dispatchMessage(record);
+      return {
+        ...message,
+        // Like OutboxRepository.append: the delivery keeps the root of the work that wrote it.
+        headers: withRequestIdHeader(message.headers),
+        status: 'pending' as const,
+        attempts: 0,
+        nextAttemptAt: now,
+      };
+    });
     await createInTransaction(tx, OutboxEvent, events);
   }
 }

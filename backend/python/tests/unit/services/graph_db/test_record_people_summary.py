@@ -92,3 +92,38 @@ def test_unknown_edge_type_and_over_cap_raise() -> None:
         check_people_summary_args([f"r{i}" for i in range(RECORDS_PEOPLE_SUMMARY_MAX_IDS + 1)], "org", AUTHOR, EDITOR)
     ids, edges = check_people_summary_args(["r1", "r1", "", "r2"], "org", AUTHOR, EDITOR)
     assert ids == ["r1", "r2"] and edges == ["AUTHORED_BY", "LAST_MODIFIED_BY"]
+
+
+def _nameless(node: str = "u-x", coll: str = "users", email: object = "x@acme.test", **kw: object) -> dict:
+    return {**_row("r1", "AUTHORED_BY", node, coll=coll, name=None, **kw), "email": email}
+
+
+def test_a_nameless_member_is_dropped_by_default() -> None:
+    assert pick_people_summary([_nameless()], AUTHOR, EDITOR) == {}
+
+
+def test_a_nameless_member_is_named_by_its_email_when_asked() -> None:
+    got = pick_people_summary([_nameless(email="  x@acme.test ")], AUTHOR, EDITOR, name_from_email=True)
+    assert got == {"r1": {"author": {"id": "u-x", "collection": "users", "name": "x@acme.test"}, "lastModifiedBy": None}}
+
+
+def test_the_email_is_never_used_when_the_node_has_a_name() -> None:
+    row = {**_row("r1", "AUTHORED_BY", "u-x", name="Xena"), "email": "x@acme.test"}
+    for flag in (False, True):
+        got = pick_people_summary([row], AUTHOR, EDITOR, name_from_email=flag)
+        assert got["r1"]["author"]["name"] == "Xena"
+
+
+@pytest.mark.parametrize("email", [None, "", "   ", 5])
+def test_a_nameless_member_without_a_usable_email_is_still_dropped(email: object) -> None:
+    assert pick_people_summary([_nameless(email=email)], AUTHOR, EDITOR, name_from_email=True) == {}
+
+
+def test_a_nameless_outsider_is_never_named_by_its_email() -> None:
+    assert pick_people_summary([_nameless(node="p-x", coll="person")], AUTHOR, EDITOR, name_from_email=True) == {}
+
+
+def test_a_kept_nameless_member_takes_part_in_the_earliest_pick() -> None:
+    rows = [_nameless(ts=1), _row("r1", "AUTHORED_BY", "u-b", name="Bea", ts=5)]
+    assert pick_people_summary(rows, AUTHOR, EDITOR)["r1"]["author"]["id"] == "u-b"
+    assert pick_people_summary(rows, AUTHOR, EDITOR, name_from_email=True)["r1"]["author"]["id"] == "u-x"

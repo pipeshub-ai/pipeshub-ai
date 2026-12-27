@@ -15,6 +15,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -23,10 +24,14 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "CODE_CONNECTOR_TYPES",
+    "CODE_GROUP_SUFFIX",
     "NORMALIZED_CODE_TYPES",
     "agent_knowledge_has_code_connector",
     "connector_instances_have_code",
     "has_code_connector_configured",
+    "is_repo_doc_file",
+    "is_catalog_or_metrics",
+    "is_repo_file_without_points",
     "normalize_connector_type",
 ]
 
@@ -45,6 +50,12 @@ CODE_CONNECTOR_TYPES = frozenset({
 })
 
 
+# Every git connector files code under `<repo id>-code-repository`
+# (github_teams/projects.py, gitlab/projects.py); the plain GitHub and
+# GitLab Personal connectors reuse those syncs.
+CODE_GROUP_SUFFIX = "-code-repository"
+
+
 def normalize_connector_type(value: object) -> str:
     """Connector types reach us in three spellings for the same thing.
 
@@ -58,6 +69,35 @@ def normalize_connector_type(value: object) -> str:
 
 
 NORMALIZED_CODE_TYPES = frozenset(normalize_connector_type(t) for t in CODE_CONNECTOR_TYPES)
+
+
+def is_repo_doc_file(connector: object, record_type: object) -> bool:
+    """A non-code file (docs, text, markup) of a repo connector: its code files are CODE_FILE records, the rest FILE."""
+    return (
+        normalize_connector_type(getattr(connector, "value", connector)) in NORMALIZED_CODE_TYPES
+        and str(getattr(record_type, "value", record_type)) == "FILE"
+    )
+
+
+# Translation catalogs and font metrics: in a repository they were a third of all points, each a few words long.
+_NO_POINT_SUFFIXES = (".po", ".mo", ".afm")
+
+
+def is_repo_file_without_points(connector: object, record_type: object, name: object, path: object) -> bool:
+    """A repo file whose text gets no vector points: a translation catalog, font metrics, anything under ``locale/``. Only its
+    text blocks get none: a table under ``locale/`` keeps its points."""
+    if not is_repo_doc_file(connector, record_type):
+        return False
+    return is_catalog_or_metrics(name, path) or "/locale/" in "/" + _lower_path(path)
+
+
+def is_catalog_or_metrics(name: object, path: object) -> bool:
+    """A translation catalog or font metrics by its extension: it holds nothing but text."""
+    return str(name or "").lower().endswith(_NO_POINT_SUFFIXES) or _lower_path(path).endswith(_NO_POINT_SUFFIXES)
+
+
+def _lower_path(path: object) -> str:
+    return str(path or "").replace("\\", "/").lower()
 
 
 def connector_instances_have_code(instances: list[dict[str, Any]] | None) -> bool:
@@ -99,7 +139,7 @@ async def has_code_connector_configured(
             )
         )
     except Exception as exc:
-        logger.warning("Code connector check failed: %s", exc)
+        logger.warning("Code connector check failed: %s", error_text(exc))
         return False
 
 

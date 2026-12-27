@@ -493,6 +493,26 @@ describe("a bare error toast right after the API client's error toast", () => {
     expect(showing()[0].description).toBeUndefined();
   });
 
+  it("toast.promise over the API toast for its error keeps the API description and still calls errorOptions' onClose when that toast closes", async () => {
+    const onClose = vi.fn();
+    let fail: (e: unknown) => void = () => {};
+    const work = toast.promise(new Promise((_, reject) => { fail = reject; }), {
+      loading: 'Renaming…',
+      success: 'Renamed',
+      error: 'Failed to rename project',
+      errorOptions: { onClose },
+    });
+    const err = new Error('conflict');
+    const apiId = apiToast();
+    markErrorToasted(err, apiId);
+    fail(err);
+    await expect(work).rejects.toThrow('conflict');
+    expect(showing()[0]).toMatchObject({ id: apiId, title: 'Failed to rename project', description: 'A project named Ops already exists. Reference: r1' });
+    expect(onClose).not.toHaveBeenCalled();
+    toast.dismiss(apiId);
+    expect(onClose.mock.calls).toEqual([['dismissed']]);
+  });
+
   it("a bare caller's toast keeps its close button and screen edge when folded", () => {
     const id = apiToast();
     expect(toast.error('Failed to rename project', { showCloseButton: false, placement: 'top' })).toBe(id);

@@ -278,6 +278,34 @@ async def test_a_forced_reindex_is_scoped_to_its_event() -> None:
 
 @pytest.mark.asyncio
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
+@pytest.mark.parametrize("flag", [True, "true", None])
+async def test_a_request_that_asks_for_its_outcome_marks_its_stage_jobs_for_its_event_only(flag: object) -> None:
+    stage_ingress = MagicMock()
+    stage_ingress.on_indexed = AsyncMock(return_value=[])
+    ep = _make_event_processor(
+        parsing_client=_service_parsing_client(),
+        extraction_client=MagicMock(),
+        sink_orchestrator=_indexing_sink(),
+        stage_ingress=stage_ingress,
+    )
+    event_data = _make_event_data()
+    if flag is not None:
+        event_data["payload"]["recordEvents"] = flag
+
+    async for _ in ep.on_event(event_data):
+        pass
+
+    marks = [c[0] for c in stage_ingress.mock_calls if c[0] in ("mark_record_events", "on_indexed", "clear_record_events")]
+    if flag is True:
+        assert marks == ["mark_record_events", "on_indexed", "clear_record_events"]
+        stage_ingress.mark_record_events.assert_called_once_with("rec-1")
+        stage_ingress.clear_record_events.assert_called_once_with("rec-1")
+    else:
+        assert marks == ["on_indexed"]
+
+
+@pytest.mark.asyncio
+@patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
 async def test_statuses_track_active_parse_and_index_phases() -> None:
     """The active pipeline is visible through indexingStatus while
     parsingStatus reflects whether parsing itself is still running."""

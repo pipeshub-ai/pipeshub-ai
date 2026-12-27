@@ -30,11 +30,13 @@ HEAVY = {
     "pgvector-provider.yml": "ci:db",
     "db-migrations.yml": "ci:db",
     "docstore-migrate.yml": "ci:db",
+    "graph-migrate.yml": "ci:db",
     "permission-conformance.yml": "ci:db",
     "node-pg-runtime.yml": "ci:db",
     "postgres-image.yml": "ci:db",
     "backend-matrix.yml": "ci:db",
     "storage-backends.yml": "ci:db",
+    "graph-migrate-neo4j.yml": "ci:db",
     "e2e-smoke.yml": "ci:e2e",
     "published-hub-smoke.yml": "ci:e2e",
     "arm64-smoke.yml": "ci:e2e",
@@ -51,7 +53,7 @@ HEAVY = {
 # every event, an unrelated label included, so each run reports a real result rather than a skip (LABEL_EVENTS).
 UNGATED = {
     "Integration Tests": {"changes", "setup", "it-fork"},
-    "Helm chart": {"check"},
+    "Helm chart": {"check", "helm-3-18"},
 }
 # The heavy-event predicate a cheap ungated job must not carry: skipping it on a label event would record a skip
 # that replaces its last real result on the commit.

@@ -47,6 +47,8 @@ async function sendDefaultTurn(page: Page, text: string): Promise<string> {
 
 const questionCard = (page: Page): Locator => page.getByTestId('question-card').last();
 const jobCards = (page: Page): Locator => page.getByTestId('job-card');
+/** `text` in the chat's answers only: the question holds the same words, and so does the chat's title. */
+const answered = (page: Page, text: string): Locator => page.getByTestId('chat-answer').getByText(text);
 
 /** The steps of the newest reply, opened, for review (one picture, the default look). */
 async function stepsShot(page: Page, name: string): Promise<void> {
@@ -60,8 +62,7 @@ async function stepsShot(page: Page, name: string): Promise<void> {
 async function skipAndFinish(page: Page, done: string): Promise<void> {
   await questionCard(page).getByRole('button', { name: 'Skip', exact: true }).click();
   await expect(page.getByTestId('question-card')).toHaveCount(0, { timeout: 60_000 });
-  await expect(page.getByText(done).last()).toBeVisible({ timeout: 300_000 });
-  await expect.poll(async () => page.getByText(done).count(), { timeout: 300_000 }).toBeGreaterThanOrEqual(2);
+  await expect(answered(page, done)).toHaveCount(1, { timeout: 300_000 });
 }
 
 async function answerCard(page: Page, option: string): Promise<void> {
@@ -123,7 +124,7 @@ test('AC-E1: a subject that is not found is asked about before any job starts; g
   // What it draws on depends on what the stack holds (earlier cases index records): none, or related ones.
   await expect(notice).toContainText(/This answer is not based on any of your documents about it\.|related documents? that do(?:es)? not mention it/);
   await expect(page.getByTestId('chat-answer').last()).not.toContainText('couldn\'t find');
-  await expect(page.getByText(done)).toHaveCount(2);
+  await expect(answered(page, done)).toHaveCount(1);
   await expect(page.getByText('Medium', { exact: true })).toHaveCount(0);
   await shots(page, 'answer');
 });
@@ -151,7 +152,7 @@ test('AC-E3: a job that asks mid-run asks with the chat\'s card, and the answer 
   await answerCard(page, 'Orbit GA');
   // The answer goes back to a job with the request; that job is answered from it and does not ask again.
   await expect(jobCards(page)).toHaveCount(2, { timeout: 300_000 });
-  await expect(page.getByText(done)).toHaveCount(2, { timeout: 300_000 });
+  await expect(answered(page, done)).toHaveCount(1, { timeout: 300_000 });
   // One question, answered once: no card is open and the one answer is "Orbit GA".
   await expect(page.getByTestId('question-card')).toHaveCount(0);
   await expect(page.getByText('You answered: Orbit GA')).toHaveCount(1);
@@ -253,11 +254,11 @@ test('AC-E6 (SKIP): Skip goes on with what can be found; no second card; the ans
   await expect(jobCards(page)).toHaveCount(1, { timeout: 240_000 });
   await expect(page.getByTestId('not-found-notice').last()).toContainText(`I looked in ${PLACES} and couldn't find anything about “SAAS launch”.`, { timeout: 300_000 });
   await expect(page.getByText('Low', { exact: true }).last()).toBeVisible();
-  await expect(page.getByText(done)).toHaveCount(2);
+  await expect(answered(page, done)).toHaveCount(1);
   // The skipped question is never put again: no open card, after a reload too.
   await expect(page.getByTestId('question-card')).toHaveCount(0);
   await page.reload();
-  await expect(page.getByText(done)).toHaveCount(2, { timeout: 30_000 });
+  await expect(answered(page, done)).toHaveCount(1, { timeout: 30_000 });
   await expect(page.getByTestId('question-card')).toHaveCount(0);
   await shots(page, 'skipped');
 });
@@ -311,7 +312,7 @@ test('AC-E8 (SOURCES): a subject a connected MCP server\'s search finds runs wit
     await sendDefaultTurn(page, [`Prepare a risk report for "${subject}"`, `say ${done}`].join('\n'));
     await expect(jobCards(page)).toHaveCount(1, { timeout: 240_000 });
     // The answer is in (the person's own message holds the words too).
-    await expect(page.getByText(done)).toHaveCount(2, { timeout: 300_000 });
+    await expect(answered(page, done)).toHaveCount(1, { timeout: 300_000 });
     await expect(page.getByTestId('question-card')).toHaveCount(0);
     await expect(page.getByTestId('not-found-notice')).toHaveCount(0);
     expect((await model.sightings()).length, 'the job was told where the subject was found').toBeGreaterThan(0);
@@ -358,13 +359,13 @@ test('AC-E9 (CARDFAIL): an answer refused while PipesHub restarts says so, retri
   await caseShot(page, 'cardfail-retrying');
   await expect(jobCards(page)).toHaveCount(1, { timeout: 240_000 });
   await expect(notice).toHaveCount(0);
-  await expect(page.getByText(done)).toHaveCount(2, { timeout: 300_000 });
+  await expect(answered(page, done)).toHaveCount(1, { timeout: 300_000 });
   await page.unroute(answerRoute);
   expect(sent.length, 'two refused sends, then the one that landed').toBe(3);
   expect(new Set(sent).size, 'every send of the answer is the same turn').toBe(1);
   // Landed once: one job and one answer, after a reload too.
   await page.reload();
-  await expect(page.getByText(done)).toHaveCount(2, { timeout: 30_000 });
+  await expect(answered(page, done)).toHaveCount(1, { timeout: 30_000 });
   await expect(jobCards(page)).toHaveCount(1);
   await expect(page.getByTestId('question-card')).toHaveCount(0);
 });

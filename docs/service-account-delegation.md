@@ -114,13 +114,12 @@ live in one shared place and both call it. Otherwise a delegated token carrying
 for the rest of its five minutes after the permission behind it was withdrawn.
 
 Disabling a service account also revokes the tokens it obtained, rather than
-leaving them to be refused one by one. Deleting one empties its allow-list, so
-restoring the account under the same name does not bring back a list of people
-somebody else can now become.
+leaving them to be refused one by one. Deleting one empties its allow-list. An
+account made later under the same name is a new one and starts with an empty list.
 
 ## What it does not do
 
-Delegation is read-only, like service tokens themselves: `agent:execute` is the
-write surface and is never delegated. There is no per-person consent — an
+Delegation is read-only, like service tokens themselves: a scope that changes
+something, such as `kb:write` or `agent:execute`, is never delegated. There is no per-person consent — an
 administrator decides, and the person being acted as is not asked. If that
 matters for your organisation, the log is where you would see it happening.

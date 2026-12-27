@@ -917,12 +917,109 @@ class TestSetPayload:
         assert call_kw["points"] is sentinel
 
     @pytest.mark.asyncio
+    async def test_a_dotted_key_is_merged_into_the_object_it_names(self, connected_service) -> None:
+        filter_expr = FilterExpression(
+            must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]
+        )
+        await connected_service.set_payload("col", {"connectorIds": ["c1"], "metadata.unitKind": "symbol"}, filter_expr)
+
+        calls = [c.kwargs for c in connected_service.client.set_payload.call_args_list]
+        assert [(c["key"], c["payload"]) for c in calls] == [(None, {"connectorIds": ["c1"]}), ("metadata", {"unitKind": "symbol"})]
+
+    @pytest.mark.asyncio
     async def test_not_connected(self, service):
         filter_expr = FilterExpression(
             must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]
         )
         with pytest.raises(RuntimeError, match="not connected"):
             await service.set_payload("col", {"connectorIds": ["c1"]}, filter_expr)
+
+    @staticmethod
+    def _written(sent_filter, stored: dict[int, dict]) -> set[int]:
+        """The points a write with *sent_filter* would touch, judged by qdrant-client's local engine over *stored* payloads."""
+        from qdrant_client import QdrantClient
+        from qdrant_client.http.models import Distance, PointStruct, VectorParams
+
+        local = QdrantClient(":memory:")
+        local.create_collection("col", vectors_config=VectorParams(size=1, distance=Distance.COSINE))
+        local.upsert("col", [PointStruct(id=i, vector=[1.0], payload=p) for i, p in stored.items()])
+        points, _ = local.scroll("col", scroll_filter=sent_filter, limit=100)
+        return {p.id for p in points}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("payload", "stored_arrays", "expected"),
+        [
+            # An uploaded file's membership: one connector, no groups.
+            (
+                {"connectorIds": ["c1"], "recordGroupIds": [], "rootRecordGroupIds": []},
+                {
+                    1: {"connectorIds": ["c1"], "recordGroupIds": [], "rootRecordGroupIds": []},  # holds it
+                    2: {"connectorIds": ["c1"]},  # empty arrays absent: read alike by every filter
+                    3: {"connectorIds": ["c1", "c2"], "recordGroupIds": [], "rootRecordGroupIds": []},  # a connector too many
+                    4: {"connectorIds": [], "recordGroupIds": [], "rootRecordGroupIds": []},  # one missing
+                    5: {"connectorIds": ["c1"], "recordGroupIds": ["g1"], "rootRecordGroupIds": []},  # a stale group
+                    6: {"connectorIds": ["c1", "c1"], "recordGroupIds": [], "rootRecordGroupIds": []},  # a repeat: counts read 2
+                    7: {"connectorIds": ["c1"], "recordGroupIds": None, "rootRecordGroupIds": None},  # null: empty to every filter
+                },
+                {3, 4, 5, 6},
+            ),
+            # Clearing a record's membership: points already empty (or absent, or null) are left out.
+            (
+                {"connectorIds": [], "recordGroupIds": [], "rootRecordGroupIds": []},
+                {
+                    1: {"connectorIds": [], "recordGroupIds": [], "rootRecordGroupIds": []},
+                    2: {},
+                    3: {"connectorIds": ["c1"]},
+                    4: {"connectorIds": None, "recordGroupIds": ["g1"]},
+                },
+                {3, 4},
+            ),
+            (
+                {"connectorIds": ["c1"], "recordGroupIds": ["g1", "g2"]},
+                {
+                    1: {"connectorIds": ["c1"], "recordGroupIds": ["g2", "g1"]},  # order aside, it holds them
+                    2: {"connectorIds": ["c1"], "recordGroupIds": ["g1"]},
+                    3: {"connectorIds": ["c1"], "recordGroupIds": ["g1", "g2", "g3"]},
+                    4: {"recordGroupIds": ["g1", "g2"]},
+                },
+                {2, 3, 4},
+            ),
+            # Not only the membership arrays: written as before, to every point the filter names.
+            ({"connectorIds": ["c1"], "scopeStamp": "s"}, {1: {"connectorIds": ["c1"], "scopeStamp": "s"}, 2: {}}, {1, 2}),
+        ],
+    )
+    async def test_a_membership_write_leaves_out_the_points_that_already_hold_it(
+        self, connected_service, payload, stored_arrays, expected,
+    ) -> None:
+        """A resync that changes nothing must touch no point: Qdrant copies every point a payload write matches into the
+        appendable segment, which on a large file held the update queue past every other write's wait timeout."""
+        filter_expr = FilterExpression(
+            must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]
+        )
+        await connected_service.set_payload("col", payload, filter_expr)
+
+        sent = connected_service.client.set_payload.await_args.kwargs["points"].filter
+        file = {"metadata": {"orgId": "o1", "virtualRecordId": "vr-1"}}
+        stored = {i: {**file, **arrays} for i, arrays in stored_arrays.items()}
+        stored[99] = {"metadata": {"orgId": "o1", "virtualRecordId": "vr-2"}}  # another record: never written
+        assert self._written(sent, stored) == expected
+
+    @pytest.mark.asyncio
+    async def test_a_dotted_key_beside_the_membership_arrays_is_written_to_every_point(self, connected_service) -> None:
+        """The arrays and a dotted key go out as two writes: the arrays skip the points that hold them, the dotted key skips none."""
+        filter_expr = FilterExpression(
+            must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]
+        )
+        await connected_service.set_payload("col", {"connectorIds": ["c1"], "metadata.unitKind": "k"}, filter_expr)
+
+        sent = {c.kwargs["key"]: c.kwargs for c in connected_service.client.set_payload.await_args_list}
+        assert sent[None]["payload"] == {"connectorIds": ["c1"]}
+        assert sent["metadata"]["payload"] == {"unitKind": "k"}
+        file = {"metadata": {"orgId": "o1", "virtualRecordId": "vr-1"}}
+        stored = {1: {**file, "connectorIds": ["c1"]}, 2: {**file, "connectorIds": ["c2"]}}
+        assert self._written(sent[None]["points"].filter, stored) == {2}
+        assert self._written(sent["metadata"]["points"].filter, stored) == {1, 2}
 
 
 # ===========================================================================

@@ -96,6 +96,8 @@ const createOAuthConfigSchema = z.object({
     oauthInstanceName: z.string().min(1, 'OAuth instance name is required'),
     config: z.any().optional(),
     baseUrl: z.string().optional(),
+    // Explicit replacement of an unreadable stored list, carried to the connector service (which decides).
+    replaceUnreadable: z.boolean().optional(),
   }),
 });
 
@@ -106,6 +108,16 @@ const oauthConfigIdSchema = z.object({
   params: z.object({
     connectorType: z.string().min(1, 'Connector type is required'),
     configId: z.string().min(1, 'Config ID is required'),
+  }),
+});
+
+/**
+ * Schema for deleting an OAuth config: validation keeps only the query this declares.
+ */
+const deleteOAuthConfigSchema = z.object({
+  params: oauthConfigIdSchema.shape.params,
+  query: z.object({
+    force: z.enum(['true', 'false']).optional(),
   }),
 });
 
@@ -121,6 +133,7 @@ const updateOAuthConfigSchema = z.object({
     oauthInstanceName: z.string().min(1, 'OAuth instance name is required').optional(),
     config: z.any().optional(),
     baseUrl: z.string().optional(),
+    replaceUnreadable: z.boolean().optional(),
   }),
 });
 
@@ -244,7 +257,7 @@ export function createOAuthRouter(container: Container): Router {
     authMiddleware.authenticate,
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONNECTOR_DELETE),
-    ValidationMiddleware.validate(oauthConfigIdSchema),
+    ValidationMiddleware.validate(deleteOAuthConfigSchema),
     deleteOAuthConfig(config)
   );
 

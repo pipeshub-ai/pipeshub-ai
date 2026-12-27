@@ -195,6 +195,34 @@ describe('AccessCheckDialog', () => {
     expect(text).not.toMatch(/restricted_container|scope|stamp|ACL|token/i);
   });
 
+  it('words a result with the keys it is given for this connector, and every other result as usual', async () => {
+    const keys = {
+      not_linked: {
+        reason: 'workspace.connectors.accessCheck.reason.item_restricted',
+        next: 'workspace.connectors.accessCheck.next.parent_not_readable',
+      },
+    };
+    explainAccess.mockResolvedValue(answer({ code: 'not_linked', container: null, path: [] }));
+    render(
+      <Theme>
+        <AccessCheckDialog connectorId="conn-1" keys={keys} />
+      </Theme>
+    );
+    fireEvent.click(trigger());
+    await waitFor(() => expect(listUsers).toHaveBeenCalled());
+    await settle();
+
+    await check();
+
+    expect(await screen.findByText('This item has its own limit and Dana Reyes is not on it.')).toBeTruthy();
+    expect(screen.getByText('Share the parent with Dana Reyes.')).toBeTruthy();
+    expect(screen.queryByText(/no account linked/)).toBeNull();
+
+    explainAccess.mockResolvedValue(answer());
+    fireEvent.click(screen.getByRole('button', { name: 'Check' }));
+    expect(await screen.findByText('Payroll is limited to other people.')).toBeTruthy();
+  });
+
   it('shows what to do when the person can see the record', async () => {
     explainAccess.mockResolvedValue(answer({ admitted: true, code: 'granted', container: null, path: [] }));
     await open();

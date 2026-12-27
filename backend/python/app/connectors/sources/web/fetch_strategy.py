@@ -52,6 +52,7 @@ from app.connectors.sources.web.address_guard import (
     resolve_target,
 )
 from app.services.base_client import parse_retry_after
+from app.utils.error_class import log_skipped_part
 from app.utils.url_fetcher import (
     PublicTarget,
     _curl_pinned_request,
@@ -331,6 +332,8 @@ class _HopWalk:
     browser_like: bool = True
     # False: every hop is sent without cookies, those an earlier hop set included.
     keep_cookies: bool = True
+    # False (a personal connector): WEB_CONNECTOR_ALLOWED_HOSTS does not apply.
+    operator_hosts: bool = True
 
 
 class _RequestsLike(Protocol):
@@ -531,7 +534,7 @@ async def _walk_hops(
     current = walk.url
     for _ in range(MAX_GET_REDIRECTS + 1):
         try:
-            pin = await resolve_target(current)
+            pin = await resolve_target(current, operator_hosts=walk.operator_hosts)
         except UnsafeAddressError:
             return unsafe_address_response(current)
         headers = build_crawler_headers(
@@ -639,7 +642,7 @@ async def _hops_aiohttp(
     except (aiohttp.ClientError, OSError) as e:
         logger.warning(f"⚠️ [aiohttp] Connection error for {walk.url}: {e}")
     except Exception as e:
-        logger.error(f"❌ [aiohttp] Unexpected error for {walk.url}: {e}", exc_info=True)
+        log_skipped_part(logger, e, f"❌ [aiohttp] Unexpected error for {walk.url}: {e}")
     return None
 
 
@@ -784,7 +787,7 @@ async def _hops_curl_cffi(walk: _HopWalk, timeout: int, logger: logging.Logger) 
     try:
         from curl_cffi.requests import Session
     except ImportError:
-        logger.error("❌ [curl_cffi] Not installed")
+        logger.warning("❌ [curl_cffi] Not installed")
         return None
     if not _CURL_PROFILES:
         return None
@@ -851,7 +854,9 @@ def _origin(url: str) -> tuple[str, str, int | None]:
     return parts.scheme, (parts.hostname or "").lower().removesuffix("."), parts.port or _DEFAULT_PORTS.get(parts.scheme)
 
 
-def _checked_proxy_adapter(base: Any, hop_url: str, **adapter_kwargs: object) -> Any:  # noqa: ANN401 -- requests adapters
+def _checked_proxy_adapter(
+    base: Any, hop_url: str, *, operator_hosts: bool = True, **adapter_kwargs: object,  # noqa: ANN401
+) -> Any:  # noqa: ANN401 -- requests adapters
     """An adapter of class ``base`` that sends a request through the proxy only if it goes to the
     hop's own origin (scheme, host and port), each URL checked first. cloudscraper sends a solved
     challenge's follow-up and its ``Location`` itself, before ``_walk_hops`` can ask the caller's
@@ -866,13 +871,15 @@ def _checked_proxy_adapter(base: Any, hop_url: str, **adapter_kwargs: object) ->
                 raise UnsafeAddressError(
                     f"{redact_urls_in_text(request.url)} is not on the origin of {redact_urls_in_text(hop_url)}"
                 )
-            check_proxied_target(request.url)
+            check_proxied_target(request.url, operator_hosts=operator_hosts)
             return super().send(request, *args, **kwargs)
 
     return CheckedProxyAdapter(**adapter_kwargs)
 
 
-def _proxy_scraper(scraper: Any, tls_adapter: Any, proxy: WebFetchProxy, hop_url: str) -> None:  # noqa: ANN401 -- cloudscraper is untyped
+def _proxy_scraper(
+    scraper: Any, tls_adapter: Any, proxy: WebFetchProxy, hop_url: str, *, operator_hosts: bool = True,  # noqa: ANN401 -- cloudscraper is untyped
+) -> None:
     """Send every request the scraper makes for this hop through the deployment's proxy, only to
     the hop's own origin and each URL checked first. https keeps cloudscraper's TLS context,
     which carries its cipher suite."""
@@ -883,8 +890,8 @@ def _proxy_scraper(scraper: Any, tls_adapter: Any, proxy: WebFetchProxy, hop_url
     scraper.verify = proxy.verify
     tls = {"ssl_context": tls_adapter.ssl_context} if hasattr(tls_adapter, "ssl_context") else {}
     for prefix, adapter in (
-        ("http://", _checked_proxy_adapter(HTTPAdapter, hop_url)),
-        ("https://", _checked_proxy_adapter(type(tls_adapter), hop_url, **tls)),
+        ("http://", _checked_proxy_adapter(HTTPAdapter, hop_url, operator_hosts=operator_hosts)),
+        ("https://", _checked_proxy_adapter(type(tls_adapter), hop_url, operator_hosts=operator_hosts, **tls)),
     ):
         adapter.proxy_manager_for(proxy.url).pool_classes_by_scheme = _watched_pools()
         scraper.mount(prefix, adapter)
@@ -911,7 +918,7 @@ async def _hops_cloudscraper(walk: _HopWalk, timeout: int, logger: logging.Logge
     try:
         import cloudscraper
     except ImportError:
-        logger.error("❌ [cloudscraper] Not installed")
+        logger.warning("❌ [cloudscraper] Not installed")
         return None
     try:
         scraper = cloudscraper.create_scraper(
@@ -926,7 +933,7 @@ async def _hops_cloudscraper(walk: _HopWalk, timeout: int, logger: logging.Logge
     async def get(url: str, headers: dict, pin: PublicTarget | None) -> _Hop:
         proxy = web_fetch_proxy(url)
         if proxy is not None:
-            _proxy_scraper(scraper, tls_adapter, proxy, url)
+            _proxy_scraper(scraper, tls_adapter, proxy, url, operator_hosts=walk.operator_hosts)
         elif pin is None:
             raise ConnectionError(f"{url} did not resolve")
         else:
@@ -967,6 +974,7 @@ async def fetch_url_with_fallback(
     browser_like: bool = True,
     rate_limit_wait_s: float = RATE_LIMIT_WAIT_BUDGET,
     keep_cookies: bool = True,
+    operator_hosts: bool = True,
 ) -> Optional[FetchResponse]:
     """
     Fetch a URL using a multi-strategy fallback chain.
@@ -1014,6 +1022,9 @@ async def fetch_url_with_fallback(
                                    past it the last answer is returned for the caller to handle.
         keep_cookies:              False sends every hop without cookies, those an earlier hop set
                                    included (a model's page read, G-23); the crawl keeps them.
+        operator_hosts:            False for a personal connector: WEB_CONNECTOR_ALLOWED_HOSTS (internal
+                                   hosts an admin opened to the crawl) does not apply. Give ``session``
+                                   the same rule (``create_guarded_session``).
     Returns:
         FetchResponse on success or non-retryable error, None if all strategies fail.
     """
@@ -1056,6 +1067,7 @@ async def fetch_url_with_fallback(
         max_bytes=max_size_mb * 1024 * 1024 if max_size_mb is not None else None,
         browser_like=browser_like,
         keep_cookies=keep_cookies,
+        operator_hosts=operator_hosts,
     )
     all_strategies: List[Tuple[str, Callable[..., Coroutine[Any, Any, Optional[FetchResponse]]]]] = [
         ("curl_cffi(H2)", lambda: _hops_curl_cffi(walk, timeout, logger)),
@@ -1239,7 +1251,7 @@ async def fetch_url_with_fallback(
 
                 # ---- 5xx (non-503): Server error -> stop entirely ----
                 if status >= HttpStatusCode.INTERNAL_SERVER_ERROR.value and status not in _BOT_DETECTION_CODES and status not in _RATE_LIMIT_CODES:
-                    logger.error(f"❌ [{strategy_name}] Server error {status} for {url}")
+                    logger.warning(f"❌ [{strategy_name}] Server error {status} for {url}")
                     return result
 
             if rate_limited_out and last_failed_result is not None and (
@@ -1258,13 +1270,13 @@ async def fetch_url_with_fallback(
     # callers can inspect the status code and decide whether to retry the URL later.
     # Returns None only when every strategy failed with a hard connection error.
     if last_failed_result is not None:
-        logger.error(
+        logger.warning(
             "❌ All fetch strategies failed for %s (last status: %s)",
             url, last_failed_result.status_code
         )
         return last_failed_result
 
-    logger.error(f"❌ All fetch strategies failed for {url} (connection error)")
+    logger.warning(f"❌ All fetch strategies failed for {url} (connection error)")
     return None
 
 

@@ -90,7 +90,7 @@ function ColumnShell({ label, status, thinking, onStop, stopDisabled, onRetry, o
             </Button>
           )}
           {onRetry && (
-            <Button size="1" variant="soft" onClick={onRetry}>
+            <Button size="1" variant="soft" color="gray" onClick={onRetry}>
               {t('chat.compare.retry')}
             </Button>
           )}
@@ -215,7 +215,7 @@ export function CompareColumns({
     canChoose && status === 'done' ? () => void chooseAnswer(slotId, which) : undefined;
 
   const error =
-    turn.chooseError === 'conflict'
+    turn.chooseError === 'conflict' && !turn.chooseReason
       ? t('chat.compare.chooseConflict')
       : turn.chooseError
         ? withReason(t('chat.compare.chooseFailed'), turn.chooseReason)

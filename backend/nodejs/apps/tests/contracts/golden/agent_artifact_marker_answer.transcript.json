@@ -29,13 +29,6 @@
       "modelInfo": {
         "chatMode": "quick"
       },
-      "appliedFilters": {
-        "apps": [],
-        "kb": [],
-        "recordGroups": [],
-        "records": [],
-        "recordsExact": []
-      },
       "sessionId": "oid-3",
       "orgId": "oid-2",
       "seq": 1,
@@ -44,6 +37,7 @@
       "messageType": "user_query",
       "content": "Export Q3 revenue as CSV",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "parts": [],
       "_id": "oid-4",
       "createdAt": "<timestamp>",
@@ -59,13 +53,6 @@
     {
       "modelInfo": {
         "chatMode": "quick"
-      },
-      "appliedFilters": {
-        "apps": [],
-        "kb": [],
-        "recordGroups": [],
-        "records": [],
-        "recordsExact": []
       },
       "sessionId": "oid-3",
       "orgId": "oid-2",
@@ -105,6 +92,16 @@
         }
       ],
       "labelVer": "oid-5",
+      "sourcesRead": {
+        "recordIds": [],
+        "complete": false,
+        "callsCounted": true,
+        "memories": false
+      },
+      "sourcesGiven": {
+        "recordIds": [],
+        "complete": true
+      },
       "_id": "oid-6",
       "createdAt": "<timestamp>",
       "updatedAt": "<timestamp>",

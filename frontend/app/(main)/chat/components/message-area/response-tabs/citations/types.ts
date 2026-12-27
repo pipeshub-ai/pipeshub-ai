@@ -51,6 +51,11 @@ export interface CitationData {
   origin?: CitationOrigin;
   /** Bounding box for highlighting the cited region (normalized 0-1 coordinates) */
   boundingBox?: Array<{ x: number; y: number }>;
+  /** Spreadsheet: the cited row's sheet, by name and 1-based position */
+  sheetName?: string;
+  sheetNum?: number;
+  /** Presentation: the cited slide (1-based) */
+  slideNumber?: number;
   /** ISO timestamp of when the citation chunk was last updated (used for "Synced X ago") */
   updatedAt?: string;
   /** Source dates (epoch ms), folder trail and people, worked out for the viewer; null when not recorded. */
@@ -64,6 +69,8 @@ export interface CitationData {
    * backend sent only the `[N]` number, nothing about the record.
    */
   unavailable?: boolean;
+  /** The record was deleted: shown as unavailable, saying so, with nothing of it left. */
+  deleted?: boolean;
 }
 
 /**

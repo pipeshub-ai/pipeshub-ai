@@ -17,6 +17,7 @@ import pytest
 
 from app.core.db import uow
 from app.core.db.errors import DbTimeout, LockTimeout
+from app.plugins.telemetry.modules import kg_metrics
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.kg import trash as kg_trash
 from app.services.graph_db.postgres.kg.model import CODE_EPOCH
@@ -35,7 +36,7 @@ FOLDER = "application/vnd.folder"
 @pytest.fixture
 def tally(monkeypatch: pytest.MonkeyPatch) -> Tally:
     t = Tally()
-    monkeypatch.setattr(kg_hier, "HIERARCHY", t)
+    monkeypatch.setattr(kg_metrics.HIERARCHY, "inc", t.inc)
     return t
 
 
@@ -561,7 +562,7 @@ async def test_a_sampled_walk_past_its_limit_pauses_that_comparison(pg_provider,
     await _trash(pg_provider, org, ["e"])
     await flip(pg_db, org)
     t = Tally()
-    monkeypatch.setattr(net, "NET", t)
+    monkeypatch.setattr(kg_metrics.NET_NET, "inc", t.inc)          # the plug-in counts knowledge_graph.net.checked here
     monkeypatch.setattr(net, "_SLOW", {})
     monkeypatch.setenv(net.SAMPLE_ENV, "1")
     tries: list[str] = []

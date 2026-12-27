@@ -871,11 +871,13 @@ async def test_the_undecided_children_of_a_stub_are_listed_once_across_a_window(
 # checks). Measured with the stub lookups (before them: 17 and 1 in the three worlds with a stub, 20 and 2 with none): the first three
 # hold a stub child, so the lookups run (a statement for the page and for the frontier, and a check for what they find); the fourth has none,
 # so they are skipped and the count is the one it had before them. Two statements of headroom, so that an extra one is seen, not a few.
+# Every page also reads its rows' authors and last modifiers in one statement (`get_records_people_summary`, #7203), so the fourth world, which
+# has no stub, is 21 statements, where it was 20.
 ARANGO_BROWSE_BUDGET = {
     "refusedstub-d": (STUB_WORLDS["refusedstub"], "d", "recordGroup", (24, 2)),
     "hiddenkids-d": (STUB_WORLDS["hiddenkids"], "d", "recordGroup", (31, 3)),
     "declmemberstub-d": (DECLMEMBERSTUB, "d", "recordGroup", (27, 2)),
-    "nostub-arrow-g": (ARROW, "g", "recordGroup", (20, 2)),
+    "nostub-arrow-g": (ARROW, "g", "recordGroup", (21, 2)),
 }
 
 

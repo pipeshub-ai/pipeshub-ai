@@ -40,6 +40,7 @@ from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.external.microsoft.outlook.outlook import (
     OutlookCalendarContactsDataSource,
 )
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -879,7 +880,7 @@ class Outlook:
                     try:
                         await self.client.me_messages_message_delete(message_id=message_id)
                     except Exception as del_err:
-                        logger.warning("Failed to delete draft %s after attachment error: %s", message_id, del_err)
+                        logger.warning("Failed to delete draft %s after attachment error: %s", message_id, error_text(del_err))
                     return False, json.dumps({
                         "error": "Attachment upload failed; email draft deleted to maintain atomicity.",
                         "failed_attachments": [r.to_dict() for r in failed],
@@ -1332,7 +1333,7 @@ class Outlook:
                 )
             except Exception as register_err:
                 logger.error(
-                    "%s | artifact registration failed: %s", log_ctx, register_err, exc_info=True,
+                    "%s | artifact registration failed: %s", log_ctx, error_text(register_err), exc_info=True,
                 )
                 return False, json.dumps({
                     "error": f"Failed to register attachment as PipesHub record: {register_err}",

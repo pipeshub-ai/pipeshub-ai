@@ -28,6 +28,7 @@ from app.connectors.core.base.data_processor.storage_cleanup import (
     StorageHandoverError,
 )
 from app.connectors.services.event_service import EventService
+from tests.support.config_double import bridge_cas_class
 from tests.unit.connectors.services.coordinator_stub import installed_stub
 
 
@@ -174,6 +175,9 @@ class FakeGraph:
     async def get_records_by_virtual_record_id(self, virtual_record_id, *_a, **_kw):
         return [k for k, r in self.records.items() if r["virtualRecordId"] == virtual_record_id and not r["isDeleted"]]
 
+    async def get_edges_to_node(self, _node_id, _edge_collection, *, raise_on_error=False) -> list[dict]:
+        return []  # no org links an app here
+
     async def _create_reindex_event_payload(self, record, file_record):
         return {"recordId": record["_key"]}
 
@@ -204,6 +208,14 @@ class FakeGraph:
 
     async def get_record_group_by_id(self, record_group_id, **_kw):
         return None
+
+    async def get_records_by_status(self, org_id, connector_id, status, *, limit, after_key=None, visibility=None) -> list:
+        """The connector's records by key, as the delete lists them before its cascade (their conversation text goes)."""
+        keys = sorted(k for k, r in self.records.items() if r["connectorId"] == connector_id and r["orgId"] == org_id)
+        return [SimpleNamespace(id=k) for k in keys if after_key is None or k > after_key][:limit]
+
+    async def get_existing_keys(self, collection, keys, transaction=None) -> set:
+        return {k for k in keys if k in self.records}
 
     async def get_record_path_segments(self, record_id, **_kw):
         return [self.records[record_id]["recordName"]]
@@ -267,6 +279,10 @@ class FakeConfig:
 
     async def list_keys_in_directory(self, directory):
         return [k for k in self.kv if k.startswith(directory)]
+
+bridge_cas_class(FakeConfig)
+
+bridge_cas_class(FakeConfig)
 
 
 @pytest.fixture
@@ -421,8 +437,44 @@ class TestConnectorDelete:
         assert set(docs.values()) <= set(node.docs)
         assert [k for k in config.kv if "storageRelease" in k]
 
-    async def test_a_failed_graph_delete_leaves_its_intent_to_the_reconciler_to_drop(self, node):
+    async def test_a_delete_that_was_put_back_is_done_and_owes_no_release(self, node) -> None:
         from app.connectors.services.storage_release import (
+            list_pending_storage_releases,
+        )
+
+        graph, docs = _world(node)
+        graph.apps["conn-a"]["status"] = "DELETING"
+        graph.delete_connector_instance = AsyncMock(return_value={"success": False, "error": "boom"})
+        config = FakeConfig(node.endpoint)
+        config.kv[CREDENTIALS] = {"auth": {"token": "t"}}
+        service, _ = _event_service(graph, config)
+
+        assert await _delete_connector(service, "conn-a") is True, "a redelivery would delete the connector that was kept"
+
+        assert graph.apps["conn-a"]["status"] is None
+        assert await list_pending_storage_releases(config) == []
+        assert set(docs.values()) <= set(node.docs) and CREDENTIALS in config.kv
+
+    async def test_a_partly_deleted_connector_is_not_put_back_by_a_later_attempt_that_fails_early(self, node, monkeypatch) -> None:
+        # Each attempt records an entry of its own (an entry is created, never replaced).
+        ids = iter(f"r{n}" for n in range(100))
+        monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex=next(ids)))
+        graph, _ = _world(node)
+        graph.apps["conn-a"]["status"] = "DELETING"
+        service, _ = _event_service(graph, FakeConfig(node.endpoint))
+
+        with patch.object(graph, "delete_connector_instance", AsyncMock(return_value={"success": False, "partial": True, "error": "boom"})):
+            assert await _delete_connector(service, "conn-a") is False
+        with patch.object(graph, "get_nodes_by_filters", AsyncMock(side_effect=RuntimeError("timeout"))):
+            assert await _delete_connector(service, "conn-a") is False
+        assert graph.apps["conn-a"]["status"] == "DELETING", "a connector without its grants was shown as active"
+
+        assert await _delete_connector(service, "conn-a") is True
+        assert "conn-a" not in graph.apps
+
+    async def test_a_put_back_connector_whose_intent_was_not_cleared_has_it_dropped_by_the_reconciler(self, node):
+        from app.connectors.services.storage_release import (
+            PENDING_DIRECTORY,
             STALE_MS,
             list_pending_storage_releases,
         )
@@ -431,10 +483,12 @@ class TestConnectorDelete:
         graph.delete_connector_instance = AsyncMock(return_value={"success": False, "error": "boom"})
         config = FakeConfig(node.endpoint)
         config.kv[CREDENTIALS] = {"auth": {"token": "t"}}
+        config.refuse_delete.add(f"{PENDING_DIRECTORY}{ORG}/conn-a/r")
         service, _ = _event_service(graph, config)
 
-        assert await _delete_connector(service, "conn-a") is False
+        assert await _delete_connector(service, "conn-a") is True
 
+        config.refuse_delete.clear()
         assert set(docs.values()) <= set(node.docs)
         assert graph.apps["conn-a"]["status"] is None
         (intent,) = await list_pending_storage_releases(config)
@@ -442,11 +496,15 @@ class TestConnectorDelete:
         assert set(docs.values()) <= set(node.docs)
         assert CREDENTIALS in config.kv, "a live connector lost its credentials"
 
-    async def test_a_redelivered_delete_keeps_the_release_its_first_attempt_owes(self, node):
+    async def test_a_redelivered_delete_keeps_the_release_its_first_attempt_owes(self, node, monkeypatch):
         from app.connectors.services.storage_release import (
             GRACE_MS,
             list_pending_storage_releases,
         )
+
+        # Each delete request records an entry of its own (an entry is created, never replaced).
+        ids = iter(f"r{n}" for n in range(100))
+        monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex=next(ids)))
 
         graph, docs = _world(node)
         config = FakeConfig(node.endpoint)
