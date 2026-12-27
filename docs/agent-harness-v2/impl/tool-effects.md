@@ -795,8 +795,8 @@ commits its intent first, as before. Legacy is unchanged (it ignores effects).
 | Tool | Effect | Evidence |
 |---|---|---|
 | `/tools/outlook/send_email` | write | Graph POST /me/messages (draft) + POST /me/messages/{id}/send; attachment upload |
-| `/tools/outlook/reply_to_message` | write | Graph POST /me/messages/{id}/reply |
-| `/tools/outlook/reply_all_to_message` | write | Graph POST /me/messages/{id}/replyAll |
+| `/tools/outlook/reply_to_message` | write | Graph POST /me/messages/{id}/createReply (draft) + POST /me/messages/{id}/send, or DELETE of the draft |
+| `/tools/outlook/reply_all_to_message` | write | Graph POST /me/messages/{id}/createReplyAll (draft) + POST /me/messages/{id}/send, or DELETE of the draft |
 | `/tools/outlook/forward_message` | write | Graph POST /me/messages/{id}/forward |
 | `/tools/outlook/search_messages` | read | Graph GET /me/messages |
 | `/tools/outlook/get_message` | read | Graph GET /me/messages/{id} |
