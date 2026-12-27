@@ -1321,7 +1321,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
         A connector counts as waiting in two cases. Its next buffered record
         could be dispatched now (``can_dispatch`` is the dispatch phase's own
-        check): one whose head is waiting out a retry backoff cannot take a
+        check): one with only records waiting out a retry backoff cannot take a
         slot, so it must not shrink anyone else's share. Or it has a
         dispatched record that has not reached the gate yet (``started`` but
         not ``admitted``, counted by ``SlotShare.plan``): that record holds
@@ -3471,6 +3471,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             key,
             (stream_name, message_id, fields, parsed, time.monotonic()),
             not_before=not_before,
+            order_key=concurrency.work_key(parsed.payload, "") or None,
         )
         if result == EnqueueResult.ACCEPTED:
             self._held_entries.add((stream_name, message_id))
