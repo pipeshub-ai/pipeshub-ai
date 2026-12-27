@@ -1,0 +1,90 @@
+"""The "Stop closed PR checks" workflow cancels the right runs.
+
+The step's script is run as written in the workflow, with `gh` replaced by a stand-in that applies the step's own jq filters
+to a fixed list of runs and records each cancel. After a merge only the runs waiting for an approval may be cancelled:
+unit-test does not run on main, so an unfinished one is the only sign that an early merge broke it.
+"""
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "stop-closed-pr-checks.yml"
+CLOSED_AT = "2026-01-02T00:00:00Z"
+GH = r"""#!/bin/bash
+jq_filter=.; status=; cancel=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --jq) jq_filter="$2"; shift ;;
+    -f) case "$2" in status=*) status="${2#status=}" ;; esac; shift ;;
+    */pulls) list="$PULLS" ;;
+    */cancel) cancel="${1%/cancel}"; cancel="${cancel##*/}" ;;
+    */actions/runs) list= ;;
+  esac
+  shift
+done
+if [ -n "$cancel" ]; then
+  [ "$cancel" = "$REFUSES" ] && exit 1
+  echo "$cancel" >> "$CANCELLED"; exit 0
+fi
+if [ -n "$status" ]; then
+  jq -c --arg s "$status" '{workflow_runs: [.[] | select(.status == $s)]}' <<< "$RUNS" | jq -r "$jq_filter"
+else
+  jq -r "$jq_filter" <<< "$list"
+fi
+"""
+RUNS = [
+    {"id": 1, "status": "waiting", "created_at": "2026-01-01T10:00:00Z"},
+    {"id": 2, "status": "queued", "created_at": "2026-01-01T10:00:00Z"},
+    {"id": 3, "status": "in_progress", "created_at": "2026-01-01T10:00:00Z"},
+    {"id": 4, "status": "waiting", "created_at": "2026-01-02T00:00:05Z"},  # of a pull request reopened since
+    {"id": 99, "status": "in_progress", "created_at": CLOSED_AT},  # the cancelling run itself
+]
+
+
+def _job() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["stop"]
+
+
+@unittest.skipUnless(shutil.which("jq"), "needs jq")
+class StopClosedPrChecksTest(unittest.TestCase):
+    def cancelled(self, *, merged: bool, open_prs: int = 0, refuses: str = "") -> list[int]:
+        with tempfile.TemporaryDirectory() as tmp:
+            gh, log = Path(tmp, "gh"), Path(tmp, "cancelled")
+            gh.write_text(GH, encoding="utf-8")
+            gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+            log.touch()
+            subprocess.run(
+                ["bash", "-c", _job()["steps"][0]["run"]], check=True, capture_output=True, timeout=30,
+                env={"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}", "RUNS": json.dumps(RUNS), "PULLS": json.dumps([{}] * open_prs),
+                     "CANCELLED": str(log), "REFUSES": refuses, "GITHUB_REPOSITORY": "o/r", "GITHUB_REPOSITORY_OWNER": "o",
+                     "GITHUB_RUN_ID": "99", "BRANCH": "fix/a b&c", "CLOSED_AT": CLOSED_AT, "MERGED": str(merged).lower()},
+            )
+            return sorted(int(line) for line in log.read_text(encoding="utf-8").split())
+
+    def test_a_merge_cancels_only_what_waits_for_an_approval(self) -> None:
+        self.assertEqual(self.cancelled(merged=True), [1])
+
+    def test_a_close_without_a_merge_cancels_every_unfinished_check_but_its_own_run(self) -> None:
+        self.assertEqual(self.cancelled(merged=False), [1, 2, 3])
+
+    def test_a_branch_with_another_open_pull_request_is_left_alone(self) -> None:
+        self.assertEqual(self.cancelled(merged=False, open_prs=1), [])
+
+    def test_a_run_that_cannot_be_cancelled_does_not_stop_the_others(self) -> None:
+        self.assertEqual(self.cancelled(merged=False, refuses="1"), [2, 3])
+
+    def test_the_job_skips_forks_and_checks_out_no_code(self) -> None:
+        self.assertEqual(_job()["if"], "github.event.pull_request.head.repo.full_name == github.repository")
+        self.assertFalse([step for step in _job()["steps"] if "uses" in step])
+
+
+if __name__ == "__main__":
+    unittest.main()

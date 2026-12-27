@@ -1,0 +1,55 @@
+name: Stop closed PR checks
+
+# Stops the checks nobody needs once a pull request is closed.
+# - Closed without a merge: every check that has not finished.
+# - Merged: only the ones still waiting for an approval. The rest run to the end, because unit-test and
+#   others do not run on main: after an early merge they are the only sign that main broke.
+# A fork's token cannot cancel runs, so its checks are left alone.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  stop:
+    name: Stop checks of the closed pull request
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Cancel the runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          CLOSED_AT: ${{ github.event.pull_request.closed_at }}
+          MERGED: ${{ github.event.pull_request.merged }}
+        run: |
+          set -euo pipefail
+          open="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" -f state=open \
+            -f head="${GITHUB_REPOSITORY_OWNER}:${BRANCH}" --jq length)"
+          if [ "$open" != 0 ]; then
+            echo "Another open pull request uses this branch; its checks are left alone."
+            exit 0
+          fi
+          statuses="waiting"
+          if [ "$MERGED" != true ]; then
+            statuses="waiting queued pending requested in_progress"
+          fi
+          for status in $statuses; do
+            ids="$(gh api -X GET --paginate "repos/${GITHUB_REPOSITORY}/actions/runs" \
+              -f branch="$BRANCH" -f event=pull_request -f status="$status" -F per_page=100 \
+              --jq ".workflow_runs[] | select(.created_at <= \"${CLOSED_AT}\" and (.id | tostring) != \"${GITHUB_RUN_ID}\") | .id")"
+            for id in $ids; do
+              if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/cancel" > /dev/null; then
+                echo "Cancelled run ${id} (${status})"
+              else
+                echo "::notice::Run ${id} (${status}) was not cancelled; it may have just finished."
+              fi
+            done
+          done
