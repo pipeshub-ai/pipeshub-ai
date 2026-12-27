@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from markdown_it.common.html_re import HTML_TAG_RE
@@ -20,9 +19,12 @@ _TAG = re.compile(HTML_TAG_RE.pattern.removeprefix("^"))
 _CLOSERS = (("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>"), ("<!", ">"))
 
 
-@lru_cache(maxsize=len(_CLOSERS))
-def _last(closer: str, src: str) -> int:
-    return src.rfind(closer)
+def _last(closer: str, state: StateInline) -> int:
+    """Where *closer* is last in this paragraph, looked for once and kept on the paragraph's own state."""
+    found: dict[str, int] = state.__dict__.setdefault("_last_closers", {})
+    if closer not in found:
+        found[closer] = state.src.rfind(closer)
+    return found[closer]
 
 
 def _html_inline(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - markdown-it's rule signature
@@ -30,7 +32,7 @@ def _html_inline(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - ma
     if not state.md.options.get("html", None) or src[pos] != "<" or pos + 2 >= state.posMax:
         return False
     closer = next((end for start, end in _CLOSERS if src.startswith(start, pos)), None)
-    if closer is not None and _last(closer, src) < pos:
+    if closer is not None and _last(closer, state) < pos:
         return False  # never closed: known without reading to the end again
     match = _TAG.match(src, pos)
     if match is None:
