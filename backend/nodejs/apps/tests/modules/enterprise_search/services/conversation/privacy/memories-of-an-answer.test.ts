@@ -292,6 +292,23 @@ describe("another person's answer whose label names memories", () => {
         expect(await last()).to.equal('access_check_unavailable');
       });
 
+    it("a run whose journal can't be read leaves its own answer unconfirmed, and no other of the chat", async () => {
+      old(naming());
+      old(naming());
+      turn(naming('m-here'));
+      turn(naming('m-private'));
+      const down = String(rows[1]?.runId);
+      const service = new SharedCitationService(null, undefined, world.access);
+      configureHeldSources(
+        (reader, ids, deadline) => service.heldSources(reader, ids, deadline),
+        async (_orgId, runId) => {
+          if (runId === down) throw new Error('journal down');
+          return false;
+        },
+      );
+      expect(reasons(await read(CAROL))).to.deep.equal(['access_check_unavailable', 'open', 'open', 'no_access']);
+    });
+
     for (const [what, label] of [['not whole', { complete: false, sources: [] }], ['not to be read', { sources: 'x' }], ['whole', naming()]] as const)
       it(`one that names no run, with a label ${what}, is hidden: nothing else can tell`, async () => {
         // Only a copy leaves its run behind; without the mark the row is one no writer makes.

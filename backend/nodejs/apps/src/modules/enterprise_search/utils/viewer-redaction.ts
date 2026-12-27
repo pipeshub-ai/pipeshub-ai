@@ -1398,6 +1398,13 @@ const labelVerdicts = async <M extends ViewerMessage>(
     else chats.set(place, [...(chats.get(place) ?? []), m]);
   }
   for (const [sessionId, answers] of chats) {
+    const warnFailed = (error: unknown): void => {
+      logger.warn('conversation.answer_label_check_failed', {
+        org_id: viewer.orgId,
+        session_id: sessionId,
+        error_type: error instanceof Error ? error.name : typeof error,
+      });
+    };
     try {
       const labelOf = (row: object): unknown =>
         (row as { label?: unknown }).label ?? undefined;
@@ -1444,20 +1451,29 @@ const labelVerdicts = async <M extends ViewerMessage>(
       // Kept before a label or a list named memories, so the run's own journal tells.
       const ofRun = memoryReached;
       if (older.length > 0 && ofRun === undefined) throw new Error('not_asked');
+      const failures: unknown[] = [];
       const reachedRuns = await mapWithConcurrency(
         older,
         RUN_JOURNAL_READS,
         async (m) => {
           const { runId } = m as { runId?: string | null };
           // Only a harness answer has a label, and one that names no run has nothing else to tell by.
-          return (
-            runId == null || (ofRun && inTime(() => ofRun(viewer.orgId, runId)))
-          );
+          if (runId == null || ofRun === undefined) return true;
+          try {
+            return await inTime(() => ofRun(viewer.orgId, runId));
+          } catch (error) {
+            // It says nothing of the other answers.
+            failures.push(error);
+            return undefined;
+          }
         },
       );
-      older.forEach((m, i) =>
-        settle(m, reachedRuns[i] === false ? null : ANSWER_LOST),
-      );
+      if (failures.length > 0) warnFailed(failures[0]);
+      older.forEach((m, i) => {
+        const reached = reachedRuns[i];
+        if (reached === undefined) settle(m, ANSWER_UNCONFIRMED);
+        else settle(m, reached ? ANSWER_LOST : null);
+      });
       if (named.size === 0 || sessionId === undefined) continue;
       const sourcesOf = heldSources;
       if (sourcesOf === undefined || known?.askNoOne === true)
@@ -1510,11 +1526,7 @@ const labelVerdicts = async <M extends ViewerMessage>(
           );
       }
     } catch (error) {
-      logger.warn('conversation.answer_label_check_failed', {
-        org_id: viewer.orgId,
-        session_id: sessionId,
-        error_type: error instanceof Error ? error.name : typeof error,
-      });
+      warnFailed(error);
       for (const m of answers)
         if (!settled.has(idOfValue(m._id) ?? '') && !out.has(m))
           settle(m, ANSWER_UNCONFIRMED);
