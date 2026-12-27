@@ -255,7 +255,9 @@ describe('MEM-V2-CIT-5 citation backfill', () => {
     expect(
       repo.rows.every((r) => typeof r.metadata.blockId === 'string'),
     ).to.equal(true);
-    expect(kv.map.get(`${CITATION_BACKFILL_DONE_PREFIX}${ORG}`)).to.equal(String(NOW));
+    expect(kv.map.get(`${CITATION_BACKFILL_DONE_PREFIX}${ORG}`)).to.equal(
+      String(NOW),
+    );
   });
 
   it('a done org is not read again', async () => {

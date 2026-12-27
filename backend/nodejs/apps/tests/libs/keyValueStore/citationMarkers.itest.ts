@@ -28,7 +28,8 @@ describe('citation markers in the real key-value store', function () {
     process.env.REDIS_HOST = process.env.KV_IT_REDIS_HOST ?? '127.0.0.1';
     process.env.REDIS_PORT = process.env.KV_IT_REDIS_PORT ?? '6389';
     process.env.REDIS_KV_PREFIX = `citation-markers-it:${Date.now()}:`;
-    process.env.SECRET_KEY = process.env.SECRET_KEY ?? 'citation-markers-it-key';
+    process.env.SECRET_KEY =
+      process.env.SECRET_KEY ?? 'citation-markers-it-key';
     await forgetProcessSingletons();
     kv = await connectStore();
   });
@@ -64,7 +65,11 @@ describe('citation markers in the real key-value store', function () {
           cursor,
           now: new Date(1_800_000_000_000),
           task: { enabled: true, dryRun: false },
-          attempts: { blocked: () => false, fail: () => undefined, succeed: () => undefined } as never,
+          attempts: {
+            blocked: () => false,
+            fail: () => undefined,
+            succeed: () => undefined,
+          } as never,
           settings: {} as never,
           logger: Logger.getInstance({ service: 'test' }),
         } as JanitorContext);
@@ -76,10 +81,14 @@ describe('citation markers in the real key-value store', function () {
     await pass();
     expect(read).to.deep.equal(ORGS);
     for (const org of ORGS) {
-      expect(await kv.get<string>(`${CITATION_BACKFILL_DONE_PREFIX}${org}`)).to.equal('1800000000000');
+      expect(
+        await kv.get<string>(`${CITATION_BACKFILL_DONE_PREFIX}${org}`),
+      ).to.equal('1800000000000');
     }
     await pass();
-    expect(read, 'a finished organization is not read again').to.deep.equal(ORGS);
+    expect(read, 'a finished organization is not read again').to.deep.equal(
+      ORGS,
+    );
   });
 
   it('a record is parked, retried and unparked for each organization on its own', async () => {
@@ -93,6 +102,8 @@ describe('citation markers in the real key-value store', function () {
     const [first] = await parking.parked(ORGS[0]!, 10);
     await parking.unpark(ORGS[0]!, first!);
     expect(await parking.parked(ORGS[0]!, 10)).to.deep.equal([]);
-    expect((await parking.parked(ORGS[1]!, 10)).map((r) => r.recordId)).to.deep.equal(['r1']);
+    expect(
+      (await parking.parked(ORGS[1]!, 10)).map((r) => r.recordId),
+    ).to.deep.equal(['r1']);
   });
 });
