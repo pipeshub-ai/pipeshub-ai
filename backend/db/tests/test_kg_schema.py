@@ -119,3 +119,47 @@ def test_the_records_carry_the_three_counter_triggers(rdb):
         # a restore keeps no counter row: the worker counts the restored connectors whole again
         assert [tuple(r) for r in c.execute("SELECT tgname, tgfoid::regprocedure::text FROM pg_trigger WHERE tgrelid = 'kg.counts'::regclass AND NOT tgisinternal")] == \
             [("kg_counts_restore", "kg.count_restored()")]
+
+
+def test_the_capture_finds_a_written_files_records_by_key_and_reads_no_other_type_edge(rdb):
+    """kg_0040: the function runs with enable_nestloop = off; the lookup of a file's records must still be one by key, not a read of every isOfType edge."""
+    from .rls_fixture import ORG_A
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        c.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT %s, 'records', 'r' || i, '{\"connectorId\": \"app1\"}' FROM generate_series(1, 5000) i", (ORG_A,))
+        c.execute("INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, doc) SELECT %s, 'isOfType', 'records', 'r' || i, 'files', 'f' || i, '{}'"
+                  " FROM generate_series(1, 5000) i", (ORG_A,))
+        c.execute("ANALYZE graph.nodes")
+        c.execute("ANALYZE graph.edges")
+        read = "SELECT coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0) FROM pg_stat_xact_user_tables WHERE schemaname = 'graph' AND relname LIKE %s"
+        for write in ("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, 'files', 'f7', '{\"isFile\": true}')",
+                      "UPDATE graph.nodes SET doc = '{\"isFile\": false}' WHERE org_id = %s AND coll = 'files' AND id = 'f7'",
+                      "DELETE FROM graph.nodes WHERE org_id = %s AND coll = 'files' AND id = 'f7'"):
+            c.execute("DELETE FROM kg.graph_changes")
+            with c.transaction():
+                c.execute(write, (ORG_A,))
+                edges, nodes = (c.execute(read, (t,)).fetchone()[0] for t in ("edges%", "nodes%"))
+            assert edges < 50 and nodes < 50, (write, edges, nodes)
+            assert ("app1", ["3:r7"]) in c.execute("SELECT app_id, ends FROM kg.graph_changes WHERE org_id = %s", (ORG_A,)).fetchall(), write
+
+
+def test_the_capture_looks_up_by_key_in_a_session_that_first_wrote_on_an_empty_graph(rdb):
+    """The function has no parameter, so a session keeps the plan of its first write until the tables are analysed: one made on an empty graph must not become a read of
+    everything written since for each file or edge."""
+    from .rls_fixture import ORG_A
+    cluster, name = rdb
+    nodes = "INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT %s, %s, left(%s, 1) || i, '{\"connectorId\": \"app1\"}' FROM generate_series(%s::int, %s::int) i"
+    edges = "INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id) SELECT %s, 'isOfType', 'records', 'r' || i, 'files', 'f' || i FROM generate_series(%s::int, %s::int) i"
+    read = "SELECT coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0) FROM pg_stat_xact_user_tables WHERE schemaname = 'graph'"
+    with connect(cluster, name) as c:
+        c.execute("ANALYZE graph.nodes")          # the migrate job leaves the tables of a new installation analysed and empty
+        c.execute("ANALYZE graph.edges")
+    with connect(cluster, name) as c, c.transaction():
+        for first, last in ((0, 0), (1, 2000)):
+            c.execute(edges, (ORG_A, first, last))
+            c.execute(nodes, (ORG_A, "records", "records", first, last))
+            c.execute(nodes, (ORG_A, "files", "files", first, last // 20))
+        before = c.execute(read).fetchone()[0]
+        c.execute(nodes, (ORG_A, "files", "files", 101, 200))
+        c.execute(edges, (ORG_A, 2001, 2100))
+        assert c.execute(read).fetchone()[0] - before < 1000
