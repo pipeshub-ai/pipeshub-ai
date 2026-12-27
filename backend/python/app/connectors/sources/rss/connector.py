@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import logging
 import time
 import uuid
 from collections import Counter
@@ -77,8 +78,8 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import Permission
-from app.services.notification.types import NotificationSeverity, NotificationType
-from app.utils.error_class import log_skipped_part
+from app.services.notification.types import NotificationOutcome, NotificationSeverity, NotificationType
+from app.utils.error_class import log_failure, log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_redaction import redact_url, redact_urls_in_text
@@ -209,7 +210,7 @@ class RSSConnector(BaseConnector):
 
         # Tracking state
         self.processed_urls: Set[str] = set()
-        # (site, reason) -> new articles this sync saved without their page's text.
+        # (site, reason) -> new articles saved without their page's text that the owner is not told of yet.
         self._unread_pages: Counter[tuple[str, str]] = Counter()
         # (site, reason) -> when the owner was last told (time.monotonic).
         self._unread_told: dict[tuple[str, str], float] = {}
@@ -402,7 +403,6 @@ class RSSConnector(BaseConnector):
         # The instance outlives a sync (scheduled syncs reuse it), so a set left
         # from the last run would skip every entry and no change would be indexed.
         self.processed_urls.clear()
-        self._unread_pages.clear()
 
         if self.scope == ConnectorScope.TEAM.value:
             await self.data_entities_processor.ensure_team_app_edge(
@@ -514,12 +514,15 @@ class RSSConnector(BaseConnector):
 
         The count changes with every sync, so the platform's suppression of a repeated
         text would not hold back an hourly notice: a site is reported once a day per reason.
+        Counts of a notice that was not delivered are kept for the next sync, which finds the
+        articles already stored and would not count them again.
         """
         now = time.monotonic()
         unread = Counter({
             key: count for key, count in self._unread_pages.items()
             if key not in self._unread_told or now - self._unread_told[key] >= WARNING_REPEAT_S
         })
+        self._unread_pages = unread
         if not unread:
             return
         named = unread.most_common(MAX_SITES_NAMED)
@@ -534,16 +537,46 @@ class RSSConnector(BaseConnector):
             + ". Each sync tries the pages again while the articles are in the feed."
         )
         try:
-            await self.notify(
+            outcome = await self.notify_and_wait(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.WARNING,
                 title=self._notification_title("some articles were saved without their full text"),
                 message=message,
+                # _unread_told decides what is repeated.
+                suppress_repeats=False,
             )
         except Exception as e:
             self.logger.warning(f"Could not send the unread-articles notification: {e}")
             return
+        if outcome is not NotificationOutcome.SENT:
+            return
         self._unread_told.update({key: now for key, _ in named})
+        self._unread_pages = Counter()
+
+    async def _save_batch(
+        self, batch: list[tuple[FileRecord, list[Permission]]], unread: dict[str, tuple[str, str]]
+    ) -> None:
+        """Save *batch*, and count for the owner's notice its *unread* articles (record id at the
+        source -> site and reason) that were saved: a skipped or quarantined record is not."""
+        try:
+            saved = {r.external_record_id for r in await self.data_entities_processor.on_new_records(batch)}
+        except Exception:
+            # The batch is written in several transactions, so part of it can be stored. The next
+            # sync finds those articles stored and would not count them. They were new before this call.
+            if unread:
+                try:
+                    saved = set(await self.data_entities_processor.get_records_by_external_ids(
+                        self.connector_id, list(unread)
+                    ))
+                except Exception as e:
+                    log_failure(
+                        self.logger, "rss.saved_articles_check_failed", e, level=logging.WARNING,
+                        include_error_text=False, connector_id=self.connector_id,
+                    )
+                else:
+                    self._unread_pages.update(problem for key, problem in unread.items() if key in saved)
+            raise
+        self._unread_pages.update(problem for key, problem in unread.items() if key in saved)
 
     async def _process_feed(self, feed_url: str, app_users: List[AppUser]) -> int:
         """
@@ -579,8 +612,8 @@ class RSSConnector(BaseConnector):
         # Process entries in batches
         records_batch: List[Tuple[FileRecord, List[Permission]]] = []
         retitled: list[FileRecord] = []
-        # Counted for the owner's notice only once their batch is saved.
-        unread_in_batch: list[tuple[str, str]] = []
+        # Counted for the owner's notice only once they are saved.
+        unread_in_batch: dict[str, tuple[str, str]] = {}
         processed_count = 0
 
         for entry in feed.entries[: self.max_articles_per_feed]:
@@ -592,7 +625,7 @@ class RSSConnector(BaseConnector):
                     processed_count += 1
                     if page_problems:
                         site = urlparse(self._article_link(entry)).hostname or "unknown site"
-                        unread_in_batch.append((site, page_problems[0]))
+                        unread_in_batch[result[0].external_record_id] = (site, page_problems[0])
                     if await self._only_metadata_changed(result[0]):
                         retitled.append(result[0])
             except Exception as e:
@@ -605,19 +638,17 @@ class RSSConnector(BaseConnector):
             # Outside the per-entry try: a failed write fails the feed instead of
             # being retried, with a growing batch, by every later entry.
             if len(records_batch) >= self.batch_size:
-                await self.data_entities_processor.on_new_records(records_batch)
+                await self._save_batch(records_batch, unread_in_batch)
                 self.logger.debug(f"  📦 Flushed batch of {len(records_batch)} records")
                 records_batch = []
-                self._unread_pages.update(unread_in_batch)
-                unread_in_batch = []
+                unread_in_batch = {}
 
         # Flush remaining records
         if records_batch:
-            await self.data_entities_processor.on_new_records(records_batch)
+            await self._save_batch(records_batch, unread_in_batch)
             self.logger.debug(
                 f"  📦 Flushed final batch of {len(records_batch)} records"
             )
-            self._unread_pages.update(unread_in_batch)
 
         # on_new_records rewrites an existing record only when its revision (the
         # text's hash) changes, so a new title or link on unchanged text is saved here.
