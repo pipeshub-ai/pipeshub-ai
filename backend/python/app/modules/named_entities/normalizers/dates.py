@@ -156,16 +156,22 @@ _HEADER_LABEL = re.compile(
 # Any other line of a mail's header ("Reply-To:", "Importance:"): it counts only between two of the lines above.
 _OTHER_LABEL = re.compile(r"[^\w\n]{0,9}(?P<subject>)[^\W\d_][\w-]{0,30}(?: [\w-]{1,30}){0,2}\s*:(?P<value>.*)", re.DOTALL)
 # The line above a quoted mail, which may be broken once: "On 08/26/2026 10:00 AM, John Smith <john@example.com> wrote:". The date
-# stands at its start, after a weekday at most, and no whole sentence in it. Gmail's Russian one may end right after the address.
+# stands at its start, after a weekday at most, and no whole sentence in it. Gmail's in the languages of the last line may end right after the address.
+_WROTE = r"\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu|schreef|geschreven|napisał|napisała|pisze|كتب)\b"
 _QUOTED_BY = re.compile(
     r"^[^\w\n]{0,9}(?:on|il|am|le|el|em|op|w dniu|dnia|في)\b(?:[^\w\n]{1,5}[^\W\d_]{1,20}){0,2}[^\w\n]{1,5}\d"
     r"(?:(?![^\W\d_]{3}[.!?]\s)[^\n]){0,300}(?:(?<![.!?])(?<![.!?]\s)(?<![.!?]\s\s)\n[^\n]{0,100})?"
-    r"\b(?:wrote|ha scritto|schrieb|a écrit|escribió|escreveu|schreef|geschreven|napisał|napisała|pisze|كتب)\b[^\n]{0,100}:[ \t]*$"
-    r"|^[^\w\n]{0,9}(?:пн|вт|ср|чт|пт|сб|вс), \d[^\n]{0,300}(?:\n[^\n]{0,100})?:[ \t]*$",
+    + _WROTE + r"[^\n]{0,100}:[ \t]*$"
+    r"|^[^\w\n]{0,9}(?:пн|вт|ср|чт|пт|сб|вс|सोम|मंगल|बुध|गुरु|शुक्र|शनि|रवि|সোম|মঙ্গল|বুধ|বৃহস্পতি|শুক্র|শনি|রবি|پیر|منگل|بدھ|جمعرات|جمعہ|ہفتہ|اتوار)[,،] "
+    r"\d[^\n]{0,300}(?:\n[^\n]{0,100})?:[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
-# A mail program puts the time, the address or a comma and the name there. "On 08/26/2026 the board wrote:" is the document's own line.
-_SENT_AT_OR_BY = re.compile(r"(?<![\d.])\d{1,2}[:.]\d{2}\b(?!\.\d)|@|\d, [\"'“]?(?=[^\W\d_])(?-i:[^a-zà-ÿ])")
+# A mail program puts the address there, or nothing but the name between the day or time and "wrote" (German may have the name after it).
+# "On 08/26/2026 the board wrote:" is the document's own line.
+_BY_AN_AUTHOR = re.compile(
+    r"@|(?:\d|\d ?[AaPp]\.?[Mm]\.?),?\s+(?:heeft\s+)?[\"'“]?(?:[^\W\d_a-zß-ÿ][\w.'’-]*[\"'”]?,?\s+){1,5}(?:het volgende\s+)?" + _WROTE
+    + r"|\d(?: Uhr)?,?\s+schrieb\s+[\"'“]?[^\W\d_a-zß-ÿ]"
+)
 # A mail's subject or a heading. A mail file has its subject twice: as the title, and as the heading below it.
 _TITLE = re.compile(r"^(.{1,300})\n\n(?=# \1$)|^#{1,6} .*$|^[^\w\n]{0,9}subject[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
 # What a document opens with above its own header: nothing, or its title.
@@ -202,7 +208,7 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     if not _YEAR_LAST.search(text):
         return False
     # Leaves a mark: a header below it is not what the document opens with.
-    own = _QUOTED_BY.sub(lambda line: "\n…\n" if _SENT_AT_OR_BY.search(line[0]) else line[0], text)
+    own = _QUOTED_BY.sub(lambda line: "\n…\n" if _BY_AN_AUTHOR.search(line[0]) else line[0], text)
     own = _without_quoted_headers(own)
     settled = _settled(own)
     if settled is not None:
