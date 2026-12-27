@@ -192,6 +192,24 @@ describe("another person's answer whose label names memories", () => {
     expect(await last()).to.equal('access_check_unavailable');
   });
 
+  it('learned from a live item, which no record check decides, it is unconfirmed; closed beside a source the reader may not have', async () => {
+    const live = { kind: 'live' as const, connector: 'JIRA', externalRecordId: 'PROJ-1' };
+    await world.keep(ORG, 'm-live', DANA, CHAT, { complete: true, sources: [live] });
+    await world.keep(ORG, 'm-live-open', DANA, CHAT, { complete: true, sources: [live, indexed('rec-open')] });
+    await world.keep(ORG, 'm-live-closed', DANA, CHAT, { complete: true, sources: [live, indexed('rec-closed')] });
+    for (const [memories, said] of [
+      [['m-live'], 'access_check_unavailable'],
+      [['m-live-open'], 'access_check_unavailable'],
+      [['m-live-closed'], 'no_access'],
+      [['m-live', 'm-private'], 'no_access'],
+    ] as const) {
+      rows = [];
+      turn(naming(...memories));
+      expect(await last(), memories.join()).to.equal(said);
+      expect(reasons(await read(DANA)), 'its asker').to.deep.equal(['open']);
+    }
+  });
+
   it('is unconfirmed, not closed, when it carries others too deep to follow', async () => {
     await world.keep(ORG, 'deep-0', DANA, CHAT);
     for (let i = 1; i <= 3; i += 1) await world.keep(ORG, `deep-${String(i)}`, DANA, CHAT, naming(`deep-${String(i - 1)}`));

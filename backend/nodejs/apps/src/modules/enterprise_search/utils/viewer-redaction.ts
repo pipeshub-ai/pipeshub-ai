@@ -1464,7 +1464,7 @@ const labelVerdicts = async <M extends ViewerMessage>(
       );
       const learnedFrom = (m: M): Array<CheckedSource | null> =>
         (named.get(m) ?? []).flatMap((id) => held.get(id) ?? [null]);
-      // No record check decides a live item for this view.
+      // No record check decides a live item for this view: unconfirmed, as an answer that cites one is.
       const recordOf = (source: CheckedSource | null): string | undefined =>
         source === null || source.kind === 'live' ? undefined : source.recordId;
       const ids = [...named.keys()].flatMap((m) =>
@@ -1482,13 +1482,15 @@ const labelVerdicts = async <M extends ViewerMessage>(
             )
           : undefined;
       for (const m of named.keys()) {
-        const records = learnedFrom(m).map(recordOf);
+        const sources = learnedFrom(m);
+        const records = sources.map(recordOf);
         if (
+          sources.includes(null) ||
           records.some(
             (id) =>
-              id === undefined ||
-              (readable?.asked.has(`i:${id}`) === true &&
-                !readable.ids.has(id)),
+              id !== undefined &&
+              readable?.asked.has(`i:${id}`) === true &&
+              !readable.ids.has(id),
           )
         )
           settle(m, ANSWER_LOST);
