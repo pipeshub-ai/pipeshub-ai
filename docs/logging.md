@@ -452,7 +452,8 @@ A write counts once its transaction commits; deletes count after theirs. Limits:
 records an earlier attempt stored or refused; likewise a connector that sends a failed batch again counts it failed, then
 new. A slice whose transaction timed out, or lost an ArangoDB write conflict, is not a whole-call retry: `on_new_records`
 writes that slice's records again in halves and keeps the halved size for the rest of the call, so only the records of
-slices that never committed count failed (a record that still loses alone does run the whole call again). A slice the schema refused is written again one record per transaction, and a timeout on one of those is retried
+slices that never committed count failed. A record that still loses a write conflict alone is written again up to five times
+with growing waits, then fails the call. A slice the schema refused is written again one record per transaction, and a timeout on one of those is retried
 the same way. A run retries two timed-out writes in all (`run_context.GraphTimeoutBudget`), each under a 30 s transaction limit
 on Neo4j; the next timeout fails the run, which stores `stopReason: graph_busy` in `lastSyncSummary`, as does a run whose
 writes kept colliding with other writers past their retries. A run whose start status could not be written keeps

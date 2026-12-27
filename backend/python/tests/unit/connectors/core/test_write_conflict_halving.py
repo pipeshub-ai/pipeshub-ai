@@ -83,6 +83,42 @@ class TestOnNewRecords:
         assert store.opened == 3 and [c.args for c in waits.call_args_list] == [(0,), (1,)], "the growing backoff of retry_on_deadlock"
         assert _records(stats) == {"new": 1}
 
+    async def test_a_record_that_loses_alone_is_written_again_without_the_slices_that_committed(self, waits: MagicMock) -> None:
+        """t1 loses with three records; t2 commits two of them; the third loses twice alone (t3, t4) and commits (t5)."""
+        proc = _over_arango(_processor())
+        store = _Store(proc, t1=_conflict(), t3=_conflict(), t4=_conflict())
+
+        with _run() as stats, patch.object(proc, "_write_records_slice", wraps=proc._write_records_slice) as slices:
+            saved = await proc.on_new_records(_batch(3))
+
+        assert [len(c.args[0]) for c in slices.await_args_list] == [3, 2, 1, 1, 1]
+        assert len(saved) == len(store.committed) == 3
+        assert [c.args for c in waits.call_args_list] == [(0,), (0,), (1,)]
+        assert _records(stats) == {"new": 3}
+
+    async def test_each_record_that_loses_alone_has_its_own_retries(self, waits: MagicMock) -> None:
+        proc = _over_arango(_processor())
+        fails = {f"t{n}": _conflict() for n in (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12)}      # each record commits on its sixth try
+        store = _Store(proc, **fails)
+
+        with _run() as stats:
+            await proc.on_new_records(_batch(2))
+
+        assert [c.args[0] for c in waits.call_args_list] == [0, *range(5), *range(5)]
+        assert len(store.committed) == 2 and _records(stats) == {"new": 2}
+
+    async def test_a_record_that_never_gets_through_fails_the_call_once(self, waits: MagicMock) -> None:
+        """Six tries in all, not six for each of six runs of the call; the run still reads it as a busy graph."""
+        proc = _over_arango(_processor())
+        store = _Store(proc, t1=_conflict(), **{f"t{n}": _conflict() for n in range(3, 40)})
+
+        with _run() as stats, pytest.raises(Exception, match="1200") as failed:
+            await proc.on_new_records(_batch(2))
+
+        assert store.opened == 8 and [c.args[0] for c in waits.call_args_list] == [0, *range(5)]
+        assert len(store.committed) == 1 and _records(stats) == {"new": 1, "failed": 1}
+        assert graph_data_store.is_retryable(proc, failed.value)
+
     async def test_a_deadlock_runs_the_same_slices_again(self) -> None:
         proc = _processor()
         _Store(proc, t2=_deadlock())

@@ -108,10 +108,24 @@ async def wait_out_timeout() -> None:
     await asyncio.sleep(_timeout_delay())
 
 
-async def wait_out_conflict() -> None:
-    """The wait before records that lost a write conflict are written again in a smaller transaction: the first of the
-    retry schedule, since it is the smaller transaction that gets through, not a longer wait."""
-    await asyncio.sleep(_retry_delay(0))
+# How often a caller that retries a write conflict itself writes one record again: as often as the decorator would.
+CONFLICT_RETRIES = _RETRY_ATTEMPTS - 1
+
+
+async def wait_out_conflict(failed_attempt: int = 0) -> None:
+    """The wait before a write that lost a write conflict runs again. Records written again in a smaller transaction wait
+    the first step of the retry schedule: the smaller transaction is what gets through, not a longer wait."""
+    await asyncio.sleep(_retry_delay(failed_attempt))
+
+
+def mark_conflict_retries_spent(exception: Exception) -> None:
+    """Notes on a conflict that it was already retried in place ``CONFLICT_RETRIES`` times, so that ``retry_on_deadlock``
+    raises it instead of running the whole call, with what it committed, again."""
+    exception.conflict_retries_spent = True  # type: ignore[attr-defined]
+
+
+def _runs_again(instance: object, exception: Exception) -> bool:
+    return _is_retryable(instance, exception) and not getattr(exception, "conflict_retries_spent", False)
 
 
 def take_timeout_retry() -> bool:
@@ -258,7 +272,7 @@ def will_retry(instance: object, exception: Exception) -> bool:
     failure. A handler inside one logs such a failure as a warning: the decorator
     reports each retry, and an error there alerted on syncs that then succeeded."""
     if _is_retryable(instance, exception):
-        return not _ON_LAST_ATTEMPT.get()
+        return _runs_again(instance, exception) and not _ON_LAST_ATTEMPT.get()
     budget = current_timeout_budget()
     return _RETRIES_TIMEOUTS.get() and budget is not None and budget.retries > 0 and is_timeout(
         instance, exception, explicit=_RETRIED_EXPLICIT.get()
@@ -351,6 +365,8 @@ def retry_on_deadlock(max_retries: int = _RETRY_ATTEMPTS, *, timeout_attempts: i
                             return await func(*args, **kwargs)
                     except Exception as e:
                         if _is_retryable(instance, e):
+                            if not _runs_again(instance, e):
+                                raise
                             if attempt < max_retries - 1:
                                 backoff = _retry_delay(attempt)
                                 logger.warning(

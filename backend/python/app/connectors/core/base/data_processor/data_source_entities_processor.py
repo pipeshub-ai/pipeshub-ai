@@ -93,6 +93,7 @@ from app.connectors.core.base.data_store.data_store import (
     TransactionStore,
 )
 from app.connectors.core.base.data_store.graph_data_store import (
+    CONFLICT_RETRIES,
     ends_explicit_transaction,
     ensure_written,
     in_store_transaction,
@@ -100,6 +101,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
     is_timeout,
     is_transient_conflict,
     is_write_conflict,
+    mark_conflict_retries_spent,
     retried_transaction_timeout,
     retries_timeouts,
     retry_on_deadlock,
@@ -4773,6 +4775,8 @@ class DataSourceEntitiesProcessor:
             # A slice the schema refused is written again one record per transaction up to here, through this
             # loop, so a timeout on one of those records is retried as on any slice.
             one_by_one_until = 0
+            # Conflicts in a row that the record at ``start`` lost alone.
+            lost_alone = 0
             while start < len(records_with_permissions):
                 slice_size = 1 if start < one_by_one_until else size
                 batch_slice = records_with_permissions[start:start + slice_size]
@@ -4792,6 +4796,7 @@ class DataSourceEntitiesProcessor:
                         settled += 1
                         start += 1
                         retried = False
+                        lost_alone = 0
                         continue
                     # A permanent rejection must not hold the other records of the slice
                     # (or, through an unadvanced checkpoint, every later sync) hostage:
@@ -4800,8 +4805,21 @@ class DataSourceEntitiesProcessor:
                     retried = False
                     continue
                 except Exception as e:
-                    if len(batch_slice) > 1 and is_write_conflict(e):
-                        size = await self._halve_after_conflict(len(batch_slice))
+                    if is_write_conflict(e):
+                        if len(batch_slice) > 1:
+                            size = await self._halve_after_conflict(len(batch_slice))
+                            continue
+                        # Nothing left to halve: this record alone waits longer each time, and the slices before it
+                        # are not written again.
+                        if lost_alone == CONFLICT_RETRIES:
+                            mark_conflict_retries_spent(e)
+                            raise
+                        self.logger.warning(
+                            "Write conflict writing one record (attempt %d/%d); writing it again",
+                            lost_alone + 1, CONFLICT_RETRIES + 1,
+                        )
+                        await wait_out_conflict(lost_alone)
+                        lost_alone += 1
                         continue
                     # The server rolled the slice back whole; the slices before it stay committed.
                     if not is_timeout(self, e, explicit=_SLICE_EXPLICIT) or not take_timeout_retry():
@@ -4817,6 +4835,7 @@ class DataSourceEntitiesProcessor:
                     continue
                 start += len(batch_slice)
                 retried = False
+                lost_alone = 0
                 # Before the next slice starts: a re-run finds this slice's records
                 # unchanged and would redo none of it. A slice that rolled back
                 # does not get here.
