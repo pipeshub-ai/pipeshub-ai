@@ -3,12 +3,16 @@ import {
   ForbiddenError,
   InternalServerError,
   NotFoundError,
+  ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import { Logger } from '../../../libs/services/logger.service';
 import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
-import { withoutReadAsAgent } from '../../agent-harness/domain/sources-read';
-import { sourcesGivenToOthers } from '../../agent-harness/domain/sources-given';
+import {
+  parseSourcesGiven,
+  sourcesOfCopy,
+} from '../../agent-harness/domain/sources-given';
+import { CopyUncheckedError } from '../../agent-harness/domain/errors';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type {
@@ -51,9 +55,11 @@ import {
   newReadable,
   othersFiltersFor,
   othersReferencesFor,
+  readingAgentsOf,
   referenceIdsOf,
   sourceIdsOf,
   turnLabelMayLack,
+  withMemoryWord,
   withoutOthersSteps,
 } from './viewer-redaction';
 import type { SourcesForCopier } from '../../agent-harness/ports/session-forks';
@@ -375,29 +381,31 @@ const WRITTEN_ROWS = new Set(['user_query', 'note']);
  * chat owner's, which the copier is; a client matching a card's answer to the person it was put to reads only the
  * stored author, so an answer copied without one answers no card and the card opens again.
  *
- * Another person's row keeps what its run read, never that it was read as a service agent (`withoutReadAsAgent`): the
- * copy is judged as its new owner's answer, who has to be able to open those records.
+ * Another person's row keeps its sources as `sourcesOfCopy` does: judged as its new owner's answer, and shown only while
+ * the service agent its run read as can open what it read.
  */
 function withOwnAuthor(
   message: IMessage,
   authorId: string | undefined,
   source: ReaderRow,
+  /** The agent whose chat the original is in. */
+  agentKey: string | undefined,
 ): IMessage {
-  // Another person's answer: its copy is judged by all that the earlier turns it was given had read.
-  if (authorId === undefined)
-    return message.sourcesRead == null && message.sourcesGiven == null
-      ? message
-      : {
-          ...message,
-          ...(message.sourcesRead != null && {
-            sourcesRead: withoutReadAsAgent(
-              message.sourcesRead,
-            ) as IMessage['sourcesRead'],
-          }),
-          ...(message.sourcesGiven != null && {
-            sourcesGiven: sourcesGivenToOthers(message.sourcesGiven),
-          }),
-        };
+  if (authorId === undefined) {
+    const { sourcesRead, sourcesGiven } = sourcesOfCopy(
+      message,
+      readingAgentsOf(message, agentKey),
+    );
+    return {
+      ...message,
+      ...(sourcesRead != null && {
+        sourcesRead: sourcesRead as IMessage['sourcesRead'],
+      }),
+      ...(sourcesGiven != null && {
+        sourcesGiven: sourcesGiven as IMessage['sourcesGiven'],
+      }),
+    };
+  }
   // A question that is a former owner's, or an older copy's that says nobody's, reads as the owner's without an author
   // too, and naming one would claim its words.
   const saidBy = message.metadata?.partAuthorId ?? saidByOf(source, authorId);
@@ -889,6 +897,7 @@ export async function copySessionUpToMessage(
                     ? userId
                     : undefined,
                   row as ReaderRow,
+                  source.agentKey,
                 ),
                 saidByOf(row as ReaderRow, ownerId || undefined),
               ),
@@ -929,7 +938,14 @@ export async function copySessionUpToMessage(
         break;
       }
       // Each copy keeps its answer's label; the append binds it to the copy's own version and text.
-      const batch = await withLabelFields(page, orgId, repo);
+      const batch = await withMemoryWord(
+        orgId,
+        await withLabelFields(page, orgId, repo),
+      ).catch((error: unknown) => {
+        throw error instanceof CopyUncheckedError
+          ? new ServiceUnavailableError(FORK_UNCHECKED)
+          : error;
+      });
       const seen = await forkerMaySee(
         source,
         forkId,
@@ -1071,6 +1087,8 @@ export async function resolveForks(
   }
 }
 
+const FORK_UNCHECKED = new CopyUncheckedError().message;
+
 /**
  * The rows of a batch the forker may take into a chat of their own: what they may see whole now. An
  * answer they see only because it was shared with them, or not at all, and a shared copy, stay behind: a share is for
@@ -1109,12 +1127,25 @@ async function forkerMaySee<R extends object>(
     const judged = verdicts.get(String(r._id));
     const mine = rowAuthorOf(r, ownerId) === idOfValue(userId);
     if (
-      judged?.verdict !== 'visible' ||
+      judged === undefined ||
       (!mine &&
         judged.basis === 'before_labels' &&
         LEFT_BEHIND_BEFORE_LABELS.has(String(r.messageType))) ||
       r.messageType === 'shared_answer'
     ) {
+      return [];
+    }
+    if (judged.verdict !== 'visible') {
+      if (judged.agentLost !== true) return [];
+      // The forker's own answer goes, hidden there as here: it shows again once the agent can open what it read.
+      if (isForkersOwn(r, ownerId, userId)) return [{ stored: r, view: row }];
+      // A copy is for good: neither a gap nor the answer is written for one that could not be checked. Where the answer
+      // itself can't say all it was given, trying again changes nothing: it stays behind.
+      if (
+        judged.verdict === 'unchecked' &&
+        parseSourcesGiven(r.sourcesGiven)?.tooMany !== true
+      )
+        throw new ServiceUnavailableError(FORK_UNCHECKED);
       return [];
     }
     // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
@@ -1264,6 +1295,7 @@ const copyOf = (
       ),
       authorId,
       row.dto,
+      undefined,
     ),
     saidBy,
   );
@@ -1296,16 +1328,23 @@ const withoutShortLabel = (
 
 /**
  * The rows of a page as Compare copies them. They keep the run they name, whose journal answers for them there as well;
- * the failed tries, and the steps of another person's answer, stay behind.
+ * the failed tries, and the steps of another person's answer, stay behind. `thread`: the rows as stored, where `rows` are
+ * made of them. What stands for an answer the caller is not shown names no step and no run, so its stored row is asked.
  */
 const copiesFor = (
   from: ChatSessionDto,
   rows: readonly MessageRow[],
   copy: (row: MessageRow, told: ToldAction | undefined) => NewMessage,
+  thread?: readonly MessageRow[],
 ): Promise<NewMessage[]> =>
   Promise.all(
-    rows.map(async (row) => {
-      const stored = { ...row.dto, runId: null };
+    rows.map(async (row, i) => {
+      const standsIn =
+        (row.dto as { foreignTurn?: unknown }).foreignTurn === true;
+      const stored = (standsIn ? thread?.[i]?.dto : undefined) ?? {
+        ...row.dto,
+        runId: null,
+      };
       return copy(
         row,
         await toldOfRow(
@@ -1495,6 +1534,7 @@ export async function createCompareBranch(
       source,
       shown.map((row, i) => withoutShortLabel(row, thread[i]?.dto)),
       compareCopyOf(ownerId, userId),
+      thread,
     );
     for (let at = 0; at < copied.length; at += FORK_COPY_BATCH_SIZE) {
       const batch = copied.slice(at, at + FORK_COPY_BATCH_SIZE);

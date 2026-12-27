@@ -3,6 +3,7 @@ import { InMemoryRecordReadAccess } from '../../../src/modules/agent-harness/ada
 import { HarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
 import {
   CitationViewer,
+  NEVER_SETTLED,
   SharedCitationService,
 } from '../../../src/modules/agent-harness/application/shared-citations';
 import {
@@ -133,6 +134,11 @@ describe('agent-harness: turn labels (P2.5a)', () => {
         expect(warned).to.have.length(1);
         expect(warned[0]![1]).to.equal('turn_labels.access_check_failed');
         expect(warned[0]![2]).to.include({ reason, choice: 'stub_turns' });
+        // A caller is told why, and which of the reasons trying again does not change.
+        const told: string[] = [];
+        await new SharedCitationService(authority).passingTurns(viewer, turns, (why) => told.push(why));
+        expect(told).to.deep.equal([reason]);
+        expect(NEVER_SETTLED.has(reason)).to.equal(reason !== 'unavailable');
       }
     });
 

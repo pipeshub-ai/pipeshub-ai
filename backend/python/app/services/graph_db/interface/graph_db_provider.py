@@ -24,7 +24,6 @@ from app.config.constants.arangodb import (
     Connectors,
     DeleteSource,
     OriginTypes,
-    PermissionModel,
     ProgressStatus,
     RecordRelations,
     RecordTypes,
@@ -40,6 +39,7 @@ from app.models.entities import Person
 from app.modules.authz.shared_chat_files import without_closed_chat_files
 from app.services.graph_db import attr_rev
 from app.services.graph_db.capture.runtime import install_capture
+from app.services.graph_db.common.app_opens import app_opens
 from app.services.graph_db.common.link_marks import OwedLinkHolder, OwedLinkKey
 from app.services.graph_db.common.record_group_stamp import (
     stamp_generic_record_group_writes,
@@ -494,16 +494,14 @@ def record_filter_scope(filters: "Mapping[str, Any] | None", connector_ids: "Ite
 def gate_opens_every_record(gated_apps: "Iterable[Mapping[str, Any]]", connector_ids: "Iterable[str]",
                             exclude_app_ids: "Iterable[str]" = ()) -> list[str]:
     """Of the apps a user passes the gate of (``get_gated_apps``' docs), the ones among ``connector_ids`` that open
-    every record of theirs to whoever passes it: a Collection, an app-level connector, or one whose ``accessLimit`` is
-    set (written app-level). ``check_access`` may admit any record of those, whichever grant passed the gate, so
+    every record of theirs to whoever passes it (``app_opens``): a Collection or an app-level connector, not one limited to its
+    creator. ``check_access`` may admit any record of those, whichever grant passed the gate, so
     ``record_filter_readable`` reads them whole unless its enumeration's connector read listed them whole (``listed_whole``)."""
     wanted = {str(c) for c in connector_ids if c} - {str(a) for a in exclude_app_ids}
     out: set[str] = set()
     for app in gated_apps or ():
         app_id = str(app.get("_key") or app.get("id") or "")
-        if app_id in wanted and (app.get("type") == Connectors.KNOWLEDGE_BASE.value
-                                 or app.get("permissionModel") == PermissionModel.APP_LEVEL.value
-                                 or app.get("accessLimit") is not None):
+        if app_id in wanted and app_opens(app):
             out.add(app_id)
     return sorted(out)
 
@@ -8402,7 +8400,7 @@ class IGraphDBProvider(ABC):
             personal_scope: Personal scope value (e.g., "personal")
             transaction: Optional transaction ID
             apply_access_limit: Leave out a limited connector (``accessLimit`` set) unless it is
-                of ``org_id`` and its limit admits the user, as the team list for a member does.
+                of ``org_id`` and its limit names the user: its creator is listed it, linked or not.
                 A connectors page for a member sets it; an admin's leaves it off.
 
         Returns:
@@ -8465,7 +8463,7 @@ class IGraphDBProvider(ABC):
                 this list are counted and returned
             transaction: Optional transaction ID
             apply_access_limit: Leave out a limited connector (``accessLimit`` set), in the
-                count too, unless it is of ``org_id`` and its limit admits the user, whatever
+                count too, unless it is of ``org_id`` and its limit names the user, whatever
                 ``scope``. Independent of ``is_admin``, which only widens past edges.
 
         Returns:
@@ -9487,8 +9485,16 @@ class IGraphDBProvider(ABC):
     async def backfill_app_org_ids(self) -> dict:
         """Give every App without an ``orgId`` the id of the one organization
         linked to it, so the org filters on Apps keep connectors created before
-        Apps carried one. Returns ``{"backfilled": n, "ambiguous": m}``: an App
-        linked from several organizations is left alone and counted."""
+        Apps carried one. The account of its creator (``createdBy``) must not say
+        otherwise: when it is in other organizations only, the App is marked as
+        nobody's (``NOBODYS_ORG``). One that several organizations link gets the id
+        of the only one of them its creator has an account in, or is left alone.
+        One that none links gets the only organization there has ever been (no
+        other of our own, active or not, and none that a person or App names),
+        when its creator has an account there.
+        Returns ``{"backfilled": n, "ambiguous": m, "unowned": [app ids],
+        "unchecked": [app ids]}``: the ``m`` Apps with no certain owner, and those
+        given to the one that links them whose creator has no account."""
         raise NotImplementedError
 
     async def relink_classified_departments(self, org_id: str, batch_size: int = 500) -> dict:

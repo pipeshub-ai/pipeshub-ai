@@ -179,7 +179,7 @@ async def another_orgs_user_is_not_linked(provider: Any, org_id: str, connector_
 async def role_memberships_stay_with_the_old_account(processor: Any, provider: Any, connector_id: str, org_id: str,  # noqa: ANN401
                                                      emails: dict[str, str], users: dict[str, str]) -> None:
     """After ``write`` with the setting on: ana's account is a member of a role. When a new account takes ana's address, the membership
-    stays on the old account, which nobody is linked to while both are stored or once it is withdrawn; the new holder gets none of it."""
+    stays on the old account, which nobody is linked to from then on; the new holder gets none of it."""
     from app.config.constants.arangodb import CollectionNames
     from app.connectors.core.base.data_processor.source_accounts import account_node_id
     from app.models.entities import AppRole
@@ -203,7 +203,7 @@ async def role_memberships_stay_with_the_old_account(processor: Any, provider: A
 
     newcomer = account(connector_id, emails, "s-ana-new", "ana")
     await processor.on_new_app_users([newcomer])
-    assert await linked_to(old) == set() and await linked_to(new) == set(), "two live accounts hold the address: neither is linked"
+    assert await linked_to(old) == set() and await linked_to(new) == {ana}, "the address passed on: it links the new account only"
     assert await roles_of(new) == set() and await roles_of(ana) == set() and await roles_of(old) == held
 
     await processor.withdraw_app_user_access(connector_id, [account(connector_id, emails, "s-ana").model_copy(update={"id": users["ana"]})])

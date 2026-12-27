@@ -6,7 +6,7 @@ import { ChatSession } from '../../../../src/modules/enterprise_search/schema/ch
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import { ChatAnswerClosure } from '../../../../src/modules/enterprise_search/schema/chat.answer.closure.schema'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
-import { ConflictError, ForbiddenError, NotFoundError, InternalServerError } from '../../../../src/libs/errors/http.errors'
+import { ConflictError, ForbiddenError, NotFoundError, InternalServerError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors'
 import {
   buildForkTitle,
   forkTitleFor,
@@ -30,7 +30,7 @@ import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.se
 import { SESSION_FORK_MAX_MESSAGES } from '../../../../src/modules/agent-harness/domain/session-forks'
 import { FOREIGN_TURN_STUB } from '../../../../src/modules/agent-harness/domain/session-audience'
 import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
-import { fakeReplicaSetSession, FakeQuery, InMemoryChatStore, oid } from '../controller/chat-test-harness'
+import { FakeAIBackend, fakeReplicaSetSession, FakeQuery, InMemoryChatStore, oid } from '../controller/chat-test-harness'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { labelContentHash, labelStateOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { configureVisibility, rememberAnswerClosures, resetVisibility, visibleRows, type ReaderRow } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
@@ -38,8 +38,12 @@ import { memoryClosureStore, type Row } from '../services/conversation/privacy/c
 import { conversationExtensions, useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import type { ChatSessionDto } from '../../../../src/libs/repositories/conversation/types'
+import { withMemories } from '../../../../src/modules/agent-harness/domain/sources-read'
+import { configureHeldSources } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import type { TurnSession } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { asRequestUser } from '../../../helpers/request-org-context'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
 // As the fork route runs them: in the org of the request, which is the org each is given (the copy's, the source's).
 const copySessionUpToMessage = ((...args: Parameters<typeof copySessionUpToMessageUnbound>) =>
@@ -148,7 +152,8 @@ describe('copySessionUpToMessage', () => {
     const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
 
     const copy = store.messagesOf(result.conversation._id).find((m) => m.messageType === 'bot_response')
-    expect(copy).to.deep.include({ copied: true, sourcesRead, sourcesGiven })
+    // An ordinary chat's answer from before its list said so: the copy says that no memory reached it.
+    expect(copy).to.deep.include({ copied: true, sourcesRead: { ...sourcesRead, memories: false }, sourcesGiven })
   })
 
   it('a citation already redacted: rows that cite or read its record, or cannot say what they read, lose their tool results', async () => {
@@ -171,14 +176,43 @@ describe('copySessionUpToMessage', () => {
     store.addMessage(source, { messageType: 'bot_response', content: 'cites', citations: [{ citationId: marked._id }], parts, sourcesRead: { recordIds: ['gone-1'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'read it', parts, sourcesRead: { recordIds: ['gone-1'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'other', parts, sourcesRead: { recordIds: ['kept'] } })
-    const last = store.addMessage(source, { messageType: 'bot_response', content: 'unknown', parts })
+    store.addMessage(source, { messageType: 'bot_response', content: 'unknown', parts })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'remembered', parts, sourcesRead: withMemories({ recordIds: ['kept'], complete: true }) })
 
     const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
 
-    const kept = store.messagesOf(result.conversation._id)
+    const copies = store.messagesOf(result.conversation._id)
+    const kept = copies
       .filter((m) => JSON.stringify(m.parts ?? []).includes(preview))
       .map((m) => m.content)
-    expect(kept).to.deep.equal(['other'])
+    expect(kept).to.deep.equal(['other', 'remembered'])
+    // That a memory reached it goes with the copy.
+    expect(copies.find((m) => m.content === 'remembered')?.sourcesRead).to.include({ memories: true })
+  })
+
+  it("copies nothing while an older answer's run can't be asked whether a memory reached it, and all of it on the next try", async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Old', sessionType: 'chat' })
+    store.addMessage(source, { messageType: 'user_query', content: 'q' })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'a', runId: 'run-old', sourcesRead: { recordIds: [], complete: true } } as never)
+    sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
+    const copy = () => copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+    try {
+      configureHeldSources(undefined, async () => { throw new Error('journal down') })
+      const refused = await copy().catch((e: unknown) => e)
+      expect(refused).to.be.instanceOf(ServiceUnavailableError)
+      expect((refused as Error).message).to.equal('This conversation cannot be copied right now. Please try again in a moment.')
+      expect(store.sessions.map((x) => String(x._id)), 'no fork is left').to.deep.equal([String(source._id)])
+      configureHeldSources(undefined, async () => false)
+      const copies = store.messagesOf((await copy()).conversation._id)
+      expect(copies.map((m) => m.content)).to.deep.equal(['q', 'a'])
+      expect(copies[1]?.sourcesRead).to.include({ memories: false })
+    } finally {
+      configureHeldSources(undefined)
+    }
   })
 
   it('a row that read a record and was copied with its tool results before a later page showed the record redacted fails the fork', async () => {
@@ -998,7 +1032,7 @@ describe('copySessionUpToMessage', () => {
       expect(more).to.deep.equal([])
       expect(theirs?.parts).to.deep.equal([{ type: 'text', content: FAILED, isFinal: true }])
       expect(own?.parts).to.deep.equal(keptParts)
-      expect(own?.sourcesRead).to.deep.equal(sourcesRead)
+      expect(own?.sourcesRead).to.deep.equal({ ...sourcesRead, memories: false })
     })
 
     it("a Compare branch: the owner's own row the same, another person's is a placeholder", async () => {
@@ -1710,6 +1744,7 @@ describe("a fork of the forker's own answers built with an agent", () => {
 describe('who a copied row is by', () => {
   afterEach(() => {
     resetVisibility()
+    registerUpstreams({})
     sinon.restore()
   })
 
@@ -1773,7 +1808,16 @@ describe('who a copied row is by', () => {
   })
 
   it("the forker's own questions and card answers name them; another person's rows name nobody", async () => {
-    configureVisibility({ labelRule: async () => true })
+    const appConfig = { aiBackend: 'http://ai.test', iamBackend: 'http://iam.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never
+    registerAppUpstreams(appConfig)
+    // The agent both answers name can open what it read.
+    const backend = new FakeAIBackend()
+    backend.install()
+    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => ({
+      status: 200,
+      body: { agentKey: body.agentKey, accessible: body.agentKey === 'agent-1' ? ['rec-1'] : [], deleted: [], published: [], publishedUnread: [], accessibleUrls: [], unmatchedUrls: [], names: {} },
+    }))
+    configureVisibility({ appConfig: () => appConfig, labelRule: async () => true, canUseAgent: async () => true, isServiceAgent: async () => true })
     const store = new InMemoryChatStore()
     store.install()
     const orgId = oid()
@@ -1783,7 +1827,7 @@ describe('who a copied row is by', () => {
     const labelled = (content: string) => {
       const ver = String(oid())
       const parts = [{ type: 'text', content }]
-      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [{ key: 'agent-1', kind: 'service' }], chat: [], projects: [], marks: [] }
       return { content, parts, labelVer: ver, provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false } }
     }
     store.addMessage(source, { messageType: 'user_query', content: 'Which deck leads?', authorUserId: owner })
@@ -1807,7 +1851,7 @@ describe('who a copied row is by', () => {
     expect(byContent.get('The board deck leads.')).to.not.have.property('authorUserId')
     expect(String(byContent.get('The board deck leads.')?.requestedBy)).to.equal(String(owner))
     expect(byContent.get('And the budget?')).to.not.have.property('authorUserId')
-    expect(byContent.get('The board deck leads.')?.sourcesRead).to.deep.equal(sourcesRead)
-    expect(byContent.get('The budget is flat.')?.sourcesRead).to.deep.equal({ recordIds: ['rec-1'], complete: true })
+    expect(byContent.get('The board deck leads.')?.sourcesRead).to.deep.equal({ ...sourcesRead, memories: false })
+    expect(byContent.get('The budget is flat.')?.sourcesRead).to.deep.equal({ recordIds: ['rec-1'], complete: true, memories: false })
   })
 })

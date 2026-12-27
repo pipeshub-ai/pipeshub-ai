@@ -1089,7 +1089,7 @@ components:
     LicenseStatus:
       type: object
       additionalProperties: false
-      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit]
+      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit, installId]
       properties:
         status:
           type: string
@@ -1110,6 +1110,10 @@ components:
             allowed: { type: boolean }
             until: { type: string, format: date-time, nullable: true }
             status: { type: string }
+        installId:
+          type: string
+          nullable: true
+          description: The ID of this installation, which a purchased key names. Null until it has registered with the billing service.
         ignored:
           type: integer
           description: Installed files that do not count here (signature, trusted key, installation or web address).
@@ -24326,6 +24330,9 @@ components:
           description: >-
             What the connector's admin has to do, shown as an action-needed badge on the instance card. Written by
             the connector at the end of each sync and when its auth settings are saved; empty when nothing is needed.
+            Also holds access_limit_kept while accessLimit is set and the last full sync could not lift it, or
+            access_limit_held when it could not because it kept access it could not confirm; its params then count the
+            groups, places and items.
           items:
             type: object
             required: [code, severity, title, message]
@@ -47011,8 +47018,16 @@ paths:
                     properties:
                       limited:
                         type: integer
+                        description: |
+                          Limited because no key allows permission sync. For a member, also those that stay limited with a
+                          key and are not counted in `restoring`.
                       restoring:
                         type: integer
+                        description: |
+                          Still limited, but a key now allows permission sync, so the next full sync may lift the limit. It
+                          does not when it cannot read all content and access from the source. The connector is then no longer
+                          counted here, once that sync has recorded it. One that is turned off, signed out or whose last
+                          syncs all failed is not counted either.
                       items:
                         type: array
                         nullable: true
@@ -47662,7 +47677,8 @@ paths:
         A lower count is refused below the number of people already holding a seat. More seats: Stripe charges the pro-rata difference
         on the card on file now, and the new key is installed. Fewer: they start at the next renewal, with no credit
         (`renewalSeats`), and the seats already paid for keep working until then; sending the current count takes a
-        waiting decrease back.
+        waiting decrease back. To add seats, send the count paid for now as `paidSeats`, so nobody is charged on an
+        out-of-date number.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: changeLicenseSeats
@@ -47681,6 +47697,10 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 1000
+                paidSeats:
+                  type: integer
+                  description: The `seats` of `GET /license/subscription` the admin was shown. Needed to add seats.
+                  minimum: 1
       responses:
         '200':
           description: "More seats: paid for, and the new key is installed. Fewer: `subscription.renewalSeats` holds the count that starts at the next renewal; the seats and the key stay as they are until then."
@@ -47713,7 +47733,7 @@ paths:
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
         '409':
-          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute), `subscription_cancelled` (fewer seats on a subscription that ends with its period: there is no renewal for them to start at) or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
+          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute), `subscription_cancelled` (fewer seats on a subscription that ends with its period: there is no renewal for them to start at), `paid_seats_changed` (more seats, and `paidSeats` is missing or not the count paid for now: read the subscription again), or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
           content:
             application/json:
               schema:
@@ -63104,6 +63124,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The caller's access to an answer the copy would take could not be checked;
+            nothing was copied, and trying again in a moment may succeed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /conversations/{conversationId}/cancel:
     post:
       tags:
@@ -63413,7 +63441,12 @@ paths:
         '413':
           description: "`HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`: the workspace is too large to copy"
         '503':
-          description: The agent harness, the artifact copies or the workspace copy are not available
+          description: |
+            The agent harness, the artifact copies or the workspace copy are not available, or
+            the caller's access to another participant's answer, or to a citation or file the
+            copy would take, could not be checked. No conversation is created, and trying again
+            in a moment may succeed. Every check is made before anything is copied; when a later
+            step fails, files may have been copied already
 
   /conversations/{conversationId}/unshare:
     post:
@@ -69689,6 +69722,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The caller's access to an answer the copy would take could not be checked;
+            nothing was copied, and trying again in a moment may succeed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /agents/{agentKey}/conversations/{conversationId}/cancel:
     post:
       tags:
@@ -70947,7 +70988,12 @@ paths:
         '413':
           description: "`HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`: the workspace is too large to copy"
         '503':
-          description: The agent harness, the artifact copies or the workspace copy are not available
+          description: |
+            The agent harness, the artifact copies or the workspace copy are not available, or
+            the caller's access to another participant's answer, or to a citation or file the
+            copy would take, could not be checked. No conversation is created, and trying again
+            in a moment may succeed. Every check is made before anything is copied; when a later
+            step fails, files may have been copied already
 
   /agents/{agentKey}/conversations/{conversationId}:
     delete:
@@ -73584,8 +73630,10 @@ paths:
       description: |
         A team connector in per-user mode shows each user only what the source returns to that
         user's own account. This returns whether the caller has connected their account, without
-        the credential. Any member of the connector's organization may call it. A connector that
-        does not exist, belongs to another organization, or is not in per-user mode gets `404`.
+        the credential. A member of the connector's organization may call it, unless the
+        connector's access limit keeps them out; an organization admin may call it whatever the
+        limit. A connector that does not exist, belongs to another organization, is not in per-user
+        mode, or is limited to others (for a caller who is not an admin) gets the same `404`.
       operationId: getMyConnectorConnection
       security:
         - bearerAuth: []
@@ -73601,7 +73649,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -73654,7 +73702,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -73684,7 +73732,8 @@ paths:
       summary: Disconnect your own account from a per-user connector
       description: |
         Deletes the caller's credential and removes their access to the connector's content at
-        once. Content no other connected user can open is deleted at the next sync.
+        once. Content no other connected user can open is deleted at the next sync. A caller who has
+        connected may disconnect even when the connector's access limit now keeps them out.
       operationId: disconnectMyConnectorAccount
       security:
         - bearerAuth: []
@@ -73700,7 +73749,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -73754,7 +73803,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -74059,7 +74108,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -97446,8 +97495,8 @@ paths:
             Comma-separated connector ids (at most 200). The response then holds exactly these
             connectors, active or not and whatever their strategy, in one page with
             `hasMore: false`. A connector that does not exist comes back as
-            `missing: true`, and one whose settings could not be read as
-            `unreadable: true`.
+            `missing: true`, and one whose settings could not be read, or whose
+            organization is not certain, as `unreadable: true`.
           schema:
             type: string
           example: "8f792208-6d61-4e16-9eda-5b1b62f28e8a,1c0b3a52-2f7e-4f3e-9d65-4c1e8f0b7a11"
@@ -97491,7 +97540,7 @@ paths:
                           description: Only with connectorIds. No connector has this id.
                         unreadable:
                           type: boolean
-                          description: Only with connectorIds. Its settings could not be read; sync is null.
+                          description: Only with connectorIds. Its settings could not be read, or its organization is not certain, so its schedule is to be kept as it is; sync is null or absent.
                         deleting:
                           type: boolean
                           description: Only with connectorIds. The connector is being deleted.

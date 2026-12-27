@@ -68,6 +68,23 @@ GROUP_MEMBERS_UNSURE = "groupMembersUnsure"
 #: (batch_upsert_user_groups), whose members come one at a time afterwards.
 GROUP_WRITTEN_WITHOUT_MEMBERS = "groupWrittenWithoutMembers"
 
+#: Not a collection: ``(collection, node id)`` of a node whose whole list of members or grants this full sync read
+#: and wrote, or confirmed with the source.
+ACCESS_READ = "accessRead"
+
+#: Not a collection: a record or record group whose place this full sync wrote, or that is read through what it is filed under: what it
+#: inherits from there is confirmed, a grant of its own or a share into another record group is not.
+ACCESS_PLACED = "accessPlaced"
+
+#: Not a collection: a record whose own grants this sync settled another way than by writing the whole list.
+GRANTS_READ = "grantsRead"
+
+#: Not a collection: a record or record group kept, or written again, with the inheritance it has stored, which was not read.
+INHERITANCE_KEPT = "inheritanceKept"
+
+#: In ``FullSyncSeen.memo``: collection -> how many of its nodes kept a licence access limit on, for the connector's card.
+ACCESS_LIMIT_HELD = "accessLimitHeld"
+
 
 @dataclass
 class FullSyncSeen:
@@ -83,6 +100,11 @@ class FullSyncSeen:
     groups_written_without_members: set[str] = field(default_factory=set)
     #: Reads a step of this sync may reuse in a later one, keyed by the step: gone with the run.
     memo: dict[str, object] = field(default_factory=dict)
+    #: What ``access_kept_unread`` judges before a licence access limit lifts.
+    access_read: set[tuple[str, str]] = field(default_factory=set)
+    access_placed: set[str] = field(default_factory=set)
+    grants_read: set[str] = field(default_factory=set)
+    inheritance_kept: set[str] = field(default_factory=set)
     #: Set when the sync could not keep stored nodes it did not write (``note_full_sync_gap``): the unlink would
     #: take their links, so the run counts as incomplete whatever the connector's coverage says.
     has_gap: bool = False
@@ -99,6 +121,14 @@ class FullSyncSeen:
             self.groups_members_unsure.add(node_id)
         elif collection == GROUP_WRITTEN_WITHOUT_MEMBERS:
             self.groups_written_without_members.add(node_id)
+        elif collection == ACCESS_READ:
+            self.access_read.add(node_id)
+        elif collection == ACCESS_PLACED:
+            self.access_placed.add(node_id)
+        elif collection == GRANTS_READ:
+            self.grants_read.add(node_id)
+        elif collection == INHERITANCE_KEPT:
+            self.inheritance_kept.add(node_id)
         elif collection in self.by_collection:
             self.by_collection[collection].add(node_id)
 
@@ -106,6 +136,10 @@ class FullSyncSeen:
         if collection == PERMISSIONS_REWRITTEN:
             return node_id in self.permissions_rewritten
         return node_id in self.by_collection.get(collection, ())
+
+    def placed(self, node_id: str) -> bool:
+        """Whether what this record or record group inherits where it is filed was confirmed by this sync, and not kept as stored."""
+        return node_id in self.access_placed and node_id not in self.inheritance_kept
 
     def count(self) -> int:
         return (

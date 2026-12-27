@@ -8,7 +8,7 @@ import {
   HarnessSessionForkStore,
   sourceMessage,
 } from '../../../../src/libs/repositories/agent-harness/session-forks/mongo';
-import { forkRecordId } from '../../../../src/modules/agent-harness/domain/session-forks';
+import { forkRecordId, forkTranscript } from '../../../../src/modules/agent-harness/domain/session-forks';
 import { ForkAlreadyCommittedError } from '../../../../src/modules/agent-harness/ports/session-forks';
 import { EMPTY_LEDGER } from '../../../../src/modules/agent-harness/domain/session-import';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
@@ -458,6 +458,18 @@ describe('HarnessSessionForkStore', () => {
       expect(row({ messageType: 'bot_response', senderId: ALICE, requestedBy: BOB }).senderId).to.equal(String(ALICE));
       expect(row({ messageType: 'bot_response' }).senderId).to.equal(null);
       expect(row({ messageType: 'user_query', senderId: null, authorUserId: null }).senderId).to.equal(null);
+    });
+
+    it('names the agent that wrote an answer, so its copy asks that one and not the agent of the chat', () => {
+      const answer = {
+        ...row({ messageType: 'bot_response', senderId: ALICE, respondingAgentKey: 'guest' }),
+        fields: { sourcesRead: { recordIds: ['rec-S'], complete: true, asAgent: true } },
+      };
+      const copyOf = (message: typeof answer) =>
+        forkTranscript([row({ messageType: 'user_query', senderId: ALICE }), message], String(BOB), String(ALICE), new Set(['1']), undefined, 'agent-1')[1]!.fields;
+      expect(copyOf(answer).sourcesGiven?.asAgents).to.deep.equal([{ agentKey: 'guest', recordIds: ['rec-S'] }]);
+      const own = { ...answer, respondingAgentKey: undefined };
+      expect(copyOf(own as never).sourcesGiven?.asAgents).to.deep.equal([{ agentKey: 'agent-1', recordIds: ['rec-S'] }]);
     });
 
     it("never reads an answer's author field or a question's asker field as its sender", () => {

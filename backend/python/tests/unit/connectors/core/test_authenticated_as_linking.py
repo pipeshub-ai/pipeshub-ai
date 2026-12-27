@@ -7,7 +7,7 @@ wrote itself).
 
 import logging
 from functools import partial
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -21,8 +21,13 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     AuthenticatorLinkResult,
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.source_accounts import (
+    SourceAccountGraph,
+    account_node_id,
+)
 from app.models.entities import User
 from app.services.notification.types import NotificationSeverity, NotificationType
+from tests.support.log_capture import assert_not_logged, logged_line
 
 CONNECTOR = "jira-1"
 CREATED_BY = "creator-user-id"
@@ -628,6 +633,44 @@ class TestCacheInvalidation:
 
         notify.assert_awaited_once_with(CONNECTOR, "org-1")
 
+    @pytest.mark.parametrize(("state", "address", "marks", "drops"), [
+        ("withdrawn", "earlier@pipeshub.com", [[], []], 1), ("withdrawn", "earlier@pipeshub.com", [[], [CREATOR_MARK]], 1),
+        ("withdrawn", "darshan@pipeshub.com", [[], []], 0), ("listed", "earlier@pipeshub.com", [[], []], 0),
+    ], ids=["back_under_another_address", "back_and_listed_meanwhile", "gone_under_the_same_address", "never_gone"])
+    async def test_an_account_that_is_back_drops_them_though_its_link_was_kept(
+        self, monkeypatch: pytest.MonkeyPatch, state: str, address: str, marks: list[list[str]], drops: int,
+    ) -> None:
+        notify = self._patch_notify(monkeypatch)
+        account = account_node_id("org-1", CONNECTOR, "acct-123")
+        tx = _tx_store(links=[{"connectorId": CONNECTOR, "_to": f"{CollectionNames.SOURCE_ACCOUNTS.value}/{account}"}])
+        tx.get_nodes_by_field_in = AsyncMock(return_value=[
+            {"_key": account, "sourceUserId": "acct-123", "email": address, "state": state}])
+        tx.get_users_by_emails = AsyncMock(return_value={})
+        tx.remove_authenticated_as = AsyncMock(return_value=False)
+        proc = _processor(tx)
+        proc._account_graphs[CONNECTOR] = SourceAccountGraph(CONNECTOR, "org-1", MagicMock())
+        proc.config_service.list_keys_in_directory = AsyncMock(side_effect=marks)
+
+        result = await _link(proc)
+
+        assert result.outcome is AuthenticatorLink.UNCHANGED
+        assert tx.batch_upsert_nodes.await_count == drops
+        assert notify.await_args_list == [call(CONNECTOR, "org-1")] * drops
+
+    @pytest.mark.parametrize("links", [[], [{"connectorId": CONNECTOR, "_to": "users/src-key"}]], ids=["new", "kept"])
+    async def test_a_removal_that_fails_drops_them_too(self, monkeypatch: pytest.MonkeyPatch, links: list[dict]) -> None:
+        """What was written before it has committed."""
+        notify = self._patch_notify(monkeypatch)
+        tx = _tx_store(source_user=SOURCE, links=links)
+        tx.remove_authenticated_as = AsyncMock(side_effect=RuntimeError("graph down"))
+        proc = _processor(tx)
+        proc.config_service.list_keys_in_directory = AsyncMock(side_effect=[[], [CREATOR_MARK]])
+
+        with pytest.raises(RuntimeError, match="graph down"):
+            await _link(proc)
+
+        notify.assert_awaited_once_with(CONNECTOR, "org-1")
+
     async def test_no_link_to_remove_leaves_the_cache_alone(self, monkeypatch) -> None:
         """The common case: emails match and there was never a link, on every sync."""
         notify = self._patch_notify(monkeypatch)
@@ -829,6 +872,23 @@ class TestRegisterAuthenticatedSourceUser:
 
         conn.logger.warning.assert_called_once()
         conn.data_entities_processor.unlink_authenticator.assert_not_called()
+
+    async def test_a_source_user_that_is_not_created_is_logged_without_its_address(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The store skips the user write for a connector being deleted, so the read after it finds nobody."""
+        tx = _tx_store()
+        conn = self._connector()
+        conn.data_entities_processor = _processor(tx)
+        conn.logger = conn.data_entities_processor.logger = logging.getLogger("t.linking")
+
+        with caplog.at_level(logging.DEBUG, "t.linking"):
+            await self._register(conn, listing=_listing("a@corp.com"))
+
+        tx.batch_upsert_app_users.assert_awaited_once()
+        tx.upsert_authenticated_as.assert_not_called()
+        logged_line(caplog.records, logging.WARNING, "Could not create the source user", CONNECTOR)
+        assert_not_logged(caplog.records, "darshan@pipeshub.com")
 
     async def test_an_unlink_that_fails_is_logged_not_raised(self) -> None:
         from app.connectors.core.base.connector.connector_service import BaseConnector

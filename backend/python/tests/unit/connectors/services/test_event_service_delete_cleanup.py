@@ -46,6 +46,30 @@ async def _delete(svc: EventService, refresh_service: object, redis: object = No
         return await svc._handle_delete("web", {"orgId": "o1", "connectorId": "c1"})
 
 
+class TestDeleteOfAnAppThatNamesNoOrg:
+    @pytest.mark.parametrize(("links", "deleted"), [(["o1", "o2"], False), (["o2"], False), (["o1"], True), ([], True)])
+    @pytest.mark.asyncio
+    async def test_it_goes_only_when_no_other_org_links_it(self, links: list[str], deleted: bool) -> None:
+        svc = _service({"success": True})
+        svc.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "type": "WEB", "status": "DELETING"})
+        svc.graph_provider.get_edges_to_node = AsyncMock(return_value=[{"from_id": org} for org in links])
+
+        assert await _delete(svc, None) is deleted
+
+        assert svc.graph_provider.delete_connector_instance.await_count == int(deleted)
+        svc.graph_provider.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_it_stays_when_its_links_cannot_be_read(self) -> None:
+        svc = _service({"success": True})
+        svc.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "type": "WEB", "status": "DELETING"})
+        svc.graph_provider.get_edges_to_node = AsyncMock(side_effect=RuntimeError("down"))
+
+        assert await _delete(svc, None) is False
+
+        svc.graph_provider.delete_connector_instance.assert_not_awaited()
+
+
 class TestDeleteStopsTheTokenRefresh:
     @pytest.mark.asyncio
     async def test_delete_cancels_refresh_task(self) -> None:
@@ -419,6 +443,23 @@ class TestADeleteThatMayHaveRemovedSomething:
         await asyncio.gather(*event_service._storage_release_tasks)
         stubs["record_pending_storage_release"].assert_awaited_once()
         assert stubs["record_pending_storage_release"].await_args.kwargs["connector_id"] == "c1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("app", "links", "recorded"), [
+        ({"orgId": "o1"}, [], 1), ({}, ["o1"], 1), ({}, [], 1), ({"orgId": "o2"}, [], 0), ({}, ["o2"], 0), ({}, ["o1", "o2"], 0),
+    ], ids=["named", "linked", "nobodys", "someone_elses", "someone_else_links_it", "both_link_it"])
+    async def test_an_owed_delete_is_recorded_and_a_connector_held_by_someone_else_is_left_alone(
+        self, monkeypatch: pytest.MonkeyPatch, app: dict, links: list[str], recorded: int,
+    ) -> None:
+        stubs = self._intents(monkeypatch, earlier=[None])
+        monkeypatch.setattr(f"{MODULE}._OWED_DELETE_RETRY_SECONDS", (0.0,))
+        svc = _service({"success": True})
+        svc.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "type": "WEB", "status": "DELETING", **app})
+        svc.graph_provider.get_edges_to_node = AsyncMock(return_value=[{"from_id": org} for org in links])
+
+        await svc._record_owed_delete("web", "o1", "c1", None)
+
+        assert {name: stub.await_count for name, stub in stubs.items()} == dict.fromkeys(INTENTS, recorded)
 
     @pytest.mark.asyncio
     async def test_a_store_that_answers_again_and_knows_no_earlier_attempt_lets_it_be_put_back(self, monkeypatch) -> None:

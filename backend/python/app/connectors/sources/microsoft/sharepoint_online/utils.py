@@ -7,6 +7,7 @@ unnecessary attributes, empty elements, and vendor-specific styles.
 
 import re
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import unquote, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -174,6 +175,16 @@ def clean_html_output(soup: BeautifulSoup, logger=None) -> str:
     output_html = re.sub(r'\n\s*\n', '\n', output_html)
 
     return output_html
+
+
+def site_display_name(site: object) -> str:
+    """What to call a site: its display name, its name, else the last part of its web address (the host for a root
+    site), as Graph lists some sites with neither name. Empty when it has no address either."""
+    name = getattr(site, "display_name", None) or getattr(site, "name", None)
+    if name:
+        return name
+    address = urlparse(getattr(site, "web_url", None) or "")
+    return unquote(address.path.rstrip("/").rsplit("/", 1)[-1]) or address.hostname or ""
 
 
 def get_azure_error_payload(error: Exception) -> Dict[str, Any]:

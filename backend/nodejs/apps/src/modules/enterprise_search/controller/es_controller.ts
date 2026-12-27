@@ -3123,10 +3123,13 @@ async function regenerateAnswersInternal(
     }
     // A lease already holds the thread for this run.
     if (!gate.lease) {
+      const { scope, editionFilter } = config.lookup(req, agentKey);
       reservation = await reserveRun(
-        agentKey ? { kind: 'agent', agentKey } : { kind: 'chat' },
+        scope,
         conversationId,
         { orgId: String(orgId ?? ''), userId: String(userId ?? '') },
+        undefined,
+        { editionFilter },
       );
       // The chat was deleted or got another owner since the request was let in.
       if (!reservation) {
@@ -3277,11 +3280,13 @@ async function regenerateAnswersInternal(
     );
     // Only the history that goes to the model is checked, not the turn being redone: a hidden answer is never repeated.
     const accessMemo = newReadable();
-    const ofAgent =
-      typeof existingConversation.agentKey === 'string' &&
-      existingConversation.agentKey !== ''
-        ? { agentKey: existingConversation.agentKey }
-        : {};
+    const ofAgent = {
+      agentKey:
+        typeof existingConversation.agentKey === 'string' &&
+        existingConversation.agentKey !== ''
+          ? existingConversation.agentKey
+          : undefined,
+    };
     // The history filter first (it reads what each answer names), then only what the reader check lets reach
     // the asker's model, sealed with each row's version.
     const regenGiven = await includableRows(
@@ -5311,7 +5316,11 @@ export const searchArchivedConversations =
       const contentMatchIds = await findSessionIdsMatchingContent(
         orgId,
         escapedSearch,
-        { ownerId: String(userId), parts: [assistantPart, agentPart] },
+        {
+          ownerId: String(userId),
+          parts: [assistantPart, agentPart],
+          identity: callerIdentityOf(req),
+        },
       );
       const search = { escaped: escapedSearch, contentMatchIds };
       const {

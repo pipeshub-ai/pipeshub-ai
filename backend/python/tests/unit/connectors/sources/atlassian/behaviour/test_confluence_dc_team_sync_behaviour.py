@@ -3552,7 +3552,8 @@ class TestAFullSyncUnlinksOnlyWhatLeftConfluence:
                 lookups.append(found)
             return found
 
-        def spy_note(connector_id: str, groups: list[Any]) -> None:
+        def spy_note(connector_id: str, groups: list[Any], *, access_read: bool = False) -> None:
+            assert access_read, "it stands for one account: there is no member list to read"
             notes.append(groups)
             note(connector_id, groups)
 

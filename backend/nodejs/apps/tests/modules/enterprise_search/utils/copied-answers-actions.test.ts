@@ -83,6 +83,8 @@ describe('a copied answer that ran an action is not generated again', () => {
       { _id: 'a1', messageType: 'bot_response', content: 'Sent.', runId: 'loop' },
       { _id: 'a2', messageType: 'bot_response', content: 'Sent too.', requestedBy: BOB, parts: APPROVED },
       { _id: 'a3', messageType: 'bot_response', content: 'Read.', runId: 'loop' },
+      // Only its run's journal tells: what stands for it in the copy may not go ahead either.
+      { _id: 'a4', messageType: 'bot_response', content: 'Sent as well.', requestedBy: BOB, runId: 'acted' },
     ].map((fields, i) => ({ dto: { sessionId: SOURCE, orgId: ORG, seq: i + 1, ...fields } }))
     const appended: object[] = []
     const repo = {
@@ -95,10 +97,12 @@ describe('a copied answer that ran an action is not generated again', () => {
     }
     const chat = { _id: SOURCE, orgId: ORG, userId: DANA, initiator: DANA, title: 't', modelInfo: {}, conversationErrors: failed({ ranAction: true })('a1') }
     await createCompareBranch(chat as never, { _id: 'q', seq: 9 }, DANA, ORG, null, repo as never)
-    expect(await Promise.all(appended.map(again))).to.deep.equal(['ran an action', 'ran an action', 'goes ahead'])
+    const inBranch = await Promise.all(appended.map(again))
+    expect(inBranch.slice(0, 3)).to.deep.equal(['ran an action', 'ran an action', 'goes ahead'])
+    expect(inBranch[3]).to.be.oneOf(['ran an action', 'could not be checked'])
     expect(JSON.stringify(appended[1])).to.not.include('send_mail')
     appended.length = 0
     await replaceTurnWithBranch({ ...chat, _id: 'target', conversationErrors: [] } as never, chat as never, 0, null, repo as never)
-    expect(await Promise.all(appended.map(again))).to.deep.equal(['ran an action', 'ran an action', 'goes ahead'])
+    expect(await Promise.all(appended.map(again))).to.deep.equal(['ran an action', 'ran an action', 'goes ahead', 'ran an action'])
   })
 })

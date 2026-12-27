@@ -6,12 +6,15 @@
 import { randomUUID } from 'node:crypto';
 import { expect } from 'chai';
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext';
-import { getConversationRepository } from '../../../../src/libs/repositories/conversation';
+import { getConversationRepository, type ChatSessionDto, type NewMessage } from '../../../../src/libs/repositories/conversation';
 import { BadRequestError, ConflictError } from '../../../../src/libs/errors/http.errors';
 import {
   type ActionJournal,
   refuseRepeatedAction,
 } from '../../../../src/modules/agent-harness/application/started-actions';
+import { FOREIGN_TURN_STUB } from '../../../../src/modules/agent-harness/domain/session-audience';
+import { answersFrom } from '../../../../src/modules/enterprise_search/utils/compared-answers';
+import { createCompareBranch, replaceTurnWithBranch } from '../../../../src/modules/enterprise_search/utils/fork-conversation';
 import { RAN_ACTION } from '../../../../src/modules/agent-harness/domain/started-actions';
 import { HarnessRun, StoreClock } from '../../../../src/modules/agent-harness/domain/execution';
 import { contractClock, ContractBackend, ContractHarness, createContractHarness } from './execution-store-contract';
@@ -43,6 +46,7 @@ const intent = (effect: string, egress: string) =>
 export function describeRegenerateActionContract(
   name: string,
   createBackend: (clock: StoreClock) => RegenerateBackend,
+  options: { compares?: boolean } = {},
 ): void {
   describe(`regenerate after an action: ${name}`, function () {
     this.timeout(60_000);
@@ -180,6 +184,80 @@ export function describeRegenerateActionContract(
       expect(result).to.equal('durable');
       expect(after.map((row) => row.type)).to.deep.equal(['user_query']);
     });
+
+    // Compare models is off on PostgreSQL (`ChatCompareFeature`): no chat has a branch there.
+    if (options.compares === true) {
+      it("is refused for another person's answer in a Compare branch too, and in the chat once the branch's answer is kept", async () => {
+        const { run: acted } = await h.admit();
+        await finish(acted, [intent('write', 'external')], { status: 'completed', outcome: 'answer' });
+        const { run: looked } = await h.admit();
+        await finish(looked, [intent('read', 'external')], { status: 'completed', outcome: 'answer' });
+        const { orgId, actorId: owner } = acted;
+        const other = h.newTenant().actorId;
+        const steps = [
+          { type: 'tool_call', toolCallId: 't1', toolName: 'jira__create_issue', status: 'completed', approved: true },
+          { type: 'text', content: 'Created it.' },
+        ];
+        const turn = (askedBy: string, content: string, answer: object): NewMessage[] =>
+          [
+            { messageType: 'user_query', content: `q: ${content}`, contentFormat: 'MARKDOWN', authorUserId: askedBy },
+            { messageType: 'bot_response', content, contentFormat: 'MARKDOWN', requestedBy: askedBy, runId: randomUUID(), ...answer },
+          ] as unknown as NewMessage[];
+        const asked: ActionJournal<unknown> = {
+          hasRun: backend.hasRun,
+          readRun: (...read) => backend.journal.readRun(...(read as Parameters<typeof backend.journal.readRun>)),
+        };
+        /** What generating each answer of the chat again gives, asked as the product asks. */
+        const eachAgain = async (chat: ChatSessionDto): Promise<string[]> => {
+          const out: string[] = [];
+          for await (const answer of answersFrom(chat, 0)) {
+            out.push(
+              await refuseRepeatedAction(asked, orgId, answer).then(
+                () => 'goes ahead',
+                (error: unknown) => {
+                  if (error instanceof BadRequestError || error instanceof ConflictError) return 'refused';
+                  throw error;
+                },
+              ),
+            );
+          }
+          return out;
+        };
+        await runWithOrgContext(makeOrgContext({ orgId, userId: owner, kind: 'user', source: 'jwt' }), async () => {
+          const repo = getConversationRepository();
+          const chat = await repo.createSession({
+            orgId,
+            userId: owner,
+            initiator: owner,
+            title: 'Actions',
+            lastActivityAt: Date.now(),
+            status: 'Complete',
+            sessionType: 'chat',
+          });
+          await repo.appendMessages(chat._id, orgId, [
+            ...turn(other, 'by its steps', { parts: steps }),
+            ...turn(other, 'by its run', { runId: acted.runId }),
+            ...turn(owner, 'its run only read', { runId: looked.runId }),
+            ...turn(owner, 'the compared one', {}),
+          ]);
+          expect(await eachAgain(chat), 'the chat').to.deep.equal(['refused', 'refused', 'goes ahead', 'goes ahead']);
+
+          const question = (await repo.listMessages(chat._id, { orgId }))[6]!.dto;
+          const { conversation: branch } = await createCompareBranch(chat, question, owner, orgId);
+          const copies = (await repo.listMessages(branch._id, { orgId })).map(({ dto }) => dto);
+          expect(copies).to.have.length(6);
+          expect(copies[1]!.content).to.equal(FOREIGN_TURN_STUB);
+          expect(JSON.stringify(copies), 'that it acted, never with what').to.not.match(/jira|Created it/);
+          expect(await eachAgain(branch), 'the branch').to.deep.equal(['refused', 'refused', 'goes ahead']);
+
+          await repo.appendMessages(branch._id, orgId, turn(owner, 'of the branch', { parts: steps }));
+          expect(await replaceTurnWithBranch(chat, branch, 6)).to.equal(2);
+          const kept = ['refused', 'refused', 'goes ahead', 'refused'];
+          expect(await eachAgain(chat), "the chat with the branch's answer").to.deep.equal(kept);
+          expect(await eachAgain(branch), 'the branch it came from').to.deep.equal(kept);
+        });
+      });
+    }
 
     it("reads only the asking organisation's journal, by type and in order", async () => {
       const { run } = await again([intent('write', 'external')]);

@@ -6,6 +6,7 @@ import {
   namesAllItRead,
   newReadable,
   redactMessagesFor,
+  configureHeldSources,
   sourcesGivenBy,
   viewerOf,
   type Readable,
@@ -51,9 +52,14 @@ const ownerOf = (m: ViewerMessage): string | undefined =>
 const step = (toolName: string) => ({ type: 'tool_call', toolCallId: 't1', toolName, status: 'completed' })
 
 describe('an answer is judged by the sources of the answers it was given', () => {
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never))
+  beforeEach(() => {
+    setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), listMessages: sinon.stub().resolves([]) } as never)
+    // No memory reached a run here; without this the journal another file left in place would be asked.
+    configureHeldSources(undefined, async () => false)
+  })
   afterEach(() => {
     setConversationRepository()
+    configureHeldSources(undefined)
     sinon.restore()
   })
 
@@ -95,7 +101,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await seen(DANA, settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined, undefined, undefined])
     expect(await seen(DANA, settled('rec-2'))).to.deep.equal([undefined, LOST, undefined, UNCONFIRMED])
     expect(await seen(CAROL, settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined, undefined, UNNAMED])
-    const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known)).map((m) => m.content)
+    const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known, { agentKey: undefined, ownerId: DANA })).map((m) => m.content)
     expect(await told(settled('rec-2'))).to.deep.equal(['q', '', 'q', ''])
     expect(await told(settled('rec-1', 'rec-2'))).to.deep.equal(['q', 'answer 2', 'q', 'answer 4'])
   })
@@ -116,7 +122,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
 
   it('a copy that kept neither what its run read nor what it was given is unknown to another reader, never to its owner', async () => {
     expect(await verdict(CAROL, settled('rec-1'), { copied: true })).to.deep.equal(UNNAMED)
-    expect(await verdict(CAROL, settled('rec-1'), { copied: true, sourcesRead: NONE, sourcesGiven: NONE })).to.equal(undefined)
+    expect(await verdict(CAROL, settled('rec-1'), { copied: true, sourcesRead: { ...NONE, memories: false }, sourcesGiven: NONE })).to.equal(undefined)
     expect(await verdict(DANA, settled('rec-1'), { copied: true })).to.equal(undefined)
   })
 
@@ -145,7 +151,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       const seen = async (known: Readable) => (await view(DANA, known, ...rows)).map((m) => (m as { answerHidden?: unknown }).answerHidden)
       expect(await seen(settled('rec-2'))).to.deep.equal([undefined, LOST, undefined, LOST])
       expect(await seen(settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined, undefined, undefined])
-      expect((await historyForModel(appConfig, viewerOf(DANA, ORG), rows, settled('rec-2'))).map((m) => m.content)).to.deep.equal(['q', '', 'q', ''])
+      expect((await historyForModel(appConfig, viewerOf(DANA, ORG), rows, settled('rec-2'), { agentKey: undefined, ownerId: DANA })).map((m) => m.content)).to.deep.equal(['q', '', 'q', ''])
     })
 
     it('one that read nothing stays, and so does one whose list is incomplete while what it names is open', async () => {
@@ -185,7 +191,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
           expect(JSON.stringify(trashed)).to.not.include(content)
           expect((await seen(settled('kb-1', 'rec-1', 'rec-2'))).content).to.equal(content)
         }
-        const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known)).map((m) => m.content)
+        const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known, { agentKey: undefined, ownerId: DANA })).map((m) => m.content)
         expect(await told(settled('kb-1', 'rec-2'))).to.deep.equal(['q', ''])
         expect(await told(settled('kb-1', 'rec-1', 'rec-2'))).to.deep.equal(['q', content])
         // Nothing stored was changed: only the read decides.
@@ -357,7 +363,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     it('a copy that lost its steps goes by a list that counted them, and is hidden without one', async () => {
       const copy = { copied: true, activityWithheld: true, sourcesGiven: NONE }
       expect(await verdict(CAROL, settled('rec-1'), { ...copy, sourcesRead: FROM_1 })).to.deep.equal(UNNAMED)
-      expect(await verdict(CAROL, settled('rec-1'), { ...copy, sourcesRead: { ...FROM_1, ...COUNTED } })).to.equal(undefined)
+      expect(await verdict(CAROL, settled('rec-1'), { ...copy, sourcesRead: { ...FROM_1, ...COUNTED, memories: false } })).to.equal(undefined)
     })
 
     it('a source the reader can’t open says so first, and nothing of the answer is left', async () => {
@@ -369,7 +375,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
 
     it('another person’s model is told nothing of it, its asker’s is told all', async () => {
       const rows = [ask(1), answer(2, { parts: [SEARCH, MCP], sourcesRead: FROM_1, sourcesGiven: NONE })]
-      const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, settled('rec-1'), { ownerId: DANA })).map((m) => m.content)
+      const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, settled('rec-1'), { agentKey: undefined, ownerId: DANA })).map((m) => m.content)
       expect((await told(CAROL))[1]).to.equal('')
       expect((await told(DANA))[1]).to.equal('answer 2')
     })
@@ -480,7 +486,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       // A run's label joins those of the turns before it, so a plain answer's is unknown here as well.
       const label = { complete: false, sources: [] }
       for (const asAgent of [undefined, true]) {
-        const read = { ...FROM_1, ...(asAgent && { asAgent }) }
+        const read = { ...FROM_1, memories: false, ...(asAgent && { asAgent }) }
         const rows = [ask(1), answer(2, { ...CODE, label, sourcesRead: { ...read, allNamed: true } })]
         const next = async (sourcesRead: object, over: Record<string, unknown> = {}) => {
           const seq = rows.length + 1
@@ -538,7 +544,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const search = { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed', resultPreview: FOUND }
     const card = { type: 'tool_call', toolCallId: 't2', toolName: 'internaltools__ask_user_question', status: 'completed', resultPreview: 'EU' }
     const steps = [search, card, { type: 'text', content: 'It is so.' }]
-    const told = (known: Readable, ...rows: Row[]) => historyForModel(appConfig, viewerOf(DANA, ORG), rows, known)
+    const told = (known: Readable, ...rows: Row[]) => historyForModel(appConfig, viewerOf(DANA, ORG), rows, known, { agentKey: undefined, ownerId: DANA })
     const cut = { content: '', parts: [], referenceData: [], citations: [], answerHidden: LOST }
 
     it('an own answer that names no source: nothing of it once a record its run read is closed, all of it while open', async () => {
@@ -731,8 +737,9 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
 
     it('a copy of the chat is judged the same', async () => {
+      // The copy step writes the word of a memory (`withMemoryWord`).
       const copied = (rows: Row[]) =>
-        rows.map((m) => (m.messageType === 'user_query' ? m : { ...m, copied: true, sourcesGiven: sourcesGivenToOthers(m.sourcesGiven) }))
+        rows.map((m) => (m.messageType === 'user_query' ? m : { ...m, copied: true, sourcesRead: { ...(m.sourcesRead as object), memories: false }, sourcesGiven: sourcesGivenToOthers(m.sourcesGiven) }))
       const plain = copied(await chat(DISCOVERED, {}, {}))
       expect(await hidden(CAROL, settled('rec-1'), plain)).to.deep.equal([undefined, undefined, undefined])
       expect(await hidden(CAROL, settled(), plain)).to.deep.equal([LOST, LOST, LOST])

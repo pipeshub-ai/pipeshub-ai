@@ -7,6 +7,7 @@ import http from 'http'
 import { AddressInfo } from 'net'
 import express from 'express'
 import { Application } from '../src/app'
+import { MAX_SLACK_EVENT_BODY_BYTES } from '../src/integrations/slack-bot/src/utils/event-body'
 
 interface ClientResult {
   how: 'end' | 'aborted' | 'guard'
@@ -211,5 +212,61 @@ describe('Slack events proxy when the slack-bot answer fails', () => {
     expect(await until(() => upstream.req!.destroyed), 'the upstream request is released').to.equal(true)
     await close(silent)
     expect(logger.error.called).to.equal(false)
+  })
+
+  describe('body size limit', () => {
+    // `end: false` leaves the request open, so an answer proves that the gateway did not wait for the rest.
+    const send = (options: { headers?: http.OutgoingHttpHeaders; body?: Buffer; end: boolean }): Promise<number | undefined> =>
+      new Promise((resolve, reject) => {
+        const req = http.request(
+          { host: '127.0.0.1', port: gatewayPort, method: 'POST', path: '/slack/events', agent: false, headers: options.headers },
+          (res) => {
+            res.resume()
+            res.on('end', () => {
+              resolve(res.statusCode)
+              req.destroy()
+            })
+          },
+        )
+        req.setTimeout(2000, () => req.destroy(new Error('no answer')))
+        req.on('error', reject)
+        if (options.body) req.write(options.body)
+        else req.flushHeaders()
+        if (options.end) req.end()
+      })
+
+    let botBytes: number
+
+    beforeEach(() => {
+      mode = 'complete'
+      botBytes = 0
+      bot.on('request', (req: http.IncomingMessage) => req.on('data', (chunk: Buffer) => (botBytes += chunk.length)))
+    })
+
+    it('refuses a declared length over the limit without calling the slack-bot', async () => {
+      const upstream = spyOnUpstream()
+
+      const status = await send({ headers: { 'content-length': MAX_SLACK_EVENT_BODY_BYTES + 1 }, end: false })
+
+      expect(status).to.equal(413)
+      expect(upstream.req).to.equal(undefined)
+      expect(logger.warn.calledOnce).to.equal(true)
+    })
+
+    it('refuses a chunked body once it passes the limit and drops the slack-bot request', async () => {
+      const upstream = spyOnUpstream()
+
+      const status = await send({ body: Buffer.alloc(MAX_SLACK_EVENT_BODY_BYTES + 1), end: false })
+
+      expect(status).to.equal(413)
+      expect(upstream.req!.destroyed).to.equal(true)
+      expect(botBytes).to.be.at.most(MAX_SLACK_EVENT_BODY_BYTES)
+      expect(logger.error.called).to.equal(false)
+    })
+
+    it('forwards a chunked body of exactly the limit whole', async () => {
+      expect(await send({ body: Buffer.alloc(MAX_SLACK_EVENT_BODY_BYTES), end: true })).to.equal(200)
+      expect(botBytes).to.equal(MAX_SLACK_EVENT_BODY_BYTES)
+    })
   })
 })

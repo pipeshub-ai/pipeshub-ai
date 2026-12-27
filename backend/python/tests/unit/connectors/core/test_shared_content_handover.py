@@ -175,6 +175,9 @@ class FakeGraph:
     async def get_records_by_virtual_record_id(self, virtual_record_id, *_a, **_kw):
         return [k for k, r in self.records.items() if r["virtualRecordId"] == virtual_record_id and not r["isDeleted"]]
 
+    async def get_edges_to_node(self, _node_id, _edge_collection, *, raise_on_error=False) -> list[dict]:
+        return []  # no org links an app here
+
     async def _create_reindex_event_payload(self, record, file_record):
         return {"recordId": record["_key"]}
 

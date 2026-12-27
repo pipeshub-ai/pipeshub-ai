@@ -98,3 +98,8 @@ class SourceUserListing:
     @property
     def is_cut(self) -> bool:
         return bool(self._cuts)
+
+    @property
+    def lost_rows(self) -> bool:
+        """Whether a listed row names nobody: it could not be read in full, or has no address."""
+        return bool(self._row_failures or self._unidentified_rows)

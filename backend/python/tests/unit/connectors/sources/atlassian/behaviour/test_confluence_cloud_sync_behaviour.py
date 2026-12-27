@@ -3296,6 +3296,26 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         assert unlink.unlinked(connector) & {"10", "11", "att2", "c1"} == set()
         assert unlink.removed(connector) & {"12"} == {"12"}
 
+    @pytest.mark.parametrize("answers", [True, False])
+    async def test_a_full_sync_reads_an_archived_pages_access_again(self, api, db, checkpoints, search, answers: bool) -> None:
+        """The search leaves archived pages out, so nothing else reads it. Unread, the stored access stays."""
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10"), v1_page("11")])
+        before = list(db.record_permissions["11"])
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+        search.by_cursor = {None: search_page([v1_page("10")])}
+        api.on("GET", f"{V1}/content/11/restriction",
+               read_restricted_to("acc-ana") if answers else json_response({"message": "busy"}, status=503))
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert unlink.unlinked(connector) & {"10", "11"} == set()
+        if answers:
+            assert db.records["11"].access_rule == AccessRule.RESTRICTED
+            assert db.record_permissions["11"] != before
+        else:
+            assert db.record_permissions["11"] == before
+
     async def test_comment_records_of_an_unchanged_html_page_stay_readable(self, api, db, checkpoints, search) -> None:
         await self._space_synced(api, db, checkpoints, search, [v1_page("10"), v1_page("11")])
         db.records["10"] = db.records["10"].model_copy(update={"mime_type": MimeTypes.HTML.value})
