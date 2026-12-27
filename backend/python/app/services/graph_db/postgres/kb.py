@@ -13,6 +13,11 @@ from app.config.constants.arangodb import FOLDER_MIME_TYPES, Connectors
 from app.core.org_context import current_org_id
 from app.models.permission import RETIRED_ROLES, read_role
 from app.schema.node_validator import SchemaValidationError
+from app.services.graph_db.common.project_files_limit import (
+    HOLDERS,
+    HeldGrant,
+    limit_grants,
+)
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -20,6 +25,7 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLE_CAP,
     TEAM_GRANT_ROLES,
+    team_level,
 )
 from app.services.graph_db.common.utils import (
     CONTAINMENT_MAX_DEPTH,
@@ -34,13 +40,21 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_messages import folder_in_trash
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from app.core.db import Tx
 
 _KB = Connectors.KNOWLEDGE_BASE.value
 _ROLES = list(TEAM_GRANT_ROLES)
 _SORTS = {"name": 1, "createdAtTimestamp": 2, "updatedAtTimestamp": 3, "userRole": 4}
+
+_LIST_PERMISSIONS = """/* pipeshub:graph.list_kb_permissions */ SELECT e.from_coll, n.doc AS entity, e.doc AS grant_doc,
+        (coalesce(k.doc->'isHidden', 'false'::jsonb) NOT IN ('false'::jsonb, 'null'::jsonb)) AS project_files
+    FROM graph.edges e
+    JOIN graph.nodes k ON k.org_id = e.org_id AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $3
+    JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.from_coll AND n.id = e.from_id
+    WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND (e.from_coll <> 'users' OR n.doc->>'isActive' = 'true')
+    ORDER BY e.from_coll, e.from_id, e.ekey"""
 
 
 class KbMixin(PgBase):
@@ -103,8 +117,8 @@ class KbMixin(PgBase):
 
     # ---- who holds a role on a knowledge base --------------------------------------------------------------------
     async def create_kb_permissions(self, kb_id: str, requester_id: str, user_ids: list[str], team_ids: list[str], role: str,
-                                    transaction: str | None = None) -> dict:
-        """Grant the users ``role`` and the teams access (a team's grant has no role); all or none."""
+                                    transaction: str | None = None, *, team_roles: dict[str, str] | None = None) -> dict:
+        """Grant the users ``role`` and the teams access (a team's grant has no role, except ``team_roles`` on a project's files); all or none."""
         org = current_org_id()
         try:
             now = get_epoch_timestamp_in_ms()
@@ -119,7 +133,7 @@ class KbMixin(PgBase):
             edges = [{"from_id": u, "from_collection": "users", "to_id": kb_id, "to_collection": "apps", "type": "USER", "role": role,
                       "createdAtTimestamp": now, "updatedAtTimestamp": now} for u in users]
             edges += [{"from_id": t, "from_collection": "teams", "to_id": kb_id, "to_collection": "apps", "type": "TEAM",
-                       "createdAtTimestamp": now, "updatedAtTimestamp": now} for t in teams]
+                       **({"role": team_roles[t]} if team_roles else {}), "createdAtTimestamp": now, "updatedAtTimestamp": now} for t in teams]
             await self.batch_create_edges(edges, "permission", transaction=transaction)
             return {"success": True, "grantedCount": len(edges), "grantedUsers": users, "grantedTeams": teams, "role": role, "kbId": kb_id, "details": {}}
         except SchemaValidationError:
@@ -157,6 +171,56 @@ class KbMixin(PgBase):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="update_kb_permission")
             return {"success": False, "reason": str(e), "code": "500"}
 
+    async def set_project_files_team_level(self, kb_id: str, team_ids: list[str], role: str, org_id: str, *, only_missing: bool) -> list[str]:
+        """See the interface. An edge changed at the same moment is judged again on its new row (READ COMMITTED), so its level stays."""
+        org = current_org_id()
+        if org_id != org:
+            return []
+        self._validator.validate_edge_update("permission", {"role": role})
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.set_project_files_team_level */ UPDATE graph.edges e SET doc = e.doc || $5::jsonb
+            FROM graph.nodes k, graph.nodes t
+            WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = 'teams' AND e.from_id = ANY($2::text[]) AND e.to_coll = 'apps' AND e.to_id = $3 AND e.doc->>'type' = 'TEAM'
+              AND k.org_id = $1 AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $4 AND k.doc->'isHidden' = 'true'::jsonb
+              AND t.org_id = $1 AND t.coll = 'teams' AND t.id = e.from_id
+              AND (coalesce(e.doc->>'role', '') = '' OR (NOT $6::boolean AND e.doc->>'role' <> $7))
+            RETURNING e.from_id""", org, list(dict.fromkeys(team_ids)), kb_id, _KB, _j({"role": role, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}),
+                                                 only_missing, role), None, write=True)
+        return [r["from_id"] for r in rows]
+
+    async def limit_project_files_access(self, kb_id: str, org_id: str, users: Mapping[str, str], teams: Mapping[str, str],
+                                         transaction: str | None = None) -> dict[str, int] | None:
+        """See the interface. The collection is row-locked first, as a change of its owners locks it, then its grants, before they are judged: so a
+        change made meanwhile is seen, and one that comes after counts the owners this leaves."""
+        org = current_org_id()
+        if org_id != org:
+            return None
+
+        async def go(tx: Tx) -> dict[str, int] | None:
+            if not await tx.fetchval("""/* pipeshub:graph.limit_project_files_collection */ SELECT 1 FROM graph.nodes k
+                    WHERE k.org_id = $1 AND k.coll = 'apps' AND k.id = $2 AND k.doc->>'type' = $3 AND k.doc->'isHidden' = 'true'::jsonb FOR UPDATE OF k""", org, kb_id, _KB):
+                return None
+            rows = await tx.fetch("""/* pipeshub:graph.limit_project_files_held */ SELECT e.from_coll, e.from_id, e.ekey, e.doc->>'role' AS role,
+                    (SELECT CASE WHEN n.coll = 'users' THEN n.doc->>'userId' ELSE n.id END FROM graph.nodes n
+                       WHERE n.org_id = e.org_id AND n.coll = e.from_coll AND n.id = e.from_id) AS holder
+                FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.from_coll = ANY($3::text[])
+                ORDER BY e.from_coll, e.from_id, e.ekey FOR UPDATE OF e""", org, kb_id, list(HOLDERS))
+            limit = limit_grants([HeldGrant((r["from_coll"], r["from_id"], r["ekey"]), r["from_coll"], r["holder"], r["role"]) for r in rows],
+                                 users, teams)
+            if limit.remove:
+                colls, ids, keys = (list(c) for c in zip(*limit.remove))
+                await tx.execute("""/* pipeshub:graph.limit_project_files_remove */ DELETE FROM graph.edges e
+                    USING unnest($3::text[], $4::text[], $5::text[]) AS x(c, i, k)
+                    WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.from_coll = x.c AND e.from_id = x.i AND e.ekey = x.k""",
+                                 org, kb_id, colls, ids, keys)
+            now = get_epoch_timestamp_in_ms()
+            for g, role in limit.lower:
+                await tx.execute("""/* pipeshub:graph.limit_project_files_lower */ UPDATE graph.edges e SET doc = e.doc || $6::jsonb
+                    WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.from_coll = $3 AND e.from_id = $4 AND e.ekey = $5""",
+                                 org, kb_id, *g.ref, _j({"role": role, "updatedAtTimestamp": now, "lastUpdatedTimestampAtSource": now}))
+            return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left, "owned": limit.owned}
+
+        return await self._q(go, transaction, write=True)
+
     async def remove_kb_permission(self, kb_id: str, user_ids: list[str], team_ids: list[str], transaction: str | None = None) -> dict:
         org = current_org_id()
         try:
@@ -173,11 +237,7 @@ class KbMixin(PgBase):
         """Everyone with a grant on the knowledge base. A deleted user keeps their edges as an inactive node and is not listed. A failed read answers []."""
         org = current_org_id()
         try:
-            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.list_kb_permissions */ SELECT e.from_coll, n.doc AS entity, e.doc AS grant_doc FROM graph.edges e
-                JOIN graph.nodes k ON k.org_id = e.org_id AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $3
-                JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.from_coll AND n.id = e.from_id
-                WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND (e.from_coll <> 'users' OR n.doc->>'isActive' = 'true')
-                ORDER BY e.from_coll, e.from_id, e.ekey""", org, kb_id, _KB), transaction)
+            rows = await self._q(lambda tx: tx.fetch(_LIST_PERMISSIONS, org, kb_id, _KB), transaction)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="list_kb_permissions")
             return []
@@ -188,7 +248,7 @@ class KbMixin(PgBase):
             out.append({"id": ent.get("id"), "type": g.get("type", "USER" if user else "TEAM"), "createdAtTimestamp": g.get("createdAtTimestamp", 0),
                         "updatedAtTimestamp": g.get("updatedAtTimestamp", 0), "userId": ent.get("userId") if user else None, "email": ent.get("email") if user else None,
                         "name": (ent.get("fullName") or ent.get("name") or ent.get("userName")) if user else ent.get("name"),
-                        "role": read_role(g.get("role")) if user else None})
+                        "role": read_role(g.get("role")) if user else None, **({"teamRole": team_level(g.get("role"))} if r["project_files"] and not user else {})})
         return out
 
     async def get_kb_permissions(self, kb_id: str, user_ids: list[str] | None = None, team_ids: list[str] | None = None,

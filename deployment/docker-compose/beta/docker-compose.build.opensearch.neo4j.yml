@@ -79,10 +79,23 @@ services:
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-http://localhost:3001}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
+      # The security profile (ADR-OPS-07): true adopts the hardened defaults, among them checking OpenSearch's TLS
+      # certificate; unset keeps the behaviour of a release without them.
+      - PIPESHUB_HARDENED=${PIPESHUB_HARDENED:-false}
+      # What an operator may set apart from the profile; blank follows it.
+      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
+      - CSP_FRAME_ANCESTORS=${CSP_FRAME_ANCESTORS:-}
+      - CSP_REPORT_ONLY=${CSP_REPORT_ONLY:-}
+      - CSP_CONNECT_SRCS=${CSP_CONNECT_SRCS:-}
+      - CSP_SCRIPT_SRCS=${CSP_SCRIPT_SRCS:-}
+      - CSP_FRAME_SRCS=${CSP_FRAME_SRCS:-}
       # Security settings - allow override with custom secret
       # What creating the first organisation asks for. Blank: the app generates one and logs it once.
       - PIPESHUB_SETUP_TOKEN=${PIPESHUB_SETUP_TOKEN:-}
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key, e.g. the output of openssl rand -base64 32 (install.sh generates one)}
+      # Only while SECRET_KEY is rotated: the hardened profile refuses a weak one, and replacing it needs the old key.
+      - SECRET_KEY_PREVIOUS=${SECRET_KEY_PREVIOUS:-}
+      - SECRET_KEY_NEXT=${SECRET_KEY_NEXT:-}
 
       # Public endpoints
       - CONNECTOR_PUBLIC_BACKEND=${CONNECTOR_PUBLIC_BACKEND:-}
@@ -104,7 +117,8 @@ services:
       - OPENSEARCH_USERNAME=${OPENSEARCH_USERNAME:-}
       - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD:-}
       - OPENSEARCH_USE_SSL=${OPENSEARCH_USE_SSL:-false}
-      - OPENSEARCH_VERIFY_CERTS=${OPENSEARCH_VERIFY_CERTS:-false}
+      - OPENSEARCH_VERIFY_CERTS=${OPENSEARCH_VERIFY_CERTS:-}
+      - OPENSEARCH_CA_CERTS=${OPENSEARCH_CA_CERTS:-}
       # HNSW index tuning — change these to tune search/indexing performance.
       # OPENSEARCH_HNSW_M: bidirectional links per node (lower = faster insert + less memory;
       - OPENSEARCH_HNSW_M=${OPENSEARCH_HNSW_M:-16}
@@ -544,7 +558,7 @@ services:
         soft: 65536
         hard: 65536
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
     deploy:
       resources:
         limits:
@@ -567,7 +581,7 @@ services:
     image: opensearchproject/opensearch-dashboards:3.6.0@sha256:1ddd64e3a07fd98bc20ccf5174760b51795630a602b81102b37d1e9ee82cb7a9
     restart: always
     ports:
-      - "5601:5601"
+      - "127.0.0.1:5601:5601"
     environment:
       - OPENSEARCH_HOSTS=["http://opensearch:9200"]
       # Mirror the security-disabled setting from the opensearch service.

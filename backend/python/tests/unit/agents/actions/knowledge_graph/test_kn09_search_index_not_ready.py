@@ -18,6 +18,7 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops.search import execute_search
 from app.config.constants.arangodb import ProgressStatus
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.utils.not_indexed import INDEX_NOT_READY
 from tests.support.bound_org import bind_test_org
 from tests.support.record_access import InMemoryRecordAccess
@@ -143,6 +144,20 @@ async def test_kn_09k_a_search_that_names_no_record_reads_nothing_more() -> None
     assert graph.access.asked_about == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True], ids=["searched", "search-incomplete"])
+async def test_a_pending_record_counts_as_read_only_when_the_answer_names_it(*, failed: bool) -> None:
+    state = _state(_graph(ProgressStatus.QUEUED.value), {"recordsExact": [PENDING_ID]})
+    if failed:
+        state["retrieval_service"].search_with_filters.return_value["searchIncomplete"] = "Part of the index did not answer."
+    with patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None)):
+        body = json.loads(await execute_search(state, "pricing"))
+
+    assert (body["status"] == "error") is failed
+    assert (NAME in json.dumps(body)) is not failed
+    assert (PENDING_ID in ((sources_read_of_state(state) or {}).get("recordIds") or [])) is not failed
+
+
 _BUILDER = "app.modules.retrieval.context.builder"
 _SEARCH = "app.agents.actions.knowledge_graph.ops.search"
 
@@ -159,9 +174,12 @@ def _shown_record(record_id: str, name: str) -> dict[str, Any]:
     }
 
 
-async def _search_with_results(graph: MagicMock, filters: dict[str, Any], shown_id: str = DONE_ID) -> str:
+async def _search_with_results(
+    graph: MagicMock, filters: dict[str, Any], shown_id: str = DONE_ID, state: dict[str, Any] | None = None,
+) -> str:
     """A search whose retrieval found the indexed record's passage, rendered by the real search code."""
-    state = _state(graph, filters)
+    state = state if state is not None else {}
+    state.update(_state(graph, filters))
     state["retrieval_service"].search_with_filters.return_value = {
         "status_code": 200, "searchResults": [{"virtual_record_id": "v-done"}], "virtual_to_record_map": {},
     }
@@ -187,12 +205,16 @@ async def _search_with_results(graph: MagicMock, filters: dict[str, Any], shown_
 @pytest.mark.parametrize("key", ["recordsExact", "records"])
 async def test_kn_09l_a_search_with_results_names_the_picked_record_still_indexing(key: str) -> None:
     """WP100-FU-3: results from one picked record do not hide that another picked one is still being indexed."""
-    text = await _search_with_results(_graph(ProgressStatus.QUEUED.value), {key: [PENDING_ID, DONE_ID, MISSING_ID]})
+    state: dict[str, Any] = {}
+    text = await _search_with_results(
+        _graph(ProgressStatus.QUEUED.value), {key: [PENDING_ID, DONE_ID, MISSING_ID]}, state=state,
+    )
 
     assert "Q2 pricing went up 4%." in text
     assert LINE in text
     assert text.count(LINE) == 1
     assert MISSING_ID not in text
+    assert set((sources_read_of_state(state) or {})["recordIds"]) == {PENDING_ID, DONE_ID}
 
 
 @pytest.mark.asyncio

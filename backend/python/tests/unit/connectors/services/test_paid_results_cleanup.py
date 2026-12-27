@@ -1,7 +1,10 @@
-"""Paid results of a deleted connector's or knowledge base's records: listed before the graph delete, purged after it."""
+"""Paid results of a deleted connector's or knowledge base's records: listed before the graph delete, purged after it (when
+and by whom: ``conversation_redaction_intents``, tests/unit/services/janitor/test_janitor_conversation_record_redaction.py)."""
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -12,6 +15,9 @@ import pytest
 from app.connectors.services import paid_results_cleanup as mod
 from app.modules.indexing import replay_set
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.paid_cache.cache import DeleteMarkersNotSet
+from app.utils.error_class import classify_error
+from tests.support.log_capture import failure_line
 
 
 class _Graph:
@@ -51,7 +57,7 @@ async def test_lists_every_record_in_pages_trashed_included(monkeypatch: pytest.
 @pytest.mark.asyncio
 async def test_writes_off_still_lists_every_id_and_every_page_forgets_its_replay_set(monkeypatch: pytest.MonkeyPatch, redis: Any) -> None:  # noqa: ANN401
     # The ids also name the records whose conversation text goes, whatever the paid-result switch.
-    monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
+    monkeypatch.setenv("PAID_CACHE_WRITE", "off")
     monkeypatch.setattr(mod, "PAGE_SIZE", 2)
     await _indexed(redis, "a", "b", "c", "other-connector")
     graph = _Graph(["a", "b", "c"])
@@ -93,48 +99,55 @@ async def test_a_failed_listing_does_not_raise(monkeypatch: pytest.MonkeyPatch) 
     assert await mod.connector_record_ids(graph, MagicMock(), MagicMock(), "o1", "kb1") == []
 
 
-async def test_with_writes_off_nothing_is_purged(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
-    cache = MagicMock(purge_records=AsyncMock())
+def _cache(monkeypatch: pytest.MonkeyPatch, delete_records: Any) -> AsyncMock:  # noqa: ANN401
+    cache = MagicMock(delete_records=AsyncMock(side_effect=delete_records))
     monkeypatch.setattr(mod.paid_cache_access, "paid_cache_for", lambda *_a, **_k: cache)
-    graph = MagicMock(get_existing_keys=AsyncMock(return_value=set()))
-    await mod.purge_paid_results(MagicMock(), MagicMock(), "o1", ["a"])
-    await mod.purge_paid_results_of_gone(graph, MagicMock(), MagicMock(), "o1", ["a"])
-    cache.purge_records.assert_not_awaited()
-    graph.get_existing_keys.assert_not_awaited()
+    return cache.delete_records
 
 
-async def test_purge_hands_the_ids_to_the_cache_and_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PAID_CACHE_WRITE", "on")
-    cache = MagicMock(purge_records=AsyncMock(return_value={"a": None, "b": OSError("x")}))
-    monkeypatch.setattr(mod.paid_cache_access, "paid_cache_for", lambda *_a, **_k: cache)
-    logger = MagicMock()
-    await mod.purge_paid_results(MagicMock(), logger, "o1", ["a", "b"])
-    cache.purge_records.assert_awaited_once_with("o1", ["a", "b"])
-    logger.warning.assert_called_once()
+async def test_a_purge_goes_in_batches_and_answers_the_ids_left(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    ids = [f"r{i}" for i in range(250)]
+    delete = _cache(monkeypatch, lambda _org, chunk: {r: OSError("secret path") if r == "r120" else None for r in chunk})
 
-    cache.purge_records = AsyncMock(side_effect=RuntimeError("storage down"))
-    await mod.purge_paid_results(MagicMock(), logger, "o1", ["a"])
+    assert await mod.purge_paid_results(MagicMock(), "o1", ids) == ["r120"]
 
-    cache.purge_records = AsyncMock()
-    await mod.purge_paid_results(MagicMock(), logger, "o1", [])
-    cache.purge_records.assert_not_awaited()
+    assert [len(c.args[1]) for c in delete.await_args_list] == [100, 100, 50]
+    failure_line(caplog.records, "paid_results.purge_left", classify_error(OSError()), logging.WARNING, "secret path")
+    assert await mod.purge_paid_results(MagicMock(), "o1", []) == []
 
 
-@pytest.mark.asyncio
-async def test_after_a_partial_delete_the_results_of_the_records_already_gone_are_purged(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PAID_CACHE_WRITE", "on")
-    purge = AsyncMock()
-    monkeypatch.setattr(mod, "purge_paid_results", purge)
-    graph = MagicMock(get_existing_keys=AsyncMock(return_value={"b"}))
-    await mod.purge_paid_results_of_gone(graph, MagicMock(), MagicMock(), "o1", ["a", "b", "c"])
-    purge.assert_awaited_once()
-    assert purge.await_args.args[2:] == ("o1", ["a", "c"])
+@pytest.mark.parametrize("outcome", [OSError("down"), None])
+async def test_a_purge_never_raises_and_ends_when_the_storage_is_down(monkeypatch: pytest.MonkeyPatch, outcome: Exception | None) -> None:
+    def down(_org: str, chunk: list[str]) -> dict:
+        if outcome is None:
+            raise RuntimeError("no storage")
+        return dict.fromkeys(chunk, outcome)
 
-    purge.reset_mock()
-    graph.get_existing_keys = AsyncMock(side_effect=ConnectionError("down"))
-    await mod.purge_paid_results_of_gone(graph, MagicMock(), MagicMock(), "o1", ["a"])
-    purge.assert_not_awaited()
+    ids = [f"r{i}" for i in range(250)]
+    delete = _cache(monkeypatch, down)
+
+    assert await mod.purge_paid_results(MagicMock(), "o1", ids) == ids
+    delete.assert_awaited_once()
+
+
+async def test_a_purge_without_delete_markers_goes_through_every_batch_and_no_id_is_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = [f"r{i}" for i in range(250)]
+    delete = _cache(monkeypatch, lambda _org, chunk: dict.fromkeys(chunk, DeleteMarkersNotSet()))
+
+    assert await mod.purge_paid_results(MagicMock(), "o1", ids) == ids
+    assert [r for c in delete.await_args_list for r in c.args[1]] == ids
+
+
+async def test_a_purge_ends_at_its_time_limit_and_keeps_what_it_did(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def slow_after_one(_org: str, chunk: list[str]) -> dict:
+        if chunk[0] != "r0":
+            await asyncio.Event().wait()
+        return dict.fromkeys(chunk)
+
+    ids = [f"r{i}" for i in range(250)]
+    _cache(monkeypatch, slow_after_one)
+
+    assert await mod.purge_paid_results(MagicMock(), "o1", ids, until=asyncio.get_running_loop().time() + 0.05) == ids[100:]
 
 
 @pytest.mark.asyncio

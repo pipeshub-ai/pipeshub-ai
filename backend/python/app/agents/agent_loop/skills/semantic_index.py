@@ -52,9 +52,12 @@ __all__ = ["SemanticSkillIndex"]
 logger = logging.getLogger(__name__)
 
 # Skill matching runs before the model's first call on every agent turn and falls back to keyword
-# scoring on any error, so an embedder that accepts the connection and never answers must not hold the
-# turn for the client's own timeout (600s per attempt for the local embedding server).
-SKILL_QUERY_EMBED_TIMEOUT_SECONDS = QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS
+# scoring on any error, so an embedder that accepts the connection and never answers may hold the turn
+# only briefly. Document search waits longer for its query (QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS): it
+# has no such fallback.
+SKILL_QUERY_EMBED_TIMEOUT_SECONDS = 3.0
+# Embedding one skill as it is saved: no turn waits to start, and giving up leaves it without a vector.
+SKILL_SAVE_EMBED_TIMEOUT_SECONDS = QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS
 # Under the API's 30s proxy timeout for the skills search route; a slower catalog embed keeps running and fills the cache.
 SKILL_BULK_EMBED_TIMEOUT_SECONDS = 20.0
 
@@ -145,7 +148,7 @@ class SemanticSkillIndex(SkillIndex):
             self._vectors[metadata.name] = cached
             return
         try:
-            vector = await asyncio.wait_for(embedder.aembed_query(text), SKILL_QUERY_EMBED_TIMEOUT_SECONDS)
+            vector = await asyncio.wait_for(embedder.aembed_query(text), SKILL_SAVE_EMBED_TIMEOUT_SECONDS)
             self._vectors[metadata.name] = vector
             _vector_cache[key] = vector
         except Exception as exc:

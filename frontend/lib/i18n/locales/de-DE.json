@@ -129,6 +129,7 @@
       "quarantined": "Dieser Lauf ist wiederholt fehlgeschlagen und wurde gestoppt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen.",
       "capabilityLost": "Ein Tool oder eine Verbindung, die dieser Agent benötigt, ist nicht mehr verfügbar. Versuchen Sie es erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "modelNoLongerConfigured": "Das KI-Modell, das diese Unterhaltung verwendet hat, ist nicht mehr eingerichtet. Senden Sie Ihre Nachricht erneut, um mit einem aktuellen Modell fortzufahren, oder bitten Sie Ihren Admin, die KI-Modelle zu prüfen.",
+      "historyChanged": "Eine frühere Antwort in diesem Chat ist für Sie nicht mehr verfügbar. Diese Aufgabe wurde daher beendet. Senden Sie Ihre Nachricht erneut, um sie ohne diese Antwort auszuführen.",
       "engineUnavailable": "Die Coding-Engine dieses Agenten kann in dieser Installation gerade nicht laufen. Es wurde nichts ausgeführt. Wenden Sie sich an Ihren Administrator.",
       "mcpUnavailable": "MCP-Server sind gerade nicht erreichbar. Versuchen Sie es in einer Minute erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "mcpToolWithdrawn_one": "{{servers}} bietet ein Tool, das diese Aufgabe verwendet hat, nicht mehr an, deshalb wurde die Aufgabe gestoppt. Senden Sie Ihre Nachricht erneut, um ohne das Tool fortzufahren, oder bitten Sie Ihren Admin, die Tools der App zu prüfen.",
@@ -1201,6 +1202,7 @@
     "regenerate": "Neu generieren",
     "answerHidden": {
       "lost": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff mehr haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen, oder fragen Sie erneut, um eine Antwort aus dem zu erhalten, was Sie jetzt öffnen können.",
+      "sourceDeleted": "Diese Antwort ist ausgeblendet, weil der Assistent dafür eine Quelle gelesen hat, die inzwischen gelöscht wurde. Fragen Sie erneut, um eine Antwort aus dem zu erhalten, was Sie jetzt öffnen können.",
       "lostReader": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen.",
       "notTheirs": {
         "personal": "Diese Antwort ist ausgeblendet, weil sie mit dem Zugriff der fragenden Person erstellt wurde, den Sie nicht haben.",
@@ -1644,7 +1646,22 @@
         "noProjects": "Sie haben noch keine Projekte",
         "removeOption": "Kein Projekt",
         "moving": "Wird verschoben…",
-        "moveFailed": "Die Unterhaltung konnte nicht verschoben werden"
+        "moveFailed": "Die Unterhaltung konnte nicht verschoben werden",
+        "checkingReaders": "Es wird geprüft, wer diesen Chat lesen kann…",
+        "readersUnknown": "Es konnte nicht geprüft werden, wer diesen Chat lesen kann. Wenn die Personen im aktuellen Projekt ihn lesen können, können es danach auch alle, die {{project}} öffnen können.",
+        "staysPrivate": "Dieser Chat bleibt privat. Personen in {{project}} können ihn nur lesen, wenn Sie ihn mit ihnen geteilt haben.",
+        "opensToProject": "Alle, die {{project}} öffnen können, werden diesen Chat lesen können.",
+        "opensToOrganization": "Jede Person in Ihrer Organisation kann {{project}} öffnen. Daher werden alle diesen Chat lesen können."
+      },
+      "chatAccess": {
+        "label": "Personen in {{project}}",
+        "labelUnnamed": "Personen in diesem Projekt",
+        "private": "Kein Zugriff",
+        "project": "Kann ansehen",
+        "privateHint": "Sie können diesen Chat nur lesen, wenn er mit ihnen geteilt wird.",
+        "projectHint": "Alle, die das Projekt öffnen können, können diesen Chat lesen.",
+        "loadFailed": "Es konnte nicht geprüft werden, ob Personen im Projekt diesen Chat lesen können. Schließen Sie diesen Bereich und öffnen Sie ihn erneut.",
+        "saveFailed": "Es konnte nicht geändert werden, wer diesen Chat lesen kann"
       },
       "deleteDialog": {
         "title": "Dieses Projekt löschen?",
@@ -1890,6 +1907,7 @@
       "failed": "Die Nachricht konnte der laufenden Aufgabe nicht hinzugefügt werden. Senden Sie sie erneut, wenn die Aufgabe abgeschlossen ist.",
       "send": "Zur laufenden Aufgabe hinzufügen",
       "you": "Von Ihnen hinzugefügt",
+      "asker": "Von der Person hinzugefügt, die gefragt hat",
       "notTaken": "Die Aufgabe wurde beendet, bevor sie diese Nachricht verwenden konnte."
     },
     "continuePrivately": {
@@ -2021,7 +2039,7 @@
     "mentionYourApps": "Ihre Apps",
     "mentionCollections": "Sammlungen",
     "sourceUnavailable": "Eine Quelle, die du nicht öffnen kannst",
-    "notSentChatChanged": "Deine Frage wurde nicht gesendet, weil sich der Chat inzwischen geändert hat. Stell sie noch einmal in dem Chat, zu dem sie gehört.",
+    "notSentChatChanged": "Deine Frage wurde nicht gesendet, weil sich der Chat inzwischen geändert hat oder eine andere Antwort begonnen hat. Stell sie noch einmal in dem Chat, zu dem sie gehört.",
     "nothingOpen": {
       "picked": "Du kannst keine der Quellen öffnen, auf die dieser Chat beschränkt ist. Wähle andere Quellen aus oder entferne diese, um in allem zu fragen, was du öffnen kannst.",
       "question": "Du kannst keine der Quellen öffnen, in denen diese Frage gestellt wurde. Wähle andere Quellen aus und frag dann noch einmal."
@@ -2611,6 +2629,8 @@
         "alreadyMembersSkipped_other": "{{count}} Adressen gehören bereits Mitgliedern, daher wurden keine Einladungen gesendet.",
         "noSeatsTitle": "Nicht alle wurden eingeladen",
         "noSeatsDescription": "Für die noch aufgeführten Adressen war kein Platz frei. Senden Sie erneut, sobald Benutzer entfernt oder Plätze hinzugefügt wurden.",
+        "noSeatsForDescription": "Für diese Adressen war kein Platz frei: {{emails}}. Senden Sie erneut, sobald Benutzer entfernt oder Plätze hinzugefügt wurden.",
+        "notRestoredDescription": "Diese Personen konnten gerade nicht wiederhergestellt werden: {{emails}}. Senden Sie in Kürze erneut.",
         "alreadyMembersTitle": "Bereits Mitglieder – keine Einladungen gesendet",
         "alreadyMembersDescription_one": "Diese Adresse gehört bereits einem aktiven Mitglied.",
         "alreadyMembersDescription_other": "Jede Adresse gehört bereits einem aktiven Mitglied.",
@@ -5072,6 +5092,14 @@
             "message": "Private Spaces werden nur mit den bei einer früheren Synchronisierung bestätigten Zugriffsrechten synchronisiert, und nur bis {{days}} Tage nach der Bestätigung. Nie synchronisierte oder länger zurück bestätigte private Spaces werden übersprungen, und die Seitenhierarchie ist nicht verfügbar. Offene Spaces sind nicht betroffen. Eine vollständige Synchronisierung, auch eine durch geänderte Filter ausgelöste, beendet dies für private Spaces, bis Drupal Wiki deren Mitglieder wieder auflistet.",
             "message_dated": "Private Spaces werden nur mit den bei einer früheren Synchronisierung bestätigten Zugriffsrechten synchronisiert, und nur bis {{days}} Tage nach der Bestätigung. Nie synchronisierte oder länger zurück bestätigte private Spaces werden übersprungen, und die Seitenhierarchie ist nicht verfügbar. Offene Spaces sind nicht betroffen. Eine vollständige Synchronisierung, auch eine durch geänderte Filter ausgelöste, beendet dies für private Spaces, bis Drupal Wiki deren Mitglieder wieder auflistet. Die älteste verwendete Zugriffsbestätigung stammt vom {{confirmedOn}}."
           },
+          "access_limit_kept": {
+            "title": "Zugriff konnte nicht wiederhergestellt werden",
+            "message": "Der Zugriff auf die Inhalte dieses Connectors bleibt eingeschränkt. Manche Personen können hier möglicherweise Inhalte nicht öffnen, die sie in der Quelle öffnen können. Die letzte vollständige Synchronisierung konnte nicht alle Inhalte und Zugriffsrechte mit der Quelle abgleichen. Starten Sie erneut eine vollständige Synchronisierung. Wenn diese Meldung wieder erscheint, prüfen Sie, ob das Konto des Connectors alles lesen kann, was er synchronisiert, einschließlich Gruppen und Rollen."
+          },
+          "access_limit_held": {
+            "title": "Zugriff konnte nicht wiederhergestellt werden",
+            "message": "Der Zugriff auf die Inhalte dieses Connectors bleibt eingeschränkt. Manche Personen können hier möglicherweise Inhalte nicht öffnen, die sie in der Quelle öffnen können. Die letzte vollständige Synchronisierung konnte bei einem Teil davon nicht abgleichen, wer Zugriff hat. Gruppen und Rollen: {{groups}}. Ordner, Kanäle und Bereiche: {{places}}. Dateien und andere Elemente: {{items}}. Prüfen Sie, ob das Konto des Connectors sie und ihre Mitglieder lesen kann, und starten Sie dann erneut eine vollständige Synchronisierung."
+          },
           "folder_filter_unmatched": {
             "title": "Ordnermuster ohne Treffer",
             "message": "Kein Ordner, den dieser Connector synchronisiert, passt zu {{values}}, daher wird dafür nichts synchronisiert. Prüfen Sie die Schreibweise im Filter „Folders“.",
@@ -6010,7 +6038,8 @@
         "turnedOff": "E-Mail ausgeschaltet",
         "turnedOn": "E-Mail eingeschaltet",
         "deleted": "SMTP-Einstellungen gelöscht",
-        "actionFailed": "Die SMTP-Einstellungen konnten nicht aktualisiert werden. Versuchen Sie es erneut."
+        "actionFailed": "Die SMTP-Einstellungen konnten nicht aktualisiert werden. Versuchen Sie es erneut.",
+        "needsOtherSignIn": "Zuerst eine weitere Anmeldemethode hinzufügen"
       },
       "fields": {
         "host": "SMTP-Host *",
@@ -7275,6 +7304,7 @@
       "seatsInUse": "{{used}} von {{seats}} belegt",
       "fields": {
         "type": "Plan",
+        "installId": "Installations-ID",
         "licensee": "Lizenziert für",
         "seats": "Benutzer",
         "endDate": "Endet am",
@@ -7298,7 +7328,7 @@
         "badSignature": "Die Signatur dieses Schlüssels stimmt nicht. Die Datei wurde nach der Ausstellung womöglich geändert oder nicht von PipesHub ausgestellt. Fügen Sie die Datei genau so ein, wie Sie sie erhalten haben.",
         "addressRequired": "Dieser Schlüssel nennt nicht die Webadresse, für die er gilt. Bitten Sie PipesHub um einen Schlüssel für die Adresse, die Ihre Benutzer öffnen.",
         "wrongAddress": "Dieser Schlüssel gilt für eine andere Webadresse. Ein Schlüssel funktioniert nur unter der Adresse, die Ihre Benutzer öffnen (festgelegt als FRONTEND_PUBLIC_URL). Fordern Sie einen Schlüssel für die Adresse dieser Installation an.",
-        "wrongInstall": "Dieser Schlüssel wurde für eine andere Installation ausgestellt. Ein Schlüssel funktioniert nur auf der Installation, die ihn erhalten hat.",
+        "wrongInstall": "Dieser Schlüssel wurde für eine andere Installation ausgestellt. Wenn Sie PipesHub neu installiert oder auf einen neuen Server verschoben haben, senden Sie die auf dieser Seite angezeigte Installations-ID an {{email}}. Wir stellen den Schlüssel dann neu aus. Wird keine ID angezeigt, hat dieser Server noch keine erhalten: Versuchen Sie es später mit dem Schlüssel erneut.",
         "expired": "Dieser Schlüssel ist bereits abgelaufen. Fordern Sie einen neuen Schlüssel an und installieren Sie ihn.",
         "malformed": "Das ist keine Lizenzschlüsseldatei. Fügen Sie die ganze Datei ein, einschließlich der öffnenden und schließenden geschweiften Klammern.",
         "generic": "Der Lizenzschlüssel konnte nicht installiert werden. Versuchen Sie es erneut.",
@@ -7355,10 +7385,15 @@
         "seatsChanged": "Plätze geändert.",
         "seatsGoDown": "Ab {{date}} beträgt die Zahl der Benutzer {{seats}}. Bis dahin behalten Sie die bezahlten Plätze.",
         "seatsHint": "Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet. Weniger Benutzer: gilt ab der nächsten Verlängerung, ohne Gutschrift.",
+        "confirmSeatsTitle": "Auf {{seats}} Benutzer ändern?",
+        "confirmSeatsMessage": "Derzeit bezahlte Benutzer: {{paid}}. Die Differenz für den restlichen laufenden Zeitraum wird jetzt über Ihre hinterlegte Zahlungsmethode abgerechnet und nicht erstattet, wenn Sie die Zahl später verringern.",
+        "confirmSeats": "Ändern und bezahlen",
+        "confirmSeatsBusy": "Wird berechnet…",
         "seatsHintCancelled": "Dieses Abonnement endet am {{date}}, daher gibt es keine Verlängerung, ab der eine niedrigere Zahl gelten könnte. Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet.",
         "seatsRenewalShort": "Derzeit belegen {{used}} Personen einen Platz, ab dem {{date}} sind aber nur {{seats}} abgedeckt. Entfernen Sie vorher Benutzer oder wählen Sie eine höhere Zahl. Andernfalls können keine neuen Benutzer mehr hinzugefügt werden, und die kostenpflichtigen Funktionen werden 14 Tage später abgeschaltet.",
         "seatsTooMany": "Für mehr als {{max}} Benutzer schreiben Sie an {{email}}.",
         "manageSubscription": "Abonnement verwalten",
+        "subscriptionNotBilled": "Diese Lizenz wird nicht per Karte abgerechnet, daher gibt es hier kein Abonnement zu verwalten. Um Benutzer hinzuzufügen oder sie zu verlängern, schreiben Sie an {{email}}.",
         "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
         "errors": {
           "domain_used": "Ihr Unternehmen hatte bereits eine Testversion. Kaufen Sie Business oder wenden Sie sich an PipesHub, wenn Sie mehr Zeit brauchen.",
@@ -7378,6 +7413,7 @@
           "paid_install": "Diese Installation hatte ein bezahltes Abonnement und gilt daher als Produktivinstallation; sie erhält keinen Entwicklungsschlüssel. Kaufen Sie Business, um es weiter zu nutzen, oder holen Sie einen Entwicklungsschlüssel auf einer separaten Testinstallation.",
           "email_not_verified": "Bestätigen Sie Ihre E-Mail-Adresse erneut. Die Bestätigung gilt eine Stunde.",
           "seats_in_use": "Mehr Personen haben bereits einen Platz. Wählen Sie eine größere Zahl oder entfernen Sie zuerst Personen.",
+          "paid_seats_changed": "Die Anzahl der Benutzer, für die Sie bezahlen, hat sich geändert, seit Sie diese Seite geöffnet haben. Prüfen Sie die Zahlen und versuchen Sie es dann erneut.",
           "payment_failed": "Die Karte wurde abgelehnt, daher hat sich nichts geändert. Aktualisieren Sie sie unter Abonnement verwalten.",
           "subscription_not_active": "Das Abonnement ist nicht aktiv. Klären Sie das zuerst unter Abonnement verwalten.",
           "subscription_cancelled": "Dieses Abonnement ist gekündigt, daher gibt es keine Verlängerung, ab der eine niedrigere Zahl gelten könnte.",
@@ -12069,21 +12105,21 @@
     "memberRestoring": "Der Zugriff auf einige Unternehmensquellen wird wiederhergestellt, daher sind Ihre Ergebnisse vorerst womöglich unvollständig.",
     "connector": {
       "affected": "Wird beschränkt",
-      "affectedTooltip": "Dieser Connector übernimmt Zugriffsrechte aus seiner Quelle, wofür ein Lizenzschlüssel nötig ist. Ohne ihn kann ab {{date}} nur die Person, die ihn erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht.",
-      "affectedTooltipKeyLater": "Ihr Lizenzschlüssel gilt ab {{start}}, also erst nach dem Ende der Kulanzzeit nach dem Upgrade am {{date}}. Dazwischen kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht.",
-      "affectedTooltipKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Ab {{date}}, wenn die Kulanzzeit nach dem Upgrade endet, kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht.",
+      "affectedTooltip": "Dieser Connector übernimmt Zugriffsrechte aus seiner Quelle, wofür ein Lizenzschlüssel nötig ist. Ohne ihn kann ab {{date}} nur die Person, die ihn erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
+      "affectedTooltipKeyLater": "Ihr Lizenzschlüssel gilt ab {{start}}, also erst nach dem Ende der Kulanzzeit nach dem Upgrade am {{date}}. Dazwischen kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
+      "affectedTooltipKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Ab {{date}}, wenn die Kulanzzeit nach dem Upgrade endet, kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
       "limited": "Beschränkt",
-      "limitedTooltip": "Kein Lizenzschlüssel erlaubt die Berechtigungssynchronisierung, daher kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Installieren Sie einen Schlüssel, um den Zugriff wiederherzustellen. Es wurde nichts gelöscht.",
+      "limitedTooltip": "Kein Lizenzschlüssel erlaubt die Berechtigungssynchronisierung, daher kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Installieren Sie einen Schlüssel, um den Zugriff wiederherzustellen. Es wurde nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
       "restoring": "Zugriff wird wiederhergestellt",
       "restoringTooltip": "Ein Lizenzschlüssel ist vorhanden. Der Zugriff kehrt zurück, sobald die vollständige Synchronisierung dieses Connectors abgeschlossen ist."
     },
-    "graceKeyStartsLater": "Ihr Lizenzschlüssel gilt ab {{start}}. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Endet die Kulanzzeit früher, können bis zum Start des Schlüssels nur die Personen, die sie erstellt haben, ihre Inhalte sehen.",
+    "graceKeyStartsLater": "Ihr Lizenzschlüssel gilt ab {{start}}. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Endet die Kulanzzeit früher, können bis zum Start des Schlüssels nur die Personen, die sie erstellt haben, ihre Inhalte sehen. Ersteller behalten nur das, was sie bereits öffnen konnten.",
     "graceKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie auf die Personen beschränkt, die sie erstellt haben, auch nach dem Start des Schlüssels. Es wird nichts gelöscht.",
     "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "openLicensePage": "Lizenzeinstellungen öffnen",
     "seatsFull": "Alle {{seats}} Plätze Ihrer Lizenz sind belegt, eingeladene und deaktivierte Benutzer mitgezählt. Um weitere hinzuzufügen, buchen Sie Plätze hinzu oder entfernen Sie Benutzer.",
     "seatsOver": "Ihre Installation hat {{used}} Benutzer, eingeladene und deaktivierte mitgezählt; Ihre Lizenz deckt {{seats}} ab. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen werden am {{date}} abgeschaltet.",
-    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen (Deaktivieren gibt keinen Platz frei) oder einen Schlüssel für mehr Benutzer installieren.",
+    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen (Deaktivieren gibt keinen Platz frei) oder mehr Benutzer lizenzieren.",
     "syncEndingKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "syncEndingKeyEnds": "Ihr Lizenzschlüssel läuft am {{ended}} ab. Mit seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht."
   },
@@ -12108,6 +12144,8 @@
     "unsupportedMediaType": "Dieser Datei- oder Inhaltstyp wird nicht unterstützt.",
     "notImplemented": "Der Server unterstützt dies noch nicht.",
     "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator.",
+    "appSessionRenewed": "Ihre Sitzung wurde erneuert, deshalb wurde dies nicht gesendet. Bitte versuchen Sie es erneut.",
+    "appSessionSignInAgain": "Mit Ihrer aktuellen Sitzung ist das nicht möglich. Melden Sie sich ab, melden Sie sich erneut an und versuchen Sie es dann noch einmal.",
     "stream": {
       "sessionExpired": "Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an, um fortzufahren.",
       "forbidden": "Sie haben keinen Zugriff darauf. Wenden Sie sich an einen Workspace-Administrator, wenn Sie ihn benötigen.",

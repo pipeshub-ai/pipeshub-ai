@@ -10,6 +10,7 @@ writes edges and nothing else. Graph access goes through
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -33,12 +34,12 @@ from .access import (
     reader_edge,
 )
 from .gallery import ArtifactDisplayPolicy
+from .models import Actor
+from .source_access import neutral_name, shown_names
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.services.notification.notification_service import NotificationService
-
-    from .models import Actor
 
 _SHARE_EMAIL = "artifact.sharedEmail"
 
@@ -47,6 +48,8 @@ logger = logging.getLogger(__name__)
 __all__ = ["MAX_SHARE_TARGETS", "ArtifactSharingService", "InvalidShareTargetError"]
 
 MAX_SHARE_TARGETS = 100
+# Recipients of one notice whose name for the file is checked at once.
+_NAME_CHECKS = 8
 
 
 class InvalidShareTargetError(ValueError):
@@ -74,6 +77,10 @@ class ArtifactSharingService:
         """The owner and the users the artifact was shared with directly. Users
         who read it through a shared conversation are managed from that chat."""
         await self._authorize(actor, artifact_id)
+        await self._refuse_withheld(actor, artifact_id)
+        return await self._members(artifact_id)
+
+    async def _members(self, artifact_id: str) -> list[dict[str, str]]:
         edges = await self._graph.get_edges_to_node(
             f"{CollectionNames.RECORDS.value}/{artifact_id}",
             CollectionNames.PERMISSION.value,
@@ -98,6 +105,7 @@ class ArtifactSharingService:
         directly, and notify them. A READER edge from a shared conversation is
         tagged and keeps a note of that grant, so each outlives the other."""
         artifact_name, current = await self._authorize(actor, artifact_id)
+        await self._refuse_withheld(actor, artifact_id)
         targets = await self._resolve_targets(actor, user_ids)
         now = get_epoch_timestamp_in_ms()
         edges: list[dict[str, Any]] = []
@@ -142,7 +150,8 @@ class ArtifactSharingService:
             await self._graph.batch_create_edges(edges + refreshed, CollectionNames.PERMISSION.value)
             await notify_principals_changed(actor.org_id, user_ids=recipients + reshared)  # a new READER grant
         if edges:
-            await self._notify(actor, artifact_id, artifact_name, recipients)
+            for name, told in (await self._names_shown(actor.org_id, artifact_id, artifact_name, recipients)).items():
+                await self._notify(actor, artifact_id, name, told)
         return len(edges)
 
     async def unshare(self, actor: Actor, artifact_id: str, user_ids: list[str]) -> int:
@@ -192,29 +201,54 @@ class ArtifactSharingService:
             await notify_principals_changed(actor.org_id, user_ids=user_ids)  # a narrowing PERMISSION write
         if lost_access and self._notifications:
             # A reader a shared chat still covers can still open it, so only those who lost it are told.
-            await self._notifications.publish_notification(
-                org_id=actor.org_id,
-                origin=NotificationOrigin.AI,
-                type=NotificationType.ARTIFACT_UNSHARED,
-                severity=NotificationSeverity.INFO,
-                title="An artifact is no longer shared with you",
-                message=artifact_name or "An artifact",
-                recipient_user_ids=lost_access,
-            )
+            for name, told in (await self._names_shown(actor.org_id, artifact_id, artifact_name, lost_access)).items():
+                await self._notifications.publish_notification(
+                    org_id=actor.org_id,
+                    origin=NotificationOrigin.AI,
+                    type=NotificationType.ARTIFACT_UNSHARED,
+                    severity=NotificationSeverity.INFO,
+                    title="An artifact is no longer shared with you",
+                    message=name or "An artifact",
+                    recipient_user_ids=told,
+                )
         return len(to_keep_for_chat) + len(to_delete)
 
-    async def audience_before_delete(self, actor: Actor, artifact_id: str) -> tuple[str, list[str]]:
-        """The artifact's name and who it was shared with, read while it still exists. Never raises, and reads
-        nothing while the notice is off."""
+    async def _names_shown(
+        self, org_id: str, artifact_id: str, name: str, user_ids: list[str],
+    ) -> dict[str, list[str]]:
+        """`user_ids` by the name each of them is told: the artifact's, or the neutral one where its first version, the
+        one it was named with, is not theirs to open now, or that can't be checked."""
+        gate = asyncio.Semaphore(_NAME_CHECKS)
+
+        async def shown_to(user_id: str) -> str:
+            async with gate:
+                try:
+                    names = await shown_names(
+                        self._graph, Actor(org_id=org_id, user_id=user_id), {artifact_id: name},
+                    )
+                except Exception as exc:
+                    log_failure(logger, "artifact.notice_name_unchecked", exc, include_error_text=False, artifact_id=artifact_id)
+                    return neutral_name()
+                return names[artifact_id]
+
+        told: dict[str, list[str]] = {}
+        for user_id, shown in zip(user_ids, await asyncio.gather(*map(shown_to, user_ids)), strict=True):
+            told.setdefault(shown, []).append(user_id)
+        return told
+
+    async def audience_before_delete(self, actor: Actor, artifact_id: str) -> dict[str, list[str]]:
+        """Who the artifact was shared with, by the name each is told of it (`_names_shown`), read while it still
+        exists. Never raises, and reads nothing while the notice is off."""
         if not self._notifications or not event_is_live(NotificationType.ARTIFACT_DELETED.value, shadow=False):
-            return "", []
+            return {}
         try:
             name, _ = await self._authorize(actor, artifact_id)
-            members = await self.list_members(actor, artifact_id)
+            members = await self._members(artifact_id)
+            readers = [m["userId"] for m in members if m["userId"] != actor.user_id]
+            return await self._names_shown(actor.org_id, artifact_id, name, readers)
         except Exception as exc:  # the delete decides for itself what to refuse
             log_failure(logger, "artifact.delete_audience_failed", exc, include_error_text=False, artifact_id=artifact_id)
-            return "", []
-        return name, [m["userId"] for m in members if m["userId"] != actor.user_id]
+            return {}
 
     async def notify_deleted(self, actor: Actor, artifact_name: str, recipients: list[str]) -> None:
         if not self._notifications or not recipients:
@@ -241,6 +275,11 @@ class ArtifactSharingService:
         version = record.get("version")
         current = version if isinstance(version, int) and not isinstance(version, bool) and version >= 1 else 1
         return artifact_doc.get("name") or record.get("recordName") or "", current
+
+    async def _refuse_withheld(self, actor: Actor, artifact_id: str) -> None:
+        """An owner who may open no version of the file, for what it was made from, is told it is not there; taking a
+        share back and deleting it stay theirs."""
+        _ = await self._access.authorize_version(actor, artifact_id)
 
     async def _resolve_targets(self, actor: Actor, user_ids: list[str]) -> dict[str, str]:
         """Auth ``userId`` -> graph user key for each target other than the actor, in the actor's org (a person in
