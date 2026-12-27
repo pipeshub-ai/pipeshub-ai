@@ -101,6 +101,7 @@ SITES: dict[tuple[str, str, str], str] = {
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_message_abandoned", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_recovery_exhausted", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.process_event", "__update_document_status"): FAILED,
+    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.process_event", "update_node_fields_if_match"): QUEUE,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._propagate_primary_failure_to_queued_duplicates", "update_queued_duplicates_status"): STATUS_VAR,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._trigger_next_queued_duplicate", "update_queued_duplicates_status"): STATUS_VAR,
 }

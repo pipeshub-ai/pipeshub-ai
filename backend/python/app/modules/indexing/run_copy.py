@@ -17,7 +17,10 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.exceptions.indexing_exceptions import IndexingError
-from app.services.graph_db.common.record_visibility import is_live_record
+from app.services.graph_db.common.record_visibility import (
+    HAS_INDEXED_COPY,
+    is_live_record,
+)
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 
 if TYPE_CHECKING:
@@ -83,6 +86,16 @@ def moved(record_id: str, vrid: str | None) -> None:
 
 def end() -> None:
     _run.set(None)
+
+
+def raise_if_dropped(record_id: str, record: Mapping[str, Any]) -> None:
+    """For a status the run gives its record: raises when the record was taken off the run's copy and waits for a new one, which
+    the run says nothing about. A record another run moved and indexed is not handed back."""
+    run = held(record_id)
+    if run is None or not is_live_record(record) or (record.get(_VRID) or None) == run.vrid:
+        return
+    if record.get(HAS_INDEXED_COPY) is False:
+        raise RecordLeftCopy(record_id)
 
 
 async def raise_if_left(graph: IGraphDBProvider, run: RunCopy, wrote: str | None, status: object = None) -> bool:
