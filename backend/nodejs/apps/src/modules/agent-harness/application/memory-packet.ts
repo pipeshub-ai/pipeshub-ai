@@ -13,6 +13,7 @@
  */
 import { performance } from 'perf_hooks';
 import type { ConversationRepository } from '../../../libs/repositories/conversation';
+import { opensWithThreadText } from '../../../libs/utils/thread-text';
 import type { MemoryItemOrigin } from '../domain/memory-scopes';
 import {
   contentKeyOf,
@@ -21,6 +22,7 @@ import {
   type PartSpeaker,
 } from '../domain/memory-parts';
 import { indexLive } from '../domain/memory-index';
+import { pinsHistory } from '../domain/admission';
 import { answerMark } from '../domain/memory-answers';
 import { HarnessNotFoundError } from '../domain/errors';
 import {
@@ -180,6 +182,8 @@ export class MemoryPacketService {
     answers: boolean,
   ): Promise<PacketAnswer> {
     const { run } = subject;
+    // As at admission (`MemoryStep`): a memory could carry what the pinned turns leave out.
+    if (pinsHistory(run)) return { outcome: 'off' };
     const orgId = run.orgId;
     const partitionKey = partitionKeyOf(run.actorId);
     const seq = await read('feed', () =>
@@ -277,6 +281,8 @@ export class MemoryPacketService {
             v !== undefined &&
             !v.removed &&
             v.content.length > 0 &&
+            // A question from before threads were told apart holds others' words: it is not the person's own.
+            !(row.speaker === 'user' && opensWithThreadText(v.content)) &&
             contentKeyOf({
               authorId: row.authorId,
               speaker: row.speaker,

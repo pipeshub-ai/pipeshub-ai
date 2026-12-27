@@ -1,3 +1,4 @@
+import { typedQuestion } from '../../../libs/utils/thread-text';
 import { FrameVersion, servesOutcomeFrames } from './frame-version';
 import { CostPush } from './cost-push';
 import type { RunSpendReader } from '../application/run-spend';
@@ -894,7 +895,7 @@ class RunStream implements StreamHandle {
         goal:
           this.answerHidden === true && run.parent !== undefined
             ? ''
-            : (run.input?.query ?? ''),
+            : typedQuestion(run.input?.query ?? ''),
         audience: this.request.audience,
         // Only the owner's own client words a failure itself; every other audience keeps the legacy frame.
         ...(this.request.frames !== undefined &&

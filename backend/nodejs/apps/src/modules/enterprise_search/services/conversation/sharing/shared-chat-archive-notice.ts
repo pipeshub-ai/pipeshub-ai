@@ -1,3 +1,4 @@
+import { shownTitle } from '../../../../../libs/utils/quoted-selection';
 import {
   SHARED_CHAT_ARCHIVED,
   SHARED_CHAT_UNARCHIVED,
@@ -35,7 +36,7 @@ export function tellSharedUsersOfArchive(
       getCurrentOrgId(),
       sharedUserIds(chat),
       userId,
-      { subjectId: chat._id.toString(), name: chat.title },
+      { subjectId: chat._id.toString(), name: shownTitle(chat.title) },
     );
   } catch {
     // The archive is already saved.

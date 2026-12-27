@@ -1,6 +1,12 @@
+import { shownTitle } from '../../../libs/utils/quoted-selection';
 import { randomUUID } from 'node:crypto';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
-import { sourcesGivenToRun } from '../../agent-harness/domain/sources-given';
+import {
+  sourcesGivenToRun,
+  withUnnamedWords,
+} from '../../agent-harness/domain/sources-given';
+import { joinLabels } from '../../agent-harness/domain/turn-labels';
+import { carriesThreadText } from '../../../libs/utils/thread-text';
 import { outsideUnit } from '../../../libs/db/uow';
 import {
   checkOnView,
@@ -3370,6 +3376,15 @@ async function regenerateAnswersInternal(
         },
       ),
     };
+    // The question asked again repeats what a thread said, whether or not the answer it replaces says so.
+    if (carriesThreadText(turnQuery ?? askedQuestion.content))
+      turnRun = {
+        ...turnRun,
+        unnamedWords: true,
+        ...(turnRun.sourcesGiven !== undefined && {
+          sourcesGiven: withUnnamedWords(turnRun.sourcesGiven),
+        }),
+      };
     run = turnRun;
 
     // The title of a chat is its first question, so editing that question moves the title too,
@@ -3387,10 +3402,12 @@ async function regenerateAnswersInternal(
         deps,
         question: shownQuestion,
       });
-      // A chat titled before titles skipped a quoted excerpt has the question's first 100 characters.
+      // A chat titled before titles skipped a quoted excerpt has the question's first 100 characters. One shown as
+      // untitled (`shownTitle`) never got its name from its owner.
       if (
         existingConversation.title === titleOf(shownQuestion.content) ||
-        existingConversation.title === shownQuestion.content.slice(0, 100)
+        existingConversation.title === shownQuestion.content.slice(0, 100) ||
+        shownTitle(existingConversation.title) !== existingConversation.title
       ) {
         editedTitle = titleOf(editedQuery);
       }
@@ -3599,7 +3616,10 @@ async function regenerateAnswersInternal(
         replacementAnswers ??
         storedQuery(userQuery),
       previousConversations: previousConversations || [],
-      historyLabel: historyLabel(regenHistory),
+      historyLabel:
+        turnRun.unnamedWords === true
+          ? joinLabels([historyLabel(regenHistory), null])
+          : historyLabel(regenHistory),
       ...(turnRun.sourcesGiven !== undefined && {
         sourcesGiven: sourcesGivenToRun(turnRun.sourcesGiven),
       }),

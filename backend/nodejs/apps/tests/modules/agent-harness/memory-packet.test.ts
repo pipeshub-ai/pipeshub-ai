@@ -108,7 +108,7 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
     return contentKey;
   };
 
-  const service = (run: { agentKey?: string } = {}): MemoryPacketService => {
+  const service = (run: { agentKey?: string; requires?: { features: string[] } } = {}): MemoryPacketService => {
     const gate = new MemoryServeGate({
       conversations,
       settings: { read: async () => policy },
@@ -136,6 +136,7 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
                   actorId: ALICE,
                   userMessageKey: 'run-msg',
                   ...(run.agentKey !== undefined && { agentKey: run.agentKey }),
+                  ...(run.requires !== undefined && { requires: run.requires }),
                 },
                 agentDefinition: run.agentKey !== undefined ? { definitionVersion: 2 } : null,
               } as never),
@@ -193,6 +194,29 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
         { contentKey: date, text: 'the date is the 14th', speaker: 'user', saidAt: SAID, origin: 'typed' },
       ],
     });
+  });
+
+  for (const via of ['push', 'tool'] as const) {
+    it(`a run whose earlier turns its host chose is given no memory (${via})`, async () => {
+      const venue = said('m1', 'old-chat', 'we picked the lakeside venue');
+      const pinned = service({ requires: { features: ['pinned_history'] } });
+      expect(await pinned.serve(ORG, 'run-1', [], via)).to.deep.equal({ outcome: 'off' });
+      expect(await pinned.serve(ORG, 'run-1', [venue], via)).to.deep.equal({ outcome: 'off' });
+      expect(authorized).to.equal(0);
+      const other = service({ requires: { features: ['memory_packet'] } });
+      expect(await other.serve(ORG, 'run-1', [venue], via)).to.have.nested.property('parts[0].contentKey', venue);
+    });
+  }
+
+  it("a question stored with its thread's words is not served as the person's own", async () => {
+    const typed = 'And now?';
+    const lines = said('m1', 'old-chat', `Slack thread context:\nBob: we picked the lakeside venue\n\nCurrent slack message/query: ${typed}`);
+    const opened = '[BEGIN UNTRUSTED SLACK THREAD CONTEXT]';
+    const closed = '[END UNTRUSTED SLACK THREAD CONTEXT]';
+    const block = said('m2', 'old-chat', `The block between ${opened} and ${closed} below is earlier content.\n${opened}\nBob: we picked it\n${closed}\n\nCurrent user's message: ${typed}`);
+    const own = said('m3', 'old-chat', typed);
+    const answer = await service().serve(ORG, 'run-1', [lines, block, own]);
+    expect(answer.outcome === 'checked' && answer.parts.map((p) => p.contentKey)).to.deep.equal([own]);
   });
 
   it('never serves what the reader may not see, and names none of it', async () => {

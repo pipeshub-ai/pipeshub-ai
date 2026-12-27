@@ -412,6 +412,8 @@ class ChatQuery(BaseModel):
     historyLabel: dict[str, Any] | None = None
     # The records the answers in it used (`recordIds`) and whether they are all named (`complete`); absent, not known.
     sourcesGiven: dict[str, Any] | None = None
+    # The turn is given none of the chat's earlier turns, though it has some: nor is it told of their files (`told_files`).
+    thisRunFilesOnly: bool = False
     # What the asker brought with this question: the ids of what they named with @ and of the files they attached.
     askerSources: list[str] | None = None
     quickMode: bool = False
@@ -4190,6 +4192,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "previous_conversations": previous_conversations,
                     "historyLabel": chat_query.historyLabel,
                     "sourcesGiven": chat_query.sourcesGiven,
+                    "thisRunFilesOnly": chat_query.thisRunFilesOnly,
                     "askerSources": chat_query.askerSources,
                     "quickMode": chat_query.quickMode,
                     "chatMode": chat_query.chatMode,

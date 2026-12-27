@@ -36,6 +36,7 @@ from app.services.graph_db.common.record_visibility import is_live_record
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from harness_core.artifacts.types import MAX_PROVENANCE_SOURCES, union_sources
 
+from .access import looking_up
 from .models import ArtifactLineage, ArtifactProvenance
 
 if TYPE_CHECKING:
@@ -136,9 +137,10 @@ class LineageTracker:
         Read-modify-write: a lost concurrent update leaves that version without
         an entry, which reads as unknown (hidden from everyone but its owner)."""
         # A failed read raises: taken for an empty field, it would write over what every other version was made from.
-        doc: dict[str, object] = await _read(
-            lambda: self._graph_provider.get_document(artifact_id, _ARTIFACTS, raise_on_error=True),
-        ) or {}
+        with looking_up():
+            doc: dict[str, object] = await _read(
+                lambda: self._graph_provider.get_document(artifact_id, _ARTIFACTS, raise_on_error=True),
+            ) or {}
         entries = {entry.version: entry for entry in parse_provenance(artifact_id, doc.get("provenance"))}
         sources = _bounded(provenance.source_record_ids)
         earlier = entries.get(version)
@@ -313,7 +315,8 @@ class LineageTracker:
             return union_sources(*(_frozen(e.source_record_ids) for e in per_version if e is not None))
 
         wanted = list(dict.fromkeys(artifact_ids))
-        answers = await asyncio.gather(*(one(aid) for aid in wanted))
+        with looking_up():
+            answers = await asyncio.gather(*(one(aid) for aid in wanted))
         return dict(zip(wanted, answers, strict=True))
 
     async def get_lineage_for_output(self, output_artifact_id: str) -> ArtifactLineage | None:

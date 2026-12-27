@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Final, cast
 
 from app.harness.assembly.code_task import CODE_TASK, REMEMBER_FIELD
 from harness_core.activity import shared_redactor
+from harness_core.context.thread_text import typed_question
 from harness_core.contracts.generated.policy_data import RELEASE_DEFAULTS
 from harness_core.kernel.core.messages import UserMessage
 from harness_core.memories.standing import UNTRUSTED_SOURCE, typed_text
@@ -248,9 +249,9 @@ def memory_extraction_steps(
 ) -> list[PostRunStep]:
     """The step for a person's own top-level turn whose run may write user memories; none for a child run, a run a
     schedule or event fired (no one wrote its message), or a run with no memory route or user scope. ``typed_only``
-    (memory v2 F, ADR-MEM-06 E5): the pass is shown only what the person typed, each quoted range a fixed marker."""
-    if typed_only:
-        message = typed_text(message)
+    (memory v2 F, ADR-MEM-06 E5): the pass is shown only what the person typed, each quoted range a fixed marker. What a Slack thread says before the question
+    is never shown to it."""
+    message = typed_text(message) if typed_only else typed_question(message)
     if transport is None or source is None or "user" not in write_scopes or child or fired or not message.strip():
         return []
     return [MemoryExtractionStep(transport, source, message=message, log=log, typed_only=typed_only)]

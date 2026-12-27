@@ -94,6 +94,10 @@ import { knowledgeLimitOf } from '../../../../../libs/context/request-context';
 import { listsAllGiven } from '../../../../agent-harness/domain/sources-given';
 import { splitQuotedSelection } from '../../../utils/quoted-selection';
 import {
+  asTyped,
+  opensWithThreadText,
+} from '../../../../../libs/utils/thread-text';
+import {
   allItRead,
   filesBehindEarlier,
 } from '../../../../agent-harness/domain/sources-read';
@@ -7160,7 +7164,7 @@ export async function readerView<M extends object>(
     deps: opts.deps,
   });
   return {
-    rows: shown.map((view) => withoutAskerIds(view, viewer.userId)),
+    rows: shown.map((view) => asTyped(withoutAskerIds(view, viewer.userId))),
     verdicts,
   };
 }
@@ -7708,12 +7712,16 @@ interface HiddenEarlier {
   byMemory?: boolean;
 }
 
-/** A message that holds words no later answer's list names the source of: it quotes an answer, or answers a card. */
+/**
+ * A message that holds words no later answer's list names the source of: it quotes an answer, answers a card, or was
+ * stored with what its Slack thread says.
+ */
 const quotesAnswer = (message: ReaderRow): boolean =>
   answersACard(message) ||
   (message.replyTo ?? null) !== null ||
   (typeof message.content === 'string' &&
-    message.content.trimStart().startsWith(QUOTE_HEADER));
+    (message.content.trimStart().startsWith(QUOTE_HEADER) ||
+      opensWithThreadText(message.content)));
 
 /** An answer whose run took in such a message: its row keeps what was added while it was written as parts of itself. */
 const tookInQuote = (row: ReaderRow): boolean =>
@@ -8432,10 +8440,7 @@ const withCheckedReply = <M>(
     isPlain(reply) &&
     !QUOTES_AN_ANSWER.has(String(reply.kind)) &&
     typeof reply.excerpt === 'string' &&
-    reply.excerpt
-      .replace(/\s+/gu, ' ')
-      .trimStart()
-      .startsWith(QUOTE_HEADER.replace(/\s+/gu, ' ').trim())
+    opensWithOthersWords(reply.excerpt)
   )
     return withheld();
   // A row that is not the reader's at all: none of its words, nor the agent behind it, nor its id or author, which
@@ -8490,6 +8495,15 @@ const withCheckedReply = <M>(
 
 const QUOTE_HEADER = 'Quoted excerpt:\n"""\n';
 
+/** Whether a line cut from a question still opens with an excerpt it quotes, or with what its Slack thread says. */
+const opensWithOthersWords = (line: string): boolean => {
+  const words = line.replace(/\s+/gu, ' ').trimStart();
+  return (
+    words.startsWith(QUOTE_HEADER.replace(/\s+/gu, ' ').trim()) ||
+    opensWithThreadText(words)
+  );
+};
+
 /**
  * A question that opens with a quoted excerpt of an answer names no answer, so no reader check can say who may
  * read the excerpt: only its author keeps it. Everyone else reads the question alone.
@@ -8501,8 +8515,9 @@ export function withoutQuote<T extends object>(row: T): T {
     typeof r.content !== 'string'
   )
     return row;
-  if (!r.content.startsWith(QUOTE_HEADER)) return row;
-  const view: Plain = { ...r, content: withoutQuotedExcerpt(r.content) };
+  const { quoted, question } = splitQuotedSelection(r.content);
+  if (!quoted) return row;
+  const view: Plain = { ...r, content: question };
   return view as T;
 }
 
