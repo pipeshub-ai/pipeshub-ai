@@ -40,6 +40,11 @@ from app.modules.retrieval.record_query.evaluate import (
 )
 from app.modules.retrieval.record_query.model import RecordQuery, day_start_ms
 from app.modules.retrieval.record_query.pushdown import pushdown
+from app.modules.retrieval.record_types import (
+    WORK_ITEM_TYPES,
+    WORK_TYPES,
+    family_of,
+)
 
 MAR_1 = day_start_ms("2026-03-01")
 
@@ -452,7 +457,15 @@ def test_a_task_stored_before_the_field_was_is_unknown_as_a_ticket_is(name: str)
 
 @pytest.mark.parametrize("name", [*LIST_FIELDS, "state_category"])
 def test_a_task_whose_ticket_is_not_written_yet_is_unknown(name: str) -> None:
-    assert _told(name, {**_item("task"), "recordType": "TASK", "ticket": None}) == [(f"unknown ({name} not stored)", 1)]
+    task = {**_item("task"), "recordType": "TASK", "ticket": None}
+    assert _told(name, task) == [(f"unknown ({name} not stored)", 1)]
+    result = engine._result(q(group_by={"field": name}), [task], approximate=False, app_names={})
+    assert (result.other_groups, result.other_groups_at_least) == (0, True)
+
+
+def test_a_task_is_no_member_of_the_work_family() -> None:
+    assert family_of("TASK") is None
+    assert "TASK" not in WORK_ITEM_TYPES | WORK_TYPES
 
 
 def test_the_lines_of_matches_in_no_group_have_keys_and_sums_of_their_own() -> None:

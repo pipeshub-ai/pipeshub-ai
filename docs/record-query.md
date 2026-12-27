@@ -462,7 +462,7 @@ there are.
 - `other_groups`: how many groups hold a match and are not in `groups`, for
   every grouping, over admitted records only. It counts groups; `other.count`
   counts records. It is a lower bound, and `other_groups_at_least` says so, when
-  `groups_capped`, `approximate` or `not_exact` is set, when the conditions could
+  `groups_capped`, `approximate`, `stopped_before_any` or `not_exact` is set, when the conditions could
   not judge a record (`unknown`), and when a match could be in a group that is not
   known: by organisation, a record whose classification has not succeeded; by
   person, a record with nobody in the role, unless its connector is known to

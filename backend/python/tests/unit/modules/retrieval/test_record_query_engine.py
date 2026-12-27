@@ -698,6 +698,19 @@ async def test_groups_of_a_count_that_stopped_are_a_lower_bound(readable: set[st
     assert (result.approximate, result.other_groups, result.other_groups_at_least) == (True, 2, True)
 
 
+@pytest.mark.parametrize("group_by", [{"field": "source_status"}, None], ids=str)
+async def test_a_count_that_stopped_before_any_record_does_not_say_there_is_no_other_group(
+    readable: set[str], group_by: dict[str, Any] | None,
+) -> None:
+    rows = _of_26({})
+    query = q(top=20, limit=0, **({"group_by": group_by} if group_by else {}))
+    stopped = await run_record_query(FakeProvider(rows), CONTEXT, query, scan_cap=2, candidate_ceiling=2)
+    assert (stopped.stopped_before_any, stopped.approximate, stopped.other_groups) == (True, False, 0)
+    assert stopped.other_groups_at_least is (group_by is not None)
+    whole = await run_record_query(FakeProvider(rows), CONTEXT, query)
+    assert (whole.stopped_before_any, whole.other_groups_at_least) == (False, False)
+
+
 async def test_the_latest_months_of_a_count_that_stopped_are_those_found_not_those_there_are(readable: set[str]) -> None:
     # One record a month; the scan reads the last updated first, and here the newest months were updated longest ago.
     rows = [{**_created(n, day_start_ms(f"{_month(n)}-11")), "updatedAt": MAR_1 - n} for n in range(30)]

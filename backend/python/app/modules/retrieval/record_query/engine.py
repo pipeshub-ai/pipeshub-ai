@@ -358,7 +358,7 @@ async def run_record_query(
     admitted_rows, archived = split_archived(query, admitted_rows)
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
-                     not_exact=_qualifiers(query, walk))
+                     not_exact=_qualifiers(query, walk), stopped=stopped is not None)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
         found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
     ):
@@ -1034,6 +1034,7 @@ def _result(
     query: RecordQuery, admitted: list[Row], *, approximate: bool, app_names: Mapping[str, str] | None = None,
     binding: attr.AttributeBinding | None = None, group_key_cap: int = policy.MAX_GROUP_KEYS,
     stop: SortKey | None = None, resume: SortKey | None = None, not_exact: Sequence[str] = (),
+    stopped: bool = False,
 ) -> RecordQueryResult:
     found = tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
     matched = found.matched
@@ -1062,9 +1063,10 @@ def _result(
         total=len(matched), approximate=approximate, value=value, value_missing=missing,
         extension_value=added.compute(query, matched, grouped=False) if added is not None else None,
         groups=grouped.shown, groups_capped=grouped.capped, other_groups=grouped.beyond,
-        # A record the conditions could not judge may match, in a group of its own.
+        # A record the conditions could not judge may match, in a group of its own, and so may one a stopped scan did
+        # not reach: ``approximate`` leaves that out when the scan stopped before any record the user can read.
         other_groups_at_least=query.group_by is not None and (
-            grouped.capped or approximate or bool(not_exact) or bool(found.unknown)
+            grouped.capped or approximate or stopped or bool(not_exact) or bool(found.unknown)
             or any(may_be_in_another_group(query, r) for r in matched)),
         other=other_group(query, to_group, grouped.shown) if _reconciles(query) else None,
         unassigned=unassigned(query, to_group), not_exact=list(not_exact),
