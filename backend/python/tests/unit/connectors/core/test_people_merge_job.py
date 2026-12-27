@@ -193,14 +193,12 @@ async def test_a_folded_node_is_emptied_in_batches_and_deleted_after_the_grace(m
     assert run.deleted == 1 and "b" not in graph.people
 
 
-async def test_the_job_is_off_and_a_sync_reads_and_writes_no_person(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_job_is_off_and_a_sync_reads_and_writes_no_person() -> None:
     graph = _Graph({"a": ("jira:acc-1", 1), "b": ("conf:acc-1", 2)}, APPS)
-
-    async def no_read(org_id: str, **_: object) -> list[dict]:
-        raise AssertionError("the job read the store while off")
-    monkeypatch.setattr(graph, "get_org_apps", no_read)
     assert people_merge_job.PEOPLE_MERGE_ENABLED is False
     assert await run_people_merge(SimpleNamespace(connector_name=Connectors.JIRA), graph, "org") is None
+    # The job swallows store errors, so the proof is that the store saw no call at all.
+    assert graph.calls == []
     assert graph.marks == []
 
 
