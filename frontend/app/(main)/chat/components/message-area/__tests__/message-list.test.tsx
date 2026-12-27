@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, act, fireEvent, within } from '@testing-library/react';
@@ -696,6 +698,11 @@ describe('MessageList — scrolling', () => {
 
     expect(scroller().scrollTop).toBe(0);
     expect(loadOlder).not.toHaveBeenCalled();
+  });
+
+  it('keeps the browser from holding the reader by a block that fades in, whose place slips', () => {
+    const css = readFileSync(resolve(process.cwd(), 'app/globals.css'), 'utf8');
+    expect(css).toMatch(/\.conversation-fade-in \{[^}]*overflow-anchor: none;/);
   });
 
   describe('at the very top, where the browser does not keep the reader in place', () => {
