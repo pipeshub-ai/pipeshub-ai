@@ -17,13 +17,20 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from dependency_injector import containers, providers
 
 from app.agents.actions.util.sign_in_rejected import SIGN_IN_REJECTED_STATE
-from app.agents.agent_loop.artifact_provenance import SANDBOX_TOOL_NAMES
+from app.agents.agent_loop.artifact_provenance import (
+    SANDBOX_TOOL_NAMES,
+    adds_no_content,
+    bind_session_records,
+    reads_chat_file,
+    run_code_provenance,
+)
 from app.agents.agent_loop.connected_sources import ConnectedSources
 from app.core.org_context import OrgContext, set_request_context
 from app.harness.activity import journals_commands
@@ -143,10 +150,16 @@ from app.harness.labels import (
     inherited_fields,
     inherited_grants,
     inherited_label,
+    inherited_records,
+    inherited_unnamed_reads,
     spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
-from app.harness.memories import MEMORY_PACKET, MEMORY_UNAVAILABLE_NOTICE
+from app.harness.memories import (
+    MEMORY_PACKET,
+    MEMORY_STANDING,
+    MEMORY_UNAVAILABLE_NOTICE,
+)
 from app.harness.memory_asks import memory_asks
 from app.harness.plugin_metrics import read_cache_metrics
 from app.harness.presentation import PipesHubPresenter
@@ -165,6 +178,7 @@ from app.harness.schedules import (
 from app.harness.schedules import schedule_tools as schedule_toolset
 from app.harness.tool_provenance import added_rules, platform_rule
 from app.harness.web_addresses import run_addresses
+from app.harness.web_reachability import PageReview, mark_org_only_reads
 from app.harness.worker.claimer import RUN_JOB_SOURCE
 from app.harness.write_identity.ports import write_identity_port
 from app.harness.write_identity.settings import use_write_identity
@@ -176,6 +190,7 @@ from app.services.featureflag.platform_settings import (
     is_scheduled_runs_on,
 )
 from app.services.rate_budget import priority_for_run_kind, rate_priority_for_class
+from app.utils.record_access import knowledge_reader_of
 from app.utils.run_model_scope import hold_run_model_scope
 from app.utils.time_conversion import resolve_zone
 from app.web.addresses import user_turns
@@ -196,7 +211,9 @@ from harness_core.gates.spec import dry_run, verify_gate
 from harness_core.ids import RandomIds
 from harness_core.journal.types import (
     AGENT_READS,
+    ANSWER_SOURCES,
     ATTACHMENT_COUNT,
+    LABEL_UNNAMED_READS,
     OUTCOME_LEDGER,
     OUTCOME_WORDS,
     PROVENANCE_RECORDS,
@@ -227,6 +244,8 @@ from harness_core.memories import (
     UnavailableMemorySource,
 )
 from harness_core.memories.packet import (
+    PACKET_TOKENS,
+    SEARCH_LIMIT,
     GivenPassages,
     MemoryPacketResolver,
     MemoryPacketStep,
@@ -234,6 +253,7 @@ from harness_core.memories.packet import (
     PacketContextShaper,
     RoutedNoteResolver,
 )
+from harness_core.memories.standing import StandingGuard
 from harness_core.provenance.ledger import (
     ProvenanceFeed,
     ProvenanceLedger,
@@ -666,6 +686,8 @@ class PipesHubRuntimeAssembler:
         self._services = services
         self.admission = admission
         self._memory_search = memory_search
+        # Read once at worker start: a value out of range refuses to start the worker.
+        self._packet_settings = packet_settings_from_env() if memory_search is not None else PacketSettings()
         # Where run_code's session workspace is read and saved: Node's store with the attempt, unless a test says.
         self._workspace_factory = run_code_workspace
         self.policies = policies if policies is not None else RunPolicies(services)
@@ -785,7 +807,10 @@ class PipesHubRuntimeAssembler:
             sessions = SessionSourceLedger(
                 inherited=inherited_label(claim.spec),
                 inherited_fields=inherited_fields(claim.spec),
+                inherited_records=inherited_records(claim.spec),
+                inherited_unnamed=inherited_unnamed_reads(claim.spec),
                 pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
+                reads_as_agent=knowledge_reader_of(env.context) != run.actor_id,
             )
             ledger = (
                 GrantingLedger(sessions, inherited_grants(claim.spec, enabled=tuning.conversation_grants))
@@ -805,8 +830,15 @@ class PipesHubRuntimeAssembler:
             fed = (
                 ledger
                 if ledger is not None
-                else ProvenanceFeed(ProvenanceLedger(PipeshubReplay())) if claim.journal_accepts(OUTCOME_LEDGER) else None
+                else ProvenanceFeed(sessions.provenance) if claim.journal_accepts(OUTCOME_LEDGER) else None
             )
+            # What the session's runs read, the person's and all of it: a file this run makes can repeat it.
+            bind_session_records(
+                env.context.tool_state,
+                lambda: sessions.named_records(run.run_id),
+                lambda: sessions.every_source(run.run_id, accounted=adds_no_content, reads_file=reads_chat_file),
+            )
+            built.presenter.use_context(lambda: sessions.label_for(run.run_id).complete)
             if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
                 pinned = run.history_pinned
 
@@ -901,7 +933,7 @@ class PipesHubRuntimeAssembler:
                 mcp_pins=first_use_pins(tools.sources),
                 presenter=built.presenter,
                 # A /run asks no model: no goal step, no gate, nothing after the answer (SLASH3 SD9).
-                pre_run=() if command else (*built.pre_run, *packet_steps(packet, run, log)),
+                pre_run=() if command else (*built.pre_run, *packet_steps(packet, run, log, self._packet_settings)),
                 post_run=() if command else built.post_run,
                 after_run=() if command else built.after_run,
                 pre_run_gate=None if command else ClarificationGate(),
@@ -1086,12 +1118,15 @@ class PipesHubRuntimeAssembler:
         *,
         tool_disclosure: str | None = None,
         write_identity: WriteIdentitySettings | None = None,
-        review: ResultReview | None = None,
+        review: PageReview | None = None,
     ) -> _BuiltParts:
         """Everything the loop runs with beside the model: hooks, composition, shaping, deep mode, steps."""
         registry, skills = tools.registry, tools.skills
         skill_manager = skills.manager if skills is not None else None
         sandbox = await self._sandbox(claim, env, model, tools, skill_manager, log)
+        if review is not None:
+            # The port reviews the calls of the run's own loop; a sub-agent's and code's reach it through the hooks.
+            mark_org_only_reads(sandbox.hooks.registry, review, env.context.tool_state)
         if write_identity is not None:
             # OWD-18: last of the call hooks, so the disclosure joins the arguments exactly as they are sent.
             _ = use_write_identity(sandbox.hooks.registry, write_identity, registry)
@@ -1136,6 +1171,7 @@ class PipesHubRuntimeAssembler:
                 child=claim.spec.run_kind == "child" or run.sub_agent is not None,
                 fired=getattr(claim, "trigger_context", None) is not None,
                 log=log,
+                typed_only=claim.journal_accepts(MEMORY_STANDING),
             )),
         ]
         composed = _compose(
@@ -1334,7 +1370,7 @@ async def load_run_tools(
     # binding is leased first.
     env.context.tool_credentials().route(leases)
     await lease_pinned_bindings(run, leases, credentials, claim.attempt_id)
-    if claim.journal_accepts(SKILL_LABELS):
+    if claim.journal_accepts(SKILL_LABELS) and claim.journal_accepts(LABEL_UNNAMED_READS):
         from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
 
         # Where the skill reads note what agent-written content they hand the model (FOLLOWUPS1-1); without it
@@ -1543,10 +1579,9 @@ class _Shaping:
     plan: TaskLedger
 
 
-def page_review(policy: RunPolicy, log: HarnessLog) -> ResultReview:
+def page_review(policy: RunPolicy, log: HarnessLog) -> PageReview:
     """WP83-FU-3: the run's review of each page fetch, so a page from an address only the org reaches is not public."""
     from app.harness.repositories import org_reachability
-    from app.harness.web_reachability import PageReview
 
     return PageReview(org_reachability(policy), log=log)
 
@@ -1581,7 +1616,8 @@ def _shape(
         **{f"from_{name}": count for name, count in sorted(tools.by_source.items())},
     )
     citations = CitationJournal(
-        env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS)
+        env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS),
+        attempt_id=claim.attempt_id,
     )
     presenter = PipesHubPresenter(
         env.context,
@@ -1593,6 +1629,7 @@ def _shape(
         model=run.model.model_name,
         history_pinned=run.history_pinned,
         memory_notice=claim.journal_accepts(MEMORY_UNAVAILABLE_NOTICE),
+        lists_sources=claim.journal_accepts(ANSWER_SOURCES) and claim.journal_accepts(LABEL_UNNAMED_READS),
     )
     lazy = lazy_servers(tools.sources)
     disclosure = Disclosure(
@@ -1948,7 +1985,14 @@ def run_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> _RunMemory
         log.warning("memory.unavailable", reason="memory_unavailable", detail="no_memory_route")
         return None
     scopes = tuple(cast("MemoryScope", scope) for scope in pin.write_scopes if scope in MEMORY_SCOPES)
-    return _RunMemory(claim.memories, bool(pin.recalled), scopes, resolve_zone(run.timezone))
+    source: MemorySource = claim.memories
+    if claim.journal_accepts(MEMORY_STANDING):
+        # Memory v2 F: no person typed a child's or a fired run's message, so it writes no directive.
+        typed_by_person = claim.spec.run_kind != "child" and run.sub_agent is None and (
+            getattr(claim, "trigger_context", None) is None
+        )
+        source = StandingGuard(source, run.query if typed_by_person else None)
+    return _RunMemory(source, bool(pin.recalled), scopes, resolve_zone(run.timezone))
 
 
 def _context_host(
@@ -2007,12 +2051,50 @@ def run_packet(
     return _RunPacket(NodePacketHost(route), search, resolve_zone(run.timezone), route, ranker)
 
 
-def packet_steps(packet: _RunPacket | None, run: RunContext, log: HarnessLog) -> tuple[PreRunStep, ...]:
+ENV_PACKET_TOKENS = "HARNESS_MEMORY_PACKET_TOKENS"
+ENV_PACKET_CANDIDATES = "HARNESS_MEMORY_PACKET_CANDIDATES"
+PACKET_TOKENS_RANGE = (500, 32_000)
+PACKET_CANDIDATES_RANGE = (1, 50)
+
+
+@dataclasses.dataclass(frozen=True)
+class PacketSettings:
+    """The pre-run packet's token budget and the candidates it asks the search for: a deployment's setting, never an org's."""
+
+    tokens: int = PACKET_TOKENS
+    candidates: int = SEARCH_LIMIT
+
+
+def packet_settings_from_env(env: Mapping[str, str] | None = None) -> PacketSettings:
+    """``HARNESS_MEMORY_PACKET_TOKENS`` (500 to 32,000) and ``HARNESS_MEMORY_PACKET_CANDIDATES`` (1 to 50); unset, the
+    defaults. A value that is not a whole number in its range raises, so a worker never runs on a setting it ignored."""
+    source = os.environ if env is None else env
+
+    def read(name: str, default: int, bounds: tuple[int, int]) -> int:
+        raw = source.get(name, "").strip()
+        if not raw:
+            return default
+        low, high = bounds
+        if not raw.isdigit() or not low <= int(raw) <= high:
+            raise ValueError(f"{name} must be a whole number from {low} to {high}")
+        return int(raw)
+
+    return PacketSettings(
+        tokens=read(ENV_PACKET_TOKENS, PACKET_TOKENS, PACKET_TOKENS_RANGE),
+        candidates=read(ENV_PACKET_CANDIDATES, SEARCH_LIMIT, PACKET_CANDIDATES_RANGE),
+    )
+
+
+def packet_steps(
+    packet: _RunPacket | None, run: RunContext, log: HarnessLog, settings: PacketSettings | None = None,
+) -> tuple[PreRunStep, ...]:
     if packet is None:
         return ()
+    settings = settings or PacketSettings()
     said = [t for t in user_turns(run.previous_conversations) if isinstance(t, str) and t.strip()]
     return (MemoryPacketStep(
         packet.host, packet.search, run_id=run.run_id, previous=said[-1] if said else None, zone=packet.zone, log=log,
+        budget=settings.tokens, candidates=settings.candidates,
     ),)
 
 
@@ -2082,6 +2164,7 @@ def _sub_agent_spec(
     from app.agent_loop_lib.agent.loops import ReActLoop
     from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
     from app.agent_loop_lib.tools.builtin.coordination.agent_tool import AgentTool
+    from app.agents.agent_loop.prompt_builder import sub_agent_recipient_rule
     from app.agents.agent_loop.sub_agent_prompt import build_sub_agent_prompt
     from harness_core.tools.tags import TAG_UI_ONLY
 
@@ -2092,7 +2175,11 @@ def _sub_agent_spec(
         domain = None
         spec = AgentSpec(
             name=f"pipeshub-subagent-{sub.role}",
-            system_prompt=build_sub_agent_prompt(sub.role, env.context),
+            system_prompt=build_sub_agent_prompt(
+                sub.role, env.context, extra_instructions=sub_agent_recipient_rule(
+                    env.context, [n for n in sub.tool_names or registry.names() if registry.has(n)]
+                ),
+            ),
             tool_names=list(sub.tool_names),
             model=ModelSpec(
                 provider=_transport_provider(), model=model_name(run),
@@ -2147,7 +2234,7 @@ def _receipted_sandbox(
     Without the conversation's artifact registry there is nowhere durable to keep a
     receipt: the tools keep their plain ``execute`` effect (a lost outcome goes to a person)."""
     from app.harness.assembly.run_code import RECEIPTED_TOOLS, ReceiptedSandboxTools
-    from app.harness.sandbox.receipts import RegistryExecutionReceipts
+    from app.harness.sandbox.receipts import RECEIPT_TOOL, RegistryExecutionReceipts
     context = env.context
     if context.sandbox_manager is None or not any(registry.has(n) for n in RECEIPTED_TOOLS):
         return None
@@ -2156,7 +2243,8 @@ def _receipted_sandbox(
         return None
     receipts = RegistryExecutionReceipts(
         # A service-account agent's receipts belong to the person chatting, as its other artifacts (main #4433).
-        context.artifact_registry, context.artifact_actor, context.conversation_id
+        context.artifact_registry, context.artifact_actor, context.conversation_id,
+        provenance=lambda: run_code_provenance(context, context.artifact_registry, task_id=RECEIPT_TOOL),
     )
     return ReceiptedSandboxTools(
         registry,
@@ -2315,7 +2403,8 @@ async def _input_files(env: ToolEnvironment, run: RunContext, claim: NodeClaim) 
     from app.services.artifact_registry.models import Actor
 
     return await input_listing(
-        env.context.artifact_registry, Actor(org_id=run.org_id, user_id=run.actor_id), claim.input_artifacts, run.session_id
+        env.context.artifact_registry, Actor(org_id=run.org_id, user_id=run.actor_id), claim.input_artifacts, run.session_id,
+        state=env.context.tool_state,
     )
 
 

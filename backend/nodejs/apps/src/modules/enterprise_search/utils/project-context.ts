@@ -258,7 +258,7 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  *    tool turned off, as outside a project. Agent mode only; `chatbot.py`'s
  *    `ChatQuery` has no `tools` field so plain chat mode silently ignores it.
  *
- * Without a `project` it only keeps an asked-for strict scope, so call sites can call this
+ * Without a `project` it only keeps an asked-for strict scope, and no source for `noSources`, so call sites can call this
  * unconditionally after resolving (or not) a project link. `noSources` is `asksNoSources`'s answer.
  */
 export function applyProjectScope(
@@ -272,6 +272,13 @@ export function applyProjectScope(
       strictScope?: unknown;
     };
     if (noSources || strictScope === true) aiPayload.strictScope = true;
+    // A list left out would be filled with every source by the assistant's agent; one sent empty stays empty.
+    if (noSources)
+      aiPayload.filters = {
+        ...((aiPayload.filters ?? {}) as Record<string, unknown>),
+        apps: [],
+        kb: [],
+      };
     return;
   }
   const context = ProjectService.buildContext(project);
@@ -315,9 +322,10 @@ export function applyProjectScope(
       ]),
     ),
   );
-  const hasSelection = SELECTION_FILTER_KEYS.some(
-    (key) => (readIdArray(chosen[key])?.length ?? 0) > 0,
-  );
+  // An entry that is no id still counts as a choice: it selects nothing, never everything.
+  const names = (list: unknown): boolean =>
+    Array.isArray(list) && list.length > 0;
+  const hasSelection = SELECTION_FILTER_KEYS.some((key) => names(chosen[key]));
   // Ids sent on below app level, chosen or added, still get the project bound to be checked against.
   const forwardsBelowApps = SELECTION_FILTER_KEYS.some(
     (key) => (readIdArray(requestedFilters[key])?.length ?? 0) > 0,
@@ -329,10 +337,7 @@ export function applyProjectScope(
   // deselected (only a Collection, or only a connector): it stays empty.
   // Only a request naming nothing at all is the whole project.
   const namesSources =
-    noSources ||
-    hasSelection ||
-    (requestedApps?.length ?? 0) > 0 ||
-    (requestedKb?.length ?? 0) > 0;
+    noSources || hasSelection || names(requested?.apps) || names(requested?.kb);
   const narrow = (
     requested: string[] | undefined,
     projectSet: string[],

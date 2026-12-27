@@ -1,3 +1,4 @@
+import type { SenderHistoryCheck } from '../application/sender-history';
 import type { OperatorStops } from '../ports/operator-stops';
 import { AGENT_HARNESS_OPERATOR_CONTROLS } from './tokens';
 import { groupAccessOf } from './group-access';
@@ -75,6 +76,7 @@ import {
   AGENT_HARNESS_MEMORY_PARTS,
   AGENT_HARNESS_MODEL_ACCESS,
   AGENT_HARNESS_NEXT_RUNS,
+  AGENT_HARNESS_SENDER_HISTORY_CHECK,
   AGENT_HARNESS_SHARED_CITATIONS,
   AGENT_HARNESS_WORKER_FEATURES,
   AGENT_HARNESS_WORKSPACES,
@@ -258,6 +260,12 @@ export const bindExecution: HarnessBinder = (context) => {
     budgets: context.budgets,
     claimFloorEvery: claimFloorEvery(),
     engineEligibility: engineEligibility(container),
+    // Bound by the conversation routes, after this: looked up when a run goes on.
+    senderHistory: () =>
+      boundOrNull<SenderHistoryCheck>(
+        container,
+        AGENT_HARNESS_SENDER_HISTORY_CHECK,
+      ) ?? undefined,
   });
   if (!container.isBound(AGENT_HARNESS_WORKER_FEATURES)) {
     container
@@ -335,6 +343,7 @@ function bindMemories(
       AGENT_HARNESS_SHARED_CITATIONS,
     ),
     runs: executionStore,
+    chats: dependencies.sessions,
     ...(dependencies.memory.choices !== undefined
       ? { choices: dependencies.memory.choices }
       : {}),
@@ -344,6 +353,7 @@ function bindMemories(
     ...(dependencies.schedules?.actors !== undefined
       ? { actors: dependencies.schedules.actors }
       : {}),
+    ...(envFlag('HARNESS_MEMORY_STANDING') ? { holdForPerson: true } : {}),
     logger,
   });
   // MEM-V2-CIT-3b: memory citations are re-checked on record events and in the sweep, only while the org's memory is on.

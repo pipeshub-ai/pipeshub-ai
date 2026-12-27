@@ -23,7 +23,6 @@ from pydantic import ValidationError
 
 from app import platform_events
 from app.core.envelope import (
-    WAIT_TOLERANT_EVENT_TYPES,
     EnvelopeRejected,
     ctx_of,
     decode_message,
@@ -70,6 +69,10 @@ from app.services.messaging.kafka.config.kafka_config import (
     kafka_security_kwargs,
 )
 from app.services.messaging.kafka.consumer.backlog import read_partition_backlog
+from app.services.messaging.kafka.consumer.broker_time import (
+    broker_time,
+    warn_if_producer_time,
+)
 from app.services.messaging.kafka.consumer.remembered import (
     OffsetFetcher,
     RememberedOffsets,
@@ -103,7 +106,7 @@ from app.services.resource_governor import ParseTier, Pool
 from app.utils import indexing_timing as timing
 from app.utils.cpu_offload import offload_if_large
 from app.utils.error_class import error_text, log_failure, logged_level, quotes_content
-from app.utils.logging_fields import log_fields, log_once
+from app.utils.logging_fields import log_fields
 from app.utils.loop_lag_monitor import LoopLagMonitor, loop_lag_monitor_from_env
 from app.utils.request_context import (
     context_from_envelope,
@@ -168,19 +171,6 @@ _compute_retry_backoff_seconds = compute_retry_backoff_seconds
 # of the same offset. Re-reading it at once spins the loop at ~2,000 polls (and ERROR lines) a second.
 _STUCK_RETRY_BASE_S = 1.0
 _STUCK_RETRY_MAX_S = 30.0
-
-
-# ``ConsumerRecord.timestamp_type`` of a topic whose timestamps are the broker's own, set at append (LogAppendTime).
-_LOG_APPEND_TIME = 1
-
-
-def _broker_time(message: ConsumerRecord) -> float | None:
-    """When the broker took the message, by the broker's own clock (epoch seconds). None on a topic that keeps the producer's
-    timestamps (``CreateTime``, Kafka's default): the writer chooses those, so they prove nothing about a wait in the topic."""
-    stamp = getattr(message, "timestamp", None)
-    if getattr(message, "timestamp_type", None) != _LOG_APPEND_TIME or not isinstance(stamp, int) or stamp <= 0:
-        return None
-    return stamp / 1000.0
 
 
 def _stuck_retry_delay_s(failures: int) -> float:
@@ -3124,18 +3114,11 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     # this one worker loop.
                     parsed = await offload_if_large(decode_message, message_value)
                     return await open_stream_message(
-                        message.topic, parsed, StreamMessage, accepted_at=_broker_time(message),
+                        message.topic, parsed, StreamMessage, accepted_at=broker_time(message),
                     )
                 except EnvelopeRejected as e:
                     self.logger.error(f"Envelope rejected for {message_id}: {e.describe()}")
-                    if (
-                        e.reason == "stale" and e.event_type in WAIT_TOLERANT_EVENT_TYPES and _broker_time(message) is None
-                        and log_once(f"kafka:producer-time:{message.topic}", 3600)
-                    ):
-                        self.logger.warning(
-                            "Topic %s keeps the producer's timestamps, so a message that only waited in it cannot be told from a "
-                            "stale one: set message.timestamp.type=LogAppendTime on the topic", message.topic,
-                        )
+                    warn_if_producer_time(self.logger, message, e)
                     # The caller settles what this answers None for. A failure to keep it raises: it is read again.
                     await dead_letters.keep_value(
                         message.topic, self.kafka_config.group_id, message_id, message_value,
@@ -4239,13 +4222,15 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     # A clean run that found a dependency down, not a crash loop: its
                     # growing delay bounds how often it returns while the outage lasts.
                     if not e.keeps_delivery_count:
-                        await concurrency.clear_delivery_count(self, stable_message_id)
+                        with timing.cancel_noted():
+                            await concurrency.clear_delivery_count(self, stable_message_id)
                 else:
                     # A re-queue has a failure count of zero; only this counter
                     # stops it coming back for ever.
-                    cycles, backstop_tripped = await concurrency.record_delivery(
-                        self, stable_message_id
-                    )
+                    with timing.cancel_noted():
+                        cycles, backstop_tripped = await concurrency.record_delivery(
+                            self, stable_message_id
+                        )
                     if backstop_tripped:
                         timing.note(reason="backstop")
                         await give_up(
@@ -4255,10 +4240,11 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         )
                         return False
                 try:
-                    await self._requeue_message(
-                        topic, parsed_message, stable_message_id, retry_count=0, delay_s=e.delay_s,
-                        **concurrency.first_admission_kwargs(e), drop_outage=parse_returned,
-                    )
+                    with timing.cancel_noted():
+                        await self._requeue_message(
+                            topic, parsed_message, stable_message_id, retry_count=0, delay_s=e.delay_s,
+                            **concurrency.first_admission_kwargs(e), drop_outage=parse_returned,
+                        )
                 except Exception as requeue_error:
                     # Kept for redelivery below.
                     timing.note(disposition="retry", reason="requeue_failed")
@@ -4275,7 +4261,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     )
                     return False
             # Published again: a failed commit or a revoked partition says so on index.end, not "requeued".
-            await self.__settle_noted(message, in_flight)
+            with timing.cancel_noted():
+                await self.__settle_noted(message, in_flight)
             return False
         except concurrency.RecordNeedsMoreMemory as e:
             # No retry could fit it: the record ends with the reason (its size and the limit), not a bare error name.

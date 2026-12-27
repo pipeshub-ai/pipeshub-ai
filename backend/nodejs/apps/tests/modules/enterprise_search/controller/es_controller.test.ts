@@ -423,6 +423,9 @@ function stubMongooseFind(model: any, methodName: string, resolveValue: any): si
     populate: sinon.stub().returnsThis(),
     lean: sinon.stub().returnsThis(),
     exec: sinon.stub().resolves(resolveValue),
+    async *cursor() {
+      yield* resolveValue
+    },
   }
   const stub = sinon.stub(model, methodName).returns(chain)
   return stub
@@ -493,7 +496,8 @@ describe('Enterprise Search Controller', () => {
     // The run reservation writes the session itself; these tests don't care. The real
     // reservation is covered in utils.persistence.test.ts and es_controller.streaming.test.ts.
     if (!(searchUtils.reserveRun as any).restore) {
-      sinon.stub(searchUtils, 'reserveRun').resolves(null)
+      sinon.stub(searchUtils, 'reserveRun').resolves({ sessionId: VALID_OID, runId: 'run-1', previousStatus: 'Complete' })
+      sinon.stub(searchUtils, 'releaseRun').resolves()
     }
     // The run heartbeat is covered in utils.persistence.test.ts. These fake streams never close, so the real
     // one would keep a 60 s interval alive after the test and log into whichever test file runs next.
@@ -519,6 +523,8 @@ describe('Enterprise Search Controller', () => {
     // The session a run saves is written through the conversation repository; the mock
     // documents below stand in for the stored row (their `save` stub is the write).
     restoreSessionDocs = installSessionDocRegistry()
+    // On that repository: a fake stream's frames arrive outside the request, where the real one has no organization to look in.
+    sinon.stub(getConversationRepository(), 'holdRun').resolves(true)
   })
 
   afterEach(() => useConversationExtensions(undefined))
@@ -7300,6 +7306,7 @@ describe('Enterprise Search Controller', () => {
         ],
       })
       sinon.stub(ChatSession, 'findOne').returns(resolvingTo(mockConversation))
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -7380,6 +7387,7 @@ describe('Enterprise Search Controller', () => {
         then: (resolve: any) => resolve(mockConversation),
       }
       sinon.stub(ChatSession, 'findOne').returns(thenableResult)
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -7413,6 +7421,7 @@ describe('Enterprise Search Controller', () => {
       const userQueryId = new mongoose.Types.ObjectId()
       const mockConversation = createMockConversationDoc({ messages: [] })
       sinon.stub(ChatSession, 'findOne').returns({ then: (resolve: any) => resolve(mockConversation) } as any)
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -10068,6 +10077,7 @@ describe('Enterprise Search Controller', () => {
         previousStatus: 'Complete',
       }
       ;(searchUtils.reserveRun as sinon.SinonStub).resolves(reservation)
+      restoreIfStubbed(searchUtils, 'releaseRun')
       release = sinon.spy(searchUtils, 'releaseRun')
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       restore = sinon.stub(ChatSession, 'findOneAndUpdate').returns({ lean: () => Promise.resolve({}) } as any)

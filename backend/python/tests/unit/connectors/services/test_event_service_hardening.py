@@ -36,7 +36,8 @@ class _Coordinator:
 
 def _service(doc: dict | None) -> EventService:
     graph = AsyncMock()
-    graph.get_document = AsyncMock(return_value=doc)
+    # The org every event here names owns it.
+    graph.get_document = AsyncMock(return_value=doc and {"orgId": "o1", **doc})
     graph.update_node = AsyncMock()
     graph.update_node_fields_if_match = AsyncMock(return_value=True)
     graph.batch_upsert_nodes = AsyncMock()
@@ -198,7 +199,7 @@ class TestStopDuringInitOnADrainedConnector:
     async def test_a_delete_in_that_window_keeps_deleting(self) -> None:
         """The delete route writes DELETING and its appDisabled stops this lease;
         the doc read before init still said QUEUED and was written back as IDLE."""
-        docs = {"c1": {"id": "c1", ConnectorStateKeys.IS_ACTIVE: True, "status": AppStatus.QUEUED.value}}
+        docs = {"c1": {"id": "c1", "orgId": "o1", ConnectorStateKeys.IS_ACTIVE: True, "status": AppStatus.QUEUED.value}}
         svc = _service(None)
         svc.graph_provider.get_document = AsyncMock(side_effect=lambda *a, **k: dict(docs["c1"]))
         coordinator = _Coordinator(Admission.GRANTED)

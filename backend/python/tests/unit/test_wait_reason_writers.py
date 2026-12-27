@@ -123,10 +123,11 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('events/events.py', 'keyword', "'duplicate'"): 1,
     ('events/events.py', 'keyword', "'metadata_file'"): 1,
     ('events/events.py', 'keyword', "'not_admitted'"): 1,
-    ('events/events.py', 'keyword', 'binary_text_file(code_ext)'): 1,
     ('events/events.py', 'keyword', 'exc.reason'): 1,
-    ('events/events.py', 'keyword', 'signed_file_without_content()'): 1,  # a final refusal, like binary_text_file
-    ('events/events.py', 'keyword', 'refusal'): 1,
+    ('events/events.py', 'keyword', 'signed_file_without_content()'): 1,  # a final refusal, like the file's below
+    # Both final, so the UI hides them while a record is queued: FAILED for work that isn't admitted, FILE_TYPE_NOT_SUPPORTED for a
+    # file that can't be read (binary_text_file, or the message of UnsupportedFormatError).
+    ('events/events.py', 'keyword', 'refusal'): 2,
     ('events/events.py', 'subscript', 'reason'): 1,
     ('events/processor.py', 'dict', 'reason'): 1,  # a picture read with the local OCR: EMPTY with why, a final state
     ('events/processor.py', 'keyword', "'code_file_skipped'"): 1,
@@ -318,6 +319,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete records'"): 1,
+    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete this record'"): 1,  # the 403 answer of a refused delete, never a record's
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Validation failed'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'You do not have access to this record group'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'listing state not stamped yet'"): 1,

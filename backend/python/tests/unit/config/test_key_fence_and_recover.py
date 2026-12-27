@@ -42,6 +42,7 @@ from app.utils.encryption.secret_key_ring import (
     deployment_cipher_key,
     platform_cipher_key,
 )
+from tests.support.log_capture import assert_not_logged
 
 log = logging.getLogger("test-key-fence")
 A, B = "key-A-random-enough", "key-B-random-enough"
@@ -157,6 +158,20 @@ async def test_the_fence_proof_looks_past_forty_skipped_keys_for_a_readable_one(
     assert await _service(inner, A).create_config_if_absent("/services/zz", SMTP)
     record = await ensure_key_fence(_store(inner, A), "connectors", log)
     assert record.state == "ok" and record.fp == fingerprint_of_secret(A)
+
+
+async def test_a_refused_fence_proof_names_the_keys_that_do_not_decrypt(caplog: pytest.LogCaptureFixture) -> None:
+    inner = InMemoryKeyValueStore(log)
+    assert await _service(inner, A).create_config_if_absent("/services/smtp", {**SMTP, "password": "Fence-pw-7c1"})
+    assert await _service(inner, B).create_config_if_absent("/services/zz", SMTP)
+    with caplog.at_level(logging.ERROR, logger="fence-proof-test"):
+        record = await ensure_key_fence(_store(inner, B), "connectors", logging.getLogger("fence-proof-test"))
+    assert record.state == "absent"
+    lines = [r for r in caplog.records if r.name == "fence-proof-test"]
+    [message] = [r.getMessage() for r in lines]
+    assert message.startswith("Key fence not established: 1 stored secret(s) do not decrypt with this SECRET_KEY")
+    assert "/services/smtp" in message and "/services/zz" not in message  # the lost one, not the one that reads
+    assert_not_logged(lines, "smtp.example", "Fence-pw-7c1")  # a key path, never a stored value
 
 
 async def test_a_template_default_key_never_establishes_the_fence() -> None:

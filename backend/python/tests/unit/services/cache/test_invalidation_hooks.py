@@ -249,6 +249,7 @@ class TestDeleteRecordResultShape:
         )
         provider.delete_nodes_and_edges = AsyncMock()
         provider.execute_query = AsyncMock(return_value=[])
+        provider._refuse_without_delete_role = AsyncMock(return_value=None)  # its own tests: test_delete_record_authz.py
         provider.client.execute_query = AsyncMock(return_value=[])
 
         with for_org("org-1", job="test"):  # the delete route runs inside the caller's org

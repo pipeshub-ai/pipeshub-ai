@@ -73,9 +73,11 @@ describe('ProjectService delete: the chats deleted with a project reach the exte
       bumpAclVersion: sinon.stub().resolves(),
       list: sinon.stub(),
       transferOwner: sinon.stub().resolves([]),
+      listWithLinkedKb: sinon.stub().resolves([]),
     } as never;
     chats = {
       softDeleteProjectSessions: sinon.stub().resolves([]),
+      unlinkTakenFrom: sinon.stub().resolves([]),
       bumpAclVersion: sinon.stub().resolves(),
     } as unknown as sinon.SinonStubbedInstance<ConversationRepository>;
     setProjectRepository(projects as never);

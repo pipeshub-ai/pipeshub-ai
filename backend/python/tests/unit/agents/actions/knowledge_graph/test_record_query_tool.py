@@ -17,7 +17,11 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
-from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
+from app.modules.agents.privacy.ledger import (
+    UNNAMED_STATE_KEY,
+    LabelLedger,
+    bind_ledger,
+)
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.record_query.engine import QueryNotRunnable
 from app.modules.retrieval.record_query.model import Group, RecordQueryResult
@@ -67,6 +71,19 @@ async def test_a_failed_lookup_is_an_error_not_zero(engine: AsyncMock) -> None:
     engine.side_effect = EntityAccessError("down")
     ok, text = await op.execute_find_records(_state())
     assert (ok, text) == (False, op.LOOKUP_FAILED_MSG)
+
+
+async def test_only_a_lookup_that_was_made_says_it_may_tell_of_unnamed_sources(
+    engine: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _state()
+    await op.execute_find_records(state)
+    assert state[UNNAMED_STATE_KEY] is True
+    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(side_effect=EntityAccessError("down")))
+    state = _state()
+    assert await op.execute_find_records(state) == (False, op.LOOKUP_FAILED_MSG)
+    assert UNNAMED_STATE_KEY not in state
+    engine.assert_called_once()
 
 
 async def _fails_after_the_search_ran(*_args: Any, **_kwargs: Any) -> list[str]:  # noqa: ANN401
@@ -368,3 +385,31 @@ def test_the_callers_own_email_is_no_search_term() -> None:
 
     query = RecordQuery.model_validate({"where": [{"person": {"name": "kim@acme.example", "ids": ["me"]}}]})
     assert recall_terms(query, {"kim@acme.example": "you: Kim Lee"}) == []
+
+
+@pytest.mark.parametrize("args", [
+    {"latest_months": True}, {"_latest_months": True}, {"group_by": {"month": "created", "latest_months": True}},
+])
+async def test_a_call_cannot_ask_for_the_latest_months(engine: AsyncMock, args: dict) -> None:
+    ok, text = await op.execute_find_records(_state(), **{"group_by": {"month": "created"}, **args})
+    assert ok is False and text.startswith("Invalid query:")
+    engine.assert_not_called()
+
+
+async def test_a_call_grouped_by_month_reaches_the_engine_without_the_option(engine: AsyncMock) -> None:
+    ok, _ = await op.execute_find_records(_state(), group_by={"month": "created"}, limit=0)
+    assert ok and engine.call_args.args[2].latest_months is False
+
+
+@pytest.mark.parametrize("at_least", [False, True])
+async def test_the_number_of_groups_not_shown_changes_no_answer(engine: AsyncMock, at_least: bool) -> None:
+    engine.return_value = RecordQueryResult(
+        total=9, groups=[Group(key="2026-02", label="2026-02", count=5), Group(key="2025-01", label="2025-01", count=3)],
+        other_groups=6, other_groups_at_least=at_least,
+    )
+    _, text = await op.execute_find_records(_state(), group_by={"month": "created"}, top=2, limit=0)
+    assert text.splitlines() == [
+        "Total: 9 matching records you can open (exact)",
+        "Groups by created (top 2, exact counts):", "- 2026-02: 5 (exact)", "- 2025-01: 3 (exact)",
+        "Recall check skipped: no condition here is something search can look for.",
+    ]

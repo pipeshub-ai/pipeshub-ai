@@ -65,6 +65,47 @@ export function describeNotificationContract(fx: NotificationFixture): void {
     ).to.deep.equal(['assignedTo', 'originService', 'severity', 'status', 'type', 'visibleAt']);
   });
 
+  it('onlySources: of the notices about a source, only those of the named ones are read or changed', async () => {
+    const [org, me] = [fx.newId(), fx.newId()];
+    const about = (type: string, connectorId?: string, originService?: string): NewNotification =>
+      mk(org, me, { type, ...(originService && { originService }), ...(connectorId && { payload: { connectorId } }) });
+    const inside = await repo.insertMany([
+      about('CONNECTOR_SYNC_ERROR', 'in', 'Connector Service'),
+      about('collection.shared', 'in'),
+      about('chatShared', undefined, 'AI Service'),
+      about('team.memberAdded'),
+    ]);
+    const outside = await repo.insertMany([
+      about('CONNECTOR_SYNC_ERROR', 'out', 'Connector Service'),
+      about('CONNECTOR_DELETED', undefined, 'Connector Service'),
+      about('CONNECTOR_INFO', 'out'),
+      about('OAUTH_APP_DELETED', undefined, 'Connector Service'),
+      about('collection.shared', 'out'),
+      about('collection.deleted'),
+      about('a_new_kind', undefined, 'Indexing Service'),
+    ]);
+    const all = { orgId: org, userId: me };
+    const limited = { ...all, onlySources: ['in'] };
+    const idsOf = (rows: NotificationRow[]) => rows.map((r) => r._id).sort();
+
+    expect(idsOf(await repo.list(limited, { status: null, limit: 50 }))).to.deep.equal(idsOf(inside));
+    expect(await repo.counts(limited)).to.deep.equal({ unread: 4, read: 0, archived: 0 });
+    // a limit that names no source leaves only the notices about none
+    expect(idsOf(await repo.list({ ...all, onlySources: [] }, { status: 'unread', limit: 50 }))).to.deep.equal(idsOf(inside.slice(2)));
+    expect(await repo.counts({ ...limited, hideChatNotices: true })).to.include({ unread: 4 });
+
+    for (const { _id } of outside) {
+      expect(await repo.setStatus(limited, _id, 'read')).to.equal(null);
+      expect(await repo.unarchive(limited, _id)).to.equal(null);
+      expect(await repo.softDelete(limited, _id)).to.equal(null);
+    }
+    expect((await repo.setStatus(limited, inside[0]!._id, 'archived'))?.status).to.equal('archived');
+    expect((await repo.unarchive(limited, inside[0]!._id))?.status).to.equal('read');
+    expect(await repo.markAllRead(limited)).to.equal(3);
+    expect(await repo.counts(all)).to.deep.equal({ unread: 7, read: 4, archived: 0 });
+    expect((await repo.softDelete(limited, inside[1]!._id))?._id).to.equal(inside[1]!._id);
+  });
+
   it('insert stores one row and returns it with string ids', async () => {
     const org = fx.newId();
     const user = fx.newId();

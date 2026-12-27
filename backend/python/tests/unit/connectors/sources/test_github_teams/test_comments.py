@@ -13,6 +13,7 @@ Covers:
 from __future__ import annotations
 
 import datetime
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -105,6 +106,13 @@ class TestCleanGithubContent:
         assert attachments[0]["type"] == "log"
         assert attachments[0]["filename"] == "crash.log"
         assert "[crash.log](https://github.com/user-attachments/files/9/crash.log)" not in cleaned
+
+    @pytest.mark.parametrize("opener", ['<img src="', "![](", "[]("])
+    async def test_openers_with_nothing_to_close_them_are_read_in_linear_time(self, opener: str) -> None:
+        text = opener * 5_000
+        started = time.process_time()
+        assert await CommentsHelper(make_mock_connector()).clean_github_content(text) == (text, [])
+        assert time.process_time() - started < 5  # CPU seconds; trying every pair of openers takes minutes
 
     async def test_empty_text_returns_empty(self) -> None:
         c = make_mock_connector()

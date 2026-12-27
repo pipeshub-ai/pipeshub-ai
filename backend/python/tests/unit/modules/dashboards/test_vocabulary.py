@@ -37,11 +37,12 @@ def _named(*kinds: FieldKind) -> set[str]:
 def test_every_field_is_in_the_list_of_its_kind() -> None:
     assert set(enums.DATE_FIELDS) == _named(FieldKind.DATE)
     assert set(enums.NUMBER_FIELDS) == _named(FieldKind.NUMBER) - {"amount"}  # two currencies compare and add up wrongly
-    assert set(enums.FREE_FIELDS) | set(enums.FIXED_FIELDS) == _named(FieldKind.VALUE, FieldKind.TEXT)
+    # No source writes content_state yet: a condition on it could judge no record.
+    assert set(enums.FREE_FIELDS) | set(enums.FIXED_FIELDS) == _named(FieldKind.VALUE, FieldKind.TEXT) - {"content_state"}
     assert not set(enums.FREE_FIELDS) & set(enums.FIXED_FIELDS)
     # What is left names something by key, or is refused by name.
     left = set(FIELDS) - {*enums.DATE_FIELDS, *enums.NUMBER_FIELDS, *enums.FREE_FIELDS, *enums.FIXED_FIELDS}
-    assert left == {"person", "container", "parent", "organization", "linked_to", "amount"}
+    assert left == {"person", "container", "parent", "organization", "linked_to", "amount", "content_state"}
     assert left <= {*enums.KEY_CONDITIONS, *enums.NOT_OFFERED}
 
 
@@ -64,7 +65,7 @@ def test_the_part_names_are_the_parts_of_the_schemas() -> None:
 
 
 def test_a_field_with_a_closed_list_has_the_record_querys_values() -> None:
-    declared = {name: field.values for name, field in FIELDS.items() if field.values}
+    declared = {name: field.values for name, field in FIELDS.items() if field.values and name not in enums.NOT_OFFERED}
     assert {**declared, "record_type": tuple(RECORD_TYPES)} == FIXED_VALUES
 
 

@@ -33,6 +33,7 @@ from app.connectors.sources.microsoft.common.expired_group_delta import (
     remove_groups_gone_from_directory,
 )
 from app.connectors.sources.microsoft.common.msgraph_client import (
+    EmptyGraphAnswer,
     map_msgraph_roles_to_permission_type,
 )
 from app.connectors.sources.microsoft.common.outlook_constants import (
@@ -45,6 +46,7 @@ from app.connectors.sources.microsoft.common.sharepoint_permission_scope import 
     drive_item_unique_id,
     etag_unique_id,
 )
+from app.ee.permission_sync.m365_owners import M365OwnersGrantMixin
 from app.models.entities import AppUser, AppUserGroup, Record
 from app.models.permission import EntityType, Permission
 from app.services.notification.types import NotificationSeverity, NotificationType
@@ -103,7 +105,7 @@ class LicenceGateUnreadable(Exception):
     asked is not written, and its delta page is read again."""
 
 
-class OneDrivePermissionsMixin:
+class OneDrivePermissionsMixin(M365OwnersGrantMixin):
     """The permission-reading half of ``OneDriveConnector``."""
 
     async def _copies_no_source_access(self) -> bool:
@@ -215,10 +217,15 @@ class OneDrivePermissionsMixin:
         email = (getattr(user, 'additional_data', None) or {}).get("email")
         return not isinstance(email, str) or self.source_accounts.may_grant(email, getattr(user, 'id', None))
 
-    async def _convert_to_permissions(self, msgraph_permissions: list) -> list[Permission]:
+    async def _convert_to_permissions(
+        self, msgraph_permissions: list, *, unread_owners: list[GraphReadFailedError] | None = None
+    ) -> list[Permission]:
         """
         Convert Microsoft Graph permissions to our Permission model.
         Handles both user and group permissions.
+
+        A share with a group's owners who can't be read is raised (``GraphReadFailedError``). With ``unread_owners`` it is
+        added there and left out of the answer: the caller has the item's access read again later.
         """
         await self.source_accounts.ensure_loaded()     # a reindex or a webhook reaches here before any user sync
         permissions = []
@@ -236,12 +243,8 @@ class OneDrivePermissionsMixin:
                             entity_type=EntityType.USER
                         ))
                     if hasattr(perm.granted_to_v2, 'group') and perm.granted_to_v2.group:
-                        group = perm.granted_to_v2.group
-                        permissions.append(Permission(
-                            external_id=group.id,
-                            email=group.additional_data.get("email", None) if hasattr(group, 'additional_data') else None,
-                            type=map_msgraph_roles_to_permission_type(perm.roles),
-                            entity_type=EntityType.GROUP
+                        permissions.extend(await self._group_grant(
+                            perm.granted_to_v2.group, getattr(perm.granted_to_v2, 'site_user', None), perm.roles
                         ))
 
 
@@ -249,12 +252,8 @@ class OneDrivePermissionsMixin:
                 if hasattr(perm, 'granted_to_identities_v2') and perm.granted_to_identities_v2:
                     for identity in perm.granted_to_identities_v2:
                         if hasattr(identity, 'group') and identity.group:
-                            group = identity.group
-                            permissions.append(Permission(
-                                external_id=group.id,
-                                email=group.additional_data.get("email", None) if hasattr(group, 'additional_data') else None,
-                                type=map_msgraph_roles_to_permission_type(perm.roles),
-                                entity_type=EntityType.GROUP
+                            permissions.extend(await self._group_grant(
+                                identity.group, getattr(identity, 'site_user', None), perm.roles
                             ))
                         elif hasattr(identity, 'user') and identity.user and self._names_current_account(identity.user):
                             user = identity.user
@@ -269,11 +268,56 @@ class OneDrivePermissionsMixin:
                 # anonymous link opens the item only to the people who redeem it, and Graph
                 # does not list them, so they get no grant here: under-shared, never over-shared.
 
+            except GraphReadFailedError as e:
+                if unread_owners is None:
+                    raise  # who it grants is unknown for now: the caller keeps what is stored and reads the item again
+                unread_owners.append(e)
             except Exception as e:
                 self.logger.error(f"Error converting permission: {error_text(e)}", exc_info=True)
                 continue
 
         return permissions
+
+    async def _group_grant(self, group: Any, site_user: object, roles: list[str]) -> list[Permission]:  # noqa: ANN401
+        """A group's grant, narrowed to the owners when it is a Microsoft 365 group's owners it was given to."""
+        role = map_msgraph_roles_to_permission_type(roles)
+        if not await self._is_m365_owners_grant(group, site_user):
+            return [Permission(
+                external_id=group.id,
+                email=group.additional_data.get("email", None) if hasattr(group, 'additional_data') else None,
+                type=role,
+                entity_type=EntityType.GROUP
+            )]
+        if group.id not in self._m365_group_owners:
+            try:
+                self._m365_group_owners[group.id] = await self._group_owners(group.id)
+            except Exception as e:
+                # Never kept as "no owners": nothing would read them again, and an unchanged item does not come back.
+                raise _read_failure(f"owners of group {group.id}", e) from e
+        return [
+            Permission(external_id=owner.source_user_id, email=owner.email, type=role, entity_type=EntityType.USER)
+            for owner in self._m365_group_owners[group.id]
+            if self.source_accounts.may_grant(owner.email, owner.source_user_id)
+        ]
+
+    async def _group_owners(self, group_id: str) -> list[AppUser]:
+        builder = self.client.groups.by_group_id(group_id).owners
+        async with self.rate_limiter:
+            response = await builder.get()
+        owners: list[AppUser] = []
+        while True:
+            if response is None:
+                raise EmptyGraphAnswer(f"Graph answered an owners page of group {group_id} with no body")
+            for member in response.value or []:
+                if '#microsoft.graph.user' in (getattr(member, 'odata_type', None) or ''):
+                    owner = self._create_app_user_from_member(member)
+                    if owner:
+                        owners.append(owner)
+            next_link = getattr(response, 'odata_next_link', None)
+            if not next_link:
+                return owners
+            async with self.rate_limiter:
+                response = await builder.with_url(next_link).get()
 
     async def _update_folder_children_permissions(
         self,
@@ -358,7 +402,8 @@ class OneDrivePermissionsMixin:
                 self.logger.error(f"Error updating child {child.id}: {error_text(child_ex)}", exc_info=True)
                 if child.id not in walk.unread_items:
                     walk.unread_items.append(child.id)
-                walk.temporary = True
+                if not (isinstance(child_ex, GraphReadFailedError) and child_ex.permanent):
+                    walk.temporary = True
 
         return walk
 

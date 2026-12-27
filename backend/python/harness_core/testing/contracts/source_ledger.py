@@ -26,6 +26,7 @@ SESSION = "ses-ledger"
 PARENT = "run-parent"
 ENGINE = "run-engine"
 EARLIER = "run-earlier"
+ATTEMPT = "att-ledger"
 
 
 @dataclass
@@ -34,13 +35,17 @@ class Stream:
 
     events: list[JournalEvent] = field(default_factory=list[JournalEvent])
 
-    def add(self, event_type: str, data: dict[str, JsonValue], *, run_id: str | None, writer: str = "worker") -> JournalEvent:
+    def add(
+        self, event_type: str, data: dict[str, JsonValue], *, run_id: str | None, writer: str = "worker",
+        attempt_id: str = ATTEMPT,
+    ) -> JournalEvent:
         event = JournalEvent(
             org_id=ORG,
             session_id=SESSION,
             stream_id=SESSION,
             seq=len(self.events) + 1,
             run_id=run_id,
+            attempt_id=attempt_id if writer == "worker" else None,
             type=event_type,
             critical=not event_type.startswith("x."),
             ts="2026-10-04T00:00:00Z",

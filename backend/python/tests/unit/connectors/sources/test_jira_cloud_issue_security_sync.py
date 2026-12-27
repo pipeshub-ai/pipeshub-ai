@@ -277,6 +277,7 @@ class TestLevelChangeOnIncrementalSync:
         c._keeps_stored_grants = lambda _record: True
         await c._process_new_records([(record, [], False)], "PROJ", {"new_count": 0, "updated_count": 0})
         c.data_entities_processor.on_record_content_update.assert_awaited_once_with(record, content_changed=False)
+        assert c.kept_unread_access is True, "its grants were kept without being read: an access limit stays"
 
 
 class TestLoadIssueSecurity:

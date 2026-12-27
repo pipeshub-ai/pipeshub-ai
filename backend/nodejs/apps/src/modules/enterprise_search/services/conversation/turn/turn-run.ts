@@ -5,7 +5,7 @@ import { IMessage, StoredId } from '../../../types/conversation.interfaces';
 import type { SourcesGiven } from '../../../../agent-harness/domain/sources-given';
 import { runIdOfRow } from '../privacy/label';
 import { fencedWrite } from './fenced-write';
-import { LeaseHandle } from './run-lease';
+import { LeaseHandle, RunHold } from './run-lease';
 
 /**
  * What a turn's terminal writes need to know. `lease` is absent when nothing is
@@ -13,6 +13,13 @@ import { LeaseHandle } from './run-lease';
  */
 export interface TurnRun {
   readonly lease?: LeaseHandle;
+  /** Without a lease: the turn's reservation of its chat, which ends when another run takes it (`reservedGate`). */
+  readonly hold?: RunHold;
+  /**
+   * Answered while another run has the chat: the turn stores its rows and leaves the chat's status, failure and activity
+   * to that run (`patchTurnSession`).
+   */
+  readonly beside?: true;
   /** The run id the client sent (`sentRunId`): without a lease the request passes it on, so the AI backend runs under it. */
   readonly runId?: string;
   readonly requestedBy?: StoredId;
@@ -22,6 +29,8 @@ export interface TurnRun {
   readonly respondingAgentKey?: string;
   /** A regeneration: the id of the answer row this turn writes its new answer over (same `_id`), for those who watch it. */
   readonly replaces?: string;
+  /** A regeneration: whether it carried out an action so far, which a failure that leaves the old answer must tell of. */
+  readonly ranAction?: () => boolean;
   /** A regeneration that edits its question: the new question, saved with the new answer and shown with it meanwhile. */
   readonly editedQuestion?: string;
   /** The turn's model was given what earlier turns' tools returned (`givesEarlierResults`): every row it writes says so. */
@@ -43,6 +52,10 @@ export const stampTurnRow = (message: IMessage, run?: TurnRun): IMessage => {
   const runId = run.lease?.runId ?? run.runId ?? runIdOfRow(message);
   return {
     ...message,
+    // Only a harness run is given a memory. What an earlier answer took from one counts by `sourcesGiven`.
+    ...(message.sourcesRead && {
+      sourcesRead: { ...message.sourcesRead, memories: false },
+    }),
     ...(run.requestedBy && { requestedBy: String(run.requestedBy) }),
     ...(run.inReplyTo && { inReplyTo: String(run.inReplyTo) }),
     ...(runId !== undefined && { runId }),
@@ -67,12 +80,21 @@ export const sentRunId = (body: unknown): { runId?: string } => {
   return typeof runId === 'string' && runId !== '' ? { runId } : {};
 };
 
-/** Runs a turn write fenced on the lease, or plainly in `tx` when the turn holds none. */
+/** What a turn asked again changes beside its answer, in the unit that writes it: both or neither. */
+export interface TurnRewrite {
+  before(tx: Tx | null): Promise<void>;
+  after(tx: Tx | null): Promise<void>;
+}
+
+/** Runs a turn write fenced on the turn's hold on its chat, or plainly in `tx` when it has none. */
 export const turnWrite = <T>(
   run: TurnRun | undefined,
   tx: Tx | null | undefined,
   fn: (tx: Tx | null) => Promise<T>,
-): Promise<T> => (run?.lease ? fencedWrite(run.lease, fn, tx) : fn(tx ?? null));
+): Promise<T> => {
+  const hold = run?.lease ?? run?.hold;
+  return hold ? fencedWrite(hold, fn, tx) : fn(tx ?? null);
+};
 
 /** One short unit of work: a transaction on PostgreSQL and on a Mongo replica set, plain writes on a standalone server. */
 export const inShortTransaction = <T>(

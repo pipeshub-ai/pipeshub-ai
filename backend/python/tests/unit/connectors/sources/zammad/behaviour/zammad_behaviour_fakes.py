@@ -296,16 +296,16 @@ class FakeRecordsDb:
             self.records[record.external_record_id] = record.model_copy(deep=True)
             self._note_seen(CollectionNames.RECORDS.value, record.external_record_id)
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         for record in self.records.values():
             if record.id in record_ids:
                 self._note_seen(CollectionNames.RECORDS.value, record.external_record_id)
 
-    def note_kept_user_groups(self, connector_id: str, groups: list[Any]) -> None:
+    def note_kept_user_groups(self, connector_id: str, groups: list[Any], *, access_read: bool = False) -> None:
         for group in groups:
             self._note_seen(CollectionNames.GROUPS.value, group.source_user_group_id)
 
-    async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
+    async def note_kept_user_group(self, connector_id: str, external_group_id: str, *, access_read: bool = False) -> None:
         if external_group_id in self.user_groups:
             self._note_seen(CollectionNames.GROUPS.value, external_group_id)
 

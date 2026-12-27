@@ -2,16 +2,16 @@
 (``get_entity_access_context``) and the team connector list. Store-neutral: a caller loads the world and hands over the
 store's answers.
 
-* entity search: every app it returns is one the oracle's gate admits (R4), a limited app (``accessLimit`` set) is returned
-  exactly when the gate admits it, and every record group it returns belongs to one of the apps it returns;
-* team list: a limited team connector is listed exactly when it is of the request's org and its limit admits the viewer
-  (``oracle._limit_admits``, membership read from the edge to the app's own org) and the viewer's own node is in that org
-  (``oracle.user_in_org``); one of another org is never listed;
+* entity search: every app it returns is one the oracle's gate admits (R4), an app limited to the org (``accessLimit`` ORG),
+  or to its creator with an edge to it that this search reads (``_exact``), is returned exactly when the gate admits it, and every record group it returns belongs to one of the apps it returns;
+* team list: a limited team connector is listed only when the oracle's gate admits the viewer to it, and one limited to the
+  org, or to its creator with an edge this list reads, exactly then; one of another org is never listed;
 * connectors page lists (``list_findings``): with the limit applied, a member is listed every unlimited app of the org and a limited
-  one exactly when its limit admits them; with it not applied (an admin), every app of the org.
+  one exactly when its limit names them (``oracle._limit_admits``: a creator with no link to it still manages it); with it not applied (an admin), every app of the org.
 
-The entity path reads fewer edges than the gate (no group or role edge to an app), so an unlimited app the gate admits may be
-missing from it: that is not a finding. A limited app is gated by its limit alone, so there it must be exact.
+The entity path and the team list read fewer edges than the gate (no group or role edge to an app), so an app the gate admits
+through one may be missing from them: that is not a finding. An app limited to the org is gated by its limit alone, and both
+read a user-app edge of the creator's own or of a team they are in, so there they must be exact.
 """
 
 from __future__ import annotations
@@ -40,10 +40,21 @@ def _limited_anywhere(store: oracle.Store) -> set[str]:
     return {n["id"] for n in store.nodes if n["kind"] == "App" and n["props"].get("accessLimit") is not None}
 
 
+def _exact(store: oracle.Store, user: str, *, accounts: bool) -> set[str]:
+    """The limited apps a reader must list for ``user`` when the gate admits them: limited to the org, or to its creator with a
+    user-app edge to it, their own or of a team they are in. ``accounts``: the reader also reads the connector of a source
+    account they authenticated as (entity search does, the team list does not)."""
+    teams = {p for p in oracle.principals(store, user) if store.kind(p) == "Teams"}
+    direct = {e["to"] for p in (user, *teams) for e in store.out[("USER_APP_RELATION", p)]}
+    if accounts:
+        direct |= {str(e["props"].get("connectorId")) for e in oracle._links(store, user)}
+    return {n["id"] for n in store.nodes if n["kind"] == "App" and (
+        n["props"].get("accessLimit") == "ORG" or (n["props"].get("accessLimit") == "CREATOR" and n["id"] in direct))}
+
+
 async def reach_findings(world: World, graph: Graph, ns: Namespace, entity: EntityFn, team: TeamFn | None = None) -> list[str]:
     """Every disagreement for every user of the world, as one line each (``leak`` or ``gap`` first)."""
     store = oracle.Store(graph)
-    limited = _limited(store, ns.org)
     found: list[str] = []
     for viewer in world.users():
         user = ns.id(viewer)
@@ -51,15 +62,14 @@ async def reach_findings(world: World, graph: Graph, ns: Namespace, entity: Enti
         ctx = await entity(user)
         apps = {a["id"] for a in (ctx or {}).get("apps", [])}
         found += [f"leak entity {viewer}: app {ns.local(a)}" for a in sorted(apps - gated)]
-        found += [f"gap entity {viewer}: limited app {ns.local(a)}" for a in sorted((limited & gated) - apps)]
+        found += [f"gap entity {viewer}: limited app {ns.local(a)}" for a in sorted((_exact(store, user, accounts=True) & gated) - apps)]
         groups = {n["id"]: n["props"].get("connectorId") for n in store.nodes if n["kind"] == "RecordGroup"}
         found += [f"leak entity {viewer}: group {ns.local(g)} of app {ns.local(str(groups.get(g)))}"
                   for g in sorted((ctx or {}).get("record_group_ids", [])) if groups.get(g) not in apps]
         if team is not None:
             listed = set(await team(user)) & _limited_anywhere(store)
-            admits = {a for a in limited if oracle._limit_admits(store, user, a)} if oracle.user_in_org(store, user, ns.org) else set()
-            found += [f"leak team {viewer}: limited app {ns.local(a)}" for a in sorted(listed - admits)]
-            found += [f"gap team {viewer}: limited app {ns.local(a)}" for a in sorted(admits - listed)]
+            found += [f"leak team {viewer}: limited app {ns.local(a)}" for a in sorted(listed - gated)]
+            found += [f"gap team {viewer}: limited app {ns.local(a)}" for a in sorted((_exact(store, user, accounts=False) & gated) - listed)]
     return found
 
 

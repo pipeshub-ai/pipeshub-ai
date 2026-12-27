@@ -322,6 +322,8 @@ class WorkspaceArtifactPublisher:
                 run_id=binding.run_id, task_id=binding.run_id, workspace_id=None, workspace_revision=None,
                 command=None, input_paths=(), input_artifacts=(ArtifactVersionRef(artifact_id, base),),
                 source_records=sources,
+                # The version put back is judged by its own sources, which its input names, not by the drafts'.
+                named_records=frozenset(),
             ),
         )
         restored_card = _card(restored, "final")
@@ -361,6 +363,7 @@ def _provenance(
         input_paths=derivation.input_paths,
         input_artifacts=derivation.input_artifacts,
         source_records=sources,
+        named_records=derivation.named_records,
     )
 
 
