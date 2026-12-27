@@ -883,7 +883,7 @@ async def _count_walk(
     pushed = Pushdown(walk=PushedWalk(
         ids=list(spec.root_ids), link_relations=list(spec.link_relations), depth=spec.depth,
         record_types=sorted(spec.record_types), link_direction=spec.link_direction,
-        root_children=spec.root_children, max_nodes=spec.max_nodes,
+        root_children=spec.root_children, max_nodes=spec.max_nodes, containment=list(spec.relations),
     ))
     try:
         found = await graph_provider.get_record_query_candidates(

@@ -74,7 +74,8 @@ def tracker() -> WorkGraph:
     g.add(Node("T3", "Sub-task three", item_type="SUBTASK", state="open"), "S3")
     g.add(Node("H", "Hidden story", item_type="STORY", state="open"), "E", readable=False)
     g.add(Node("HT", "Below the hidden story", item_type="SUBTASK", state="open"), "H")
-    g.add(Node("F", "attachment.pdf", record_type="FILE", state=None), "E")
+    g.add(Node("F", "attachment.pdf", record_type="FILE", state=None))
+    g.attachments.append(("E", "F"))
     g.add(Node("P", "Design page", record_type="CONFLUENCE_PAGE", state=None, connector_id="tracker"))
     g.links.append(("E", "P", "LINKED_TO"))
     return g
@@ -1015,7 +1016,8 @@ async def test_attached_to_a_ticket_counts_its_files_and_not_its_sub_items() -> 
 
 async def test_attached_to_leaves_out_a_file_the_asker_cannot_open() -> None:
     g = tracker()
-    g.add(Node("HF", "secret.pdf", record_type="FILE", state=None), "E", readable=False)
+    g.add(Node("HF", "secret.pdf", record_type="FILE", state=None), readable=False)
+    g.attachments.append(("E", "HF"))
     q, result = await ask(g, [{"attached_to": {"ids": ["E"]}}])
     assert (result.total, ids(result)) == (1, {"F"})
     assert "secret" not in render(q, result)
@@ -1038,6 +1040,33 @@ async def test_attached_to_and_parent_in_on_the_same_ticket_agree_on_its_file() 
 async def test_attached_to_a_record_that_carries_no_attachments_is_refused_with_a_pointer_to_inside() -> None:
     with pytest.raises(QueryNotRunnable, match="use inside"):
         await ask(tracker(), [{"attached_to": {"ids": ["F"]}}])
+
+
+async def test_attached_to_leaves_out_a_folder_synced_under_the_record() -> None:
+    # A folder under a page is a FILE record joined as the page's child, not its attachment.
+    g = tracker()
+    g.add(Node("PF", "Folder under the epic", record_type="FILE", state=None), "E")
+    q, result = await ask(g, [{"attached_to": {"ids": ["E"]}}])
+    assert (result.total, ids(result)) == (1, {"F"})
+    assert "Folder under" not in render(q, result)
+
+
+async def test_attached_to_pushes_the_attachment_relation_alone_and_other_walks_both() -> None:
+    seen: list[list[str]] = []
+    g = tracker()
+    real = g.get_record_query_candidates
+
+    async def spy(org_id: str, **kw: Any) -> Any:  # noqa: ANN401
+        if "walk" in kw["pushdown"]:
+            seen.append(list(kw["pushdown"]["walk"]["containment"]))
+        return await real(org_id, **kw)
+
+    g.get_record_query_candidates = spy  # type: ignore[method-assign]
+    await ask(g, [{"attached_to": {"ids": ["E"]}}])
+    attached, seen[:] = list(seen), []
+    await ask(g, [{"inside": {"id": "E", "depth": 1}}])
+    assert set(map(tuple, attached)) == {("ATTACHMENT",)}
+    assert seen and all(set(c) == {"PARENT_CHILD", "ATTACHMENT"} for c in seen)
 
 
 async def test_attached_to_with_inside_is_one_walk_too_many() -> None:

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.config.constants.arangodb import RecordRelations
 from app.models.entities import ATTACHMENT_CARRIER_TYPES, RecordType
 from app.modules.retrieval.record_query import policy
 from app.modules.retrieval.record_query.extensions import (
@@ -37,6 +38,8 @@ class AttachmentNote:
 _CARRIERS = frozenset(t.value for t in ATTACHMENT_CARRIER_TYPES)
 # What an attachment is: the sync stores every attached file as a file record.
 _ATTACHED_TYPES = frozenset({RecordType.FILE.value})
+# A folder synced under a page is the page's child (``PARENT_CHILD``), so only the attachment edge names a file it carries.
+_ATTACHED_BY = (RecordRelations.ATTACHMENT.value,)
 
 
 class AttachedTo:
@@ -61,7 +64,7 @@ class AttachedTo:
         keys = tuple(str(r["_key"]) for r in roots)
         logger.debug("record query id=%s attached_to: roots=%d", ctx.query_id, len(keys))
         note = AttachmentNote(tuple(str(r.get("recordName") or r["_key"]) for r in roots))
-        return Resolution(walk=Walk(keys, _ATTACHED_TYPES, 1), note=note)
+        return Resolution(walk=Walk(keys, _ATTACHED_TYPES, 1, relations=_ATTACHED_BY), note=note)
 
     def record_ids(self, value: AttachedToValue) -> list[str]:
         return list(dict.fromkeys(value.ids))

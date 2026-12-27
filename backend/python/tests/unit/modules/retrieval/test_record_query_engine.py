@@ -837,6 +837,19 @@ async def test_a_zero_over_an_id_that_names_no_one_says_so(readable: set[str]) -
     assert result.notes == [policy.PERSON_NOT_MEMBER_ZERO.format(person_id="gone-1")]
 
 
+async def test_the_note_over_an_outsider_speaks_of_the_query_not_of_every_record(readable: set[str]) -> None:
+    # A readable record names the outsider, but the other condition leaves nothing: the note must not say that no
+    # record names them.
+    rows = [_row(1, assignee="ext-1")]
+    readable.update(r["_key"] for r in rows)
+    nodes = [*RAVI_NODES, {"id": "ext-1", "name": "Outside", "email": "", "orgId": "org", "collection": "people"}]
+    result = await run_record_query(FakeProvider(rows, nodes=nodes), CONTEXT, q(where=[
+        {"person": {"role": "assignee", "ids": ["ext-1"]}}, {"field": "priority", "in": ["LOW"]}]))
+    assert result.total == 0
+    assert result.notes == [policy.PERSON_NOT_MEMBER_ZERO.format(person_id="ext-1")]
+    assert "this query matched nothing" in result.notes[0] and "No record you can open names" not in result.notes[0]
+
+
 async def test_an_outsider_id_and_an_id_that_names_no_one_read_the_same(readable: set[str]) -> None:
     # A person only records name and an id the org never held give the same line, so the answer tells no one which
     # ids exist.

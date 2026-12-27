@@ -932,10 +932,13 @@ files attached to those records: a ticket's, page's, mail's or message's
 attachments. The sync stores a file under a record of
 `ATTACHMENT_CARRIER_TYPES` (`models/entities.py`) as its attachment and a
 file under anything else (a folder) as its child, and both the processor and
-this condition read that one list. It is a walk one level down that enters
-file records only, so a ticket's sub-tasks and comments are never counted,
-and `inside` on a work record (which enters work records only) never lists
-the files that `attached_to` does.
+this condition read that one list. It is a walk one level down over the
+`ATTACHMENT` relation alone (`Walk.relations`, pushed to the store as the
+walk's `containment`) that enters file records only. So a ticket's sub-tasks
+and comments are never counted, nor is a folder synced under a page: that
+folder is a file record too, but it is the page's child, not its attachment.
+`inside` on a work record (which enters work records only) never lists the
+files that `attached_to` does.
 
 - Roots go through the access check first: a root the asker cannot open
   names nothing, and a file they cannot open is not counted.
