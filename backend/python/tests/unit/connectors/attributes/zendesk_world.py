@@ -46,7 +46,8 @@ TICKET_FIELDS: list[dict[str, Any]] = [
 
 ATTRIBUTE_IDS = frozenset({"360001", "360002", "360003", "360004", "360005", "360006", "360007", "360008", "360012",
                            "360013"})
-RESTRICTED_IDS = frozenset({"360002", "360005", "360006"})
+#: 360012 is deactivated: Zendesk shows it on no form, so its portal flag no longer opens it to end users.
+RESTRICTED_IDS = frozenset({"360002", "360005", "360006", "360012"})
 #: audience -> field ids Zendesk does not show it.
 HIDDEN = {STAFF: frozenset(), END_USER: RESTRICTED_IDS}
 

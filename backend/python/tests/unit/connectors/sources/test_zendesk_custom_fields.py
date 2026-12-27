@@ -117,6 +117,15 @@ class TestCatalogMap:
         assert defs["360012"].status is DefinitionStatus.DEPRECATED
         assert all(d.status is DefinitionStatus.ACTIVE for fid, d in defs.items() if fid != "360012")
 
+    @pytest.mark.parametrize("portal", [True, False, None])
+    def test_a_deactivated_field_is_restricted_to_staff_whatever_its_portal_flag_says(self, portal: object) -> None:
+        # "Deactivated ticket fields no longer appear in ticket forms, including those on Closed and Archived tickets."
+        # https://support.zendesk.com/hc/en-us/articles/4408828883738-Editing-and-managing-your-ticket-fields
+        raw = {"id": 9, "type": "tagger", "title": "Old tier", "active": False,
+               **({} if portal is None else {"visible_in_portal": portal})}
+        assert _defs([raw])["9"].visibility is Visibility.RESTRICTED
+        assert _defs([{**raw, "active": True, "visible_in_portal": True}])["9"].visibility is Visibility.RECORD
+
     def test_values_come_from_the_export_page_keyed_by_field_id(self) -> None:
         kit = custom_fields.attribute_kit_for(CONN, "ZENDESK")
         found = kit.definitions(zendesk_world.TICKET_FIELDS)
@@ -398,7 +407,8 @@ async def test_an_end_user_sees_nothing_of_a_field_zendesk_shows_to_staff_alone(
     twin = zendesk_world.twin(world, zendesk_world.RESTRICTED_IDS)
     base = await _answers(world, readable)
     assert base == await _answers(twin, readable)
-    for word in ("eu_legal", "us_legal", "1500.50", "ARR", "VIP", "360002", "360005", "360006", "twin"):
+    for word in ("eu_legal", "us_legal", "1500.50", "ARR", "VIP", "gold", "Old tier", "360002", "360005", "360006",
+                 "360012", "twin"):
         assert word not in base
     # One error text whatever the key: a restricted key reads as a key that does not exist.
     assert len(set(json.loads(base)["errors"])) == 1

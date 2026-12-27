@@ -29,8 +29,13 @@ CC, a member of the sharing organization). Zendesk shows a field to end users on
 Any other field, including one that does not say, is shown to staff alone, so it is RESTRICTED: its values are kept but
 never indexed or shown until a grant for the staff audience exists.
 
-A field Zendesk deactivates (``active`` false) keeps its key, marked deprecated; one it no longer lists at all stays in
-the catalog as deprecated too (``deprecates_removed``).
+A field Zendesk deactivates (``active`` false) keeps its key, marked deprecated, and is shown to staff alone whatever
+``visible_in_portal`` says: Zendesk hides a deactivated field from every ticket form, including those of closed and
+archived tickets, while its data stays in the ticket audits. Restricting the definition is chosen over not reading its
+values because visibility belongs to the definition: values stored before the field was deactivated stay hidden with
+it, which skipping new reads would not do, and a reactivated field answers again without a full resync. One Zendesk no
+longer lists at all stays in the catalog as deprecated too (``deprecates_removed``).
+https://support.zendesk.com/hc/en-us/articles/4408828883738-Editing-and-managing-your-ticket-fields
 """
 
 from __future__ import annotations
@@ -105,14 +110,16 @@ class ZendeskAttributeSource(AttributeSource):
         if kind is None or not field_id or not label:
             return None
         attr_type, cardinality = kind
+        deactivated = raw.get("active") is False
         aliases = tuple(dict.fromkeys(a for a in (_alias(raw.get("title_in_portal"), label),
                                                   _alias(raw.get("raw_title"), label)) if a))
         return FieldSpec(
             field_id=field_id, label=label, type=attr_type, cardinality=cardinality, aliases=aliases,
             # Only an explicit true proves end users see the field; anything else leaves it to staff.
-            audiences=self.record_audiences if raw.get("visible_in_portal") is True else frozenset({STAFF}),
+            audiences=(self.record_audiences if raw.get("visible_in_portal") is True and not deactivated
+                       else frozenset({STAFF})),
             enum_values=_options(raw) if attr_type is AttributeType.ENUM else (),
-            deprecated=raw.get("active") is False,
+            deprecated=deactivated,
         )
 
     def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
