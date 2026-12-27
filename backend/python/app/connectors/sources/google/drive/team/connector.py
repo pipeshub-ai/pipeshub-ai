@@ -590,8 +590,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # (item id, None for a member of its drive, else the reader): the item's list read as a Manager, this run.
         self._manager_reads: dict[tuple[str, str | None], tuple | None] = {}
         # Per run and item: its drive, its folder as last seen in this run, and whether what is stored needs someone to
-        # confirm it: the drive's people were asked for the folder, and Google did not refuse them all for good.
-        self._manager_parents: dict[str, tuple[str, list[str] | None, bool]] = {}
+        # confirm it: the drive's people were asked for the folder, and Google did not refuse them all for good. Last, the
+        # reader who was shown that folder, or None when it was asked for.
+        self._manager_parents: dict[str, tuple[str, list[str] | None, bool, str | None]] = {}
         self._manager_read_locks: dict[tuple[str, str | None], asyncio.Lock] = {}
         # Per run: those Google refuses every read for good, so nobody asks them for a folder again.
         self._not_asked_for_folders: set[str] = set()
@@ -604,6 +605,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._empty_list_runs: dict[str, int] | None = None
         self._empty_list_counted: set[str] = set()
         self._empty_list_lock = asyncio.Lock()
+        self._places_owed_lock = asyncio.Lock()
         self._empty_list_readers: dict[str, set[str]] = {}
         # Drives with a member group the directory will not list: who else can open their files is unknown.
         self._drive_members_unread: set[str] = set()
@@ -1085,6 +1087,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         await self._clear_cut_out_grants_below_limited_folders()
         await self._check_stored_root_items_once()
         await self._recheck_unvisited_undecided_removals()
+        await self._place_owed_items()
         try:
             await self._recheck_parked_holders()
         except Exception as e:
@@ -4579,7 +4582,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             )
 
             told_its_folder = bool(metadata.get("parents"))
-            if parents := await self._parents_as_drive_manager(metadata):
+            if parents := await self._parents_as_drive_manager(metadata, user_email, existing_record):
                 metadata = {**metadata, "parents": parents}
 
             # Detect changes

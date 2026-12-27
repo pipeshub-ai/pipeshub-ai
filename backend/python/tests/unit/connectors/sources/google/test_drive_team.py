@@ -2508,37 +2508,172 @@ class TestForeignSharedDrive:
             looked_at = connector.data_entities_processor.inheritance_when_unreadable.await_args_list[0]
             assert looked_at.kwargs == {"raise_on_error": True, "written_back": False}
 
-    async def test_the_folder_an_item_was_last_seen_in_counts_for_a_reader_who_is_told_none(self, connector) -> None:
+    def _hidden_from_one(self, connector, shown: dict[str, list[str] | Exception]) -> tuple[dict, dict[str, AsyncMock]]:
+        """An item whose folder is hidden from the reader, and the folder each other person is shown when asked now."""
         self._store(connector)
+        connector.synced_users = [self._user(email) for email in shown]
+        connector._drive_sharing_readers = AsyncMock(return_value=set())
         connector._who_is_shown_folders = AsyncMock(return_value=["amy@example.com"])
-        hidden = {"id": "file-1", "driveId": "own-drive"}
+        reads = {}
+        for email, folder in shown.items():
+            reads[email] = AsyncMock(side_effect=folder) if isinstance(folder, Exception) else AsyncMock(
+                return_value={"driveId": "own-drive", "parents": folder})
+        connector._manager_sources = {email: MagicMock(files_get=read) for email, read in reads.items()}
+        return {"id": "file-1", "driveId": "own-drive"}, reads
 
-        async def shown(folder: str) -> None:
-            await connector._parents_as_drive_manager({**hidden, "parents": [folder]})
-
-        async def ask(*_: object) -> list[str]:
-            await shown("folder-G")  # to another reader, before the answer is in
-            return ["folder-F"]
-
-        connector._ask_for_parents = AsyncMock(side_effect=ask)
-        assert await connector._parents_as_drive_manager(hidden) == ["folder-G"]
-        connector._ask_for_parents = AsyncMock(return_value=_NoFolder.NOT_SHOWN)  # nobody asked is shown one: the last one shown counts
-        assert await connector._parents_as_drive_manager(hidden) == ["folder-G"]
-        await shown("folder-H")
-        assert await connector._parents_as_drive_manager(hidden) == ["folder-H"]
-        connector._ask_for_parents.assert_awaited_once()
-        await connector._parents_as_drive_manager({"id": "file-1", "parents": ["my-folder"]})
-        assert await connector._parents_as_drive_manager(hidden) is None, "it left the drive in between"
-
-    async def test_those_asked_for_a_folder_count_before_what_was_shown_earlier(self, connector) -> None:
-        self._store(connector)
-        connector._who_is_shown_folders = AsyncMock(return_value=["amy@example.com"])
-        connector._ask_for_parents = AsyncMock(return_value=["folder-G"])
-        hidden = {"id": "file-1", "driveId": "own-drive"}
-        await connector._parents_as_drive_manager({**hidden, "parents": ["folder-F"]})
+    @pytest.mark.parametrize(("amy", "bob", "folder", "bob_asked"), [
+        ([], ["folder-F"], ["folder-F"], 1), ([], ["folder-G"], ["folder-G"], 1), ([], [], None, 1),
+        (["folder-G"], [], ["folder-G"], 0), ([], _drive_403("domainPolicy"), None, 1),
+        ([], _drive_403("userRateLimitExceeded"), "raises", 1),
+        (_drive_403("userRateLimitExceeded"), ["folder-F"], ["folder-F"], 1),
+        (_drive_403("userRateLimitExceeded"), [], "raises", 1),
+    ], ids=["still there", "moved in their sight", "hidden from them now", "a member is shown it", "refused for good",
+            "cannot be asked now", "a member cannot be asked", "a member cannot be asked, hidden from them now"])
+    async def test_the_reader_who_was_shown_an_items_folder_is_asked_again_for_the_next_who_is_not(
+        self, connector, amy, bob, folder, bob_asked,
+    ) -> None:
+        """What they were shown earlier in the run says where the item was. Carol is no member of the drive."""
+        hidden, reads = self._hidden_from_one(connector, {"amy@example.com": amy, "bob@example.com": bob})
+        connector._reads_as_drive_member = AsyncMock(return_value=False)
+        await connector._parents_as_drive_manager({**hidden, "parents": ["folder-F"]}, "Bob@example.com")
+        if folder == "raises":
+            with pytest.raises(HttpError):
+                await connector._parents_as_drive_manager(hidden, "carol@example.com")
+            return
         for _ in range(2):
-            assert await connector._parents_as_drive_manager(hidden) == ["folder-G"]
-        connector._ask_for_parents.assert_awaited_once()
+            assert await connector._parents_as_drive_manager(hidden, "carol@example.com") == folder
+        assert reads["bob@example.com"].await_count == bob_asked
+        reads["amy@example.com"].assert_awaited_once()
+
+    @pytest.mark.parametrize(("member", "limited", "folder"), [
+        (True, False, None), (True, True, ["folder-F"]), (False, False, ["folder-F"]),
+    ], ids=["a member, open as stored", "a member, limited", "no member"])
+    async def test_a_folder_one_reader_is_shown_and_a_member_is_not_counts_once_it_is_stored_as_limited(
+        self, connector, member, limited, folder,
+    ) -> None:
+        hidden, _ = self._hidden_from_one(connector, {"amy@example.com": [], "bob@example.com": ["folder-F"]})
+        state = connector.drive_delta_sync_point
+        connector._reads_as_drive_member = AsyncMock(return_value=member)
+        connector._limited_from = AsyncMock(return_value=MagicMock() if limited else None)
+        failed = connector._track_failed_items()
+        await connector._parents_as_drive_manager({**hidden, "parents": ["folder-F"]}, "bob@example.com")
+        assert await connector._parents_as_drive_manager(hidden, "carol@example.com") == folder
+        connector._limited_from.assert_awaited_with("folder-F") if member else None
+        owed = json.loads((await state.read_sync_point("drive_places_owed") or {}).get("items", "{}"))
+        assert (owed, failed) == (({}, set()) if folder else ({"file-1": ["own-drive", "bob@example.com"]}, {"file-1"}))
+
+    @pytest.mark.parametrize(("member", "limited", "stored", "falls"), [
+        (True, False, True, True), (False, False, True, False), (True, True, True, False), (True, False, False, False),
+    ], ids=["a member, an open folder", "no member", "a limited folder", "not stored yet"])
+    async def test_a_member_told_no_folder_takes_an_item_out_of_an_open_one_though_another_cannot_be_asked(
+        self, connector, member, limited, stored, falls,
+    ) -> None:
+        """Until somebody answers, the item is read again by id, and as the people of that folder."""
+        hidden, _ = self._hidden_from_one(connector, {"amy@example.com": _drive_403("userRateLimitExceeded")})
+        connector._reads_as_drive_member = AsyncMock(return_value=member)
+        connector._limited_from = AsyncMock(return_value=MagicMock() if limited else None)
+        connector._people_of_folders_above = AsyncMock(return_value=["bob@example.com"])
+        failed = connector._track_failed_items()
+
+        async def asks() -> list[str] | None:
+            return await connector._parents_as_drive_manager(
+                hidden, "carol@example.com", MagicMock(parent_external_record_id="folder-F") if stored else None)
+
+        if falls:
+            assert await asks() is None and connector._manager_parents["file-1"] == ("own-drive", None, True, None)
+            assert failed == {"file-1"} and not connector._sync_ledger.item_failures
+        else:
+            with pytest.raises(HttpError):
+                await asks()
+            assert not failed
+
+    @pytest.mark.parametrize(("member", "shown", "limited", "filed", "placed", "left"), [
+        (None, ["folder-F"], True, False, "bob@example.com", False),
+        (None, ["folder-F"], False, False, None, True),
+        (None, [], True, False, None, False),
+        (None, ["folder-F"], True, True, None, False),
+        (None, _drive_403("userRateLimitExceeded"), True, False, None, True),
+        (None, _drive_403("domainPolicy"), True, False, None, True),
+        (["folder-F"], [], False, False, "amy@example.com", False),
+        ([], ["folder-F"], False, False, None, True),
+        (_drive_403("userRateLimitExceeded"), ["folder-F"], True, False, "bob@example.com", False),
+        (_drive_403("userRateLimitExceeded"), [], True, False, None, True),
+    ], ids=[
+        "limited now", "open still", "not shown it", "filed meanwhile", "cannot be asked now", "refused",
+        "a member is shown an open one", "a member is not, open still", "a member cannot be asked, limited now",
+        "a member cannot be asked, the other is not shown it",
+    ])
+    async def test_an_owed_item_is_filed_as_a_member_who_is_shown_it_or_as_another_once_its_folder_is_stored_as_limited(
+        self, connector, member, shown, limited, filed, placed, left,
+    ) -> None:
+        self._hidden_from_one(connector, {"bob@example.com": shown, **({} if member is None else {"amy@example.com": member})})
+        connector._who_is_shown_folders = AsyncMock(return_value=[] if member is None else ["amy@example.com"])
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(
+            return_value=MagicMock(external_record_group_id="own-drive"))
+        connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(return_value=filed)
+        connector._limited_from = AsyncMock(return_value=MagicMock() if limited else None)
+        connector._place_as_manager = AsyncMock(return_value=True)
+        await connector._owe_place("file-1", "own-drive", ["bob@example.com"])
+        await connector._place_owed_items()
+        assert [c.args[2] for c in connector._place_as_manager.await_args_list] == ([placed] if placed else [])
+        owed = json.loads((await connector.drive_delta_sync_point.read_sync_point("drive_places_owed"))["items"])
+        assert owed == ({"file-1": ["own-drive", "bob@example.com"]} if left else {})
+
+    async def test_a_folder_shown_after_the_others_were_asked_is_asked_for_again_unless_it_is_the_same(self, connector) -> None:
+        hidden, reads = self._hidden_from_one(connector, {"amy@example.com": ["folder-F"], "bob@example.com": ["folder-G"]})
+        assert await connector._parents_as_drive_manager(hidden, "carol@example.com") == ["folder-F"]
+        await connector._parents_as_drive_manager({**hidden, "parents": ["folder-F"]}, "bob@example.com")
+        assert await connector._parents_as_drive_manager(hidden, "carol@example.com") == ["folder-F"]
+        reads["amy@example.com"].assert_awaited_once()
+        reads["amy@example.com"].return_value = {"driveId": "own-drive", "parents": ["folder-G"]}
+        await connector._parents_as_drive_manager({**hidden, "parents": ["folder-H"]}, "bob@example.com")
+        assert await connector._parents_as_drive_manager(hidden, "carol@example.com") == ["folder-G"]
+        assert reads["amy@example.com"].await_count == 2
+        reads["bob@example.com"].assert_not_awaited()
+
+    async def test_a_reader_shown_the_folder_while_another_is_asked_counts(self, connector) -> None:
+        hidden, reads = self._hidden_from_one(connector, {"amy@example.com": ["folder-F"], "bob@example.com": ["folder-G"]})
+
+        async def ask(**_: object) -> dict:
+            await connector._parents_as_drive_manager({**hidden, "parents": ["folder-G"]}, "bob@example.com")
+            return {"driveId": "own-drive", "parents": ["folder-F"]}
+
+        reads["amy@example.com"].side_effect = ask
+        for _ in range(2):
+            assert await connector._parents_as_drive_manager(hidden, "carol@example.com") == ["folder-G"]
+        await connector._parents_as_drive_manager({"id": "file-1", "parents": ["my-folder"]}, "amy@example.com")
+        reads["amy@example.com"].side_effect = None
+        reads["amy@example.com"].return_value = {"driveId": "own-drive"}
+        assert await connector._parents_as_drive_manager(hidden, "carol@example.com") is None, "it left the drive in between"
+
+    @pytest.mark.parametrize("limited", [False, True], ids=["an open folder", "a limited folder"])
+    @pytest.mark.parametrize(("answer", "holds"), [
+        (["folder-F"], True), (["folder-G"], False), (_NoFolder.NOT_SHOWN, False), (_NoFolder.REFUSED, True),
+        (_NoFolder.NOBODY, None),
+    ], ids=["shown it there", "shown it elsewhere", "not shown it", "refused too", "nobody"])
+    async def test_where_the_drives_members_are_refused_the_people_of_the_stored_folder_tell_whether_it_holds(
+        self, connector, limited, answer, holds,
+    ) -> None:
+        """The reader is no member. With nobody to ask, a file below a limited folder is filed nowhere."""
+        self._store(connector)
+        folder = MagicMock(id="rec-F", parent_external_record_id="folder-E", is_placeholder=False)
+        above = MagicMock(id="rec-E", parent_external_record_id=None, is_placeholder=False)
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda *_, external_record_id, **__: {"folder-F": folder, "folder-E": above}[external_record_id])
+        connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(
+            side_effect=lambda _c, record_id, **_: not (limited and record_id == "rec-F"))
+        connector._people_of_folder = AsyncMock(side_effect=lambda f: {"rec-F": ["bob@x.com"], "rec-E": ["bob@x.com", "eve@x.com"]}[f.id])
+        connector._reads_as_drive_member = AsyncMock(return_value=False)
+        connector._manager_parents = {"file-1": ("own-drive", None, False, None)}
+        connector._ask_for_parents = AsyncMock(return_value=answer)
+        stored = MagicMock(id="rec-1", external_record_group_id="own-drive", parent_external_record_id="folder-F",
+                           is_placeholder=False, is_deleted=False)
+
+        unknown = await connector._folder_is_unknown({"id": "file-1", "driveId": "own-drive"}, stored, "carol@x.com")
+
+        assert unknown is not (not limited if holds is None else holds)
+        connector._ask_for_parents.assert_awaited_once_with(
+            "file-1", "own-drive", ["bob@x.com"] if limited else ["bob@x.com", "eve@x.com"])
 
     async def test_an_own_drives_item_read_by_one_who_is_no_member_stays_where_a_member_is_shown_it(self, connector) -> None:
         item = MagicMock(id="rec-1", external_record_group_id="own-drive", record_name="test.txt", is_placeholder=False,
@@ -2565,36 +2700,66 @@ class TestForeignSharedDrive:
         connector._drive_member_email_list = AsyncMock(return_value=members)
         connector._drive_members_unread = {"own-drive"} if unread else set()
         connector._is_drive_member = type(connector)._is_drive_member.__get__(connector)
-        connector._manager_parents = {"file-1": ("own-drive", ["folder-F"], False)}
+        connector._manager_parents = {"file-1": ("own-drive", ["folder-F"], False, "amy@example.com")}
         connector._who_is_shown_folders = AsyncMock(return_value=[])
+        connector.synced_users = [self._user("amy@example.com")]
+        connector._manager_sources = {"amy@example.com": MagicMock(files_get=AsyncMock(
+            return_value={"driveId": "own-drive", "parents": ["folder-F"]}))}
         return metadata
 
     @pytest.mark.parametrize("stored", ["nothing", "a stand-in"])
     @pytest.mark.parametrize("member", [True, False], ids=["a listed member", "a member group is not listed"])
-    async def test_a_new_item_shown_to_another_reader_is_stored_there_with_this_readers_own_grant(
+    async def test_a_new_item_shown_to_another_reader_is_stored_there_unless_a_member_is_not_told_an_open_folder(
         self, connector, stored, member,
     ) -> None:
+        """A member is told every folder but those behind a limited one. Told none, and with the folder stored as open,
+        nothing is inherited from it, as before; the item is read again as the one who was shown it."""
         metadata = self._shown_to_another(
             connector, stored, members=["viewer@example.com"] if member else [], unread=not member)
+        connector._owe_place = AsyncMock()
 
         result = await connector._process_drive_item(
             metadata=metadata, user_id="u1", user_email="viewer@example.com", drive_id="own-drive", is_shared_drive=True
         )
 
-        assert (result.record.parent_external_record_id, result.record.inherit_permissions) == ("folder-F", True)
+        assert (result.record.parent_external_record_id, result.record.inherit_permissions) == (
+            (None, False) if member else ("folder-F", True))
+        assert connector._owe_place.await_args_list == (
+            [call("file-1", "own-drive", ["amy@example.com"])] if member else [])
         assert [p.email for p in result.new_permissions] == ["viewer@example.com"]
         connector.data_entities_processor.delete_permission_from_record.assert_not_awaited()
 
-    async def test_a_member_not_told_the_folder_of_a_file_in_an_open_one_keeps_their_own_grant(self, connector) -> None:
+    async def test_a_stored_item_leaves_an_open_folder_a_member_is_not_told_and_they_keep_their_own_grant(self, connector) -> None:
+        """As before, though another reader is shown it there: it is read again as them."""
         metadata = self._shown_to_another(connector, "the file", members=["viewer@example.com"])
         connector._limited_folder_above = AsyncMock(return_value=None)
+        connector._owe_place = AsyncMock()
 
         result = await connector._process_drive_item(
             metadata=metadata, user_id="u1", user_email="viewer@example.com", drive_id="own-drive", is_shared_drive=True
         )
 
-        assert (result.record.parent_external_record_id, result.record.inherit_permissions) == ("folder-F", True)
+        assert (result.record.parent_external_record_id, result.record.inherit_permissions) == (None, False)
+        connector._owe_place.assert_awaited_once_with("file-1", "own-drive", ["amy@example.com"])
         connector.data_entities_processor.delete_permission_from_record.assert_not_awaited()
+
+    @pytest.mark.parametrize("limited", [False, True], ids=["in an open folder", "below a limited one"])
+    async def test_a_members_answer_settles_only_an_open_place_while_a_member_group_is_not_listed(self, connector, limited) -> None:
+        """A limited folder may name only people of that group: nothing is written there until it is listed."""
+        metadata = self._shown_to_another(connector, "the file", members=[], unread=True)
+        connector._manager_parents = {}
+        connector._limited_folder_above = AsyncMock(return_value=MagicMock(id="rec-F") if limited else None)
+        connector._who_is_shown_folders = AsyncMock(return_value=["amy@example.com"])
+        connector._ask_for_parents = AsyncMock(return_value=_NoFolder.NOT_SHOWN)
+
+        result = await connector._process_drive_item(
+            metadata=metadata, user_id="u1", user_email="viewer@example.com", drive_id="own-drive", is_shared_drive=True
+        )
+
+        if limited:
+            assert result is None
+        else:
+            assert (result.record.parent_external_record_id, result.record.inherit_permissions) == (None, False)
 
     async def test_a_stored_file_is_kept_while_a_member_group_is_not_listed(self, connector) -> None:
         metadata = self._shown_to_another(connector, "the file", members=[], unread=True)
@@ -2633,6 +2798,47 @@ class TestForeignSharedDrive:
         connector._drive_sharing_readers = AsyncMock(return_value=people)
         with pytest.raises(Exception):  # noqa: B017 - Google's own error
             await connector._ask_for_parents("file-1", "own-drive", people)
+
+    @pytest.mark.parametrize("order", [("file-F", "file-L"), ("file-L", "file-F")], ids=["open-folder-first", "limited-folder-first"])
+    async def test_files_read_after_everyone_was_refused_for_good_keep_their_place_as_the_first_did(self, connector, order) -> None:
+        """Those refused at the first file are not asked at the second. That is still a refusal, not a drive with nobody
+        to ask, so what a file keeps does not depend on which was read first."""
+        records = {
+            f"file-{f}": MagicMock(id=f"rec-file-{f}", external_record_group_id="own-drive", parent_record_type=RecordType.FILE,
+                                   parent_external_record_id=f"folder-{f}", record_name="test.txt", is_placeholder=False)
+            for f in "FL"
+        } | {
+            f"folder-{f}": MagicMock(id=f"rec-{f}", external_record_group_id="own-drive", parent_external_record_id=None,
+                                     is_placeholder=False)
+            for f in "FL"
+        }
+        metadata = self._own_drive_viewer(connector, records["file-F"], inherits=True)
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda *_, external_record_id, **__: records.get(external_record_id)
+        )
+        connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(
+            side_effect=lambda _c, record_id, **_: record_id != "rec-L"
+        )
+        connector._is_drive_member = AsyncMock(return_value=False)  # the reader is no member
+        people = ["amy@example.com", "ben@example.com"]
+        connector.synced_users = [self._user(email) for email in people]
+        connector._drive_member_email_list = AsyncMock(return_value=people)
+        connector._people_of_folder = AsyncMock(return_value=people)
+        connector._drive_sharing_readers = AsyncMock(return_value=[])
+        connector._manager_sources = {
+            email: MagicMock(files_get=AsyncMock(side_effect=_drive_403("domainPolicy"))) for email in people
+        }
+
+        for file_id in order:
+            result = await connector._process_drive_item(
+                metadata={**metadata, "id": file_id}, user_id="u1", user_email="viewer@example.com", drive_id="own-drive",
+                is_shared_drive=True,
+            )
+            assert (result.record.parent_external_record_id, result.record.inherit_permissions) == (
+                file_id.replace("file", "folder"), True), file_id
+
+        for source in connector._manager_sources.values():
+            source.files_get.assert_awaited_once()
 
     @pytest.mark.parametrize(("shown", "folder"), [(["folder-L"], "folder-L"), (["own-drive"], None)], ids=["moved", "root"])
     async def test_a_hidden_folder_is_asked_of_a_manager_once_and_the_item_is_placed_there(self, connector, shown, folder) -> None:

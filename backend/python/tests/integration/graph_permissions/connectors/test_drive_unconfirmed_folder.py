@@ -328,6 +328,32 @@ async def test_a_file_only_an_outsider_reads_stays_unless_a_member_answers_that_
         assert (await sim.record("c")).parent_external_record_id == "F"
 
 
+@THEN
+@pytest.mark.parametrize("stood", ["at the root", "in an open folder", "in an open folder, stays", "in a limited folder, stays"])
+async def test_a_member_who_answers_settles_an_open_place_though_a_member_group_is_not_listed(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, stood: str, then: str,
+) -> None:
+    """Whether Carol, who reads the file, is in the group is not known. Alice is a member by name and can be asked. A
+    limited folder may name only people of that group, so nothing is settled below it until the group is listed."""
+    await _drive(sim, (ALICE, TEAM))
+    sim.world.add_group(TEAM, [BOB])
+    sim.world.share("F", {"type": "group", "role": "reader", "emailAddress": TEAM, "id": "p-team"})
+    _limit(sim, monkeypatch, *(["F", "G"] if "limited" in stood else ["G"]))
+    sim.world.add_item("c", "c.txt", parent=OWN if stood == "at the root" else "F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim, admin=None)
+    assert await sim.opens(BOB, "c")
+    sim.world.unlistable_groups[TEAM] = 403
+    if stood.endswith("stays"):
+        sim.world.rename("c", "new.txt")
+    else:
+        sim.world.move("c", "G")
+    sim.world.log[-1].affected.intersection_update({CAROL})
+    await run(sim, then)
+    assert await sim.wrong(["c"]) == []
+    await sim.sync()
+    assert await sim.wrong(["c"]) == []
+
+
 async def test_a_file_that_moves_to_another_drive_during_a_sync_does_not_take_its_folder_along(sim: Sim) -> None:
     await _drive(sim, (ALICE, BOB))
     sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
@@ -362,6 +388,201 @@ async def test_a_file_that_moves_below_a_limited_folder_during_a_sync_stays_ther
     assert readers == [(ALICE, ["F"]), (BOB, ["G"]), (CAROL, [])]
     assert await sim.wrong(["c"]) == []
     await _right_from_the_first_run(sim, "sync", ["c"])
+
+
+@THEN
+@pytest.mark.parametrize("reader", ["no member", "a member"])
+@pytest.mark.parametrize("kept", ["stored", "new", "new, its first reads failed"])
+@pytest.mark.parametrize("shown_to", ["of the old folder", "of the new folder"])
+async def test_a_folder_a_reader_was_shown_counts_only_while_they_are_shown_it(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, shown_to: str, kept: str, reader: str, then: str,
+) -> None:
+    """The file moves below G after Bob was shown it in F, or before he is, who has G. Carol, read last, is told no
+    folder, and nobody else is shown one. What Drive reports of the move to the people of F is read in the same run."""
+    await _drive(sim, (ALICE, CAROL) if reader == "a member" else (ALICE,),
+                 folder_shares=(BOB,) if shown_to == "of the old folder" else ())
+    _limit(sim, monkeypatch, "G")
+    if shown_to == "of the new folder":
+        sim.world.share("G", _person(BOB))
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim)
+    file_id, readers = "c" if kept == "stored" else "new", []
+    process, read_access = sim.connector._process_drive_item, sim.connector._read_item_access
+    mover = BOB if shown_to == "of the old folder" else ALICE
+
+    async def then_moves(metadata: dict, user_id: str, user_email: str, *args: object, **kwargs: object) -> object:
+        update = await process(metadata, user_id, user_email, *args, **kwargs)
+        if metadata["id"] == file_id:
+            readers.append((user_email, metadata.get("parents")))
+            if user_email == mover and sim.world.files[file_id].meta["parents"] == ["F"]:
+                sim.world.move(file_id, "G")
+                sim.world.log[-1].affected.intersection_update({CAROL} if mover == BOB else {BOB, CAROL})
+        return update
+
+    async def fails_for_the_first(item: str, metadata: dict, *args: object, **kwargs: object) -> object:
+        if item == file_id and CAROL not in args:
+            raise RuntimeError("the sharing could not be read")
+        return await read_access(item, metadata, *args, **kwargs)
+
+    monkeypatch.setattr(sim.connector, "_process_drive_item", then_moves)
+    if kept == "new, its first reads failed":
+        monkeypatch.setattr(sim.connector, "_read_item_access", fails_for_the_first)
+    if kept == "stored":
+        sim.world.rename("c", "new.txt")
+    else:
+        sim.world.add_item("new", "new.txt", parent="F", perms=[_person(CAROL)])
+    await run(sim, then)
+    first = await sim.wrong([file_id])
+    monkeypatch.setattr(sim.connector, "_read_item_access", read_access)
+    await sim.sync()
+    # A member's own share below a limited folder is not kept while nobody can read the file's sharing.
+    own = [f"LOST carol {file_id}"] if reader == "a member" else []
+    assert [w for w in first if w not in own] == [], readers
+    assert [w for w in await sim.wrong([file_id]) if w not in own] == [], readers
+    assert readers[:3] == [(ALICE, ["F"]), (BOB, ["F" if mover == BOB else "G"]), (CAROL, [])]
+
+
+def _nobody_answers_for_now(sim: Sim) -> None:
+    """The members are Alice and Carol. Carol still reads the file itself."""
+    sim.http.fail("GET", "/drive/v3/files/c", 500, "backendError", when=lambda r: r.identity == ALICE or (
+        r.identity == CAROL and r.query.get("fields") == "driveId,parents"))
+
+
+@THEN
+@pytest.mark.parametrize(
+    "since", ["the file moved", "the file moved from the root", "nothing", "its folder was limited", "the reader left the drive"])
+async def test_a_member_told_no_folder_takes_a_file_out_of_an_open_one_until_somebody_answers(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, since: str, then: str,
+) -> None:
+    """Google does not document that a member is told every folder, and the member list
+    may be old, so a file that did not move comes back by itself. Drive reports a change to Carol alone."""
+    await _drive(sim, (ALICE, CAROL), folder_shares=(BOB,))
+    moved = since.startswith("the file moved")
+    if since != "its folder was limited":
+        _limit(sim, monkeypatch, "G")
+    sim.world.add_item("c", "c.txt", parent=OWN if since.endswith("the root") else "F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim, admin=None)
+    _nobody_answers_for_now(sim)
+    if moved:
+        sim.world.move("c", "G")
+    else:
+        sim.world.rename("c", "new.txt")
+    sim.world.log[-1].affected.intersection_update({CAROL})
+    if since == "its folder was limited":
+        _limit(sim, monkeypatch, "F", "G")
+    process = sim.connector._process_drive_item
+
+    async def tells_carol_no_folder(metadata: dict, user_id: str, user_email: str, *args: object, **kwargs: object) -> object:
+        if since == "the reader left the drive" and user_email == CAROL:  # the run has read the member list
+            await sim.connector._is_drive_member(OWN, CAROL)
+            sim.world.drives[OWN]["members"].pop(CAROL, None)
+        if metadata["id"] == "c" and user_email == CAROL:
+            metadata = {k: v for k, v in metadata.items() if k != "parents"}
+        return await process(metadata, user_id, user_email, *args, **kwargs)
+
+    monkeypatch.setattr(sim.connector, "_process_drive_item", tells_carol_no_folder)
+    await run(sim, then)
+    if moved:
+        assert await sim.wrong(["c"]) == []
+    elif then == "sync":
+        assert (await sim.record("c")).parent_external_record_id is None
+    sim.http.clear_faults()
+    if since == "its folder was limited":
+        sim.world.rename("F", "F2")  # the folder's own change is read later than the file's
+    await sim.sync()
+    assert (await sim.record("c")).parent_external_record_id == (None if moved else "F")
+    assert [w for w in await sim.wrong(["c"]) if w != "LOST carol c"] == []
+
+
+@THEN
+@pytest.mark.parametrize("folder_read", ["after the file", "fails"])
+async def test_a_file_whose_folder_was_limited_is_closed_before_the_folder_is_read_and_filed_again_after_it(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, folder_read: str, then: str,
+) -> None:
+    """Bob has F and is shown the file there. Alice and Carol, plain members, are not shown it any more."""
+    await _drive(sim, (ALICE, CAROL), folder_shares=(BOB,))
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim)
+    _limit(sim, monkeypatch, "F")
+    sim.world.rename("c", "new.txt")
+    sim.world.rename("F", "F2")
+    process, fails, before = sim.connector._process_drive_item, [folder_read == "fails"], []
+
+    async def folder_fails(metadata: dict, *args: object, **kwargs: object) -> object:
+        if metadata["id"] == "F" and fails[0]:
+            sim.connector._sync_ledger.fail_item("F")
+            return None
+        if metadata["id"] == "F":
+            before.append(await sim.opens(ALICE, "c"))
+        return await process(metadata, *args, **kwargs)
+
+    monkeypatch.setattr(sim.connector, "_process_drive_item", folder_fails)
+    await run(sim, then)
+    assert [w for w in await sim.wrong(["c"]) if w.startswith("EXTRA")] == [], before
+    fails[0] = False
+    sim.world.rename("F", "F3")
+    for _ in range(2):
+        await sim.sync()
+    assert [w for w in await sim.wrong(["c"]) if w != "LOST carol c"] == []
+    assert (await sim.record("c")).parent_external_record_id == "F"
+
+
+async def test_a_file_taken_out_of_its_folder_is_filed_again_though_the_run_stopped(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run ends after the file was written and before its checkpoint was."""
+    await _drive(sim, (ALICE, CAROL), folder_shares=(BOB,))
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim, admin=None)
+    _nobody_answers_for_now(sim)
+    sim.world.rename("c", "new.txt")
+    sim.world.log[-1].affected.intersection_update({CAROL})
+    process, save, stops = sim.connector._process_drive_item, sim.connector._keep_failed_items, [True]
+
+    async def tells_carol_no_folder(metadata: dict, user_id: str, user_email: str, *args: object, **kwargs: object) -> object:
+        if metadata["id"] == "c" and user_email == CAROL:
+            metadata = {k: v for k, v in metadata.items() if k != "parents"}
+        return await process(metadata, user_id, user_email, *args, **kwargs)
+
+    async def stopped(key: str, failed: set[str]) -> bool:
+        if stops and "c" in failed:
+            stops.clear()
+            raise RuntimeError("the process ends")
+        return await save(key, failed)
+
+    monkeypatch.setattr(sim.connector, "_process_drive_item", tells_carol_no_folder)
+    monkeypatch.setattr(sim.connector, "_keep_failed_items", stopped)
+    await sim.sync()
+    assert not stops and (await sim.record("c")).parent_external_record_id is None
+    sim.http.clear_faults()
+    await sim.restart()
+    await sim.sync()
+    assert await sim.wrong(["c"]) == [] and (await sim.record("c")).parent_external_record_id == "F"
+
+
+@THEN
+@pytest.mark.parametrize("moved", ["moved", "stays"])
+@pytest.mark.parametrize("answer", ["Bob can", "one of two can"])
+@pytest.mark.parametrize("stood", ["in an open folder", "in a limited folder"])
+async def test_where_the_members_are_refused_for_good_the_people_of_the_folder_tell_whether_a_file_moved(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, stood: str, answer: str, moved: str, then: str,
+) -> None:
+    """Bob has F and can be asked. Alice, the only member here, is refused. Drive reports the change to Carol alone."""
+    await _drive(sim, (ALICE,), folder_shares=(BOB,) if answer == "Bob can" else (ALICE, BOB))
+    _limit(sim, monkeypatch, *(("F", "G") if stood == "in a limited folder" else ("G",)))
+    sim.world.add_item("c", "c.txt", parent="F", perms=[_person(CAROL)])
+    await _stored_while_managed(sim, admin=None)
+    sim.http.fail("GET", "/drive/v3/files/c", 403, "domainPolicy", when=lambda r: r.identity == ALICE)
+    if moved == "moved":
+        sim.world.move("c", "G")
+    else:
+        sim.world.rename("c", "new.txt")
+    sim.world.log[-1].affected.intersection_update({CAROL})
+    # A member's own share of a limited folder is not kept while nobody can read its sharing.
+    own = ["LOST alice c"] if stood == "in a limited folder" and answer == "one of two can" else []
+    for step in (then, "sync"):
+        await run(sim, step)
+        assert [w for w in await sim.wrong(["c"]) if w not in own] == [], step
 
 
 @pytest.mark.parametrize(("then", "reported"), [
