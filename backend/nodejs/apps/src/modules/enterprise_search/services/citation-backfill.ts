@@ -106,7 +106,7 @@ export function createCitationBackfillTask(
       const locator = deps.locator;
       if (
         locator === null ||
-        (await kv.get<number>(doneKey(orgId))) !== null ||
+        (await kv.get<string>(doneKey(orgId))) !== null ||
         !(await citationChecksOn(orgId, deps))
       )
         return nextOrg();
@@ -151,7 +151,7 @@ export function createCitationBackfillTask(
         if (page.length < BACKFILL_PAGE) {
           // Epoch ms UTC, as every stored time.
           // secret-writes: not a configuration key (when an org was finished, plain text by the key registry, never a secret)
-          if (!ctx.task.dryRun) await kv.set(doneKey(orgId), ctx.now.getTime());
+          if (!ctx.task.dryRun) await kv.set(doneKey(orgId), String(ctx.now.getTime()));
           return nextOrg();
         }
         return {
