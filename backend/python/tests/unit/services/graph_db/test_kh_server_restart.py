@@ -116,8 +116,9 @@ async def test_the_wait_for_the_read_counts_towards_the_callers_own_limit() -> N
     p = provider(server)
     p._KH_SERVER_WAIT_S = 0.2
     await p._kh_query("MATCH (a:App) RETURN a", timeout=60.0)
-    assert len(limits) == 2  # planned and run, each within what the wait left
-    assert all(limit <= 59.9 for limit in limits)
+    planning, run = limits
+    assert planning == p._KH_QUERY_TIMEOUT_S  # not the caller's alone: it keeps the planner's limit
+    assert run <= 59.9  # within what the wait left
 
     checked_long_ago(p)
     limits.clear()

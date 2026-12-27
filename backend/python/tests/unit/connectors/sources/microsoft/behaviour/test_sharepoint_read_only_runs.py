@@ -18,7 +18,7 @@ import httpx
 import pytest
 from kiota_abstractions.method import Method
 from kiota_abstractions.request_information import RequestInformation
-from ms_graph_fakes import _StubAdapter, json_response
+from ms_graph_fakes import MicrosoftCloudStub, _StubAdapter, json_response
 from msgraph.generated.models.drive_item import DriveItem
 from sharepoint_behaviour_fakes import LIST_ID, SITE_URL
 from test_sharepoint_online_sync_behaviour import (  # noqa: F401  (fixtures)
@@ -405,36 +405,79 @@ class TestALibraryTheListingLeftOutThatGraphStillHas:
 
 
 class TestAFullListingCutShort:
-    async def test_the_next_run_lists_in_full_and_reads_what_the_listing_left_out(
-        self, synced, api, db, checkpoints, monkeypatch: pytest.MonkeyPatch  # noqa: F811
-    ) -> None:
-        """The run stops after a page of a full listing. Going on from that page, the next run would not know that the
-        listing left i-old out (shared with fewer people now), and would confirm it unread."""
+    """The run stops after a page of a full listing that left i-old out. The next run goes on from that page, so it
+    lists only i2 itself: i1 (on the page before) and i-old must still be read, or it would confirm them unread."""
+
+    @pytest.fixture
+    async def stopped(
+        self, synced, api, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> SharePointConnector:
         monkeypatch.setattr(synced, "_report_missing_graph_permission", AsyncMock(return_value=False))
         api.on("GET", f"/v1.0/sites/{SITE_ID}/drives/{OPS_DRIVE}/root/delta", page([], delta_link=delta_url("o2", OPS_DRIVE)))
         first = page([root_item(), file_item("i1", "plan.pdf")], next_link=delta_url("p2"))
         last = page([file_item("i2", "budget.pdf")], delta_link=delta_url("d2"))
-        reads: list[str] = []
-
-        def stopped(_request: httpx.Request) -> httpx.Response:
-            reads.append("p2")
-            raise asyncio.CancelledError
+        stops: list[str] = []
 
         def delta(request: httpx.Request) -> httpx.Response:
-            token = api.query(request).get("token")
-            return json_response(first) if token is None else stopped(request) if not reads else json_response(last)
+            if api.query(request).get("token") is None:
+                return json_response(first)
+            if not stops:
+                stops.append("p2")
+                raise asyncio.CancelledError
+            return json_response(last)
 
         api.on("GET", delta_path(), delta)
+        # A full read made with the Graph permission granted is on record: a run without it lists everything anyway.
+        await synced.drive_delta_sync_point.update_sync_point(GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={
+            "missing": False, "fullReadAt": int(datetime.now(timezone.utc).timestamp() * 1000),
+        })
         await synced._forget_library(SITE_ID, DRIVE_ID)  # this run lists the library in full
         await confirmed_hours_ago(synced, 0.5)
         with pytest.raises(asyncio.CancelledError):
             await synced.run_sync()
+        api.requests.clear()
+        return synced
 
-        probe = f"/v1.0/drives/{DRIVE_ID}/items/i-old"
-        probed = len(api.calls("GET", probe))
-        await synced.run_sync()
+    @staticmethod
+    def listed_from(api: MicrosoftCloudStub) -> list[str | None]:  # noqa: F811
+        return [api.query(request).get("token") for request in api.calls("GET", delta_path())]
 
-        assert len(api.calls("GET", probe)) > probed, "the file the listing leaves out is read"
+    async def test_the_next_run_goes_on_and_reads_what_it_did_not_list_itself(
+        self, stopped, api, db, checkpoints  # noqa: F811
+    ) -> None:
+        before = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"]
+
+        await stopped.run_sync()
+
+        assert self.listed_from(api) == ["p2"], "it does not start again"
+        for item_id in ("i1", "i-old"):
+            assert api.calls("GET", f"/v1.0/drives/{DRIVE_ID}/items/{item_id}"), f"{item_id} is read"
+        assert {f"{RECORDS}/i1", f"{RECORDS}/i2", f"{RECORDS}/i-old"} <= stored_nodes(db)
+        assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] > before, "all of it read, so confirmed"
+
+    @pytest.mark.parametrize("item_id", ["i1", "i-old"])
+    @pytest.mark.parametrize(("hours", "kept"), [(0.5, True), (2.5, False)])
+    async def test_one_it_cannot_read_is_not_confirmed_and_loses_its_access_past_the_bound(
+        self, stopped, api, db, checkpoints, item_id: str, hours: float, kept: bool  # noqa: F811
+    ) -> None:
+        assert db.inherit_edges[item_id] is True
+        api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/{item_id}", graph_error(503, "serviceNotAvailable"))
+        await confirmed_hours_ago(stopped, hours)
+        before = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"]
+
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await stopped.run_sync()
+
+        assert self.listed_from(api) == ["p2"]
+        assert f"{RECORDS}/{item_id}" in stored_nodes(db), "only a 404 removes it"
+        assert db.inherit_edges[item_id] is kept
+        assert db.inherit_edges["i2"] is True
+        assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before
+
+        api.requests.clear()
+        with contextlib.suppress(SharePointSyncIncomplete):
+            await stopped.run_sync()
+        assert self.listed_from(api)[0] is None, "the next run lists the library in full"
 
 
 class TestEntraGroupsPastTheBound:

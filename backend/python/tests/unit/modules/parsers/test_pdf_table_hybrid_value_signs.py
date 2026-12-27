@@ -2,10 +2,9 @@
 table, as a letter or a digit would. Dot leaders stay outside this rule."""
 from __future__ import annotations
 
-import time
-
 from app.modules.parsers.pdf import table_hybrid_emit as emit
 from app.modules.parsers.pdf import table_hybrid_text as tt
+from tests.support.cpu_budget import thread_cpu
 
 EV_BOX = (0.0, 0.0, 200.0, 100.0)
 MODEL_BOX = (50.0, 0.0, 200.0, 100.0)  # starts between the sign and its number
@@ -33,9 +32,9 @@ def test_a_sign_the_box_words_do_not_hold_is_counted() -> None:
 
 def test_a_long_run_of_dots_is_read_in_linear_time() -> None:
     text = "." * 20000 + "x"
-    started = time.monotonic()
-    assert tt.strip_leader(text) == text
-    assert time.monotonic() - started < 0.2
+    with thread_cpu() as cpu:
+        assert tt.strip_leader(text) == text
+    assert cpu.seconds < 0.2
 
 
 def test_the_leader_rule_is_unchanged() -> None:
