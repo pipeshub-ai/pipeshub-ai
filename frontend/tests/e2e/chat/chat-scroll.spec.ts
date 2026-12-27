@@ -16,7 +16,7 @@
 
 import type { Page, Route } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
-import { buildAguiConversation, buildAguiPartialSseBody } from './agui-sse-builder';
+import { answerText, buildAguiConversation, buildAguiPartialSseBody } from './agui-sse-builder';
 
 const MODEL = {
   modelKey: 'gpt-4o-mini',
@@ -426,7 +426,7 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
     await expect.poll(async () => (await measure(page, question(chat, 6))).offset).toBeGreaterThan(300);
     await settled(page);
 
-    await holdSseStream(page, `/api/v1/conversations/${chat}/messages/stream`, buildAguiPartialSseBody(chat, streamedLine(chat, 1)));
+    await holdSseStream(page, `/api/v1/conversations/${chat}/messages/stream`, buildAguiPartialSseBody(chat, answerText(streamedLine(chat, 1))));
     await send(page, question(chat, 7));
     await expect(page.getByText(streamedLine(chat, 1))).toBeVisible();
     await expectAtTop(page, question(chat, 7));
@@ -438,7 +438,7 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
       userMessageId: `${chat}-q7`,
       botMessageId: `${chat}-a7`,
       question: question(chat, 7),
-      answer: `${streamedLine(chat, 1)}\n\n${streamedLine(chat, 2)}`,
+      answer: answerText(`${streamedLine(chat, 1)}\n\n${streamedLine(chat, 2)}`),
       modelInfo: MODEL,
     }).messages]);
     await push(page, finishFrames(chat, chats.get(chat)!));
@@ -450,7 +450,7 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
     const chat = 'scroll-follow';
     await mockApp(page, new Map([[chat, turns(chat, 1, 6)]]));
     await openChat(page, chat, 6);
-    await holdSseStream(page, `/api/v1/conversations/${chat}/messages/stream`, buildAguiPartialSseBody(chat, streamedLine(chat, 1)));
+    await holdSseStream(page, `/api/v1/conversations/${chat}/messages/stream`, buildAguiPartialSseBody(chat, answerText(streamedLine(chat, 1))));
     await send(page, question(chat, 7));
     await expect(page.getByText(streamedLine(chat, 1))).toBeVisible();
     await expectAtTop(page, question(chat, 7));
@@ -468,7 +468,7 @@ test.describe('Chat — message list scrolling (mocked backend)', () => {
     const chat = 'scroll-optout';
     await mockApp(page, new Map([[chat, turns(chat, 1, 6)]]));
     await openChat(page, chat, 6);
-    await holdSseStream(page, `/api/v1/conversations/${chat}/messages/stream`, buildAguiPartialSseBody(chat, streamedLine(chat, 1)));
+    await holdSseStream(page, `/api/v1/conversations/${chat}/messages/stream`, buildAguiPartialSseBody(chat, answerText(streamedLine(chat, 1))));
     await send(page, question(chat, 7));
     await grow(page, chat, 2, 20);
     await expect.poll(async () => (await measure(page)).fromBottom).toBeLessThanOrEqual(2);
