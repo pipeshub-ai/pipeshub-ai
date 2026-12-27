@@ -1,4 +1,5 @@
 """Taking the kg writers away (a development downgrade to kg_0001) leaves a database the catalog check accepts, and an upgrade brings them back."""
+import psycopg
 import pytest
 
 from .conftest import run_migrate
@@ -898,6 +899,38 @@ def _indexes(c) -> tuple[bool, bool]:
     def valid(index: str) -> bool:
         return c.execute("SELECT coalesce((SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s)), false)", (index,)).fetchone()[0]
     return valid("kg.records_depth_name"), valid("kg.records_depth_updated")
+
+
+def test_a_retired_index_whose_drop_was_stopped_half_way_is_dropped_by_the_next_run(db):
+    """The drop of a retired index runs after the commit, without blocking the table: first it marks the index invalid, then it waits for the
+    transactions that may still use it. A runner stopped in that wait leaves an invalid index, which the next run drops; it refuses any other one."""
+    cluster, name = db
+    url = cluster.url(name, "pipeshub_migrate")
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+
+    def stop_half_way(index: str) -> None:
+        with connect(cluster, name) as reader, connect(cluster, name) as owner:
+            owner.execute(f"CREATE INDEX {index} ON retrieval.record_index_v2 (org_id, connector_id, record_id)")
+            reader.execute("BEGIN")
+            reader.execute("SELECT 1 FROM retrieval.record_index_v2 LIMIT 1")
+            owner.execute("SET statement_timeout = '500ms'")
+            with pytest.raises(psycopg.errors.QueryCanceled):
+                owner.execute(f"DROP INDEX CONCURRENTLY retrieval.{index}")
+            reader.execute("ROLLBACK")
+
+    def invalid() -> list[str]:
+        with connect(cluster, name) as c:
+            return [x[0] for x in c.execute("SELECT object FROM kernel.rls_violations WHERE rule = '23 invalid index' ORDER BY 1")]
+    stop_half_way("record_index_v2_connector")
+    assert invalid() == ["retrieval.record_index_v2_connector"]
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    assert "index retrieval.record_index_v2_connector: dropped (retired by a revision)" in r.stdout, r.stdout
+    assert invalid() == []
+    stop_half_way("record_index_v2_other")
+    r = run_migrate(url)
+    assert r.returncode != 0 and "('23 invalid index', 'retrieval.record_index_v2_other')" in r.stdout, r.stdout
 
 
 def test_the_default_order_depth_index_is_built_online_the_name_one_retired_after_the_commit_and_the_downgrade_restores_it(db):

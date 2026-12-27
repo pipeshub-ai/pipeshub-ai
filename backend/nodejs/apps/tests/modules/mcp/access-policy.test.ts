@@ -379,7 +379,7 @@ describe('MCP access policy', () => {
       expect(byName('pipeshub_upload')).to.deep.include({ writes: true, scopes: ['kb:upload'] })
       expect(byName('pipeshub_upload').hints.readOnly).to.equal(false)
       expect(byName('pipeshub_upload').arguments.find((a) => a.name === 'collectionId')).to.include({ required: true, type: 'string' })
-      expect(byName('pipeshub_search').hints).to.include({ readOnly: true, openWorld: true })
+      expect(byName('pipeshub_search').hints).to.include({ readOnly: true, openWorld: false })
       expect(byName('pipeshub_search').scopes).to.deep.equal(['semantic:write'])
       expect(byName('pipeshub_chat').hints.destructive).to.equal(true)
       expect(byName('pipeshub_connect_source').scopes).to.deep.equal([])

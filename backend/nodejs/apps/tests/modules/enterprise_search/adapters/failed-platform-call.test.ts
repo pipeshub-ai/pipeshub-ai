@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { sourcesGivenToRun } from '../../../../src/modules/agent-harness/domain/sources-given';
+import { sourcesReadOfRun } from '../../../../src/modules/agent-harness/domain/sources-read';
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
 import { answersShownTo, countedAnswers } from '../../../../src/modules/enterprise_search/adapters/shown-answers';
@@ -134,4 +135,46 @@ describe('an answer whose run asked a database', () => {
       expect(await PLACES['the page']!()).to.equal(shown);
     });
   }
+
+  // Copied into Carol's own chat ("Continue privately"): the row names who asked by its note alone, and keeps its steps and lists.
+  const copyOf = (author: string, over: Record<string, unknown>) =>
+    ({ ...asked('failed', ['rec-table']), runId: undefined, label: undefined, copied: true, requestedBy: undefined, authorUserId: undefined, senderId: undefined, metadata: { partAuthorId: author }, sourcesGiven: { ...none, memories: false }, ...over });
+  const hers = { _id: CHAT, orgId: ORG, userId: CAROL, sharedWith: [] } as never;
+  const inHerChat = async (copy: object): Promise<boolean> =>
+    JSON.stringify(last((await readerView(viewerOf(CAROL, ORG) as never, hers, structuredClone([row(1, 'user_query'), copy]) as never, { ownerId: CAROL })).rows as unknown[])).includes(SAID);
+  const read = { recordIds: ['rec-table'], complete: true, callsCounted: true, memories: false };
+  const did = (toolName: string, status: string) => [{ type: 'tool_call', toolCallId: 'c1', toolName, status, args: '{}' }, { type: 'text', content: SAID, isFinal: true }];
+  for (const [what, status, sourcesRead] of [
+    ['failed', 'failed', read],
+    ['was still open', 'running', read],
+    ['failed, as its list says', 'failed', { ...read, complete: false }],
+  ] as const)
+    it(`a copy of another person's answer whose call ${what} is not given, though every record on its list can be opened`, async () => {
+      expect(await inHerChat(copyOf(DANA, { sourcesRead, parts: did('sql__execute_sql_query', status) }))).to.equal(false);
+    });
+  it("a copy of another person's answer is given when the call that failed brings nothing, or when all its calls are on the list", async () => {
+    expect(await inHerChat(copyOf(DANA, { sourcesRead: read, parts: did('calculator__evaluate_expression', 'failed') }))).to.equal(true);
+    expect(await inHerChat(copyOf(DANA, { sourcesRead: read, parts: did('knowledgegraph__search', 'completed') }))).to.equal(true);
+  });
+  it('a copy keeps what the journal said of the failed call: its list is not whole, even where no step shows the call', async () => {
+    const listed = (toolId: string) => {
+      const event = (type: string, data: object) => ({ type, data, runId: 'run-1' });
+      const list = sourcesReadOfRun([
+        event('x.pipeshub.citations.recorded', { knownRecordIds: ['rec-table'], skillLabels: [] }),
+        event('x.pipeshub.provenance.recorded', { invocationId: 't1.0', toolId, rule: 'opaque_failed' }),
+      ] as never, 'run-1');
+      return { sourcesRead: { ...list, callsCounted: true, memories: false }, parts: [{ type: 'text', content: SAID, isFinal: true }] };
+    };
+    expect(await inHerChat(copyOf(DANA, listed('pipeshub@sql/execute_sql_query')))).to.equal(false);
+    expect(await inHerChat(copyOf(CAROL, listed('pipeshub@sql/execute_sql_query')))).to.equal(true);
+    expect(await inHerChat(copyOf(DANA, listed('pipeshub@calculator/evaluate_expression')))).to.equal(true);
+  });
+  it("a copy of another person's answer is not given for lists that say they name all, once a call of it failed", async () => {
+    const sourcesRead = { ...read, allNamed: true };
+    expect(await inHerChat(copyOf(DANA, { sourcesRead, parts: did('sql__execute_sql_query', 'failed') }))).to.equal(false);
+    expect(await inHerChat(copyOf(DANA, { sourcesRead, parts: did('sql__execute_sql_query', 'completed') }))).to.equal(true);
+  });
+  it('a copy of her own answer whose call failed stays hers', async () => {
+    expect(await inHerChat(copyOf(CAROL, { sourcesRead: read, parts: did('sql__execute_sql_query', 'failed') }))).to.equal(true);
+  });
 });

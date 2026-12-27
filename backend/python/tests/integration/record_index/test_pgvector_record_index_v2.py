@@ -173,6 +173,36 @@ async def test_the_update_arm_probes_the_primary_key_on_both_columns_for_an_org_
         await conn.close()
 
 
+async def test_every_statement_by_record_id_probes_the_primary_key_for_an_org_the_statistics_do_not_know(store: PgVectorService) -> None:
+    """The same state for the rest of a page's statements, as the service sends them (its role, row security, custom plans):
+    the reads by record id, the lock, and both arms of the write that look stored rows up."""
+    known, new = uuid.uuid4().hex[:24], uuid.uuid4().hex[:24]
+    conn = await store.env.admin()
+    try:
+        for org in (known, new):
+            await conn.execute("INSERT INTO retrieval.record_index_v2 (org_id, record_id, connector_id, fence) "
+                               "SELECT $1, 'r' || g, 'c', 1 FROM generate_series(1, 5000) g", org)
+            if org == known:
+                await conn.execute("ANALYZE retrieval.record_index_v2")
+    finally:
+        await conn.close()
+    ids = [f"r{i}" for i in range(1, 101)]
+    page = json.dumps([{"record_id": rid, "connector_id": "d", "fence": 2, "doc_hash": "h", "tombstone": False, "deleted_at": None,
+                        "attr_kw": [], "attr_present": [], "attrs": {}, "part": {}, "scope": {} if i % 2 else None} for i, rid in enumerate(ids)])
+    statements = {"present": (pg_index._PRESENT, ids), "read": (pg_index._READ, ids), "lock": (pg_index._LOCK, ids), "write": (pg_index._WRITE, page, False)}
+
+    async def explain(tx: Tx) -> dict[str, Any]:
+        return {name: json.loads(await tx.fetchval("EXPLAIN (FORMAT JSON) " + sql, new, *args))[0]["Plan"] for name, (sql, *args) in statements.items()}
+
+    with org_scope(new):
+        plans = await store.record_index_writer()._db.run(explain, write=True, custom_plan=True)
+    for name, plan in plans.items():
+        scans = [n for n in _nodes(plan) if n["Node Type"] in _SCANS and n["Node Type"] != "Bitmap Heap Scan"
+                 and (n.get("Relation Name") == "record_index_v2" or str(n.get("Index Name", "")).startswith("record_index_v2"))]
+        assert len(scans) == (2 if name == "write" else 1), (name, scans)
+        assert all(n.get("Index Name") == "record_index_v2_pkey" and "record_id" in n.get("Index Cond", "") for n in scans), (name, scans)
+
+
 async def test_a_page_whose_rows_are_held_past_the_lock_wait_is_unproven(store: PgVectorService) -> None:
     """Another unit holds the row: the page is not written, and nothing proves it superseded, so it comes back unproven
     for the projector to write again."""
