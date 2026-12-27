@@ -6,7 +6,7 @@ import { ChatSession } from '../../../../src/modules/enterprise_search/schema/ch
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import { ChatAnswerClosure } from '../../../../src/modules/enterprise_search/schema/chat.answer.closure.schema'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
-import { ConflictError, ForbiddenError, NotFoundError, InternalServerError } from '../../../../src/libs/errors/http.errors'
+import { ConflictError, ForbiddenError, NotFoundError, InternalServerError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors'
 import {
   buildForkTitle,
   forkTitleFor,
@@ -39,6 +39,7 @@ import { conversationExtensions, useConversationExtensions } from '../../../../s
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import type { ChatSessionDto } from '../../../../src/libs/repositories/conversation/types'
 import { withMemories } from '../../../../src/modules/agent-harness/domain/sources-read'
+import { configureHeldSources } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import type { TurnSession } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { asRequestUser } from '../../../helpers/request-org-context'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
@@ -187,6 +188,31 @@ describe('copySessionUpToMessage', () => {
     expect(kept).to.deep.equal(['other', 'remembered'])
     // That a memory reached it goes with the copy.
     expect(copies.find((m) => m.content === 'remembered')?.sourcesRead).to.include({ memories: true })
+  })
+
+  it("copies nothing while an older answer's run can't be asked whether a memory reached it, and all of it on the next try", async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Old', sessionType: 'chat' })
+    store.addMessage(source, { messageType: 'user_query', content: 'q' })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'a', runId: 'run-old', sourcesRead: { recordIds: [], complete: true } } as never)
+    sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
+    const copy = () => copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+    try {
+      configureHeldSources(undefined, async () => { throw new Error('journal down') })
+      const refused = await copy().catch((e: unknown) => e)
+      expect(refused).to.be.instanceOf(ServiceUnavailableError)
+      expect((refused as Error).message).to.equal('This conversation cannot be copied right now. Please try again in a moment.')
+      expect(store.sessions.map((x) => String(x._id)), 'no fork is left').to.deep.equal([String(source._id)])
+      configureHeldSources(undefined, async () => false)
+      const copies = store.messagesOf((await copy()).conversation._id)
+      expect(copies.map((m) => m.content)).to.deep.equal(['q', 'a'])
+      expect(copies[1]?.sourcesRead).to.include({ memories: false })
+    } finally {
+      configureHeldSources(undefined)
+    }
   })
 
   it('a row that read a record and was copied with its tool results before a later page showed the record redacted fails the fork', async () => {

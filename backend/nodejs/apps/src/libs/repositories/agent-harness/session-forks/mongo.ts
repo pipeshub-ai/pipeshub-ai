@@ -41,6 +41,7 @@ import {
   withFailedTries,
   type StoredAnswer,
 } from '../../../../modules/agent-harness/domain/started-actions';
+import { CopyUncheckedError } from '../../../../modules/agent-harness/domain/errors';
 import { EMPTY_LEDGER } from '../../../../modules/agent-harness/domain/session-import';
 import { SessionExecutionScope } from '../../../../modules/agent-harness/ports/chat-session-repository';
 import {
@@ -211,15 +212,26 @@ export function sourceMessage(
   };
 }
 
-/** The messages of a chat as a copy reads them, from either store; `failures` as `sourceMessage` takes them. */
+/**
+ * The messages of a chat as a copy reads them, from either store; `unchecked` when what it has to say of one could not
+ * be read. `failures` as `sourceMessage` takes them.
+ */
 export const sourceMessages = async (
   orgId: string,
   rows: readonly object[],
   failures: ChatSessionDto['conversationErrors'],
-): Promise<ForkSourceMessage[]> =>
-  (await withMemoryWord(orgId, rows)).map((row) =>
-    sourceMessage(row as Json, failures),
-  );
+): Promise<Pick<ForkSource, 'messages' | 'unchecked'>> => {
+  let unchecked = false;
+  const told = await withMemoryWord(orgId, rows).catch((error: unknown) => {
+    if (!(error instanceof CopyUncheckedError)) throw error;
+    unchecked = true;
+    return rows;
+  });
+  return {
+    messages: told.map((row) => sourceMessage(row as Json, failures)),
+    ...(unchecked && { unchecked: true as const }),
+  };
+};
 
 const citationIdAt = (
   created: ReadonlyArray<{ _id: unknown }>,
@@ -329,12 +341,12 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
       title: session.title ?? '',
       modelInfo: isObject(session.modelInfo) ? session.modelInfo : null,
       durable: session.harnessVersion === 'durable-v1',
-      messages: await sourceMessages(
+      ...(await sourceMessages(
         scope.orgId,
         await withTheirOwners(messages, scope.orgId),
         // Read raw, it holds everyone's failures.
         session.conversationErrors,
-      ),
+      )),
     };
   }
 

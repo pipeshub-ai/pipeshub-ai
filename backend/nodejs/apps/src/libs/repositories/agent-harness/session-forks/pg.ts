@@ -107,11 +107,11 @@ export class PgHarnessSessionForkStore implements SessionForkStore<Tx> {
           ? row.session.modelInfo
           : null,
         durable: sessionIs.durable(row),
-        messages: await sourceMessages(
+        ...(await sourceMessages(
           scope.orgId,
           messages.map((message) => message.dto),
           row.session.conversationErrors,
-        ),
+        )),
       };
     });
   }

@@ -20,6 +20,7 @@ import {
   viewerOf,
   withMemoryWord,
 } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction';
+import { CopyUncheckedError } from '../../../../../../src/modules/agent-harness/domain/errors';
 import { sourceMessages } from '../../../../../../src/libs/repositories/agent-harness/session-forks/mongo';
 import { detachCopiedRuns } from '../../../../../../src/modules/enterprise_search/utils/copied-runs';
 import { registerAppUpstreams } from '../../../../../../src/modules/tokens_manager/config/config';
@@ -292,12 +293,16 @@ describe("another person's answer whose label names memories", () => {
         expect(await last()).to.equal('access_check_unavailable');
       });
 
-    it("a run whose journal can't be read leaves its own answer unconfirmed, and no other of the chat", async () => {
+    it("a run whose journal can't be read leaves its answer unconfirmed, and what was given its text; no other of the chat", async () => {
       old(naming());
+      old(naming());
+      const down = String(rows.at(-1)?.runId);
+      // Given it as well, for all its lists say: they are as old.
       old(naming());
       turn(naming('m-here'));
       turn(naming('m-private'));
-      const down = String(rows[1]?.runId);
+      // One whose lists were kept says itself what it was given.
+      turn(naming(), { sourcesGiven: { ...none, memories: true } });
       const service = new SharedCitationService(null, undefined, world.access);
       configureHeldSources(
         (reader, ids, deadline) => service.heldSources(reader, ids, deadline),
@@ -306,7 +311,7 @@ describe("another person's answer whose label names memories", () => {
           return false;
         },
       );
-      expect(reasons(await read(CAROL))).to.deep.equal(['access_check_unavailable', 'open', 'open', 'no_access']);
+      expect(reasons(await read(CAROL))).to.deep.equal(['open', 'access_check_unavailable', 'access_check_unavailable', 'open', 'no_access', 'no_access']);
     });
 
     for (const [what, label] of [['not whole', { complete: false, sources: [] }], ['not to be read', { sources: 'x' }], ['whole', naming()]] as const)
@@ -478,13 +483,21 @@ describe("another person's answer whose label names memories", () => {
           [undefined, { runId: undefined, sourcesGiven: { ...none, memories: true } }],
         ] as const)
           expect(await inCopy(label, over), JSON.stringify([label, over])).to.equal('no_access');
+      });
+
+      it("no copy is made while a run can't be asked, and one is as soon as it can", async () => {
         const old = { messageType: 'bot_response', runId: 'ordinary', sourcesRead: none };
         isDown = true;
-        expect(await withMemoryWord(ORG, [old]), 'the run cannot be asked').to.deep.equal([old]);
+        const refused = await withMemoryWord(ORG, [old]).catch((e: unknown) => e);
+        expect(refused).to.be.instanceOf(CopyUncheckedError);
+        expect((await sourceMessages(ORG, [old], [])).unchecked).to.equal(true);
+        isDown = false;
+        expect(await withMemoryWord(ORG, [old])).to.deep.equal([{ ...old, sourcesRead: { ...none, memories: false } }]);
+        expect((await sourceMessages(ORG, [old], [])).unchecked).to.equal(undefined);
       });
 
       it('"continue privately" keeps the same word, from either store', async () => {
-        const [ordinary, harness] = await sourceMessages(ORG, [
+        const { messages: [ordinary, harness] } = await sourceMessages(ORG, [
           { messageType: 'bot_response', sourcesRead: none },
           { messageType: 'bot_response', sourcesRead: none, runId: 'run-1', label: incomplete },
         ], []);

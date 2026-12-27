@@ -49,6 +49,7 @@ import {
   parseSourcesRead,
   readAsAgent,
 } from '../../agent-harness/domain/sources-read';
+import { CopyUncheckedError } from '../../agent-harness/domain/errors';
 import { parseTurnLabel } from '../../agent-harness/domain/turn-labels';
 import {
   joinSourcesGiven,
@@ -1462,17 +1463,22 @@ const labelVerdicts = async <M extends ViewerMessage>(
           try {
             return await inTime(() => ofRun(viewer.orgId, runId));
           } catch (error) {
-            // It says nothing of the other answers.
+            // It says nothing of the answers before it.
             failures.push(error);
             return undefined;
           }
         },
       );
       if (failures.length > 0) warnFailed(failures[0]);
+      // A later answer may have been given the text of one nothing was told of, and its lists are too old to say so.
+      const untold = Math.min(
+        ...older.flatMap((m, i) =>
+          reachedRuns[i] === undefined ? [seqOf(m) ?? 0] : [],
+        ),
+      );
       older.forEach((m, i) => {
-        const reached = reachedRuns[i];
-        if (reached === undefined) settle(m, ANSWER_UNCONFIRMED);
-        else settle(m, reached ? ANSWER_LOST : null);
+        if (reachedRuns[i] === true) settle(m, ANSWER_LOST);
+        else settle(m, (seqOf(m) ?? 0) >= untold ? ANSWER_UNCONFIRMED : null);
       });
       if (named.size === 0 || sessionId === undefined) continue;
       const sourcesOf = heldSources;
@@ -4085,7 +4091,7 @@ const memoryGivers = async (
  * `rows` as a copy takes them, before it leaves their runs behind: an ordinary chat's answer from before lists said so
  * says that no memory reached it, which nothing on its copy could tell later. As in its own chat, that is one with no
  * label whose run, if it names one, is no harness run a memory reached. Any other goes as it is: its copy is judged by
- * what it says itself.
+ * what it says itself. Rejects when a run can't be asked: the copy could never be told, so none is made then.
  */
 export const withMemoryWord = <R extends object>(
   orgId: string,
@@ -4109,7 +4115,14 @@ export const withMemoryWord = <R extends object>(
     const reached =
       runId == null
         ? false
-        : await memoryReached?.(orgId, runId).catch(() => undefined);
+        : await memoryReached?.(orgId, runId).catch((error: unknown) => {
+            logger.warn('conversation.copy_check_failed', {
+              org_id: orgId,
+              run_id: runId,
+              error_type: error instanceof Error ? error.name : typeof error,
+            });
+            throw new CopyUncheckedError();
+          });
     return reached === false
       ? { ...row, sourcesRead: { ...(sourcesRead as object), memories: false } }
       : row;
