@@ -32,6 +32,7 @@ import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config
 import { FakeAIBackend, FakeSSEResponse, streamCalled, type RecordedCall } from '../../modules/enterprise_search/controller/chat-test-harness';
 import { behindGuard, realGuards } from '../../modules/enterprise_search/helpers/guarded-chat';
 import { turnDeps } from '../../modules/enterprise_search/helpers/turn-deps';
+import { chatsShowingWords } from '../../../src/modules/enterprise_search/utils/shown-matches';
 import { FORK_COPY_BATCH_SIZE } from '../../../src/modules/enterprise_search/utils/fork-conversation';
 import { inOrg } from '../pg-store-harness';
 
@@ -277,7 +278,82 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     const page = among(await shownTo(org, ann, chat));
     const model = among(await told('follow-up', org, ann, chat));
     expect(model).to.deep.equal(['plover', 'curlew']);
-    expect(page).to.deep.equal(['plover', 'curlew', 'pintail', 'smew', 'swift', 'dunlin']);
+    // The two that name no source and come after the copied one that is not shown aren't shown either.
+    expect(page).to.deep.equal(['plover', 'curlew', 'swift']);
+  });
+
+  describe("another person's answer copied into one's own chat", () => {
+    let org: string, bob: string, ann: string, chat: ToldChat;
+    const NAMES = ['dunnock', 'siskin', 'plover', 'linnet', 'redpoll'];
+    beforeEach(async () => {
+      [org, bob, ann] = [fx.newId(), fx.newId(), fx.newId()];
+      chat = await inOrg(org, async () => {
+        const copy = async (name: string, said: string, lists: object): Promise<NewMessage[]> => {
+          const [, citing] = await turn(org, name, CITED, true);
+          return plainTurn(name, { citations: (citing as { citations?: unknown }).citations, ...lists })
+            .map((row) => ({ ...row, copied: true, metadata: { partAuthorId: said } }) as NewMessage);
+        };
+        const lists = { sourcesRead: { recordIds: [CITED, READ], complete: true, memories: false }, sourcesGiven: { recordIds: [], complete: true, memories: false } };
+        const cited = { recordIds: [CITED], complete: true, memories: false };
+        const [first, ...rest] = [
+          // One of his without a list: judged by what it cites.
+          ...(await copy('dunnock', bob, {})),
+          // His and hers, which list all.
+          ...(await copy('siskin', bob, lists)),
+          ...(await copy('plover', ann, lists)),
+          // Hers, given more than could be kept, and one of his that doesn't say what it was given: shown while his before them is.
+          ...(await copy('linnet', ann, { sourcesRead: cited, sourcesGiven: { recordIds: [], readCut: true, tooMany: true, complete: false } })),
+          ...(await copy('redpoll', bob, { sourcesRead: cited })),
+        ];
+        const opened = await repo.openSession({ orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never, first!);
+        await repo.appendMessages(opened._id, org, rest);
+        return { chatId: opened._id, lastAnswer: '' };
+      }, ann);
+    });
+    afterEach(() => visibility.resetVisibility());
+    /** `read` with only the `open` records hers to open. */
+    const reading = async <T>(open: string[], read: () => Promise<T>): Promise<T> => {
+      accessCheckBreakers.reset();
+      const ai = new FakeAIBackend();
+      ai.install();
+      ai.replyWith(/\/chat\/records\/access/, access(open));
+      try {
+        return await inOrg(org, read, ann);
+      } finally {
+        sinon.restore();
+      }
+    };
+    const shownOn: Record<string, (open: string[]) => Promise<string[]>> = {
+      'the page': async (open) => {
+        const rows = await shownTo(org, ann, chat, open);
+        sinon.restore();
+        expect(JSON.stringify(rows)).to.not.include(bob);
+        return NAMES.filter((name) => answersOf(rows, name).length > 0);
+      },
+      "a turn's frame": async (open) => {
+        const frame = await reading(open, async () =>
+          searchUtils.conversationForViewer(appConfig, viewerOf(ann, org), (await searchUtils.attachPopulatedCitations(await repo.findById(chat.chatId), [], [], null, ann)) as never));
+        expect(JSON.stringify(frame)).to.not.include(bob);
+        return NAMES.filter((name) => answersOf((frame as { messages: Array<{ content: string }> }).messages, name).length > 0);
+      },
+      'the search': async (open) => {
+        visibility.configureVisibility({ appConfig: () => appConfig });
+        const rows = await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), ann);
+        const out: string[] = [];
+        for (const name of NAMES) {
+          const { dto } = rows.find((row) => row.dto.content === `${name} answered`)!;
+          const at = { _id: dto._id, sessionId: chat.chatId, seq: dto.seq as number };
+          if ((await reading(open, () => chatsShowingWords({ orgId: org, userId: ann }, `${name} answered`, [at]))).length > 0) out.push(name);
+        }
+        return out;
+      },
+    };
+    for (const [where, shown] of Object.entries(shownOn))
+      it(`${where}: stays while everything its run read can be opened, and one's own while what it cites can`, async () => {
+        expect(await shown([CITED, READ]), 'both open').to.deep.equal(NAMES);
+        expect(await shown([CITED]), 'only the cited one open').to.deep.equal(['dunnock', 'plover']);
+        expect(await shown([READ]), 'only the other one open').to.deep.equal([]);
+      });
   });
 
   it('a copy of a copy still says that who said a turn is not known, and a model is not given it', async () => {

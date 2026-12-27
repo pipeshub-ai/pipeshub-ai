@@ -62,6 +62,7 @@ export const AUTH_AUDIT_REASONS = {
     'sso_email_mismatch',
     'no_account',
     'account_removed',
+    'session_ended',
   ],
   'auth.otp.send': ['unknown_user', 'locked', 'account_disabled'],
   'auth.password_reset.request': [

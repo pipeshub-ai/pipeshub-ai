@@ -4,7 +4,8 @@ Each writer runs one ``GraphDataStore.execute_in_transaction`` block: it upserts
 random order, one write on each shared record it touches: a replace with a set of users, a clear (a replace with nothing), an add of one
 user (``batch_create_edges``), a revoke of one user (``delete_edge``) or, with ``ops="all"``, a replace with an ORG grant only (a grant the
 external-collaborator reaper does not count). Each shared record is touched by two writers; every writer also adds a grant to one hot record
-and replaces the grants of another. A shared record may have no node (``ghosts``): its grants are still written.
+and replaces the grants of another. A shared record may have no node (``ghosts``): it was removed and its grants outlived it, so its
+writers only revoke or clear (a grant is never inserted into a node that has no document).
 
 The oracle: each shared record must hold what one of the orders of its writers leaves (a multiset, so a grant written twice is a violation);
 where only one order explains it, that order is a constraint, and the hot replaced record's winner comes after every other writer. The
@@ -54,12 +55,12 @@ def _apply(state: list[str], op: tuple[str, Any]) -> list[str]:
 
 
 def _ops(rnd: random.Random, w: gw.World, users: list[str], shared: dict[str, tuple[int, int]], initial: dict[str, list[str]],
-         every: bool) -> dict[tuple[int, str], tuple[str, Any]]:
+         every: bool, ghosts: set[str]) -> dict[tuple[int, str], tuple[str, Any]]:
     kinds = ["replace", "add", "revoke", "clear"] + (["orgreplace"] if every else [])
     ops: dict[tuple[int, str], tuple[str, Any]] = {}
     for rec, pair in shared.items():
         for k in pair:
-            kind = rnd.choice(kinds)
+            kind = rnd.choice(["revoke", "clear"] if rec in ghosts else kinds)
             if kind == "replace":
                 ops[(k, rec)] = ("replace", rnd.sample(users, rnd.choice([1, 2, 3])))
             elif kind == "orgreplace":
@@ -84,13 +85,18 @@ async def run_world(provider: Any, seed: int, writers: int, records_each: int, *
     users = [*w.users, *extra]
     shared = {f"{w.conn}-s{n}": tuple(sorted(rnd.sample(range(writers), 2))) for n in range(max(writers, 3) * 2)}
     initial = {rec: sorted(rnd.sample(users, rnd.choice([0, 0, 1, 2, 3]))) for rec in shared}
-    plan = _ops(rnd, w, users, shared, initial, ops == "all")
+    gone = set(list(shared)[:ghosts])
     hot_add, hot_rep = f"{w.conn}-hotadd", f"{w.conn}-hotrep"
     with for_org(w.org, job="grant-writers"):
-        await provider.batch_upsert_nodes([gw._record(r, 10_000 + i, w) for i, r in enumerate([*list(shared)[ghosts:], hot_add, hot_rep])], R)
+        await provider.batch_upsert_nodes([gw._record(r, 10_000 + i, w) for i, r in enumerate([*shared, hot_add, hot_rep])], R)
         seeded = [_grant(u, rec) for rec, us in initial.items() for u in us]
         if seeded:
             await provider.batch_create_edges(seeded, P)
+        if gone:      # the ghosts' nodes go; their grants stay where the store keeps them (PostgreSQL removes a node's edges with it)
+            await provider.delete_nodes(sorted(gone), R)
+            for rec in sorted(gone):
+                initial[rec] = sorted(gw._holder(e) for e in await provider.get_edges_to_node(f"{R}/{rec}", P, raise_on_error=True))
+    plan = _ops(rnd, w, users, shared, initial, ops == "all", gone)
     rep_set = {k: sorted({extra[k], extra[(k + 1) % len(extra)]}) for k in range(writers)}
     store = GraphDataStore(logging.getLogger("grant-writers"), provider)
     attempts = dict.fromkeys(range(writers), 0)

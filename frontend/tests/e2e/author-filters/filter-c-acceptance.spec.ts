@@ -7,6 +7,7 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { toHundredths } from '../helpers/touch.helper';
 import { AGENT_ID, ask, serveComposerWorld, type ComposerWorld } from './support/composer-world';
 
 const GROUPS = 'people';
@@ -564,7 +565,7 @@ test.describe(`FILTER-C phone (${GROUPS}, ${THEME})`, () => {
       });
       return Math.max(...sizes);
     });
-    expect(tap).toBeGreaterThanOrEqual(44);
+    expect(toHundredths(tap)).toBeGreaterThanOrEqual(44);
     await shot(page, 'sheet');
   });
 

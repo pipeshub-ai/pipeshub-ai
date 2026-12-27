@@ -21,7 +21,11 @@ services:
       # file's broker takes SCRAM-SHA-512 (SEC-D-06).
       - KAFKA_SASL_MECHANISM=plain
 
+  # The KRaft broker needs neither: both off, since kafka-init depends on zookeeper.
   zookeeper:
+    profiles: !override ["qa6-never"]
+
+  kafka-init:
     profiles: !override ["qa6-never"]
 
   kafka-1:

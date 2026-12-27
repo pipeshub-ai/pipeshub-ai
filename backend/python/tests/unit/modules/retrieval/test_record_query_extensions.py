@@ -31,6 +31,7 @@ from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import engine, extensions
 from app.modules.retrieval.record_query.engine import run_record_query
+from app.modules.retrieval.record_query.evaluate import settle
 from app.modules.retrieval.record_query.extensions import (
     MAX_WALK_DEPTH,
     RecordQueryExtension,
@@ -422,6 +423,15 @@ def test_the_edges_an_extension_resolved_to_are_read_whole() -> None:
     person = RecordQuery.model_validate({"where": [{"person": {"role": "assignee", "ids": ["ravi"]}}]}).where[0]
     query.where[0].resolve(Resolution(conditions=(person,)))
     assert pushdown(query)["facts"]["people"] == ["ravi"]
+
+
+def test_each_condition_an_extension_resolved_to_must_hold_on_its_own() -> None:
+    """Whether the file is about Acme is not known yet, and we keep no labels of files: no match either way."""
+    query = inside("Legal")
+    query.where[0].resolve(Resolution(conditions=tuple(RecordQuery.model_validate(
+        {"where": [{"organization": {"ids": ["acme"]}}, {"field": "labels", "in": ["x"]}]}).where)))
+    verdict = settle(query.where, {**Drive._row("Legal/MSA.pdf", "FILE", 0), "extractionStatus": "NOT_STARTED"})
+    assert (verdict.value, verdict.never_carried, verdict.unknown_fields) == (False, {"labels"}, set())
 
 
 # ---------------------------------------------------------------- PostgreSQL

@@ -21,7 +21,7 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.registry.strict_filter_rows import (
     LEGACY_FIELD,
-    STRICT_FILTER_CONNECTORS,
+    LENIENT_BEFORE,
 )
 from app.core import org_context
 from app.migrations.strict_filter_rows_migration import (
@@ -226,7 +226,7 @@ def _applied(config: dict, section: str) -> list:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("connector_type", sorted(STRICT_FILTER_CONNECTORS))
+@pytest.mark.parametrize("connector_type", sorted(LENIENT_BEFORE))
 @pytest.mark.parametrize("shape", list(SHAPES))
 async def test_a_github_connector_applies_after_the_migration_exactly_what_the_old_read_applied_and_does_not_stop(shape: str, connector_type: str) -> None:
     section, row = SHAPES[shape]
@@ -254,7 +254,7 @@ async def test_a_github_connector_applies_after_the_migration_exactly_what_the_o
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("connector_type", sorted(STRICT_FILTER_CONNECTORS))
+@pytest.mark.parametrize("connector_type", sorted(LENIENT_BEFORE))
 @pytest.mark.parametrize("shape", sorted(KEPT_DATES))
 async def test_the_sync_window_after_the_migration_is_the_one_the_old_read_gave(shape: str, connector_type: str) -> None:
     """``sync_window_start`` and ``relative_window`` (what a repository lists from) on the migrated config equal those on the stored row read leniently."""
@@ -358,7 +358,7 @@ BAD_BOUND = {"modified": {"operator": "is_after", "type": "datetime", "value": {
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("connector_type", sorted(STRICT_FILTER_CONNECTORS))
+@pytest.mark.parametrize("connector_type", sorted(LENIENT_BEFORE))
 async def test_a_row_that_crashed_the_old_read_is_left_and_logged_and_never_blocks_the_migration(connector_type: str, caplog: pytest.LogCaptureFixture) -> None:
     """In v1.3.0 the lenient read RAISED on a bound ``int()`` cannot take and the connector's sync crashed: it never ran with the row. Moving the row out would make it run
     without what the row says (wider than the release), so the row stays and the strict read stops the run, as the crash did."""
@@ -425,7 +425,7 @@ async def test_no_stored_value_reaches_a_log_line(caplog: pytest.LogCaptureFixtu
         "exclude_paths": {"operator": "not_in", "value": [secret]},
         "branch": {"operator": "is", "type": "select", "value": secret},
     }
-    for connector_type in sorted(STRICT_FILTER_CONNECTORS):
+    for connector_type in sorted(LENIENT_BEFORE):
         store = {_path("c1"): _config("sync", rows)}
         await run_strict_filter_rows_migration(_MemoryConfigService(store), _graph({connector_type: ["c1"]}), LOGGER)
 

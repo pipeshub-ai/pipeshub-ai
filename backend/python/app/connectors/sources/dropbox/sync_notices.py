@@ -6,6 +6,7 @@ broken does not notify on every scheduled run. A clean run sends nothing.
 
   - Dropbox refused the credentials (revoked or expired refresh token, a missing permission): someone must reconnect.
   - Part of Dropbox could not be read: the run is marked failed and nothing it did not read is removed.
+  - A file's changed members could not be read or saved again: people removed from it may keep access until they are.
   - Dropbox reset folder cursors: those folders were listed again from the start.
   - The team activity log cannot be read: sharing and group changes then only arrive with a full sync.
 """
@@ -44,6 +45,13 @@ class SyncNotices:
                            message=(f"{len(health.problems)} part(s) of Dropbox could not be read, so this sync did "
                                     "not finish, and nothing was removed from them. It will be tried again on the next sync. "
                                     f"First: {health.problems[0][:300]}"))
+        if health.owed_files:
+            file_id, why = next(iter(health.owed_files.items()))
+            await c.notify(type=NotificationType.CONNECTOR_SYNC_ERROR, severity=NotificationSeverity.WARNING,
+                           title=c._notification_title("Dropbox sharing changes not applied yet"),
+                           message=(f"The new members of {len(health.owed_files)} file(s) could not be read or saved, so "
+                                    "people removed from them may still have access here. It will be tried again on the "
+                                    f"next sync. First: {file_id}, {why[:300]}"))
         if health.relisted:
             await c.notify(type=NotificationType.CONNECTOR_INFO, severity=NotificationSeverity.INFO,
                            title=c._notification_title("Folders synced again from the start"),

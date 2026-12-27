@@ -35,7 +35,7 @@ class FakeRecordStore:
     async def get_file_record_by_id(self, record_id: str) -> FileRecord | None:
         return next((r for r in self.by_external_id.values() if r.id == record_id), None)
 
-    async def on_new_records(self, batch: list[tuple[FileRecord, list[Permission]]]) -> None:
+    async def on_new_records(self, batch: list[tuple[FileRecord, list[Permission]]]) -> list[FileRecord]:
         for record, _ in batch:
             existing = self.by_external_id.get(record.external_record_id)
             if existing is not None:
@@ -44,6 +44,7 @@ class FakeRecordStore:
                     continue
                 self.content_writes.append(record.external_record_id)
             self.by_external_id[record.external_record_id] = record.model_copy()
+        return [record for record, _ in batch]
 
     async def on_record_metadata_update(self, record: FileRecord) -> None:
         existing = self.by_external_id[record.external_record_id]

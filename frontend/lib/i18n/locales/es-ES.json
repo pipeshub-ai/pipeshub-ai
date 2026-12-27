@@ -642,6 +642,7 @@
     "required": "Este campo es obligatorio",
     "invalidEmail": "Correo electrónico no válido",
     "invalidUrl": "URL no válida",
+    "invalidSignInAddress": "La dirección de inicio de sesión no es una dirección web válida, por lo que no se ha abierto.",
     "name": "Nombre",
     "optional": "(opcional)"
   },
@@ -948,6 +949,7 @@
       "notStarted": "No iniciado",
       "queued": "En cola",
       "waitingForParsingCapacity": "Esperando capacidad de análisis. La indexación continúa automáticamente.",
+      "stoppedByAdmin": "Un administrador detuvo la indexación de este archivo. Vuelve a indexarlo para reanudarla; si es un archivo de un repositorio de código, hay que reindexar el repositorio completo.",
       "manualIndexing": "Indexación manual",
       "empty": "Vacío",
       "paused": "En pausa",
@@ -4070,6 +4072,8 @@
       "dataCollection": "Ajustes de recopilación de datos",
       "enableDataCollection": "Activar",
       "dataCollectionDescription": "PipesHub recopila y trata información personal para diversos fines empresariales.",
+      "dataCollectionActive": "Se están recopilando datos de uso y se envían al servidor de métricas configurado. Desactívalo para detenerlo.",
+      "dataCollectionUnknown": "No se ha podido determinar el ajuste guardado, por lo que es posible que se estén recopilando datos de uso. Desactívalo y guarda los cambios para detenerlo.",
       "dataCollectionReason1": "Para ofrecer atención al cliente y soporte de nuestros productos",
       "dataCollectionReason2": "Para enviar comunicaciones de marketing",
       "dataCollectionReason3": "Para gestionar tu suscripción a boletines u otras novedades",
@@ -5534,6 +5538,7 @@
             "not_found": "Ya no es miembro.",
             "opted_out": "No quiere recordatorios.",
             "recently_sent": "Ya se le envió algo en el último día.",
+            "outside_limit": "El límite de acceso del conector no incluye a esta persona.",
             "not_sent": "No se pudo enviar. Inténtalo más tarde."
           },
           "inviteWho": "Invitar a {{name}}",
@@ -7382,7 +7387,8 @@
         "grace": "En periodo de gracia",
         "expired": "Caducada",
         "pending": "Empieza más adelante",
-        "none": "Sin clave de licencia"
+        "none": "Sin clave de licencia",
+        "overSeats": "Funciones de pago desactivadas: demasiados usuarios"
       },
       "type": {
         "trial": "Prueba de Business",
@@ -7470,9 +7476,13 @@
         "renewsOn": "Se renueva el {{date}}",
         "cancelledEndsOn": "Cancelada, termina el {{date}}",
         "pastDue": "El último pago falló. Actualiza tu tarjeta en Gestionar suscripción para conservar tu licencia.",
+        "subscriptionEnded": "Esta suscripción ha terminado, así que tu licencia no se renovará. La clave de aquí funciona hasta el {{date}} y después durante su periodo de gracia, en el que puedes volver a comprar en esta página.",
+        "subscriptionEndedBuy": "Esta suscripción ha terminado, así que tu licencia no se renovará. Para seguir usando las funciones de pago, vuelve a comprar Business más abajo.",
         "revoked": "Esta suscripción se revocó. La clave de aquí sigue funcionando hasta que termine y después durante su periodo de gracia.",
         "changeSeats": "Cambiar plazas",
         "seatsChanged": "Plazas cambiadas.",
+        "seatsUnpaid": "El pago de {{seats}} usuarios no ha terminado, así que todavía no ha cambiado nada. Puede que tu banco te pida confirmarlo o que la tarjeta fuera rechazada. Complétalo en la página de Stripe, donde también puedes pagar con otra tarjeta, y vuelve aquí.",
+        "finishPayment": "Completar el pago",
         "seatsGoDown": "El número de usuarios bajará a {{seats}} el {{date}}. Hasta entonces conservas las plazas que pagaste.",
         "seatsHint": "Más usuarios: la diferencia por el resto del período se cobra ahora. Menos usuarios: se aplica en la próxima renovación, sin abono.",
         "confirmSeatsTitle": "¿Cambiar a {{seats}} usuarios?",
@@ -8824,6 +8834,7 @@
     "serverErrorDescription": "El servidor no pudo completar esto. Inténtalo de nuevo en unos momentos. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
     "timedOutDescription": "El servidor tardó demasiado en responder. Inténtalo de nuevo.",
     "somethingWentWrongDescription": "No ha funcionado. Inténtalo de nuevo. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
+    "somethingWentWrongAdminDescription": "No ha funcionado. Inténtalo de nuevo. Si sigue ocurriendo, revisa los registros del servidor.",
     "serverBusyDescription": "Espera un momento y vuelve a intentarlo.",
     "withReference": "{{message}} Referencia: {{requestId}}"
   },
@@ -12331,6 +12342,7 @@
     "graceKeyWithoutSync": "Tu clave de licencia empieza el {{start}}, pero no incluye copiar los accesos de los orígenes. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, quedarán limitados a las personas que los crearon, también cuando empiece la clave. No se elimina nada.",
     "graceKeyEnded": "Tu clave de licencia terminó el {{ended}}. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "openLicensePage": "Abrir la configuración de la licencia",
+    "ended": "Tu clave de licencia terminó el {{date}}, así que las funciones de pago están desactivadas. No se ha eliminado nada.",
     "seatsFull": "Las {{seats}} plazas de tu licencia están ocupadas, contando los usuarios invitados y los desactivados. Para añadir a alguien más, añade plazas o elimina usuarios.",
     "seatsOver": "Tu instalación tiene {{used}} usuarios, contando los invitados y los desactivados; tu licencia cubre {{seats}}. No puedes añadir usuarios nuevos y las funciones de pago dejarán de funcionar el {{date}}.",
     "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos y las funciones de pago están desactivadas hasta que elimines usuarios (desactivarlos no libera plazas) o amplíes la licencia a más usuarios.",
