@@ -140,8 +140,12 @@ _BEFORE_DATE = re.compile(
     r"(?<!\d)(?<!\d )\b(?:il|dal|entro|fino|le|du|avant|el|del|antes|am|ab|vom|bis|em|op|od|do|dnia)\s+(?=\d{1,2}[/-]\d{1,2}[/-]\d)"
 )
 # What a mail's header adds in front of its text: labels, in English whatever the mail is written in, names and addresses.
-_MAIL_HEADER = re.compile(r"^\W*(?:from|sent|to|cc|bcc|date)\s*:.*$|^\W*subject\s*:|\S+@\S+", re.IGNORECASE | re.MULTILINE)
-_SENTENCE_END = re.compile(r"\n|(?<=[.!?])\s+")
+# Bounded, so that a long run of blank lines or of letters without a space takes no longer than other text.
+_MAIL_HEADER = re.compile(
+    r"^[^\w\n]{0,9}(?:from|sent|to|cc|bcc|date|subject)[ \t]*:.*$|[^\s@]{1,64}@\S+", re.IGNORECASE | re.MULTILINE
+)
+# The line a date is in, and its whole sentence: a PDF may break the line right before the date.
+_AROUND_A_DATE = (re.compile(r"\n|(?<=[.!?])\s+"), re.compile(r"\n\s*\n|(?<=[.!?])\s+"))
 _TOLD_BY_SCRIPT = frozenset({"ar", "bn", "hi", "ru", "ur"})  # day-first languages no name in Latin letters is taken for
 # Languages whose own order for such a date is not day first, or not one order.
 _NOT_DAY_FIRST = frozenset({"en", "zh", "ja", "ko"})
@@ -174,11 +178,12 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     month_first = any(by_month and not by_day for by_day, by_month in readings)
     if day_first != month_first:
         return day_first
-    whole = _MAIL_HEADER.sub(" ", "\n".join(texts))
-    if _in_a_day_first_language(whole):
-        return True
-    # Below a cover note in English, the sentences with the dates still tell.
-    return _in_a_day_first_language("\n".join(part for part in _SENTENCE_END.split(whole) if _YEAR_LAST.search(part)))
+    # Some exports hold a line break as the two characters "\\n".
+    whole = _MAIL_HEADER.sub("\n", "\n\n".join(texts).replace("\\n", "\n"))
+    # Below a cover note in English, the text around the dates still tells.
+    return _in_a_day_first_language(whole) or any(
+        _in_a_day_first_language("\n".join(part for part in end.split(whole) if _YEAR_LAST.search(part))) for end in _AROUND_A_DATE
+    )
 
 
 def _in_a_day_first_language(text: str) -> bool:

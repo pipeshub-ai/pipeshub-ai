@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from app.models.blocks import Block, BlockType, DataFormat
@@ -150,6 +152,9 @@ _HEADER = "From: records@example.com\nTo: legal@example.com\nSubject: Supply agr
     ("**From:** Marco Rossi\n**To:** Anna Bianchi\n**Subject:** Riunione\nCiao Anna, confermo la riunione del 07/03/2026.", "2026-03-07"),
     ("From: Marco Rossi\nTo: Anna Bianchi\nSubject: Meeting\nHi Anna, the meeting is on 07/03/2026 at 10.", "2026-07-03"),
     ("From: Marco Rossi\nTo: Anna Bianchi\nSubject: Notre Dame vs Stanford 07/03/2026", "2026-07-03"),
+    ("Subject: Contratto di fornitura e scadenza pagamento\nHi Anna, the meeting is on 07/03/2026 at 10.", "2026-07-03"),
+    (_HEADER.replace("\n", "\\n") + "Il contratto di fornitura decorre dal 07/03/2026 e dura un anno.", "2026-03-07"),
+    ("Please see the attached agreement.\nIl contratto di fornitura decorre\ndal 07/03/2026\ne ha durata di dodici mesi.", "2026-03-07"),
     ("Please see the attached agreement.\nLe contrat commence le 07/03/2026 et reste en vigueur pendant douze mois.", "2026-03-07"),
     ("Please see the attached agreement. Der Vertrag beginnt am 07/03/2026 und gilt zwölf Monate.", "2026-03-07"),
     (f"{'Please route this agreement to the legal department. ' * 45}\nIl contratto di fornitura decorre dal 07/03/2026.", "2026-03-07"),
@@ -189,3 +194,11 @@ def test_a_short_year_gets_the_same_century_in_either_order(year: str) -> None:
 def test_an_iso_interval_reads_the_same_in_either_order(day_first: bool) -> None:
     value = normalize_temporal(EntityKind.DATE_RANGE, "2024-01-01/2024-03-31", NormalizationContext(day_first=day_first))
     assert value is not None and value.timex == "2024-01-01/2024-03-31"
+
+
+@pytest.mark.parametrize("run", ["\n", " \n", "-\n", "-", "a", "@", "a@", "from ", "\n    "])
+def test_a_long_run_of_one_thing_takes_no_longer_than_text(run: str) -> None:
+    """200,000 of them: well under a second in time that grows with the length, minutes in time that grows with its square."""
+    started = time.process_time()
+    writes_day_first([run * 200_000 + " il 07/03/2026"])
+    assert time.process_time() - started < 10
