@@ -10,10 +10,12 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_A
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import os
 import uuid
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -29,6 +31,13 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.core.db import config as db_config
 from app.core.db.errors import DbTimeout
 from app.models.entities import FileRecord, RecordType
+from app.modules.entity_resolution.models import (
+    ORGANIZATION,
+    EntityResolution,
+    ResolutionMode,
+    ResolvedEntity,
+)
+from app.modules.transformers.graphdb import GraphDBTransformer
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
@@ -158,3 +167,63 @@ async def test_a_row_held_past_every_retry_fails_with_the_statement_timeout(w: _
     assert wait.await_count == 2, "the timeout budget (two retries)"
     await w.release()
     assert (await w.stored(busy.id))["externalRevisionId"] == "1", "the timed-out write rolled back whole"
+
+
+# ---- the organisations a record names (``GraphDBTransformer``) ----------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _short_lock_waits(release: AsyncMock) -> Iterator[None]:
+    """A lock wait that ends as ``LockTimeout`` at once; the wait before the retry is ``release``."""
+    with pytest.MonkeyPatch.context() as mp:
+        for klass in ("indexing", "jobs"):
+            mp.setitem(db_config.TIMEOUT_CLASSES, klass, db_config.TimeoutClass(60_000, 100))
+        mp.setattr(graph_data_store, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": release}))
+        yield
+
+
+def _names(org: str, *names: str) -> EntityResolution:
+    resolution = EntityResolution(org_id=org, mode=ResolutionMode.APPLY)
+    for name in names:
+        resolution.add(ResolvedEntity(
+            kind=ORGANIZATION, key=f"{name.casefold()}-{org[-8:]}", name=name, normalized=name.casefold(), is_new=True, decision="new",
+            extracted_names=[name],
+        ))
+    return resolution
+
+
+async def _named(pg_db: object, w: _World, record_id: str) -> list[str]:
+    rows = await pg_db.run(lambda tx: tx.fetch(
+        "SELECT to_id FROM graph.edges WHERE org_id = $1 AND coll = 'entityRelations' AND from_id = $2 AND doc->>'origin' = 'EXTRACTED'", w.org, record_id))
+    return sorted(r["to_id"].rsplit("-", 1)[0] for r in rows)
+
+
+async def test_the_organisations_a_record_names_are_replaced_after_a_save_held_the_record(w: _World, pg_db: object) -> None:
+    record = w.record("deal")
+    await w.processor.on_new_records([(record, [])])
+    transformer = GraphDBTransformer(graph_provider=w.p, logger=log)
+    await transformer.link_organizations(record, _names(w.org, "Initech"))
+    assert await _named(pg_db, w, record.id) == ["initech"]
+    await w.hold(record.id)
+    release = AsyncMock(side_effect=lambda _seconds: w.release())
+
+    with _short_lock_waits(release):
+        await transformer.link_organizations(record, _names(w.org, "Hooli", "Globex"))
+
+    assert await _named(pg_db, w, record.id) == ["globex", "hooli"], "a conflict that is only logged leaves the old link"
+    assert release.await_count == 1
+
+
+async def test_a_classification_is_cleared_after_a_save_held_the_record(w: _World, pg_db: object) -> None:
+    record = w.record("deal")
+    await w.processor.on_new_records([(record, [])])
+    transformer = GraphDBTransformer(graph_provider=w.p, logger=log)
+    await transformer.link_organizations(record, _names(w.org, "Initech"))
+    await w.hold(record.id)
+    release = AsyncMock(side_effect=lambda _seconds: w.release())
+
+    with _short_lock_waits(release):
+        await transformer.clear_classification(record.id)
+
+    assert await _named(pg_db, w, record.id) == []
+    assert release.await_count == 1
