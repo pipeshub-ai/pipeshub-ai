@@ -192,8 +192,7 @@ async def shape_chat_goal(
 
     from app.agents.agent_loop.retrieval_ledger import emit_prefetch_retrieval_context
     from app.agents.chat_modes.setup import (
-        apply_prefetch,
-        read_whole_target,
+        apply_and_read_prefetch,
         start_prefetch,
     )
 
@@ -208,8 +207,7 @@ async def shape_chat_goal(
         log=legacy_log,
     )
     prefetched = await started if started is not None else None
-    apply_prefetch(context, goal, prefetched, registry=registry, log=legacy_log)
-    await read_whole_target(context, goal, log=legacy_log)
+    await apply_and_read_prefetch(context, goal, prefetched, registry=registry, log=legacy_log)
     # Into the presenter's sink: journaled with the pre-run commit (inert unless the run opted in).
     await emit_prefetch_retrieval_context(context, scheduled=started is not None, result=prefetched)
     log.info(

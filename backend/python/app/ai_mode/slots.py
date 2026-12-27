@@ -173,6 +173,27 @@ class SlotLease:
         slot.holder, slot.expires_at, slot.conversation = generation, now + (self._ttl_s if ttl_s is None else ttl_s), None
         return Lease(index, generation, 0.0)
 
+    def acquire_free(self, *, ttl_s: float | None = None) -> Lease | None:
+        """A slot for a call that must neither wait nor disturb a conversation's cached history (a judge of the extent
+        seam), or None: when anyone waits for a slot, when every free slot holds a conversation, or, with three slots
+        or more, when it would take the last free one (a chat call may use any free slot). The slot holds no
+        conversation while and after it is held, and no conversation's affinity moves."""
+        now = self._now()
+        self._grant_waiters(now)
+        if self._waiters or self.held() >= self.total_slots:
+            return None
+        free = [i for i, slot in enumerate(self._slots[: self.total_slots]) if slot.holder is None]
+        if self.total_slots >= 3 and len(free) <= 1:
+            return None
+        empty = [i for i in free if self._slots[i].conversation is None]
+        if not empty:
+            return None
+        index = min(empty, key=lambda i: self._slots[i].released_at)
+        slot = self._slots[index]
+        generation = next(self._generation)
+        slot.holder, slot.expires_at, slot.conversation = generation, now + (self._ttl_s if ttl_s is None else ttl_s), None
+        return Lease(index, generation, 0.0)
+
     def _drop_waiter(self, waiter: _Waiter) -> None:
         if waiter in self._waiters:
             self._waiters.remove(waiter)
