@@ -537,7 +537,7 @@ export function SubscriptionPanel({
   onKeyUpdated: (refused?: RefusedSeats) => void;
   /** Kept by the page, since any newer key opens this panel anew. */
   unpaid: UnpaidSeats | null;
-  onUnpaid: (unpaid: UnpaidSeats | null) => void;
+  onUnpaid: React.Dispatch<React.SetStateAction<UnpaidSeats | null>>;
   /** Called once the subscription is read: true when it has ended (cancelled, revoked) or there is none, so buying is the way on. */
   onEnded?: (ended: boolean) => void;
 }) {
@@ -558,7 +558,8 @@ export function SubscriptionPanel({
     onEnded?.(read.revoked || !read.subscription || read.subscription.status === 'canceled');
     // Paid: the page loads the license again, also when another visit already installed the new key.
     const paid = !!unpaid && (read.subscription?.seats ?? 0) >= unpaid.seats;
-    if (paid) onUnpaid(null);
+    // Only the charge this read was about: a newer one may have come from a seat change since.
+    if (paid) onUnpaid((now) => (now === unpaid ? null : now));
     if (read.keyUpdated || paid) onKeyUpdated(refusal);
   };
   const readFailed = (failure: unknown) => {

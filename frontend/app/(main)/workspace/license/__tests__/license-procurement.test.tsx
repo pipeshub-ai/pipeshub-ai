@@ -743,6 +743,22 @@ describe('License page: the subscription', () => {
     await act(async () => answerLate(reads(30, true)));
     expect(screen.getByText('35 users, billed Yearly')).toBeTruthy();
     expect(api.getStatus.mock.calls.length).toBe(loads + 1);
+
+    // Nor does the only check that runs take the link of a charge confirmed while it was on its way: the admin left
+    // for another tab with the confirmation open.
+    await askFor('40', 'https://invoice.stripe.test/i/40');
+    api.changeSeats.mockResolvedValueOnce({ paymentUrl: 'https://invoice.stripe.test/i/45' });
+    type('Number of users', '45');
+    click('Change seats');
+    await screen.findByRole('alertdialog', { name: 'Change to 45 users?' });
+    api.subscription.mockReturnValueOnce(new Promise((resolve) => (answerLate = resolve)));
+    window.dispatchEvent(new Event('focus'));
+    click('Change and pay');
+    const link = () => screen.getByRole('link', { name: 'Finish payment' }).getAttribute('href');
+    await waitFor(() => expect(link()).toBe('https://invoice.stripe.test/i/45'));
+    await act(async () => answerLate(reads(40)));
+    await screen.findByText('40 users, billed Yearly');
+    expect(link()).toBe('https://invoice.stripe.test/i/45');
   });
 
   it('offers the page to finish an unpaid charge on, and shows the new count when the admin comes back', async () => {
