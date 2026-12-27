@@ -712,6 +712,17 @@ const subscriptionAnswer = z.object({
   cancelAtPeriodEnd: z.boolean(),
   /** The lower count that starts at the next renewal; null while no decrease waits. */
   renewalSeats: z.number().int().nullable().default(null),
+  /** More seats whose charge is not paid, with Stripe's page for it; null when none waits. */
+  unpaidSeats: z
+    .object({
+      seats: z.number().int(),
+      paymentUrl: z
+        .string()
+        .refine((url) => isSafeLink(url) && url.startsWith('https:')),
+    })
+    .nullable()
+    .default(null)
+    .catch(null),
   licenseExpiresAt: z.string(),
   license: z.unknown(),
 });

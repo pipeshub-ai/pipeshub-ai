@@ -4116,6 +4116,7 @@
         "description": "Indíquelos al soporte cuando informe de un problema.",
         "product": {
           "community": "PipesHub Community Edition",
+          "business": "PipesHub Business",
           "enterprise": "PipesHub Enterprise Edition"
         },
         "version": "Versión",
@@ -7401,7 +7402,7 @@
         "installId": "ID de la instalación",
         "licensee": "Con licencia para",
         "seats": "Usuarios",
-        "endDate": "Termina el",
+        "endDate": "Clave válida hasta",
         "graceEndsAt": "Fin del periodo de gracia",
         "upcoming": "La siguiente clave empieza",
         "permissionSync": "Sincronización de permisos"
@@ -7443,7 +7444,7 @@
         "cancel": "Cancelar",
         "trialInstalled": "Clave de prueba instalada",
         "buyTitle": "Comprar Business",
-        "buyDescription": "Business activa la sincronización de permisos y el inicio de sesión SAML. Facturación mensual o anual con tarjeta, a través de Stripe. Primero te enviamos un código por correo para confirmar tu dirección. La clave se instala aquí cuando vuelves del pago y se renueva automáticamente mientras la suscripción esté activa.",
+        "buyDescription": "Business activa la sincronización de permisos y el inicio de sesión SAML. Facturación mensual o anual a través de Stripe. Primero te enviamos un código por correo para confirmar tu dirección. La clave se instala aquí cuando vuelves del pago y se renueva automáticamente mientras la suscripción esté activa.",
         "buy": "Comprar",
         "seatsLabel": "Número de usuarios",
         "totalYearly": "{{price}} por usuario al año × {{users}} = {{total}} al año",
@@ -7473,7 +7474,7 @@
         "subscriptionSeats": "{{seats}} usuarios, facturación {{plan}}",
         "renewsOn": "Se renueva el {{date}}",
         "cancelledEndsOn": "Cancelada, termina el {{date}}",
-        "pastDue": "El último pago falló. Actualiza tu tarjeta en Gestionar suscripción para conservar tu licencia.",
+        "pastDue": "El último pago no se completó: la tarjeta fue rechazada o tu banco quiere que lo confirmes. Abre Gestionar suscripción para pagar la factura pendiente, con esta tarjeta u otra. Después, tu clave de licencia se renueva sola.",
         "subscriptionEnded": "Esta suscripción ha terminado, así que tu licencia no se renovará. La clave de aquí funciona hasta el {{date}} y después durante su periodo de gracia, en el que puedes volver a comprar en esta página.",
         "subscriptionEndedBuy": "Esta suscripción ha terminado, así que tu licencia no se renovará. Para seguir usando las funciones de pago, vuelve a comprar Business más abajo.",
         "revoked": "Esta suscripción se revocó. La clave de aquí sigue funcionando hasta que termine y después durante su periodo de gracia.",
@@ -7490,8 +7491,9 @@
         "seatsHintCancelled": "Esta suscripción termina el {{date}}, así que no hay una renovación en la que aplicar un número menor. Más usuarios: la diferencia por el resto del período se cobra ahora.",
         "seatsRenewalShort": "Ahora {{used}} personas ocupan una plaza, pero desde el {{date}} solo se cubren {{seats}}. Elimina usuarios o elige un número mayor antes de esa fecha. De lo contrario, no podrás añadir usuarios nuevos y las funciones de pago dejarán de funcionar 14 días después.",
         "seatsTooMany": "Para más de {{max}} usuarios, escribe a {{email}}.",
+        "seatsAtLeast": "Al menos {{people}} usuarios: ese es el número de personas que ya tienen plaza aquí, contando las invitadas y las desactivadas.",
         "manageSubscription": "Gestionar suscripción",
-        "subscriptionNotBilled": "Esta licencia no se cobra con tarjeta, así que aquí no hay ninguna suscripción que gestionar. Para añadir usuarios o renovarla, escribe a {{email}}.",
+        "subscriptionNotBilled": "Esta licencia no se cobra a través de Stripe, así que aquí no hay ninguna suscripción que gestionar. Para añadir usuarios o renovarla, escribe a {{email}}.",
         "subscriptionLoadFailed": "No se pudo leer la suscripción. La clave de aquí sigue funcionando; inténtalo más tarde.",
         "errors": {
           "domain_used": "Tu empresa ya tuvo una prueba. Compra Business o contacta con PipesHub si necesitas más tiempo.",

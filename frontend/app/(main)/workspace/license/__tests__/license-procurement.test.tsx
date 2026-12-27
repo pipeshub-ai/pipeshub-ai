@@ -75,6 +75,7 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   hadPurchasedKey: false,
   upgradeGrace: null,
   seatLimit: null,
+  people: null,
   installId: null,
   ...over,
 });
@@ -459,6 +460,8 @@ describe('License page: buying', () => {
       seats: 10,
       currentPeriodEnd: iso(-1),
       cancelAtPeriodEnd: false,
+      renewalSeats: null,
+      unpaidSeats: null,
       licenseExpiresAt: iso(-1),
     });
     const cases: [LicenseStatusView, SubscriptionView | null, boolean][] = [
@@ -481,7 +484,7 @@ describe('License page: buying', () => {
     }
   });
 
-  it('says who to write to for a key not billed by card, and offers Buy only in its grace', async () => {
+  it('says who to write to for a key not billed through Stripe, and offers Buy only in its grace', async () => {
     for (const [status, named] of [
       ['active', false],
       ['active', true],
@@ -492,7 +495,7 @@ describe('License page: buying', () => {
       else api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
       api.getStatus.mockResolvedValue(view({ status, license: license({ type: 'pro' }) }));
       renderPage();
-      expect(await screen.findByText(/isn't billed by card.*sales@pipeshub\.com/)).toBeTruthy();
+      expect(await screen.findByText(/isn't billed through Stripe.*sales@pipeshub\.com/)).toBeTruthy();
       expect(screen.queryByText(/try again later/)).toBeNull();
       if (status === 'grace') expect(await screen.findByRole('button', { name: 'Buy' })).toBeTruthy();
       else expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
@@ -559,6 +562,24 @@ describe('License page: buying', () => {
     type('6-digit code', '123');
     window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
     expect((screen.getByLabelText('6-digit code') as HTMLInputElement).value).toBe('123');
+  });
+
+  it('says how many users are needed at least before it asks for an email', async () => {
+    api.getStatus.mockResolvedValue(view({ people: 10 }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    type('Email for the receipt and the key', 'ada@example.com');
+    type('Number of users', '9');
+    expect(screen.getByText(/At least 10 users: that many people already hold a seat/)).toBeTruthy();
+    const send = screen.getByRole('button', { name: 'Send code' }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    type('Number of users', '10');
+    expect(screen.queryByText(/At least 10 users/)).toBeNull();
+    expect(send.disabled).toBe(false);
+    // Enter does what the button does.
+    api.startEmailCheck.mockResolvedValue({ requestId: 'r1', expiresAt: iso(0.01) });
+    fireEvent.submit(send.closest('form') as HTMLFormElement);
+    expect(await screen.findByText(/6-digit code to ada@example\.com/)).toBeTruthy();
   });
 
   it('words a refused purchase plainly', async () => {
@@ -663,6 +684,7 @@ describe('License page: the subscription', () => {
     currentPeriodEnd: '2027-11-28T10:00:00.000Z',
     cancelAtPeriodEnd: false,
     renewalSeats: null,
+    unpaidSeats: null,
     licenseExpiresAt: iso(30),
     ...over,
   });
@@ -702,7 +724,14 @@ describe('License page: the subscription', () => {
   });
 
   it('keeps the link of a newer charge when a check for the earlier one answers late', async () => {
-    const reads = (seats: number, keyUpdated = false) => ({ subscription: sub({ seats }), revoked: false, keyUpdated });
+    const reads = (seats: number, keyUpdated = false, unpaid = 0) => ({
+      subscription: sub({
+        seats,
+        unpaidSeats: unpaid ? { seats: unpaid, paymentUrl: `https://invoice.stripe.test/i/${unpaid}` } : null,
+      }),
+      revoked: false,
+      keyUpdated,
+    });
     const askFor = async (seats: string, url: string) => {
       api.changeSeats.mockResolvedValueOnce({ paymentUrl: url });
       type('Number of users', seats);
@@ -757,6 +786,9 @@ describe('License page: the subscription', () => {
     const link = () => screen.getByRole('link', { name: 'Finish payment' }).getAttribute('href');
     await waitFor(() => expect(link()).toBe('https://invoice.stripe.test/i/45'));
     await act(async () => answerLate(reads(40)));
+    expect(link()).toBe('https://invoice.stripe.test/i/45');
+    api.subscription.mockResolvedValueOnce(reads(40, false, 45));
+    window.dispatchEvent(new Event('focus'));
     await screen.findByText('40 users, billed Yearly');
     expect(link()).toBe('https://invoice.stripe.test/i/45');
 
@@ -767,9 +799,9 @@ describe('License page: the subscription', () => {
     window.dispatchEvent(new Event('focus'));
     window.dispatchEvent(new Event('focus'));
     const again = () => screen.getByRole('button', { name: 'Check again' }) as HTMLButtonElement;
-    await act(async () => answerLate(reads(40)));
+    await act(async () => answerLate(reads(40, false, 45)));
     expect(again().disabled).toBe(true);
-    await act(async () => answerNext(reads(40)));
+    await act(async () => answerNext(reads(40, false, 45)));
     expect(again().disabled).toBe(false);
 
     // Nor does a check that starts and ends during a seat change let it be confirmed a second time.
@@ -780,7 +812,7 @@ describe('License page: the subscription', () => {
     click('Change seats');
     click('Change and pay');
     const charging = (await screen.findByRole('button', { name: /Charging…/ })) as HTMLButtonElement;
-    api.subscription.mockResolvedValueOnce(reads(40));
+    api.subscription.mockResolvedValueOnce(reads(40, false, 45));
     await act(async () => void window.dispatchEvent(new Event('focus')));
     expect(charging.disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'Change and pay' })).toBeNull();
@@ -805,6 +837,8 @@ describe('License page: the subscription', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
 
     // Not paid yet: the notice stays.
+    const unpaidSeats = { seats: 30, paymentUrl: 'https://invoice.stripe.test/i/1' };
+    api.subscription.mockResolvedValue({ subscription: sub({ unpaidSeats }), revoked: false, keyUpdated: false });
     click('Check again');
     await waitFor(() => expect(api.subscription).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('alert')).toBeTruthy();
@@ -820,7 +854,7 @@ describe('License page: the subscription', () => {
     expect(screen.getByRole('link', { name: 'Finish payment' })).toBeTruthy();
 
     // Nor does a day's fresh key for the seats paid so far, which opens the panel anew.
-    api.subscription.mockResolvedValueOnce({ subscription: sub(), revoked: false, keyUpdated: true });
+    api.subscription.mockResolvedValueOnce({ subscription: sub({ unpaidSeats }), revoked: false, keyUpdated: true });
     api.getStatus.mockResolvedValue(
       view({ status: 'active', license: license({ type: 'pro', seats: 25, licenseId: 'lic_fresh' }) }),
     );
@@ -999,11 +1033,53 @@ describe('License page: the subscription', () => {
     expect(await screen.findByRole('button', { name: 'Buy' })).toBeTruthy();
   });
 
-  it('does not promise a renewal while the last one is unpaid', async () => {
+  it('still offers the page of an unpaid charge to an admin who comes back later', async () => {
+    const unpaidSeats = { seats: 30, paymentUrl: 'https://invoice.stripe.test/i/1' };
+    api.subscription.mockResolvedValue({ subscription: sub({ unpaidSeats }), revoked: false, keyUpdated: false });
+    renderPage();
+    expect((await screen.findByRole('link', { name: 'Finish payment' })).getAttribute('href')).toBe(unpaidSeats.paymentUrl);
+    expect(screen.getByText(/payment for 30 users isn't finished/)).toBeTruthy();
+  });
+
+  it('calls a key in its last week ending only when no renewal follows it', async () => {
+    const show = async (over: Partial<SubscriptionView> | null, status = 'expiring') => {
+      cleanup();
+      if (over) api.subscription.mockResolvedValue({ subscription: sub(over), revoked: false, keyUpdated: false });
+      else api.subscription.mockRejectedValue(refusal('unreachable'));
+      api.getStatus.mockResolvedValue(view({ status: status as 'expiring', license: license({ type: 'pro', endDate: iso(3) }) }));
+      renderPage();
+      await screen.findByText(over ? /users, billed Yearly/ : /Couldn't read the subscription/);
+    };
+    await show({});
+    expect(screen.getByText('Active')).toBeTruthy();
+    expect(screen.queryByText('Grace period ends')).toBeNull();
+    expect(screen.queryByText(/Need more time/)).toBeNull();
+    for (const over of [{ cancelAtPeriodEnd: true }, { status: 'past_due' }, null]) {
+      await show(over);
+      expect(await screen.findByText('Ending soon')).toBeTruthy();
+      expect(screen.getByText('Grace period ends')).toBeTruthy();
+    }
+    // In its grace the renewal has not come, whatever the subscription says.
+    await show({}, 'grace');
+    expect(screen.getByText('In grace period')).toBeTruthy();
+  });
+
+  it('reads the subscription again when Back brings the page out of the browser cache', async () => {
+    api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
+    renderPage();
+    await screen.findByText(/Renews on/);
+    api.subscription.mockResolvedValue({ subscription: sub({ cancelAtPeriodEnd: true }), revoked: false, keyUpdated: false });
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    expect(await screen.findByText(/Cancelled, ends on/)).toBeTruthy();
+  });
+
+  it('does not promise a renewal, nor change seats, while the last one is unpaid', async () => {
     api.subscription.mockResolvedValue({ subscription: sub({ status: 'past_due' }), revoked: false, keyUpdated: false });
     renderPage();
-    expect(await screen.findByText(/The last payment failed/)).toBeTruthy();
+    expect(await screen.findByText(/last payment didn't go through.*Manage subscription to pay the open invoice/)).toBeTruthy();
     expect(screen.queryByText(/Renews on/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change seats' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeTruthy();
   });
 
   it('words a seat count below the people holding seats', async () => {

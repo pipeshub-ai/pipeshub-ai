@@ -4062,6 +4062,7 @@
         "description": "Geben Sie diese Angaben an den Support weiter, wenn Sie ein Problem melden.",
         "product": {
           "community": "PipesHub Community Edition",
+          "business": "PipesHub Business",
           "enterprise": "PipesHub Enterprise Edition"
         },
         "version": "Version",
@@ -7311,7 +7312,7 @@
         "installId": "Installations-ID",
         "licensee": "Lizenziert für",
         "seats": "Benutzer",
-        "endDate": "Endet am",
+        "endDate": "Schlüssel gültig bis",
         "graceEndsAt": "Kulanzzeit endet",
         "upcoming": "Nächster Schlüssel beginnt",
         "permissionSync": "Berechtigungssynchronisierung"
@@ -7353,7 +7354,7 @@
         "cancel": "Abbrechen",
         "trialInstalled": "Testschlüssel installiert",
         "buyTitle": "Business kaufen",
-        "buyDescription": "Business aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Monatlich oder jährlich per Karte über Stripe abgerechnet. Zuerst senden wir Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Der Schlüssel wird hier installiert, wenn Sie vom Bezahlen zurückkommen, und automatisch erneuert, solange das Abonnement läuft.",
+        "buyDescription": "Business aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Monatlich oder jährlich über Stripe abgerechnet. Zuerst senden wir Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Der Schlüssel wird hier installiert, wenn Sie vom Bezahlen zurückkommen, und automatisch erneuert, solange das Abonnement läuft.",
         "buy": "Kaufen",
         "seatsLabel": "Anzahl der Benutzer",
         "totalYearly": "{{price}} pro Benutzer und Jahr × {{users}} = {{total}} pro Jahr",
@@ -7383,7 +7384,7 @@
         "subscriptionSeats": "{{seats}} Benutzer, Abrechnung {{plan}}",
         "renewsOn": "Verlängert sich am {{date}}",
         "cancelledEndsOn": "Gekündigt, endet am {{date}}",
-        "pastDue": "Die letzte Zahlung ist fehlgeschlagen. Aktualisieren Sie Ihre Karte unter Abonnement verwalten, um Ihre Lizenz zu behalten.",
+        "pastDue": "Die letzte Zahlung ist nicht durchgegangen: Die Karte wurde abgelehnt, oder Ihre Bank verlangt eine Bestätigung. Öffnen Sie Abonnement verwalten und bezahlen Sie die offene Rechnung mit dieser oder einer anderen Karte. Ihr Lizenzschlüssel erneuert sich dann von selbst.",
         "subscriptionEnded": "Dieses Abonnement ist beendet, daher wird Ihre Lizenz nicht verlängert. Der Schlüssel hier funktioniert bis {{date}} und danach noch während seiner Kulanzzeit, in der Sie auf dieser Seite erneut kaufen können.",
         "subscriptionEndedBuy": "Dieses Abonnement ist beendet, daher wird Ihre Lizenz nicht verlängert. Um die kostenpflichtigen Funktionen weiter zu nutzen, kaufen Sie Business unten erneut.",
         "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch während seiner Kulanzzeit.",
@@ -7400,8 +7401,9 @@
         "seatsHintCancelled": "Dieses Abonnement endet am {{date}}, daher gibt es keine Verlängerung, ab der eine niedrigere Zahl gelten könnte. Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet.",
         "seatsRenewalShort": "Derzeit belegen {{used}} Personen einen Platz, ab dem {{date}} sind aber nur {{seats}} abgedeckt. Entfernen Sie vorher Benutzer oder wählen Sie eine höhere Zahl. Andernfalls können keine neuen Benutzer mehr hinzugefügt werden, und die kostenpflichtigen Funktionen werden 14 Tage später abgeschaltet.",
         "seatsTooMany": "Für mehr als {{max}} Benutzer schreiben Sie an {{email}}.",
+        "seatsAtLeast": "Mindestens {{people}} Benutzer: So viele Personen haben hier bereits einen Platz, eingeladene und deaktivierte mitgezählt.",
         "manageSubscription": "Abonnement verwalten",
-        "subscriptionNotBilled": "Diese Lizenz wird nicht per Karte abgerechnet, daher gibt es hier kein Abonnement zu verwalten. Um Benutzer hinzuzufügen oder sie zu verlängern, schreiben Sie an {{email}}.",
+        "subscriptionNotBilled": "Diese Lizenz wird nicht über Stripe abgerechnet, daher gibt es hier kein Abonnement zu verwalten. Um Benutzer hinzuzufügen oder sie zu verlängern, schreiben Sie an {{email}}.",
         "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
         "errors": {
           "domain_used": "Ihr Unternehmen hatte bereits eine Testversion. Kaufen Sie Business oder wenden Sie sich an PipesHub, wenn Sie mehr Zeit brauchen.",

@@ -4242,6 +4242,7 @@
         "description": "Comunicali al supporto quando segnali un problema.",
         "product": {
           "community": "PipesHub Community Edition",
+          "business": "PipesHub Business",
           "enterprise": "PipesHub Enterprise Edition"
         },
         "version": "Versione",
@@ -7426,7 +7427,7 @@
         "installId": "ID installazione",
         "licensee": "Concessa a",
         "seats": "Utenti",
-        "endDate": "Scade il",
+        "endDate": "Chiave valida fino al",
         "graceEndsAt": "Fine del periodo di tolleranza",
         "upcoming": "Inizio della prossima chiave",
         "permissionSync": "Sincronizzazione dei permessi"
@@ -7468,7 +7469,7 @@
         "cancel": "Annulla",
         "trialInstalled": "Chiave di prova installata",
         "buyTitle": "Acquista Business",
-        "buyDescription": "Business attiva la sincronizzazione delle autorizzazioni e l'accesso SAML. Fatturazione mensile o annuale con carta, tramite Stripe. Prima ti invieremo via email un codice per confermare l'indirizzo. La chiave viene installata qui quando torni dopo il pagamento e rinnovata automaticamente finché l'abbonamento è attivo.",
+        "buyDescription": "Business attiva la sincronizzazione delle autorizzazioni e l'accesso SAML. Fatturazione mensile o annuale tramite Stripe. Prima ti invieremo via email un codice per confermare l'indirizzo. La chiave viene installata qui quando torni dopo il pagamento e rinnovata automaticamente finché l'abbonamento è attivo.",
         "buy": "Acquista",
         "seatsLabel": "Numero di utenti",
         "totalYearly": "{{price}} per utente all'anno × {{users}} = {{total}} all'anno",
@@ -7498,7 +7499,7 @@
         "subscriptionSeats": "{{seats}} utenti, fatturazione {{plan}}",
         "renewsOn": "Si rinnova il {{date}}",
         "cancelledEndsOn": "Annullato, termina il {{date}}",
-        "pastDue": "L'ultimo pagamento non è riuscito. Aggiorna la carta in Gestisci abbonamento per mantenere la licenza.",
+        "pastDue": "L'ultimo pagamento non è andato a buon fine: la carta è stata rifiutata oppure la banca chiede una conferma. Apri Gestisci abbonamento per pagare la fattura in sospeso, con questa carta o con un'altra. La chiave di licenza si rinnova poi da sola.",
         "subscriptionEnded": "Questo abbonamento è terminato, quindi la licenza non verrà rinnovata. La chiave qui funziona fino al {{date}} e poi per il suo periodo di tolleranza, durante il quale puoi acquistare di nuovo in questa pagina.",
         "subscriptionEndedBuy": "Questo abbonamento è terminato, quindi la licenza non verrà rinnovata. Per continuare a usare le funzionalità a pagamento, acquista di nuovo Business qui sotto.",
         "revoked": "Questo abbonamento è stato revocato. La chiave qui continua a funzionare fino alla scadenza, poi per il suo periodo di tolleranza.",
@@ -7515,8 +7516,9 @@
         "seatsHintCancelled": "Questo abbonamento termina il {{date}}, quindi non c'è un rinnovo da cui far valere un numero più basso. Più utenti: la differenza per il resto del periodo viene addebitata subito.",
         "seatsRenewalShort": "Ora {{used}} persone occupano una postazione, ma dal {{date}} ne sono coperte solo {{seats}}. Rimuovi degli utenti o scegli un numero più alto prima di allora. In caso contrario non sarà possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare 14 giorni dopo.",
         "seatsTooMany": "Per più di {{max}} utenti, scrivi a {{email}}.",
+        "seatsAtLeast": "Almeno {{people}} utenti: tante sono le persone che hanno già una postazione qui, compresi gli utenti invitati e disattivati.",
         "manageSubscription": "Gestisci abbonamento",
-        "subscriptionNotBilled": "Questa licenza non viene addebitata su carta, quindi qui non c'è alcun abbonamento da gestire. Per aggiungere utenti o rinnovarla, scrivi a {{email}}.",
+        "subscriptionNotBilled": "Questa licenza non viene addebitata tramite Stripe, quindi qui non c'è alcun abbonamento da gestire. Per aggiungere utenti o rinnovarla, scrivi a {{email}}.",
         "subscriptionLoadFailed": "Impossibile leggere l'abbonamento. La chiave qui continua a funzionare; riprova più tardi.",
         "errors": {
           "domain_used": "La tua azienda ha già usufruito di una prova. Acquista Business o contatta PipesHub se ti serve più tempo.",

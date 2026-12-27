@@ -4138,6 +4138,7 @@
         "description": "回報問題時，請將這些資訊提供給支援團隊。",
         "product": {
           "community": "PipesHub Community Edition",
+          "business": "PipesHub Business",
           "enterprise": "PipesHub Enterprise Edition"
         },
         "version": "版本",
@@ -7281,7 +7282,7 @@
         "installId": "安裝 ID",
         "licensee": "授權對象",
         "seats": "使用者數",
-        "endDate": "結束日期",
+        "endDate": "金鑰有效期至",
         "graceEndsAt": "寬限期結束",
         "upcoming": "下一個金鑰生效",
         "permissionSync": "權限同步"
@@ -7323,7 +7324,7 @@
         "cancel": "取消",
         "trialInstalled": "試用金鑰已安裝",
         "buyTitle": "購買 Business",
-        "buyDescription": "Business 會開啟權限同步和 SAML 登入。透過 Stripe 以信用卡按月或按年付費。我們會先寄送驗證碼到您的電子郵件以確認地址。付款返回後，金鑰會安裝到這裡，並在訂閱期間自動續期。",
+        "buyDescription": "Business 會開啟權限同步和 SAML 登入。透過 Stripe 按月或按年付費。我們會先寄送驗證碼到您的電子郵件以確認地址。付款返回後，金鑰會安裝到這裡，並在訂閱期間自動續期。",
         "buy": "購買",
         "seatsLabel": "使用者人數",
         "totalYearly": "每位使用者每年 {{price}} × {{users}} = 每年 {{total}}",
@@ -7353,7 +7354,7 @@
         "subscriptionSeats": "{{seats}} 位使用者，{{plan}}計費",
         "renewsOn": "將於 {{date}} 續訂",
         "cancelledEndsOn": "已取消，將於 {{date}} 結束",
-        "pastDue": "上次付款失敗。請在「管理訂閱」中更新信用卡以保留授權。",
+        "pastDue": "上次付款未完成：信用卡遭拒，或您的銀行要求您確認付款。請開啟「管理訂閱」，用這張或另一張信用卡支付未結帳單。之後授權金鑰會自動續期。",
         "subscriptionEnded": "此訂閱已結束，因此您的授權不會續約。這裡的金鑰在 {{date}} 之前可用，之後在其寬限期內仍可使用，屆時您可以在此頁面重新購買。",
         "subscriptionEndedBuy": "此訂閱已結束，因此您的授權不會續約。如需繼續使用付費功能，請在下方重新購買 Business。",
         "revoked": "此訂閱已被撤銷。這裡的金鑰在到期前仍可使用，之後在其寬限期內仍可使用。",
@@ -7370,8 +7371,9 @@
         "seatsHintCancelled": "此訂閱將於 {{date}} 結束，因此沒有可讓較少使用者數生效的續訂。增加使用者：立即收取剩餘週期的差額。",
         "seatsRenewalShort": "目前有 {{used}} 人佔用席位，但自 {{date}} 起僅涵蓋 {{seats}} 人。請在此之前移除使用者或選擇更大的數量。否則將無法新增使用者，付費功能也會在 14 天後停止。",
         "seatsTooMany": "如需超過 {{max}} 位使用者，請寄電子郵件至 {{email}}。",
+        "seatsAtLeast": "至少 {{people}} 位使用者：這裡已有這麼多人占用席位，包括已邀請和已停用的使用者。",
         "manageSubscription": "管理訂閱",
-        "subscriptionNotBilled": "此授權不是透過信用卡付費，因此這裡沒有可管理的訂閱。如需增加使用者或續約，請寄信至 {{email}}。",
+        "subscriptionNotBilled": "此授權不是透過 Stripe 付費，因此這裡沒有可管理的訂閱。如需增加使用者或續約，請寄信至 {{email}}。",
         "subscriptionLoadFailed": "無法讀取訂閱。這裡的金鑰仍可使用；請稍後再試。",
         "errors": {
           "domain_used": "貴公司已經試用過。請購買 Business，如需更多時間請聯絡 PipesHub。",

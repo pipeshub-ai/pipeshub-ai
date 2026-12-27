@@ -961,12 +961,34 @@ describe('licence: trial, development key, purchase and renewal through the bill
         currentPeriodEnd: '2027-11-28T10:00:00.000Z',
         cancelAtPeriodEnd: false,
         renewalSeats: null,
+        unpaidSeats: null,
         licenseExpiresAt: new Date(fresh.license.endDate).toISOString(),
       });
       expect(answer.text).to.not.include(fresh.signature);
       expect(keyIn(calls[0]?.authorization)).to.deep.equal(current);
       const ids = (await installedLicenses(store)).map((l) => l.licenseId);
       expect(ids).to.include(fresh.license.licenseId);
+    });
+
+    it('passes on a seat charge that is not paid, but only a link that is safe to open', async () => {
+      const current = signed();
+      await installed(current);
+      const reply = subscriptionAnswer(current);
+      for (const [paymentUrl, safe] of [
+        ['https://invoice.stripe.com/i/1', true],
+        ['javascript:alert(1)', false],
+        ['http://invoice.stripe.com/i/1', false],
+      ] as const) {
+        const unpaidSeats = { seats: 30, paymentUrl };
+        replies['GET /v1/subscription'] = {
+          ...reply,
+          body: { ...(reply.body as object), unpaidSeats },
+        };
+        const answer = await getRoute('subscription');
+        expect(answer.json.subscription.unpaidSeats).to.deep.equal(
+          safe ? unpaidSeats : null,
+        );
+      }
     });
 
     it('says revoked, and installs nothing, when the billing service answers 410', async () => {

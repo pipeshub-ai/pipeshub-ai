@@ -4138,6 +4138,7 @@
         "description": "报告问题时请将这些信息提供给支持团队。",
         "product": {
           "community": "PipesHub Community Edition",
+          "business": "PipesHub Business",
           "enterprise": "PipesHub Enterprise Edition"
         },
         "version": "版本",
@@ -7281,7 +7282,7 @@
         "installId": "安装 ID",
         "licensee": "授权给",
         "seats": "用户数",
-        "endDate": "结束日期",
+        "endDate": "密钥有效期至",
         "graceEndsAt": "宽限期结束",
         "upcoming": "下一个密钥生效",
         "permissionSync": "权限同步"
@@ -7323,7 +7324,7 @@
         "cancel": "取消",
         "trialInstalled": "试用密钥已安装",
         "buyTitle": "购买 Business",
-        "buyDescription": "Business 会开启权限同步和 SAML 登录。通过 Stripe 用银行卡按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
+        "buyDescription": "Business 会开启权限同步和 SAML 登录。通过 Stripe 按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
         "buy": "购买",
         "seatsLabel": "用户数",
         "totalYearly": "每位用户每年 {{price}} × {{users}} = 每年 {{total}}",
@@ -7353,7 +7354,7 @@
         "subscriptionSeats": "{{seats}} 位用户，{{plan}}计费",
         "renewsOn": "将于 {{date}} 续订",
         "cancelledEndsOn": "已取消，将于 {{date}} 结束",
-        "pastDue": "上次付款失败。请在“管理订阅”中更新银行卡以保留许可证。",
+        "pastDue": "上次付款未完成：银行卡被拒绝，或者您的银行要求您确认付款。请打开“管理订阅”，用这张或另一张银行卡支付未结账单。之后许可证密钥会自动续期。",
         "subscriptionEnded": "此订阅已结束，因此您的许可证不会续期。这里的密钥在 {{date}} 之前可用，之后在其宽限期内仍可使用，届时您可以在此页面重新购买。",
         "subscriptionEndedBuy": "此订阅已结束，因此您的许可证不会续期。如需继续使用付费功能，请在下方重新购买 Business。",
         "revoked": "此订阅已被撤销。这里的密钥在到期前仍可使用，之后在其宽限期内仍可使用。",
@@ -7370,8 +7371,9 @@
         "seatsHintCancelled": "此订阅将于 {{date}} 结束，因此没有可让较少用户数生效的续订。增加用户：立即收取剩余周期的差额。",
         "seatsRenewalShort": "目前有 {{used}} 人占用席位，但自 {{date}} 起仅涵盖 {{seats}} 人。请在此之前移除用户或选择更大的数量。否则将无法添加新用户，付费功能也会在 14 天后停止。",
         "seatsTooMany": "如需超过 {{max}} 名用户，请发送邮件至 {{email}}。",
+        "seatsAtLeast": "至少 {{people}} 名用户：这里已有这么多人占用席位，包括已邀请和已停用的用户。",
         "manageSubscription": "管理订阅",
-        "subscriptionNotBilled": "此许可证不是通过银行卡付费的，因此这里没有可管理的订阅。如需增加用户或续期，请发送邮件至 {{email}}。",
+        "subscriptionNotBilled": "此许可证不是通过 Stripe 付费的，因此这里没有可管理的订阅。如需增加用户或续期，请发送邮件至 {{email}}。",
         "subscriptionLoadFailed": "无法读取订阅。这里的密钥仍可使用；请稍后重试。",
         "errors": {
           "domain_used": "贵公司已经试用过。请购买 Business，如需更多时间请联系 PipesHub。",

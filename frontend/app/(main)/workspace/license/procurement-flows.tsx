@@ -9,7 +9,7 @@ import { SettingsSection } from '@/app/(main)/workspace/components/settings-sect
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SWR_NS } from '@/lib/api/swr-cache';
 import { LicenseApi, licenseErrorReason, procurementReason } from './api';
-import type { CodeSent, InstallResult, Plan, PlansView, SubscriptionAnswer, SubscriptionView } from './types';
+import type { CodeSent, InstallResult, Plan, PlansView, SubscriptionAnswer, SubscriptionView, UnpaidSeats } from './types';
 import { installErrorMessage, procurementErrorMessage, SALES_EMAIL } from './license-text';
 
 type Installed = (result: InstallResult, toast: string) => void;
@@ -128,66 +128,77 @@ function EmailCode({
       setStep('code');
     });
 
+  const submit = () => (step === 'email' ? sendCode() : run(() => verify(requestId, code)));
+
   return (
-    <Flex direction="column" gap="3">
-      {step === 'email' ? (
-        <>
-          <TextField.Root
-            type="email"
-            aria-label={emailLabel}
-            placeholder={emailLabel}
-            value={email}
-            // Locked while the code is sent, so the code screen names the address it went to.
-            disabled={busy}
-            onChange={(e) => {
-              setEmail(e.target.value);
-              setError(null);
-            }}
-          />
-          <Flex gap="2">
-            <Button
-              onClick={() => void sendCode()}
-              disabled={!ready || !EMAIL.test(email.trim()) || busy}
-              loading={busy}
-            >
-              {t('workspace.license.procurement.sendCode')}
-            </Button>
-            {/* Locked while a request runs, so its answer never reopens a flow that was cancelled. */}
-            <Button variant="outline" color="gray" onClick={onCancel} disabled={busy}>
-              {t('workspace.license.procurement.cancel')}
-            </Button>
-          </Flex>
-        </>
-      ) : (
-        <>
-          <Text size="2">{t('workspace.license.procurement.codeSent', { email: email.trim() })}</Text>
-          <TextField.Root
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            maxLength={6}
-            aria-label={t('workspace.license.procurement.codeLabel')}
-            placeholder="000000"
-            value={code}
-            onChange={(e) => {
-              setCode(e.target.value.replace(/\D/g, ''));
-              setError(null);
-            }}
-          />
-          <Flex gap="2">
-            <Button
-              onClick={() => void run(() => verify(requestId, code))}
-              disabled={!ready || code.length !== 6 || busy}
-              loading={busy}
-            >
-              {verifyLabel}
-            </Button>
-            <Button variant="outline" color="gray" onClick={() => setStep('email')} disabled={busy}>
-              {t('workspace.license.procurement.cancel')}
-            </Button>
-          </Flex>
-        </>
-      )}
-      <ErrorCallout text={error} />
+    <Flex asChild direction="column" gap="3">
+      {/* A form, so Enter does what the button does; an answer still on its way disables the button and so Enter. */}
+      <form
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        {step === 'email' ? (
+          <>
+            <TextField.Root
+              type="email"
+              aria-label={emailLabel}
+              placeholder={emailLabel}
+              value={email}
+              // Locked while the code is sent, so the code screen names the address it went to.
+              disabled={busy}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                setError(null);
+              }}
+            />
+            <Flex gap="2">
+              <Button
+                type="submit"
+                disabled={!ready || !EMAIL.test(email.trim()) || busy}
+                loading={busy}
+              >
+                {t('workspace.license.procurement.sendCode')}
+              </Button>
+              {/* Locked while a request runs, so its answer never reopens a flow that was cancelled. */}
+              <Button type="button" variant="outline" color="gray" onClick={onCancel} disabled={busy}>
+                {t('workspace.license.procurement.cancel')}
+              </Button>
+            </Flex>
+          </>
+        ) : (
+          <>
+            <Text size="2">{t('workspace.license.procurement.codeSent', { email: email.trim() })}</Text>
+            <TextField.Root
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              aria-label={t('workspace.license.procurement.codeLabel')}
+              placeholder="000000"
+              value={code}
+              onChange={(e) => {
+                setCode(e.target.value.replace(/\D/g, ''));
+                setError(null);
+              }}
+            />
+            <Flex gap="2">
+              <Button
+                type="submit"
+                disabled={!ready || code.length !== 6 || busy}
+                loading={busy}
+              >
+                {verifyLabel}
+              </Button>
+              <Button type="button" variant="outline" color="gray" onClick={() => setStep('email')} disabled={busy}>
+                {t('workspace.license.procurement.cancel')}
+              </Button>
+            </Flex>
+          </>
+        )}
+        <ErrorCallout text={error} />
+      </form>
     </Flex>
   );
 }
@@ -279,7 +290,17 @@ function TooManySeats({ count }: { count: number }) {
   ) : null;
 }
 
-export function BuyFlow({ boughtBefore }: { boughtBefore: boolean }) {
+/** How many seats are needed at least, while `count` is lower: the server refuses fewer. */
+function TooFewSeats({ count, people }: { count: number; people: number }) {
+  const { t } = useTranslation();
+  return count < people ? (
+    <Text size="2" role="status">
+      {t('workspace.license.procurement.seatsAtLeast', { people })}
+    </Text>
+  ) : null;
+}
+
+export function BuyFlow({ boughtBefore, people }: { boughtBefore: boolean; people: number }) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const [plan, setPlan] = useState<Plan>('business_annual');
@@ -289,7 +310,7 @@ export function BuyFlow({ boughtBefore }: { boughtBefore: boolean }) {
   usePageRestored(() => setSubmitting(false));
 
   const count = Number(seats);
-  const validSeats = Number.isInteger(count) && count >= 1 && count <= MAX_SEATS;
+  const validSeats = Number.isInteger(count) && count >= Math.max(1, people) && count <= MAX_SEATS;
 
   // Read again each time the form opens and every 5 minutes while it is, so an offer that ends drops out.
   // Without prices the form still sells: Stripe's page shows the amount.
@@ -332,6 +353,7 @@ export function BuyFlow({ boughtBefore }: { boughtBefore: boolean }) {
             onChange={(e) => setSeats(e.target.value)}
             disabled={submitting}
           />
+          <TooFewSeats count={count} people={people} />
           <TooManySeats count={count} />
           {price && validSeats && (
             <Text size="2" weight="medium" aria-live="polite">
@@ -510,8 +532,13 @@ export function CheckoutReturn({ onInstalled }: { onInstalled: Installed }) {
 /** A seat change the billing service refused because the count paid for had changed: what was asked, and the words shown. */
 export type RefusedSeats = { seats: string; error: string };
 
-/** A seat change waiting for its charge: Stripe's page to finish it on, and the count it brings. */
-export type UnpaidSeats = { url: string; seats: number };
+/** What a read says of the key's future: it renews by itself, no subscription renews it, or neither (unpaid, cancelled later, unread). */
+export type SubscriptionState = 'renewing' | 'ended' | 'other';
+
+const stateOf = ({ revoked, subscription }: SubscriptionAnswer): SubscriptionState => {
+  if (revoked || !subscription || subscription.status === 'canceled') return 'ended';
+  return subscription.status === 'active' && !subscription.cancelAtPeriodEnd ? 'renewing' : 'other';
+};
 
 /**
  * The purchased subscription: when it renews or ends, seat changes and the billing portal. Reading it also installs
@@ -523,9 +550,7 @@ export function SubscriptionPanel({
   onInstalled,
   refused,
   onKeyUpdated,
-  unpaid,
-  onUnpaid,
-  onEnded,
+  onRead,
 }: {
   /** The bought key has ended, at most its grace is left: once the subscription has ended too, Buy is on the page. */
   keyEnded: boolean;
@@ -535,11 +560,8 @@ export function SubscriptionPanel({
   /** What `onKeyUpdated` was given: the newer key opens this panel anew, and the admin still sees what was refused. */
   refused?: RefusedSeats;
   onKeyUpdated: (refused?: RefusedSeats) => void;
-  /** Kept by the page, since any newer key opens this panel anew. */
-  unpaid: UnpaidSeats | null;
-  onUnpaid: React.Dispatch<React.SetStateAction<UnpaidSeats | null>>;
-  /** Called once the subscription is read: true when it has ended (cancelled, revoked) or there is none, so buying is the way on. */
-  onEnded?: (ended: boolean) => void;
+  /** Called each time the subscription is read, or could not be. */
+  onRead?: (state: SubscriptionState) => void;
 }) {
   const { t, i18n } = useTranslation();
   const errorText = useErrorText();
@@ -549,23 +571,26 @@ export function SubscriptionPanel({
   const [busy, setBusy] = useState<'seats' | 'portal' | 'payment' | null>(null);
   const [error, setError] = useState<string | null>(refused?.error ?? null);
   const [confirming, setConfirming] = useState(false);
+  const [unpaid, setUnpaid] = useState<UnpaidSeats | null>(null);
 
   const show = (read: SubscriptionAnswer, refusal?: RefusedSeats) => {
     setAnswer(read);
     setLoadFailed(false);
     const { subscription: shown } = read;
     if (shown) setSeats((typed) => typed || String(seatsComing(shown)));
-    onEnded?.(read.revoked || !read.subscription || read.subscription.status === 'canceled');
+    onRead?.(stateOf(read));
     // Paid: the page loads the license again, also when another visit already installed the new key.
-    const paid = !!unpaid && (read.subscription?.seats ?? 0) >= unpaid.seats;
-    // Only the charge this read was about: a newer one may have come from a seat change since.
-    if (paid) onUnpaid((now) => (now === unpaid ? null : now));
+    const paid = !!unpaid && (shown?.seats ?? 0) >= unpaid.seats;
+    setUnpaid(shown?.unpaidSeats ?? null);
     if (read.keyUpdated || paid) onKeyUpdated(refusal);
   };
   const readFailed = (failure: unknown) => {
     if (procurementReason(failure) === 'license_not_found')
       show({ subscription: null, revoked: false, keyUpdated: false });
-    else setLoadFailed(true);
+    else {
+      setLoadFailed(true);
+      onRead?.('other');
+    }
   };
 
   // Numbers the reads: an answer that comes after a newer one, or once this panel is gone, would bring back old state.
@@ -598,6 +623,8 @@ export function SubscriptionPanel({
   const ended = latest?.status === 'canceled' ? latest : null;
   const subscription = ended ? null : latest;
   // A key signed for an order paid another way: billing has no subscription for it, now or later.
+  // A renewal that is not paid: its bill is settled in Stripe's portal, and the billing service changes no seats until then.
+  const owing = subscription?.status === 'past_due' || subscription?.status === 'unpaid';
   const notBilled = answer !== null && !latest && !answer.revoked;
   const count = Number(seats);
   const seatsChanged =
@@ -620,10 +647,11 @@ export function SubscriptionPanel({
     try {
       const result = await LicenseApi.changeSeats(count, paidSeats);
       if ('paymentUrl' in result) {
-        onUnpaid({ url: result.paymentUrl, seats: count });
+        // A read that started before the change knows nothing of this charge.
+        asked.current += 1;
+        setUnpaid({ paymentUrl: result.paymentUrl, seats: count });
         return;
       }
-      onUnpaid(null);
       asked.current += 1;
       show({ subscription: result.subscription, revoked: false, keyUpdated: false });
       onInstalled(result, seatsGoDown(result.subscription) ?? t('workspace.license.procurement.seatsChanged'));
@@ -653,8 +681,11 @@ export function SubscriptionPanel({
     return () => window.removeEventListener('focus', back);
   }, [unpaid]);
 
-  // Back from Stripe's portal: the page returns with the button still busy.
-  usePageRestored(() => setBusy(null));
+  // Back from Stripe's portal: the page returns with the button still busy, and shows what was true before.
+  usePageRestored(() => {
+    setBusy(null);
+    void readSubscription();
+  });
 
   const openPortal = async () => {
     setError(null);
@@ -710,13 +741,13 @@ export function SubscriptionPanel({
                 plan: planWord(subscription.plan),
               })}
             </Text>
-            {subscription.status === 'past_due' && (
+            {owing && (
               <Callout.Root color="amber" role="status">
                 <Callout.Text>{t('workspace.license.procurement.pastDue')}</Callout.Text>
               </Callout.Root>
             )}
             {/* Not while a renewal is unpaid: the note above says what to do, and this date would promise another. */}
-            {subscription.currentPeriodEnd && subscription.status !== 'past_due' && (
+            {subscription.currentPeriodEnd && !owing && (
               <Text size="2" weight="medium">
                 {subscription.cancelAtPeriodEnd
                   ? t('workspace.license.procurement.cancelledEndsOn', {
@@ -747,48 +778,53 @@ export function SubscriptionPanel({
                   </Callout.Text>
                 </Callout.Root>
               )}
-            <Flex gap="2" align="end" wrap="wrap">
-              <TextField.Root
-                type="number"
-                min={1}
-                max={MAX_SEATS}
-                aria-label={t('workspace.license.procurement.seatsLabel')}
-                aria-describedby="license-seats-hint"
-                value={seats}
-                onChange={(e) => {
-                  setSeats(e.target.value);
-                  setError(null);
-                }}
-              />
-              {/* More seats are charged at once, so they are confirmed; fewer cost nothing and can be set back. */}
-              <Button
-                onClick={() => (count > subscription.seats ? setConfirming(true) : void changeSeats(subscription.seats))}
-                disabled={!seatsChanged || busy !== null}
-                loading={busy === 'seats'}
-              >
-                {t('workspace.license.procurement.changeSeats')}
-              </Button>
-            </Flex>
-            <ConfirmationDialog
-              open={confirming}
-              onOpenChange={setConfirming}
-              title={t('workspace.license.procurement.confirmSeatsTitle', { seats: count })}
-              message={t('workspace.license.procurement.confirmSeatsMessage', { paid: subscription.seats })}
-              confirmLabel={t('workspace.license.procurement.confirmSeats')}
-              confirmLoadingLabel={t('workspace.license.procurement.confirmSeatsBusy')}
-              confirmVariant="primary"
-              isLoading={busy === 'seats'}
-              onConfirm={() => void changeSeats(subscription.seats)}
-              returnFocus
-            />
-            <Text id="license-seats-hint" size="1" style={{ color: 'var(--slate-11)' }}>
-              {subscription.cancelAtPeriodEnd && subscription.currentPeriodEnd
-                ? t('workspace.license.procurement.seatsHintCancelled', {
-                    date: formatDate(subscription.currentPeriodEnd, i18n.language),
-                  })
-                : t('workspace.license.procurement.seatsHint')}
-            </Text>
-            <TooManySeats count={count} />
+            {!owing && (
+              <>
+                <Flex gap="2" align="end" wrap="wrap">
+                  <TextField.Root
+                    type="number"
+                    min={1}
+                    max={MAX_SEATS}
+                    aria-label={t('workspace.license.procurement.seatsLabel')}
+                    aria-describedby="license-seats-hint"
+                    value={seats}
+                    onChange={(e) => {
+                      setSeats(e.target.value);
+                      setError(null);
+                    }}
+                  />
+                  {/* More seats are charged at once, so they are confirmed; fewer cost nothing and can be set back. */}
+                  <Button
+                    onClick={() => (count > subscription.seats ? setConfirming(true) : void changeSeats(subscription.seats))}
+                    disabled={!seatsChanged || busy !== null}
+                    loading={busy === 'seats'}
+                  >
+                    {t('workspace.license.procurement.changeSeats')}
+                  </Button>
+                </Flex>
+                <ConfirmationDialog
+                  open={confirming}
+                  onOpenChange={setConfirming}
+                  title={t('workspace.license.procurement.confirmSeatsTitle', { seats: count })}
+                  message={t('workspace.license.procurement.confirmSeatsMessage', { paid: subscription.seats })}
+                  confirmLabel={t('workspace.license.procurement.confirmSeats')}
+                  confirmLoadingLabel={t('workspace.license.procurement.confirmSeatsBusy')}
+                  confirmVariant="primary"
+                  isLoading={busy === 'seats'}
+                  onConfirm={() => void changeSeats(subscription.seats)}
+                  returnFocus
+                />
+                <Text id="license-seats-hint" size="1" style={{ color: 'var(--slate-11)' }}>
+                  {subscription.cancelAtPeriodEnd && subscription.currentPeriodEnd
+                    ? t('workspace.license.procurement.seatsHintCancelled', {
+                        date: formatDate(subscription.currentPeriodEnd, i18n.language),
+                      })
+                    : t('workspace.license.procurement.seatsHint')}
+                </Text>
+                {count < subscription.seats && <TooFewSeats count={count} people={seatsUsed ?? 0} />}
+                <TooManySeats count={count} />
+              </>
+            )}
           </>
         )}
         {latest && (
@@ -804,7 +840,7 @@ export function SubscriptionPanel({
             <Callout.Text>{t('workspace.license.procurement.seatsUnpaid', { seats: unpaid.seats })}</Callout.Text>
             <Flex gap="2" wrap="wrap">
               <Button asChild size="1">
-                <a href={unpaid.url} target="_blank" rel="noopener noreferrer">
+                <a href={unpaid.paymentUrl} target="_blank" rel="noopener noreferrer">
                   {t('workspace.license.procurement.finishPayment')}
                   <MaterialIcon name="open_in_new" size={14} />
                 </a>
