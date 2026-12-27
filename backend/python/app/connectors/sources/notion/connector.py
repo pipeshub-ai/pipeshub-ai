@@ -9,6 +9,7 @@ import bisect
 import contextlib
 import hashlib
 import json
+import logging
 import math
 import mimetypes
 import re
@@ -35,6 +36,12 @@ from app.config.constants.arangodb import (
     RecordRelations,
 )
 from app.connectors.core.address_policy import public_only_for_scope
+from app.connectors.core.attributes.kit import (
+    AttributeKit,
+    DefinitionsPass,
+    DefinitionsUnreadable,
+    read_definitions,
+)
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
@@ -46,6 +53,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider, TransactionStore
 from app.connectors.core.base.token_service.startup_service import startup_service
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.run_context import (
     log_sync_finished,
@@ -91,7 +99,10 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.sources.notion.block_parser import NotionBlockParser, property_items_fetcher
+from app.connectors.sources.notion import property_attributes
 from app.connectors.sources.notion.common.apps import NotionApp
+from app.connectors.sources.notion.declaration import NOTION_DECLARATION
+from app.models import entities
 from app.connectors.utils.record_ids import new_record_id
 from app.models.blocks import (
     Block,
@@ -122,6 +133,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import Permission
+from app.modules.attributes.values_pass import ChunkRead
 from app.modules.parsers.image_parser.image_parser import ImageParser
 from app.sources.client.notion.notion import (
     NotionClient,
@@ -177,6 +189,7 @@ from app.utils.concurrency import gather_with_concurrency
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_skipped_part
+from app.utils.logging_fields import log_event
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.public_http import (
     PublicFetchError,
@@ -618,6 +631,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # full_sync_coverage() and the end-of-sync warning; reset at the start of each sync.
         self._sync_incomplete: bool = False
         self._failed_pages: set[str] = set()
+        # This run's data source properties as catalog attributes (`_load_property_definitions`); none until read.
+        self._property_defs = DefinitionsPass(())
+        self._property_defs_read = False
+        self._row_values_unwritten = False
         # Data sources whose rows changed (their table record is re-indexed after the walks), and
         # the ones the data source walk saved anew this sync, which need no second save.
         self._touched_data_sources: set[str] = set()
@@ -964,12 +981,15 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             await self._sync_users()
         await self._register_authenticated_identity(datasource)
 
+        await self._load_property_definitions()
+
         # Step 2: Sync all data sources (Search API returns all, regardless of hierarchy)
         await self._sync_objects_by_type("data_source")
 
         # Step 3: Sync all pages (Search API returns all, regardless of hierarchy)
         # along with all page attachments and comments
         await self._sync_objects_by_type("page")
+        await self._record_property_coverage()
 
         await self._finish_sync()
         log_sync_finished(self.logger, "✅ Notion", items_to_retry=len(self._failed_pages))
@@ -1889,6 +1909,115 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if parent_id != record.parent_external_record_id:
                 again.append(obj)
         return again
+
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return NOTION_DECLARATION
+
+    def _property_kit(self) -> AttributeKit:
+        return property_attributes.attribute_kit_for(self.connector_id, self.connector_name.value)
+
+    async def _all_data_sources(self) -> list[dict[str, Any]] | None:
+        """Every data source the token reads, by a search walk of its own; None when the walk stopped short, since a
+        cut list saved as the catalog would drop every property past the cut."""
+        out: list[Any] = []
+        cursor: str | None = None
+        while True:
+            datasource = await self._get_fresh_datasource()
+            body: dict[str, Any] = {"filter": {"property": "object", "value": "data_source"},
+                                    "page_size": self._SYNC_PAGE_SIZE}
+            if cursor:
+                body["start_cursor"] = cursor
+            response = await datasource.search(request_body=body)
+            if not response or not response.success:
+                if response is not None and getattr(response, "status_code", None) == _UNAUTHORIZED_STATUS:
+                    raise ApiCallError(f"HTTP {_UNAUTHORIZED_STATUS}", _UNAUTHORIZED_STATUS)
+                return None
+            data = response.data.json() if response.data else {}
+            if not isinstance(data, dict) or (data.get("request_status") or {}).get("type") == "incomplete":
+                return None
+            results = data.get("results")
+            if not isinstance(results, list):
+                return None
+            out.append(results)
+            next_cursor = data.get("next_cursor")
+            if not data.get("has_more"):
+                break
+            if not next_cursor or next_cursor == cursor or not results:
+                return None
+            cursor = next_cursor
+        return [ds for ds in read_definitions(out) if ds.get("object") == "data_source"]
+
+    async def _load_property_definitions(self) -> None:
+        """Register every data source's properties in the attribute catalog: one complete paged walk per run. A walk
+        that stops short, a malformed answer or a failed save leaves the catalog as stored and the run without values,
+        never failed."""
+        self._property_defs = DefinitionsPass(())
+        self._property_defs_read = False
+        self._row_values_unwritten = False
+        if not entities.SOURCE_ATTRIBUTES_WRITE:
+            return
+        try:
+            data_sources = await self._all_data_sources()
+            if data_sources is None:
+                log_event(self.logger, "notion.properties.incomplete", level=logging.WARNING,
+                          connector_id=self.connector_id)
+                return
+            found = await self._property_kit().register(
+                self.config_service, self.data_entities_processor.org_id,
+                property_attributes.property_definitions(data_sources),
+            )
+        except Exception as e:
+            if self._is_unauthorized(e):
+                raise
+            error_class.log_failure(
+                self.logger, "notion.properties.not_registered", e, level=logging.WARNING,
+                include_error_text=False, connector_id=self.connector_id,
+                malformed=isinstance(e, DefinitionsUnreadable),
+            )
+            return
+        self._property_defs = found
+        self._property_defs_read = True
+        log_event(self.logger, "notion.properties.registered", connector_id=self.connector_id,
+                  data_sources=len(data_sources), definitions=len(found.definitions), fetched=len(found.fetched),
+                  restricted=found.restricted, left_out=found.left_out, refused=found.refused)
+
+    def _set_row_values(self, record: Record, page: dict[str, Any]) -> None:
+        """A row's property values from the page object the walk already holds. A run that could not read the
+        properties stores, when values go through claims, only the version read, so the row's values read as unknown,
+        never as cleared; otherwise it leaves what is stored."""
+        if not entities.SOURCE_ATTRIBUTES_WRITE or not property_attributes.row_data_source(page):
+            return
+        record.source_version = record.source_updated_at
+        if self._property_defs_read:
+            record.source_attributes = self._property_kit().values(page, self._property_defs.fetched)
+        elif entities.writes_claims(self.connector_name):
+            record.source_attributes = {}
+
+    async def _write_row_values(self, records: list[Record]) -> None:
+        """Values chunk 1 of rows just saved, as claims. A failed write keeps every key this run read out of
+        ``indexed``; the rows' values stay unknown until a later read writes them."""
+        if not (entities.writes_claims(self.connector_name) and self._property_defs_read):
+            return
+        rows = [r for r in records if r.record_type == RecordType.WEBPAGE and r.source_attributes is not None]
+        if not rows:
+            return
+        reads = [ChunkRead(r.id, r.source_attributes or {}, int(r.source_version or r.source_updated_at or 0))
+                 for r in rows]
+        if not await self._property_kit().write_first_chunk(
+            self.data_entities_processor.data_store_provider, self._property_defs.fetched.values(), reads, self.logger,
+        ):
+            self._row_values_unwritten = True
+
+    async def _record_property_coverage(self) -> None:
+        """Chunk 1's keys are indexed once a run walked every page from the start with the properties in hand and
+        wrote every claim; an incremental walk reads only what changed, so it keeps what is indexed and adds nothing."""
+        if not (entities.writes_claims(self.connector_name) and self._property_defs_read):
+            return
+        complete = not self._sync_incomplete and not self._row_values_unwritten
+        await self._property_kit().record_coverage(
+            self.config_service, self.data_entities_processor.org_id, self._property_defs.definitions,
+            self._property_defs.fetched.values(), complete=complete, log=self.logger,
+        )
 
     def _forget_last_run(self) -> None:
         """What a run notes about its own failures starts empty: a page left in ``_failed_this_pass`` is not tried again."""
@@ -3527,6 +3656,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 # Before the rows: a crash after them must still find their tables touched.
                 await self._persist_touched_data_sources()
                 await self._save_content_records(records_with_permissions)
+                if not for_user:
+                    await self._write_row_values([record for record, _ in records_with_permissions])
                 self.logger.debug(f"Saved batch of {len(records_with_permissions)} {object_type}(s) and files")
 
             # Pagination - only continue if we haven't hit the sync point threshold
@@ -3687,6 +3818,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if not indexing_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
         out: list[tuple[Record, list[Permission]]] = [(record, [])]
+        if object_type == "page" and not self._per_user:
+            self._set_row_values(record, obj_data)
         if not obj_id:
             return out
 

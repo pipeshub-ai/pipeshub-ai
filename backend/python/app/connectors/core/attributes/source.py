@@ -36,7 +36,7 @@ class FieldSpec:
     #: The source decides per record who sees the value.
     row_only: bool = False
     #: What the field is in a source with several kinds of field: the key's first part, so it can never change. A field
-    #: id is unique across the source's kinds.
+    #: id is unique across the source's kinds, unless the source sets ``field_ids_per_kind``.
     kind: str = ""
 
 
@@ -68,6 +68,9 @@ class AttributeSource(ABC):
     #: the source shows it to all of them.
     record_audiences: ClassVar[frozenset[str]]
     proposed_mappings: ClassVar[tuple[ProposedMapping, ...]] = ()
+    #: Field ids are unique only within a kind (a Notion property id within its data source): the kit then names a
+    #: field by ``kit.field_ref(kind, field_id)``, in ``field_order`` and in what ``record_fields`` returns.
+    field_ids_per_kind: ClassVar[bool] = False
 
     @abstractmethod
     def field_spec(self, raw: Mapping[str, Any]) -> FieldSpec | None:

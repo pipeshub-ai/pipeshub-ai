@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from app.config.configuration_service import ConfigurationService
-    from app.connectors.core.attributes.source import AttributeSource
+    from app.connectors.core.attributes.source import AttributeSource, FieldSpec
     from app.modules.attributes.values_pass import ChunkRead
 
 logger = logging.getLogger(__name__)
@@ -103,9 +103,33 @@ def source_field_id(definition: AttributeDefinition) -> str:
     return keys.parse_key(definition.key).parts[-1]
 
 
+def field_ref(kind: str, field_id: str) -> str:
+    """How a source whose field ids repeat across its kinds names one field: kind and id, spelled as the key spells
+    them, so ``record_fields`` and the kit agree. Raises ``keys.InvalidKey`` for a part a key cannot hold."""
+    return keys.PART_SEPARATOR.join(keys.encode_part(part) for part in (kind, field_id))
+
+
+def source_field_ref(source: AttributeSource, definition: AttributeDefinition) -> str:
+    """The name ``source`` gives a field the kit keyed: its id, or its ``field_ref`` when ids repeat across kinds."""
+    if not source.field_ids_per_kind:
+        return source_field_id(definition)
+    return keys.parse_key(definition.key).field_id
+
+
+def spec_ref(source: AttributeSource, spec: FieldSpec) -> str:
+    """``source_field_ref`` of a field before it is keyed."""
+    if not source.field_ids_per_kind:
+        return spec.field_id
+    try:
+        return field_ref(spec.kind, spec.field_id)
+    except keys.InvalidKey:
+        # Refused when it is keyed; it still needs a place in the order.
+        return spec.field_id
+
+
 def record_values(source: AttributeSource, record: Mapping[str, Any],
                   fetched: Mapping[str, AttributeDefinition]) -> dict[str, Any]:
-    """A record's values by catalog key, for the ``fetched`` fields (by source field id). A field the record leaves
+    """A record's values by catalog key, for the ``fetched`` fields (by ``source_field_ref``). A field the record leaves
     empty is left out, so an empty map clears what the record held."""
     fields = source.record_fields(record)
     out: dict[str, Any] = {}
@@ -143,7 +167,7 @@ class AttributeKit:
             spec = self.source.field_spec(raw)
             if spec is not None and spec.field_id and spec.label.strip():
                 specs.append(spec)
-        specs.sort(key=lambda s: self.source.field_order(s.field_id))
+        specs.sort(key=lambda s: self.source.field_order(spec_ref(self.source, s)))
         out: list[AttributeDefinition] = []
         left_out = refused = 0
         for spec in specs:
@@ -164,9 +188,9 @@ class AttributeKit:
 
     def fetched(self, definitions: Iterable[AttributeDefinition], *,
                 max_fetched: int = MAX_FETCHED_FIELDS) -> dict[str, AttributeDefinition]:
-        """The fields the list call asks for: the first ``max_fetched`` in the source's order."""
-        ordered = sorted(definitions, key=lambda d: self.source.field_order(source_field_id(d)))
-        return {source_field_id(d): d for d in ordered[:max_fetched]}
+        """The fields the list call asks for: the first ``max_fetched`` in the source's order, by ``source_field_ref``."""
+        ordered = sorted(definitions, key=lambda d: self.source.field_order(source_field_ref(self.source, d)))
+        return {source_field_ref(self.source, d): d for d in ordered[:max_fetched]}
 
     def values(self, record: Mapping[str, Any], fetched: Mapping[str, AttributeDefinition]) -> dict[str, Any]:
         return record_values(self.source, record, fetched)

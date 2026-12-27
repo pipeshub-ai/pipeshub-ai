@@ -1,0 +1,311 @@
+"""Notion data source properties as catalog attributes: the map, keys, visibility, values from the walk's own page
+objects, the complete paged definitions pass, claims and coverage, the declaration, and a guard that the engine
+names no Notion."""
+
+from __future__ import annotations
+
+import ast
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.connectors.sources.notion import property_attributes
+from app.connectors.sources.notion.connector import NotionConnector
+from app.connectors.sources.notion.declaration import NOTION_DECLARATION
+from app.connectors.sources.notion.property_attributes import (
+    FULL_ACCESS,
+    ROW_READER,
+    SOURCE,
+)
+from app.models import entities
+from app.models.entities import RecordType, WebpageRecord
+from app.modules.attributes import keys
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.coverage import CoverageStore
+from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
+from tests.support.in_memory_config import InMemoryConfigService
+from tests.unit.connectors.attributes import notion_world as world
+from tests.unit.connectors.attributes.test_adapter_conformance import (
+    SHARED,
+    _modules,
+    connector_branches,
+)
+
+if TYPE_CHECKING:
+    from app.connectors.core.attributes.kit import AttributeKit
+
+CONNECTOR_ID = "notion-workspace-1"
+
+
+def _kit() -> AttributeKit:
+    return property_attributes.attribute_kit_for(CONNECTOR_ID, "NOTION")
+
+
+def _by_key() -> dict[str, Any]:
+    return {d.key: d for d in _kit().definitions(world.DEFINITIONS).definitions}
+
+
+def _key(ds: str, raw_id: str) -> str:
+    return keys.make_key(CONNECTOR_ID, ds, property_attributes.property_id(raw_id))
+
+
+# ---------------------------------------------------------------- the map
+
+def test_types_map_to_value_kinds_and_the_rest_is_left_out() -> None:
+    defs = _by_key()
+    stage = defs[_key(world.DS_TASKS, "St%3Ag")]
+    assert (stage.type, stage.cardinality, stage.enum_values) == (
+        AttributeType.ENUM, Cardinality.ONE, (("o-plan", "Plan"), ("o-build", "Build")))
+    assert defs[_key(world.DS_TASKS, "tg")].cardinality is Cardinality.MANY
+    assert defs[_key(world.DS_TASKS, "s%5Ct")].type is AttributeType.ENUM
+    assert defs[_key(world.DS_TASKS, "es")].type is AttributeType.NUMBER
+    assert defs[_key(world.DS_TASKS, "dn")].type is AttributeType.BOOL
+    assert defs[_key(world.DS_TASKS, "du")].type is AttributeType.DATE
+    assert defs[_key(world.DS_TASKS, "id")].type is AttributeType.KEYWORD
+    labels = {d.label for d in defs.values()}
+    for left_out in ("Name", "Notes", "Owner", "Deal", "Deal count", "Score", "Created", "Files", "Gone"):
+        assert left_out not in labels
+
+
+def test_one_name_on_two_data_sources_is_two_keys_with_their_own_types() -> None:
+    defs = _by_key()
+    tasks, deals = defs[_key(world.DS_TASKS, "St%3Ag")], defs[_key(world.DS_DEALS, "St%3Ag")]
+    assert tasks.label == deals.label == "Stage"
+    assert (tasks.type, deals.type) == (AttributeType.ENUM, AttributeType.NUMBER)
+    assert tasks.key == f"{CONNECTOR_ID}/{world.DS_TASKS}:St%3Ag"
+    found = _kit().definitions(world.DEFINITIONS)
+    assert {tasks.key, deals.key} <= {d.key for d in found.fetched.values()}
+
+
+def test_a_rename_keeps_the_key_and_changes_the_label() -> None:
+    before = _kit().definitions(world.DEFINITIONS).definitions
+    after = _kit().definitions(world.renamed(world.DEFINITIONS)).definitions
+    assert [d.key for d in before] == [d.key for d in after]
+    assert all(a.label == f"{b.label} (renamed)" for a, b in zip(after, before))
+
+
+def test_a_trashed_data_source_adds_no_property() -> None:
+    assert not any(world.DS_TRASHED in d.key for d in _kit().definitions(world.DEFINITIONS).definitions)
+
+
+# ---------------------------------------------------------------- visibility
+
+def test_only_properties_notion_never_restricts_are_open_to_every_row_reader() -> None:
+    for d in _kit().definitions(world.DEFINITIONS).definitions:
+        never_restricted = keys.parse_key(d.key).parts[-1] == "id"
+        assert d.visibility is (Visibility.RECORD if never_restricted else Visibility.RESTRICTED), d.key
+    spec = SOURCE.field_spec({**world.DEFINITIONS[1]})
+    assert spec is not None and spec.audiences == frozenset({FULL_ACCESS})
+    assert SOURCE.record_audiences == {FULL_ACCESS, ROW_READER}
+
+
+# ---------------------------------------------------------------- values
+
+def _values(record: dict[str, Any]) -> dict[str, Any]:
+    found = _kit().definitions(world.DEFINITIONS)
+    return _kit().values(record, found.fetched)
+
+
+def test_values_come_from_the_page_object() -> None:
+    values = _values(world.ROWS[0])
+    assert values == {
+        _key(world.DS_TASKS, "St%3Ag"): "o-build", _key(world.DS_TASKS, "s%5Ct"): "st-done",
+        _key(world.DS_TASKS, "tg"): ["t-web", "t-api"], _key(world.DS_TASKS, "es"): 5,
+        _key(world.DS_TASKS, "dn"): True, _key(world.DS_TASKS, "du"): "2026-03-01",
+        _key(world.DS_TASKS, "ln"): "https://example.com/a", _key(world.DS_TASKS, "ct"): "someone@example.com",
+        _key(world.DS_TASKS, "ph"): "+1 555 0100", _key(world.DS_TASKS, "id"): "TSK-7",
+    }
+
+
+def test_a_row_keeps_an_option_removed_from_the_schema_by_its_id() -> None:
+    assert _values(world.ROWS[1])[_key(world.DS_TASKS, "St%3Ag")] == "o-removed"
+
+
+def test_empty_values_are_left_out_and_an_unchecked_box_is_a_value() -> None:
+    assert _values(world.ROWS[2]) == {_key(world.DS_TASKS, "dn"): False}
+
+
+def test_a_row_of_another_data_source_answers_under_its_own_keys() -> None:
+    assert _values(world.ROWS[3]) == {
+        _key(world.DS_DEALS, "St%3Ag"): 0.4, _key(world.DS_DEALS, "id"): "3", _key(world.DS_DEALS, "cl"): "2026-02-01"}
+
+
+def test_a_page_that_is_not_a_row_has_no_values() -> None:
+    assert _values(world.ROWS[4]) == {}
+
+
+# ---------------------------------------------------------------- the connector
+
+def _search_answer(results: list[dict[str, Any]], *, more: str | None = None, incomplete: bool = False) -> SimpleNamespace:
+    body: dict[str, Any] = {"object": "list", "results": results, "has_more": more is not None, "next_cursor": more}
+    if incomplete:
+        body["request_status"] = {"type": "incomplete"}
+    return SimpleNamespace(success=True, status_code=200, error=None, data=SimpleNamespace(json=lambda: body))
+
+
+def _connector(answers: list[Any]) -> tuple[NotionConnector, InMemoryConfigService]:
+    processor = MagicMock()
+    processor.org_id = "org-1"
+    processor.data_store_provider = MagicMock()
+    processor.data_store_provider.write_claim_chunk = AsyncMock()
+    config = InMemoryConfigService()
+    connector = NotionConnector(
+        logger=MagicMock(), data_entities_processor=processor, data_store_provider=MagicMock(),
+        config_service=config, connector_id=CONNECTOR_ID, scope="team", created_by="admin",
+    )
+    datasource = MagicMock()
+    datasource.search = AsyncMock(side_effect=answers)
+    connector._get_fresh_datasource = AsyncMock(return_value=datasource)
+    connector._per_user = False
+    return connector, config
+
+
+@pytest.fixture
+def writing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities.attr_rev, "ATTR_REV_WRITE", True)
+
+
+async def test_the_definitions_pass_reads_every_page_and_saves_the_catalog(writing: None) -> None:
+    first, second = world.DATA_SOURCES[:1], world.DATA_SOURCES[1:]
+    connector, config = _connector([_search_answer(first, more="c1"), _search_answer(second)])
+    await connector._load_property_definitions()
+    assert connector._property_defs_read
+    stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
+    assert {d.key for d in stored} == {d.key for d in _kit().definitions(world.DEFINITIONS).definitions}
+    bodies = [c.kwargs["request_body"] for c in connector._get_fresh_datasource.return_value.search.await_args_list]
+    assert bodies[0]["filter"] == {"property": "object", "value": "data_source"} and "start_cursor" not in bodies[0]
+    assert bodies[1]["start_cursor"] == "c1"
+
+
+@pytest.mark.parametrize("answers", [
+    [_search_answer(world.DATA_SOURCES[:1], incomplete=True)],
+    [_search_answer(world.DATA_SOURCES[:1], more="c1"),
+     SimpleNamespace(success=False, status_code=500, error="boom", data=None)],
+    [SimpleNamespace(success=True, status_code=200, error=None,
+                     data=SimpleNamespace(json=lambda: {"results": "nope"}))],
+    [SimpleNamespace(success=True, status_code=200, error=None,
+                     data=SimpleNamespace(json=lambda: {"results": [None], "has_more": False}))],
+    [_search_answer(world.DATA_SOURCES[:1], more="c1"), _search_answer([], more="c1")],
+], ids=["incomplete", "failed_page", "not_a_list", "not_objects", "cursor_stuck"])
+async def test_a_pass_that_stops_short_saves_nothing(writing: None, answers: list[Any]) -> None:
+    connector, config = _connector(answers)
+    await GenerationalCatalogStore(config).save_scope(
+        "org-1", CONNECTOR_ID, _kit().definitions(world.DEFINITIONS).definitions)
+    await connector._load_property_definitions()
+    assert not connector._property_defs_read
+    stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
+    assert len(stored) == len(world.ATTRIBUTE_IDS)
+
+
+async def test_an_unauthorized_walk_raises_for_the_token_refresh(writing: None) -> None:
+    connector, _ = _connector([SimpleNamespace(success=False, status_code=401, error="unauthorized", data=None)])
+    with pytest.raises(Exception, match="401"):
+        await connector._load_property_definitions()
+
+
+async def test_nothing_is_read_while_values_are_not_written() -> None:
+    connector, _ = _connector([])
+    await connector._load_property_definitions()
+    connector._get_fresh_datasource.assert_not_awaited()
+
+
+def _row_record(page: dict[str, Any]) -> WebpageRecord:
+    return WebpageRecord(
+        id=f"rec-{page['id']}", org_id="org-1", record_name="r", record_type=RecordType.WEBPAGE,
+        external_record_id=page["id"], version=0, origin="CONNECTOR", connector_name="NOTION",
+        connector_id=CONNECTOR_ID, mime_type="text/blocks", source_updated_at=1_700_000_000_000,
+    )
+
+
+async def test_rows_get_values_claims_and_coverage(writing: None) -> None:
+    connector, config = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    records = []
+    for page in world.ROWS:
+        record = _row_record(page)
+        connector._set_row_values(record, page)
+        records.append(record)
+    assert records[0].source_attributes == _values(world.ROWS[0])
+    assert records[4].source_attributes is None, "a page that is not a row carries no values"
+    await connector._write_row_values(records)
+    write = connector.data_entities_processor.data_store_provider.write_claim_chunk
+    reads = write.await_args.args[3]
+    assert [r.record_id for r in reads] == [r.id for r in records[:4]]
+    await connector._record_property_coverage()
+    coverage = await CoverageStore(config).load_stored("org-1", CONNECTOR_ID)
+    assert set(coverage.values()) == {"indexed"}
+
+
+async def test_a_failed_claim_write_keeps_coverage_out_of_indexed(writing: None) -> None:
+    connector, config = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    connector.data_entities_processor.data_store_provider.write_claim_chunk.side_effect = RuntimeError("down")
+    record = _row_record(world.ROWS[0])
+    connector._set_row_values(record, world.ROWS[0])
+    await connector._write_row_values([record])
+    await connector._record_property_coverage()
+    coverage = await CoverageStore(config).load_stored("org-1", CONNECTOR_ID)
+    assert "indexed" not in coverage.values()
+
+
+async def test_an_incremental_walk_adds_no_indexed_key(writing: None) -> None:
+    connector, config = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    connector._sync_incomplete = True
+    await connector._record_property_coverage()
+    coverage = await CoverageStore(config).load_stored("org-1", CONNECTOR_ID)
+    assert "indexed" not in coverage.values()
+
+
+async def test_a_run_without_properties_stores_only_the_version_read(writing: None) -> None:
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES[:1], incomplete=True)])
+    await connector._load_property_definitions()
+    record = _row_record(world.ROWS[0])
+    connector._set_row_values(record, world.ROWS[0])
+    assert record.source_attributes == {} and record.source_version == record.source_updated_at
+
+
+# ---------------------------------------------------------------- declaration and guards
+
+def test_the_declaration_validates_and_names_no_property() -> None:
+    text = NOTION_DECLARATION.validate()
+    assert NotionConnector.connector_declaration(MagicMock()) is NOTION_DECLARATION
+    for d in world.DEFINITIONS:
+        assert f'"{d["name"]}"' not in text
+
+
+def _notion_in_code(text: str) -> set[str]:
+    """Names, imports and non-docstring strings that mention Notion; docstrings may cite it as an example."""
+    tree = ast.parse(text)
+    docstrings = {id(n.body[0].value) for n in ast.walk(tree)
+                  if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.body
+                  and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant)}
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            words = [node.id]
+        elif isinstance(node, ast.Attribute):
+            words = [node.attr]
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            words = [a.name for a in node.names] + ([node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
+            words = [node.value]
+        else:
+            continue
+        found.update(w for w in words if "notion" in w.lower())
+    return found
+
+
+def test_the_attribute_engine_names_no_notion() -> None:
+    offenders = {str(path): sorted(found) for root in SHARED for path in _modules(root)
+                 if (found := _notion_in_code(path.read_text(encoding="utf-8"))
+                     | (connector_branches(path.read_text(encoding="utf-8")) & {"Connectors.NOTION", "'NOTION'"}))}
+    assert not offenders
+
+
+def test_the_notion_guard_catches_a_planted_branch() -> None:
+    planted = 'def f(d):\n    """Notion is fine here."""\n    return d == "NOTION" or d.notion_id\n'
+    assert _notion_in_code(planted) == {"NOTION", "notion_id"}
