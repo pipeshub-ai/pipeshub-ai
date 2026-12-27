@@ -428,7 +428,7 @@ ACCESS_TOKEN="$(cat "$WORKDIR/access.jwt")"
 rm -f "$WORKDIR/access.jwt"
 
 # --- 3b. organization token, when sign-in proves only the email ---
-# Some servers answer sign-in with a token scoped to `email:verified`, which
+# Some servers answer sign-in with a token scoped to `email:verified` alone, which
 # the organization's APIs refuse (401). It is exchanged for the organization's
 # token at /api/v1/auth/token/switch, as the web sign-in does. Read from the
 # token's own scopes (its payload, not verified here); any other token is used
@@ -444,7 +444,7 @@ try:
     scopes = claims.get("scopes") if isinstance(claims, dict) else None
 except Exception:
     scopes = None
-sys.exit(0 if isinstance(scopes, list) and "email:verified" in scopes else 1)
+sys.exit(0 if scopes == ["email:verified"] else 1)
 PY
 }
 if email_verified_only; then
@@ -460,8 +460,12 @@ PY
     ph_request GET "/api/v1/workspaces" "" bearer
     ORG_ID="$(python3 - "$WORKDIR/last.body" <<'PY'
 import json, re, sys
-spaces = json.load(open(sys.argv[1], encoding="utf-8")).get("workspaces") or []
-ids = [w.get("id") for w in spaces if isinstance(w, dict) and w.get("isMember")]
+try:
+    spaces = json.load(open(sys.argv[1], encoding="utf-8")).get("workspaces")
+except (ValueError, AttributeError):
+    spaces = None  # not a workspace list: no organization, and the script says so below
+spaces = spaces if isinstance(spaces, list) else []
+ids = [w.get("id") for w in spaces if isinstance(w, dict) and w.get("isMember") is True]
 ids = [i for i in ids if isinstance(i, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", i)]
 if len(ids) == 1:
     sys.stdout.write(ids[0])
@@ -471,11 +475,11 @@ PY
   [[ -n "$ORG_ID" ]] || die "sign-in returned an email-verified token but no single organization to switch into"
   printf '{"orgId":%s}' "$(json_escape "$ORG_ID")" >"$WORKDIR/switch.json"
   ph_request POST "/api/v1/auth/token/switch" "$WORKDIR/switch.json" bearer
-  json_str "$WORKDIR/last.body" "accessToken" >"$WORKDIR/access.jwt"
+  json_str "$WORKDIR/last.body" "accessToken" >"$WORKDIR/access.jwt" 2>/dev/null \
+    || die "token switch did not return accessToken"
   chmod 600 "$WORKDIR/access.jwt"
   ACCESS_TOKEN="$(cat "$WORKDIR/access.jwt")"
   rm -f "$WORKDIR/access.jwt"
-  [[ -n "$ACCESS_TOKEN" ]] || die "token switch did not return accessToken"
   if email_verified_only; then
     die "token switch returned another email-verified token"
   fi
