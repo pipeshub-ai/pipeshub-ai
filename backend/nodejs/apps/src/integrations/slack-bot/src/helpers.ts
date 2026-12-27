@@ -1905,6 +1905,10 @@ export async function buildFinalSlackChunks(
         continue;
       }
       const slackMrkdwn = markdownToSlackMrkdwn(segment.content);
+      // Slack refuses a section with no text, and a heading of only #s converts to none.
+      if (slackMrkdwn.trim().length === 0) {
+        continue;
+      }
       const markdownBlocks = [{
         "type": "section",
         "text": {
