@@ -157,3 +157,33 @@ test('a folder removed while it is being added is not registered again, and its 
   assert.deepEqual(await s.call('local-repo/list'), []);
   assert.equal(s.calls.some((c) => c.url.endsWith('/manifest')), false);
 });
+
+test('a folder added again while its removal is out keeps an entry for what the server holds', async (t) => {
+  const onServer = new Set<string>();
+  let deleted: () => void = () => {};
+  const deleting = new Promise<void>((resolve) => { deleted = resolve; });
+  let answerDelete: () => void = () => {};
+  const held = new Promise<void>((resolve) => { answerDelete = resolve; });
+  const s = await signedIn(t, async ({ method, url }) => {
+    if (method === 'DELETE') {
+      onServer.delete(url);
+      deleted();
+      await held;
+      return { status: 202, body: { state: 'deleting' } };
+    }
+    if (method === 'PUT' && !url.endsWith('/files')) onServer.add(url);
+    return { body: { repos: [], upload: [], deleted: [], unchanged: 1, rejected: [], state: 'syncing' } };
+  });
+  s.signIn('alice');
+  assert.equal((await s.call('local-repo/add', { rootPath: s.folder })).ok, true);
+  const [first] = (await s.call('local-repo/list')) as unknown as { repoKey: string }[];
+  const removing = s.call('local-repo/remove', { repoKey: first.repoKey });
+  await deleting;
+  const adding = s.call('local-repo/add', { rootPath: s.folder });
+  setTimeout(answerDelete, 200);
+  assert.equal((await removing).ok, true);
+  assert.equal((await adding).ok, true);
+  const entries = (await s.call('local-repo/list')) as unknown as { repoKey: string }[];
+  assert.deepEqual(entries.map((e) => `/${e.repoKey}`), [...onServer]);
+  assert.equal(onServer.size, 1);
+});

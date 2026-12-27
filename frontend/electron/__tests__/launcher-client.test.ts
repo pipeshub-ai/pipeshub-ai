@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
@@ -11,8 +11,22 @@ import { DesktopSettingsStore } from '../local-server/desktop-settings';
 // Runs from electron/compile/__tests__, next to the compiled stub.
 const STUB = path.join(__dirname, 'stub-launcher.js');
 
+// A test that failed half-way leaves its stub running, and a live child keeps the whole run from ending.
+const dataDirs: string[] = [];
+afterEach(() => {
+  for (const dir of dataDirs.splice(0)) {
+    try {
+      process.kill(Number(fs.readFileSync(path.join(dir, 'stub.pid'), 'utf8')), 'SIGKILL');
+    } catch {
+      // stopped already
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function setup(mode = 'ok', extra: Record<string, string> = {}, over: Record<string, unknown> = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-launcher-'));
+  dataDirs.push(dataDir);
   const client = new LauncherClient({
     command: process.execPath,
     args: [STUB],
@@ -242,14 +256,14 @@ function scripted(answer: (sub: string, call: number) => { code?: number; out?: 
       calls.push(sub);
       const { code = 0, out, delayMs = 0 } = answer(sub, calls.filter((c) => c === sub).length);
       return spawn(process.execPath, ['-e',
-        `setTimeout(() => { ${out === undefined ? '' : `console.log(${JSON.stringify(JSON.stringify(out))});`} process.exitCode = ${code}; }, ${delayMs})`]);
+        `${out === undefined ? '' : `console.log(${JSON.stringify(JSON.stringify(out))});`} setTimeout(() => { process.exitCode = ${code}; }, ${delayMs})`]);
     },
     fetchFn: async () => new Response('{}'),
     ...over,
   });
   return { ...t, calls };
 }
-const RUNNING = { out: { running: true, url: 'http://127.0.0.1:41000' } };
+const RUNNING = { out: { running: true, phase: 'ready', url: 'http://127.0.0.1:41000' } };
 
 test('stop during the first check of a start: no launcher is started, and a found server is not reported running', async () => {
   for (const found of [{ code: 3 }, RUNNING]) {
@@ -316,6 +330,23 @@ test('a start given up while it waited for another instance never reports that i
   }, { startTimeoutMs: 1200 });
   assert.equal((await t.client.start()).error?.code, 'timeout');
   assert.equal(t.states.includes('running'), false);
+  fs.rmSync(t.dataDir, { recursive: true, force: true });
+});
+
+test('a server that is still being stopped is not adopted: a new one starts once it is gone', async () => {
+  let started = false;
+  let stopped = false;
+  const t = scripted((sub, call) => {
+    if (sub === 'start') { started = true; return { out: { event: 'ready', url: 'http://127.0.0.1:41000' }, delayMs: 20_000 }; }
+    if (sub === 'stop') { stopped = true; return {}; }
+    if (started && !stopped) return RUNNING;
+    return !started && call <= 2 ? { out: { ...RUNNING.out, phase: 'stopping' } } : { code: 3 };
+  });
+  assert.equal((await t.client.start()).state, 'running');
+  assert.equal(started, true);
+  assert.equal(t.states.filter((s) => s === 'running').length, 1);
+  await t.client.stop();
+  assert.equal(t.client.status.state, 'idle');
   fs.rmSync(t.dataDir, { recursive: true, force: true });
 });
 

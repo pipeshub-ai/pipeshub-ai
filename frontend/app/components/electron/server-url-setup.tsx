@@ -3,7 +3,7 @@
 import React, { useState, useLayoutEffect, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Box, Text, Heading, Button } from '@radix-ui/themes';
-import { requestElectronServerUrlChange } from '@/lib/store/auth-store';
+import { requestElectronServerUrlChange, restoreSession } from '@/lib/store/auth-store';
 import { useAuthStore, ELECTRON_SERVER_URL_NAVIGATION_EVENT } from '@/config';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import {
@@ -138,6 +138,11 @@ export function ServerUrlGuard({
  */
 function LocalModeGate({ state, children }: { state: DesktopState; children: React.ReactNode }) {
   const { local } = state;
+  const url = local.state === 'running' ? local.url : undefined;
+  useEffect(() => {
+    // A start can take longer than the session check asks for: it is asked again now that there is a server.
+    if (url && useAuthStore.getState().sessionCheck === 'stopped') void restoreSession();
+  }, [url]);
   if (local.state !== 'running' || !local.url) {
     // No server of this launch yet: requests (a token refresh too) wait instead of going to an earlier launch's port.
     setLocalModeApiBaseUrl(null);

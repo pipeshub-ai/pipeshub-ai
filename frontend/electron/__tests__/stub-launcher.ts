@@ -114,7 +114,7 @@ function main(): void {
     const pid = readPid();
     const running = Boolean(pid && alive(pid));
     const url = running ? fs.readFileSync(urlFile, 'utf8') : undefined;
-    emit({ running, healthy: running, url });
+    emit({ running, phase: running ? 'ready' : undefined, healthy: running, url });
     // Like the real launcher: status exits 3 when not running, health exits 1 when not healthy.
     process.exit(running ? 0 : sub === 'health' ? 1 : 3);
   } else process.exit(2);

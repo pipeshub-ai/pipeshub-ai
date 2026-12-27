@@ -253,8 +253,15 @@ export class LauncherClient extends EventEmitter {
     this.logTail = [];
     this.set({ state: 'starting', phase: 'checking' });
 
+    // One that is still being stopped answers its health check for a while, and holds the data folder until it is gone.
+    const deadline = Date.now() + this.opts.stopTimeoutMs;
+    let found = await this.runningState();
+    while (found?.phase === 'stopping' && !this.stopRequested && Date.now() < deadline) {
+      await delay(Math.max(this.opts.healthIntervalMs, 500));
+      found = await this.runningState();
+    }
     // A launcher left running by a crashed app: reuse it rather than fight it for the data dir.
-    const adopted = await this.adopt();
+    const adopted = await this.adopt(found);
     if (adopted) return adopted;
     if (this.stopRequested) return { state: 'idle' };
 
@@ -360,22 +367,27 @@ export class LauncherClient extends EventEmitter {
   private async adoptWhenHealthy(gaveUp: () => boolean): Promise<LocalServerStatus | null> {
     const deadline = Date.now() + this.opts.startTimeoutMs;
     while (Date.now() < deadline && !this.stopRequested && !gaveUp()) {
-      const adopted = await this.adopt(gaveUp);
+      const adopted = await this.adopt(await this.runningState(), gaveUp);
       if (adopted) return adopted;
       await delay(Math.max(this.opts.healthIntervalMs, 500));
     }
     return null;
   }
 
-  private async adopt(gaveUp: () => boolean = () => false): Promise<LocalServerStatus | null> {
-    const result = await this.runSubcommand('status', 5000).catch(() => null);
-    const parsed = result?.code === 0 ? lastJson(result.out) : null;
-    if (!parsed || parsed.running !== true || !isLoopbackHttpUrl(parsed.url)) return null;
-    const url = (parsed.url as string).replace(/\/+$/, '');
+  private async adopt(found: ReturnType<typeof lastJson>, gaveUp: () => boolean = () => false): Promise<LocalServerStatus | null> {
+    if (found?.phase !== 'ready' || !isLoopbackHttpUrl(found.url)) return null;
+    const url = (found.url as string).replace(/\/+$/, '');
     if (!(await this.healthOnce(url)) || this.stopRequested || gaveUp()) return null;
     this.set({ state: 'running', url });
     this.watchAdopted(url);
     return this.current;
+  }
+
+  /** What `status` says of a running instance (`phase`: starting, ready or stopping), or null when none runs. */
+  private async runningState(): Promise<ReturnType<typeof lastJson>> {
+    const result = await this.runSubcommand('status', 5000).catch(() => null);
+    const parsed = result?.code === 0 ? lastJson(result.out) : null;
+    return parsed?.running === true ? parsed : null;
   }
 
   /** Reports the end of an adopted server, which has no child process here to announce it. */

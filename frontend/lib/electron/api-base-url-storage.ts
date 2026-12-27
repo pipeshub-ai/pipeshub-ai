@@ -100,10 +100,20 @@ export function markServerMode(): void {
   settle();
 }
 
-/** Null when requests can be sent now (always outside Electron and in server mode), else resolves once the base URL points at a server of this launch. */
-export function whenApiBaseUrlReady(): Promise<void> | null {
+/**
+ * Null when requests can be sent now (always outside Electron and in server mode), else resolves once the base URL points at
+ * a server of this launch, or once `signal` gives up: a server that does not start never becomes ready.
+ */
+export function whenApiBaseUrlReady(signal?: AbortSignal): Promise<void> | null {
   if (!isElectron() || mode.kind === 'server' || (mode.kind === 'local' && mode.url)) return null;
-  return new Promise((resolve) => waiters.push(resolve));
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    waiters.push(resolve);
+    signal?.addEventListener('abort', () => {
+      waiters = waiters.filter((waiter) => waiter !== resolve);
+      resolve();
+    }, { once: true });
+  });
 }
 
 export function resetApiBaseUrlModeForTests(): void {
