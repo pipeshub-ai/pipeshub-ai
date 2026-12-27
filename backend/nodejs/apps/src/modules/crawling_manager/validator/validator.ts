@@ -36,7 +36,7 @@ const WeeklyScheduleConfigSchema = BaseScheduleConfigSchema.extend({
     .min(1)
     .max(DAYS_IN_WEEK)
     .refine((days) => new Set(days).size === days.length, {
-      message: 'daysOfWeek must not repeat a day',
+      error: 'daysOfWeek must not repeat a day',
     }),
   hour: z.number().min(0).max(23),
   minute: z.number().min(0).max(59),
