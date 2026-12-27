@@ -1347,6 +1347,13 @@ export const configureHeldSources = (
   memoryReached = ofRun;
 };
 
+/** Adds `value` to the list `lists` keeps under `key`. */
+const addTo = <K, V>(lists: Map<K, V[]>, key: K, value: V): void => {
+  const list = lists.get(key);
+  if (list) list.push(value);
+  else lists.set(key, [value]);
+};
+
 /** Journals of older answers' runs read at once. */
 const RUN_JOURNAL_READS = 8;
 
@@ -1462,7 +1469,7 @@ const labelVerdicts = async <M extends ViewerMessage>(
     }
     const place = seqOf(m) === undefined ? undefined : placeOf(m);
     if (reached && place === undefined) own.set(m, 'unnamed');
-    else chats.set(place, [...(chats.get(place) ?? []), m]);
+    else addTo(chats, place, m);
   }
   for (const [sessionId, answers] of chats) {
     const warnFailed = (error: unknown): void => {
@@ -1581,7 +1588,7 @@ const labelVerdicts = async <M extends ViewerMessage>(
   for (const m of rows) {
     // One of no chat it can name stands alone; one with no place yet, as in a run's frames, comes last in its chat.
     const chat = placeOf(m) ?? (seqOf(m) === undefined ? m : undefined);
-    inChats.set(chat, [...(inChats.get(chat) ?? []), m]);
+    addTo(inChats, chat, m);
   }
   const orderOf = (m: M): number => seqOf(m) ?? Number.MAX_SAFE_INTEGER;
   for (const chat of inChats.values()) {
@@ -3363,7 +3370,7 @@ export const redactWithTurns = async <M extends object>(
   const bySession = new Map<string, ViewerMessage[]>();
   for (const m of msgs) {
     const sid = sessionOf(m) as string;
-    bySession.set(sid, [...(bySession.get(sid) ?? []), m]);
+    addTo(bySession, sid, m);
   }
   // The run the rows were taken from proves their turns where it holds them; the rows themselves by default.
   const context = ((opts.run ?? msgs) as ViewerMessage[]).filter(
@@ -3375,7 +3382,8 @@ export const redactWithTurns = async <M extends object>(
       if (sessionOf(m) === sessionId) given.set(seqOf(m) as number, m);
     }
     for (const m of list) given.set(seqOf(m) as number, m);
-    const extra = new Map<number, ViewerMessage>();
+    // With what is read back beside them.
+    const held = new Map(given);
     const read = (beforeSeq: number): Promise<ViewerMessage[]> =>
       readBack(sessionId, beforeSeq, TURN_READ_ROWS);
     const answers = list
@@ -3384,11 +3392,7 @@ export const redactWithTurns = async <M extends object>(
     for (const answer of answers) {
       let turnRows: ViewerMessage[] | undefined;
       try {
-        turnRows = await turnBefore(
-          seqOf(answer) as number,
-          new Map([...extra, ...given]),
-          read,
-        );
+        turnRows = await turnBefore(seqOf(answer) as number, held, read);
       } catch (error) {
         logger.warn(
           'Could not read an answer’s turn; the answer stays hidden',
@@ -3404,12 +3408,10 @@ export const redactWithTurns = async <M extends object>(
       }
       for (const row of turnRows) {
         const at = seqOf(row);
-        if (at !== undefined && !given.has(at)) extra.set(at, row);
+        if (at !== undefined && !given.has(at)) held.set(at, row);
       }
     }
-    const ordered = [...given, ...extra]
-      .sort(([a], [b]) => a - b)
-      .map(([, m]) => m);
+    const ordered = [...held].sort(([a], [b]) => a - b).map(([, m]) => m);
     const shown = await redact(ordered);
     const mine = new Set(list);
     ordered.forEach((m, i) => {

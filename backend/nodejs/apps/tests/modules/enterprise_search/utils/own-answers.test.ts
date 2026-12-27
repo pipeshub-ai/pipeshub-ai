@@ -505,6 +505,57 @@ describe("the harness's checks of a person's own answers", () => {
         expect((await check({ leaving: rows[5]!._id }))?.shownRuns).to.deep.equal(['run-4'])
       })
 
+      describe('a run that wrote more than one row', () => {
+        const hers = { senderId: CAROL, requestedBy: CAROL, runId: 'run-b' }
+        const card = (seq: number) => row(seq, 'tool_call', 'Which plan?', { ...hers, tools: [{ toolName: 'ask_user_question', toolCallId: 'ask-1' }] })
+        const open = (seq: number, over: Record<string, unknown> = {}) =>
+          answer(seq, 'Plan B.', { ...hers, label: label([]), sourcesRead: READ_NONE, sourcesGiven: noMemory(NONE), ...over })
+        const closed = (seq: number, over: Record<string, unknown> = {}) =>
+          answer(seq, FACT, { ...hers, label: label(['rec-1']), sourcesRead: READ_1, sourcesGiven: noMemory(NONE), citations: [cite('rec-1')], ...over })
+        /** An answer whose question picked a source closed to the reader: only the page holds back what follows it. */
+        const filtered = () => [
+          ask(1, 'budget?', { senderId: CAROL, appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: true }] } }),
+          answer(2, 'It is 4.2M.', { senderId: CAROL, requestedBy: CAROL, label: label([]), sourcesRead: READ_NONE, sourcesGiven: NONE }),
+        ]
+
+        beforeEach(() => configureHeldSources(undefined, async () => false))
+
+        it('with a card on the page beside an answer the page holds back: not given', async () => {
+          rows = [...filtered(), ask(3, 'and the plan?', { senderId: CAROL }), card(4), open(5, { sourcesRead: NONE, sourcesGiven: undefined }), ask(6, 'mine')]
+          expect((await check())?.shownRuns).to.deep.equal([])
+        })
+
+        for (const [order, made] of [
+          ['the open one first', () => [open(2), closed(3)]],
+          ['the closed one first', () => [closed(2), open(3)]],
+          ['the closed one an error', () => [closed(2, { messageType: 'error' }), open(3)]],
+        ] as const)
+          it(`with two answers, one closed to the reader, ${order}: not given; given once both are open`, async () => {
+            rows = [ask(1, 'the plan?', { senderId: CAROL }), ...made(), ask(4, 'mine')]
+            expect((await check())?.shownRuns).to.deep.equal([])
+            readable = ['rec-1']
+            expect(new Set((await check())?.shownRuns)).to.deep.equal(new Set(['run-b']))
+          })
+
+        it('with a card and an answer the page shows: given', async () => {
+          rows = [ask(1, 'the plan?', { senderId: CAROL }), card(2), open(3), ask(4, 'mine')]
+          expect((await check())?.shownRuns).to.deep.equal(['run-b'])
+        })
+
+        it('with a card alone, still waiting: not given', async () => {
+          rows = [ask(1, 'the plan?', { senderId: CAROL }), card(2)]
+          expect((await check())?.shownRuns).to.deep.equal([])
+        })
+
+        it("an answer the page holds back is no part of what the reader's own next answer was given", async () => {
+          readable = ['rec-1']
+          rows = [...filtered(), ask(3, 'and?', { senderId: CAROL }), closed(4, { sourcesRead: FROM_1, sourcesGiven: undefined }), ask(5, 'mine')]
+          const checked = await check()
+          expect(checked?.shownRuns).to.deep.equal([])
+          expect(checked?.given.recordIds).to.deep.equal([])
+        })
+      })
+
       it('says so when the access service does not answer', async () => {
         accessStatus = 503
         rows = shared()

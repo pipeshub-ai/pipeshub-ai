@@ -720,6 +720,19 @@ describe("another person's answer whose label names memories", () => {
         });
       });
 
+      it('one that lies before everything a page reads back: the page confirms no old answer after it, and a new list still says so', async () => {
+        const ordinary = { sourcesRead: { ...none, memories: false }, sourcesGiven: toldNone };
+        old(naming());
+        given.add(String(rows[1]?.runId));
+        for (let i = 0; i < 1000; i += 1) turn(naming(), ordinary);
+        turn(naming(), { sourcesRead: none, sourcesGiven: undefined });
+        const page = await read(CAROL, rows.slice(-20));
+        expect(reasons(page).at(-1)).to.not.equal('open');
+        const own = await senderHistoryCheck(() => appConfig)({ orgId: ORG, actorId: DANA, sessionId: CHAT } as never);
+        expect(own?.given.memories).to.equal(true);
+        expect(own?.given.memoriesNamed).to.equal(undefined);
+      });
+
       it('hides nothing of a chat that no memory reached, of whatever age and in whatever order', async () => {
         const shapes = [...SHAPES, ...SHAPES.slice().reverse()];
         for (const [, over] of shapes) turn(naming(), over);
