@@ -630,10 +630,19 @@ async def test_a_list_asks_one_access_check_for_every_file_and_version(world: Wo
     assert [c for c, _ in world.graph.batch_reads] == [ARTIFACTS]
 
 
+@contextmanager
+def _could_not_be_read() -> Iterator[None]:
+    """The failed read is said as one, never as an answer, and what failed stays with it."""
+    with pytest.raises(ArtifactLookupError) as unread:
+        yield
+    assert isinstance(unread.value.__cause__, ConnectionError)
+
+
+
 async def test_an_outage_is_not_an_answer(world: World) -> None:
     report = await world.make(["src"])
     world.graph.access.fail_with(ConnectionError("graph down"))
-    with pytest.raises(ConnectionError):
+    with _could_not_be_read():
         await world.content(report)
     with pytest.raises(ConnectionError):
         await world.gallery.list(MAKER, ArtifactListQuery())
@@ -1213,7 +1222,7 @@ async def test_the_sources_of_a_file_are_no_answer_while_the_store_is_down(
         return None
 
     monkeypatch.setattr(world.graph, "get_document", down)
-    with pytest.raises(ConnectionError):
+    with _could_not_be_read():
         _ = await world.registry.lineage.sources_of(ORG, [report])
 
 
@@ -1229,7 +1238,7 @@ async def test_a_permission_that_cannot_be_read_is_not_a_missing_one(world: Worl
         return None
 
     world.graph.get_edge = down  # type: ignore[method-assign]
-    with pytest.raises(ConnectionError):
+    with _could_not_be_read():
         await world.content(report, who)
     world.graph.get_edge = real  # type: ignore[method-assign]
     assert await world.opens(report, who)
@@ -1339,9 +1348,9 @@ async def test_a_failed_owner_read_is_not_an_answer_and_no_copy_is_made_on_it(
         )
 
     monkeypatch.setattr(world.graph, "get_edge", down)
-    with pytest.raises(ConnectionError):
+    with _could_not_be_read():
         await world.content(report)
-    with pytest.raises(ConnectionError):
+    with _could_not_be_read():
         await copy()
     monkeypatch.setattr(world.graph, "get_edge", read)
     assert await world.opens((await copy()).artifact_id)
@@ -1438,7 +1447,7 @@ async def test_a_failed_read_while_the_file_is_written_leaves_no_source_out(
 async def test_publications_that_cannot_be_read_are_no_answer(world: World, published: KnowledgePublications) -> None:
     report = await world.make(["src"])
     published.principal = AsyncMock(side_effect=ConnectionError("down"))  # type: ignore[method-assign]
-    with pytest.raises(ConnectionError):
+    with _could_not_be_read():
         await world.content(report)
 
 

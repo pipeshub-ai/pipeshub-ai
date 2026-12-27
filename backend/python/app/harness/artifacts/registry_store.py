@@ -19,12 +19,16 @@ from app.modules.transformers.blob_storage import StorageDocumentNotFoundError
 from app.sandbox.artifact_upload import infer_artifact_type
 from app.services.artifact_registry.access import (
     AccessDeniedError,
+    ArtifactLookupError,
     ArtifactNotFoundError,
+    ArtifactUnfinishedError,
+    finishing,
 )
 from app.services.artifact_registry.models import ArtifactProvenance, ArtifactVersionPin
-from app.services.artifact_registry.registry import ArtifactLookupError
 from app.services.artifact_registry.versioning import VersionConflictError
 from harness_core.artifacts.errors import (
+    ArtifactNotFinished,
+    ArtifactNotReadable,
     ArtifactNotStorable,
     ArtifactNotWritable,
     ArtifactOfAnotherTurn,
@@ -97,8 +101,10 @@ def _read_or_refused(artifact_id: str) -> Iterator[None]:
     """A read that fails refuses this one artifact: the publisher goes on with the others."""
     try:
         yield
+    except ArtifactUnfinishedError as exc:
+        raise ArtifactNotFinished(f"artifact {artifact_id} was written, but not finished") from exc
     except ArtifactLookupError as exc:
-        raise ArtifactNotStorable(f"artifact {artifact_id} could not be read") from exc
+        raise ArtifactNotReadable(f"artifact {artifact_id} could not be read") from exc
 
 
 class RegistryArtifactStore:
@@ -154,10 +160,12 @@ class RegistryArtifactStore:
             raise ArtifactVersionConflict(artifact_id, expected=None, current=None) from exc
         except (ArtifactNotFoundError, AccessDeniedError) as exc:
             raise ArtifactNotWritable(f"artifact named in scope {binding.scope} is not writable") from exc
+        except ArtifactUnfinishedError as exc:
+            raise ArtifactNotFinished(f"{name!r} was written, but not finished") from exc
         except ArtifactLookupError as exc:
             # Which file the name stands for is not known: this one is told as not saved, and nothing is written over.
             logger.warning("artifacts.lookup_failed op=register_output errorType=%s", exc.cause_type)
-            raise ArtifactNotStorable(f"the files named {name!r} could not be read") from exc
+            raise ArtifactNotReadable(f"the files named {name!r} could not be read") from exc
         except (StorageRequestRejectedError, StorageDocumentNotFoundError) as exc:
             # A 404 here is a storage document gone under a live record: this file only, never the run.
             raise _refused(exc, f"the blob store refused {name!r}") from exc
@@ -188,7 +196,7 @@ class RegistryArtifactStore:
             raise _refused(exc, f"the blob store refused a version of {artifact_id}") from exc
         outcome = _outcome(version)
         if outcome == "versioned":
-            with _read_or_refused(artifact_id):
+            with _read_or_refused(artifact_id), finishing():
                 metadata = await self._registry.set_lifecycle(
                     actor=self._actor, artifact_id=artifact_id, lifecycle_status=_TO_STATUS[lifecycle],
                 )
@@ -219,36 +227,38 @@ class RegistryArtifactStore:
         self, binding: RunBinding, artifact_id: str, version: int, provenance: Provenance
     ) -> None:
         self._check(binding)
-        await self._registry.record_derivation(
-            output_artifact_id=artifact_id,
-            output_version=version,
-            provenance=ArtifactProvenance(
-                version=version,
-                run_id=provenance.run_id,
-                task_id=provenance.task_id,
-                workspace_id=provenance.workspace_id,
-                workspace_revision=provenance.workspace_revision,
-                command=provenance.command,
-                input_paths=list(provenance.input_paths),
-                input_artifacts=[
-                    ArtifactVersionPin(artifact_id=ref.artifact_id, version=ref.version)
-                    for ref in provenance.input_artifacts
-                ] + list(self._read_back()),
-                source_record_ids=(
-                    sorted(provenance.source_records) if provenance.source_records is not None else None
+        with _read_or_refused(artifact_id), finishing():
+            await self._registry.record_derivation(
+                output_artifact_id=artifact_id,
+                output_version=version,
+                provenance=ArtifactProvenance(
+                    version=version,
+                    run_id=provenance.run_id,
+                    task_id=provenance.task_id,
+                    workspace_id=provenance.workspace_id,
+                    workspace_revision=provenance.workspace_revision,
+                    command=provenance.command,
+                    input_paths=list(provenance.input_paths),
+                    input_artifacts=[
+                        ArtifactVersionPin(artifact_id=ref.artifact_id, version=ref.version)
+                        for ref in provenance.input_artifacts
+                    ] + list(self._read_back()),
+                    source_record_ids=(
+                        sorted(provenance.source_records) if provenance.source_records is not None else None
+                    ),
+                    # What the session read, not the engine's own work alone: one deleted since is not named.
+                    named_record_ids=None if provenance.named_records is None else [],
+                    opened_record_ids=sorted(provenance.named_records or ()),
+                    read_as_agent=self._read_as_agent,
                 ),
-                # What the session read, not the engine's own work alone: one deleted since is not named.
-                named_record_ids=None if provenance.named_records is None else [],
-                opened_record_ids=sorted(provenance.named_records or ()),
-                read_as_agent=self._read_as_agent,
-            ),
-        )
+            )
 
     async def sources_of(
         self, binding: RunBinding, artifact_ids: Sequence[str]
     ) -> Mapping[str, frozenset[str] | None]:
         self._check(binding)
-        return await self._registry.lineage.sources_of(self._actor.org_id, artifact_ids)
+        with _read_or_refused(", ".join(artifact_ids)):
+            return await self._registry.lineage.sources_of(self._actor.org_id, artifact_ids)
 
     async def _writable(self, binding: RunBinding, artifact_id: str) -> ArtifactMetadata:
         """Owned by the actor, live, and of this conversation: an engine never edits another's artifact."""
@@ -268,7 +278,9 @@ class RegistryArtifactStore:
             or metadata.lifecycle_status == LifecycleStatus.SOURCE_REMOVED
         ):
             raise ArtifactNotWritable(f"artifact {artifact_id} is not writable")
-        if self._told is not None and await self._registry.is_untold(self._told, artifact_id, metadata.version):
+        with _read_or_refused(artifact_id):
+            untold = await self._registry.is_untold(self._told, artifact_id, metadata.version)
+        if untold:
             raise ArtifactOfAnotherTurn(f"artifact {artifact_id} is another turn's")
         return metadata
 

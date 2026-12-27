@@ -16,6 +16,8 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from harness_core.artifacts.errors import (
+    ArtifactNotFinished,
+    ArtifactNotReadable,
     ArtifactOfAnotherTurn,
     ArtifactPublishRefused,
     ArtifactVersionConflict,
@@ -207,7 +209,7 @@ class WorkspaceArtifactPublisher:
         for run in history.open_drafts():
             try:
                 settled.extend(await self._discard(binding, run))
-            except ArtifactPublishRefused as exc:
+            except (ArtifactPublishRefused, ArtifactNotFinished) as exc:
                 refusal = PublishRefusal(
                     path=run.last.name,
                     reason_code=exc.reason_code,
@@ -348,6 +350,9 @@ class WorkspaceArtifactPublisher:
     async def _current_or_none(self, binding: RunBinding, artifact_id: str) -> StoredArtifact | None:
         try:
             return await self._store.current(binding, artifact_id)
+        except ArtifactNotReadable:
+            # Not gone: a card shown as final over a draft that stays one would never be put right.
+            raise
         except ArtifactPublishRefused:
             return None
 

@@ -12,9 +12,10 @@ import pytest
 from app.harness.artifacts.events import EventPublicationLog
 from app.harness.artifacts.registry_store import RegistryArtifactStore
 from app.models.entities import ArtifactType
+from app.services.artifact_registry.lineage import parse_provenance
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
-from harness_core.artifacts.errors import ArtifactNotWritable
+from harness_core.artifacts.errors import ArtifactNotFinished, ArtifactNotWritable
 from harness_core.artifacts.memory import InMemoryPublicationLog
 from harness_core.artifacts.publisher import WorkspaceArtifactPublisher
 from harness_core.artifacts.types import OutputFile, artifact_id_for
@@ -415,3 +416,146 @@ async def test_a_storage_size_refusal_is_too_large_not_unstorable(site: str, mon
                 binding(), stored.artifact_id, content=b"v2", mime_type="text/markdown",
                 expected_version=stored.version, lifecycle="draft",
             )
+
+
+async def test_a_save_whose_last_reads_fail_is_told_as_written_not_as_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The version is stored: nothing that handles a failed look for the file may take it for one not written."""
+    from app.exceptions.graph_db_exceptions import (
+        PermissionVerificationUnavailableError,
+    )
+    from app.models.entities import ArtifactVisibility
+    from app.services.artifact_registry.access import ArtifactUnfinishedError
+
+    world = registry_world()
+    actor = Actor(org_id=TENANT, user_id=USER)
+
+    async def save(content: bytes):  # noqa: ANN202
+        return await world.registry.register_output(
+            actor=actor, name="a.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown", content=content,
+            conversation_id=SCOPE, visibility=ArtifactVisibility.STAGING if content == b"one" else ArtifactVisibility.VISIBLE,
+        )
+
+    first, _ = await save(b"one")
+    promote, read = world.registry.promote_to_visible, world.graph.get_document
+
+    async def away(key: str, collection: str, **kwargs: object) -> dict | None:
+        if collection == "artifacts":
+            if kwargs.get("raise_on_error"):
+                raise ConnectionError("graph down")
+            return None
+        return await read(key, collection, **kwargs)
+
+    async def promoted(**kwargs: object):  # noqa: ANN202
+        monkeypatch.setattr(world.graph, "get_document", away)
+        return await promote(**kwargs)
+
+    with monkeypatch.context() as down:
+        down.setattr(world.registry, "promote_to_visible", promoted)
+        with pytest.raises(ArtifactUnfinishedError) as unfinished:
+            await save(b"two")
+        assert not isinstance(unfinished.value, PermissionVerificationUnavailableError)
+    monkeypatch.setattr(world.graph, "get_document", read)
+    assert world.graph.nodes["records"][first.artifact_id]["version"] == 2
+    again, version = await save(b"two")
+    assert (again.version, again.visibility, version.deduplicated) == (2, ArtifactVisibility.VISIBLE, True)
+
+
+@pytest.mark.parametrize("answer", ["AccessDeniedError", "ArtifactNotFoundError"])
+def test_an_answer_given_while_looking_up_stays_that_answer(answer: str) -> None:
+    from app.services.artifact_registry import access
+
+    kind = getattr(access, answer)
+    with pytest.raises(kind) as told, access.looking_up():
+        raise kind("no")
+    assert type(told.value) is kind
+
+
+GRAPH_READS = (
+    "get_document", "get_edge", "get_nodes_by_field_in", "get_edges_from_node", "get_edges_to_node",
+    "get_typed_records_batch",
+)
+
+
+@pytest.mark.parametrize("told", [False, True])
+@pytest.mark.parametrize("step", ["discard a new draft", "discard a draft over a version", "save a new version"])
+async def test_whichever_read_of_one_file_fails_that_file_is_refused_and_the_others_go_on(
+    monkeypatch: pytest.MonkeyPatch, step: str, told: bool,
+) -> None:
+    """The first read of the file that fails is each one it takes in turn, and every read of it after fails too."""
+    from app.modules.agents.context.told_files import ToldFiles
+
+    monkeypatch.setattr("app.services.artifact_registry.lineage._READ_AGAIN_S", 0)
+
+    async def with_reads_away_from(first: int) -> bool:
+        """Whether that many reads of the file were made, so that one failed."""
+        world = served(registry_world(), monkeypatch)
+        store = RegistryArtifactStore(
+            world.registry, Actor(org_id=TENANT, user_id=USER, run_id="run-1"),
+            told=ToldFiles(this_run_only=True, run_ids=frozenset({"run-1"})) if told else None,
+        )
+        objects, scope = InMemoryBinaryObjectStore(), ObjectScope(TENANT, SCOPE)
+
+        def publisher() -> WorkspaceArtifactPublisher:
+            return WorkspaceArtifactPublisher(store, InMemoryPublicationLog(), objects, object_scope=lambda _b: scope)
+
+        async def save(by: WorkspaceArtifactPublisher, text: str, *, draft: bool):  # noqa: ANN202
+            return await by.publish_changes(binding(), manifest(), [
+                OutputFile(name, await objects.put(scope, f"{text} {name}".encode()), "text/markdown")
+                for name in ("a.md", "b.md", "c.md")
+            ], draft=draft, derivation=DERIVATION)
+
+        run = publisher()
+        if step != "discard a new draft":
+            assert (await save(run, "one", draft=False)).refused == ()
+            run = publisher()
+        if step != "save a new version":
+            assert (await save(run, "two", draft=True)).refused == ()
+        unread = next(key for key, doc in world.graph.nodes["artifacts"].items() if doc["name"] == "a.md")
+        reads = 0
+
+        def failing(read):  # noqa: ANN202
+            async def one(*args: object, **kwargs: object) -> object:
+                nonlocal reads
+                if unread in f"{args}{kwargs}":
+                    reads += 1
+                    if reads >= first:
+                        raise ConnectionError("graph down")
+                return await read(*args, **kwargs)
+
+            return one
+
+        with monkeypatch.context() as down:
+            for name in GRAPH_READS:
+                down.setattr(world.graph, name, failing(getattr(world.graph, name)))
+            if step == "save a new version":
+                try:
+                    report = await save(run, "two", draft=False)
+                except ArtifactNotFinished:
+                    # The version is there and what it was made from is not: the save is tried again, and completes it.
+                    down.undo()
+                    assert world.graph.nodes["records"][unread]["version"] == 2
+                    assert (await save(run, "two", draft=False)).refused == ()
+                    entries = parse_provenance(unread, world.graph.nodes["artifacts"][unread]["provenance"])
+                    assert [entry.version for entry in entries] == [1, 2]
+                    return True
+                others = [p.path for p in report.published if p.path != "a.md"]
+            else:
+                settled = await run.discard_drafts(binding())
+                report, others = settled, sorted({c.name for c in settled.settled if c.name != "a.md"})
+        assert others == ["b.md", "c.md"], first
+        if reads < first:
+            assert report.refused == ()
+            return False
+        refused = [(r.path, r.reason_code) for r in report.refused]
+        codes = ["artifact_not_storable", *(["artifact_not_finished"] if step == "discard a draft over a version" else [])]
+        assert refused in ([], *([("a.md", code)] for code in codes)), first
+        if refused == [("a.md", "artifact_not_storable")]:
+            versions = {"discard a new draft": 1, "discard a draft over a version": 2, "save a new version": 1}
+            assert world.graph.nodes["records"][unread]["version"] == versions[step], first
+            assert not world.graph.nodes["records"][unread].get("isDeleted"), first
+        return True
+
+    first = 1
+    while await with_reads_away_from(first):
+        first += 1
+    assert first > 4

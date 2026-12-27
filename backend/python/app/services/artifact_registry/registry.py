@@ -45,6 +45,7 @@ from .access import (
     AccessPolicy,
     ArtifactLookupError,
     ArtifactNotFoundError,
+    finishing,
     looking_up,
     of_actors_org,
 )
@@ -391,12 +392,13 @@ class ArtifactRegistryService:
             if not own_only:
                 raise
             return await create(), None
-        metadata = await self._reconcile_visibility(actor=actor, metadata=metadata, requested=visibility)
-        if lifecycle_status is not None and version is not None and not version.deduplicated:
-            metadata = await self.set_lifecycle(
-                actor=actor, artifact_id=metadata.artifact_id, lifecycle_status=lifecycle_status,
-            )
-        shown = await self._as_shown(actor, metadata)
+        with finishing():
+            metadata = await self._reconcile_visibility(actor=actor, metadata=metadata, requested=visibility)
+            if lifecycle_status is not None and version is not None and not version.deduplicated:
+                metadata = await self.set_lifecycle(
+                    actor=actor, artifact_id=metadata.artifact_id, lifecycle_status=lifecycle_status,
+                )
+            shown = await self._as_shown(actor, metadata)
         if shown is not metadata:
             # The name is the caller's own; the rest of the first version is not.
             shown = shown.model_copy(update={"name": name, "logical_name": name})
@@ -591,7 +593,10 @@ class ArtifactRegistryService:
             actor=actor, artifact_id=artifact_id, content=content, mime_type=mime_type,
             expected_version=expected_version, writer=writer,
         )
-        return version, await self._as_shown(actor, metadata)
+        if version.deduplicated:
+            return version, await self._as_shown(actor, metadata)
+        with finishing():
+            return version, await self._as_shown(actor, metadata)
 
     async def _as_shown(self, actor: Actor, metadata: ArtifactMetadata) -> ArtifactMetadata:
         """`metadata` with only what `actor` may be told of the file now (`_without_first`)."""
@@ -708,7 +713,10 @@ class ArtifactRegistryService:
                 storage_document_id=record["externalRecordId"], version=index,
             )
 
-        doc = await self._graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True) or {}
+        with looking_up():
+            doc = await self._graph_provider.get_document(
+                artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True,
+            ) or {}
         storage_version = await self._resolve_storage_version(artifact_id, record, version, doc)
         try:
             return await read_version(
@@ -1075,17 +1083,19 @@ class ArtifactRegistryService:
         not known: the run is not told of them, whoever owns them. Nothing for a run that reads as its asker."""
         if told is None or told.read_as is None:
             return {}
-        return await withheld_versions(self._graph_provider, told.read_as, artifacts, owned=())
+        with looking_up():
+            return await withheld_versions(self._graph_provider, told.read_as, artifacts, owned=())
 
     async def is_untold(self, told: ToldFiles | None, artifact: str | Mapping[str, Any], version: int) -> bool:
         """Whether the run may not be given what is in `version` of the file (`untold_versions`), its name being the first
         version's. What this run made itself of sources it can't all name holds nothing it was not given."""
         if told is None or (told.read_as is None and not told.this_run_only):
             return False
-        artifact_doc: Mapping[str, Any] = (
-            await self._graph_provider.get_document(artifact, CollectionNames.ARTIFACTS.value, raise_on_error=True) or {}
-            if isinstance(artifact, str) else artifact
-        )
+        with looking_up():
+            artifact_doc: Mapping[str, Any] = (
+                await self._graph_provider.get_document(artifact, CollectionNames.ARTIFACTS.value, raise_on_error=True) or {}
+                if isinstance(artifact, str) else artifact
+            )
         artifact_id = str(artifact_doc.get("_key") or artifact_doc.get("id") or "")
         if _of_another_run(told, artifact_doc, version):
             return True
@@ -1137,7 +1147,10 @@ class ArtifactRegistryService:
         _ = await self._access.authorize_write(actor, artifact_id)
         # The answer names it, so it is given as `resolve` gives it: the newest version not closed to its owner.
         record, served = await self._access.authorize_version(actor, artifact_id)
-        artifact_doc = await self._graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value)
+        with looking_up():
+            artifact_doc = await self._graph_provider.get_document(
+                artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True,
+            )
         if not artifact_doc:
             from .access import ArtifactNotFoundError
             raise ArtifactNotFoundError(f"Artifact metadata missing for: {artifact_id}")
@@ -1165,7 +1178,10 @@ class ArtifactRegistryService:
     ) -> ArtifactMetadata:
         """Draft → published (a task completed) or any other lifecycle move; owner only."""
         record = await self._access.authorize_write(actor, artifact_id)
-        artifact_doc = await self._graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value)
+        with looking_up():
+            artifact_doc = await self._graph_provider.get_document(
+                artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True,
+            )
         if not artifact_doc:
             from .access import ArtifactNotFoundError
             raise ArtifactNotFoundError(f"Artifact metadata missing for: {artifact_id}")
@@ -1174,7 +1190,8 @@ class ArtifactRegistryService:
                 artifact_id, CollectionNames.ARTIFACTS.value, {"lifecycleStatus": lifecycle_status.value},
             )
             artifact_doc = {**artifact_doc, "lifecycleStatus": lifecycle_status.value}
-        return await self._with_lineage(await self._as_shown(actor, to_metadata_from_docs(record, artifact_doc)))
+        with finishing():
+            return await self._with_lineage(await self._as_shown(actor, to_metadata_from_docs(record, artifact_doc)))
 
     async def discard(self, *, actor: Actor, artifact_id: str) -> None:
         """Remove a draft a cancelled task created: the record is marked
@@ -1294,7 +1311,8 @@ class ArtifactRegistryService:
         )
 
     async def _with_lineage(self, metadata: ArtifactMetadata) -> ArtifactMetadata:
-        lineage = await self._lineage.get_lineage_for_output(metadata.artifact_id)
+        with looking_up():
+            lineage = await self._lineage.get_lineage_for_output(metadata.artifact_id)
         if lineage is not None:
             metadata.derived_from_code_artifact_id = lineage.code_artifact_id
             metadata.derived_from_code_version = lineage.code_version
