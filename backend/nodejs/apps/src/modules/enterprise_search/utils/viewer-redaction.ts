@@ -342,7 +342,8 @@ export interface Readable {
   byLabel?: Map<string, HiddenMarker | null>;
   /**
    * The store gave no answer to something this read asked: a run's journal, the chats an answer's memories were learned
-   * in, or the rows before those read. What that left hidden may be shown later.
+   * in, or the rows before those read. Or no time was left to ask about the records those memories came from. What that
+   * left hidden may be shown later.
    */
   storeUnread?: true;
   /** The answers of others that may rest on a memory nothing names (`MemoryDoubt`), by id; '' for one asked and in no doubt. */
@@ -1565,6 +1566,7 @@ const labelVerdicts = async <M extends ViewerMessage>(
       );
       // What the memories left of the read's time. With none left nobody is asked: only what this read already knows counts.
       const left = deadline - Date.now();
+      if (known && ids.length > 0 && left <= 0) known.storeUnread = true;
       const readable =
         ids.length > 0 && left > 0
           ? await readableRecordIds(appConfig, viewer, ids, [], known, left)
@@ -2981,6 +2983,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       v === ANSWER_UNCONFIRMED &&
       readable.failed !== true &&
       opts.checkFailed !== true &&
+      // The check of its memories (`labelVerdicts`) got no answer: it may get one later.
+      known.storeUnread !== true &&
+      (known.unsettled?.size ?? 0) === 0 &&
       !open.has(t) &&
       !unreadTurn(t)
     )
