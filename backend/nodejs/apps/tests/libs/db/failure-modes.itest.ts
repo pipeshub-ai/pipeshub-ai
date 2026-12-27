@@ -204,7 +204,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
       it('retry table through the real server: 40001 and 40P01 retried 3x (4 runs), 57014 and 55P03 never, 23505 never', async () => {
         const { rt } = rtOn(reset.port)
-        const raise = (tx: any, code: string) => tx.query(Q('t.raise', `DO $$ BEGIN RAISE EXCEPTION 'x' USING ERRCODE = '${code}'; END $$`))
+        const raise = (tx: any, code: string) => tx.query(Q('t.raise', `SELECT kt.raise('${code}')`))
         const cases: Array<[string, any, number]> = [
           ['40001', SerializationFailure, 4], ['40P01', DeadlockDetected, 4], ['57014', DbTimeout, 1], ['55P03', LockNotAvailable, 1], ['23505', UniqueConstraintError, 1],
         ]
@@ -226,7 +226,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           await tx.query(Q('t.set', `UPDATE kt.counter SET n = n + 1 WHERE k = '${k}'`))
           if (runs[i] === 1) {
             await both()
-            await tx.query(Q('t.fail', "DO $$ BEGIN RAISE EXCEPTION 'conflict' USING ERRCODE = '40001'; END $$"))
+            await tx.query(Q('t.fail', "SELECT kt.raise('40001')"))
           }
         }))
         const refused = await inOrg('aaaaaaaaaaaaaaaaaaaaaaaa', () => rt.withUow({ write: true, isolation: 'serializable' }, async () => 1)).catch((x) => x)

@@ -236,6 +236,16 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(asc.rows.map((r) => r.title)).to.deep.equal(['a', 'b', 'c']);
     });
 
+    it('a sort key that is no field of a session still answers with every row', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const a = await open(org, user, { title: 'a' });
+      const b = await open(org, user, { title: 'b' });
+      for (const key of ['constructor', 'toString', 'no_such_field']) {
+        const page = await repo.listSessions(q(org, user, { sort: { [key]: -1 } }));
+        expect(page.rows.map((r) => r._id).sort(), key).to.deep.equal([a._id, b._id].sort());
+      }
+    });
+
     it('paginates with skip and limit, and the total ignores them', async () => {
       const org = fx.newId(), user = fx.newId();
       for (let i = 0; i < 5; i++) await open(org, user, { lastActivityAt: 100 + i, title: `t${i}` });

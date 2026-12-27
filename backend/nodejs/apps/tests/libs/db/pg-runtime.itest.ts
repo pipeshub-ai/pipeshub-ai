@@ -212,7 +212,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         await tx.query(Q('t.bump', 'UPDATE kt.counter SET n = n + 1 WHERE k = $1'), [k])
         if (first) {
           await sync()
-          await tx.query(Q('t.fail', "DO $$ BEGIN RAISE EXCEPTION 'conflict' USING ERRCODE = '40001'; END $$"))
+          await tx.query(Q('t.fail', "SELECT kt.raise('40001')"))
         }
       }))
       await Promise.all([bump('a'), bump('b')])
@@ -277,7 +277,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     })
 
     describe('a statement that ends the transaction early is never reported as success', () => {
-      // each passes the text guard (it does not parse quoting the way the server does); the server runs the COMMIT
+      // forms that hide the COMMIT from a reader that does not parse quoting the way the server does; the server runs it
       const bypasses: Record<string, string> = {
         'E-string with an escaped quote': "SELECT E'\\''; COMMIT; BEGIN; SELECT '--'",
         'comment opener inside a string': "SELECT '/*'; COMMIT; BEGIN; SELECT '*/'",
@@ -306,7 +306,9 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           let after: unknown
           const e = await inOrg(A, () => rt.withUow({ write: true }, async (tx) => {
             await insert(tx, `${tag}-before`)
-            await tx.query(Q('t.g60', sql))
+            // the text guard refuses it; `exec` goes past the guard, to show what the runtime does with one it did not see
+            expect(await tx.query(Q('t.g60', sql)).catch((x) => x)).to.be.instanceOf(UowUsageError)
+            await tx.exec({ text: Q('t.g60', sql) })
             // the new transaction has no role and no org: the policy layer refuses what follows
             after = await insert(tx, `${tag}-after`).catch((x: unknown) => x)
           })).catch((x) => x)
@@ -321,18 +323,18 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       it('a bare COMMIT leaves the connection idle: caught right after that statement (transaction status), later statements never run', async () => {
         const { rt } = rtOn(reset.port)
         const e = await inOrg(A, () => rt.withUow({ write: true }, async (tx) => {
-          await tx.query(Q('t.g60', "SELECT '--'; COMMIT\n"))
+          await tx.exec({ text: Q('t.g60', "SELECT '--'; COMMIT\n") })
           await insert(tx, 'g60-bare-after')
         })).catch((x) => x)
         expect(e).to.be.instanceOf(FailedTransaction)
         expect(await rowsOf('g60-bare')).to.deep.equal([])
       })
 
-      it('a DO block cannot end the transaction: the server refuses it and the unit fails', async () => {
+      it('a function cannot end the transaction: the server refuses it and the unit fails', async () => {
         const { rt } = rtOn(reset.port)
         const e = await inOrg(A, () => rt.withUow({ write: true }, async (tx) => {
           await insert(tx, 'g60-do-before')
-          await tx.query(Q('t.g60', 'DO $$ BEGIN COMMIT; END $$'))
+          await tx.query(Q('t.g60', 'SELECT kt.commits()'))
           await insert(tx, 'g60-do-after')
         })).catch((x) => x)
         expect(e).to.be.instanceOf(Error)

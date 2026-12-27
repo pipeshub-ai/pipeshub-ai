@@ -407,7 +407,7 @@ const tieDirection = (sort: Record<string, 1 | -1>): 'ASC' | 'DESC' =>
 /** The document store's order: missing values first when ascending, last when descending; the id breaks ties. */
 function orderBy(sort: Record<string, 1 | -1>, alias: string): string {
   const parts = Object.entries(sort)
-    .filter(([key]) => SORT_COLUMNS[key])
+    .filter(([key]) => Object.hasOwn(SORT_COLUMNS, key))
     .map(
       ([key, dir]) =>
         `${alias}${SORT_COLUMNS[key]} ${dir === 1 ? 'ASC NULLS FIRST' : 'DESC NULLS LAST'}`,
