@@ -13784,7 +13784,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 )
                 return False
             for collection in links:
-                await self.execute_query(f"FOR e IN {collection} FILTER e._to == @hub_app_id REMOVE e IN {collection}", bind_vars=hub, transaction=txn)
+                await self.delete_edges_to(hub_app_key, CollectionNames.APPS.value, collection, txn)
             await self.execute_query(delete_query, bind_vars={"hub_app_key": hub_app_key}, transaction=txn)
             return True
 

@@ -193,7 +193,7 @@ class TestRejudgeConfidentialExceptions:
     async def test_the_diff_resolves_as_the_write_does(self, harness, gitlab, db) -> None:
         build_acme(gitlab)
         scope_to_web(harness)
-        bobs_issues(gitlab, 1)
+        [key] = bobs_issues(gitlab, 1)
         await harness.sync()
         db.resolve_calls.clear()
 
@@ -201,7 +201,8 @@ class TestRejudgeConfidentialExceptions:
 
         assert db.resolve_calls, "the stored grants were compared with the wanted ones"
         assert all(not call["create_if_missing"] for call in db.resolve_calls)
-        assert all(call["account"] == (CONNECTOR_ID, None) for call in db.resolve_calls)
+        written = {(CONNECTOR_ID, p.external_id) for p in db.record_permissions[key]}
+        assert {call["account"] for call in db.resolve_calls} == written
 
     async def test_unknown_readers_withhold_every_exception_until_a_run_reads_them(self, harness, gitlab, db) -> None:
         build_acme(gitlab)
@@ -240,6 +241,7 @@ class TestRejudgeConfidentialExceptions:
 @pytest.mark.parametrize(("edge", "principal"), [
     ({"from_collection": "users", "from_id": "u1"}, "users/u1"),                    # Neo4j
     ({"_from": "groups/g1"}, "groups/g1"),                                         # ArangoDB
+    ({"from_collection": "sourceAccounts", "from_id": "a1"}, "sourceAccounts/a1"),
     ({"_from": "users/u1", "from_collection": "users", "from_id": "u1"}, "users/u1"),  # PostgreSQL
     ({"from_collection": "organizations", "from_id": "o1"}, None),
     ({"_from": "organizations/o1"}, None),
