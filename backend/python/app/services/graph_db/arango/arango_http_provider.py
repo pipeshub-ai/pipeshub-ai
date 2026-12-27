@@ -13679,6 +13679,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             delete_rg_query = f"""
             REMOVE @kb_key IN {CollectionNames.RECORD_GROUPS.value}
             {_aql_log_removed(CollectionNames.RECORD_GROUPS.value)}
+            RETURN 1
             """
             await self.execute_query(delete_rg_query, bind_vars={"kb_key": kb_key}, transaction=txn_id)
 
@@ -13788,6 +13789,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             FILTER app._key == @hub_app_key
             REMOVE app IN {CollectionNames.APPS.value}
             {_aql_log_removed(CollectionNames.APPS.value)}
+            RETURN 1
         """
 
         async def remove_hub(txn: str) -> bool:
