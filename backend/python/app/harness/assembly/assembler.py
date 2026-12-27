@@ -2108,6 +2108,7 @@ def _sub_agent_spec(
     from app.agent_loop_lib.agent.loops import ReActLoop
     from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
     from app.agent_loop_lib.tools.builtin.coordination.agent_tool import AgentTool
+    from app.agents.agent_loop.prompt_builder import sub_agent_recipient_rule
     from app.agents.agent_loop.sub_agent_prompt import build_sub_agent_prompt
     from harness_core.tools.tags import TAG_UI_ONLY
 
@@ -2118,7 +2119,11 @@ def _sub_agent_spec(
         domain = None
         spec = AgentSpec(
             name=f"pipeshub-subagent-{sub.role}",
-            system_prompt=build_sub_agent_prompt(sub.role, env.context),
+            system_prompt=build_sub_agent_prompt(
+                sub.role, env.context, extra_instructions=sub_agent_recipient_rule(
+                    env.context, [n for n in sub.tool_names or registry.names() if registry.has(n)]
+                ),
+            ),
             tool_names=list(sub.tool_names),
             model=ModelSpec(
                 provider=_transport_provider(), model=model_name(run),

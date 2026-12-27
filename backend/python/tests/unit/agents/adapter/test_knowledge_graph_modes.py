@@ -138,6 +138,15 @@ class TestToolsPerMode:
         assert runtime.tool_registry.has("knowledgegraph__find_records_by_value")
         assert runtime.tool_registry.has("knowledgegraph__find_members")
 
+    async def test_a_deep_sub_agent_that_writes_looks_the_recipient_up(self) -> None:
+        """The coordinator only plans: the sub-agent it gives the mail tools to picks the address."""
+        _context, _agent, runtime, _goal, _ = await _create(KnowledgeGraphMode.FULL, "deep", ner=True)
+        child = runtime.spec_factory("outlook", tool_names=["outlook__send_email"])
+        assert "knowledgegraph__find_members" in child.tool_names
+        rule = child.system_prompt.partition("**Who a write goes to**: ")[2].partition("\n")[0]
+        assert "`knowledgegraph__find_members`" in rule
+        assert "ask about it in your answer" in rule and "ask_user_question" not in rule
+
 
 class TestEntityTypesPerMode:
     @pytest.fixture
