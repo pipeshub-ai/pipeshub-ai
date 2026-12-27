@@ -3917,7 +3917,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         )
         # Everyone who may open it, listed or not: a cut user listing leaves some of them out of the people asked. The
         # members of another organization's drive too: the holders are read through eight folders at most.
-        may_open = {(u.email or "").lower() for u in holders} | await self._foreign_drive_members(record.external_record_group_id)
+        named = {(u.email or "").lower() for u in holders}
+        may_open = named | await self._foreign_drive_members(record.external_record_group_id)
         holder_emails = may_open & await self._synced_user_emails()
         audiences: list[str] = []
         for group in groups:
@@ -3934,6 +3935,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 )
                 return True
             holder_emails |= members
+            named |= members
             may_open |= self._group_people.get(group.source_user_group_id) or set()
 
         by_email = {u.email.lower(): u for u in self.synced_users if u.email}
@@ -3943,7 +3945,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 return True
         # Everyone in an audience has the same access, so a few of them answer for all: "not found" for one of them
         # says its share is gone. Picked at random, so no fixed few decide every time; never kept only because the
-        # audience is large, which would keep its grant for good.
+        # audience is large, which would keep its grant for good. A drive's stored member no grant names is asked again
+        # here: refused by their own settings, they say nothing about the audience.
         synced = await self._synced_user_emails()
         unanswered: list[str] = []
         for group_id in dict.fromkeys(audiences):
@@ -3951,7 +3954,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             # with this one reaches), when they run out.
             asked: list[AppUser] = []
             for people in self._audience_people(group_id):
-                pool = [others[e] for e in people if e in synced and e in others and e not in holder_emails]
+                pool = [others[e] for e in people if e in synced and e in others and e not in named]
                 asked += secrets.SystemRandom().sample(pool, min(AUDIENCE_PROBES - len(asked), len(pool)))
             refused = False
             for other in asked:
