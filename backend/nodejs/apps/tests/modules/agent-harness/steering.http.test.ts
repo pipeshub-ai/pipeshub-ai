@@ -10,6 +10,9 @@ import { InMemoryExecutionStore } from '../../../src/modules/agent-harness/adapt
 import { InMemoryRecordReadAccess } from '../../../src/modules/agent-harness/adapters/in-memory-record-access';
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
 import { AgentAccessPolicy } from '../../../src/modules/agent-harness/ports/agent-access';
+import { cameWithThreadText, THREAD_LINES_OPEN, TYPED_AFTER_LINES } from '../../../src/libs/utils/thread-text';
+import { foldTimeline } from '../../../src/modules/agent-harness/projection/timeline';
+import { inputParts } from '../../../src/modules/agent-harness/projection/transcript';
 import { fixedRollout, HARNESS_ENABLED } from './support/rollout';
 import { agentDefinition } from './support/agent-definition';
 import {
@@ -71,6 +74,18 @@ describe('ST-1: steering a running task over HTTP', () => {
     expect(retried.body.admission.queued).to.deep.equal({ messageSeq: 1 });
     expect(retried.body.admission.created).to.equal(false);
     expect(await pendingOf(String(run.runId))).to.deep.equal([1]);
+  });
+
+  it('a message that came with what its thread says joins with all of it, so the saved answer tells that it did', async () => {
+    const first = await http.post('/agents/agent-1/runs', 'owner', admissionBody());
+    const { sessionId, run } = first.body.admission;
+    const query = `${THREAD_LINES_OPEN}\nBot: 25 days.\n\n${TYPED_AFTER_LINES}and sick leave?`;
+    const queued = await http.post(`/agents/agent-1/conversations/${String(sessionId)}/runs`, 'owner', admissionBody({ query }));
+    expect(queued.body.admission.queued).to.deep.equal({ messageSeq: 1 });
+    const timeline = foldTimeline(await store.journal.readStream(ORG, String(sessionId), 0, 50), String(run.runId));
+    const answer = { messageType: 'bot_response', content: 'ten days' };
+    expect(cameWithThreadText({ ...answer, parts: inputParts(timeline) })).to.equal(true);
+    expect(cameWithThreadText(answer)).to.equal(false);
   });
 
   it('QB-1 (SS1): the queued message names its sender as the credential says; the body cannot name another', async () => {

@@ -16,7 +16,7 @@ import {
   THREAD_TITLE,
   UNTITLED_CHAT,
 } from '../../../libs/utils/quoted-selection';
-import { THREAD_FORMS } from '../../../libs/utils/thread-text';
+import { THREAD_FORMS, THREAD_OPENING } from '../../../libs/utils/thread-text';
 import { STEP_KEYS } from './message-label-fields';
 import { randomUUID } from 'crypto';
 import { pgRuntime, withJobsUow } from '../../db';
@@ -4482,6 +4482,26 @@ export class PgConversationRepository
         removed: r.removed,
         session: conversationStateOf(r),
       }));
+    });
+  }
+
+  async threadTextReached(orgId: string, sessionId: string): Promise<boolean> {
+    const sid = oidOf(sessionId);
+    if (!sid || !oidOf(orgId)) return false;
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ reached: boolean }>(
+        `/* pipeshub:conversation.thread_text_reached */ SELECT EXISTS (
+          SELECT 1 FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND (
+            m.harness->>'carriedThread' = 'true'
+            OR (m.message_type = 'user_query' AND m.content ~ $3::text)
+            OR EXISTS (SELECT 1 FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(m.parts) = 'array' THEN m.parts ELSE '[]'::jsonb END) p
+              WHERE p->>'type' = 'user_input' AND p->>'content' ~ $3::text))) AS reached`,
+        [k.orgId, sid, `^${THREAD_OPENING}`],
+      );
+      return rows[0]?.reached === true;
     });
   }
 

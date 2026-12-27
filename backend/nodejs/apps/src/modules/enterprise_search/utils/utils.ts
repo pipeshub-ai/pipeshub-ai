@@ -237,6 +237,8 @@ export const buildUserQueryMessage = (
 ): Omit<IMessage, 'citations'> => ({
   messageType: 'user_query',
   content: storedQuestion(query, command),
+  // The row keeps the typed words alone: that there were others is kept beside them.
+  ...(carriesThreadText(query) ? { carriedThread: true as const } : {}),
   contentFormat: 'MARKDOWN',
   ...(appliedFilters ? { appliedFilters } : {}),
   modelInfo:
