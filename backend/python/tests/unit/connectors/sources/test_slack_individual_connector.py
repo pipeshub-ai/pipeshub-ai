@@ -2464,7 +2464,7 @@ class TestStreamFileBytes:
         ds.files_info = AsyncMock(
             return_value=MagicMock(
                 success=True,
-                data={"file": {"url_private_download": "https://f"}},
+                data={"file": {"url_private_download": "https://files.slack.com/f"}},
             )
         )
         c.external_client.get_client = MagicMock(return_value=MagicMock(get_token=lambda: "tok"))

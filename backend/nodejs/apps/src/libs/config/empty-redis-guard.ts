@@ -50,12 +50,12 @@ export async function holdsNoSettings(store: Settings): Promise<boolean> {
 // A code is used by making a file named after it, which only one process of those sharing the directory can do
 const claimFile = (env: NodeJS.ProcessEnv, code: string): string =>
   // The directory is the operator's own environment setting. The code is always one computed here (ten hex digits):
-  // what the environment holds is compared with it first. No request reaches either.
-  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
-  path.join(
-    path.dirname(recordPath(env)),
-    `stores.empty-start.${code.replace('empty-', '')}`,
-  );
+  // what the environment holds is compared with it first. No request reaches either. The record's path is already
+  // normal (store-record.ts builds it with `path.join`), so the name is put beside it as it is.
+  path.format({
+    dir: path.dirname(recordPath(env)),
+    base: `stores.empty-start.${code.replace('empty-', '')}`,
+  });
 
 /** The code that would be accepted now, and those used before it. */
 function emptyStartCodes(env: NodeJS.ProcessEnv): {

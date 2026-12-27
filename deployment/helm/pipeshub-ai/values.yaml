@@ -174,7 +174,7 @@ podSecurityContext:
   seccompProfile:
     type: RuntimeDefault
 
-# The app and the sandbox broker. With a read-only root filesystem (SEC-D-10)
+# The app, the parsing pods and the sandbox broker. With a read-only root filesystem (SEC-D-10)
 # what they write goes to emptyDirs (/tmp, $HOME, logs) or, for the model caches
 # the image ships, to a per-pod copy the model-cache init container seeds.
 # readOnlyRootFilesystem unset (null) follows `hardened`.

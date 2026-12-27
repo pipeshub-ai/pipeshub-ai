@@ -782,9 +782,13 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 errored += 1
                 self.logger.warning(f"Task errored during shutdown: {error_text(e)}")
 
+        # Expected on a planned stop: release() cancels the task and its message is redelivered. Without a running
+        # loop release() cannot do that and says nothing, so this line is the only sign.
+        loop = self.worker_loop
+        level = logging.INFO if loop is not None and loop.is_running() else logging.WARNING
         for _ in not_done:
-            self.logger.warning("Task timed out during shutdown")
-        self._record_tasks.release(self.worker_loop, not_done, self.logger)
+            self.logger.log(level, "Task timed out during shutdown")
+        self._record_tasks.release(loop, not_done, self.logger)
         timed_out = len(not_done)
 
         self.logger.info(

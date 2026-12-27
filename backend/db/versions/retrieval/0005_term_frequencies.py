@@ -8,7 +8,7 @@ from db.lib.vetted import run_vetted
 revision = "retrieval_0005"
 down_revision = "retrieval_0004"
 branch_labels = None
-depends_on = None
+depends_on = "kernel_0013"
 older_code_compatible = ("adds tables and triggers that keep themselves; older writers name the postings as before and the triggers record "
                          "their changes, and the search function keeps its signature")
 
