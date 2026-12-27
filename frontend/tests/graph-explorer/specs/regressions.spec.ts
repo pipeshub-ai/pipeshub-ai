@@ -60,8 +60,11 @@ test.describe('regressions found in review', () => {
     await expect.poll(() => drawnSelected(page)).toEqual([target]);
     // A small view is drawn at its natural size and never larger, so step back from the hub first: that zoom must not stay.
     const fitted = await drawnZoom(page);
-    for (let i = 0; i < 3; i++) await page.getByRole('button', { name: UI.zoomOut }).click();
-    await expect.poll(() => drawnZoom(page)).toBeLessThan(fitted / 2);
+    // A click while the last one's zoom still moves goes on from where the picture is: click until it is far enough out.
+    await expect(async () => {
+      await page.getByRole('button', { name: UI.zoomOut }).click();
+      expect(await drawnZoom(page)).toBeLessThan(fitted / 2);
+    }).toPass({ timeout: 10_000 });
     const oldZoom = await drawnZoom(page);
     await page.getByRole('button', { name: UI.open, exact: true }).click();
     await expect.poll(() => urlParams(page).get('node')).toBe(target);
