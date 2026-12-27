@@ -212,6 +212,8 @@ class RSSConnector(BaseConnector):
         self.processed_urls: Set[str] = set()
         # (site, reason) -> new articles saved without their page's text that the owner is not told of yet.
         self._unread_pages: Counter[tuple[str, str]] = Counter()
+        # Record id at the source -> (site, reason), for batches that failed: which of them are stored is not known yet.
+        self._unread_unconfirmed: dict[str, tuple[str, str]] = {}
         # (site, reason) -> when the owner was last told (time.monotonic).
         self._unread_told: dict[tuple[str, str], float] = {}
         self.batch_size: int = 50
@@ -517,6 +519,7 @@ class RSSConnector(BaseConnector):
         Counts of a notice that was not delivered are kept for the next sync, which finds the
         articles already stored and would not count them again.
         """
+        await self._count_unconfirmed_unread()
         now = time.monotonic()
         unread = Counter({
             key: count for key, count in self._unread_pages.items()
@@ -561,22 +564,30 @@ class RSSConnector(BaseConnector):
         try:
             saved = {r.external_record_id for r in await self.data_entities_processor.on_new_records(batch)}
         except Exception:
-            # The batch is written in several transactions, so part of it can be stored. The next
-            # sync finds those articles stored and would not count them. They were new before this call.
-            if unread:
-                try:
-                    saved = set(await self.data_entities_processor.get_records_by_external_ids(
-                        self.connector_id, list(unread)
-                    ))
-                except Exception as e:
-                    log_failure(
-                        self.logger, "rss.saved_articles_check_failed", e, level=logging.WARNING,
-                        include_error_text=False, connector_id=self.connector_id,
-                    )
-                else:
-                    self._unread_pages.update(problem for key, problem in unread.items() if key in saved)
+            # The batch is written in several transactions, so part of it can be stored.
+            self._unread_unconfirmed.update(unread)
             raise
         self._unread_pages.update(problem for key, problem in unread.items() if key in saved)
+        for key in saved:
+            self._unread_unconfirmed.pop(key, None)
+
+    async def _count_unconfirmed_unread(self) -> None:
+        """Count the unread articles of failed batches that are stored after all: the next sync
+        finds them stored and would not count them. They were new before their batch."""
+        if not self._unread_unconfirmed:
+            return
+        try:
+            stored = await self.data_entities_processor.get_records_by_external_ids(
+                self.connector_id, list(self._unread_unconfirmed)
+            )
+        except Exception as e:
+            log_failure(
+                self.logger, "rss.saved_articles_check_failed", e, level=logging.WARNING,
+                include_error_text=False, connector_id=self.connector_id,
+            )
+            return
+        self._unread_pages.update(problem for key, problem in self._unread_unconfirmed.items() if key in stored)
+        self._unread_unconfirmed = {}
 
     async def _process_feed(self, feed_url: str, app_users: List[AppUser]) -> int:
         """

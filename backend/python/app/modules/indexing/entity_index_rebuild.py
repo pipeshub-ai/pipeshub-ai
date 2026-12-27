@@ -910,7 +910,7 @@ class EntityIndexRebuilder:
             self.retry_wait_seconds = IDLE_INTERVAL_SECONDS * _BACKOFF_FACTOR ** attempts
             return
         # Recorded as done so the loop moves on, with the evidence kept. The
-        # org's next sweep queues the pass again (_requeue_given_up_connectors);
+        # org's next sweep queues the pass again (_requeue_given_up_passes);
         # indexing a record also rewrites its entities.
         self.logger.error(
             "entity_index_rebuild: giving up after %d attempts with %d failure(s) | %s=%s",
@@ -1109,10 +1109,9 @@ class EntityIndexRebuilder:
                     EntityIndexState.SWEPT_AT: self.now_ms(),
                     EntityIndexState.SWEEP_OFFSET: None,
                     EntityIndexState.SWEEP_FAILURES: 0,
-                    **_requeued_if_given_up(org),
                 })
                 # Here too: a sweep that fails every time (a large org on Redis) never reaches the end below.
-                await self._requeue_given_up_connectors(org_id)
+                await self._requeue_given_up_passes(org_id, org)
             raise
         stale_keys = {(t, i) for t, ids in stale.items() for i in ids}
         deleted = sum((r.entity_type, r.entity_id) in stale_keys for r in refs)
@@ -1135,33 +1134,20 @@ class EntityIndexRebuilder:
             EntityIndexState.SWEPT_AT: self.now_ms(),
             EntityIndexState.SWEEP_OFFSET: None,
             EntityIndexState.SWEEP_FAILURES: 0,
-            **_requeued_if_given_up(org),
         })
-        await self._requeue_given_up_connectors(org_id)
+        await self._requeue_given_up_passes(org_id, org)
 
-    async def _requeue_given_up_connectors(self, org_id: str) -> None:
-        """Make the org's connectors whose pass was given up due again. Called once the sweep's end is stored, so a
-        failure here costs them one interval and never holds the org's sweep. Each is reset only while it is still the
-        given-up pass that was listed: a new leader may have started another one meanwhile."""
+    async def _requeue_given_up_passes(self, org_id: str, org: dict[str, Any]) -> None:
+        """Make the org's own given-up pass, and those of its connectors, due again. Called once the sweep's end is
+        stored, so a failure here costs them one interval and never holds the org's sweep."""
+        await self._requeue_if_given_up(org_id, _ORGS, org, org_id=org_id)
         requeued = 0
         try:
             for app in await self.graph.get_org_apps(org_id, active_only=False, raise_on_error=True):
-                key, update = _key_of(app), _requeued_if_given_up(app)
-                if not key or not update or _stored_org(app) not in ("", org_id):
+                key = _key_of(app)
+                if not key or _stored_org(app) not in ("", org_id):
                     continue
-                listed = {
-                    EntityIndexState.EXHAUSTED: True,
-                    EntityIndexState.STATE: app.get(EntityIndexState.STATE),
-                    EntityIndexState.TARGET: app.get(EntityIndexState.TARGET),
-                }
-                try:
-                    if await self.graph.update_node_fields_if_match(key, _APPS, update, listed):
-                        requeued += 1
-                except Exception as e:
-                    log_failure(
-                        self.logger, "entity_index_rebuild.requeue_failed", e, level=logging.WARNING,
-                        include_error_text=False, org_id=org_id, connector_id=key,
-                    )
+                requeued += await self._requeue_if_given_up(key, _APPS, app, org_id=org_id, connector_id=key)
         except Exception as e:
             log_failure(
                 self.logger, "entity_index_rebuild.requeue_failed", e, level=logging.WARNING,
@@ -1171,6 +1157,26 @@ class EntityIndexRebuilder:
             self.logger.info(
                 "entity_index_rebuild: %d given-up connector pass(es) queued again | org=%s", requeued, org_id,
             )
+
+    async def _requeue_if_given_up(self, key: str, collection: str, doc: dict[str, Any], **ids: str) -> bool:
+        """Reset ``doc``'s pass only while it is still the given-up one that was read: a new leader may have started
+        another meanwhile. True when it was reset; a failure is logged with ``ids``."""
+        update = _requeued_if_given_up(doc)
+        if not update:
+            return False
+        read = {
+            EntityIndexState.EXHAUSTED: True,
+            EntityIndexState.STATE: doc.get(EntityIndexState.STATE),
+            EntityIndexState.TARGET: doc.get(EntityIndexState.TARGET),
+        }
+        try:
+            return await self.graph.update_node_fields_if_match(key, collection, update, read)
+        except Exception as e:
+            log_failure(
+                self.logger, "entity_index_rebuild.requeue_failed", e, level=logging.WARNING,
+                include_error_text=False, **ids,
+            )
+            return False
 
     async def _scan(
         self, org_id: str, offset: str | None,

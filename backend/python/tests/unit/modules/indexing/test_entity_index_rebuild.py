@@ -9,6 +9,7 @@ against real servers in ``tests/integration/graph_db``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -40,7 +41,7 @@ from app.services.model_identity.principal import PrincipalKind
 from app.services.model_identity.workload import Workload
 from tests.support.entity_vector_db import recreate_lock_redis
 from tests.support.graph_read_errors import CONTENT, GRAPH_KEY, HOST, unmarked
-from tests.support.log_capture import failure_line, logged_line
+from tests.support.log_capture import assert_not_logged, failure_line, logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -1121,7 +1122,7 @@ class TestTheSweepQueuesGivenUpPassesAgain:
             assert await rebuilder.tick() == "sweep"
         failure_line(
             caplog.records, "entity_index_rebuild.requeue_failed", "unavailable", logging.WARNING, HOST, CONTENT, GRAPH_KEY,
-            handler="_requeue_given_up_connectors",
+            handler="_requeue_given_up_passes",
         )
         assert await rebuilder.tick() == "idle"
 
@@ -1144,7 +1145,7 @@ class TestTheSweepQueuesGivenUpPassesAgain:
         assert graph.docs[APPS]["app-2"][EntityIndexState.EXHAUSTED] is False
         fields = failure_line(
             caplog.records, "entity_index_rebuild.requeue_failed", "unavailable", logging.WARNING, HOST, CONTENT, GRAPH_KEY,
-            handler="_requeue_given_up_connectors",
+            handler="_requeue_if_given_up",
         )
         assert fields["connector_id"] == "app-1"
         logged_line(caplog.records, logging.INFO, "1 given-up connector pass(es) queued again")
@@ -1171,7 +1172,27 @@ class TestTheSweepQueuesGivenUpPassesAgain:
         with caplog.at_level(logging.INFO, logger="entity-index-test"):
             assert await _rebuilder(graph, store).tick() == "sweep"
         assert [key for key, collection, _ in graph.updates if collection == APPS] == []
-        assert not any("queued again" in r.getMessage() for r in caplog.records)
+        assert_not_logged(caplog.records, "queued again")
+
+    @pytest.mark.parametrize("abandoned", [False, True])
+    async def test_an_org_pass_another_leader_started_meanwhile_is_left_alone(self, abandoned) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        failures = {EntityIndexState.SWEEP_FAILURES: MAX_ATTEMPTS - 1}
+        graph.docs[ORGS]["org-1"] = org = _org(**_given_up(ORG_MARKER, **failures))
+        newer = {EntityIndexState.TARGET: "newer-marker", EntityIndexState.AFTER_KEY: "t5", EntityIndexState.ERRORS: 0}
+
+        async def page_while_another_leads(*_: object, **__: object) -> tuple[list[EntityPointRef], None]:
+            org.update(newer)
+            if abandoned:
+                raise RuntimeError("scan failed")
+            return [], None
+
+        store.page_entity_points = page_while_another_leads
+        with pytest.raises(RuntimeError) if abandoned else contextlib.nullcontext():
+            await _rebuilder(graph, store).tick()
+        assert org[EntityIndexState.SWEPT_AT] == NOW
+        assert org.items() >= newer.items()
+        assert org[EntityIndexState.STATE] == ORG_MARKER and org[EntityIndexState.ATTEMPTS] == MAX_ATTEMPTS
 
 
 # ---------------------------------------------------------------------------

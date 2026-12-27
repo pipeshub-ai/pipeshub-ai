@@ -419,21 +419,30 @@ class TestUnreadArticlePages:
         assert "it could not be saved" in conn.notify.await_args.kwargs["message"]
 
     @pytest.mark.asyncio
-    async def test_a_failed_check_of_what_was_saved_keeps_the_batchs_own_error(self, caplog) -> None:
+    async def test_articles_of_a_failed_batch_are_counted_once_the_store_can_be_read(self, caplog) -> None:
         store = FakeStore()
-        store.on_new_records = AsyncMock(side_effect=ValueError("graph down"))  # type: ignore[method-assign]
+        save, read = store.on_new_records, store.get_records_by_external_ids
+
+        async def fails_after_two(batch: list[tuple[FileRecord, list[Permission]]]) -> list[FileRecord]:
+            await save(batch[:2])
+            raise RuntimeError("graph down")
+
+        store.on_new_records = fails_after_two  # type: ignore[method-assign]
         store.get_records_by_external_ids = AsyncMock(side_effect=RuntimeError("s3cret host"))  # type: ignore[method-assign]
-        conn = _connector(store, [FEED_A], fetch_full_content=True)
+        conn = _connector(store, [FEED_A, FEED_B], fetch_full_content=True)
         conn.logger = logging.getLogger("rss-test")
-        with (
-            caplog.at_level(logging.WARNING, logger="rss-test"),
-            patch(FETCH, new=AsyncMock(return_value=_failed(405))),
-            patch.object(conn, "_fetch_and_parse_feed", side_effect=_feeds({FEED_A: _feed(*self._posts(1))})),
-            pytest.raises(ValueError, match="graph down"),
-        ):
-            await conn._process_feed(FEED_A, [])
-        failure_line(caplog.records, "rss.saved_articles_check_failed", "internal", logging.WARNING, "s3cret")
-        assert not conn._unread_pages
+        feeds = {FEED_A: _feed(*self._posts(1, 2, 3)), FEED_B: _feed()}
+        with patch(FETCH, new=AsyncMock(return_value=_failed(405))):
+            with caplog.at_level(logging.WARNING, logger="rss-test"):
+                await _sync(conn, feeds)
+            failure_line(caplog.records, "rss.saved_articles_check_failed", "internal", logging.WARNING, "s3cret")
+            conn.notify_and_wait.assert_not_called()
+
+            store.on_new_records = save  # type: ignore[method-assign]
+            store.get_records_by_external_ids = read  # type: ignore[method-assign]
+            await _sync(conn, feeds)
+        # Two were stored by the failed batch; the third is saved, and counted, now.
+        assert "a.example.com (3 page(s): HTTP 405)" in conn.notify_and_wait.await_args.kwargs["message"]
 
     @pytest.mark.asyncio
     async def test_a_record_the_save_left_out_is_not_counted(self) -> None:
