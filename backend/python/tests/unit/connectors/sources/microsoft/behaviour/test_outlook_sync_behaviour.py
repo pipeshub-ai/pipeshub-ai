@@ -222,6 +222,22 @@ def message(message_id: str, subject: str, *, change_key: str = "ck1", attachmen
     }
 
 
+def regular_link(message_id: str) -> str:
+    return f"https://outlook.office365.com/owa/?ItemID=regular-{message_id}&exvsurl=1&viewmodel=ReadMessageItem"
+
+
+def by_id_kind(*messages: dict[str, Any], **links: str) -> Callable[[httpx.Request], httpx.Response]:
+    """A delta page as Graph answers it: every mail's id and link are permanent or regular, as the request asks."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if 'IdType="ImmutableId"' in request.headers.get("Prefer", ""):
+            return json_response(page(list(messages), **links))
+        regular = [{**m, "id": f"regular-{m['id']}", "webLink": regular_link(m["id"])} for m in messages]
+        return json_response(page(regular, **links))
+
+    return answer
+
+
 def file_attachment(attachment_id: str, name: str = "plan.pdf") -> dict[str, Any]:
     return {"@odata.type": "#microsoft.graph.fileAttachment", "id": attachment_id, "name": name,
             "contentType": "application/pdf", "size": 10, "lastModifiedDateTime": SENT, "isInline": False}

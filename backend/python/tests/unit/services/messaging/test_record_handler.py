@@ -26,7 +26,10 @@ from app.exceptions.indexing_exceptions import (
     IndexingError,
 )
 from app.models.entities import FIELDS_ONLY_RECORD_TYPES
-from app.modules.indexing.connector_off_events import SameBytesSkipPending
+from app.modules.indexing.connector_off_events import (
+    SameBytesSkipPending,
+    indexed_checksum_fields,
+)
 from app.modules.pipeline.first_use import first_use_event
 from app.services.graph_db.interface.graph_db_provider import (
     copy_enrichment_fields,
@@ -1349,6 +1352,42 @@ class TestVectorDbOnlyReindex:
         vrid, ctx = pipeline.delete_points_for_virtual_record.await_args.args
         assert vrid == "vr-1"
         assert (ctx.org_id, ctx.connector_id) == ("org-1", "conn-1")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("stored_with_the_blocks", "stamped"),
+        [("of-the-blocks", {"md5Checksum": "of-the-blocks"}), (None, {})],
+        ids=["checksum", "no-checksum"],
+    )
+    async def test_the_checksum_stamped_is_the_one_of_the_stored_blocks(
+        self, stored_with_the_blocks: str | None, stamped: dict[str, str]
+    ) -> None:
+        """The record already has the checksum of newer content; blocks stored without a checksum claim nothing."""
+        handler = _make_handler()
+        handler.event_processor.graph_provider.get_document = AsyncMock(
+            return_value={**_vector_only_graph_doc(), "md5Checksum": "of-newer-content"}
+        )
+        pipeline = handler.event_processor.processor.indexing_pipeline
+        pipeline.delete_points_for_virtual_record = AsyncMock()
+        sink = MagicMock()
+        sink.blob_storage.get_record_from_storage = AsyncMock(
+            return_value={**_blob_with_blocks(), "md5_hash": stored_with_the_blocks}
+        )
+        fields = []
+        sink.index = AsyncMock(side_effect=lambda ctx: fields.append(indexed_checksum_fields(ctx.record.id)))
+        sink.reproject_named_entities = AsyncMock()
+        handler.event_processor.sink_orchestrator = sink
+
+        await _collect_events(
+            handler,
+            EventTypes.REINDEX_RECORD.value,
+            {
+                "recordId": "rec-1", "orgId": "org-1", "virtualRecordId": "vr-1",
+                "mimeType": MimeTypes.PLAIN_TEXT.value, "forceReindex": True, "vectorDbOnly": True,
+            },
+        )
+
+        assert fields == [stamped]
 
     @pytest.mark.asyncio
     async def test_fetches_blob_and_skips_source_download(self):
@@ -4906,6 +4945,7 @@ class TestPropagatePrimaryFailureToQueuedDuplicates:
             ProgressStatus.FAILED.value,
             "vr1",
             reason=user_errors.duplicate_failed(user_errors.FILE_TOO_LARGE),
+            run_md5=None,
         )
 
     @pytest.mark.asyncio
@@ -4921,7 +4961,26 @@ class TestPropagatePrimaryFailureToQueuedDuplicates:
             ProgressStatus.FAILED.value,
             "vr1",
             reason=user_errors.duplicate_failed(None),
+            run_md5=None,
         )
+
+    @pytest.mark.asyncio
+    async def test_the_failure_names_the_content_the_run_hashed(self) -> None:
+        """The record may have been replaced meanwhile; copies that wait for the newer content are not failed."""
+        from app.modules.indexing.connector_off_events import (
+            begin_run_revision,
+            note_run_checksum,
+        )
+
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.update_queued_duplicates_status = AsyncMock(return_value=0)
+        begin_run_revision({"_key": "r1"})
+        note_run_checksum("r1", "of-the-run")
+
+        await handler._propagate_primary_failure_to_queued_duplicates("r1", "vr1", None)
+
+        assert gp.update_queued_duplicates_status.await_args.kwargs["run_md5"] == "of-the-run"
 
     @pytest.mark.asyncio
     async def test_propagation_error_is_swallowed(self):

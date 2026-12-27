@@ -13654,7 +13654,10 @@ class OutlookCalendarContactsDataSource:
         try:
             if continuation_url:
                 # Use the complete URL from nextLink or deltaLink
-                response = await self.client.users.by_user_id(user_id).mail_folders.by_mail_folder_id(mailFolder_id).messages.delta.with_url(continuation_url).get()
+                page_configuration = RequestConfiguration()
+                for key, value in (headers or {}).items():
+                    page_configuration.headers.add(key, value)
+                response = await self.client.users.by_user_id(user_id).mail_folders.by_mail_folder_id(mailFolder_id).messages.delta.with_url(continuation_url).get(request_configuration=page_configuration)
             else:
                 # Create query parameters object
                 query_params = DeltaRequestBuilder.DeltaRequestBuilderGetQueryParameters()
