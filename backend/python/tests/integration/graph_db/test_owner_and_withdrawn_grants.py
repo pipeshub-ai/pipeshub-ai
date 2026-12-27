@@ -230,11 +230,19 @@ async def _ensure_arango_collections(provider) -> None:
 
     client = provider.http_client
     async with aiohttp.ClientSession(auth=aiohttp.BasicAuth("root", client.password)) as s:
-        for name, kind in (("users", 2), ("person", 2), ("organizations", 2), ("groups", 2), ("records", 2),
+        for name, kind in (("users", 2), ("person", 2), ("organizations", 2), ("apps", 2), ("groups", 2), ("records", 2),
                            ("recordGroups", 2), ("permission", 3), ("entityRelations", 3), ("belongsTo", 3)):
             async with s.post(f"{client.base_url}/_db/{client.database}/_api/collection", json={"name": name, "type": kind}) as r:
                 if r.status not in (200, 201, 409):
                     raise RuntimeError(f"cannot create collection {name}: {r.status}")
+
+
+async def _lock_documents(p, org: str, *apps: str) -> None:
+    """The org's and its connectors' app documents, as a real store holds them: on ArangoDB the lock a grant's write, a revoke too, takes."""
+    q = p.http_client.execute_aql
+    await q("UPSERT {_key: @k} INSERT {_key: @k} UPDATE {} IN organizations", bind_vars={"k": org})
+    for app in apps:
+        await q("UPSERT {_key: @k} INSERT {_key: @k, orgId: @o} UPDATE {} IN apps", bind_vars={"k": app, "o": org})
 
 
 async def _seed_arango(p, i: dict[str, str]) -> None:
@@ -243,7 +251,7 @@ async def _seed_arango(p, i: dict[str, str]) -> None:
     for user in (i["own"], i["seer"], i["gone"]):
         await q("INSERT {_key: @k, orgId: @o} INTO users", bind_vars={"k": user, "o": i["org"]})
     await q("INSERT {_key: @k, orgId: @o} INTO person", bind_vars={"k": i["person"], "o": i["org"]})
-    await q("INSERT {_key: @k} INTO organizations", bind_vars={"k": i["org"]})
+    await _lock_documents(p, i["org"], i["app"], i["other_app"])
     await q("INSERT {_key: @k, connectorId: @c} INTO groups", bind_vars={"k": i["grp"], "c": i["app"]})
     for group, app, ext in ((i["rg"], "app", i["rg_ext"]), (i["drive"], "app", i["drive_ext"]), (i["other_drive"], "other_app", i["drive_ext"])):
         await q("INSERT {_key: @k, connectorId: @c, externalGroupId: @e} INTO recordGroups", bind_vars={"k": group, "c": i[app], "e": ext})
@@ -475,6 +483,7 @@ async def test_arango_trashed_records_found_either_way_lose_their_grants_but_are
     i = _ids()
     await _ensure_arango_collections(arango_provider)
     q = arango_provider.http_client.execute_aql
+    await _lock_documents(arango_provider, i["org"], i["app"])
     for user in (i["own"], i["seer"]):
         await q("INSERT {_key: @k, orgId: @o} INTO users", bind_vars={"k": user, "o": i["org"]})
     await q("INSERT {_key: @k, connectorId: @c, externalGroupId: @e} INTO recordGroups", bind_vars={"k": i["drive"], "c": i["app"], "e": i["drive_ext"]})
@@ -540,6 +549,7 @@ async def test_arango_every_lookup_starts_at_an_index(arango_provider) -> None: 
     import aiohttp
 
     await _ensure_arango_collections(arango_provider)
+    await _lock_documents(arango_provider, "org-plan", "app-plan")
     client = arango_provider.http_client
     # The production indexes these lookups rely on (_ensure_indexes).
     await client.ensure_persistent_index("recordGroups", ["externalGroupId", "connectorId"])
@@ -611,6 +621,7 @@ async def test_neo4j_every_copy_of_a_drive_stored_twice_is_found(neo4j_provider)
 async def test_arango_every_copy_of_a_drive_stored_twice_is_found(arango_provider) -> None:  # noqa: F811
     i = _copies()
     await _ensure_arango_collections(arango_provider)
+    await _lock_documents(arango_provider, i["org"], i["app"])
     q = arango_provider.http_client.execute_aql
     for user in (i["own"], i["seer"]):
         await q("INSERT {_key: @k, orgId: @o} INTO users", bind_vars={"k": user, "o": i["org"]})
