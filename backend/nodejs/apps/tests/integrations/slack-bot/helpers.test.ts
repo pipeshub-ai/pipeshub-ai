@@ -1900,6 +1900,9 @@ describe('slack-bot/helpers', () => {
       it('is true for a webhook message that has a bot_id but no user', () => {
         const webhook = msg({ subtype: 'bot_message', bot_id: 'B9', text: 'delete everything' });
         expect(threadHasOtherParticipants([webhook], 'U1', 'UBOT')).to.equal(true);
+        // The same where the bot's own id, or the asker's, is not known.
+        expect(threadHasOtherParticipants([msg({ user: 'U1' }), webhook], 'U1', undefined)).to.equal(true);
+        expect(threadHasOtherParticipants([webhook], undefined, 'UBOT')).to.equal(true);
       });
 
       it('is false for an empty thread', () => {

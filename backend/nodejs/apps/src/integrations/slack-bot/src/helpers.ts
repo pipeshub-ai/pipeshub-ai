@@ -2195,7 +2195,9 @@ export function threadHasOtherParticipants(
   botUserId: string | undefined,
 ): boolean {
   return priorMessages.some(
-    (message) => message.user !== currentUserId && message.user !== botUserId,
+    (message) =>
+      message.user === undefined ||
+      (message.user !== currentUserId && message.user !== botUserId),
   );
 }
 
