@@ -332,6 +332,8 @@ export interface Readable {
   unconfirmable?: Set<string>;
   /** The answers whose label let the reader have them once their steps and list were held against it (`labelMayLack`). */
   heldAgainstSteps?: ReadonlySet<string>;
+  /** The rows' steps as stored, by row id, where the rows read were already shaped for the reader. */
+  storedSteps?: ReadonlyMap<string, ViewerMessage['parts']>;
   /** Nothing is put to the query service in this read: what it has not settled stays unknown. Its reader is no one. */
   askNoOne?: true;
   /**
@@ -2317,7 +2319,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const asked =
       whole &&
       opts.known?.heldAgainstSteps?.has(idOfValue(m._id) ?? '') === true;
-    const unnamed = whole && !asked && usedUnnamed(m);
+    const parts = opts.known?.storedSteps?.get(idOfValue(m._id) ?? '');
+    const unnamed =
+      whole && !asked && usedUnnamed(parts === undefined ? m : { ...m, parts });
     const copied = (m as { copied?: unknown }).copied === true;
     // A copy made before copies kept what its run read and was given can't say either, unless it goes by what it read.
     // In a model's history that holds for a failed answer's text too; a bare error is the product's own words.

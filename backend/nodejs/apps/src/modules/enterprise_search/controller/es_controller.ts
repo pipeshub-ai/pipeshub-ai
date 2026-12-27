@@ -1041,7 +1041,7 @@ const redactPageForViewer = async <M extends object>(
     initiator?: string;
   },
   messages: M[],
-  // The same rows as stored.
+  // The same rows as stored: their places, and the steps a run's use is read off (`messages` are shaped for the viewer).
   stored: readonly object[],
   skip: number,
   total: number,
@@ -1067,6 +1067,12 @@ const redactPageForViewer = async <M extends object>(
   const page = new Set<object>(messages);
   // One settled read for the check and the provenance pass after it.
   const settled = newReadable();
+  settled.storedSteps = new Map(
+    (stored as readonly ViewerMessage[]).flatMap((m) => {
+      const id = idOfValue(m._id);
+      return id === undefined ? [] : [[id, m.parts] as const];
+    }),
+  );
   const { rows } = await readerView(
     readerOfRequest(req),
     readerSessionOf(req, conversation),

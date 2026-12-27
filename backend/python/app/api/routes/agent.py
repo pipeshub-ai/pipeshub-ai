@@ -2207,8 +2207,8 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
     definition, discarding unpublished changes, and then published as the next version. History only grows, and
     runs that recorded a later version still name what they ran.
 
-    The draft is written first and published only once written, from the draft as it reads back, so the live
-    version never moves ahead of the draft and a later save cannot bring discarded edits back. A failure part-way
+    The draft is written first and the chosen version published only once it is written, so the live version
+    never moves ahead of the draft and a later save cannot bring discarded edits back. A failure part-way
     leaves the live version as it was; the rollback rewrites whole sections, so trying again finishes it."""
     try:
         services, user_context = await _agent_access(request, agent_id, edit=True)
@@ -2235,11 +2235,13 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
                 status_code=500,
                 detail="The rollback did not finish and the live version is unchanged. Try again.",
             ) from e
-        rewritten = await get_agent_or_503(graph, agent_id, org_key)
-        if not rewritten:
+        if not await get_agent_or_503(graph, agent_id, org_key):
             raise AgentNotFoundError(agent_id)
+        # The version chosen, not the draft read back: another editor's save landing in between stays their
+        # unpublished draft instead of being published in this caller's name.
+        chosen = {k: v for k, v in definition.items() if k != REPLACED_SKILLS_FIELD}
         published, created = await store.publish(
-            org_key, agent_id, rewritten,
+            org_key, agent_id, chosen,
             published_by=user_context["userId"], note=note,
             source=VersionSource.ROLLBACK, rolled_back_from=version,
         )
