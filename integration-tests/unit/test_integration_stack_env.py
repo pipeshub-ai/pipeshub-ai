@@ -74,3 +74,12 @@ def test_a_workflow_that_starts_the_app_makes_its_own_key(workflow: Path) -> Non
         makes = [i for i, run in enumerate(runs)
                  if "openssl rand" in run and "SECRET_KEY=" in run and "GITHUB_ENV" in run]
         assert not starts or (makes and makes[0] < starts[0]), f"{workflow.name}: {name} starts the app without a key"
+
+
+@pytest.mark.parametrize("graph", ["neo4j", "arango"])
+def test_the_app_stack_takes_the_browser_tests_security_profile(graph: str) -> None:
+    # The integration workflow exports STRICT_MODE to `docker compose`; the app sees it only if its stack passes it on.
+    stack = _INTEGRATION / f"docker-compose.integration.{graph}.yml"
+    app = re.search(r"^  pipeshub-ai:\n(.*?)^  [a-z]", stack.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
+    assert app, f"no pipeshub-ai service in {stack.name}"
+    assert "      - STRICT_MODE=${STRICT_MODE:-false}\n" in app[1], stack.name
