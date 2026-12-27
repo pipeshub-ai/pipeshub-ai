@@ -252,7 +252,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     all.map((t) => t.content).filter((content) => content.includes(`${turnName} answered`));
 
   /** The answers `user` reads on the chat's page; of the records they can open only the `open` ones. */
-  const shownTo = async (org: string, user: string, chat: ToldChat, open: string[] = []): Promise<Array<{ content: string }>> => {
+  const shownTo = async (org: string, user: string, chat: ToldChat, open: string[] = []): Promise<Array<{ content: string; answerHidden?: { reason?: string } }>> => {
     accessCheckBreakers.reset();
     const ai = new FakeAIBackend();
     ai.install();
@@ -1047,7 +1047,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       ] as const)
         it(`a copy of a chat, of a thread ${form}, ${which}: the typed words, and the sources of its answer are not known`, async () => {
           const { shown, found } = await read(content, over, metadata);
-          expect(shown).to.deep.equal(['the typed words', 'access_check_unavailable', 'a later question', 'fifty']);
+          expect(shown).to.deep.equal(['the typed words', 'sources_not_known', 'a later question', 'fifty']);
           expect(found).to.deep.equal([false, true, false, true]);
         });
     }
@@ -1077,6 +1077,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       for (const chat of [old, once, await copied(org, ann, once)]) {
         const page = await shownTo(org, ann, chat);
         expect(answersOf(page, 'threaded')).to.deep.equal([]);
+        expect(page[0]!.answerHidden).to.deep.equal({ redacted: true, reason: 'sources_not_known' });
         expect(answersOf(page, 'plover')).to.have.length(1);
         const all = await told('follow-up', org, ann, chat);
         expect(JSON.stringify(all)).to.contain('plover answered').and.to.not.contain('threadonly');

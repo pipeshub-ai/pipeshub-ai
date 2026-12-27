@@ -10,6 +10,7 @@ import {
   type Readable,
   type ViewerMessage,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { settlesAt } from '../../../helpers/settles-at'
 
 /**
@@ -268,6 +269,42 @@ describe('the per-record view judges an answer with its whole turn', () => {
     it('gives up a read the store has not answered by the read’s deadline: the page stays as it came, in chat order', async () => {
       const out = await settlesAt(50, () => withWholeTurns([card(4), question(3)], ROOM, ORG, { rowsBefore: silent(), deadline: Date.now() + 50 }))
       expect(ids(out)).to.deep.equal(['q3', 'c4'])
+    })
+  })
+
+  describe('questions an older chat kept with what their Slack thread said', () => {
+    const hex = (n: number) => n.toString(16).padStart(24, '0')
+    const kept = Array.from({ length: 40 }, (_, i) => [
+      question(2 * i + 1, { _id: hex(2 * i + 1), content: `Slack thread context:\nBob: 40.\n\nCurrent slack message/query: ${i}?`, appliedFilters: undefined }),
+      answer(2 * i + 2, { _id: hex(2 * i + 2), sourcesRead: { recordIds: [], complete: true }, sourcesGiven: { recordIds: [], complete: true } }),
+    ]).flat()
+    const asPage = kept.map(({ sessionId: _chat, seq: _place, ...row }) => row as ViewerMessage)
+    const COPY = { forkedFromConversationId: 'e'.repeat(24), forkedMessageCount: 4 }
+    /** The reasons the answers are hidden for, and the reads it took: of the rows' places, and of the chat. */
+    const read = async (rows: ViewerMessage[], chat: () => Promise<object | null>) => {
+      const labels = sinon.stub().callsFake(async (_org: string, ids: string[]) => new Map(kept.filter((m) => ids.includes(m._id as string)).map((m) => [m._id, { sessionId: ROOM, seq: m.seq }])))
+      const findById = sinon.stub().callsFake(chat)
+      setConversationRepository({ listMessageLabels: labels, findById, listRedactedRecordIds: async () => [] } as never)
+      const out = await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, () => DANA, { known: settled([]), whole: true })
+      const places = labels.args.filter(([, ids]) => (ids as string[]).every((id) => parseInt(id, 16) % 2 === 1)).length
+      return { hidden: out.filter((m) => m.messageType === 'bot_response').map((m) => (m as { answerHidden?: { reason: string } }).answerHidden?.reason), places, chats: findById.callCount }
+    }
+    afterEach(() => setConversationRepository())
+
+    it('take one read of their chat, and one of their places where the rows do not say them, however many they are', async () => {
+      const copy = async () => ({ _id: ROOM, orgId: ORG, metadata: COPY })
+      const [first, second, ...rest] = (await read(kept, copy)).hidden
+      expect([first, second]).to.deep.equal(['sources_not_known', 'sources_not_known'])
+      expect(new Set(rest)).to.deep.equal(new Set([undefined]))
+      expect(await read(kept, copy)).to.deep.include({ places: 0, chats: 1 })
+      expect(await read(asPage, copy)).to.deep.equal({ hidden: [first, second, ...rest], places: 1, chats: 1 })
+    })
+
+    it('hide their answers as not checked only where the chat could not be read', async () => {
+      const failed = await read(kept, async () => Promise.reject(new Error('down')))
+      expect(new Set(failed.hidden)).to.deep.equal(new Set([UNCONFIRMED.reason]))
+      const other = await read(kept, async () => ({ _id: ROOM, orgId: 'f'.repeat(24), metadata: {} }))
+      expect(new Set(other.hidden)).to.deep.equal(new Set([UNCONFIRMED.reason]))
     })
   })
 })

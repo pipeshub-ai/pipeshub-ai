@@ -2632,19 +2632,22 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     turnOf.push(turn);
   }
-  const copiedThreadTurns = new Set<number>();
-  if (threadTurns.size > 0)
-    await Promise.all(
-      messages.map(async (m, i) => {
-        const t = turnOf[i] ?? 0;
-        if (
-          m.messageType === 'user_query' &&
-          threadTurns.has(t) &&
-          !(await isKnownOwn(m, viewer, opts.sessionId))
-        )
-          copiedThreadTurns.add(t);
-      }),
-    );
+  const notKnownOwn =
+    threadTurns.size === 0
+      ? new Map<M, never>()
+      : await copiedQuestions(
+          messages.filter(
+            (m, i) =>
+              m.messageType === 'user_query' && threadTurns.has(turnOf[i] ?? 0),
+          ),
+          viewer,
+          opts.sessionId,
+        );
+  const copiedThreadTurns = new Map<number, 'copied' | 'unread'>();
+  messages.forEach((m, i) => {
+    const why = notKnownOwn.get(m);
+    if (why !== undefined) copiedThreadTurns.set(turnOf[i] ?? 0, why);
+  });
   const readForAsker = (m: M): ReadonlySet<string> | undefined => {
     if (judgedWhole(m)) return undefined;
     const byLabel = readAsServiceAgent(m);
@@ -2814,7 +2817,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const answerVerdict: Array<HiddenMarker | null> = messages.map((m, i) => {
     if (!isAnswer(m)) return null;
     const t = turnOf[i] ?? 0;
-    const v = verdictOf(m, t);
+    const judged = verdictOf(m, t);
+    // Trying again changes nothing of a copy that doesn't say whose words it holds.
+    const v =
+      judged === ANSWER_UNCONFIRMED && copiedThreadTurns.get(t) === 'copied'
+        ? ANSWER_UNNAMED
+        : judged;
     // A deletion is told only when nothing is left unchecked, and rows of this turn were not read.
     if (v === ANSWER_DELETED && unreadTurn(t)) return ANSWER_LOST;
     if (v !== null) return v;
@@ -4062,45 +4070,80 @@ export const askerOf = (
 };
 
 /**
- * Whether a question of `viewer`'s own list is known to be their words. One copied in from another chat may be anyone's
- * unless its note names them; a copy from before rows kept a note says it only in its chat's own (`copiedWithChat`).
+ * Of `questions` in a list `viewer` reads, those that may be another person's words. One copied in from another chat is
+ * `copied` unless its note names the viewer; a copy from before rows kept a note says it only in its chat's own
+ * (`copiedWithChat`), which is read once for all of a chat's rows. `unread`: that could not be read.
  */
-async function isKnownOwn(
-  m: ViewerMessage,
+async function copiedQuestions<M extends ViewerMessage>(
+  questions: M[],
   viewer: Viewer,
   chatId: string | undefined,
-): Promise<boolean> {
-  if (askerOf(m, viewer.userId, viewer.userId) !== viewer.userId) return false;
-  if (notedAuthorOf(m) === viewer.userId) return true;
-  if ((m as { copied?: unknown }).copied === true) return false;
-  const id = idOfValue(m._id);
-  // A row that is not stored yet is this turn's own.
-  if (id === undefined) return true;
-  const sessionId =
-    idOfValue((m as { sessionId?: unknown }).sessionId) ?? chatId;
-  const seq = seqOf(m);
+): Promise<Map<M, 'copied' | 'unread'>> {
+  const out = new Map<M, 'copied' | 'unread'>();
+  const asked: Array<{ m: M; id: string; sessionId?: string; seq?: number }> =
+    [];
+  for (const m of questions) {
+    const id = idOfValue(m._id);
+    if (
+      askerOf(m, viewer.userId, viewer.userId) !== viewer.userId ||
+      ((m as { copied?: unknown }).copied === true &&
+        notedAuthorOf(m) !== viewer.userId)
+    )
+      out.set(m, 'copied');
+    // A row that is not stored yet is this turn's own.
+    else if (notedAuthorOf(m) !== viewer.userId && id !== undefined)
+      asked.push({
+        m,
+        id,
+        sessionId:
+          idOfValue((m as { sessionId?: unknown }).sessionId) ?? chatId,
+        seq: seqOf(m),
+      });
+  }
+  if (asked.length === 0) return out;
   try {
     // A page's rows don't say which chat they are of.
-    const at =
-      sessionId !== undefined && seq !== undefined
-        ? { sessionId, seq }
-        : (await storedPlacesOf(viewer.orgId)([id])).get(id);
-    if (at === undefined) return false;
-    const chat = await getConversationRepository().findById(at.sessionId);
-    const noted: unknown = chat?.metadata;
-    return (
-      chat !== null &&
-      String(chat.orgId) === viewer.orgId &&
-      !copiedWithChat(
-        (noted instanceof Map
-          ? Object.fromEntries(noted)
-          : (noted ?? {})) as Record<string, unknown>,
-        at.seq,
-      )
+    const placeless = asked.filter(
+      ({ sessionId, seq }) => sessionId === undefined || seq === undefined,
     );
+    const places =
+      placeless.length === 0
+        ? undefined
+        : await storedPlacesOf(viewer.orgId)(placeless.map(({ id }) => id));
+    const placed = asked.map(({ m, id, sessionId, seq }) => ({
+      m,
+      at:
+        sessionId !== undefined && seq !== undefined
+          ? { sessionId, seq }
+          : places?.get(id),
+    }));
+    const notes = new Map(
+      await Promise.all(
+        [...new Set(placed.flatMap(({ at }) => at?.sessionId ?? []))].map(
+          async (id) => {
+            const chat = await getConversationRepository().findById(id);
+            const note: unknown = chat?.metadata;
+            return [
+              id,
+              chat === null || idOfValue(chat.orgId) !== viewer.orgId
+                ? undefined
+                : ((note instanceof Map
+                    ? Object.fromEntries(note)
+                    : (note ?? {})) as Record<string, unknown>),
+            ] as const;
+          },
+        ),
+      ),
+    );
+    for (const { m, at } of placed) {
+      const note = at && notes.get(at.sessionId);
+      if (at === undefined || note === undefined) out.set(m, 'unread');
+      else if (copiedWithChat(note, at.seq)) out.set(m, 'copied');
+    }
   } catch {
-    return false;
+    for (const { m } of asked) out.set(m, 'unread');
   }
+  return out;
 }
 
 /** `rows` for another person than the chat's owner, those that name nobody naming the owner, whose they are. */
