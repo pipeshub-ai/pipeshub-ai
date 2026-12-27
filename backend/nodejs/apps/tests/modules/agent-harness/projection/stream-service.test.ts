@@ -1447,6 +1447,21 @@ describe('agent-harness projection: RunStreamService', () => {
         expect(sink.body).to.include('NAME-rec-read');
       });
 
+      for (const isLost of [true, false]) {
+        it(`answered right after a check, with no result of a call before the next words: ${isLost ? 'a source closed since stops them' : 'they go on'}`, async () => {
+          const world = parked();
+          const { sink } = open(world);
+          world.commit(SUSPENDED);
+          await later(60_000);
+          if (isLost) closed = ['rec-read'];
+          world.commit(RESUMED);
+          await settle();
+          for (const { frame } of world.journal.live.filter((d) => d.frame.kind === 'text_delta')) world.bus.publish({ ...frame, fence: 2 });
+          await settle();
+          expect(WORDS.test(sink.body)).to.equal(!isLost);
+        });
+      }
+
       it('lost while it is suspended: a page open from the start, one opened beside the card and one opened after say nothing new', async () => {
         const world = parked();
         const start = open(world);

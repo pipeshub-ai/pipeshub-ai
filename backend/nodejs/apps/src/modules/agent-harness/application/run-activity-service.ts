@@ -529,7 +529,8 @@ class ActivityStream implements ActivityStreamHandle {
     if (
       !this.hidden &&
       !this.endJudged &&
-      (await this.sources?.read()) === true
+      ((await this.sources?.read()) === true ||
+        read.some(({ type }) => type === 'interaction.resolved'))
     )
       this.sources?.live.brought();
     const events = this.hidden ? hiddenRunEvents(read) : read;

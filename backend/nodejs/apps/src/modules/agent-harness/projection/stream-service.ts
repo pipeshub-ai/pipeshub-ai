@@ -302,9 +302,14 @@ class Batch {
     this.saysAfter = false;
   }
 
-  /** `isNew`: the event names something the run had not read yet. */
+  /** `isNew`: the event names something the run had not read yet. A person's decision may come hours after the last. */
   add(event: JournalEvent, isNew: boolean): void {
-    if (isNew || event.type === 'tool.outcome') this.brought();
+    if (
+      isNew ||
+      event.type === 'tool.outcome' ||
+      event.type === 'interaction.resolved'
+    )
+      this.brought();
     else if (!SAYS.has(event.type)) return;
     else if (this.brings) this.saysAfter = true;
     else this.saysBefore = true;

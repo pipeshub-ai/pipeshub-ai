@@ -932,6 +932,22 @@ describe("a run still going, in its asker's views, once a source it rests on is 
         }
       }
 
+      for (const isLost of [true, false]) {
+        it(`a card is answered right after a check: ${isLost ? 'nothing after it is shown once a source was closed since' : 'what comes after it goes'}`, async () => {
+          const { handle, all } = await withCommand();
+          await settled(5000);
+          if (isLost) closed = ['rec-1'];
+          const later = new ActivityJournal('run-1', 'ses-1', 'org-1');
+          later.add('interaction.resolved', { interactionId: 'ix.approve.t1.0', decision: 'denied', by: 'p_user', channel: 'web' }, 'node');
+          later.add('task.created', { taskId: 't-9', title: 'LATE-title', status: 'pending' });
+          events = [...events, ...later.events].map((e, at) => ({ ...e, seq: at + 1 }));
+          changed();
+          await settled();
+          expect(all().includes('LATE-title')).to.equal(!isLost);
+          handle.close();
+        });
+      }
+
       it('a run that rests on nothing recorded shows its steps and output at once, and nothing is asked', async () => {
         events = [];
         const written = new ActivityJournal('run-1', 'ses-1', 'org-1');
