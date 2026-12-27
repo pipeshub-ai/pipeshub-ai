@@ -32,6 +32,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.interfaces.connector.identity import (
     connectors_in,
     identity_namespace,
@@ -109,10 +110,10 @@ async def _merge_group(
     legacy = {legacy_source_key(cid, source_id): cid for cid in connector_ids}
     rows = await graph.get_people_by_source_keys(org_id, [key, *legacy])
     # PostgreSQL answers one person per key. A second holder of a key is folded when the page meets it, whichever connector it
-    # is under; with nobody left under its key, it was folded or re-keyed since the page was read.
-    unseen = all(r["id"] != met["id"] for r in rows) and any(r.get("sourceKey") == met.get("sourceKey") for r in rows)
-    if unseen:
-        rows = [*rows, met]
+    # is under. The page may be older than the last fold, so that person is read again.
+    left_out = None if any(r["id"] == met["id"] for r in rows) else await _held(graph, org_id, str(met["id"]), legacy)
+    if left_out:
+        rows = [*rows, left_out]
     elif min((legacy[str(r.get("sourceKey"))] for r in rows if str(r.get("sourceKey")) in legacy), default=met_under) != met_under:
         return False
     if not rows:
@@ -136,6 +137,12 @@ async def _merge_group(
     run.folded += len(done.get("marked") or [])
     run.rekeyed += bool(done.get("rekeyed"))
     return True
+
+
+async def _held(graph: IGraphDBProvider, org_id: str, person_id: str, legacy: dict[str, str]) -> dict[str, Any] | None:
+    """The person as stored now, when still of the organization and under a legacy key."""
+    doc = await graph.get_document(person_id, CollectionNames.PEOPLE.value, raise_on_error=True)
+    return {**doc, "id": person_id} if doc and doc.get("orgId") == org_id and doc.get("sourceKey") in legacy else None
 
 
 async def merge_namespace_people(

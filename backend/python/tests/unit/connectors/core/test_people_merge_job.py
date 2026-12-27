@@ -65,6 +65,10 @@ class _Graph:
         self.people[into_id]["sourceKey"] = source_key
         return plan.result()
 
+    async def get_document(self, document_key: str, collection: str, *, raise_on_error: bool = False) -> dict | None:
+        person = self.people.get(document_key)
+        return {"_key": document_key, "orgId": "org", **person} if person else None
+
     async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
         moved = min(self.edges.get(from_id, 0), limit)
         self.edges[from_id] = self.edges.get(from_id, 0) - moved
@@ -131,6 +135,15 @@ async def test_a_holder_folded_since_its_page_was_read_is_not_tried_again() -> N
     run = await merge_namespace_people(graph, "org", "atlassian-cloud")
     assert graph.marks == [("z", ["a", "b"], "atlassian-cloud:acc-1")]
     assert (run.folded, run.blocked) == (2, 0)
+
+
+async def test_a_holder_folded_beside_another_that_stays_is_not_counted_as_blocked() -> None:
+    """The page names ``b`` first. Its turn folds ``a``, the lower id, and ``b`` stays under the key for its email. ``a``'s turn finds the
+    key still held, by ``b``."""
+    graph = _OnePerKey({"z": ("atlassian-cloud:acc-1", 1, "z@example.com"), "b": ("conf:acc-1", 2, "b@example.com"), "a": ("conf:acc-1", 3)}, APPS)
+    run = await merge_namespace_people(graph, "org", "atlassian-cloud")
+    assert graph.marks == [("z", ["a"], "atlassian-cloud:acc-1")]
+    assert (run.folded, run.blocked, run.failed) == (1, 0, 0)
 
 
 async def test_an_account_id_with_a_colon_is_one_account() -> None:
