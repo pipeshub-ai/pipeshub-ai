@@ -90,14 +90,11 @@ async function openCreatePanel(page: Page): Promise<Locator> {
   return panel;
 }
 
-/** The checkbox on one scope's row; the row has no label of its own. */
+/** The checkbox on one scope's row. The row is its label, with the scope's description in it too. */
 function scopeCheckbox(panel: Locator, scope: string): Locator {
-  const page = panel.page();
   return panel
-    .locator('div')
-    .filter({ has: page.getByText(scope, { exact: true }) })
-    .filter({ has: page.getByRole('checkbox') })
-    .last()
+    .locator('label')
+    .filter({ has: panel.page().getByText(scope, { exact: true }) })
     .getByRole('checkbox');
 }
 

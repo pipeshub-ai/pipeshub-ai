@@ -849,9 +849,12 @@ class RecordQueryResult(BaseModel):
     # The count stopped (deadline, ceiling, a walk's bound) before it admitted any record: it says nothing about how
     # many match, so the answer states no number.
     stopped_before_any: bool = False
-    # Rows an organisation grouping puts in no group, by reason; never in ``groups``.
+    # Matched rows the grouping puts in no group, by reason; never in ``groups``.
     unassigned: list[Group] = Field(default_factory=list)
+    # Admitted records the conditions could not judge, by reason: one that two conditions could not judge is in two.
     unknown: dict[str, int] = Field(default_factory=dict)
+    # How many records those are in all, each counted once. For code that calls the engine; never rendered.
+    unjudged: int = 0
     # Records ruled out only because they hold no value for a field the query asks about, by field: misses.
     lacking: dict[str, int] = Field(default_factory=dict)
     # Matches counted only because a negated condition met a record with no value for the field, by field.

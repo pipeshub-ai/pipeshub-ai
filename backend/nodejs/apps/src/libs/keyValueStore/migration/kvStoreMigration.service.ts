@@ -28,6 +28,12 @@ export interface MigrationConfig {
   };
 }
 
+export interface MigrateOptions {
+  markEmpty?: boolean;
+  requires?: string;
+  moveCode?: string;
+}
+
 export interface MigrationResult {
   success: boolean;
   migratedKeys: string[];
@@ -153,24 +159,45 @@ export function unfinishedCopyMessage(
   migration: KVStoreMigrationService,
   recorded: boolean,
   db?: number,
+  emptyCode?: string,
+  moveCode?: string,
 ): string {
   const { prefix, key } = migration.redisNames();
   const flag = key(MIGRATION_FLAG_KEY);
   return [
     `PipesHub will not start: a copy of the settings from etcd to Redis was started and not finished, so Redis (${prefix})`,
     'may hold only a part of them.',
+    // one way on: without /services/secretKeys the flag alone would not start the app, the printed code does both
+    ...(emptyCode
+      ? [
+          'It also has no /services/secretKeys, so what it holds cannot be run on as it is.',
+        ]
+      : []),
     ...(recorded
       ? [
           'This install is recorded as running on Redis, so nothing is copied from etcd again.',
-          `To run on what Redis holds, set the Redis key ${flag} to true, and start.`,
         ]
       : [
           'To finish it, have etcd running and reachable at ETCD_URL, and start again (Docker Compose: add kv-etcd to',
-          'COMPOSE_PROFILES, or run install.sh; Helm: etcd.enabled=true; an etcd without TLS needs an http:// ETCD_URL).',
-          `If etcd is gone for good, set the Redis key ${flag} to true, and start.`,
+          'COMPOSE_PROFILES; Helm: etcd.enabled=true; an etcd without TLS needs an http:// ETCD_URL).',
         ]),
-    ...setFlagCommands(flag, db),
-    'What was not copied is then missing and must be entered again.',
+    // recorded on etcd, only the move code leaves it: a flag set by hand or an empty- code does not
+    ...(moveCode
+      ? [
+          'If etcd is gone for good, to run on what Redis holds (new signing secrets where it has none, so everyone signs',
+          `in again), set PIPESHUB_STORES_CHANGE=${moveCode} where the app runs (Helm: extraEnv), and start.`,
+        ]
+      : emptyCode
+        ? [
+            `${recorded ? 'To' : 'If etcd is gone for good, to'} run on what Redis holds with new signing secrets (everyone signs in again), set`,
+            `PIPESHUB_STORES_CHANGE=${emptyCode} where the app runs (Helm: extraEnv), and start.`,
+          ]
+        : [
+            `${recorded ? 'To' : 'If etcd is gone for good, to'} run on what Redis holds, set the Redis key ${flag} to true, and start:`,
+            ...setFlagCommands(flag, db),
+          ]),
+    'Stop every other instance first: one that is still copying may write a setting after that. What was not copied is',
+    'then missing and must be entered again.',
   ].join('\n');
 }
 
@@ -517,8 +544,13 @@ export class KVStoreMigrationService {
    * etcd's values and, where the flag is due, has acknowledged it.
    * `markEmpty`: an etcd that held no keys still counts as done, so that it is not
    * asked again and copied over settings saved in Redis since. False where etcd is known to hold the settings.
+   * `requires`: an etcd without this key is not this install's: nothing is written, and it does not count as done.
    */
-  async migrate({ markEmpty = true } = {}): Promise<MigrationResult> {
+  async migrate({
+    markEmpty = true,
+    requires,
+    moveCode,
+  }: MigrateOptions = {}): Promise<MigrationResult> {
     const result: MigrationResult = {
       success: false,
       migratedKeys: [],
@@ -560,6 +592,22 @@ export class KVStoreMigrationService {
       // Get all keys from etcd
       const allKeys = await etcdKeys(etcd);
       this.logger.info(`Found ${allKeys.length} keys in etcd`);
+      // listed is not enough: a key that goes, or comes under a lease, gives no value
+      let given: string | null = null;
+      if (requires !== undefined && allKeys.includes(requires)) {
+        try {
+          given = await etcdSetting(etcd, requires);
+        } catch (error) {
+          result.error = `etcd stopped answering at ${requires}: ${(error as Error).message}. Nothing was copied. Start again with etcd running and reachable at ETCD_URL.`;
+          return result;
+        }
+      }
+      if (requires !== undefined && given === null) {
+        this.logger.warn(
+          `etcd holds no ${requires}, so nothing was copied from it`,
+        );
+        return { ...result, success: true };
+      }
 
       // Read everything first, so that a conflict or an unreadable key found here leaves Redis as it was. Only names are
       // kept: the values together may not fit in memory. A read or write that fails in the second pass leaves a part of
@@ -654,9 +702,17 @@ export class KVStoreMigrationService {
           conflicts,
           missing.filter((key) => !settled.has(key)).length,
           names.prefix,
-          unfinished(await redis.get(flagKey))
-            ? markedDoneByHand(flagKey, this.config.redis.db)
-            : STOP_ETCD,
+          [
+            ...(unfinished(await redis.get(flagKey))
+              ? markedDoneByHand(flagKey, this.config.redis.db)
+              : STOP_ETCD),
+            // `requires` is set where the install has no settings yet: keeping Redis as it is would not start it
+            ...(requires !== undefined && missing.includes(requires)
+              ? [
+                  `Redis has no ${requires}: keeping Redis, the app then stops and prints the PIPESHUB_STORES_CHANGE code to set.`,
+                ]
+              : []),
+          ],
         );
         return result;
       }
@@ -678,17 +734,31 @@ export class KVStoreMigrationService {
         missing.length === 0 && result.migratedKeys.length === 0;
       const marked = nothingFound && unfinished(await redis.get(flagKey));
       if (marked) {
-        result.error = [
-          'etcd holds no settings, and a copy from it was not finished. Start again with the etcd that holds them, or set',
-          `the Redis key ${flagKey} to true to run on what Redis holds:`,
-          ...setFlagCommands(flagKey, this.config.redis.db),
-        ].join('\n');
+        const start =
+          'etcd holds no settings, and a copy from it was not finished. Start again with the etcd that holds them, or';
+        // recorded on etcd, the flag set by hand does not leave it: only the move code does
+        result.error = moveCode
+          ? `${start}, to run on what Redis holds, set PIPESHUB_STORES_CHANGE=${moveCode} where the app runs (Helm: extraEnv).`
+          : [
+              `${start} set`,
+              `the Redis key ${flagKey} to true to run on what Redis holds:`,
+              ...setFlagCommands(flagKey, this.config.redis.db),
+            ].join('\n');
         return result;
       }
 
       // Set the migration flag. `missing`: the mark written for them must not outlast a copy that ran to its end.
       const emptyCounts = markEmpty && nothingFound;
       if (emptyCounts || result.migratedKeys.length > 0 || missing.length > 0) {
+        // whichever read or write lost it: a copy is done only where Redis itself holds it. The mark stays, and the
+        // next start asks etcd again.
+        if (
+          requires !== undefined &&
+          (await redis.get(names.key(requires))) === null
+        ) {
+          result.error = `etcd no longer holds ${requires}, so the copy is not finished. Start again.`;
+          return result;
+        }
         await this.setMigrationCompleted();
         await this.publishCacheInvalidation();
       }
@@ -751,7 +821,7 @@ export class KVStoreMigrationService {
  */
 export async function checkAndMigrateIfNeeded(
   config: MigrationConfig,
-  options: { markEmpty?: boolean } = {},
+  options: MigrateOptions = {},
 ): Promise<MigrationResult | null> {
   const logger = Logger.getInstance({ service: 'KVStoreMigration' });
   const migrationService = new KVStoreMigrationService(config);

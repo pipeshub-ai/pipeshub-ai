@@ -8,6 +8,7 @@ import multer from 'multer'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { envGuard } from '../../helpers/env-guard'
+import { emptyInstallRefusal } from '../../../src/libs/config/empty-redis-guard'
 import { ErrorMiddleware, SAML_HANDOFF_COOKIE_NAME } from '../../../src/libs/middlewares/error.middleware'
 import { SAML_HANDOFF_COOKIE } from '../../../src/ee/modules/auth/routes/saml.routes'
 import {
@@ -379,6 +380,22 @@ describe('ErrorMiddleware', () => {
       handler(error, createMockRequest(), res, createMockNext())
 
       expect(res.status.calledWith(500)).to.be.true
+    })
+  })
+
+  describe('settings missing from the settings store', () => {
+    it('answers 503 with what to do, and keeps the instructions for the log', () => {
+      const res = createMockResponse()
+      const refusal = emptyInstallRefusal(process.env)
+
+      handler(refusal, createMockRequest(), res, createMockNext())
+
+      expect(res.status.calledWith(503)).to.be.true
+      const { error } = res.json.firstCall.args[0]
+      expect(error.code).to.equal('HTTP_SERVICE_UNAVAILABLE')
+      expect(error.message).to.contain('ask your admin')
+      expect(JSON.stringify(res.json.firstCall.args[0])).to.not.match(/REDIS_|PIPESHUB_|secretKeys/)
+      expect(JSON.stringify([...loggerErrorStub.args, ...loggerWarnStub.args])).to.contain('holds none of its settings')
     })
   })
 
