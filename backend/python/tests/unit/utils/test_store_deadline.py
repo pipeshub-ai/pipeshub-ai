@@ -225,32 +225,33 @@ async def test_a_limit_a_deadline_set_in_a_released_block_stays_in_force(read_on
 
 
 @pytest.mark.parametrize(("sql", "args", "known"), [
-    ("SELECT set_config('statement_timeout', '10s', true)", (), 10_000),
-    ("SELECT set_config('jit', 'off', true), set_config('statement_timeout', $2, true)", ("x", "1500"), 1_500),
-    ("SELECT set_config('statement_timeout', '2min', true)", (), 120_000),
-    ("SELECT set_config('statement_timeout', '0', true)", (), None),
-    ("SELECT set_config('statement_timeout', '1h', true)", (), None),
-    ("SELECT set_config('statement_timeout', '1s' || $1, true)", ("0",), None),
-    ("SELECT set_config('statement_timeout', least($1::bigint, 90000)::text, true)", (1,), None),
-    ("SELECT set_config('statement_timeout', '1s', true), set_config('statement_timeout', '9s', true)", (), None),
-    ("SET LOCAL statement_timeout = 9000", (), None),
-    ("RESET statement_timeout", (), None),
-    ("SELECT current_setting('statement_timeout')", (), 5_000),
+    ("SELECT set_config('statement_timeout', '10s', true)", (), False),
+    ("SELECT set_config('statement_timeout', '1s', true) WHERE false", (), False),
+    ("SELECT 1 -- set_config('statement_timeout', '1s', true)", (), False),
+    ("SET LOCAL statement_timeout = 9000", (), False),
+    ("RESET ALL", (), False),
+    ("SELECT set_config($1, $2, true)", ("Statement_Timeout", "9s"), False),
+    ("SELECT set_config('statement' || $1, '9s', true)", ("_timeout",), False),
+    ("SELECT set_config(k, v, true) FROM unnest($1::text[], $2::text[]) x(k, v)", (["jit"], ["off"]), False),
+    ("SELECT pg_catalog.set_config ( /* name */ $1, $2, true)", ("statement_timeout", "9s"), False),
+    ("SELECT set_config($1, $2, true)", ("enable_sort", "off"), True),
+    ("SELECT set_config('jit', 'off', true), set_config('enable_sort', $1, true)", ("off",), True),
+    ("SELECT 1", (), True),
 ])
-async def test_a_unit_knows_the_limit_its_own_statement_set_or_that_it_does_not_know(sql: str, args: tuple, known: int | None) -> None:
-    """An unknown limit costs a deadline one round trip; a wrong one would let a statement run past it."""
+async def test_a_unit_forgets_its_limit_after_a_statement_that_may_have_set_it(sql: str, args: tuple, known: bool) -> None:
+    """An unknown limit costs a deadline one round trip, a wrong one would let a statement run past it. Other settings cost none."""
     from app.core.db import DbConfig
-    from app.core.db.uow import _DEADLINE_SQL, Tx
-    from app.services.vector_db.pgvector.dense import _CHECK_BUDGET
+    from app.core.db.uow import Tx
 
     con = _Con()
     tx = Tx(con, KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db")), klass="read", idempotent=True, request_id="r")  # type: ignore[arg-type]
     tx.statement_limit_ms = 5_000
-    await tx.execute(sql, *args)
-    assert tx.statement_limit_ms == known
-    for lowers in (_DEADLINE_SQL, _CHECK_BUDGET):
-        await tx.execute(lowers, 100)
-        assert tx.statement_limit_ms == known
+    with patch("app.utils.store_deadline.time.monotonic", lambda: 100.0), store_deadline(110.0):      # further away than the unit's limit
+        await tx.execute(sql, *args)
+        assert tx.statement_limit_ms == (5_000 if known else None)
+        await tx.execute("SELECT 2")
+        await tx.execute("SELECT 3")
+    assert _limits(con) == ([] if known else [10_000])
 
 
 async def test_a_postgres_statement_outside_a_deadline_sends_nothing_more() -> None:

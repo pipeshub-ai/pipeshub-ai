@@ -180,7 +180,7 @@ async def test_savepoint_recovers_from_a_statement_error(env, make) -> None:
 
 async def _limit_ms(tx) -> int:
     """The limit the server holds the unit's next statement to."""
-    return await tx.fetchval("SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout'")
+    return await tx.fetchval("SELECT setting::int FROM pg_settings WHERE name = $1", "statement_timeout")
 
 
 async def _undone(tx, how: str, name: str = "s1", body: str = "SELECT 1") -> None:
@@ -268,7 +268,10 @@ async def test_a_deadline_never_raises_a_shorter_limit_a_block_set(env, make) ->
 _RAISES = [
     pytest.param(net.SAMPLE_LIMITS, (), id="sample"), pytest.param(hierarchy.SAMPLE_WALK, (), id="hierarchy-sample"),
     pytest.param(net.CHUNK_PROFILE, (net.VERIFY_TIMEOUT,), id="verify"), pytest.param("SET LOCAL statement_timeout = '20s'", (), id="set-local"),
+    pytest.param("SET LOCAL \"statement_timeout\" = '20s'", (), id="set-local-quoted"),
     pytest.param("SELECT set_config('statement_timeout', '0', true)", (), id="no-limit"),
+    pytest.param("SELECT set_config($1, $2, true)", ("statement_timeout", "20s"), id="named-by-a-parameter"),
+    pytest.param("SELECT set_config(k, '20s', true) FROM unnest($1::text[]) k", (["statement_timeout"],), id="named-by-a-row"),
 ]
 
 
@@ -290,6 +293,68 @@ async def test_a_deadline_holds_a_unit_that_raised_its_own_limit(env, make, writ
                 assert 0 < await _limit_ms(tx) <= 7_000
                 await tx.execute(sql, *args)
                 assert 0 < await _limit_ms(tx) <= 7_000
+
+
+@pytest.mark.parametrize(("sql", "args"), [
+    ("SELECT set_config('statement_timeout', '9s', true)", ()),
+    ("SELECT set_config('statement_timeout', '1s', true), set_config('statement_timeout', '9s', true)", ()),
+    ("SELECT set_config('STATEMENT_TIMEOUT', '9s', true)", ()),
+    ("SELECT set_config('statement' || '_timeout', '9s', true)", ()),
+    ("SELECT set_config(E'statement\\x5ftimeout', '9s', true)", ()),
+    ("SELECT pg_catalog.\"set_config\" ( /* name */ $1, $2, true)", ("statement_timeout", "9s")),
+    ("SELECT set_config($1, $2, true)", ("Statement_Timeout", "9s")),
+    ("SELECT set_config(k, '9s', true) FROM unnest($1::text[]) k", (["statement_timeout"],)),
+    ("SET LOCAL statement_timeout = 9000", ()),
+    ("SET statement_timeout TO '9s'", ()),
+    ("set local \"statement_timeout\" = '9s'", ()),
+    ("SET LOCAL U&\"statement\\005ftimeout\" = '9s'", ()),
+    ("SET LOCAL statement_timeout TO DEFAULT", ()),
+    ("RESET statement_timeout", ()),
+    ("DO $$BEGIN EXECUTE 'SET LOCAL statement' || '_timeout = 9000'; END$$", ()),
+    ("UPDATE pg_settings SET setting = '9000' WHERE name = 'statement' || '_timeout'", ()),
+    ("SELECT set_config('statement_timeout', '9s', true) WHERE false", ()),
+    ("/* statement_timeout */ SELECT 1", ()),
+    ("SELECT set_config($1, $2, true)", ("enable_sort", "off")),
+    ("SELECT 1", ()),
+])
+async def test_a_unit_never_takes_its_limit_for_shorter_than_the_servers(env, make, sql, args) -> None:
+    """Every form that changes the limit, and some that only look like one."""
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(write=True, timeout_ms=5_000, pool_wait_ms=30_000) as tx:
+            async def known_and_real() -> tuple[int | None, int]:
+                real = await tx._con.fetchval("SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout'")
+                return tx.statement_limit_ms, real or 10**9      # 0 is no limit
+
+            own = await known_and_real()
+            assert own[0] == own[1]
+            await tx.execute(sql, *args)
+            known, real = await known_and_real()
+            assert known is None or known >= real
+            assert known == own[0] or "enable_sort" not in args      # another setting: nothing forgotten, no extra round trip
+            await _undone(tx, "error", body="SET LOCAL statement_timeout = 9000")
+            assert await known_and_real() == (known, real)
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT set_config('statement_timeout', '150ms', true) WHERE false",
+    "SELECT CASE WHEN 1 = 2 THEN set_config('statement_timeout', '150ms', true) END",
+    "/* set_config('statement_timeout', '150ms', true) */ SELECT 1",
+])
+@pytest.mark.parametrize("prelude", [False, True])
+async def test_a_deadline_holds_a_unit_whose_shorter_limit_was_never_set(env, make, prelude, sql) -> None:
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(timeout_ms=5_000, pool_wait_ms=30_000) as tx:
+            own = await _limit_ms(tx)
+            async with tx.savepoint("s1", prelude=sql if prelude else None, discard=True):
+                if not prelude:
+                    await tx.execute(sql)
+                assert await _limit_ms(tx) == own
+                with store_deadline(time.monotonic() + 1):
+                    assert 0 < await _limit_ms(tx) <= 1_000
+            with store_deadline(time.monotonic() + 1):
+                assert 0 < await _limit_ms(tx) <= 1_000
 
 
 async def test_statements_cannot_rebind_the_unit_or_use_raw_savepoints_in_the_lint(env, make) -> None:

@@ -15,30 +15,31 @@ if TYPE_CHECKING:
 REBIND = "a statement may not change the unit's org, role or settings"
 TXN = "transaction control statements are not allowed inside a unit; use tx.savepoint()"
 PREPARE = "SQL-level PREPARE, EXECUTE and DEALLOCATE are not allowed inside a unit"
-# (text, refusal, writes graph.nodes/edges, names the graph schema, writes when fetched, site, the statement limit it sets)
+# (text, refusal, writes graph.nodes/edges, names the graph schema, writes when fetched, site, whether it may set the statement limit)
 CASES = [
-    ("/* pipeshub:kg.read */ SELECT 1 FROM graph.nodes WHERE org_id = $1", None, False, True, None, "kg.read", None),
-    ("SELECT set_config('app.org_id', $1, true)", REBIND, False, False, None, "untagged", None),
-    ("SELECT set_config('role', 'x', true)", REBIND, False, False, None, "untagged", None),
-    ("DO $$BEGIN SET ROLE x; END$$", REBIND, False, False, None, "untagged", None),
-    ("EXECUTE 'SET LOCAL ROLE x'", REBIND, False, False, None, "untagged", None),
-    ("SELECT 1; COMMIT", TXN, False, False, None, "untagged", None),
-    ("rollback", TXN, False, False, None, "untagged", None),
-    ("SAVEPOINT s", TXN, False, False, None, "untagged", None),
-    ("UPDATE t SET role = $1", None, False, False, True, "untagged", None),
-    ("SELECT 'commit; set role x' AS s", REBIND, False, False, None, "untagged", None),     # a quoted SET ROLE is refused too (EXECUTE 'SET ROLE ..')
-    ("SELECT 'commit' AS s /* COMMIT */", None, False, False, None, "untagged", None),
-    ("/* pipeshub:p.w */ INSERT INTO graph.edges (a) VALUES ($1) RETURNING a", None, True, True, True, "p.w", None),
-    ("/* pipeshub:p.l */ SELECT * FROM graph.nodes FOR UPDATE", None, False, True, None, "p.l", None),
-    ("SELECT 'graph.nodes'", None, False, False, None, "untagged", None),
-    ("PREPARE leak AS SELECT 'secret'", PREPARE, False, False, None, "untagged", None),     # the pooler's reset keeps named statements
-    ("SELECT 1; execute leak", PREPARE, False, False, None, "untagged", None),
-    ("/* pipeshub:p.d */ DEALLOCATE ALL", PREPARE, False, False, None, "p.d", None),
-    ("PREPARE TRANSACTION 'x'", TXN, False, False, None, "untagged", None),
-    ("SELECT 'prepare' AS s", None, False, False, None, "untagged", None),
-    ("/* pipeshub:p.t */ SELECT set_config('statement_timeout', '10s', true)", None, False, False, None, "p.t", "10s"),
-    ("SELECT set_config('jit', 'off', true), set_config('statement_timeout', $1, true)", None, False, False, None, "untagged", 1),
-    ("SET LOCAL statement_timeout = 9000", None, False, False, None, "untagged", ""),
+    ("/* pipeshub:kg.read */ SELECT 1 FROM graph.nodes WHERE org_id = $1", None, False, True, None, "kg.read", ()),
+    ("SELECT set_config('app.org_id', $1, true)", REBIND, False, False, None, "untagged", ()),
+    ("SELECT set_config('role', 'x', true)", REBIND, False, False, None, "untagged", ()),
+    ("DO $$BEGIN SET ROLE x; END$$", REBIND, False, False, None, "untagged", ()),
+    ("EXECUTE 'SET LOCAL ROLE x'", REBIND, False, False, None, "untagged", ()),
+    ("SELECT 1; COMMIT", TXN, False, False, None, "untagged", ()),
+    ("rollback", TXN, False, False, None, "untagged", ()),
+    ("SAVEPOINT s", TXN, False, False, None, "untagged", ()),
+    ("UPDATE t SET role = $1", None, False, False, True, "untagged", ()),
+    ("SELECT 'commit; set role x' AS s", REBIND, False, False, None, "untagged", ()),     # a quoted SET ROLE is refused too (EXECUTE 'SET ROLE ..')
+    ("SELECT 'commit' AS s /* COMMIT */", None, False, False, None, "untagged", ()),
+    ("/* pipeshub:p.w */ INSERT INTO graph.edges (a) VALUES ($1) RETURNING a", None, True, True, True, "p.w", ()),
+    ("/* pipeshub:p.l */ SELECT * FROM graph.nodes FOR UPDATE", None, False, True, None, "p.l", ()),
+    ("SELECT 'graph.nodes'", None, False, False, None, "untagged", ()),
+    ("PREPARE leak AS SELECT 'secret'", PREPARE, False, False, None, "untagged", ()),     # the pooler's reset keeps named statements
+    ("SELECT 1; execute leak", PREPARE, False, False, None, "untagged", ()),
+    ("/* pipeshub:p.d */ DEALLOCATE ALL", PREPARE, False, False, None, "p.d", ()),
+    ("PREPARE TRANSACTION 'x'", TXN, False, False, None, "untagged", ()),
+    ("SELECT 'prepare' AS s", None, False, False, None, "untagged", ()),
+    ("/* pipeshub:p.t */ SELECT set_config('statement_timeout', '10s', true)", None, False, False, None, "p.t", True),
+    ("SELECT set_config('jit', 'off', true), set_config('statement_timeout', $1, true)", None, False, False, None, "untagged", True),
+    ("SET LOCAL statement_timeout = 9000", None, False, False, None, "untagged", True),
+    ("SELECT set_config($1, $2, true)", None, False, False, None, "untagged", (1,)),
 ]
 
 
@@ -50,10 +51,10 @@ def _empty_text_memo() -> Iterator[None]:
     uow._text_memo.cache_clear()
 
 
-@pytest.mark.parametrize(("sql", "refusal", "graph_dml", "on_graph", "writes", "site", "sets_limit"), CASES)
+@pytest.mark.parametrize(("sql", "refusal", "graph_dml", "on_graph", "writes", "site", "may_set_limit"), CASES)
 def test_the_kept_answer_is_the_judged_one(sql: str, refusal: str | None, graph_dml: bool, on_graph: bool, writes: bool | None, site: str,
-                                              sets_limit: str | int | None) -> None:
-    want = uow._Text(refusal, graph_dml, on_graph, writes, site, sets_limit)
+                                              may_set_limit: bool | tuple[int, ...]) -> None:
+    want = uow._Text(refusal, graph_dml, on_graph, writes, site, may_set_limit)
     assert uow._judge(sql) == want
     assert uow._text(sql) == want
     assert uow._text(sql) == want      # from the memo

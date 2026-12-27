@@ -392,8 +392,9 @@ class Tx:
         if threshold and (time.perf_counter() - t0) * 1000 >= threshold:
             self._record(op, site, t0)
         self._verify_in_transaction()
-        if text.sets_limit is not None:      # a savepoint's prelude included: a deadline compares with the limit really in force
-            self.statement_limit_ms = _limit_set(text.sets_limit, args if op != "executemany" else ())
+        limit = text.may_set_limit      # a savepoint's prelude included
+        if limit is True or any(op == "executemany" or str(args[n - 1]).lower() == "statement_timeout" for n in limit):
+            self.statement_limit_ms = None      # whether it ran, and what it set, only the server knows
         if not internal:
             self.completed += 1
         return result
@@ -568,7 +569,7 @@ class _Text(NamedTuple):
     on_graph: bool  # it names the graph schema: a graph call for the metrics
     writes: bool | None  # what _writes answers for a fetch of it
     site: str
-    sets_limit: str | int | None  # the statement_timeout it sets: its text, the number of its parameter, "" when unreadable; None: it raises none
+    may_set_limit: bool | tuple[int, ...]  # it may change statement_timeout; or the parameters that name the settings it changes, if any
 
 
 def _refusal(sql: str) -> str | None:
@@ -581,31 +582,15 @@ def _refusal(sql: str) -> str | None:
     return None
 
 
-_SETS_LIMIT = re.compile(r"set_config\s*\(\s*'statement_timeout'\s*,\s*(?:'([^']*)'\s*,|\$(\d+)\s*,)?"
-                         r"|\b(?:re)?set\s+(?:(?:local|session)\s+)?statement_timeout\b", re.I)
-# the forms that only lower it (_DEADLINE_SQL's): the limit known before them still is an upper bound
-_LOWERS_LIMIT = re.compile(r"set_config\s*\(\s*'statement_timeout'\s*,\s*least\(\$\d+::bigint,\s*coalesce\(nullif\(\(extract\(epoch FROM "
-                           r"current_setting\('statement_timeout'\)", re.I)
-_LIMIT_VALUE = re.compile(r"\s*(\d+)\s*(ms|s|min)?\s*")
-_LIMIT_UNIT_MS = {None: 1, "ms": 1, "s": 1000, "min": 60_000}
+# A setting changed by a name that is neither a plain literal nor a parameter of its own, and what can change one without naming it in plain letters.
+_SETS_ANY = re.compile(r"\bset_config\b(?!\"?\s*\(\s*(?:'[^']*'|\$\d+)\s*,)|\breset\s+all\b|\bset\s+(?:(?:local|session)\s+)?u&\""
+                       r"|\bdo\s*(?:language\b|\$|e?')|\bupdate\s+(?:pg_catalog\s*\.\s*)?pg_settings\b", re.I)
+_SETS_PARAM = re.compile(r"\bset_config\"?\s*\(\s*\$(\d+)\s*,", re.I)
 
 
-def _sets_limit(sql: str) -> str | int | None:
-    found = list(_SETS_LIMIT.finditer(_LOWERS_LIMIT.sub(" ", sql)))
-    if not found:
-        return None
-    text, param = found[0].groups()
-    if len(found) > 1 or (text is None and param is None):
-        return ""
-    return text if text is not None else int(param)
-
-
-def _limit_set(sets: str | int, args: Sequence[object]) -> int | None:
-    """The limit in ms that a statement with ``_Text.sets_limit`` put in force; None when it cannot be read, or is 0 (no limit)."""
-    if isinstance(sets, int):
-        sets = str(args[sets - 1]) if sets <= len(args) else ""
-    m = _LIMIT_VALUE.fullmatch(sets)
-    return int(m[1]) * _LIMIT_UNIT_MS[m[2]] or None if m else None
+def _may_set_limit(sql: str) -> bool | tuple[int, ...]:
+    """Nothing is read from the text but that it may: a setter can stand in a comment or an untaken branch, or not run at all."""
+    return "statement_timeout" in sql.lower() or _SETS_ANY.search(sql) is not None or tuple(int(n) for n in _SETS_PARAM.findall(sql))
 
 
 # The regex passes above cost about a tenth of a listing's event-loop time when run per statement, and the texts repeat: they are kept per
@@ -621,7 +606,7 @@ def _text_memo(sql: str) -> _Text:
 
 def _judge(sql: str) -> _Text:
     return _Text(_refusal(sql), bool(_GRAPH_DML.search(_SQL_NOISE.sub(" ", sql))), _on_graph(sql), _writes("fetch", sql), _site(sql),
-                 _sets_limit(sql))
+                 _may_set_limit(sql))
 
 
 def _text(sql: str) -> _Text:
@@ -983,7 +968,7 @@ class KernelDB:
             statement_ms = max(1, statement_ms - int(waited * 1000))
         tx = Tx(con, self, klass=klass, idempotent=idempotent, request_id=request_id)
         tx.org_id, tx.role = org_id, role
-        tx.statement_limit_ms = statement_ms
+        tx.statement_limit_ms = None if "statement_timeout" in (settings or {}) else statement_ms
         tx.snapshot = isolation != "read_committed"
         tx.read_only = not write
         txn: asyncpg.transaction.Transaction | _SqlTxn = con.transaction(isolation=isolation, readonly=not write)
