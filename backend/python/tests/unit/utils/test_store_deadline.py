@@ -235,6 +235,8 @@ async def test_a_limit_a_deadline_set_in_a_released_block_stays_in_force(read_on
     ("SELECT set_config(k, v, true) FROM unnest($1::text[], $2::text[]) x(k, v)", (["jit"], ["off"]), False),
     ("SELECT pg_catalog.set_config ( /* name */ $1, $2, true)", ("statement_timeout", "9s"), False),
     ("SELECT set_config($1, $2, true)", ("enable_sort", "off"), True),
+    ("SELECT 'set_config($99, $0, true)' -- set_config($1, $2, true)", (), True),
+    ("SELECT $1, $2, $3 /* set_config($4, $5, true) */", (1, None, b"statement_timeout"), True),
     ("SELECT set_config('jit', 'off', true), set_config('enable_sort', $1, true)", ("off",), True),
     ("SELECT 1", (), True),
 ])

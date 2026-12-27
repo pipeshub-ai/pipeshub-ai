@@ -393,7 +393,9 @@ class Tx:
             self._record(op, site, t0)
         self._verify_in_transaction()
         limit = text.may_set_limit      # a savepoint's prelude included
-        if limit is True or any(op == "executemany" or str(args[n - 1]).lower() == "statement_timeout" for n in limit):
+        if limit is None:      # a parameter names the setting: which one does not matter, nor whether that text runs
+            limit = op == "executemany" or any(isinstance(a, str) and a.lower() == "statement_timeout" for a in args)
+        if limit:
             self.statement_limit_ms = None      # whether it ran, and what it set, only the server knows
         if not internal:
             self.completed += 1
@@ -569,7 +571,7 @@ class _Text(NamedTuple):
     on_graph: bool  # it names the graph schema: a graph call for the metrics
     writes: bool | None  # what _writes answers for a fetch of it
     site: str
-    may_set_limit: bool | tuple[int, ...]  # it may change statement_timeout; or the parameters that name the settings it changes, if any
+    may_set_limit: bool | None  # it may change statement_timeout; None: only when an argument is that name
 
 
 def _refusal(sql: str) -> str | None:
@@ -585,12 +587,14 @@ def _refusal(sql: str) -> str | None:
 # A setting changed by a name that is neither a plain literal nor a parameter of its own, and what can change one without naming it in plain letters.
 _SETS_ANY = re.compile(r"\bset_config\b(?!\"?\s*\(\s*(?:'[^']*'|\$\d+)\s*,)|\breset\s+all\b|\bset\s+(?:(?:local|session)\s+)?u&\""
                        r"|\bdo\s*(?:language\b|\$|e?')|\bupdate\s+(?:pg_catalog\s*\.\s*)?pg_settings\b", re.I)
-_SETS_PARAM = re.compile(r"\bset_config\"?\s*\(\s*\$(\d+)\s*,", re.I)
+_SETS_PARAM = re.compile(r"\bset_config\"?\s*\(\s*\$", re.I)
 
 
-def _may_set_limit(sql: str) -> bool | tuple[int, ...]:
+def _may_set_limit(sql: str) -> bool | None:
     """Nothing is read from the text but that it may: a setter can stand in a comment or an untaken branch, or not run at all."""
-    return "statement_timeout" in sql.lower() or _SETS_ANY.search(sql) is not None or tuple(int(n) for n in _SETS_PARAM.findall(sql))
+    if "statement_timeout" in sql.lower() or _SETS_ANY.search(sql):
+        return True
+    return None if _SETS_PARAM.search(sql) else False
 
 
 # The regex passes above cost about a tenth of a listing's event-loop time when run per statement, and the texts repeat: they are kept per
@@ -968,7 +972,7 @@ class KernelDB:
             statement_ms = max(1, statement_ms - int(waited * 1000))
         tx = Tx(con, self, klass=klass, idempotent=idempotent, request_id=request_id)
         tx.org_id, tx.role = org_id, role
-        tx.statement_limit_ms = None if "statement_timeout" in (settings or {}) else statement_ms
+        tx.statement_limit_ms = None if any(k.lower() == "statement_timeout" for k in settings or ()) else statement_ms
         tx.snapshot = isolation != "read_committed"
         tx.read_only = not write
         txn: asyncpg.transaction.Transaction | _SqlTxn = con.transaction(isolation=isolation, readonly=not write)

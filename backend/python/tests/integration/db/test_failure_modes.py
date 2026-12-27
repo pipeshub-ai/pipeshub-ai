@@ -315,6 +315,9 @@ async def test_a_deadline_holds_a_unit_that_raised_its_own_limit(env, make, writ
     ("SELECT set_config('statement_timeout', '9s', true) WHERE false", ()),
     ("/* statement_timeout */ SELECT 1", ()),
     ("SELECT set_config($1, $2, true)", ("enable_sort", "off")),
+    ("SELECT 1 /* set_config($1, $2, true) */", ()),
+    ("SELECT 'set_config($99, $0, true)'", ()),
+    ("SELECT $1::int, $2::text, $3::bytea /* set_config($4, '', true) */", (1, None, b"statement_timeout")),
     ("SELECT 1", ()),
 ])
 async def test_a_unit_never_takes_its_limit_for_shorter_than_the_servers(env, make, sql, args) -> None:
@@ -331,9 +334,22 @@ async def test_a_unit_never_takes_its_limit_for_shorter_than_the_servers(env, ma
             await tx.execute(sql, *args)
             known, real = await known_and_real()
             assert known is None or known >= real
-            assert known == own[0] or "enable_sort" not in args      # another setting: nothing forgotten, no extra round trip
+            if "enable_sort" in args or "/* set_config" in sql:
+                assert known == own[0]      # another setting, or none: nothing forgotten, no extra round trip
             await _undone(tx, "error", body="SET LOCAL statement_timeout = 9000")
             assert await known_and_real() == (known, real)
+
+
+@pytest.mark.parametrize("write", [False, True])
+@pytest.mark.parametrize("name", ["statement_timeout", "Statement_Timeout"])
+async def test_a_deadline_holds_a_unit_started_with_a_limit_among_its_settings(env, make, write, name) -> None:
+    """A read unit sends them with its BEGIN, a write unit one by one after it."""
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(write=write, timeout_ms=5_000, pool_wait_ms=30_000, settings={name: "20s"}) as tx:
+            assert await _limit_ms(tx) == 20_000 and tx.statement_limit_ms is None
+            with store_deadline(time.monotonic() + 7):
+                assert 0 < await _limit_ms(tx) <= 7_000
 
 
 @pytest.mark.parametrize("sql", [
