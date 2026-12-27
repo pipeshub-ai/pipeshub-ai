@@ -7,9 +7,12 @@ owning record, exactly as in-product.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
@@ -48,6 +51,8 @@ from app.config.constants.service import OAuthScopes
 from app.modules.code_graph.build_state import BuildStateStore, reported_graph_status
 from app.modules.transformers.blob_storage import BlobStorage
 from app.utils.error_class import log_failure
+from app.utils.request_deadline import code_graph_deadline_seconds
+from app.utils.store_deadline import store_deadline
 
 if TYPE_CHECKING:
     from app.containers.query import QueryAppContainer
@@ -361,6 +366,27 @@ def _response(payload: dict[str, Any], status_code: int = 200) -> JSONResponse:
     return JSONResponse(fit_to_budget(payload), status_code=status_code, headers=headers)
 
 
+# The store's own limit ends a second after the route's: the route's guard answers first, so a store-side timeout (an
+# ordinary exception some reads turn into "none") never decides the answer.
+STORE_GRACE_S = 1.0
+
+
+async def _within_deadline(request: Request, event: str, work: Awaitable[JSONResponse]) -> JSONResponse:
+    """``work``'s answer, or 503 + Retry-After once it has run ``code_graph_deadline_seconds``: a hung store never
+    raises, so without this the caller waits on the drivers' own minutes-long bounds."""
+    seconds = code_graph_deadline_seconds()
+    guard = asyncio.timeout(seconds)
+    try:
+        with store_deadline(time.monotonic() + seconds + STORE_GRACE_S) if seconds else contextlib.nullcontext():
+            async with guard:
+                return await work
+    except TimeoutError as exc:
+        if not guard.expired():
+            raise  # a step's own timeout, not the deadline
+        log_failure(request.app.container.logger(), event, exc, include_error_text=False, deadline_s=seconds)
+        return _response({"error": "graph unavailable"}, 503)
+
+
 async def _deps(request: Request) -> tuple["QueryAppContainer", "IGraphDBProvider", str, str]:
     container: QueryAppContainer = request.app.container
     graph_provider = await container.graph_provider()
@@ -436,6 +462,12 @@ def _toolset(
 
 async def _run(request: Request, body: RepoRef, record_id: str | None, call: ToolCall,
                *, semantic: bool = False) -> JSONResponse:
+    return await _within_deadline(request, "code_graph.tool_deadline_exceeded",
+                                  _run_unbounded(request, body, record_id, call, semantic=semantic))
+
+
+async def _run_unbounded(request: Request, body: RepoRef, record_id: str | None, call: ToolCall,
+                         *, semantic: bool = False) -> JSONResponse:
     container, graph_provider, org_id, user_id = await _deps(request)
     try:
         repo = await _target(request, graph_provider, org_id, user_id, body.repo, record_id)
@@ -468,6 +500,10 @@ async def _run(request: Request, body: RepoRef, record_id: str | None, call: Too
 
 @router.get("/repos")
 async def code_repos(request: Request) -> JSONResponse:
+    return await _within_deadline(request, "code_graph.repo_listing_deadline_exceeded", _code_repos(request))
+
+
+async def _code_repos(request: Request) -> JSONResponse:
     container, graph_provider, org_id, user_id = await _deps(request)
     try:
         repos = await list_code_repos(graph_provider, org_id, user_id)

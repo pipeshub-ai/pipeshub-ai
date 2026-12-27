@@ -1401,6 +1401,11 @@ tool makes on its behalf are not counted again. An address is limited only on
 requests with an invalid or expired token, so many users behind one address
 (an office, or a hosted AI client) do not share a limit.
 
+A code tool (`/api/v1/code-graph/*`) whose graph store stops answering (a hung,
+not a failed, Neo4j, ArangoDB or PostgreSQL) answers 503 with `Retry-After: 5`
+after `CODE_GRAPH_DEADLINE_SECONDS` (45 by default, `0` turns it off), set in
+the query service's environment. Keep it under the MCP server's 60 s wait.
+
 `/mcp` accepts OAuth access tokens and personal access tokens, not web session
 tokens. A client that sends the RFC 8707 `resource` parameter (this instance's
 `/mcp` URL) gets an access token whose audience is `/mcp`; `/mcp` refuses a

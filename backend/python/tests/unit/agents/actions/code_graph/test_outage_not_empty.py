@@ -96,7 +96,7 @@ def test_repos_is_a_503_with_retry_after_when_the_store_is_down(caplog) -> None:
     assert_text_free(caplog.records, SECRET)
     # An outage is logged once, by class (unavailable: WARNING), without the driver's text.
     failure_line(caplog.records, "code_graph.repo_listing_failed", "unavailable", logging.WARNING, SECRET,
-                 handler="code_repos")
+                 handler="_code_repos")
 
 
 def test_only_a_503_carries_retry_after() -> None:
