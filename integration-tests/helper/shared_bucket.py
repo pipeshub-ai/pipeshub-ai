@@ -28,6 +28,16 @@ def steady_files(bucket: str, *listings: Mapping[str, Hashable]) -> set[str]:
     }
 
 
+def files_to_count(records: Iterable[str], since_first_sync: set[str], since_this_sync: set[str]) -> set[str]:
+    """The files whose number of records a later sync must not change, from the ``records`` (external ids) before it.
+
+    ``since_first_sync`` and ``since_this_sync`` are the ``steady_files`` since a listing made before the first sync and
+    before the later one. A file another suite uploaded in between has a record only if the first sync still saw it, so
+    it counts when it has one.
+    """
+    return since_first_sync | since_this_sync.intersection(records)
+
+
 def in_run_folder(external_id: str) -> bool:
     """Whether the record is a suite's run folder, or something in one."""
     return external_id.partition("/")[2].startswith(RUN_FOLDER_PREFIX)

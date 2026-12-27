@@ -26,7 +26,7 @@ from connectors.s3.s3_storage_helper import S3StorageHelper
 from helper.clients.agents_client import AgentsClient
 from helper.graph_provider import GraphProviderProtocol
 from helper.second_user import create_second_user, delete_second_user
-from helper.shared_bucket import record_changes
+from helper.shared_bucket import files_to_count, record_changes
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 
 logger = logging.getLogger("s3-lifecycle-test")
@@ -97,6 +97,7 @@ class TestS3Lifecycle:
         kept = await graph_provider.fetch_record_external_ids(cid)
         assert sorted(kept) == sorted(synced["records"]), "disabling must keep the data"
 
+        listed = {bucket: s3_storage.object_states(bucket) for bucket in synced["listed"]}
         started = int(time.time() * 1000)
         pipeshub_client.toggle_sync(cid, enable=True)
         finished = _wait_for_sync(pipeshub_client, cid, started)
@@ -105,13 +106,14 @@ class TestS3Lifecycle:
         records = await graph_provider.fetch_record_external_ids(cid)
         unchanged = synced["files"] & _steady_since(s3_storage, synced["listed"])
         assert unchanged, "every file changed since the first sync, so there is nothing to compare the records with"
-        changes = record_changes(kept, records, unchanged)
+        changes = record_changes(kept, records, files_to_count(kept, unchanged, _steady_since(s3_storage, listed)))
         assert not changes, f"re-enable changed how many records a file or folder has (before, after): {changes}"
         after = {file: await graph_provider.get_record_by_external_id(cid, file) for file in unchanged}
         assert all(r is not None and r.version == 0 for r in after.values())
         # Resumed from the saved checkpoint: objects older than it are not re-sent. Objects modified in
         # the checkpoint's own second are, by design (LastModified has one-second precision).
-        newest = max(synced["modified"][k] for k in unchanged)
+        # The checkpoint is at least the newest file of the first sync, also when another suite has deleted that one since.
+        newest = max(synced["modified"][k] for k in synced["files"])
         older = [k for k in unchanged if synced["modified"][k] < newest]
         if not older:
             pytest.skip("every object of the bucket has the same LastModified second")

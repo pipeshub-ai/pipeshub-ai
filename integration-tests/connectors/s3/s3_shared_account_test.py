@@ -37,7 +37,7 @@ from botocore.exceptions import ClientError
 from connectors.s3.s3_storage_helper import S3StorageHelper
 from helper.graph_provider import GraphProviderProtocol
 from helper.graph_provider_utils import async_poll_until
-from helper.shared_bucket import in_run_folder, record_changes, steady_files
+from helper.shared_bucket import files_to_count, in_run_folder, record_changes, steady_files
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 
 logger = logging.getLogger("s3-shared-account-test")
@@ -179,6 +179,7 @@ class TestS3SharedAccount:
         cid, name = shared_account["connector_id"], shared_account["instance_name"]
         told = {n["_id"] for n in await _notices_of_first_sync(pipeshub_client, name)}
         before = await graph_provider.fetch_record_external_ids(cid)
+        listed = {bucket: s3_storage.object_states(bucket) for bucket in shared_account["readable"]}
         started = int(time.time() * 1000)
         pipeshub_client.resync_connector(cid, full_sync=True, connector_name="S3")
         finished = _wait_for_sync(pipeshub_client, cid, started)
@@ -186,7 +187,7 @@ class TestS3SharedAccount:
         assert finished.get("lastSyncOutcome") == "succeeded", finished
         after = await graph_provider.fetch_record_external_ids(cid)
         unchanged = _steady_since(s3_storage, shared_account["readable"])
-        changes = record_changes(before, after, unchanged)
+        changes = record_changes(before, after, files_to_count(before, unchanged, _steady_since(s3_storage, listed)))
         assert not changes, f"the resync changed how many records a file or folder has (before, after): {changes}"
         for file in sorted(unchanged):
             record = await graph_provider.get_record_by_external_id(cid, file)

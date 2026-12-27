@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from helper.run_folder import new_run_folder
-from helper.shared_bucket import in_run_folder, record_changes, steady_files
+from helper.shared_bucket import files_to_count, in_run_folder, record_changes, steady_files
 
 pytestmark = pytest.mark.unit
 
@@ -68,6 +68,22 @@ class TestRecordChanges:
 
     def test_a_record_that_appears_outside_the_run_folders_is_reported(self):
         assert record_changes(RECORDS, [*RECORDS, "b/ghost.txt"], STEADY) == {"b/ghost.txt": (0, 1)}
+
+
+class TestFilesToCount:
+    NEW = "b/it-9-1-bbbbbbbb/new.csv"      # uploaded by another suite after the first listing
+
+    def _changes(self, before: list[str], after: list[str]) -> dict[str, tuple[int, int]]:
+        return record_changes(before, after, files_to_count(before, STEADY, {*STEADY, self.NEW}))
+
+    @pytest.mark.parametrize("copies", [0, 2], ids=["lost", "duplicated"])
+    def test_a_file_the_first_sync_met_after_its_listing_is_counted(self, copies):
+        before = [*RECORDS, self.NEW]
+        assert self._changes(before, [*RECORDS, *[self.NEW] * copies]) == {self.NEW: (1, copies)}
+        assert self._changes(before, before) == {}
+
+    def test_a_file_uploaded_after_the_first_sync_may_get_its_record(self):
+        assert self._changes(RECORDS, [*RECORDS, self.NEW]) == {}
 
 
 def test_the_s3_listing_gives_each_objects_etag_and_time_across_pages():
