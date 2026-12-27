@@ -311,11 +311,11 @@ async def test_6_priority_event_passes_a_backlog_and_a_race_with_the_normal_lane
     c2 = other_connector(w)
     backlog = [f"recev-b{i}" for i in range(160)]  # more than the lane runs at once
     gate = threading.Event()
-    for rid in backlog:
-        w.put(rid, "v1", connectorId=c2)
-        w.holds[f"b-{rid}"] = gate
-        await rig.publish(NEW, w.payload(rid, f"b-{rid}", connectorId=c2))
-    try:
+    try:        # from the first event on: a run that is held keeps the consumer from stopping
+        for rid in backlog:
+            w.put(rid, "v1", connectorId=c2)
+            w.holds[f"b-{rid}"] = gate
+            await rig.publish(NEW, w.payload(rid, f"b-{rid}", connectorId=c2))
         held = await _held_runs(w, [f"b-{b}" for b in backlog])
         p = "recev-prio1"
         w.put(p, "v1")
