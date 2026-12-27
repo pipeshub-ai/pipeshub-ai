@@ -129,6 +129,45 @@ class ActionItem(BaseModel):
     params: dict[str, str] | None = None
 
 
+def access_limit_kept_item(held_by: str | None = None) -> dict[str, object]:
+    """The item of a connector that stays limited (``AccessLimit``) after a full sync that could not account for all it
+    holds (part of the source was not read, or nothing was listed), in the stored shape. Composed when the
+    connector is listed, from ``accessLimitKept``. ``held_by`` (``accessLimitHeldBy``): how many nodes of each
+    collection kept access the sync could not confirm, as JSON; the item then says so."""
+    try:
+        held = json.loads(held_by) if held_by else {}
+    except ValueError:
+        held = {}
+    if isinstance(held, dict) and held:
+        params = {
+            "groups": str(held.get(CollectionNames.GROUPS.value, 0) + held.get(CollectionNames.ROLES.value, 0)),
+            "places": str(held.get(CollectionNames.RECORD_GROUPS.value, 0)),
+            "items": str(held.get(CollectionNames.RECORDS.value, 0)),
+        }
+        return ActionItem(
+            code="access_limit_held",
+            title="Access could not be brought back",
+            message=(
+                "Access to this connector's content stays limited. Some people may not be able to open content here that "
+                "they can open in the source. The last full sync could not confirm who has access to some of it. Groups "
+                f"and roles: {params['groups']}. Folders, channels and spaces: {params['places']}. Files and other items: "
+                f"{params['items']}. Check that the connector's account can read them and their members, then run a full "
+                "sync again."
+            ),
+            params=params,
+        ).model_dump(by_alias=True)
+    return ActionItem(
+        code="access_limit_kept",
+        title="Access could not be brought back",
+        message=(
+            "Access to this connector's content stays limited. Some people may not be able to open content here that they "
+            "can open in the source. The last full sync could not confirm all content and access with the source. Run a full "
+            "sync again. If this message comes back, check that the connector's account can read everything it syncs, including "
+            "groups and roles."
+        ),
+    ).model_dump(by_alias=True, exclude={"params"})
+
+
 def replace_action_item(connector: object, code: str, item: ActionItem | None) -> None:
     """Set or clear the connector's item ``code`` for this run, keeping its other items.
 
@@ -1314,7 +1353,8 @@ class BaseConnector(ABC):
             "severity": severity,
             "title": title,
             "message": message,
-            "payload": payload,
+            # Its reader's token may be limited to some connectors, so the notice says which one it is about.
+            "payload": {"connectorId": self.connector_id, **(payload or {})},
             "redirect_link": redirect_link,
             "recipient_user_ids": recipient_user_ids,
             "recipient_roles": recipient_roles,

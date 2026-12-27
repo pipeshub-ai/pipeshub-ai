@@ -1,4 +1,5 @@
 import { afterLastInput } from './finished-replies';
+import { RAN_ACTION } from '../../agent-harness/domain/started-actions';
 import { parseTurnLabel } from '../../agent-harness/domain/turn-labels';
 import {
   couldNotDoOf,
@@ -30,7 +31,6 @@ import {
   idOf as idOfValue,
   isWithheld,
   readerView,
-  visibleRows,
   VIA_SHARE,
   WITHHELD,
   rememberAnswerClosures,
@@ -72,11 +72,14 @@ import {
   type QuestionFiles,
   type QuestionWriter,
   type SessionActor,
+  type SessionLookup,
   type SessionScope,
   type RunStateChange,
   type SessionListQuery,
 } from '../../../libs/repositories/conversation';
 import { isValidId, newObjectId } from '../../../libs/repositories/ids';
+import { callerIdentityOf } from '../../../libs/types/caller-identity';
+import { chatsShowingWords, SEARCHED_ANSWERS } from './shown-matches';
 import { IAIResponse } from '../types/conversation.interfaces';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
@@ -311,11 +314,6 @@ export const validateAndEscapeSearch = (
  * newest `limit` of those chats that `sessionFilter` also accepts, so matches
  * elsewhere can never crowd them out of the capped result.
  */
-/** A search checks this many of the caller's newest matching answers. */
-const SEARCH_ANSWERS_CHECKED = 200;
-/** The search's reader check gives up after this; what it could not check does not match. */
-const SEARCH_CHECK_TIMEOUT_MS = 1000;
-
 export const findSessionIdsMatchingContent = async (
   orgId: string,
   escapedSearch: string,
@@ -323,11 +321,14 @@ export const findSessionIdsMatchingContent = async (
     ownerId,
     parts,
     limit = 10000,
+    identity,
   }: {
     ownerId: string;
     /** The list the search narrows, its own search left out: only sessions it reaches match. */
     parts: readonly ConversationListPart[];
     limit?: number;
+    /** What the check of an answer calls out as (`Reader.identity`). */
+    identity?: unknown;
   },
 ): Promise<string[]> => {
   if (!isValidId(ownerId)) {
@@ -336,7 +337,7 @@ export const findSessionIdsMatchingContent = async (
   const found = await getConversationRepository().findContentCandidates(
     { orgId, userId: ownerId, parts },
     escapedSearch,
-    { sessions: limit, answers: SEARCH_ANSWERS_CHECKED },
+    { sessions: limit, ...SEARCHED_ANSWERS },
   );
   if (found.truncated) {
     logger.warn(
@@ -345,23 +346,14 @@ export const findSessionIdsMatchingContent = async (
     );
   }
   const sessions = new Set(found.sessionIds);
-  // An answer matches only when the reader check shows it to the searcher (it never hides one from its own asker).
-  // The newest matches are checked; past them, fewer hits, never more.
-  const unseen = found.answers.filter((a) => !sessions.has(a.sessionId));
-  if (unseen.length > 0) {
-    const verdicts = await visibleRows(
-      { userId: ownerId, orgId, member: true },
-      { userId: ownerId, orgId },
-      unseen,
-      { member: true, ownerId, timeoutMs: SEARCH_CHECK_TIMEOUT_MS },
-    );
-    for (const answer of unseen) {
-      const verdict = verdicts.get(answer._id)?.verdict;
-      if (verdict === 'visible' || verdict === 'consented') {
-        sessions.add(answer.sessionId);
-      }
-    }
-  }
+  // An answer matches only where the words stand in it as the caller's page shows it now. The newest matches are
+  // checked; past them, fewer hits, never more.
+  const shown = await chatsShowingWords(
+    { orgId, userId: ownerId, identity },
+    escapedSearch,
+    found.answers.filter((a) => !sessions.has(a.sessionId)),
+  );
+  for (const sessionId of shown) sessions.add(sessionId);
   return [...sessions].slice(0, limit);
 };
 
@@ -2267,6 +2259,7 @@ export const buildListQuery = async (
       contentMatchIds: await findSessionIdsMatchingContent(o.orgId, escaped, {
         ownerId: String(req.user?.userId ?? ''),
         parts: [part],
+        identity: callerIdentityOf(req),
       }),
     };
   }
@@ -3151,8 +3144,9 @@ export const reserveRun = (
   id: string,
   actor: SessionActor,
   settleMs?: number,
+  lookup?: Pick<SessionLookup, 'editionFilter'>,
 ): Promise<RunReservation | null> =>
-  getConversationRepository().reserveRun(scope, id, actor, settleMs);
+  getConversationRepository().reserveRun(scope, id, actor, settleMs, lookup);
 
 /**
  * Gives the thread back when a reserved run never got going, or as a safety net once one finished; only while this
@@ -3542,6 +3536,7 @@ export const replaceMessageWithError = async (
   try {
     const errorsBefore = conversation.conversationErrors?.length ?? 0;
     const onConversation = failsOnConversation(run, conversation);
+    const acted = run?.ranAction?.() === true;
     const now = Date.now();
     conversation.status = CONVERSATION_STATUS.FAILED;
     conversation.failedRunBy = askerOfTurn(run, conversation);
@@ -3558,7 +3553,18 @@ export const replaceMessageWithError = async (
         errorType,
         messageObjectId,
         stack,
-        metadata,
+        acted ? new Map([...(metadata ?? []), [RAN_ACTION, true]]) : metadata,
+        askerOfTurn(run, conversation),
+      );
+    } else if (acted) {
+      // What the action was and why the run failed stay unsaid: neither is the owner's to read.
+      addErrorToConversation(
+        conversation,
+        CHAT_ERROR_MESSAGES.interrupted,
+        undefined,
+        messageObjectId,
+        stack,
+        new Map([[RAN_ACTION, true]]),
         askerOfTurn(run, conversation),
       );
     } else if (stack !== undefined) {
@@ -3599,7 +3605,21 @@ export const replaceMessageWithError = async (
           );
         }
       }
-      return patchTurnSession(conversation, patch, run, dbSession);
+      const patched = await patchTurnSession(
+        conversation,
+        patch,
+        run,
+        dbSession,
+      );
+      // After the chat's own row, as every writer locks them. It holds whoever has the run by now: the action was made.
+      if (kept && acted) {
+        await getConversationRepository().markAnswerActed(
+          String(messageId),
+          String(conversation.orgId),
+          dbSession ?? undefined,
+        );
+      }
+      return patched;
     });
 
     if (!saved) {

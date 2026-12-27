@@ -298,7 +298,7 @@ async def test_get_user_by_email_reads_only_the_ambient_org(org_id: str | None, 
 
 
 class TestReplaceRecordEntityRelations:
-    """One org-scoped statement: the new edges are written and only that origin's other edges of the record go."""
+    """The record is locked, then one org-scoped statement: the new edges are written and only that origin's other edges of the record go."""
 
     @staticmethod
     async def _run(edges: list[dict], collections: list[str] | None = None, origin: str = "EXTRACTED") -> tuple[str, tuple]:
@@ -310,6 +310,7 @@ class TestReplaceRecordEntityRelations:
 
         async def q(fn, transaction, write=False):  # noqa: ANN202
             tx = MagicMock()
+            tx.fetch = AsyncMock(side_effect=lambda sql, *args: seen.update(lock=(sql, args), locked_first="sql" not in seen))
             tx.execute = AsyncMock(side_effect=lambda sql, *args: seen.update(sql=sql, args=args))
             await fn(tx)
             seen["write"] = write
@@ -318,6 +319,8 @@ class TestReplaceRecordEntityRelations:
         with bind(OrgContext("org-1", None, "job", "job:test", "t")):
             await provider.replace_record_entity_relations("r1", collections or ["organizations"], origin, edges)
         assert seen["write"] is True
+        lock, args = seen["lock"]
+        assert seen["locked_first"] and "org_id = $1" in lock and "FOR NO KEY UPDATE" in lock and args == ("org-1", ["r1"])
         return seen["sql"], seen["args"]
 
     @pytest.mark.asyncio
@@ -336,9 +339,11 @@ class TestReplaceRecordEntityRelations:
         provider = PostgresGraphProvider.__new__(PostgresGraphProvider)
         provider.logger = logging.getLogger("t")
         calls: list = []
+        locks: list = []
 
         async def q(fn, transaction, write=False):  # noqa: ANN202
             tx = MagicMock()
+            tx.fetch = AsyncMock(side_effect=lambda sql, *args: locks.append(args))
             tx.execute = AsyncMock(side_effect=lambda sql, *args: calls.append(args))
             await fn(tx)
 
@@ -346,7 +351,7 @@ class TestReplaceRecordEntityRelations:
         edge = {"_from": "records/r1", "_to": "users/u1", "edgeType": "OWNED_BY", "origin": "INFERRED", "createdAtTimestamp": 1}
         with bind(OrgContext("org-1", None, "job", "job:test", "t")):
             await provider.replace_records_entity_relations({"r1": [edge, {**edge, "createdAtTimestamp": 2}], "r2": []}, ["users"], "INFERRED")
-        assert len(calls) == 1
+        assert len(calls) == 1 and locks == [("org-1", ["r1", "r2"])]
         rows = json.loads(calls[0][1])
         assert [r["doc"]["createdAtTimestamp"] for r in rows] == [2] and calls[0][2] == ["r1", "r2"]
 

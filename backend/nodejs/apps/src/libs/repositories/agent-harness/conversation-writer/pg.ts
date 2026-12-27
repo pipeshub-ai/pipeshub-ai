@@ -23,15 +23,17 @@ import { NotFoundError } from '../../../errors/http.errors';
 import type { HarnessRun } from '../../../../modules/agent-harness/domain/execution';
 import type { TurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
 import type { AccountedConversation } from '../../../../modules/agent-harness/domain/session-import';
+import { addedMessages } from '../../../../modules/agent-harness/domain/steering';
 import type {
   ConversationRef,
   ConversationStatus,
   ConversationWriter,
+  RetractedTurn,
   RunTranscript,
-  RetractedQuestion,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
-import { isAnswerRow } from './answer-rows';
+import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
+import { isAnswerRow, withAsker } from './answer-rows';
 import { appendAccountedPg, lockAccounted } from '../history-source/pg';
 import { hasValidIds, sessionIs } from '../chat-session-repository/pg';
 import {
@@ -108,26 +110,28 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
     return stored._id;
   }
 
-  async hasAnswer(
+  async findAnswer(
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<boolean> {
-    if (!hasValidIds(answerId)) return false;
+  ): Promise<StoredAnswer | null> {
+    if (!hasValidIds(answerId)) return null;
     const found = await getConversationRepository().findMessage(
       ref.sessionId,
       ref.orgId,
       answerId,
       tx,
     );
-    return found != null && isAnswerRow(found.messageType);
+    return found != null && isAnswerRow(found.messageType)
+      ? withAsker(ref, found, tx)
+      : null;
   }
 
   async retractLastAnswer(
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<RetractedQuestion | null> {
+  ): Promise<RetractedTurn | null> {
     if (!hasValidIds(answerId)) return null;
     const repo = getConversationRepository();
     const tail = (
@@ -183,6 +187,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       >,
       ...(filesPutBy ? { filesPutBy } : {}),
       ...(question.command ? { command: question.command } : {}),
+      added: addedMessages(tail[answerAt].parts),
     };
   }
 

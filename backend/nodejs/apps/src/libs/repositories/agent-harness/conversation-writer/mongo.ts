@@ -32,17 +32,19 @@ import { NotFoundError } from '../../../errors/http.errors';
 import { HarnessRun } from '../../../../modules/agent-harness/domain/execution';
 import type { TurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
 import type { AccountedConversation } from '../../../../modules/agent-harness/domain/session-import';
+import { addedMessages } from '../../../../modules/agent-harness/domain/steering';
 import { harnessLedgerAfter } from '../history-source/mongo';
 import { failedOutcome } from '../../../../modules/agent-harness/projection/outcome-view';
 import {
   ConversationRef,
   ConversationStatus,
   ConversationWriter,
+  RetractedTurn,
   RunTranscript,
-  RetractedQuestion,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
-import { isAnswerRow } from './answer-rows';
+import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
+import { isAnswerRow, withAsker } from './answer-rows';
 import { hostRowFields } from '../../../../modules/agent-harness/application/host-answer-fields';
 import { pinsHistory } from '../../../../modules/agent-harness/domain/admission';
 
@@ -153,26 +155,28 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
     return messageId.toString();
   }
 
-  async hasAnswer(
+  async findAnswer(
     ref: ConversationRef,
     answerId: string,
     txHandle: Tx | ClientSession,
-  ): Promise<boolean> {
-    if (!Types.ObjectId.isValid(answerId)) return false;
+  ): Promise<StoredAnswer | null> {
+    if (!Types.ObjectId.isValid(answerId)) return null;
     const found = await getConversationRepository().findMessage(
       ref.sessionId,
       ref.orgId,
       answerId,
       asMongoTx(txHandle),
     );
-    return found != null && isAnswerRow(found.messageType);
+    return found != null && isAnswerRow(found.messageType)
+      ? withAsker(ref, found, asMongoTx(txHandle))
+      : null;
   }
 
   async retractLastAnswer(
     ref: ConversationRef,
     answerId: string,
     txHandle: Tx | ClientSession,
-  ): Promise<RetractedQuestion | null> {
+  ): Promise<RetractedTurn | null> {
     const tx = asMongoTx(txHandle);
     if (!Types.ObjectId.isValid(answerId)) return null;
     const tail = (await getMessages(
@@ -226,6 +230,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
       >,
       ...(filesPutBy ? { filesPutBy } : {}),
       ...(question.command ? { command: question.command } : {}),
+      added: addedMessages(tail[answerAt]?.parts),
     };
   }
 

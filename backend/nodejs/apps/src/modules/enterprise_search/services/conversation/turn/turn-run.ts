@@ -29,6 +29,8 @@ export interface TurnRun {
   readonly respondingAgentKey?: string;
   /** A regeneration: the id of the answer row this turn writes its new answer over (same `_id`), for those who watch it. */
   readonly replaces?: string;
+  /** A regeneration: whether it carried out an action so far, which a failure that leaves the old answer must tell of. */
+  readonly ranAction?: () => boolean;
   /** A regeneration that edits its question: the new question, saved with the new answer and shown with it meanwhile. */
   readonly editedQuestion?: string;
   /** The turn's model was given what earlier turns' tools returned (`givesEarlierResults`): every row it writes says so. */
@@ -50,6 +52,10 @@ export const stampTurnRow = (message: IMessage, run?: TurnRun): IMessage => {
   const runId = run.lease?.runId ?? run.runId ?? runIdOfRow(message);
   return {
     ...message,
+    // Only a harness run is given a memory. What an earlier answer took from one counts by `sourcesGiven`.
+    ...(message.sourcesRead && {
+      sourcesRead: { ...message.sourcesRead, memories: false },
+    }),
     ...(run.requestedBy && { requestedBy: String(run.requestedBy) }),
     ...(run.inReplyTo && { inReplyTo: String(run.inReplyTo) }),
     ...(runId !== undefined && { runId }),

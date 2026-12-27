@@ -65,6 +65,7 @@ from app.modules.agents.privacy.ledger import (
 from app.utils.env_utils import env_bool
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
+from harness_core.tools.tags import EFFECT_TAG_KEY, TAG_SINK_NONE
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -539,16 +540,64 @@ def unresolved_message(path: str) -> str:
     )
 
 
-def _target(context: "AgentContext", path: str) -> Optional[ApprovalTarget]:
-    """The tool a call is for, when the gate checks that kind of tool."""
+def _known_target(context: "AgentContext", path: str) -> Optional[ApprovalTarget]:
+    """The connected or platform tool a call is for, whether or not its approvals are turned on."""
     adapter: Optional[MCPToolAdapter] = context.tool_state.get(TOOLS_BY_PATH, {}).get(path)
     if adapter is not None:
-        return _mcp_target(adapter) if enabled("mcp") else None
+        return _mcp_target(adapter)
     platform: Optional[ApprovalTarget] = context.tool_state.get(PLATFORM_TOOLS_BY_PATH, {}).get(path)
-    if platform is not None:
-        return platform
-    target: Optional[ApprovalTarget] = context.tool_state.get(TOOLSET_TOOLS_BY_PATH, {}).get(path)
-    return target if target is not None and enabled("toolset") else None
+    return platform or context.tool_state.get(TOOLSET_TOOLS_BY_PATH, {}).get(path)
+
+
+def _target(context: "AgentContext", path: str) -> Optional[ApprovalTarget]:
+    """The tool a call is for, when the gate checks that kind of tool."""
+    target = _known_target(context, path)
+    return target if target is not None and enabled(target.source) else None
+
+
+# PipesHub's own tools whose write or code stays with the answer: the files it makes for the chat, a database query
+# (it only reads, and saves its rows as a file of the chat) and packages for the sandbox. The API keeps the same list
+# for durable runs (`STAYS_IN_CHAT_TOOLS` in the harness's `started-actions.ts`).
+_STAYS_IN_CHAT_PATHS = frozenset({
+    "/tools/artifacts/save_artifact",
+    "/tools/artifacts/update_artifact",
+    "/tools/artifacts/promote_artifact",
+    "/tools/image_generator/generate_image",
+    "/dynamic/sql/execute_sql_query",
+    "/toolsets/coding_sandbox/install_packages",
+})
+
+
+def acts_outside_chat(context: "AgentContext", ctx: "ToolCallContext") -> bool:
+    """Whether this call changes something outside the chat, so that answering again could change it twice.
+
+    A connected tool by what the call does to data; one that doesn't say counts as a change, as its rule does. One of
+    PipesHub's own by its declared effect: a write, or code that isn't kept off the network."""
+    target = _known_target(context, ctx.tool_path)
+    if target is not None:
+        check = _CALL_CHECKS.get(ctx.tool_path)
+        if check is not None and check[1] is sql_keeps_its_kind and sql_keeps_its_kind(ctx.tool_input.get(check[0], "")):
+            return False
+        return call_kind(target, ctx.tool_path, ctx.tool_input) != "read"
+    if ctx.tool_path in _STAYS_IN_CHAT_PATHS:
+        return False
+    effects = {tag.value for tag in ctx.tags if tag.key == EFFECT_TAG_KEY}
+    return "write" in effects or ("execute" in effects and TAG_SINK_NONE not in ctx.tags)
+
+
+async def _tell_allowed(context: "AgentContext", ctx: "ToolCallContext") -> None:
+    """Says that a call which acts outside the chat is about to run, so its reply isn't generated again: nobody may
+    have been asked about it. A durable run journals this itself, and the call on an answered card (which has no
+    scope) is told as approved when it starts."""
+    if (
+        ctx.decision == PreDecision.ALLOW
+        and ctx.scope is not None
+        and not context.tool_state.get(KERNEL_ASKS)
+        and not ctx.metadata.get(RESTRICTED_CALL)
+        and acts_outside_chat(context, ctx)
+    ):
+        call = ctx.scope.call
+        await _emit(ctx.scope.turn.run, EventType.TOOL_CALL_ALLOWED, {"tool": call.name, "tool_call_id": call.id})
 
 
 @dataclass(frozen=True)
@@ -612,6 +661,14 @@ class _InstanceRules:
     unavailable: bool = False
 
 
+async def _is_own(context: "AgentContext", instance_id: str) -> bool:
+    """Whether the instance is this person's own. ``personal`` alone doesn't prove it: it is also set when the owner
+    couldn't be read, and an organization's instance may still have rules stored that no longer apply."""
+    from app.agents.toolset_store import get_personal_instance
+
+    return await get_personal_instance(context.config_service, context.org_id, context.user_id, instance_id) is not None
+
+
 async def _rules_for(context: "AgentContext", source: Source, instance_id: str, *, personal: bool = False) -> _InstanceRules:
     """Read once per request and instance; an answer to a card updates it in place."""
     cache: dict[tuple[str, str], _InstanceRules] = context.tool_state.setdefault(_RULES_CACHE, {})
@@ -623,7 +680,7 @@ async def _rules_for(context: "AgentContext", source: Source, instance_id: str, 
                 rules = ToolRules()
             elif source == "mcp":
                 rules = await load_own_rules(context.config_service, user_id=context.user_id, instance_id=instance_id)
-            elif instance_id and (personal or organization_toolset_tool_rules()):
+            elif instance_id and (organization_toolset_tool_rules() or personal and await _is_own(context, instance_id)):
                 # A personal instance's rules are its owner's, in every edition.
                 rules = await load_instance_rules(context.config_service, instance_id=instance_id)
             else:
@@ -711,6 +768,10 @@ def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
     a call one of them denies never leaves a card waiting, whatever order they were added in."""
 
     async def _gate(ctx: "ToolCallContext", next_fn: Any) -> None:  # noqa: ANN401
+        await _decide_call(ctx, next_fn)
+        await _tell_allowed(context, ctx)
+
+    async def _decide_call(ctx: "ToolCallContext", next_fn: Any) -> None:  # noqa: ANN401
         target = _target(context, ctx.tool_path)
         if target is None:
             if unresolved_mcp_call(context, ctx.tool_path):
@@ -1086,6 +1147,9 @@ async def _settle(context: "AgentContext", run: "RunScope", answer: ToolApproval
             )
             if remember:
                 remembered = await _remember(context, pending, "block")
+                if remembered == "failed":
+                    outcome.result += (" Also tell them that their choice not to be asked again couldn't be saved, so the "
+                                       "tool isn't blocked in other chats.")
         elif not carried:
             outcome = Outcome(
                 answer="allowed", status="blocked", reason="access_lost",
@@ -1155,6 +1219,21 @@ async def _saved(save: Any, rule: Rule) -> str:  # noqa: ANN401
     return "saved"
 
 
+async def _save_rule(context: "AgentContext", rules: ToolRules, path: str, tool_name: str, rule: Rule) -> str:
+    """Changes one rule in the record as it is stored now, not as this request read it: a rule the person set
+    meanwhile stays, and a Block stands over an Allow."""
+    def change(current: Any) -> dict[str, Any]:  # noqa: ANN401
+        latest = _model(ToolRules, current)
+        if rule == "block" or latest.tools.get(tool_name) != "block":
+            latest.tools[tool_name] = rule
+        rules.tools = latest.tools
+        return latest.model_dump(by_alias=True)
+
+    rules.tools[tool_name] = rule
+    saved = await _saved(context.config_service.update_config(path, change, keep_in_cache=False), rule)
+    return "block_kept" if rules.tools[tool_name] != rule else saved
+
+
 async def _remember(context: "AgentContext", pending: PendingCall, rule: Rule) -> str:
     """ "Don't ask again for this tool": the answer becomes the person's rule for it. A Deny set
     since the card was shown stands over an Allow. An org toolset's rules are the admin's: an answer
@@ -1169,10 +1248,8 @@ async def _remember(context: "AgentContext", pending: PendingCall, rule: Rule) -
         return "failed"
     if rule == "allow" and rules.rules.tools.get(pending.tool_name) == "block":
         return "block_kept"
-    rules.rules.tools[pending.tool_name] = rule
-    return await _saved(
-        save_own_rules(context.config_service, rules.rules, user_id=context.user_id, instance_id=pending.instance_id), rule,
-    )
+    path = get_mcp_user_tool_rules_path(context.user_id, pending.instance_id)
+    return await _save_rule(context, rules.rules, path, pending.tool_name, rule)
 
 
 async def _remember_for_personal_toolset(context: "AgentContext", pending: PendingCall, rule: Rule) -> str:
@@ -1194,8 +1271,7 @@ async def _remember_for_personal_toolset(context: "AgentContext", pending: Pendi
         return "failed"
     if rule == "allow" and rules.rules.tools.get(pending.tool_name) == "block":
         return "block_kept"
-    rules.rules.tools[pending.tool_name] = rule
-    return await _saved(save_instance_rules(context.config_service, rules.rules, instance_id=pending.instance_id), rule)
+    return await _save_rule(context, rules.rules, get_toolset_tool_rules_path(pending.instance_id), pending.tool_name, rule)
 
 
 def _target_for(context: "AgentContext", pending: PendingCall, run: Any = None) -> Optional[ApprovalTarget]:  # noqa: ANN401

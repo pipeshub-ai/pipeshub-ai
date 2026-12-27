@@ -1089,7 +1089,7 @@ components:
     LicenseStatus:
       type: object
       additionalProperties: false
-      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit]
+      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit, installId]
       properties:
         status:
           type: string
@@ -1110,6 +1110,10 @@ components:
             allowed: { type: boolean }
             until: { type: string, format: date-time, nullable: true }
             status: { type: string }
+        installId:
+          type: string
+          nullable: true
+          description: The ID of this installation, which a purchased key names. Null until it has registered with the billing service.
         ignored:
           type: integer
           description: Installed files that do not count here (signature, trusted key, installation or web address).
@@ -3650,6 +3654,9 @@ components:
           description: >-
             UX3. Regenerate the conversation's last answer: in the admission's transaction that answer and
             its question leave the conversation, and the question as stored (not `query`) is asked again.
+            The messages added while the answer was written wait on the new run, in their order.
+            Someone the conversation is shared with regenerates only an answer they asked for; any other is 404.
+            400 when the answer has messages another person added, or a run of this version can't be given them.
             Only on an existing session; 409 HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST when `messageId` is not
             the last answer, 409 HTTP_AGENT_HARNESS_RUN_ACTIVE while a run is active.
           properties:
@@ -15529,6 +15536,10 @@ components:
         when omitted the model selection and execution context from the
         original message are reused.
 
+        Messages added while the answer was written are asked again with the
+        question by a durable run. Any other run, and an edit, asks one question
+        only: there such an answer is refused and the chat stays as it was.
+
         Supported fields:
         - `attachments` — optional files of the edited question, replacing the
           stored ones (an empty list removes them all); omitted keeps them.
@@ -15582,9 +15593,11 @@ components:
           maxLength: 100000
           description: |
             The edited question to answer in place of the stored one. Only the
-            last question of a conversation can be edited, and not one that ran
-            an approved action or is itself a tool-approval or question-card
-            answer. A turn that went through an answered question card can be
+            last question of a conversation can be edited, and not one whose
+            answer ran an action or that is itself a tool-approval or question-card
+            answer. An answer saved before actions were marked on it may not say
+            that it ran one, so its question may still be edited: do not rely on
+            this refusal alone to keep an action from running again. A turn that went through an answered question card can be
             edited: the question is rewritten and the whole turn, including its
             card and the card's answers, is replaced by the new answer. A card
             turn that spans more than 50 saved rows cannot be edited; the
@@ -24317,6 +24330,9 @@ components:
           description: >-
             What the connector's admin has to do, shown as an action-needed badge on the instance card. Written by
             the connector at the end of each sync and when its auth settings are saved; empty when nothing is needed.
+            Also holds access_limit_kept while accessLimit is set and the last full sync could not lift it, or
+            access_limit_held when it could not because it kept access it could not confirm; its params then count the
+            groups, places and items.
           items:
             type: object
             required: [code, severity, title, message]
@@ -36516,6 +36532,10 @@ paths:
         chat, and without `title` where that is the chat's own title. The routes that mark
         one read or unread, or archive or unarchive it, answer with it in the same form.
 
+        A token with a knowledge limit gets, of the notifications about a connector or collection and those of
+        indexing, only the ones about a connector or collection that its limit names as a whole. The other
+        notification routes treat the rest as not found for it.
+
         A token limited to certain knowledge gets no notifications of agent runs, workflows and files made in chats or
         runs (types starting with `AGENT_` or `ARTIFACT_`), they aren't in its counts, and the other notification routes
         treat them as not found for it.
@@ -36626,7 +36646,8 @@ paths:
         Returns per-status notification counts for the authenticated user within the
         30-day retention window. Counts are always global — independent of the `status`
         filter used on the list endpoint. The query string is not read. For an OAuth token or personal
-        access token without `conversation:read`, chat notifications are not counted.
+        access token without `conversation:read`, chat notifications are not counted. For a token with a
+        knowledge limit, neither are notifications about a source outside it.
       operationId: getNotificationStats
       security:
         - bearerAuth: []
@@ -36687,6 +36708,7 @@ paths:
         Marks every unread notification assigned to the authenticated user within the
         30-day retention window as read. The query string and the request body are not read,
         so the update cannot be narrowed to some notifications.
+        For a token with a knowledge limit, notifications about a source outside it are left unread.
       operationId: markAllInAppNotificationsRead
       security:
         - bearerAuth: []
@@ -36789,7 +36811,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived
+          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -36860,7 +36882,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived
+          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -36933,7 +36955,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or already archived
+          description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or already archived, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -37006,7 +37028,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No archived notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or not archived
+          description: No archived notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or not archived, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -37079,7 +37101,7 @@ paths:
         '403':
           $ref: '#/components/responses/InsufficientScope'
         '404':
-          description: No notification with this id is visible to the caller — unknown id, another user's, already deleted, or older than 30 days
+          description: No notification with this id is visible to the caller — unknown id, another user's, already deleted, or older than 30 days, or about a source outside the token's knowledge limit
           content:
             application/json:
               schema:
@@ -46996,8 +47018,16 @@ paths:
                     properties:
                       limited:
                         type: integer
+                        description: |
+                          Limited because no key allows permission sync. For a member, also those that stay limited with a
+                          key and are not counted in `restoring`.
                       restoring:
                         type: integer
+                        description: |
+                          Still limited, but a key now allows permission sync, so the next full sync may lift the limit. It
+                          does not when it cannot read all content and access from the source. The connector is then no longer
+                          counted here, once that sync has recorded it. One that is turned off, signed out or whose last
+                          syncs all failed is not counted either.
                       items:
                         type: array
                         nullable: true
@@ -47647,7 +47677,8 @@ paths:
         A lower count is refused below the number of people already holding a seat. More seats: Stripe charges the pro-rata difference
         on the card on file now, and the new key is installed. Fewer: they start at the next renewal, with no credit
         (`renewalSeats`), and the seats already paid for keep working until then; sending the current count takes a
-        waiting decrease back.
+        waiting decrease back. To add seats, send the count paid for now as `paidSeats`, so nobody is charged on an
+        out-of-date number.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: changeLicenseSeats
@@ -47666,6 +47697,10 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 1000
+                paidSeats:
+                  type: integer
+                  description: The `seats` of `GET /license/subscription` the admin was shown. Needed to add seats.
+                  minimum: 1
       responses:
         '200':
           description: "More seats: paid for, and the new key is installed. Fewer: `subscription.renewalSeats` holds the count that starts at the next renewal; the seats and the key stay as they are until then."
@@ -47698,7 +47733,7 @@ paths:
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
         '409':
-          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute), `subscription_cancelled` (fewer seats on a subscription that ends with its period: there is no renewal for them to start at) or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
+          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute), `subscription_cancelled` (fewer seats on a subscription that ends with its period: there is no renewal for them to start at), `paid_seats_changed` (more seats, and `paidSeats` is missing or not the count paid for now: read the subscription again), or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
           content:
             application/json:
               schema:
@@ -62650,7 +62685,7 @@ paths:
                     type: string
                     format: objectId
         '400':
-          description: Invalid body, or the conversation is an agent chat.
+          description: Invalid body, the conversation is an agent chat, or an answer to the question already ran an action.
           content:
             application/json:
               schema:
@@ -62742,8 +62777,9 @@ paths:
         repeat). A branch id replaces the conversation's messages from the compared
         question onward with the branch's turn (question, answer, tool calls, citations,
         model, parts), sets the conversation's status and model from the branch, and
-        deletes the branches; the client then refetches the conversation. A conversation
-        that is only waiting on a question card may be chosen over. Requires the
+        deletes the branches; the client then refetches the conversation. A branch of an
+        earlier question stays while it is still being answered, or when its answer ran an
+        action. A conversation that is only waiting on a question card may be chosen over. Requires the
         `ENABLE_CHAT_COMPARE` feature flag; owner only.
       operationId: chooseCompare
       security:
@@ -62781,7 +62817,7 @@ paths:
                     type: boolean
                     description: True when the conversation has no branch left, i.e. the choice was already made.
         '400':
-          description: Invalid body, or the conversation is an agent chat.
+          description: Invalid body, the conversation is an agent chat, or the answer that would be removed ran an action and the kept one did not.
           content:
             application/json:
               schema:
@@ -63084,6 +63120,14 @@ paths:
             created then.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The caller's access to an answer the copy would take could not be checked;
+            nothing was copied, and trying again in a moment may succeed
           content:
             application/json:
               schema:
@@ -63397,7 +63441,12 @@ paths:
         '413':
           description: "`HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`: the workspace is too large to copy"
         '503':
-          description: The agent harness, the artifact copies or the workspace copy are not available
+          description: |
+            The agent harness, the artifact copies or the workspace copy are not available, or
+            the caller's access to another participant's answer, or to a citation or file the
+            copy would take, could not be checked. No conversation is created, and trying again
+            in a moment may succeed. Every check is made before anything is copied; when a later
+            step fails, files may have been copied already
 
   /conversations/{conversationId}/unshare:
     post:
@@ -69673,6 +69722,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The caller's access to an answer the copy would take could not be checked;
+            nothing was copied, and trying again in a moment may succeed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /agents/{agentKey}/conversations/{conversationId}/cancel:
     post:
       tags:
@@ -70931,7 +70988,12 @@ paths:
         '413':
           description: "`HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`: the workspace is too large to copy"
         '503':
-          description: The agent harness, the artifact copies or the workspace copy are not available
+          description: |
+            The agent harness, the artifact copies or the workspace copy are not available, or
+            the caller's access to another participant's answer, or to a citation or file the
+            copy would take, could not be checked. No conversation is created, and trying again
+            in a moment may succeed. Every check is made before anything is copied; when a later
+            step fails, files may have been copied already
 
   /agents/{agentKey}/conversations/{conversationId}:
     delete:
@@ -73568,8 +73630,10 @@ paths:
       description: |
         A team connector in per-user mode shows each user only what the source returns to that
         user's own account. This returns whether the caller has connected their account, without
-        the credential. Any member of the connector's organization may call it. A connector that
-        does not exist, belongs to another organization, or is not in per-user mode gets `404`.
+        the credential. A member of the connector's organization may call it, unless the
+        connector's access limit keeps them out; an organization admin may call it whatever the
+        limit. A connector that does not exist, belongs to another organization, is not in per-user
+        mode, or is limited to others (for a caller who is not an admin) gets the same `404`.
       operationId: getMyConnectorConnection
       security:
         - bearerAuth: []
@@ -73585,7 +73649,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -73638,7 +73702,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -73668,7 +73732,8 @@ paths:
       summary: Disconnect your own account from a per-user connector
       description: |
         Deletes the caller's credential and removes their access to the connector's content at
-        once. Content no other connected user can open is deleted at the next sync.
+        once. Content no other connected user can open is deleted at the next sync. A caller who has
+        connected may disconnect even when the connector's access limit now keeps them out.
       operationId: disconnectMyConnectorAccount
       security:
         - bearerAuth: []
@@ -73684,7 +73749,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -73738,7 +73803,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -74043,7 +74108,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -97430,8 +97495,8 @@ paths:
             Comma-separated connector ids (at most 200). The response then holds exactly these
             connectors, active or not and whatever their strategy, in one page with
             `hasMore: false`. A connector that does not exist comes back as
-            `missing: true`, and one whose settings could not be read as
-            `unreadable: true`.
+            `missing: true`, and one whose settings could not be read, or whose
+            organization is not certain, as `unreadable: true`.
           schema:
             type: string
           example: "8f792208-6d61-4e16-9eda-5b1b62f28e8a,1c0b3a52-2f7e-4f3e-9d65-4c1e8f0b7a11"
@@ -97475,7 +97540,7 @@ paths:
                           description: Only with connectorIds. No connector has this id.
                         unreadable:
                           type: boolean
-                          description: Only with connectorIds. Its settings could not be read; sync is null.
+                          description: Only with connectorIds. Its settings could not be read, or its organization is not certain, so its schedule is to be kept as it is; sync is null or absent.
                         deleting:
                           type: boolean
                           description: Only with connectorIds. The connector is being deleted.
@@ -101702,8 +101767,10 @@ paths:
         newest first: finished and unfinished runs they did not watch end, workflow runs, shares, mentions,
         connector news. Asks are on the first page only; `cursor` continues the notices. A source that could not
         answer is named in `partial` and nothing of it is guessed. The person is the token's; nothing in the
-        request can name another. A token limited to certain knowledge gets no approvals, questions or notices of
-        agent runs and workflows, in the list or in the counts.
+        request can name another. A token with a knowledge limit gets no approvals, questions or notices of agent
+        runs and workflows. Of the notices about a connector or collection and those of indexing it gets only the
+        ones about a connector or collection that its limit names as a whole. The counts leave the rest out, and the
+        routes that change or delete notices leave them alone.
       security:
         - bearerAuth: []
         - oauth2: [conversation:read]
@@ -101741,8 +101808,11 @@ paths:
       operationId: getInboxCount
       description: |
         G2: unread notices, asks waiting on the caller, and the badge (asks always; notices unless the caller paused
-        them). The same body is pushed as the `inboxCount` event on the notification socket whenever it changes.
-        For a token limited to certain knowledge, approvals, questions and notices of agent runs and workflows, and working jobs, are not counted.
+        them). The person's counts are pushed as the `inboxCount` event on the notification socket whenever they change.
+        For a token with a knowledge limit, approvals, questions, notices of agent runs and workflows, and working jobs
+        are not counted, and of the other notices only those its Inbox shows. The event always carries the counts of the
+        person without that limit: such a client reads its counts here, not from the event. An event with
+        `recount: true` is not complete: fetch the counts here with the session's own credential.
       security:
         - bearerAuth: []
         - oauth2: [conversation:read]
@@ -101766,7 +101836,9 @@ paths:
         `ids` (item ids `n:...`, at most 100), `all` (read: every unread; archive: every read; unarchive and restore:
         every archived) or `conversationId` (read only: that conversation's finished-run notices, when the caller
         opens it). Asks are not notices: they leave the Inbox when decided. An id of anyone else's matches nothing.
-        Answers the item ids changed (for an Undo) and the counts after.
+        Answers the item ids changed (for an Undo) and the counts after, as `GET /agent-harness/inbox/count` gives them
+        to this token. When anything changed, the person's open sessions are sent the `inboxCount` event with the
+        person's counts (with `recount: true` they are not complete: fetch them again).
       security:
         - bearerAuth: []
         - oauth2: [conversation:write]
@@ -101813,7 +101885,9 @@ paths:
       description: |
         UIP3-FU-2: deletes archived notices only, named by `ids` (item ids `n:...`, at most 100) or `all` (every
         archived notice, up to 500 a call). A notice that is not archived, or not the caller's, is left alone. Answers
-        the item ids deleted and the counts after (pushed to the caller's open sessions when anything went).
+        the item ids deleted and the counts after, as `GET /agent-harness/inbox/count` gives them to this token. When
+        anything went, the person's open sessions are sent the `inboxCount` event with the person's counts
+        (with `recount: true` they are not complete: fetch them again).
       security:
         - bearerAuth: []
         - oauth2: [conversation:write]

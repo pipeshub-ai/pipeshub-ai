@@ -153,6 +153,8 @@ import type {
   TurnSessionPatch,
   ConversationListQuery,
   ContentCandidates,
+  ContentSearchLimits,
+  SessionPlaces,
   ListScope,
   OwnedForHandover,
 } from './types';
@@ -1336,7 +1338,7 @@ export class MongoConversationRepository implements ConversationRepository {
   findContentCandidates(
     q: Parameters<ConversationRepository['findContentCandidates']>[0],
     escapedSearch: string,
-    limits: { sessions: number; answers: number },
+    limits: ContentSearchLimits,
   ): Promise<ContentCandidates> {
     return lists.findContentCandidates(q, escapedSearch, limits);
   }
@@ -1569,14 +1571,14 @@ export class MongoConversationRepository implements ConversationRepository {
   async listBranches(
     orgId: string,
     parentId: string,
-    userId: string,
+    userId: string | undefined,
     tx?: Tx,
   ): Promise<ChatSessionDto[]> {
     const rows = await ChatSession.find(
       {
         compareOf: oid(parentId),
         orgId: oid(orgId),
-        userId: oid(userId),
+        ...(userId !== undefined && { userId: oid(userId) }),
         isDeleted: false,
       },
       null,
@@ -2496,12 +2498,14 @@ export class MongoConversationRepository implements ConversationRepository {
     id: string,
     actor: SessionActor,
     settleMs: number = ACTIVE_RUN_SETTLE_MS,
+    lookup: Pick<SessionLookup, 'editionFilter'> = {},
   ): Promise<RunReservation | null> {
     const filter = {
+      // First, so that nothing in it takes the place of a condition below.
+      ...(lookup.editionFilter ?? scopeFilter(scope)),
       _id: id,
       orgId: orgOfCall(actor.orgId),
       isDeleted: false,
-      ...scopeFilter(scope),
       ...ownerOrWriter(scope, actor.userId),
     };
     const deadline = Date.now() + settleMs;
@@ -2890,6 +2894,14 @@ export class MongoConversationRepository implements ConversationRepository {
     return updated && named(updated, orgId, tx);
   }
 
+  async markAnswerActed(
+    messageId: string,
+    orgId: string,
+    tx?: Tx,
+  ): Promise<void> {
+    await rows.putActed(messageId, orgId, tx);
+  }
+
   async listMessageLabels(
     orgId: string,
     messageIds: string[],
@@ -3234,14 +3246,20 @@ export class MongoConversationRepository implements ConversationRepository {
 
   async listMessagesOfSessions(
     sessionIds: string[],
-    q: { orgId: string; withCitations?: boolean },
+    q: { orgId: string; withCitations?: boolean; places?: SessionPlaces[] },
   ): Promise<Map<string, MessageRow[]>> {
     const out = new Map<string, MessageRow[]>();
-    if (sessionIds.length === 0) return out;
+    if (sessionIds.length === 0 || q.places?.length === 0) return out;
     let query = ChatSessionMessage.find({
       sessionId: { $in: sessionIds },
       orgId: q.orgId,
       ...NOT_REMOVED,
+      ...(q.places && {
+        $or: q.places.map(({ sessionId, fromSeq, toSeq }) => ({
+          sessionId,
+          seq: { $gte: fromSeq, $lte: toSeq },
+        })),
+      }),
     }).sort({ seq: 1 });
     if (q.withCitations) {
       query = query.populate({

@@ -300,22 +300,31 @@ export interface ConversationListQuery extends ConversationListPart {
   editionSelect?: string;
 }
 
+/** How much a content search reads: sessions, answers in all, and the newest answers of one session. */
+export interface ContentSearchLimits {
+  sessions: number;
+  answers: number;
+  answersPerSession: number;
+}
+
+/** An answer whose stored text matches a search, by its place: its text is read for the reader check. */
+export interface MatchingAnswer {
+  _id: string;
+  sessionId: string;
+  seq: number;
+}
+
 /** Sessions of a list whose owner's own words match a search, and the answers the reader check decides on. */
 export interface ContentCandidates {
   /** Sessions where a question or note of the caller's matched, at most the limit. */
   sessionIds: string[];
   /** More sessions matched than the limit: older matches may be missing. */
   truncated: boolean;
-  /** The caller's newest matching answers (and failed answers) outside those sessions, for the reader check. */
-  answers: Array<{
-    _id: string;
-    sessionId: string;
-    messageType: string;
-    requestedBy?: string;
-    labelVer?: string;
-    content: string;
-    parts?: unknown[];
-  }>;
+  /**
+   * The caller's newest matching answers (and failed answers) outside those sessions, newest first and of each session
+   * its newest few (`answersPerSession`), for the reader check.
+   */
+  answers: MatchingAnswer[];
 }
 
 /** An access policy's own change to a session (an edition's archive for one member), in the document store's terms. */
@@ -410,7 +419,12 @@ export interface MessageLabelRow {
   labelVer?: string;
   provenance?: unknown;
   labelHistory?: unknown[];
+  /** What its run read (`IMessage.sourcesRead`). */
   sourcesRead?: unknown;
+  /** What the earlier answers its run was given used (`IMessage.sourcesGiven`). */
+  sourcesGiven?: unknown;
+  /** A copy of another chat's row (`IMessage.copied`). */
+  copied?: boolean;
   requestedBy?: string;
   authorUserId?: string;
   /** Who sent a collaborator's turn the harness wrote. */
@@ -733,6 +747,13 @@ export interface VisibleSummaryRow {
   agentKey?: string;
   projectId?: string;
   isArchived?: boolean;
+}
+
+/** The messages of a session from one place (`seq`) to another, both included. */
+export interface SessionPlaces {
+  sessionId: string;
+  fromSeq: number;
+  toSeq: number;
 }
 
 export interface ContentMatches {
@@ -1241,7 +1262,7 @@ export interface ConversationRepository {
       parts: readonly ConversationListPart[];
     },
     escapedSearch: string,
-    limits: { sessions: number; answers: number },
+    limits: ContentSearchLimits,
   ): Promise<ContentCandidates>;
   /** The projection the conversation page needs, for what the user can see. */
   findVisibleSummary(q: SessionListQuery): Promise<SessionSummary | null>;
@@ -1344,11 +1365,11 @@ export interface ConversationRepository {
     projectIds: string[],
     scope?: ListScope,
   ): Promise<Map<string, number>>;
-  /** Compare models: the hidden branches of a chat that its owner started, oldest first. */
+  /** Compare models: the hidden branches of a chat that `userId` started, or anyone when not given, oldest first. */
   listBranches(
     orgId: string,
     parentId: string,
-    userId: string,
+    userId: string | undefined,
     tx?: Tx,
   ): Promise<ChatSessionDto[]>;
   /** Compare models: every branch the user started, in any chat, last touched before `beforeMs`. */
@@ -1541,11 +1562,13 @@ export interface ConversationRepository {
   ): Promise<ChatSessionDto | null>;
 
   // ---- run lease (never inside a turn transaction)
+  /** `lookup`: the condition the chat was read with, applied in place of the kind as there. Only the owner's chat still. */
   reserveRun(
     scope: SessionScope,
     id: string,
     actor: SessionActor,
     settleMs?: number,
+    lookup?: Pick<SessionLookup, 'editionFilter'>,
   ): Promise<RunReservation | null>;
   releaseRun(r: RunReservation): Promise<void>;
   touchRun(id: string, runId?: string): Promise<void>;
@@ -1666,6 +1689,12 @@ export interface ConversationRepository {
     tx?: Tx,
   ): Promise<MessageDto | null>;
   /**
+   * Records on an answer that stays that a failed try to generate it again carried out an action
+   * (`metadata.ranAction`): for as long as the answer is there, unlike the chat's list of failures, which keeps only
+   * the newest. Not stamped: neither its text nor who can read it changes.
+   */
+  markAnswerActed(messageId: string, orgId: string, tx?: Tx): Promise<void>;
+  /**
    * Messages of the org by id, in any of its chats and removed ones included, with their labels: for the
    * reader check only. Ids that are not messages of the org are left out.
    */
@@ -1753,10 +1782,13 @@ export interface ConversationRepository {
     },
     tx?: Tx,
   ): Promise<MessageRow[]>;
-  /** One page of sessions' messages in a single read, grouped by session, oldest first. */
+  /**
+   * One page of sessions' messages in a single read, grouped by session, oldest first; with `places`, only the messages
+   * at them.
+   */
   listMessagesOfSessions(
     sessionIds: string[],
-    q: { orgId: string; withCitations?: boolean },
+    q: { orgId: string; withCitations?: boolean; places?: SessionPlaces[] },
   ): Promise<Map<string, MessageRow[]>>;
   /**
    * The text of the owner's own live messages up to `lastSeq` that carry an artifact marker (`::artifact[`), for a

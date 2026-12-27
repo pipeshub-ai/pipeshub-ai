@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { InMemoryJournalTail } from '../../../../src/modules/agent-harness/adapters/in-memory-journal-tail';
@@ -14,8 +16,11 @@ import { FrameSink, RunStreamService } from '../../../../src/modules/agent-harne
 import { parseStreamId } from '../../../../src/modules/agent-harness/projection/stream-id';
 import {
   GoldenJournal,
+  JOURNALS_DIR,
   liveSteps,
   normalizeFrames,
+  withoutActionMarks,
+  withoutPartsLeftOut,
   parseSse,
   project,
   readJournal,
@@ -25,6 +30,7 @@ import { testCipher } from '../support/data-protection';
 import { InMemoryRecordReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-record-access';
 import { RunConversationView } from '../../../../src/modules/agent-harness/ports/conversation-reader';
 import { redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils';
+import { configureHeldSources } from '../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { FAILED_FOR_OTHERS } from '../../../../src/modules/agent-harness/projection/audiences';
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command';
@@ -214,9 +220,23 @@ const settle = async (): Promise<void> => {
 
 /** The legacy golden's frames; a durable stream is held to them with its snapshots as the legacy relay sends them. */
 const legacyFrames = (scenario: string): AguiFrame[] => {
-  const fs = require('fs') as typeof import('fs');
-  const path = require('path') as typeof import('path');
   return parseSse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'contracts', 'golden', `${scenario}.sse`), 'utf8')).map((f) => f.frame);
+};
+
+/** The parts the scenario's run stored (`durable-frames.test.ts` and the Python fold are held to the same file). */
+const storedParts = (scenario: string): unknown[] => {
+  const file = path.join(JOURNALS_DIR, `${scenario}.parts.json`);
+  return (JSON.parse(fs.readFileSync(file, 'utf8')) as { parts: unknown[] }).parts;
+};
+
+/**
+ * A durable stream's frames as the legacy relay sends them: it may leave the steps out of the closing state
+ * (`checked-relay.ts`), so the durable one's are checked here, before they are taken off.
+ */
+const asLegacySends = (frames: AguiFrame[], scenario: string): AguiFrame[] => {
+  const closing = frames.find((f) => (f['snapshot'] as { final?: boolean } | undefined)?.final === true);
+  expect((closing?.['snapshot'] as { parts?: unknown[] } | undefined)?.parts, 'the closing state has the steps the run stored').to.deep.equal(storedParts(scenario));
+  return normalizeFrames(withoutPartsLeftOut(withoutActionMarks(frames), legacyFrames(scenario)));
 };
 
 const text = (frames: AguiFrame[], type = 'TEXT_MESSAGE_CONTENT'): string =>
@@ -230,7 +250,7 @@ describe('agent-harness projection: RunStreamService', () => {
     await world.runWorker();
     await handle.done;
     expect(sink.ended).to.equal(true);
-    expect(normalizeFrames(sink.frames())).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+    expect(asLegacySends(sink.frames(), 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
     expect(parseSse(sink.body).filter((f) => f.id?.startsWith('d:')).length, 'tokens streamed live').to.be.greaterThan(1);
     expect(world.logged('projection.subscribe')[0]?.[2]).to.include({ runId: world.run.runId, resume: 'fresh', livebus: 'redis' });
     expect(world.logged('projection.unsubscribe')[0]?.[2]).to.include({ reason: 'terminal' });
@@ -339,7 +359,7 @@ describe('agent-harness projection: RunStreamService', () => {
     await resumed.done;
     const all = [...received.map((f) => f.frame), ...second.frames()];
     expect(text(all)).to.equal('You get 25 days of paid leave a year.');
-    expect(normalizeFrames(all)).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+    expect(asLegacySends(all, 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
     expect(world.logged('projection.subscribe')[1]?.[2]).to.include({ resume: 'delta' });
   });
 
@@ -390,7 +410,7 @@ describe('agent-harness projection: RunStreamService', () => {
       expect(world.eventsRead, 'every event read once').to.equal(runEvents - readBefore);
       expect(world.eventsReread, 'and the last one held again, a read').to.be.at.most(world.storeReads);
       const all = [...received.map((f) => f.frame), ...second.frames()];
-      expect(normalizeFrames(all)).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+      expect(asLegacySends(all, 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
 
       world.eventsRead = 0;
       const again = new Sink();
@@ -450,7 +470,7 @@ describe('agent-harness projection: RunStreamService', () => {
 
       expect(world.eventsRead).to.equal(world.journal.events.filter((e) => e.runId === world.run.runId).length);
       for (const sink of sinks) {
-        expect(normalizeFrames(sink.frames())).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+        expect(asLegacySends(sink.frames(), 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
       }
     });
   });
@@ -489,7 +509,7 @@ describe('agent-harness projection: RunStreamService', () => {
       const end = world.store(Number.MAX_SAFE_INTEGER);
       await reader.read('org-1', world.run.runId, 0, end);
       await handle.done;
-      expect(normalizeFrames(sink.frames())).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+      expect(asLegacySends(sink.frames(), 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
       expect(world.eventsRead, 'each event handed to the Node once').to.equal(
         world.journal.events.filter((e) => e.runId === world.run.runId).length,
       );
@@ -514,7 +534,7 @@ describe('agent-harness projection: RunStreamService', () => {
 
       world.commit(Number.MAX_SAFE_INTEGER);
       await handle.done;
-      expect(normalizeFrames(sink.frames())).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+      expect(asLegacySends(sink.frames(), 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
     });
 
     it('PERFD-12: a closed stream is handed nothing more and leaves no follower behind', async () => {
@@ -662,7 +682,7 @@ describe('agent-harness projection: RunStreamService', () => {
     await world.runWorker();
     await handle.done;
     expect(parseSse(sink.body).every((f) => !f.id?.startsWith('d:'))).to.equal(true);
-    expect(normalizeFrames(sink.frames())).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
+    expect(asLegacySends(sink.frames(), 'agent_quick_tool_call')).to.deep.equal(normalizeFrames(legacyFrames('agent_quick_tool_call')));
     const [level, , meta] = world.logged('projection.livebus_unavailable')[0]!;
     expect(level).to.equal('warn');
     expect(meta).to.include({ runId: world.run.runId, choice: 'journal_only' });
@@ -691,7 +711,7 @@ describe('agent-harness projection: RunStreamService', () => {
     const sink = new Sink();
     const handle = world.service.open({ run: world.run, audience: 'owner', title: world.journal.query }, sink);
     await handle.done;
-    expect(normalizeFrames(sink.frames())).to.deep.equal(normalizeFrames(legacyFrames('agent_cancel_mid_stream')));
+    expect(asLegacySends(sink.frames(), 'agent_cancel_mid_stream')).to.deep.equal(normalizeFrames(legacyFrames('agent_cancel_mid_stream')));
   });
 
   it('SF-7: a surface that disconnects mid-run stops nothing; its reconnect from the last id gets exactly the rest', async () => {
@@ -1157,10 +1177,22 @@ describe('agent-harness projection: RunStreamService', () => {
       return String(snapshot.find((s) => s['final'] === true)!['answer']);
     };
     // These rows are the whole chat: its store holds nothing before them.
-    beforeEach(() => configureVisibility({ rowsUpTo: async () => [] }));
+    beforeEach(() => {
+      configureVisibility({ rowsUpTo: async () => [] });
+      configureHeldSources(undefined, async () => false);
+    });
     afterEach(() => {
       sinon.restore();
+      configureHeldSources(undefined);
       resetVisibility();
+    });
+
+    it('an answer whose run a memory reached is not sent to the viewer, though every source is theirs to read', async () => {
+      const world = new World('agent_quick_tool_call');
+      readable([FILE]);
+      configureHeldSources(undefined, async () => true);
+      const sink = await watch(world, conversation(world, { answer: { sourcesGiven: undefined } }));
+      expect(sink.body).to.include(NOTICE).and.not.include('You get 25 days of paid leave a year.');
     });
 
     it('withheld: no answer text, citation, step or earlier answer reaches the viewer', async () => {

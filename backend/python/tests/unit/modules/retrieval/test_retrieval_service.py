@@ -20,7 +20,7 @@ from app.modules.retrieval.retrieval_service import (
     PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
     SEARCH_STORAGE_OUTAGE_MESSAGE,
     SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
-    QueryEmbeddingUnavailableError,
+    QueryEmbeddingTimedOutError,
     RetrievalService,
 )
 from app.modules.transformers.blob_storage import StorageDocumentNotFoundError, StorageLookupUnavailableError
@@ -595,7 +595,7 @@ class TestQueryEmbeddingAttemptBound:
         mock_vector_db_service.query_nearest_points.return_value = [[]]
 
         async def search_fails_at_the_deadline() -> None:
-            with pytest.raises(QueryEmbeddingUnavailableError) as failed:
+            with pytest.raises(QueryEmbeddingTimedOutError) as failed:
                 await retrieval_service._execute_parallel_searches(["q"], models.Filter(must=[]), 10, "org-1")
             assert isinstance(failed.value.__cause__, TimeoutError)
 

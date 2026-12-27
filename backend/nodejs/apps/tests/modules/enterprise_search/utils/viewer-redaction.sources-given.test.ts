@@ -6,6 +6,7 @@ import {
   namesAllItRead,
   newReadable,
   redactMessagesFor,
+  configureHeldSources,
   sourcesGivenBy,
   viewerOf,
   type Readable,
@@ -30,6 +31,8 @@ const UNCONFIRMED = { redacted: true, reason: 'access_check_unavailable' }
 const UNNAMED = { redacted: true, reason: 'sources_not_known' }
 const NONE = { recordIds: [], complete: true }
 const FROM_1 = { recordIds: ['rec-1'], complete: true }
+/** `given` as this build stores it, once every answer before it said that no memory reached it. */
+const noMemory = (given: object) => ({ ...given, memories: false })
 const appConfig: any = undefined
 
 type Row = ViewerMessage & Record<string, unknown>
@@ -51,9 +54,14 @@ const ownerOf = (m: ViewerMessage): string | undefined =>
 const step = (toolName: string) => ({ type: 'tool_call', toolCallId: 't1', toolName, status: 'completed' })
 
 describe('an answer is judged by the sources of the answers it was given', () => {
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never))
+  beforeEach(() => {
+    setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), listMessages: sinon.stub().resolves([]) } as never)
+    // No memory reached a run here; without this the journal another file left in place would be asked.
+    configureHeldSources(undefined, async () => false)
+  })
   afterEach(() => {
     setConversationRepository()
+    configureHeldSources(undefined)
     sinon.restore()
   })
 
@@ -95,7 +103,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await seen(DANA, settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined, undefined, undefined])
     expect(await seen(DANA, settled('rec-2'))).to.deep.equal([undefined, LOST, undefined, UNCONFIRMED])
     expect(await seen(CAROL, settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined, undefined, UNNAMED])
-    const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known)).map((m) => m.content)
+    const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known, { agentKey: undefined, ownerId: DANA })).map((m) => m.content)
     expect(await told(settled('rec-2'))).to.deep.equal(['q', '', 'q', ''])
     expect(await told(settled('rec-1', 'rec-2'))).to.deep.equal(['q', 'answer 2', 'q', 'answer 4'])
   })
@@ -116,7 +124,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
 
   it('a copy that kept neither what its run read nor what it was given is unknown to another reader, never to its owner', async () => {
     expect(await verdict(CAROL, settled('rec-1'), { copied: true })).to.deep.equal(UNNAMED)
-    expect(await verdict(CAROL, settled('rec-1'), { copied: true, sourcesRead: NONE, sourcesGiven: NONE })).to.equal(undefined)
+    expect(await verdict(CAROL, settled('rec-1'), { copied: true, sourcesRead: { ...NONE, memories: false }, sourcesGiven: NONE })).to.equal(undefined)
     expect(await verdict(DANA, settled('rec-1'), { copied: true })).to.equal(undefined)
   })
 
@@ -131,7 +139,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     // The chat's knowledge alone, not opened to the asker and not used, hides nothing: nor does the next answer keep it.
     expect(await seen(settled('rec-1'))).to.equal(undefined)
     const rows = [asked, answer(2, { citations: [cite('rec-1')], sourcesRead: FROM_1 })]
-    expect(await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA, agentChat: true })).to.deep.equal(FROM_1)
+    expect(await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA, agentChat: true })).to.deep.equal(noMemory(FROM_1))
   })
 
   describe('its asker’s own answer that shows no source is judged by what its run read', () => {
@@ -140,12 +148,12 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     it('hidden once one of those records is lost, whole again once it opens; so is what was given it', async () => {
       const first = answer(2, { sourcesRead: BOTH, sourcesGiven: NONE })
       const given = await sourcesGivenBy(viewerOf(DANA, ORG), [ask(1), first], [ask(1), first], { ownerId: DANA })
-      expect(given).to.deep.equal(BOTH)
+      expect(given).to.deep.equal(noMemory(BOTH))
       const rows = [ask(1), first, ask(3), answer(4, { sourcesRead: NONE, sourcesGiven: given })]
       const seen = async (known: Readable) => (await view(DANA, known, ...rows)).map((m) => (m as { answerHidden?: unknown }).answerHidden)
       expect(await seen(settled('rec-2'))).to.deep.equal([undefined, LOST, undefined, LOST])
       expect(await seen(settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined, undefined, undefined])
-      expect((await historyForModel(appConfig, viewerOf(DANA, ORG), rows, settled('rec-2'))).map((m) => m.content)).to.deep.equal(['q', '', 'q', ''])
+      expect((await historyForModel(appConfig, viewerOf(DANA, ORG), rows, settled('rec-2'), { agentKey: undefined, ownerId: DANA })).map((m) => m.content)).to.deep.equal(['q', '', 'q', ''])
     })
 
     it('one that read nothing stays, and so does one whose list is incomplete while what it names is open', async () => {
@@ -185,7 +193,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
           expect(JSON.stringify(trashed)).to.not.include(content)
           expect((await seen(settled('kb-1', 'rec-1', 'rec-2'))).content).to.equal(content)
         }
-        const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known)).map((m) => m.content)
+        const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known, { agentKey: undefined, ownerId: DANA })).map((m) => m.content)
         expect(await told(settled('kb-1', 'rec-2'))).to.deep.equal(['q', ''])
         expect(await told(settled('kb-1', 'rec-1', 'rec-2'))).to.deep.equal(['q', content])
         // Nothing stored was changed: only the read decides.
@@ -282,7 +290,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     it('the next answer keeps it apart too, and shows', async () => {
       const rows = [asked, answer(2, { sourcesRead: NONE, sourcesGiven: CLOSED })]
       const given = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
-      expect(given).to.deep.equal(CLOSED)
+      expect(given).to.deep.equal(noMemory(CLOSED))
       const next = [ask(3), answer(4, { sourcesRead: NONE, sourcesGiven: given })]
       expect(await seen(DANA, settled(), { sourcesGiven: CLOSED }, ...next)).to.deep.equal([undefined, undefined])
       expect(await seen(CAROL, settled(), { sourcesGiven: CLOSED }, ...next)).to.deep.equal([LOST, LOST])
@@ -357,7 +365,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     it('a copy that lost its steps goes by a list that counted them, and is hidden without one', async () => {
       const copy = { copied: true, activityWithheld: true, sourcesGiven: NONE }
       expect(await verdict(CAROL, settled('rec-1'), { ...copy, sourcesRead: FROM_1 })).to.deep.equal(UNNAMED)
-      expect(await verdict(CAROL, settled('rec-1'), { ...copy, sourcesRead: { ...FROM_1, ...COUNTED } })).to.equal(undefined)
+      expect(await verdict(CAROL, settled('rec-1'), { ...copy, sourcesRead: { ...FROM_1, ...COUNTED, memories: false } })).to.equal(undefined)
     })
 
     it('a source the reader can’t open says so first, and nothing of the answer is left', async () => {
@@ -369,7 +377,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
 
     it('another person’s model is told nothing of it, its asker’s is told all', async () => {
       const rows = [ask(1), answer(2, { parts: [SEARCH, MCP], sourcesRead: FROM_1, sourcesGiven: NONE })]
-      const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, settled('rec-1'), { ownerId: DANA })).map((m) => m.content)
+      const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, settled('rec-1'), { agentKey: undefined, ownerId: DANA })).map((m) => m.content)
       expect((await told(CAROL))[1]).to.equal('')
       expect((await told(DANA))[1]).to.equal('answer 2')
     })
@@ -427,13 +435,13 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       const rows = [ask(1), answer(2, over)]
       return sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
     }
-    expect(await given({ citations: [cite('rec-1')], sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true } })).to.deep.equal({
+    expect(await given({ citations: [cite('rec-1')], sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true } })).to.deep.equal(noMemory({
       recordIds: ['rec-1'], read: ['rec-2'], complete: true,
-    })
-    expect(await given({ sourcesRead: NONE, sourcesGiven: FROM_1 })).to.deep.equal(FROM_1)
-    expect(await given({ sourcesRead: NONE, parts: [step('jira__search')] })).to.deep.equal({ recordIds: [], readCut: true, complete: true })
+    }))
+    expect(await given({ sourcesRead: NONE, sourcesGiven: FROM_1 })).to.deep.equal(noMemory(FROM_1))
+    expect(await given({ sourcesRead: NONE, parts: [step('jira__search')] })).to.deep.equal(noMemory({ recordIds: [], readCut: true, complete: true }))
     // Never recorded what it read, and keeps no steps: what it cites is known, the rest is not.
-    expect(await given({ citations: [cite('rec-1')] })).to.deep.equal({ recordIds: ['rec-1'], readCut: true, complete: true })
+    expect(await given({ citations: [cite('rec-1')] })).to.deep.equal(noMemory({ recordIds: ['rec-1'], readCut: true, complete: true }))
   })
 
   it('a file made after an answer that shows no source closes with all its run read; not with what the agent may have read as itself', async () => {
@@ -480,7 +488,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       // A run's label joins those of the turns before it, so a plain answer's is unknown here as well.
       const label = { complete: false, sources: [] }
       for (const asAgent of [undefined, true]) {
-        const read = { ...FROM_1, ...(asAgent && { asAgent }) }
+        const read = { ...FROM_1, memories: false, ...(asAgent && { asAgent }) }
         const rows = [ask(1), answer(2, { ...CODE, label, sourcesRead: { ...read, allNamed: true } })]
         const next = async (sourcesRead: object, over: Record<string, unknown> = {}) => {
           const seq = rows.length + 1
@@ -538,7 +546,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const search = { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed', resultPreview: FOUND }
     const card = { type: 'tool_call', toolCallId: 't2', toolName: 'internaltools__ask_user_question', status: 'completed', resultPreview: 'EU' }
     const steps = [search, card, { type: 'text', content: 'It is so.' }]
-    const told = (known: Readable, ...rows: Row[]) => historyForModel(appConfig, viewerOf(DANA, ORG), rows, known)
+    const told = (known: Readable, ...rows: Row[]) => historyForModel(appConfig, viewerOf(DANA, ORG), rows, known, { agentKey: undefined, ownerId: DANA })
     const cut = { content: '', parts: [], referenceData: [], citations: [], answerHidden: LOST }
 
     it('an own answer that names no source: nothing of it once a record its run read is closed, all of it while open', async () => {
@@ -731,8 +739,9 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
 
     it('a copy of the chat is judged the same', async () => {
+      // The copy step writes the word of a memory (`withMemoryWord`).
       const copied = (rows: Row[]) =>
-        rows.map((m) => (m.messageType === 'user_query' ? m : { ...m, copied: true, sourcesGiven: sourcesGivenToOthers(m.sourcesGiven) }))
+        rows.map((m) => (m.messageType === 'user_query' ? m : { ...m, copied: true, sourcesRead: { ...(m.sourcesRead as object), memories: false }, sourcesGiven: sourcesGivenToOthers(m.sourcesGiven) }))
       const plain = copied(await chat(DISCOVERED, {}, {}))
       expect(await hidden(CAROL, settled('rec-1'), plain)).to.deep.equal([undefined, undefined, undefined])
       expect(await hidden(CAROL, settled(), plain)).to.deep.equal([LOST, LOST, LOST])
@@ -747,11 +756,11 @@ describe('an answer is judged by the sources of the answers it was given', () =>
 
     it('nothing more: the list is whole', async () => {
       // An answer that shows no source may state anything its run read; one that shows some is told apart from the rest.
-      expect(await given(ask(1), answer(2, FIRST))).to.deep.equal({ recordIds: ['rec-1'], complete: true })
+      expect(await given(ask(1), answer(2, FIRST))).to.deep.equal(noMemory({ recordIds: ['rec-1'], complete: true }))
       const both = { recordIds: ['rec-1', 'rec-2'], complete: true }
-      expect(await given(ask(1), answer(2, { ...FIRST, sourcesRead: both, citations: [cite('rec-1')] }))).to.deep.equal({
+      expect(await given(ask(1), answer(2, { ...FIRST, sourcesRead: both, citations: [cite('rec-1')] }))).to.deep.equal(noMemory({
         recordIds: ['rec-1'], read: ['rec-2'], complete: true,
-      })
+      }))
     })
 
     it('an answer whose run was given its chat’s turns is stored with an unknown label: its own lists name all of it, or it is not known', async () => {
@@ -790,7 +799,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
 
     it('the file of a question whose answer it is not given counts for others', async () => {
       const withFile = { ...ask(1), attachments: [{ recordId: 'rec-2' }] } as Row
-      expect(await given(withFile)).to.deep.equal({ recordIds: [], read: ['rec-2'], complete: true })
+      expect(await given(withFile)).to.deep.equal(noMemory({ recordIds: [], read: ['rec-2'], complete: true }))
     })
 
     it('the file of a message added to the run is its question’s too: a reader who can’t open it does not see what repeats the reply about it', async () => {
@@ -877,7 +886,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
 
       it(`shows to a reader who can open its sources, turn after turn, and to nobody else (${store})`, async () => {
         const one = await followed(old(1), 2)
-        expect(one[3]!.sourcesGiven).to.deep.equal(KEPT)
+        expect(one[3]!.sourcesGiven).to.deep.equal(noMemory(KEPT))
         expect(await hidden(CAROL, settled('rec-1'), one)).to.deep.equal([undefined, undefined, undefined])
         expect(await hidden(CAROL, settled(), one)).to.deep.equal([LOST, LOST, LOST])
         expect(await hidden(DANA, settled('rec-1'), one)).to.deep.equal([undefined, undefined, undefined])
@@ -906,7 +915,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
         })) {
           for (const chat of [[...old(1), ...old(3, over)], [...old(1, over), ...old(3)]]) {
             const rows = await followed(chat, 2)
-            expect(rows[5]!.sourcesGiven, why).to.deep.equal(KEPT)
+            expect(rows[5]!.sourcesGiven, why).to.deep.equal(noMemory(KEPT))
             expect(await hidden(CAROL, settled('rec-1'), rows), why).to.deep.equal([undefined, undefined, undefined, undefined])
             // The source closed since: every answer that used it, and what was built on it, is hidden.
             const closed = await hidden(CAROL, settled(), rows)
@@ -937,7 +946,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
         // A failure withheld from the asker's own model leaves nothing missing.
         const failed = [...rows.slice(2), ...old(5)]
         const told = await given(failed, [failed[0]!, { ...failed[1]!, content: '', answerHidden: LOST } as Row, ...failed.slice(2)])
-        expect(told).to.deep.equal(KEPT)
+        expect(told).to.deep.equal(noMemory(KEPT))
       })
 
       it(`stays with its asker where the older answer does not name all it brought (${store})`, async () => {
@@ -1053,7 +1062,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       const file = { ...ask(1), attachments: [{ recordId: 'rec-1' }] } as Row
       await closed(rows.slice(2), [file, ...rows.slice(2)])
       // An answer after it changes nothing of what it was given.
-      expect(await given(rows, rows.slice(0, 2))).to.deep.equal(KEPT)
+      expect(await given(rows, rows.slice(0, 2))).to.deep.equal(noMemory(KEPT))
     })
 
     it('one older answer that names all does not speak for another that does not', async () => {
@@ -1082,7 +1091,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     it('another person’s follow-up shows to the next one who asks, and so does what they are answered', async () => {
       const rows = await followed(old(1))
       const next = await given(rows, rows, CAROL)
-      expect(next).to.deep.equal(KEPT)
+      expect(next).to.deep.equal(noMemory(KEPT))
       const all = [...rows, { ...ask(5), authorUserId: CAROL }, answer(6, { ...PLAIN, requestedBy: CAROL, sourcesGiven: next })]
       for (const who of [DANA, CAROL]) {
         expect(await hidden(who, settled('rec-1'), all), who).to.deep.equal([undefined, undefined, undefined])
@@ -1094,7 +1103,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       const rows = old(1)
       rows[0] = { ...rows[0]!, appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: false }] } } as Row
       const kept = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ...opts, agentChat: true })
-      expect(kept).to.deep.equal(KEPT)
+      expect(kept).to.deep.equal(noMemory(KEPT))
       const all = [...rows, ask(3), answer(4, { ...PLAIN, sourcesGiven: kept })]
       expect(await hidden(CAROL, settled('rec-1'), all)).to.deep.equal([LOST, UNCONFIRMED])
       expect(await hidden(CAROL, settled('rec-1', 'kb-1'), all)).to.deep.equal([undefined, undefined])

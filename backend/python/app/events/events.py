@@ -53,7 +53,9 @@ from app.modules.indexing.connector_off_events import (
     SAME_BYTES_SKIP_RETRY_DELAY_S,
     SameBytesSkipPending,
     enrichment_cut_short,
+    indexed_checksum_fields,
     indexed_revision_fields,
+    note_run_checksum,
 )
 from app.modules.indexing.embed_resume import (
     DELIVERY_ID_KEY,
@@ -1610,6 +1612,7 @@ class EventProcessor:
                 # parsingStatus is already COMPLETED from the write above.
                 "indexingStatus": ProgressStatus.EMPTY.value,
                 **indexed_copy_fields(ProgressStatus.EMPTY),
+                **indexed_checksum_fields(record_id),
                 **cleared_fields(),
                 "extractionStatus": ProgressStatus.NOT_STARTED.value,
                 "isDirty": False,
@@ -1888,6 +1891,8 @@ class EventProcessor:
             fields["contentRev"] = content_rev
         if reason is not None:
             fields["reason"] = reason
+        if status in (ProgressStatus.COMPLETED, ProgressStatus.EMPTY):
+            fields.update(indexed_checksum_fields(record_id))
         if status == ProgressStatus.FAILED:
             fields.update(run_reference(doc, WriteKind.FAILED, get_epoch_timestamp_in_ms()))  # the failure stamp every FAILED writer sets
         success = await self.update_record_fields(doc, fields, attempt_start=status == ProgressStatus.IN_PROGRESS)
@@ -2433,6 +2438,7 @@ class EventProcessor:
             success = await self.update_record_fields(doc, {"md5Checksum": None})
             self._require_persisted(success, "Failed to clear md5Checksum for record", doc)
 
+        note_run_checksum(_record_key(doc), md5_checksum)
         if not md5_checksum:
             return DedupDecision(virtual_record_id=None, skip_indexing=False)
         duplicate_records = await self._find_duplicate_records(
@@ -2866,6 +2872,7 @@ class EventProcessor:
                         "isDirty": False,
                         "indexingStatus": twin.get("indexingStatus"),
                         **indexed_copy_fields(twin.get("indexingStatus")),
+                        **indexed_checksum_fields(target_key),
                         **_parsed_like(twin),
                         "processingStartedAt": None,
                         "lastIndexTimestamp": indexed_at,
@@ -3815,19 +3822,28 @@ class EventProcessor:
             if dispatch is not None and not lines_route and needs_preparing(dispatch.file_type):
                 # Ahead of both pipelines: the password check reads the file as it arrived, and
                 # each pipeline then parses the plain package or the decoded text.
-                prepared = await prepare_file(
-                    file_content, dispatch.file_type, extension=extension, mime_type=mime_type
-                )
+                refusal = binary_text_file(code_ext)
+                try:
+                    prepared = await prepare_file(
+                        file_content, dispatch.file_type, extension=extension, mime_type=mime_type
+                    )
+                except UnsupportedFormatError as e:
+                    prepared, refusal = None, e.message
                 if prepared is None:
                     await self.processor._mark_record(
                         record_id,
                         ProgressStatus.FILE_TYPE_NOT_SUPPORTED,
-                        reason=binary_text_file(code_ext),
+                        reason=refusal,
                     )
                     yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
                     yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                     return
                 file_content, extension, mime_type = prepared.content, prepared.extension, prepared.mime_type
+            elif not lines_route and (extra := file_types.extra_type_of_text(dispatch, code_ext)) is not None:
+                with contextlib.suppress(UnsupportedFormatError):
+                    prepared = await prepare_file(file_content, extra, extension=extension, mime_type=mime_type)
+                    file_content, extension, mime_type = prepared.content, prepared.extension, prepared.mime_type
+                    route = Route.MD
             elif route in _TEXT_ROUTES and not lines_route and file_types.is_bounded_text(code_ext) and file_content:
                 # A .log/.cfg read as text (the text path, Markdown, the code parser) has the same
                 # cap, so its embedding cost is bounded. One whose content is a PDF, an image, JSON

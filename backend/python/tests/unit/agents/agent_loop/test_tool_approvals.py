@@ -69,7 +69,8 @@ class _Store:
     async def get_config(
         self, key: str, default: Any = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True,  # noqa: ANN401
     ) -> Any:  # noqa: ANN401
-        assert use_cache is False and keep_in_cache is False
+        assert use_cache is False
+        assert keep_in_cache is False or "/toolset-tool-rules/" not in key  # an instance's own record may be kept
         if self.reads_fail:
             # Like the real store: a failed read is the default unless the caller asks for the error.
             if raise_on_error:
@@ -1634,6 +1635,21 @@ class TestApprovalDecisionLines:
         assert first.decision_code == second.decision_code == "rules_unavailable"
         assert len([r for r in caplog.records if r.getMessage() == "tool_approval.rules_unavailable"]) == 1
 
+    @pytest.mark.parametrize("answer", ["allow", "block"])
+    async def test_dont_ask_again_keeps_a_block_set_meanwhile(self, answer: str) -> None:
+        store, mcp = _Store(), _Server()
+        await _ask(store, mcp)
+        pending = approvals.PendingCall.model_validate(store.pending()[0])
+        context = _context(store)
+        await approvals._rules_for(context, "mcp", "inst-1")  # what the request read, before the person's edit
+        meanwhile = {"delete_issue": "block", **({"create_issue": "block"} if answer == "allow" else {})}
+        await approvals.save_own_rules(store, ToolRules(tools=meanwhile), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+
+        assert await approvals._remember(context, pending, answer) == ("block_kept" if answer == "allow" else "saved")  # type: ignore[arg-type]
+
+        kept = await approvals.load_own_rules(store, user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+        assert kept.tools == {"delete_issue": "block", "create_issue": "block"}
+
     async def test_what_came_of_dont_ask_again(self, caplog: pytest.LogCaptureFixture) -> None:
         store, mcp = _Store(), _Server()
         await _ask(store, mcp)
@@ -1673,3 +1689,27 @@ class TestApprovalDecisionLines:
 
         rendered = caplog.text + " ".join(str(log_record_fields(r)) for r in caplog.records)
         assert "Login is broken" not in rendered
+
+
+class TestACallNobodyWasAskedAbout:
+    async def test_a_call_the_persons_saved_answer_let_through_is_told_as_allowed(self) -> None:
+        """After "Don't ask again" the tool runs without a card: only this event says that the reply acted."""
+        store, mcp = _Store(), _Server()
+        await approvals.save_own_rules(store, ToolRules(tools={"create_issue": "allow"}), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+
+        request = await _request(_context(store), mcp, _FILE_IT, _DONE)
+
+        assert len(mcp.calls) == 1
+        assert request.events.of(EventType.TOOL_CALL_ALLOWED) == [{"tool": "mcp_jira_create_issue", "tool_call_id": "c1"}]
+
+    async def test_a_call_waiting_on_its_card_is_not_told_and_its_answer_marks_it_once(self) -> None:
+        store, mcp = _Store(), _Server()
+        asked = await _request(_context(store), mcp, _FILE_IT, _DONE)
+        assert asked.events.of(EventType.TOOL_CALL_ALLOWED) == []
+
+        (blocked,) = asked.events.of(EventType.TOOL_BLOCKED)
+        answered = await _answer(store, mcp, blocked["approval"]["approvalId"], "allow")
+
+        assert len(mcp.calls) == 1
+        assert answered.events.of(EventType.TOOL_CALL_ALLOWED) == []
+        assert [s.get("approved") for s in answered.events.of(EventType.TOOL_CALL_START)][:1] == [True]

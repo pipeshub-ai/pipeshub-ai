@@ -666,11 +666,11 @@ config:
   # How tables in PDFs are read, and the shadow run that measures the table-structure model and only logs the result
   # (docs/indexing-service.md). Empty leaves the variable unset; an extraEnv entry of the same name wins.
   pdfTables:
-    extraction: ""       # PDF_TABLE_EXTRACTION: legacy (app default), shadow or evidence
+    extraction: ""       # PDF_TABLE_EXTRACTION: legacy (app default), shadow, evidence or hybrid
     hybridShadow: ""     # PDF_TABLE_HYBRID_SHADOW: "true" starts the shadow run; needs extraction: shadow (app default false)
     maxTablesPerDoc: ""  # PDF_TABLE_MODEL_MAX_TABLES_PER_DOC (app default 300)
     timeoutS: ""         # PDF_TABLE_MODEL_TIMEOUT_S, for one table (app default 120)
-    docSeconds: ""       # PDF_TABLE_MODEL_DOC_SECONDS, for one document (app default 300)
+    docSeconds: ""       # PDF_TABLE_MODEL_DOC_SECONDS, for one document (app default 300 for shadow, 600 for hybrid)
     # PIPESHUB_TABLE_SPOOL_DIR: where the shadow run keeps table images while a PDF is parsed. The app must be able to
     # write there: the chart adds no volume for it. Keep it on the pod's own disk, never on a shared volume. Empty: the
     # container's temp directory.

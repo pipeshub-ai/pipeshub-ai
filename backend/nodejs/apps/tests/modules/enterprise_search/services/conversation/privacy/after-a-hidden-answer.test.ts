@@ -13,7 +13,7 @@ import {
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { accessCheckBreakers } from '../../../../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { senderHistoryCheck } from '../../../../../../src/modules/enterprise_search/utils/own-answers';
-import { sourcesGivenBy, viewerOf } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction';
+import { configureHeldSources, sourcesGivenBy, viewerOf } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { registerAppUpstreams } from '../../../../../../src/modules/tokens_manager/config/config';
 import { FakeAIBackend } from '../../../controller/chat-test-harness';
 
@@ -126,6 +126,8 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
       accessCheckBreakers.reset();
       resetVisibility();
       configureVisibility({ appConfig: () => appConfig });
+      // No memory reached a run here: what the runs' journals say of answers whose lists don't.
+      configureHeldSources(undefined, async () => false);
       registerAppUpstreams(appConfig);
       const backend = new FakeAIBackend();
       backend.install();
@@ -163,6 +165,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
     });
     afterEach(() => {
       setConversationRepository();
+      configureHeldSources(undefined);
       registerUpstreams({});
       resetVisibility();
       sinon.restore();

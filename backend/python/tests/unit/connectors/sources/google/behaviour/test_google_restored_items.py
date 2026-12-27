@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import pytest
 from drive_world import DRIVE_API, FOLDER, FileState
@@ -361,6 +362,40 @@ class TestWorkspaceDrive(_DriveStories):
         assert trash.group_readers("team") == {ALICE}
         assert trash.where("roadmap") == LIVE
         assert trash.inherits_from("roadmap") == {"team"}
+
+    @pytest.mark.parametrize("unknown", ["whose drive it is", "its members cannot be written"])
+    async def test_a_file_waits_while_the_members_of_another_organizations_drive_are_unknown(
+        self, source: _Source, unknown: str, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Such a drive has as members the users whose own listing shows it. Bob's does not any more."""
+        world, trash, http = source.harness.world, source.trash, source.harness.http
+        world.add_drive("partner", "Partner", {ALICE: "reader", BOB: "reader"})
+        world.drives["partner"]["foreign"] = True
+        world.add_item("offer", "offer.txt", parent="partner", drive_id="partner")
+        await source.sync()
+        world.trash("offer")
+        await source.sync()
+        assert trash.where("offer") == TRASH
+        assert trash.group_readers("partner") == {ALICE, BOB}
+
+        del world.drives["partner"]["members"][BOB]
+        if unknown == "whose drive it is":
+            http.fail("GET", "/drive/v3/drives/partner", 503, "backendError")
+        world.untrash("offer")
+        with monkeypatch.context() as patched:
+            if unknown == "its members cannot be written":
+                patched.setattr(
+                    source.harness.connector, "_write_foreign_drive", AsyncMock(side_effect=RuntimeError("store down"))
+                )
+            await source.harness.sync()
+        assert trash.group_readers("partner") == {ALICE, BOB}
+        assert trash.where("offer") == TRASH
+        assert source.harness.incomplete
+
+        http.clear_faults()
+        await source.sync()
+        assert trash.group_readers("partner") == {ALICE}
+        assert trash.where("offer") == LIVE
 
     async def test_a_my_drive_folder_brings_its_files(self, source: _Source) -> None:
         world, trash = source.harness.world, source.trash

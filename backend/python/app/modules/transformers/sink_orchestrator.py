@@ -29,7 +29,11 @@ from app.modules.artifacts.store import ArtifactStoreError, NodeArtifactStore
 from app.modules.artifacts.writer import ArtifactWriter
 from app.modules.citation_verifier.indexed_events import publish_record_indexed_later
 from app.modules.indexing import keep_old_copy
-from app.modules.indexing.connector_off_events import indexed_revision_fields
+from app.modules.indexing.connector_off_events import (
+    indexed_checksum_fields,
+    indexed_revision_fields,
+    stamp_run_checksum,
+)
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
 from app.modules.indexing.entity_facets import has_item_type, item_types_of
 from app.modules.indexing.parse_now_marker import (
@@ -357,12 +361,15 @@ class SinkOrchestrator(Transformer):
         rewrite after enrichment) would store every row the limit exists to drop.
         """
         record = ctx.record
-        full_block_containers = record.block_containers
+        full_block_containers, saved_md5 = record.block_containers, record.md5_hash
         record.block_containers = self._stored_block_containers(record)
+        stamp_run_checksum(record)
         try:
             await self.blob_storage.apply(ctx)
         finally:
-            record.block_containers = full_block_containers
+            # The checksum is for the stored copy only: the vector store compares the record's with the saved one to tell whether
+            # another run replaced this one, and then leaves missing points to that run.
+            record.block_containers, record.md5_hash = full_block_containers, saved_md5
 
     @staticmethod
     def _activity_labels(record: Record) -> tuple[str, str, str]:
@@ -1216,6 +1223,7 @@ class SinkOrchestrator(Transformer):
             # Only a run that read the source stamps its revision: a vector-only rebuild re-embeds the stored blob, which may be older
             # than the record's revision now, and stamping it would make the queued content update look already indexed.
             status.update(indexed_revision_fields(record.id))
+        status.update(indexed_checksum_fields(record.id))
         if current_attempt() is not None:
             status.update(cleared_fields())
         # Whatever the run (parse-now, no embed attempt), the write that ends it takes the parsing-capacity wait text away.
