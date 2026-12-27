@@ -197,7 +197,6 @@ class Stack:
             spec=w.pinned_spec(tool_ids=[]),
             input_text=QUERY,
         )
-        self.writes.clear()
         _ = await driver.run_claimed(await w.claim_next(journal))
         await claimer.aclose()
         return port, journal
@@ -320,7 +319,7 @@ async def test_b1i_an_inline_chat_run_gets_its_packet_through_node_s_gate_and_re
         for k in stack.writes
         if "memory" in k
         or "vectordb" in k
-        or k in {"upsert_points", "create_collection"}
+        or k in {"upsert_points", "create_collection", "delete_points", "delete_collection"}
     ]
     assert any(e.type == "run.completed" for e in journal.events("ses-1"))
 
