@@ -261,3 +261,28 @@ async def test_a_records_links_are_replaced_after_another_writer_held_them(backe
 
     assert met
     assert await _edges_from(provider, f"{org}-deal") == [(f"{org}-globex", "MENTIONS", "EXTRACTED")]
+
+
+async def test_a_link_kept_by_a_new_extraction_takes_its_spelling_and_time(backend) -> None:  # noqa: F811
+    provider, org = backend
+    await provider.ensure_schema()
+    await provider.batch_upsert_nodes([_account(org, "acme", "Acme", parent=org)], ORGS)
+    await _records(provider, org, "deal")
+    old = _edge(org, "deal", f"{org}-acme", EntityRelations.MENTIONS.value, EntityOrigin.EXTRACTED.value)
+    await provider.batch_create_entity_relations([{**old, "source": "extraction", "extractedName": "ACME", "updatedAtTimestamp": 1}])
+    resolution = EntityResolution(org_id=org, mode=ResolutionMode.APPLY)
+    resolution.add(ResolvedEntity(
+        kind=ORGANIZATION, key=f"{org}-acme", name="Acme", normalized="acme", is_new=False, decision="exact", extracted_names=["Acme Inc."],
+    ))
+    record = SimpleNamespace(id=f"{org}-deal", connector_id=f"{org}-conn", record_group_id=None)
+
+    await GraphDBTransformer(graph_provider=provider, logger=logging.getLogger("t")).link_organizations(record, resolution)
+
+    if hasattr(provider, "client"):
+        rows = await provider.client.execute_query(
+            "MATCH (:Record {id: $id})-[r]->(:Organization) RETURN r.extractedName AS name, r.updatedAtTimestamp AS at", parameters={"id": f"{org}-deal"})
+    else:
+        rows = await provider.http_client.execute_aql(
+            "FOR e IN entityRelations FILTER e._from == @f RETURN {name: e.extractedName, at: e.updatedAtTimestamp}", {"f": f"{RECORDS}/{org}-deal"})
+    (link,) = rows
+    assert link["name"] == "Acme Inc." and link["at"] > 1

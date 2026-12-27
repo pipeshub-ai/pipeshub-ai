@@ -214,6 +214,25 @@ async def test_the_organisations_a_record_names_are_replaced_after_a_save_held_t
     assert release.await_count == 1
 
 
+async def test_a_link_kept_by_a_new_extraction_takes_its_spelling_and_time(w: _World, pg_db: object) -> None:
+    record = w.record("deal")
+    await w.processor.on_new_records([(record, [])])
+    first = _names(w.org, "Initech")
+    (entity,) = first.entries.values()
+    await w.p.create_organization_if_absent(w.org, {"id": entity.key, "name": "Initech", "normalizedName": "initech"})
+    await w.p.batch_create_entity_relations([{
+        "_from": f"records/{record.id}", "_to": f"organizations/{entity.key}", "edgeType": "MENTIONS", "origin": "EXTRACTED", "source": "extraction",
+        "extractedName": "INITECH", "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+    }])
+
+    await GraphDBTransformer(graph_provider=w.p, logger=log).link_organizations(record, first)
+
+    (link,) = await pg_db.run(lambda tx: tx.fetch(
+        """SELECT doc->>'extractedName' AS name, (doc->>'updatedAtTimestamp')::bigint AS at FROM graph.edges
+            WHERE org_id = $1 AND coll = 'entityRelations' AND from_id = $2 AND doc->>'origin' = 'EXTRACTED'""", w.org, record.id))
+    assert link["name"] == "Initech" and link["at"] > 1
+
+
 async def test_a_classification_is_cleared_after_a_save_held_the_record(w: _World, pg_db: object) -> None:
     record = w.record("deal")
     await w.processor.on_new_records([(record, [])])
