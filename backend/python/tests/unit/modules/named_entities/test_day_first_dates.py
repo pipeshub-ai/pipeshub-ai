@@ -130,6 +130,9 @@ def test_a_day_first_document_reads_each_date(surface: str, day: str) -> None:
     assert value is not None and value.timex[:10] == day
 
 
+_HEADER = "From: records@example.com\nTo: legal@example.com\nSubject: Supply agreement\n"
+
+
 @pytest.mark.parametrize(("text", "day"), [
     (ITALIAN, "2026-03-07"),
     (ENGLISH, "2026-07-03"),
@@ -141,6 +144,15 @@ def test_a_day_first_document_reads_each_date(surface: str, day: str) -> None:
     ("Hallo zusammen San Francisco office 07/03/2026", "2026-07-03"),
     ("Grazie mille San Francisco office 07/03/2026", "2026-07-03"),
     ("Merci beaucoup San Francisco office visit tomorrow 07/03/2026", "2026-07-03"),
+    (f"{_HEADER}Il presente contratto di fornitura decorre dal 07/03/2026 e ha durata di dodici mesi.", "2026-03-07"),
+    (f"{_HEADER}Le contrat commence le 07/03/2026 et reste en vigueur pendant douze mois.", "2026-03-07"),
+    (f"{_HEADER}Der Vertrag beginnt am 07/03/2026 und gilt zwölf Monate.", "2026-03-07"),
+    ("**From:** Marco Rossi\n**To:** Anna Bianchi\n**Subject:** Riunione\nCiao Anna, confermo la riunione del 07/03/2026.", "2026-03-07"),
+    ("From: Marco Rossi\nTo: Anna Bianchi\nSubject: Meeting\nHi Anna, the meeting is on 07/03/2026 at 10.", "2026-07-03"),
+    ("From: Marco Rossi\nTo: Anna Bianchi\nSubject: Notre Dame vs Stanford 07/03/2026", "2026-07-03"),
+    ("Please see the attached agreement.\nLe contrat commence le 07/03/2026 et reste en vigueur pendant douze mois.", "2026-03-07"),
+    ("Please see the attached agreement. Der Vertrag beginnt am 07/03/2026 und gilt zwölf Monate.", "2026-03-07"),
+    (f"{'Please route this agreement to the legal department. ' * 45}\nIl contratto di fornitura decorre dal 07/03/2026.", "2026-03-07"),
     ("Met Gala tickets 07/03/2026 San Francisco", "2026-07-03"),
     ("The vendor sent contratto, fattura and pagamento on 07/03/2026.", "2026-07-03"),
     ("Le contrat commence le 07/03/2026.", "2026-03-07"),

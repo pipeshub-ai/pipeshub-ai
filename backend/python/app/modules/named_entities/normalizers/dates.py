@@ -139,6 +139,9 @@ _ENGLISH_WORDS = frozenset(
 _BEFORE_DATE = re.compile(
     r"(?<!\d)(?<!\d )\b(?:il|dal|entro|fino|le|du|avant|el|del|antes|am|ab|vom|bis|em|op|od|do|dnia)\s+(?=\d{1,2}[/-]\d{1,2}[/-]\d)"
 )
+# What a mail's header adds in front of its text: labels, in English whatever the mail is written in, names and addresses.
+_MAIL_HEADER = re.compile(r"^\W*(?:from|sent|to|cc|bcc|date)\s*:.*$|^\W*subject\s*:|\S+@\S+", re.IGNORECASE | re.MULTILINE)
+_SENTENCE_END = re.compile(r"\n|(?<=[.!?])\s+")
 _TOLD_BY_SCRIPT = frozenset({"ar", "bn", "hi", "ru", "ur"})  # day-first languages no name in Latin letters is taken for
 # Languages whose own order for such a date is not day first, or not one order.
 _NOT_DAY_FIRST = frozenset({"en", "zh", "ja", "ko"})
@@ -171,12 +174,20 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     month_first = any(by_month and not by_day for by_day, by_month in readings)
     if day_first != month_first:
         return day_first
+    whole = _MAIL_HEADER.sub(" ", "\n".join(texts))
+    if _in_a_day_first_language(whole):
+        return True
+    # Below a cover note in English, the sentences with the dates still tell.
+    return _in_a_day_first_language("\n".join(part for part in _SENTENCE_END.split(whole) if _YEAR_LAST.search(part)))
+
+
+def _in_a_day_first_language(text: str) -> bool:
     from app.modules.parsers.text_splitting import (
         _DETECTION_SAMPLE_CHARS,
         language_confidences,
     )
 
-    sample = "\n".join(texts).strip()[:_DETECTION_SAMPLE_CHARS]
+    sample = text.strip()[:_DETECTION_SAMPLE_CHARS]
     words = _WORD.findall(sample.casefold())
     if sum(map(len, words)) < _LANGUAGE_LETTERS:
         return False
