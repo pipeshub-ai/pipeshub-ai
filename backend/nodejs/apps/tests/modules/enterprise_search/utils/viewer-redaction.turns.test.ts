@@ -310,6 +310,19 @@ describe('the per-record view judges an answer with its whole turn', () => {
       expect((await read(live('And now?'), chat)).hidden).to.deep.equal([undefined])
     })
 
+    it('gives up a read the store has not answered by the read’s deadline: the answers are hidden as not checked', async () => {
+      const never = () => new Promise<never>(() => undefined)
+      const known = () => ({ ...settled([]), deadline: Date.now() + 50 })
+      for (const [rows, repo] of [
+        [kept, { findById: never }],
+        [asPage, { listMessageLabels: never, findById: async () => ({ _id: ROOM, orgId: ORG, metadata: {} }) }],
+      ] as const) {
+        setConversationRepository({ listRedactedRecordIds: async () => [], ...repo } as never)
+        const out = await settlesAt(50, () => redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, () => DANA, { known: known(), whole: true }))
+        expect(new Set(out.filter((m) => m.messageType === 'bot_response').map((m) => (m as { answerHidden?: { reason: string } }).answerHidden?.reason))).to.deep.equal(new Set([UNCONFIRMED.reason]))
+      }
+    })
+
     it('hide their answers as not checked only where the chat could not be read', async () => {
       const failed = await read(kept, async () => Promise.reject(new Error('down')))
       expect(new Set(failed.hidden)).to.deep.equal(new Set([UNCONFIRMED.reason]))

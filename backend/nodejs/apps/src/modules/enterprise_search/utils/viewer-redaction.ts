@@ -2639,6 +2639,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
           ),
           viewer,
           opts.sessionId,
+          known.deadline ?? Date.now() + (timeoutMs ?? TURN_READ_TIMEOUT_MS),
         );
   const copiedThreadTurns = new Map<number, 'copied' | 'unread'>();
   messages.forEach((m, i) => {
@@ -4076,6 +4077,7 @@ async function copiedQuestions<M extends ViewerMessage>(
   questions: M[],
   viewer: Viewer,
   chatId: string | undefined,
+  deadline: number,
 ): Promise<Map<M, 'copied' | 'unread'>> {
   const out = new Map<M, 'copied' | 'unread'>();
   const asked: Array<{ m: M; id: string; sessionId?: string; seq?: number }> =
@@ -4106,7 +4108,9 @@ async function copiedQuestions<M extends ViewerMessage>(
     const places =
       placeless.length === 0
         ? undefined
-        : await storedPlacesOf(viewer.orgId)(placeless.map(({ id }) => id));
+        : await askBefore(deadline, () =>
+            storedPlacesOf(viewer.orgId)(placeless.map(({ id }) => id)),
+          );
     const placed = asked.map(({ m, id, sessionId, seq }) => ({
       m,
       at:
@@ -4118,7 +4122,9 @@ async function copiedQuestions<M extends ViewerMessage>(
       await Promise.all(
         [...new Set(placed.flatMap(({ at }) => at?.sessionId ?? []))].map(
           async (id) => {
-            const chat = await getConversationRepository().findById(id);
+            const chat = await askBefore(deadline, () =>
+              getConversationRepository().findById(id),
+            );
             const note: unknown = chat?.metadata;
             return [
               id,

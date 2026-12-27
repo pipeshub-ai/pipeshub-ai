@@ -52,10 +52,13 @@ export const typedQuestion = (query: string): string => {
   return at < 0 ? '' : query.slice(at + mark.length);
 };
 
-/** The marks the typed words follow, as a pattern both document stores read: a search of a question is of those alone. */
-export const THREAD_MARK = `(${FORMS.map(([, mark]) =>
-  mark.replace(/[[\]]/g, '\\$&'),
-).join('|')})`;
+const asPattern = (text: string): string => text.replace(/[[\].]/g, '\\$&');
+
+/** Each form as patterns both document stores read: how its question opens, and the mark its typed words follow. */
+export const THREAD_FORMS = FORMS.map(([open, mark]) => ({
+  open: asPattern(open),
+  mark: asPattern(mark),
+}));
 
 /** A stored row as it is read: of a question kept with what its thread said, the typed words alone, for anyone. */
 export const asTyped = <T extends object>(row: T): T => {

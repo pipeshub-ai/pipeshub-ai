@@ -2,6 +2,7 @@
  * G2 (ADR-INBOX-01): the Inbox's pure rules: what kind a notice is, which filter lists it, the order, the pause's
  * end on the person's own clock, the badge's counts, cursors, and which ended runs get a finished-run notice.
  */
+import { CHAT_NOTICES, chatNotice } from '../../../src/libs/utils/shown-notice';
 import { rowForToken } from '../../../src/modules/notification/utils/notification-api.utils';
 import { expect } from 'chai';
 import {
@@ -100,10 +101,19 @@ describe('G2 Inbox domain (ADR-INBOX-01)', () => {
       expect(item).to.deep.include({ title: 'Ann shared a chat with you', description: 'You can now open "Untitled".', subject: { sharedBy: 'Ann', chat: 'Untitled' } });
       const listed = rowForToken(undefined, share);
       expect(listed).to.deep.include({ message: 'You can now open "Untitled".', payload: { conversationId: 'c1', sharerName: 'Ann', chatTitle: 'Untitled' } });
+      for (const said of [`Your access to the chat "${title}" was removed.`, `The chat "${title}" was deleted.`, `The owner archived the chat "${title}".`])
+        expect(rowForToken(undefined, row({ message: said })).message).to.equal(said.replace(title, 'Untitled'));
       const finished = noticeItem(row({ title, message: 'Finished.', payload: { chatTitle: title } }), new Set());
       expect([finished.title, finished.description, finished.subject.chat]).to.deep.equal(['Untitled', 'Finished.', 'Untitled']);
       expect(JSON.stringify([item, listed, finished])).to.not.contain('threadonly');
     }
+    // A title can hold quotes, and the end of another sentence.
+    for (const title of [`${lines.slice(0, -1)}"`, `${lines}" was removed.`, `${lines}" was deleted.`])
+      for (const sentence of Object.values(CHAT_NOTICES))
+        expect(rowForToken(undefined, row({ message: chatNotice(sentence, title) })).message).to.equal(chatNotice(sentence, 'Untitled'));
+    for (const sentence of Object.values(CHAT_NOTICES))
+      for (const title of ['Plans', 'About "Slack thread context:" and more'])
+        expect(rowForToken(undefined, row({ message: chatNotice(sentence, title) })).message).to.equal(chatNotice(sentence, title));
     const plain = row({ type: 'chatShared', title: 'Ann shared a chat with you', message: 'You can now open "About a Slack thread context: 1".', payload: { chatTitle: 'About a Slack thread context: 1', runId: 'r1' } });
     expect(rowForToken(undefined, plain)).to.deep.equal(plain);
   });

@@ -362,6 +362,14 @@ export function describeAdmissionCases(
     }
   });
 
+  it("a message sent only to steer is refused by the sender's own run whose turns its host pinned, and waits for nothing", async () => {
+    h.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 as const });
+    const first = await h.admit({ pinnedHistory: [] });
+    expect(await conflictCode(h.admit({ sessionId: first.sessionId, steerOnly: true }, 'never'))).to.equal('RUN_NOT_ACTIVE');
+    expect(await h.service.get(h.tenant.orgId, 'never')).to.equal(null);
+    expect((await h.admit({ sessionId: first.sessionId })).nextRun).to.deep.include({ position: 1 });
+  });
+
   describe('SLASH2 C2: the /compact waiting on a session', () => {
     const V2 = { ...HARNESS_ENABLED, harnessMajor: 2 as const };
     beforeEach(() => h.setRollout(V2));

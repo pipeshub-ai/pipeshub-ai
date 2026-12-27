@@ -10,6 +10,7 @@ import {
   type QueuedNextRun,
 } from './admission';
 import type { HarnessRun } from './execution';
+import { noRunToSteer } from './steering';
 
 /** A message waiting for the session's active run to end. */
 export interface NextRunRecord {
@@ -62,6 +63,19 @@ export const waitsAsNextRun = (
 ): boolean =>
   command.nextRunId === undefined &&
   (active.actorId !== command.actorId || pinnedByHost(active));
+
+/** Refuses a message sent only to steer (`steerOnly`) a run of the sender's own that takes no message: it never starts one. */
+export function assertSteerable(
+  active: Pick<HarnessRun, 'actorId' | 'requires' | 'historyWithheld'>,
+  command: Pick<AdmitRunCommand, 'actorId' | 'steerOnly'>,
+): void {
+  if (
+    command.steerOnly === true &&
+    active.actorId === command.actorId &&
+    pinnedByHost(active)
+  )
+    throw noRunToSteer();
+}
 
 export const nextRunIdempotencyKey = (id: string): string => `next-run:${id}`;
 

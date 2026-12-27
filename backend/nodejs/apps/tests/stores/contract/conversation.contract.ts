@@ -4,7 +4,11 @@
  * behaviour: ordering and ties, soft deletes, write-member checks, populate,
  * the run lease, seq allocation, and the inputs the archive/redaction views use.
  */
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { expect } from 'chai';
+import { shownTitle } from '../../../src/libs/utils/quoted-selection';
+import { typedQuestion } from '../../../src/libs/utils/thread-text';
 import { ConflictError } from '../../../src/libs/repositories/errors';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS, setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { earlierFileOwnersOf, earlierOwnersOf } from '../../../src/libs/repositories/conversation/chat-files';
@@ -260,6 +264,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
           expect([names(page.rows), page.total], search).to.deep.equal([found, found.length]);
           expect((await seen({ search, skip: 1, limit: 1 })).rows, search).to.deep.equal([]);
         }
+        const untitled = await seen({ search: 'UNTITL', sort: { title: 1, _id: 1 } });
+        expect([names(untitled.rows), untitled.total]).to.deep.equal([['lines', 'copy'], 2]);
         const ordered = names((await seen({ sort: { title: 1, _id: 1 } })).rows);
         expect(ordered).to.deep.equal(['price', 'lines', 'copy', 'zebra']);
         expect(names((await seen({ sort: { title: -1, _id: -1 } })).rows)).to.deep.equal([...ordered].reverse());
@@ -268,6 +274,28 @@ export function describeConversationContract(fx: ConversationFixture): void {
           const mine = await repo.listAgentSharedWithMe({ orgId: org, userId: member, agentKey: 'k1', sort: { title: 1 }, skip: 0, limit: 3 });
           expect(names(mine)).to.deep.equal(['price', 'lines', 'copy']);
         }
+      }
+    });
+
+    it('a search finds a question by the words it is read with, and a chat by the title it is shown with, and by no others', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const { cases } = JSON.parse(readFileSync(join(__dirname, '../../../../../../contracts/harness/vectors/thread-text.json'), 'utf-8')) as { cases: Array<{ text: string }> };
+      const marks = '\n\nCurrent slack message/query: '.repeat(3000);
+      const texts = [...cases.map(({ text }) => text), `Slack thread context:\nBob: far${marks}near`, `Slack thread context:\nBob: ${'x'.repeat(200_000)}`];
+      const made: Array<{ id: string; text: string; title: string }> = [];
+      for (const text of texts) {
+        const title = text.slice(0, 100);
+        const s = await open(org, user, { title }, userMsg(text));
+        made.push({ id: s._id, text, title });
+      }
+      for (const word of ['And now?', 'and NOW', '40', 'Bob', 'needle', 'tail', 'First.', 'then?', 'why?', 'message', 'untrusted', 'see:', 'far', 'near', 'Untitled', 'title', 'context']) {
+        const has = (shown: string | null | undefined): boolean => (shown ?? '').toLowerCase().includes(word.toLowerCase());
+        const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const { ids } = await repo.findIdsByContent(org, user, escaped);
+        expect([...ids].sort(), `words: ${word}`).to.deep.equal(made.filter(({ text }) => has(typedQuestion(text))).map(({ id }) => id).sort());
+        const { rows, total } = await repo.listSessions(q(org, user, { search: escaped, limit: 100 }));
+        const titled = made.filter(({ title }) => has(shownTitle(title))).map(({ id }) => id).sort();
+        expect([rows.map((r) => r._id).sort(), total], `titles: ${word}`).to.deep.equal([titled, titled.length]);
       }
     });
 

@@ -195,6 +195,7 @@ import {
   NextRunQueue,
   NextRunRecord,
   queuedNextRun,
+  assertSteerable,
   waitsAsNextRun,
   withoutInput,
 } from '../domain/next-runs';
@@ -494,6 +495,7 @@ export class InMemoryExecutionStore
           'The session already has an active root run',
         );
       }
+      assertSteerable(active, command);
       if (waitsAsNextRun(active, command)) {
         return this.enqueueNextRun(
           { ...withoutWithheldHistory(command), absoluteDeadlineAt },

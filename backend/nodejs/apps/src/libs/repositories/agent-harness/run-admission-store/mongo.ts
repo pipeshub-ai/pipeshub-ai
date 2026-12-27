@@ -105,6 +105,7 @@ import {
   NextRunQueue,
   NextRunRecord,
   queuedNextRun,
+  assertSteerable,
   waitsAsNextRun,
   withoutInput,
 } from '../../../../modules/agent-harness/domain/next-runs';
@@ -405,6 +406,7 @@ export class MongoRunAdmissionStore
                 'The session already has an active root run',
               );
             }
+            assertSteerable(activeRun, command);
             result = waitsAsNextRun(activeRun, command)
               ? await this.enqueueNextRun(
                   { ...withoutWithheldHistory(command), absoluteDeadlineAt },

@@ -2022,8 +2022,8 @@ export function inferThreadMessageSpeaker(
   botUserId?: string,
 ): string {
   if (message.bot_id || message.subtype === "bot_message") {
-    // Another app's or a webhook's text is not this assistant's own earlier words.
-    if (botUserId && message.user !== botUserId) {
+    // Another app's or a webhook's text is not this assistant's own earlier words; nor is any, while who this one is isn't known.
+    if (!isSet(botUserId) || message.user !== botUserId) {
       return `Bot (${message.username || message.bot_id || 'unknown'})`;
     }
     return "Assistant";

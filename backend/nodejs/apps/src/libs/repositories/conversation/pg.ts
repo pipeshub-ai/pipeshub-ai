@@ -16,7 +16,7 @@ import {
   THREAD_TITLE,
   UNTITLED_CHAT,
 } from '../../../libs/utils/quoted-selection';
-import { THREAD_MARK, THREAD_OPENING } from '../../../libs/utils/thread-text';
+import { THREAD_FORMS, THREAD_OPENING } from '../../../libs/utils/thread-text';
 import { STEP_KEYS } from './message-label-fields';
 import { randomUUID } from 'crypto';
 import { pgRuntime, withJobsUow } from '../../db';
@@ -335,7 +335,10 @@ const AGENT_WRITE = `(s.user_id = $5::text OR (s.is_shared AND NOT s.is_archived
 const quotedSql = (text: string): string => `'${text.replace(/'/g, "''")}'`;
 /** A row's words as they are read (`asTyped`): of a question kept with what its thread said, the typed ones. */
 const TYPED_WORDS = `CASE WHEN m.content !~ ${quotedSql(`^${THREAD_OPENING}`)} THEN m.content
-  WHEN m.content ~ ${quotedSql(THREAD_MARK)} THEN regexp_replace(m.content, ${quotedSql(`^.*${THREAD_MARK}`)}, '') ELSE '' END`;
+${THREAD_FORMS.map(
+  ({ open, mark }) =>
+    `  WHEN m.content ~ ${quotedSql(`^${open}`)} AND m.content ~ ${quotedSql(mark)} THEN regexp_replace(m.content, ${quotedSql(`^.*${mark}`)}, '')`,
+).join('\n')} ELSE '' END`;
 
 const MACROS = {
   S: `${SESSION_COLS}, ${SHARED_WITH}`,
@@ -414,6 +417,9 @@ const SORT_COLUMNS: Record<string, string> = {
 /** Whether a title is a Slack thread's words, and the title as it is shown (`shownTitle`), which a list goes by. */
 const isThreadTitle = (alias: string): string =>
   `COALESCE(${alias}title ~ '${THREAD_TITLE}', false)`;
+/** Whether a title holds the words `like` matches, as it is shown: a stored one is read through its index. */
+const titleLikeSql = (alias: string, like: string): string =>
+  `((${alias}title ILIKE ${like} AND NOT ${isThreadTitle(alias)}) OR ('${UNTITLED_CHAT}' ILIKE ${like} AND ${isThreadTitle(alias)}))`;
 const shownTitleSql = (alias: string): string =>
   `CASE WHEN ${isThreadTitle(alias)} THEN '${UNTITLED_CHAT}' ELSE ${alias}title END`;
 
@@ -516,7 +522,7 @@ export function planOf(q: PlanQuery, p: Params): Plan {
       `s.project_id = ${p.add(oidOf(q.projectFilter.id) ?? '')}::text`,
     );
   if (q.search !== undefined) {
-    const title = `(s.title ILIKE ${p.add(likeOf(q.search))} AND NOT ${isThreadTitle('s.')})`;
+    const title = titleLikeSql('s.', p.add(likeOf(q.search)));
     const ids = oidsOf(q.contentMatchIds ?? []);
     common.push(
       ids.length ? `(${title} OR s.id = ANY(${p.add(ids)}::text[]))` : title,
@@ -1626,7 +1632,7 @@ export class PgConversationRepository
       assertOrg(k, q.orgId);
       const m = {
         BASE: `s.org_id = $1 AND NOT s.is_deleted AND s.is_archived AND NOT s.is_temporary AND (s.archived_by IS NOT NULL OR 'archived_by' = ANY(s.nulls))
-          AND ((s.title ILIKE $3 AND NOT ${isThreadTitle('s.')}) OR s.id = ANY($4::text[]))`,
+          AND (${titleLikeSql('s.', '$3')} OR s.id = ANY($4::text[]))`,
         CHATS: `(s.session_type = 'chat' AND (s.user_id = $2::text OR (s.is_shared AND EXISTS (SELECT 1 FROM conversation.chat_session_members w
           WHERE w.org_id = $1 AND w.session_id = s.id AND w.user_id = $2::text))))`,
         AGENTS: `(s.session_type = 'agent' AND s.user_id = $2::text AND ($5::text[] IS NULL OR NOT COALESCE(s.agent_key = ANY($5::text[]), false)))`,

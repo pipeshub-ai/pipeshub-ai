@@ -1971,13 +1971,13 @@ describe('slack-bot/helpers', () => {
         ).to.equal('Assistant');
       });
 
-      it('returns "Assistant" for bot messages', () => {
-        expect(inferThreadMessageSpeaker({ bot_id: 'B1', ts: '1' } as SlackMessagePayload, labels)).to.equal(
-          'Assistant',
+      it('calls no bot Assistant while who this one is is not known', () => {
+        expect(inferThreadMessageSpeaker({ user: 'UOTHER', bot_id: 'B1', ts: '1' } as SlackMessagePayload, labels)).to.equal(
+          'Bot (B1)',
         );
         expect(
           inferThreadMessageSpeaker({ subtype: 'bot_message', ts: '1' } as SlackMessagePayload, labels),
-        ).to.equal('Assistant');
+        ).to.equal('Bot (unknown)');
       });
 
       it('returns user label when available', () => {

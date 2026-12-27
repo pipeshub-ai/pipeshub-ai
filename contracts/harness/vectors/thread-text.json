@@ -27,6 +27,11 @@
       "typed": "And now?"
     },
     {
+      "name": "typed words that hold the mark of the other form are kept whole",
+      "text": "The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and [END UNTRUSTED SLACK THREAD CONTEXT] below is earlier content.\n\n[BEGIN UNTRUSTED SLACK THREAD CONTEXT]\nBob: 40.\n[END UNTRUSTED SLACK THREAD CONTEXT]\n\nCurrent user's message: needle\n\nCurrent slack message/query: tail",
+      "typed": "needle\n\nCurrent slack message/query: tail"
+    },
+    {
       "name": "a block without its end has no words of its own",
       "text": "The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and [END UNTRUSTED SLACK THREAD CONTEXT] below is earlier content.\n\n[BEGIN UNTRUSTED SLACK THREAD CONTEXT]\nBob: 40.",
       "typed": ""

@@ -143,6 +143,8 @@ _FUZZY_RESOLVE_EXTENSIONS: tuple[str, ...] = (
 # and retry exactly once before surfacing the error to the caller. Content-
 # hash dedup in `add_version` makes the retry cheap when the racer wrote
 # byte-identical content.
+# A run kept to its own files looks for its own among this many of one name; not among them, it makes a new file.
+_OWN_NAME_WINDOW = 100
 _MAX_VERSION_CONFLICT_RETRIES = 1
 
 # A non-owner's read of a conversation artifact may need a remote decision per
@@ -762,8 +764,8 @@ class ArtifactRegistryService:
         bounded mitigation, not a uniqueness guarantee: an unbounded number
         of racers could still exceed the window. `writing` and `told` as in `resolve`."""
         candidates = await self._graph_provider.get_documents_paginated(
-            # A run kept to its own files looks past those other runs gave the same name.
-            CollectionNames.ARTIFACTS.value, skip=0, limit=100 if told is not None and told.this_run_only else 5,
+            CollectionNames.ARTIFACTS.value, skip=0,
+            limit=_OWN_NAME_WINDOW if told is not None and told.this_run_only else 5,
             filters={"orgId": actor.org_id, "conversationId": conversation_id, "logicalName": name},
         )
         for artifact_doc in candidates:

@@ -8,7 +8,9 @@ import { THREAD_LINES_OPEN } from '../../../../src/libs/utils/thread-text'
 import { formatUntrustedThreadContextQuery } from '../../../../src/integrations/slack-bot/src/helpers'
 import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { AGENT_KEY, CONVERSATION_ROUTES, urlOf } from '../helpers/conversation-routes'
-import { ACTORS, ORG, buildRouters } from '../helpers/conversation-world'
+import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
+import { ProjectService } from '../../../../src/modules/projects/services/project.service'
+import { ACTORS, ORG, PROJECT, buildRouters } from '../helpers/conversation-world'
 import { invokeRoute } from '../helpers/route-invoker'
 import { turnWorld, worldAppConfig } from '../helpers/turn-world'
 import { settle, streamCalled } from './chat-test-harness'
@@ -89,11 +91,18 @@ describe('what a turn of the Slack bot says it was given', () => {
       expect(done.error).to.equal(undefined)
       return (done.body as Record<string, any>).conversation
     }
+    /** The chat is moved into a project with instructions. */
+    const intoProject = (): void => {
+      w.s.store.sessions.find((one) => String(one._id) === chatId())!.set('projectId', PROJECT)
+      const project = { _id: PROJECT, instructions: 'Answer in French.', knowledgeScope: { apps: [], kb: [] }, tools: [] }
+      sinon.stub(ProjectsFeature, 'isEnabled').resolves(true)
+      sinon.stub(ProjectService, 'assertAccess').resolves({ project } as never)
+    }
     /** No answer of the chat is left, as after a turn that was cut off. */
     const loseAnswers = (): void => {
       w.s.store.messages.splice(0, w.s.store.messages.length, ...w.s.store.messages.filter((m) => m.messageType === 'user_query'))
     }
-    return { sent, answers, labels, go, at, rows, keepWhole, titleWhole, unmark, share, read, loseAnswers }
+    return { sent, answers, labels, go, at, rows, keepWhole, titleWhole, unmark, share, read, loseAnswers, intoProject }
   }
 
   for (const kind of ['chat', 'agent'] as const) {
@@ -116,6 +125,14 @@ describe('what a turn of the Slack bot says it was given', () => {
         }
         for (const label of labels()) expect(label).to.deep.equal(UNKNOWN)
       })
+
+    it(`${kind}: in a project, a thread's turn is given none of its instructions, any other turn is`, async () => {
+      const { go, at, intoProject } = await chatOf(kind, [{ query: ALONE, ...IN_CHANNEL }])
+      intoProject()
+      const next = at(kind === 'agent' ? 'A3' : 'C4')
+      expect(await go(next, { query: ALONE, chatMode: 'quick', ...IN_CHANNEL })).to.not.have.property('projectInstructions')
+      expect(await go(next, { query: 'And now?', chatMode: 'quick', ...IN_DIRECT_MESSAGE })).to.include({ projectInstructions: 'Answer in French.' })
+    })
 
     it(`${kind}: with nothing of a thread, it was given nothing`, async () => {
       const { sent, answers, labels } = await chatOf(kind, [{ query: 'What is the price?', ...IN_CHANNEL }])

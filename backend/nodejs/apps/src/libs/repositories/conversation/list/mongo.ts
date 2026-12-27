@@ -17,7 +17,7 @@ import type {
 } from '../../../../modules/enterprise_search/types/conversation.interfaces';
 import { asQueryFilter } from '../../../utils/mongo-filter';
 import { THREAD_TITLE, UNTITLED_CHAT } from '../../../utils/quoted-selection';
-import { THREAD_MARK, THREAD_OPENING } from '../../../utils/thread-text';
+import { THREAD_FORMS, THREAD_OPENING } from '../../../utils/thread-text';
 import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../../../modules/enterprise_search/schema/schema-extensions';
 import { toPlain } from '../../plain';
@@ -183,14 +183,19 @@ function sectionClauses(
     : sharedSectionClauses(oid(userId));
 }
 
-/** A title that holds the words searched, as it is shown (`shownTitle`): one that is a Slack thread's words never does. */
-export const titleMatch = (escaped: string): Filter => ({
-  title: {
-    $regex: escaped,
-    $options: 'i',
-    $not: { $regex: THREAD_TITLE },
-  },
-});
+/** A title that holds the words searched, as it is shown (`shownTitle`): one that is a Slack thread's words reads "Untitled". */
+export const titleMatch = (escaped: string): Filter => {
+  const asStored = {
+    title: {
+      $regex: escaped,
+      $options: 'i',
+      $not: { $regex: THREAD_TITLE },
+    },
+  };
+  return new RegExp(escaped, 'i').test(UNTITLED_CHAT)
+    ? { $or: [asStored, { title: { $regex: THREAD_TITLE } }] }
+    : asStored;
+};
 
 /** A row whose words hold those searched; of a question kept with what its thread said, the typed ones (`asTyped`). */
 export const wordsMatch = (escaped: string): Filter => ({
@@ -199,12 +204,12 @@ export const wordsMatch = (escaped: string): Filter => ({
     {
       $or: [
         { content: { $not: { $regex: `^${THREAD_OPENING}` } } },
-        {
+        // After the last mark of the form the question opens with, as `typedQuestion` reads it: found once, never sought again.
+        ...THREAD_FORMS.map(({ open, mark }) => ({
           content: {
-            $regex: `${THREAD_MARK}(?![\\s\\S]*${THREAD_MARK})[\\s\\S]*(${escaped})`,
-            $options: 'i',
+            $regex: `^(?=${open})(?>[\\s\\S]*${mark})[\\s\\S]*(?i:${escaped})`,
           },
-        },
+        })),
       ],
     },
   ],

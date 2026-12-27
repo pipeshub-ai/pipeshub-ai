@@ -1054,6 +1054,12 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         });
     }
 
+    it('typed words that hold the mark of the other form are found from their start', async () => {
+      const typed = 'THE TYPED words\n\nCurrent slack message/query: the typed end';
+      const { found } = await read(asked.replace('the typed words', typed));
+      expect(found).to.deep.equal([false, true, true, true]);
+    });
+
     it('what was asked after the copied rows is their own', async () => {
       const { shown } = await read(asked, {}, { ...FROM, forkedMessageCount: 0 });
       expect(shown).to.deep.equal(['the typed words', 'forty', 'a later question', 'fifty']);
@@ -1066,13 +1072,19 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       const model = answersOf(await told('follow-up', org, ann, chat), 'threaded').length > 0;
       sinon.restore();
       const viewer = viewerOf(ann, org);
-      const [stored, alone, found] = await inOrg(
+      const [stored, alone, ended, found] = await inOrg(
         org,
         async () => {
           const rows = (await repo.listMessages(chat.chatId, { orgId: org } as never)).map(({ dto }) => dto);
           return [
             await redactWithTurns(undefined, viewer, rows, () => ann),
             await storedAnswerShown(undefined, viewer, chat.chatId, rows[1]!.seq, () => ann),
+            await searchUtils.redactRunConversationFor(
+              appConfig,
+              viewer,
+              { _id: chat.chatId, orgId: org, userId: ann, initiator: ann, messages: rows },
+              { citationsDecided: false, checkFailed: false },
+            ),
             await searchUtils.findSessionIdsMatchingContent(org, 'threaded answered', {
               ownerId: ann,
               parts: [{ scope: { access: { kind: 'chat', owned: true, shareRows: false, projectIds: [] } }, archived: 'no' }] as never,
@@ -1086,6 +1098,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         ...(model ? ['model'] : []),
         ...(answersOf(stored as Array<{ content: string }>, 'threaded').length > 0 ? ['stored rows'] : []),
         ...(alone ? ['one stored row'] : []),
+        ...(answersOf(ended.messages as Array<{ content: string }>, 'threaded').length > 0 ? ['end of a run'] : []),
         ...(found.length > 0 ? ['search'] : []),
       ];
     };
@@ -1106,7 +1119,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
 
     it('the chat a turn was asked in shows its answer in every view, but for what a later turn is told', async () => {
       const org = fx.newId(), ann = fx.newId();
-      expect(await viewsShowing(org, ann, await ofOneTurn(org, ann, {}))).to.include.members(['page', 'page of one', 'stored rows', 'one stored row', 'search']);
+      expect(await viewsShowing(org, ann, await ofOneTurn(org, ann, {}))).to.include.members(['page', 'page of one', 'stored rows', 'one stored row', 'end of a run', 'search']);
     });
 
     for (const [whose, noteOf] of [

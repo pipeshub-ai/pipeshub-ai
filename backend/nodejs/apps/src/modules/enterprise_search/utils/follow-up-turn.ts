@@ -259,7 +259,9 @@ export async function plainFollowUpContext(
       : turns,
     ...(label !== undefined ? { historyLabel: label } : {}),
     sourcesGiven: unnamedWords ? withUnnamedWords(sourcesGiven) : sourcesGiven,
-    project,
+    // Its access and scope hold; what its people wrote for its chats is no part of the thread.
+    project:
+      fromThread && project ? { ...project, instructions: undefined } : project,
     ...(fromThread && { aiPayload: { thisRunFilesOnly: true } }),
   };
 }

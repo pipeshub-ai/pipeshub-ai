@@ -2221,7 +2221,9 @@ async def test_a_turn_given_none_of_the_chat_s_turns_finds_no_file_of_another_ru
     assert await readable_input(world.registry, writer, InputArtifactRef(picked), CHAT, told) is not None
 
 
-async def test_a_turn_given_none_of_the_chat_s_turns_saves_onto_no_file_of_another_run(world: World) -> None:
+async def test_a_turn_given_none_of_the_chat_s_turns_saves_onto_no_file_of_another_run(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A name an earlier run gave a file makes a new one; saved again, the run's own file gets the version."""
     from app.modules.agents.context.told_files import ToldFiles
 
@@ -2248,6 +2250,10 @@ async def test_a_turn_given_none_of_the_chat_s_turns_saves_onto_no_file_of_anoth
     picked = ToldFiles(this_run_only=True, picked=frozenset({others[0]}), run_ids=frozenset({"no-such-run"}))
     assert await save(b"three", picked) == (others[0], 2)
     assert (await save(b"four", None))[0] in {*others, own}
+    # With its own beyond those looked at, it makes another, never a version of someone else's.
+    monkeypatch.setattr("app.services.artifact_registry.registry._OWN_NAME_WINDOW", 2)
+    again, first = await save(b"five", own_only)
+    assert again not in {*others, own} and first == 1
 
 
 def _states(earlier_kept_out: bool, world: World) -> dict[str, Any]:

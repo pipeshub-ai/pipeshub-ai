@@ -94,6 +94,7 @@ import {
   NextRunQueue,
   NextRunRecord,
   queuedNextRun,
+  assertSteerable,
   waitsAsNextRun,
   withoutInput,
 } from '../../../../modules/agent-harness/domain/next-runs';
@@ -444,6 +445,7 @@ export class PgRunAdmissionStore
             'The session already has an active root run',
           );
         }
+        assertSteerable(activeRun, command);
         const result = waitsAsNextRun(activeRun, command)
           ? await this.enqueueNextRun(
               { ...withoutWithheldHistory(command), absoluteDeadlineAt },
