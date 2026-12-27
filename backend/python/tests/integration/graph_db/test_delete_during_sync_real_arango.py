@@ -62,10 +62,10 @@ async def _sync(graph: Any, app_id: str, started: asyncio.Event, *, slices: int,
             await graph.http_client.execute_aql(LOCK, {"k": app_id}, txn_id=txn)
             started.set()
             await asyncio.sleep(seconds)
-        except BaseException:      # the delete got through, or failed, and the test ends the sync
+            await graph.commit_transaction(txn)
+        except BaseException:      # the delete got through, or failed, and the test ends the sync, at whatever step
             await asyncio.shield(graph.rollback_transaction(txn))
             raise
-        await graph.commit_transaction(txn)
         await asyncio.sleep(0.05)      # the next slice's lookups, before its first grant
 
 
