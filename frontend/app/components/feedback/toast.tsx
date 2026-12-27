@@ -47,6 +47,8 @@ interface ToastProps {
   toast: ToastType;
   /** `reason` is `action` when the toast's action button closed it; left out, the close button did. */
   onDismiss: (id: string, reason?: ToastCloseReason) => void;
+  /** In px, when it shares a short screen with other cards: what does not fit scrolls. */
+  maxHeight?: number;
   style?: React.CSSProperties;
 }
 
@@ -55,7 +57,7 @@ function handleDescriptionWheel(event: React.WheelEvent<HTMLDivElement>) {
   event.stopPropagation();
 }
 
-export function Toast({ toast, onDismiss, style }: ToastProps) {
+export function Toast({ toast, onDismiss, maxHeight, style }: ToastProps) {
   const { t } = useTranslation();
   const config = VARIANT_CONFIG[toast.variant];
 
@@ -71,7 +73,7 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
         width: TOAST_WIDTH,
         maxWidth: 'calc(100vw - 2 * var(--space-4))',
         // Never taller than the screen less --space-9 and --space-6 (96px) of edge.
-        maxHeight: 'min(72dvh, calc(100dvh - var(--space-9) - var(--space-6)))',
+        maxHeight: maxHeight ?? 'min(72dvh, calc(100dvh - var(--space-9) - var(--space-6)))',
         boxSizing: 'border-box',
         boxShadow: 'var(--shadow-5)',
         opacity: toast.isExiting ? 0 : 1,
@@ -83,7 +85,12 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
         ...style,
       }}
     >
-      <Flex align="start" gap="2" style={{ minWidth: 0 }}>
+      <Flex
+        align="start"
+        gap="2"
+        data-ph-toast-body=""
+        style={{ minWidth: 0, ...(maxHeight === undefined ? {} : { minHeight: 0, overflowY: 'auto' }) }}
+      >
         {/* Glyph tile: decorative, the title says what happened. */}
         <Badge
           size="1"
