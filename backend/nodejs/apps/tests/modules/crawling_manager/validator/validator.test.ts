@@ -304,6 +304,7 @@ describe('crawling_manager/validator/validator', () => {
             scheduleConfig: { intervalMinutes: 30, timezone },
           })
         expect(interval('Asia/Kolkata').success).to.be.true
+        expect(interval('x'.repeat(128)).success).to.be.true
         expect(interval('x'.repeat(129)).success).to.be.false
       })
 
