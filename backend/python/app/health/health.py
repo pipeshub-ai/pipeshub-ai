@@ -64,6 +64,17 @@ def arango_server_version(client: object, config: dict) -> str:
         return client.db("_system", username=config["username"], password=config["password"]).version()
 
 
+def _connector_endpoint(endpoints: object) -> str:
+    """Where the connector service answers: the stored endpoint, else ``CONNECTOR_BACKEND`` (the address the Node app
+    stores there when it starts; the native launcher and the Compose files give it to the Python services too), else
+    the default port."""
+    stored = endpoints.get("connectors") if isinstance(endpoints, dict) else None
+    endpoint = stored.get("endpoint") if isinstance(stored, dict) else None
+    if isinstance(endpoint, str) and endpoint.strip():
+        return endpoint.strip().rstrip("/")
+    return (os.getenv("CONNECTOR_BACKEND") or "").strip().rstrip("/") or DefaultEndpoints.CONNECTOR_ENDPOINT.value
+
+
 class Health:
 
     @staticmethod
@@ -89,22 +100,25 @@ class Health:
         logger = container.logger()
         logger.info("Starting Connector service health check...")
 
-        # Get connector endpoint from config service
         config_service: ConfigurationService = container.config_service()
-        endpoints = await config_service.get_config(config_node_constants.ENDPOINTS.value)
-        connector_endpoint = (
-            (endpoints or {}).get("connectors", {}).get("endpoint", DefaultEndpoints.CONNECTOR_ENDPOINT.value)
-        )
-        connector_url = f"{connector_endpoint}/health"
-
         max_wait = _startup_max_seconds()
         retry_interval = HealthCheckConfig.CONNECTOR_HEALTH_CHECK_RETRY_INTERVAL_SECONDS.value
         deadline = monotonic() + max_wait
         attempt = 0
+        connector_url = ""
 
         while True:
             attempt += 1
             try:
+                # Read on every attempt: on a first start the Node app may not have stored the endpoints yet, and an
+                # address chosen before it does is one this wait would otherwise keep probing until it gives up.
+                async with asyncio.timeout(max(deadline - monotonic(), 0)):
+                    endpoints = await config_service.get_config(config_node_constants.ENDPOINTS.value)
+                url = f"{_connector_endpoint(endpoints)}/health"
+                if url != connector_url:
+                    if connector_url:
+                        logger.info(f"Connector service address changed to {url}")
+                    connector_url = url
                 logger.debug(
                     f"Checking connector service health at endpoint: {connector_url} "
                     f"(attempt {attempt}, waiting up to {max_wait}s)"
