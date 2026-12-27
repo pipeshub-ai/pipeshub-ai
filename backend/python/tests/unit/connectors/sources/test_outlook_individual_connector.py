@@ -1203,7 +1203,7 @@ class TestAdditionalBranchCoverage:
         self, connector, mock_data_store_provider
     ):
         tx = mock_data_store_provider.transaction.return_value
-        tx.get_record_by_conversation_index = AsyncMock(side_effect=Exception("db down"))
+        tx.get_nodes_by_filters = AsyncMock(side_effect=Exception("db down"))
         non_root = base64.b64encode(b"A" * 27).decode("utf-8")
 
         result = await connector._find_parent_by_conversation_index_from_db(

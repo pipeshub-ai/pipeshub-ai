@@ -874,14 +874,19 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             if known_ids and (thread_id, parent_index) in known_ids:
                 return known_ids[(thread_id, parent_index)]
 
-            parent_record = await self.data_entities_processor.get_record_by_conversation_index(
-                self.connector_id, parent_index, thread_id, user.source_user_id
-            )
-
-            if parent_record:
-                return parent_record.id
-            else:
-                return None
+            # Not get_record_by_conversation_index: it finds only mail the user has an OWNER grant on, and a mail of
+            # this connector has none (it inherits from its folder). The connector is checked because another one on
+            # the same mailbox stores its own copy of the mail.
+            async with self.data_store_provider.transaction() as tx_store:
+                mails = await tx_store.get_nodes_by_filters(
+                    CollectionNames.MAILS.value, {"threadId": thread_id, "conversationIndex": parent_index},
+                    return_fields=["_key"], raise_on_error=True,
+                )
+                records = await tx_store.get_nodes_by_field_in(
+                    CollectionNames.RECORDS.value, "id", [mail["_key"] for mail in mails], ["id", "connectorId"],
+                    raise_on_error=True,
+                ) if mails else []
+            return next((r["id"] for r in records if r["connectorId"] == self.connector_id), None)
 
         except Exception as e:
             log_skipped_part(self.logger, e, f"Error finding parent by conversation index from DB for thread {thread_id}: {e}")
@@ -1634,10 +1639,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             email_update = await self._process_single_email_with_folder(
                 org_id, user.email, message, folder_id, metadata_read=metadata_read
             )
-            if email_update and not email_update.is_new and not email_update.is_updated and not self._full_sync_running():
-                # Same content, same folder (a read or flag change): nothing to write and no
-                # attachment listing. A full sync still writes it, so it counts as seen.
-                email_update = None
+            if email_update and await self._nothing_to_write(email_update):
+                email_update = None  # and no attachment listing
             if email_update:
                 updates.append(email_update)
 

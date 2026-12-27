@@ -13,7 +13,10 @@ import {
   withSourcesLeft,
   type SourcesGiven,
 } from '../../agent-harness/domain/sources-given';
-import { rowAuthorOf } from '../services/conversation/privacy/visibility';
+import {
+  ON_BEHALF_OF_READER,
+  rowAuthorOf,
+} from '../services/conversation/privacy/visibility';
 import type { IMessage } from '../types/conversation.interfaces';
 import { answersOnlyTurns } from './earlier-turns';
 import { searchedScopeOf } from './ai-chat-payload';
@@ -28,6 +31,7 @@ import {
   messageActor,
   newReadable,
   readableRecordIds,
+  redactConversationFor,
   redactMessagesFor,
   redactWithTurns,
   sourcesGivenBy,
@@ -46,6 +50,8 @@ type Row = IMessage & {
   _id?: unknown;
   seq: number;
   answerHidden?: unknown;
+  /** Another person's failed answer, as the chat's page gives it: that it failed, not why. */
+  reasonWithheld?: unknown;
 };
 
 /** A turn waits this long for the check of its history; what it could not check by then is left out. */
@@ -177,27 +183,57 @@ export const senderHistoryCheck =
       },
     );
 
-    // Of the turns given: the answer a regeneration leaves is no turn of the chat once the new one is under way.
-    const shownRuns = rows.flatMap((row, i) => {
+    const isOpen = (i: number): boolean => {
       const seen = judged[i];
-      return isAnswer(row) &&
-        !isOwn(row) &&
-        row.runId !== undefined &&
-        seen !== undefined &&
-        !isHidden(seen) &&
-        !cut.answers.has(i)
-        ? [row.runId]
-        : [];
+      return seen !== undefined && !isHidden(seen) && !cut.answers.has(i);
+    };
+    // The answers of each run of the others. A model is given a run whole, so all of them have to be shown.
+    const othersRuns = new Map<string, number[]>();
+    stored.forEach((row, i) => {
+      if (isAnswer(row) && !isOwn(row) && row.runId != null)
+        othersRuns.set(row.runId, [...(othersRuns.get(row.runId) ?? []), i]);
     });
+    const openRuns = [...othersRuns].filter(([, answers]) =>
+      answers.every(isOpen),
+    );
+    // The chat's page holds back more than a row's own sources tell: what came after an answer hidden from its reader.
+    const page =
+      openRuns.length === 0
+        ? []
+        : (
+            await redactConversationFor(
+              appConfig(),
+              viewer,
+              { ...session.session, _id: sessionId, messages: stored },
+              { known, identity: ON_BEHALF_OF_READER },
+            )
+          ).messages;
+    const onPage = new Set(
+      page.flatMap((row) =>
+        // Another person's failed answer is on the page without its words, and its run holds what it wrote before.
+        isHidden(row) || row.reasonWithheld === true ? [] : [String(row._id)],
+      ),
+    );
+    const shownRuns = new Set(
+      openRuns.flatMap(([runId, answers]) =>
+        answers.every((i) => onPage.has(String(stored[i]?._id))) ? [runId] : [],
+      ),
+    );
+    // Of the turns given: the answer a regeneration leaves is no turn of the chat once the new one is under way.
+    const givenRuns = [...shownRuns].filter((runId) =>
+      rows.some((row) => isAnswer(row) && row.runId === runId),
+    );
     // Past the deadline an ask still under way has not said that it got no answer.
     // What a service agent was asked about says so beside the sender's own.
     const unchecked =
+      known.storeUnread === true ||
       [known, ...(known.asAgents?.values() ?? [])].some(
         (k) =>
           (k.unsettled?.size ?? 0) > 0 || (k.publishedUnread?.size ?? 0) > 0,
-      ) || Date.now() >= known.deadline;
+      ) ||
+      Date.now() >= known.deadline;
     const checked = {
-      shownRuns,
+      shownRuns: givenRuns,
       ...(unchecked && { unchecked: true as const }),
     };
 
@@ -206,14 +242,13 @@ export const senderHistoryCheck =
     stored.forEach((row, i) => {
       const seen = judged[i];
       if (!isGiven(row)) {
-        if (seen !== undefined && !isHidden(seen) && !cut.answers.has(i))
+        const isHeldBack =
+          isAnswer(row) && row.runId != null && !shownRuns.has(row.runId);
+        if (seen !== undefined && isOpen(i) && !isHeldBack)
           shown.set(row, seen);
         return;
       }
-      const view =
-        seen === undefined || isHidden(seen) || cut.answers.has(i)
-          ? leftOut(row)
-          : seen;
+      const view = seen === undefined || !isOpen(i) ? leftOut(row) : seen;
       if (isAnswer(row) && isHidden(view)) hidden.push(String(row._id));
       shown.set(row, view);
     });
