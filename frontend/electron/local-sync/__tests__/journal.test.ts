@@ -189,7 +189,10 @@ test('getReplayableBatches with includeSynced excludes quarantined', () => {
 
 test('a connector id with a path separator names no file', () => {
   withTempDir((dir) => {
+    // Test fixture: `dir` is a fresh mkdtemp directory and the names are fixed literals.
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
     const journal = new LocalSyncJournal(path.join(dir, 'journal'));
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
     const outside = path.join(dir, 'other.meta.json');
     fs.writeFileSync(outside, '{}');
 
@@ -198,5 +201,35 @@ test('a connector id with a path separator names no file', () => {
       assert.throws(() => journal.removeConnector(id), /path separator/);
     }
     assert.ok(fs.existsSync(outside));
+  });
+});
+
+test('every journal file path stays directly inside the journal directory', () => {
+  withTempDir((dir) => {
+    const journal = new LocalSyncJournal(dir);
+    // `dir` comes from mkdtemp on an absolute tmpdir, so it is already resolved.
+    const isDirectChild = (p: string) => path.dirname(p) === dir;
+
+    // Traversal and absolute ids never name a meta file.
+    for (const id of ['../x', 'a/b', '..\\x', '/etc/passwd', 'C:\\x']) {
+      assert.throws(() => journal.getMetaPath(id), /path separator/, id);
+      assert.throws(() => journal.setMeta(id, {}), /path separator/, id);
+    }
+    // Journal and cursor names are sanitised, so the same ids land inside the directory.
+    for (const id of ['../x', 'a/b', '..\\x', '/etc/passwd']) {
+      assert.ok(isDirectChild(journal.getJournalPath(id)), id);
+      assert.ok(isDirectChild(journal.getCursorPath(id)), id);
+    }
+
+    // A plain connector id works end to end.
+    const id = 'connector-abc_1.2';
+    const metaPath = journal.getMetaPath(id);
+    assert.ok(isDirectChild(metaPath));
+    assert.equal(path.basename(metaPath), `${id}.meta.json`);
+    assert.ok(isDirectChild(journal.getJournalPath(id)));
+    assert.ok(isDirectChild(journal.getCursorPath(id)));
+    journal.setMeta(id, { connectorName: 'n' });
+    assert.equal(journal.getMeta(id)?.connectorName, 'n');
+    assert.deepEqual(journal.listConnectorIds(), [id]);
   });
 });

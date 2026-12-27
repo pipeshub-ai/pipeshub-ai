@@ -120,19 +120,42 @@ export class LocalSyncJournal {
     ensureDir(this.baseDir);
   }
 
+  /**
+   * The one place a journal file path is built. The name must be a single
+   * file name, and the resolved path must stay directly inside the journal
+   * directory; anything else throws instead of naming a file elsewhere.
+   */
+  private fileInBaseDir(fileName: string): string {
+    const base = path.resolve(this.baseDir);
+    // Safe: the checks below reject any name that resolves outside `base` or into a subfolder of it.
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
+    const target = path.resolve(base, fileName);
+    const rel = path.relative(base, target);
+    if (
+      !rel
+      || rel === '..'
+      || rel.startsWith(`..${path.sep}`)
+      || path.isAbsolute(rel)
+      || path.dirname(rel) !== '.'
+    ) {
+      throw new Error(`journal file name must stay inside the journal directory: ${JSON.stringify(fileName)}`);
+    }
+    return target;
+  }
+
   getJournalPath(connectorId: string): string {
-    return path.join(this.baseDir, `${connectorFileSegment(connectorId)}.jsonl`);
+    return this.fileInBaseDir(`${connectorFileSegment(connectorId)}.jsonl`);
   }
 
   getCursorPath(connectorId: string): string {
-    return path.join(this.baseDir, `${connectorFileSegment(connectorId)}.cursor.json`);
+    return this.fileInBaseDir(`${connectorFileSegment(connectorId)}.cursor.json`);
   }
 
   getMetaPath(connectorId: string): string {
     // keep backward-compatible filename (non-segmented) since existing installs
     // have already written <connectorId>.meta.json
     if (/[\\/]/.test(connectorId)) throw new Error('connectorId must not contain a path separator');
-    return path.join(this.baseDir, `${connectorId}.meta.json`);
+    return this.fileInBaseDir(`${connectorId}.meta.json`);
   }
 
   /**
