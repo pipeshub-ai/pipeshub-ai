@@ -348,7 +348,7 @@ async def test_do_block_cannot_end_the_transaction(env, make) -> None:
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"), pytest.raises((FailedTransaction, asyncpg.PostgresError)):
         async with db.uow(write=True) as tx:
             await tx.execute("INSERT INTO kx.log VALUES ('aaaaaaaaaaaaaaaaaaaaaaaa', 'do-commit')")
-            await tx.execute("DO $$ BEGIN COMMIT; END $$")
+            await tx._run("execute", "DO $$ BEGIN COMMIT; END $$", internal=True)      # not a statement a unit takes
     a = await env.admin()
     assert await a.fetchval("SELECT count(*) FROM kx.log WHERE note = 'do-commit'") == 0
     await a.close()
