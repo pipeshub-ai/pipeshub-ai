@@ -1210,10 +1210,10 @@ describe('tokens_manager/services/cm.service', () => {
           return true
         })
         await acceptAtStart(process.env, async () => true, async () => {})
-        const jwt = await configService.getJwtSecret()
+        const secrets = await configService.getSigningSecrets()
         const made = JSON.parse(String(stored).replace('encrypted:', ''))
         expect(made).to.have.all.keys('jwtSecret', 'scopedJwtSecret', 'cookieSecret')
-        expect(made.jwtSecret).to.equal(jwt)
+        expect(made).to.deep.equal(secrets)
         expect(made.cookieSecret).to.equal('seeded-cookie')
         expect(new Set(Object.values(made)).size).to.equal(3)
 
@@ -1221,6 +1221,14 @@ describe('tokens_manager/services/cm.service', () => {
         const error = await configService.getScopedJwtSecret().then(() => undefined, (e: Error) => e)
         expect(error?.message).to.contain('has an organisation')
         expect(stored).to.equal(null)
+      })
+
+      it('makes only the secret asked for, where a process needs one: the seeds of the others are not its own', async () => {
+        orgs.resolves(0)
+        process.env.JWT_SECRET = 'seed-of-this-process'
+        const scoped = await configService.getScopedJwtSecret()
+        const written = JSON.parse(String(mockKvStore.compareAndSet.firstCall.args[2]).replace('encrypted:', ''))
+        expect(written).to.deep.equal({ scopedJwtSecret: scoped })
       })
 
       it('ends the leave a code gave once the three secrets are made', async () => {

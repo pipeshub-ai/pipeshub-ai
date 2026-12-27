@@ -65,7 +65,15 @@ function emptyStartCodes(env: NodeJS.ProcessEnv): {
   const record = readRecord(recordPath(env));
   const changes =
     (record.state === 'ok' ? record.fields.get(CHANGES) : undefined) ?? '0';
-  const where = [env.REDIS_HOST, env.REDIS_DB, prefixOf(env)].join('|');
+  // the Redis the code is for: one printed for another server, port or database accepts nothing on this one
+  const where = [
+    env.REDIS_HOST?.trim() || 'localhost',
+    env.REDIS_PORT?.trim() || '6379',
+    env.REDIS_MODE?.trim() || 'standalone',
+    env.REDIS_CLUSTER_ENDPOINTS?.trim() ?? '',
+    env.REDIS_DB?.trim() || '0',
+    prefixOf(env),
+  ].join('|');
   const used: string[] = [];
   for (;;) {
     const digest = createHash('sha256')

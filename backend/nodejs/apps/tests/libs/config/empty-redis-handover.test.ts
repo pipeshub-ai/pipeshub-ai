@@ -81,6 +81,27 @@ describe('libs/config/empty-redis-guard at the hand-over from etcd', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it('prints another code for another Redis, and the same one where a default is written out', () => {
+    delete process.env.REDIS_PORT;
+    delete process.env.REDIS_MODE;
+    const code = emptyStartCode(process.env);
+    expect(
+      emptyStartCode({
+        ...process.env,
+        REDIS_PORT: '6379',
+        REDIS_MODE: 'standalone',
+      }),
+    ).to.equal(code);
+    for (const other of [
+      { REDIS_PORT: '6380' },
+      { REDIS_HOST: 'another' },
+      { REDIS_DB: '7' },
+      { REDIS_CLUSTER_ENDPOINTS: 'a:1,b:2' },
+      { REDIS_MODE: 'cluster' },
+    ])
+      expect(emptyStartCode({ ...process.env, ...other })).not.to.equal(code);
+  });
+
   it('waits for a replica that used the same code, rather than refuse', async () => {
     process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env);
     claimEmptyStart({ ...process.env });

@@ -319,6 +319,8 @@ class Recovery:
                 self.say(f"{key} was written while this ran; it was left as it is")
         await self.complete(audit_key, {"quarantined": moved, "markedDone": marked})
         self.say(f"moved {len(moved)} value(s) to {QUARANTINE_PREFIX}{ts}/; restart the services to create them again")
+        if SECRET_KEYS in moved:
+            self.say("start them on this release: a service of an earlier one can keep reading the emptied entry")
         return EXIT_OK
 
     async def _quarantine(self, ts: str, keys: dict[str, str], audit_key: str) -> list[str]:

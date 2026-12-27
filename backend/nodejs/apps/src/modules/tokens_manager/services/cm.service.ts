@@ -730,6 +730,16 @@ export class ConfigService {
    * read one by one, they can come from two entries when the stored one is lost and made again in between.
    */
   public async getSigningSecrets(): Promise<Record<SigningSecret, string>> {
+    return this.signingSecrets(SIGNING_SECRET_FIELDS);
+  }
+
+  /**
+   * Reads the entry and makes those of `wanted` that it lacks. A process that needs one secret makes no other: the
+   * variables that seed those are the API's, and need not be set for it.
+   */
+  private async signingSecrets(
+    wanted: readonly SigningSecret[],
+  ): Promise<Record<SigningSecret, string>> {
     // Making the entry from nothing is guarded here, for every process that loads this configuration
     const { storeType } = this.configManagerConfig as ReturnType<
       typeof loadConfigurationManagerConfig
@@ -753,7 +763,7 @@ export class ConfigService {
           const parsedKeys: Record<string, string> = { ...(current ?? {}) };
           let dirty = this.applySigningSecretsRotation(parsedKeys);
           // all in one write: an entry lost between two of them would mix secrets of two entries
-          for (const name of SIGNING_SECRET_FIELDS) {
+          for (const name of wanted) {
             const stored = parsedKeys[name];
             secrets[name] =
               stored || this.secretFromEnvOrGenerated(SIGNING_SECRETS[name]);
@@ -781,15 +791,15 @@ export class ConfigService {
   }
 
   public async getJwtSecret(): Promise<string> {
-    return (await this.getSigningSecrets()).jwtSecret;
+    return (await this.signingSecrets(['jwtSecret'])).jwtSecret;
   }
 
   public async getScopedJwtSecret(): Promise<string> {
-    return (await this.getSigningSecrets()).scopedJwtSecret;
+    return (await this.signingSecrets(['scopedJwtSecret'])).scopedJwtSecret;
   }
 
   public async getCookieSecret(): Promise<string> {
-    return (await this.getSigningSecrets()).cookieSecret;
+    return (await this.signingSecrets(['cookieSecret'])).cookieSecret;
   }
 
   public async getOAuthBackendUrl(): Promise<string> {
