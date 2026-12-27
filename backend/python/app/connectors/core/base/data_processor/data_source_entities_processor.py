@@ -154,6 +154,7 @@ from app.exceptions.graph_db_exceptions import (
 from app.models import content_state
 from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
 from app.models.entities import (
+    ATTACHMENT_CARRIER_TYPES,
     AppMetadata,
     AppRole,
     AppUser,
@@ -1030,21 +1031,7 @@ class SavedIndexing:
 
 
 class DataSourceEntitiesProcessor:
-    ATTACHMENT_CONTAINER_TYPES = [
-        RecordType.MAIL,
-        RecordType.GROUP_MAIL,
-        RecordType.WEBPAGE,
-        RecordType.CONFLUENCE_PAGE,
-        RecordType.CONFLUENCE_BLOGPOST,
-        RecordType.SHAREPOINT_PAGE,
-        RecordType.PROJECT,
-        RecordType.LINK,
-        RecordType.TICKET,
-        RecordType.DEAL,
-        RecordType.CASE,
-        RecordType.TASK,
-        RecordType.MESSAGE,
-    ]
+    ATTACHMENT_CONTAINER_TYPES = list(ATTACHMENT_CARRIER_TYPES)
 
     # A record of these inherits from the groups it is shared into (a channel, a
     # team). Drive and Box share one user's copy, which lends no audience.
