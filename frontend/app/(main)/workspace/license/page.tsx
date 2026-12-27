@@ -12,7 +12,7 @@ import { SettingsPageContainer } from '@/app/(main)/workspace/components/setting
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { LicenseApi, licenseErrorReason } from './api';
 import type { InstallResult, LicenseStatusView, LicenseView } from './types';
-import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow, type RefusedSeats } from './procurement-flows';
+import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow, type RefusedSeats, type UnpaidSeats } from './procurement-flows';
 import { installErrorMessage, SALES_EMAIL, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
 import { ShimmerBar, SrLabel } from '@/app/components/data-display/page-skeletons';
 
@@ -82,6 +82,7 @@ export default function LicensePage() {
   const [endedLicenseId, setEndedLicenseId] = useState<string | null>(null);
   // A seat change refused as the count paid for had changed, for the subscription panel the newer key opens anew.
   const [refusedSeats, setRefusedSeats] = useState<RefusedSeats>();
+  const [unpaidSeats, setUnpaidSeats] = useState<UnpaidSeats | null>(null);
   // Bumped by every edit and file pick, so a file read that finishes late never replaces newer input.
   const inputGeneration = useRef(0);
 
@@ -302,10 +303,13 @@ export default function LicensePage() {
           {purchased && (
             <SubscriptionPanel
               key={view?.license?.licenseId}
+              keyEnded={!inForce || view?.status === 'grace'}
               seatsUsed={view?.seatLimit?.used}
               onInstalled={installed}
               refused={refusedSeats}
               onKeyUpdated={renewed}
+              unpaid={unpaidSeats}
+              onUnpaid={setUnpaidSeats}
               onEnded={(ended) => setEndedLicenseId(ended ? (view?.license?.licenseId ?? null) : null)}
             />
           )}
@@ -313,7 +317,9 @@ export default function LicensePage() {
           {neverHadKey && <TrialFlow onInstalled={installed} />}
 
           {/* Hidden while a bought key runs; back in its grace once the subscription is read as ended, not while it may renew. */}
-          {view && !(inForce && purchased && !(view.status === 'grace' && !!view.license && endedLicenseId === view.license.licenseId)) && <BuyFlow />}
+          {view && !(inForce && purchased && !(view.status === 'grace' && !!view.license && endedLicenseId === view.license.licenseId)) && (
+            <BuyFlow boughtBefore={view.hadPurchasedKey} />
+          )}
 
           {view && !noDevelopmentKey && <DevelopmentFlow onInstalled={installed} />}
 

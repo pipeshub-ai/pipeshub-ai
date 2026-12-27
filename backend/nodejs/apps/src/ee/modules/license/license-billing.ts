@@ -170,7 +170,10 @@ async function call(
     reason !== undefined
       ? {
           reasonCode: reason,
-          ...(isSafeLink(paymentUrl) ? { paymentUrl } : {}),
+          // Stripe's page is always https, also where the billing service itself is not.
+          ...(isSafeLink(paymentUrl) && paymentUrl.startsWith('https:')
+            ? { paymentUrl }
+            : {}),
         }
       : undefined,
   );

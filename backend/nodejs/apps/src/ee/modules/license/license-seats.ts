@@ -5,6 +5,7 @@
 
 import { randomUUID } from 'crypto';
 import { setTimeout as sleep } from 'timers/promises';
+import { detachedInterval } from '../../../libs/context/orgContext';
 import { CLOCK_ROLLBACK_TOLERANCE_MS, SEAT_WARNING_MS } from './license-policy';
 import {
   licenseNow,
@@ -108,6 +109,8 @@ export const SEAT_TURN_MS = 15_000;
  * Runs `add` in its turn, so each add on any replica counts the people the one before it wrote. The turn is renewed for
  * as long as `add` runs, and the others wait for it to end. They watch it with their own clock, so servers whose clocks
  * differ agree. Without a limit on seats there is nothing to count, and no turn is taken.
+ * shortcut: the write itself does not check the turn, so an add that cannot renew it for `turnMs` can still finish after
+ * another took over, one seat too many, which the seat warning reports; lock in the users' own store if that ever shows.
  */
 export async function addInTurn<T>(
   store: LicenseStore,
@@ -144,7 +147,7 @@ export async function addInTurn<T>(
       (current as { by?: unknown } | null)?.by === me ? next : undefined,
     ).catch(() => undefined);
   let renewed = 0;
-  const renewal = setInterval(() => {
+  const renewal = detachedInterval(() => {
     renewed += 1;
     void whileMine({ by: me, renewed });
   }, turnMs / 3);

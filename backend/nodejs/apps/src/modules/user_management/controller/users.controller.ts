@@ -119,7 +119,6 @@ import {
 } from '../constants/service-account.constants';
 import {
   addWithSeats,
-  assertSeatFor,
   getSeatGuard,
   SeatsFullError,
 } from '../../../libs/edition/seat-guard';
@@ -1094,16 +1093,6 @@ export class UserController {
           'email_taken',
         );
       }
-      // Before the removed sample account gives up its address: a refused or failed check must leave it for a later invite to restore.
-      await assertSeatFor();
-      if (isDemoAccountEmail(email)) {
-        // A removed sample account that gives up its address can no longer be
-        // restored by an invite, so a create the cap will refuse must not get
-        // this far. The locked check at the write stays the one that counts.
-        if (fields.role === 'admin') await assertCanPromoteAdmin(orgId);
-        await releaseRemovedSampleAddress(email, orgId);
-      }
-
       // Persist the account and its credential before anything that is hard
       // to take back (the group membership, and the event the graph side
       // acts on). If a later write fails, undo what was saved so the address
@@ -1249,12 +1238,18 @@ export class UserController {
       };
 
       try {
-        // The seat check that counts: the one above only refuses early.
-        newUser = await addWithSeats(1, 'admin', () =>
-          fields.role === 'admin'
+        newUser = await addWithSeats(1, 'admin', async () => {
+          if (isDemoAccountEmail(email)) {
+            // A removed sample account that gives up its address can no longer be
+            // restored by an invite, so a create the seats or the cap will refuse
+            // must not get this far. The locked check at the write stays the one that counts.
+            if (fields.role === 'admin') await assertCanPromoteAdmin(orgId);
+            await releaseRemovedSampleAddress(email, orgId);
+          }
+          return fields.role === 'admin'
             ? createUserEnsuringAdminCap(orgId, fields, rsAvailable)
-            : users.create(orgId, fields),
-        );
+            : users.create(orgId, fields);
+        });
       } catch (saveError) {
         // The check above only sees live accounts, but the unique index covers
         // every row, so the email can still collide here: two concurrent
@@ -3158,10 +3153,10 @@ export class UserController {
       .filter((email) => !live.has(email))
       .slice(seats.room);
     // A member can neither remove users nor add seats, so is told whom to ask.
-    let toldAs: 'admin' | 'signIn' = 'admin';
+    const toldAs =
+      seats.room === Infinity || (await mayRestore()) ? 'admin' : 'signIn';
     if (refused.length > 0) {
       emails = emails.filter((email) => !refused.includes(email));
-      if (!(await mayRestore())) toldAs = 'signIn';
     }
     const existingUsers = found.filter((user) => !refused.includes(user.email));
     const activeUsers = existingUsers.filter((user) => !user.isDeleted);

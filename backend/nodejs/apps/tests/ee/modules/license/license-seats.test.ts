@@ -14,7 +14,11 @@ import {
   licenseEditionBoot,
   setLicenseStore,
 } from '../../../../src/ee/modules/license/license-boot';
-import { setSeatGuard } from '../../../../src/libs/edition/seat-guard';
+import {
+  addWithSeats,
+  getSeatGuard,
+  setSeatGuard,
+} from '../../../../src/libs/edition/seat-guard';
 import { licenseSigningInput } from '../../../../src/ee/modules/license/license-codec';
 import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/license-keys';
 import {
@@ -667,8 +671,20 @@ describe('licence seat limit', () => {
       expect(await store.read(SEAT_TURN_KEY)).to.deep.equal({ by: null, renewed: 0 });
     });
 
-    it('tells a member whose invite finds no free seat to ask an admin', async () => {
+    it('tells a member whose invite finds no free seat to ask an admin, also when the last one goes meanwhile', async () => {
+      // One seat is free whenever the invite looks, and taken each time by the moment it writes.
+      const limited = getSeatGuard();
+      let looks = 0;
+      setSeatGuard({
+        ...limited,
+        check: async () => ({ ...(await limited.check()), room: looks++ % 2 === 0 ? 1 : 0 }),
+      });
       await seatsFull(null, 3);
+      let error: unknown;
+      await invite(['new1@example.com'], false).catch((caught) => (error = caught));
+      expect((error as Error).message).to.equal(SEAT_REFUSAL_AT_SIGN_IN);
+      setSeatGuard(limited);
+
       expect(await invite(['new1@example.com'], false)).to.deep.include({
         refused: ['new1@example.com'],
         refusedReason: SEAT_REFUSAL_AT_SIGN_IN,
@@ -749,6 +765,22 @@ describe('licence seat limit', () => {
         expect(
           await getUserRepository().listRemovedIdsByEmail(ORG, SAMPLE),
         ).to.deep.equal(before);
+        expect(credentialsDeleted).to.deep.equal([]);
+        expect(created).to.deep.equal([]);
+      });
+
+      it('refused because the last seat went meanwhile, keeps the removed row and its credentials', async () => {
+        // Three people on four seats, and another add that is still writing when this one starts.
+        await seatsFull(null, 4);
+        const before = removedIds();
+        const other = addWithSeats(1, 'admin', async () => {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          rows.push(row('other@example.com'));
+        });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(await createSample()).to.be.instanceOf(ForbiddenError);
+        await other;
+        expect(removedIds()).to.deep.equal(before);
         expect(credentialsDeleted).to.deep.equal([]);
         expect(created).to.deep.equal([]);
       });

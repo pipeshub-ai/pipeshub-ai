@@ -37,15 +37,7 @@ export const getSeatGuard = (): SeatGuard => guard;
 /** Fewer seats are free than people being added. */
 export class SeatsFullError extends ForbiddenError {}
 
-/** Refuses to add one more person when the edition has no room for them. */
-export async function assertSeatFor(
-  audience: keyof SeatCheck['refusal'] = 'admin',
-): Promise<void> {
-  const { room, refusal } = await guard.check();
-  if (room < 1) throw new SeatsFullError(refusal[audience]);
-}
-
-/** Adds `people` with the seats checked at the write, so adds at the same moment cannot share the last seat. */
+/** Adds `people`, or refuses when the edition has no room for them. Checked at the write, so adds at the same moment cannot share the last seat. */
 export async function addWithSeats<T>(
   people: number,
   audience: keyof SeatCheck['refusal'],

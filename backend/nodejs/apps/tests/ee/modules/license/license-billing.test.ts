@@ -1135,10 +1135,19 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(answer.status).to.equal(200);
       expect(answer.json).to.deep.equal({ paymentUrl });
 
-      replies['POST /v1/subscription/seats'] = unpaid('javascript:alert(1)');
-      const refused = await route('subscription/seats', more);
-      expect(refused.status).to.equal(402);
-      expect(JSON.stringify(refused.json)).to.not.include('javascript');
+      // Nor a link to the billing service's own origin without https, which its other links may be.
+      const base =
+        process.env.PIPESHUB_BILLING_URL ?? 'https://pay.pipeshub.com';
+      for (const unsafe of [
+        'javascript:alert(1)',
+        `blob:${base}/x`,
+        'http://invoice.stripe.com/i/1',
+      ]) {
+        replies['POST /v1/subscription/seats'] = unpaid(unsafe);
+        const refused = await route('subscription/seats', more);
+        expect(refused.status, unsafe).to.equal(402);
+        expect(JSON.stringify(refused.json)).to.not.include(unsafe);
+      }
     });
 
     it('answers the billing portal link, and refuses one that is not https', async () => {
