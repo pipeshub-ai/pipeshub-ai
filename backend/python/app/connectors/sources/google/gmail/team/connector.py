@@ -1741,7 +1741,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         Once per mailbox, and again after a full sync, which then finds nothing left to change."""
         owner = await self._mailbox_owner(user.email)
         done_key = f"{_DRIVE_FILES_SYNC_POINT_KEY}{owner}"
-        if await self.user_sync_point.read_sync_point(done_key):
+        skips = self.data_entities_processor.skips_permission_writes
+        if await skips(self.connector_id) or await self.user_sync_point.read_sync_point(done_key):
             return
         for label in ("INBOX", "SENT", "OTHERS"):
             after: str | None = None
@@ -1756,7 +1757,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                         record.access_rule = AccessRule.PARENT_AND_GRANT
                         await self.data_entities_processor.on_updated_record_permissions(
                             record, [self._create_owner_permission(user.email, user.source_user_id)], read_at_source=False)
-        await self.user_sync_point.update_sync_point(done_key, {"done": True})
+        if not await skips(self.connector_id):      # it can begin part-way; then some file was not written
+            await self.user_sync_point.update_sync_point(done_key, {"done": True})
 
     def _owner_first(self, record: Record, candidates: list[User]) -> list[User]:
         """Impersonation candidates with the mailbox owner first: the message is read from the owner's mailbox,

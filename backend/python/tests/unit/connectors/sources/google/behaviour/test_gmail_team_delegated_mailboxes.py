@@ -1,5 +1,7 @@
 """Gmail mail delegation: a mailbox shared with delegates (a helpdesk@ account) is synced and granted to them."""
 
+from unittest.mock import AsyncMock
+
 import pytest
 from test_gmail_team_sync_behaviour import (
     ALICE,
@@ -14,6 +16,7 @@ from test_gmail_team_sync_behaviour import (
 
 from app.config.constants.arangodb import AccessRule, PermissionModel
 from app.connectors.sources.google.common.gmail_sync_health import GmailSyncIncomplete
+from app.models.entities import AppUser
 from app.models.permission import EntityType, PermissionType
 
 HELPDESK = "helpdesk@example.com"
@@ -136,6 +139,28 @@ async def test_drive_files_stored_open_are_closed_before_the_first_delegate_is_l
     assert readers() == {ALICE, BOB}
     assert _own_access(ws, plan) == (AccessRule.PARENT_AND_GRANT, [(ALICE, PermissionType.OWNER)])
     assert _own_access(ws, "a-1~1") == (AccessRule.OPEN, [])
+
+
+@pytest.mark.parametrize("skipped", [[True], [False, True]], ids=["from-the-start", "part-way"])
+async def test_drive_files_are_closed_later_when_grants_could_not_be_written(
+    ws: Harness, monkeypatch: pytest.MonkeyPatch, skipped: list[bool],  # noqa: F811
+) -> None:
+    """Skipped writes leave the files as stored: the mailbox does not count as done."""
+    plan = _link_a_drive_file(ws, ALICE, "a-1")
+    await ws.sync()
+    ws.records.records[plan].access_rule, ws.records.permissions[plan] = AccessRule.OPEN, []
+    alice, connector = ws.directory.users[ALICE], await ws.connector_()
+    user = AppUser(app_name=connector.connector_name, connector_id=CONNECTOR_ID, source_user_id=alice.user_id,
+                   email=ALICE, full_name="Alice")
+    with monkeypatch.context() as skipping:
+        skipping.setattr(ws.records, "skips_permission_writes", AsyncMock(side_effect=skipped))
+        skipping.setattr(ws.records, "on_updated_record_permissions", AsyncMock())
+        await connector._keep_drive_files_to_owner(user)
+    assert _own_access(ws, plan) == (AccessRule.OPEN, [])
+
+    await connector._keep_drive_files_to_owner(user)
+
+    assert _own_access(ws, plan) == (AccessRule.PARENT_AND_GRANT, [(ALICE, PermissionType.OWNER)])
 
 
 async def test_a_drive_file_stored_open_keeps_its_owner_when_the_mail_changes_folder(ws: Harness) -> None:  # noqa: F811
