@@ -238,6 +238,23 @@ async def test_only_the_request_refused_for_budget_is_not_a_send(
     assert meter.failed == charged
 
 
+async def test_a_budget_refusal_that_arrives_as_a_429_is_not_repeated(slept: list[float]) -> None:
+    calls = 0
+
+    async def request() -> None:
+        nonlocal calls
+        calls += 1
+        body = {"type": "budget_exceeded", "message": "budget exceeded"}
+        response = httpx.Response(429, json=body, request=httpx.Request("POST", "http://x/v1/embeddings"))
+        raise openai.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
+
+    budget = RetryBudget(capacity=5)
+    before = budget.tokens
+    with pytest.raises(openai.RateLimitError):
+        await EmbeddingGateway(retry_budget=budget).call(request)
+    assert calls == 1 and slept == [] and budget.tokens == before
+
+
 async def test_a_retry_after_beyond_the_allowance_is_raised_not_slept(slept: list[float]) -> None:
     async def throttled() -> None:
         raise _status_error(429, retry_after="120")

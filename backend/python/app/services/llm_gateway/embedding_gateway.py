@@ -145,9 +145,9 @@ class EmbeddingGateway:
     @staticmethod
     def retry_kind(exc: BaseException) -> RetryKind | None:
         """A throttle (429), a transient failure (5xx, a dropped connection, an attempt's own deadline), or None for a
-        failure that comes back unchanged however often it is sent. An account out of credit is the last kind, although
-        OpenAI answers it with a 429: no wait refills a balance."""
-        if is_quota_exhausted(exc):
+        failure that comes back unchanged however often it is sent. An account out of credit and a request the model
+        gateway refused for budget are the last kind, although both can arrive as a 429: no short wait refills them."""
+        if is_quota_exhausted(exc) or is_budget_refusal(exc):
             return None
         status = _status_of(exc)
         if isinstance(exc, openai.RateLimitError) or status == _TOO_MANY_REQUESTS:
