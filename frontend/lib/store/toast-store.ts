@@ -579,6 +579,7 @@ export const useToastStore = create<ToastStore>()(
         set((state) => {
           const toast = state.toasts.find((t) => t.id === id);
           if (toast) {
+            const previousDuration = toast.duration;
             Object.assign(toast, toastUpdates);
 
             // A changed variant (e.g. loading -> error) gets the new variant's close button and
@@ -588,8 +589,9 @@ export const useToastStore = create<ToastStore>()(
               toast.showCloseButton = toastUpdates.showCloseButton ?? (toastUpdates.variant !== 'loading');
             }
 
-            // A waiting toast's clock starts when it comes up, not now.
-            if ((toastUpdates.variant || toastUpdates.duration !== undefined) && !toast.isWaiting && !toast.isExiting) {
+            // A waiting toast's clock starts when it comes up, not now. The same duration again leaves a running clock alone.
+            const durationChanged = toastUpdates.duration !== undefined && toastUpdates.duration !== previousDuration;
+            if ((toastUpdates.variant || durationChanged) && !toast.isWaiting && !toast.isExiting) {
               scheduleRemoval(id, toast.duration, (toastId) => get().removeToast(toastId, 'timeout'), isError(toast));
             }
           }
@@ -851,8 +853,13 @@ export const toast = {
 };
 
 // A loading toast waits on work of the session that just ended, which never settles; other toasts
-// (e.g. "Password updated" before a planned sign-out) stay.
+// (e.g. "Password updated" before a planned sign-out) stay. An error still waiting for a place is dropped: it would
+// first be seen in the next session, with this one's names and reasons. One with a button or no clock stays.
 onSessionEnd(() => {
+  useToastStore
+    .getState()
+    .toasts.filter((t) => t.isWaiting && isError(t) && !t.action && !!t.duration)
+    .forEach((t) => toast.dismiss(t.id));
   useToastStore
     .getState()
     .toasts.filter((t) => t.variant === 'loading')

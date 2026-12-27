@@ -1,5 +1,6 @@
 /** An error or a refusal is shown at once: no other notice holds it back, and it takes no other notice away. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearSessionCache } from '@/lib/api/session-cache';
 import { toast, useToastStore } from '../toast-store';
 
 const shown = () => useToastStore.getState().toasts.filter((t) => !t.isExiting && !t.isWaiting).map((t) => t.title);
@@ -319,6 +320,28 @@ describe('a notice changed while others show', () => {
     expect(shown()).toEqual(['Kept']);
     vi.advanceTimersByTime(60_000);
     expect(shown()).toEqual(['Kept']);
+  });
+
+  it('the duration it already has does not give it more time', () => {
+    const refused = toast.error('Refused', { duration: 6000 });
+    vi.advanceTimersByTime(4000);
+    toast.update(refused, { duration: 6000 });
+    vi.advanceTimersByTime(1999);
+    expect(shown()).toEqual(['Refused']);
+    vi.advanceTimersByTime(1);
+    expect(shown()).toEqual([]);
+  });
+
+  it('an error still waiting when the session ends is not shown in the next one', () => {
+    const [first] = ['One', 'Two', 'Three'].map((title) => toast.error(title, { duration: 60_000 }));
+    toast.error('Waiting', { description: 'Names something of the old session' });
+    toast.error('Waiting with a button', { action });
+    clearSessionCache();
+    expect(shown().sort()).toEqual(['One', 'Three', 'Two']);
+    toast.dismiss(first);
+    expect(shown().sort()).toEqual(['Three', 'Two', 'Waiting with a button']);
+    vi.advanceTimersByTime(120_000);
+    expect(useToastStore.getState().toasts.map((t) => t.title)).not.toContain('Waiting');
   });
 
   it('a new duration alone does not start the clock of one still waiting', () => {
