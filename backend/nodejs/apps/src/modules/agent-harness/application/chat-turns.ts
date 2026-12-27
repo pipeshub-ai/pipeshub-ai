@@ -297,7 +297,7 @@ export class ChatTurnService {
           : {}),
       })
       .catch(() => undefined);
-    if (run == null || run.actorId !== request.actorId) return undefined;
+    if (run?.actorId !== request.actorId) return undefined;
     const handOff = await this.queuedHandOff(request.surface, run);
     if (handOff === undefined) return undefined;
     return {
