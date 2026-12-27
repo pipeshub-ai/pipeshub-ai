@@ -5130,7 +5130,8 @@
           "left": "Making searchable · {{n, number}} left",
           "leftWithEta": "Making searchable · {{n, number}} left · {{eta}}",
           "inLine": "{{n, number}} waiting to be made searchable. None are being indexed right now.",
-          "inLineHelp": "Indexing is shared with other connectors, so these items may be waiting behind other work."
+          "inLineHelp": "Indexing is shared with other connectors, so these items may be waiting behind other work.",
+          "onHold": "{{n, number}} waiting. Indexing is paused right now and continues by itself later."
         },
         "eta": {
           "underMinute": "less than a minute",
@@ -5184,7 +5185,8 @@
           "notIndexed": "Not indexed",
           "byType": "By type",
           "showDetails": "Show details",
-          "hideDetails": "Hide details"
+          "hideDetails": "Hide details",
+          "onHold": "Waiting: indexing is paused"
         },
         "actions": {
           "syncNow": "Sync now",

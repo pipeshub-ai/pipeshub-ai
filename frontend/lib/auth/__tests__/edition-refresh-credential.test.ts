@@ -55,6 +55,23 @@ describe('edition refresh credential', () => {
     expect(sent().headers.Authorization).toBe('Bearer workspace-refresh');
   });
 
+  it('hands over what the server said when it ended the session, and nothing otherwise', async () => {
+    const refused = vi.fn();
+    const error = { code: 'HTTP_UNAUTHORIZED', message: 'Your account is on hold', reasonCode: 'ACCOUNT_REFUSED' };
+    vi.stubGlobal('fetch', fetchMock.mockResolvedValue(jsonResponse(503, { error })));
+    installEditionRefreshCredential(() => ({ Authorization: 'Bearer workspace-refresh' }), null, refused);
+    await requestAccessToken();
+    expect(refused).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValue(jsonResponse(401, { error }));
+    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
+    expect(refused).toHaveBeenCalledExactlyOnceWith(error);
+
+    fetchMock.mockResolvedValue(new Response('<html>', { status: 401 }));
+    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
+    expect(refused).toHaveBeenCalledTimes(1);
+  });
+
   it('is refused without a request when the edition holds no session', async () => {
     vi.stubGlobal('fetch', fetchMock);
     installEditionRefreshCredential(() => null);

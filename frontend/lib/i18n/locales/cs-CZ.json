@@ -5394,7 +5394,8 @@
           "left": "Zpřístupňování pro vyhledávání · zbývá: {{n, number}}",
           "leftWithEta": "Zpřístupňování pro vyhledávání · zbývá: {{n, number}} · {{eta}}",
           "inLine": "Čeká na zpřístupnění pro vyhledávání: {{n, number}}. Žádná z nich se právě neindexuje.",
-          "inLineHelp": "Indexování sdílí více konektorů, takže tyto položky mohou čekat, až skončí jiná práce."
+          "inLineHelp": "Indexování sdílí více konektorů, takže tyto položky mohou čekat, až skončí jiná práce.",
+          "onHold": "{{n, number}} čeká. Indexování je teď pozastavené a později bude samo pokračovat."
         },
         "eta": {
           "underMinute": "méně než minuta",
@@ -5448,7 +5449,8 @@
           "notIndexed": "Neindexováno",
           "byType": "Podle typu",
           "showDetails": "Zobrazit podrobnosti",
-          "hideDetails": "Skrýt podrobnosti"
+          "hideDetails": "Skrýt podrobnosti",
+          "onHold": "Čeká: indexování pozastaveno"
         },
         "actions": {
           "syncNow": "Synchronizovat nyní",

@@ -13207,6 +13207,7 @@ components:
                     records finished in the window or they span less than a minute. It reads long when
                     much of the backlog is set aside before the pipeline
                 waitingInLine: { type: boolean, description: Work is queued but none of it is moving yet }
+                onHold: { type: boolean, description: Indexing is paused for this connector; its records wait until that ends }
             stats:
               type: object
               nullable: true

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import AppStatus, CollectionNames, ProgressStatus
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_progress import parse_json_field, parse_run_history
+from app.services.messaging.work_hold import work_held
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -165,7 +166,8 @@ async def build_progress_view(
         "lastError": parse_json_field(doc.get(ConnectorStateKeys.LAST_SYNC_ERROR)),
         "awaitingFirstSync": bool(doc.get(ConnectorStateKeys.AWAITING_FIRST_SYNC)),
         "readyAt": doc.get(ConnectorStateKeys.READY_AT),
-        "indexing": indexing,
+        # Not cached with the counts: whoever lifts a hold looks here at once.
+        "indexing": {**indexing, "onHold": await work_held(org_id, connector_id, models=True)},
         # Only asked when there is no history: on an upgraded install, content synced
         # before history was kept must not read as "not synced yet".
         "hasSearchableContent": True if runs else await _cached(

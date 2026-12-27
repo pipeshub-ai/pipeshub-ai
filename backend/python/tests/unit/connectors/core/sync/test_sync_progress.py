@@ -339,6 +339,20 @@ async def test_the_view_measures_the_speed_from_the_first_finish_the_store_repor
     assert 590 <= indexing["etaSeconds"] <= 600
 
 
+async def test_the_view_says_at_once_when_indexing_is_on_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    gp = _graph_provider({"id": "c-hold", "status": "IDLE"})
+    gp.has_records_indexed_since = AsyncMock(return_value=True)
+    gp.count_connector_records_by_status = AsyncMock(return_value={"QUEUED": 3})
+    gp.count_records_indexed_since = AsyncMock(return_value=(0, None))
+    held = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.connectors.core.sync.progress_view.work_held", held)
+
+    assert (await build_progress_view(gp, "o1", "c-hold"))["indexing"]["onHold"] is True
+    held.assert_awaited_once_with("o1", "c-hold", models=True)
+    held.return_value = False
+    assert (await build_progress_view(gp, "o1", "c-hold"))["indexing"]["onHold"] is False, "not read from the cached counts"
+
+
 def test_queued_work_with_nothing_moving_is_waiting_in_line() -> None:
     assert _indexing_summary({"QUEUED": 10}, 0)["waitingInLine"] is True
     assert _indexing_summary({"QUEUED": 10, "IN_PROGRESS": 1}, 0)["waitingInLine"] is False

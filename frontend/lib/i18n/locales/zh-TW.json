@@ -5219,7 +5219,8 @@
           "left": "正在處理以供搜尋 · 剩餘 {{n, number}} 個",
           "leftWithEta": "正在處理以供搜尋 · 剩餘 {{n, number}} 個 · {{eta}}",
           "inLine": "{{n, number}} 個項目正在等待處理以供搜尋。目前沒有項目正在索引。",
-          "inLineHelp": "索引工作由多個連接器共用，因此這些項目可能正在等待其他工作完成。"
+          "inLineHelp": "索引工作由多個連接器共用，因此這些項目可能正在等待其他工作完成。",
+          "onHold": "{{n, number}} 項正在等待。索引目前已暫停，稍後會自動繼續。"
         },
         "eta": {
           "underMinute": "不到一分鐘",
@@ -5273,7 +5274,8 @@
           "notIndexed": "未建立索引",
           "byType": "依類型",
           "showDetails": "顯示詳細資料",
-          "hideDetails": "隱藏詳細資料"
+          "hideDetails": "隱藏詳細資料",
+          "onHold": "等待中：索引已暫停"
         },
         "actions": {
           "syncNow": "立即同步",

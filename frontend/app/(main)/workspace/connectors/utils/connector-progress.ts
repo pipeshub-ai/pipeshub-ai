@@ -61,6 +61,8 @@ export interface IndexingProgress {
   perMinute: number;
   etaSeconds: number | null;
   waitingInLine: boolean;
+  /** Indexing is paused for this connector: nothing moves until that ends. Absent from an older backend. */
+  onHold?: boolean;
 }
 
 export interface ReasonGroup {
@@ -251,6 +253,9 @@ export function describeConnectorProgress(
     };
   }
   if (backlog > 0) {
+    if (indexing.onHold) {
+      return { tone: 'off', text: t(`${K}.indexing.onHold`, { n: backlog }), percent: null, moving: false };
+    }
     if (indexing.waitingInLine) {
       return { tone: 'busy', text: t(`${K}.indexing.inLine`, { n: backlog }), percent: null, moving: false };
     }
