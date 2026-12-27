@@ -3236,7 +3236,7 @@ class WebConnector(BaseConnector):
                     self.logger.warning(f"⚠️ Failed to parse HTML for {url}: {e}")
 
             # Calculate MD5 hash once (on text content for HTML, raw bytes otherwise)
-            content_md5_hash = hashlib.md5(content_bytes).hexdigest()
+            content_md5_hash = hashlib.md5(content_bytes, usedforsecurity=False).hexdigest()
 
             # Never for a record rewritten whole: it is uploaded again, and an unchanged page builds
             # no HTML, so its plain text would replace the stored page.

@@ -349,13 +349,13 @@ class PostgresTable:
 def _column_hash(columns: list[ColumnInfo]) -> str:
     """MD5 of a table's column definitions, for spotting schema changes."""
     column_str = json.dumps([col.model_dump() for col in columns], sort_keys=True, default=str)
-    return hashlib.md5(column_str.encode()).hexdigest()
+    return hashlib.md5(column_str.encode(), usedforsecurity=False).hexdigest()
 
 
 def _table_shape(columns: list[tuple[int, dict]], constraint_shape: str) -> str:
     """MD5 of a table's columns, by attnum, and keys, with no name in either."""
     key = json.dumps([sorted(columns, key=lambda column: column[0]), constraint_shape], sort_keys=True, default=str)
-    return hashlib.md5(key.encode()).hexdigest()
+    return hashlib.md5(key.encode(), usedforsecurity=False).hexdigest()
 
 
 def _json_default(value: Any) -> Any:
