@@ -642,7 +642,8 @@ async def postgres_buffers(world: World, connector: str, after: str | None, call
     """The least of ``calls`` calls of the vetted function after one that warms the session, all made in the one connection. A session's first call
     on the partitioned table also reads its catalog entries (about 2,400 buffers with two partitions, 3,700 with four hundred, whatever the
     statement), so calls spread over the pool's connections would measure that load and not the page."""
-    from app.services.graph_db.postgres.records import WAITING_READ_PLAN      # here, so that the other stores' jobs need not import that store
+    # Imported here, so that the other stores' jobs need not import that store.
+    from app.services.graph_db.postgres.records import WAITING_READ_PLAN
 
     async def measure(tx: Any) -> list[int]:  # noqa: ANN401
         await tx.execute(WAITING_READ_PLAN)      # the provider's own call path
