@@ -18,6 +18,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any, Callable
 
 from app.connectors.core.registry.filters import FilterOption, FilterOptionsResponse
+from app.utils.api_call import ApiCallError
 
 from .constants import (
     GITLAB_SEARCH_MIN_PARTIAL_CHARS,
@@ -28,6 +29,7 @@ from .models import GitlabLiterals
 
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
+    from app.sources.client.gitlab.gitlab import GitLabResponse
 
 
 class FiltersHelper:
@@ -100,21 +102,21 @@ class FiltersHelper:
                 progress_label="GitLab group filter search",
             )
             if error:
-                self.logger.warning("GitLab list_groups failed for filter options (search=%r, page=%s): %s", search, page, error)
-                return FilterOptionsResponse(success=False, options=[], page=page, limit=limit, has_more=False, message=error)
+                self.logger.warning("GitLab list_groups failed for filter options (search=%r, page=%s): %s", search, page, error.error)
+                raise _failed_call(error)
             if c._is_auditor and not groups:
                 groups, has_more, error = await self._gitlab_group_picker_auditor_fallback(
                     list_kwargs=list_kwargs, needle=needle, page=page, per_page=per_page,
                 )
                 if error:
-                    self.logger.warning("GitLab list_groups auditor fallback failed (search=%r, page=%s): %s", search, page, error)
+                    self.logger.warning("GitLab list_groups auditor fallback failed (search=%r, page=%s): %s", search, page, error.error)
         else:
             list_kwargs["page"] = max(1, int(page))
             list_kwargs["per_page"] = per_page + 1
             res = await c.runtime.ds_call(c.data_source.list_groups, **list_kwargs)
             if not res.success:
                 self.logger.warning("GitLab list_groups failed for filter options (search=%r, page=%s): %s", search, page, res.error)
-                return FilterOptionsResponse(success=False, options=[], page=page, limit=limit, has_more=False, message=res.error)
+                raise _failed_call(res)
             groups = list(res.data or [])
             has_more = len(groups) > per_page
             if has_more:
@@ -124,7 +126,7 @@ class FiltersHelper:
                     list_kwargs=list_kwargs, needle=None, page=page, per_page=per_page,
                 )
                 if error:
-                    self.logger.warning("GitLab list_groups auditor fallback failed (search=%r, page=%s): %s", search, page, error)
+                    self.logger.warning("GitLab list_groups auditor fallback failed (search=%r, page=%s): %s", search, page, error.error)
 
         opts = [
             FilterOption(
@@ -137,7 +139,7 @@ class FiltersHelper:
 
     async def _gitlab_group_picker_auditor_fallback(
         self, *, list_kwargs: dict[str, object], needle: str | None, page: int, per_page: int,
-    ) -> tuple[list[Any], bool, str | None]:
+    ) -> tuple[list[Any], bool, GitLabResponse | None]:
         """Retry group listing with membership scope and descendant expansion for auditor users."""
         c = self.c
         c.scope.warn_auditor_fallback_once("groups")
@@ -150,7 +152,7 @@ class FiltersHelper:
             **fallback_kwargs,
         )
         if not base_res.success:
-            return [], False, base_res.error
+            return [], False, base_res
         base_groups = list(base_res.data or [])
         merged = await c.scope.expand_groups_with_descendants(
             base_groups, progress_label="GitLab group filter [auditor descendants]"
@@ -290,8 +292,8 @@ class FiltersHelper:
             progress_label="GitLab project filter search",
         )
         if error:
-            self.logger.warning("GitLab list_projects failed for filter options (search=%r, page=%s): %s", search, page, error)
-            return FilterOptionsResponse(success=False, options=[], page=page, limit=limit, has_more=False, message=error)
+            self.logger.warning("GitLab list_projects failed for filter options (search=%r, page=%s): %s", search, page, error.error)
+            raise _failed_call(error)
         if c._is_auditor and not projects:
             c.scope.warn_auditor_fallback_once("projects")
             fb_kwargs = c.scope.picker_kwargs_for_auditor_projects_fallback(proj_kwargs)
@@ -303,7 +305,7 @@ class FiltersHelper:
                 progress_label="GitLab project filter search [auditor fallback]",
             )
             if error:
-                self.logger.warning("GitLab list_projects auditor fallback failed (search=%r, page=%s): %s", search, page, error)
+                self.logger.warning("GitLab list_projects auditor fallback failed (search=%r, page=%s): %s", search, page, error.error)
 
         opts = [
             FilterOption(id=str(p.path_with_namespace), label=str(getattr(p, "name_with_namespace", None) or p.path_with_namespace))
@@ -344,9 +346,7 @@ class FiltersHelper:
         )
         if not res.success:
             self.logger.warning("list_branches failed for filter options (%s): %s", project_path, res.error)
-            return FilterOptionsResponse(
-                success=False, options=[], page=page, limit=per_page, has_more=False, message=res.error,
-            )
+            raise _failed_call(res)
         rows = list(res.data or [])
         default_branch = next((str(b.name) for b in rows if getattr(b, "default", False)), None)
         names = [str(b.name) for b in rows if getattr(b, "name", None)]
@@ -383,7 +383,7 @@ class FiltersHelper:
         page: int,
         per_page: int,
         progress_label: str,
-    ) -> tuple[list[object], bool, str | None]:
+    ) -> tuple[list[object], bool, GitLabResponse | None]:
         """Walk paged GitLab results locally until the requested match page is filled."""
         c = self.c
         target_count = (max(1, int(page)) * per_page) + 1
@@ -395,7 +395,7 @@ class FiltersHelper:
             kwargs["per_page"] = _MAX_PER_PAGE
             res = await c.runtime.ds_call(method, *args, **kwargs)
             if not res.success:
-                return [], False, res.error
+                return [], False, res
             items = list(res.data or [])
             matched.extend(item for item in items if matcher(item))
             if len(matched) >= target_count:
@@ -414,6 +414,13 @@ class FiltersHelper:
 # ------------------------------------------------------------------
 # Module-level static helpers
 # ------------------------------------------------------------------
+
+def _failed_call(res: GitLabResponse) -> ApiCallError:
+    """A failed GitLab answer, for the route to turn into a status and plain words: its text can hold the server's address."""
+    return ApiCallError(
+        res.error or "GitLab refused the filter options", status_code=res.status_code, retry_after_seconds=res.retry_after,
+    )
+
 
 def _clamp_per_page(limit: int) -> int:
     """Clamp UI-supplied limit into GitLab's per_page range."""
