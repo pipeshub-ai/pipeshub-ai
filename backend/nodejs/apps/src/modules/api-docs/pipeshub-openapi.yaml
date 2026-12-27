@@ -28639,7 +28639,7 @@ components:
       type: object
       description: A saved filter. A save or a create is refused with 400 when a submitted row cannot be read by the connector's sync.
         For GitHub, GitHub Teams, Box, Box Personal, SharePoint Online and Notion, whose sync reads saved filters strictly, that is any submitted sync or
-        indexing row in `values` without `operator` and `type` (a save, not a create, fills them in for an indexing row whose value is `true` or `false`),
+        indexing row in `values` without `operator` and `type` (a save, not a create, fills in what is missing for an on/off indexing row),
         a null row, an empty operator over values, an operator its type does not take, or a
         date that is neither empty nor a `{start, end}` range; for the other connectors only a pinned revisions or include paths row is checked. A row identical to
         the stored one is left as it is instead of refused, and rows that are not part of the request are not checked. A connector that does not
