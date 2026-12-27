@@ -641,7 +641,7 @@ config:
   hideEmail: ""
   # Invitation mails one person can send in an hour, counted by recipient (INVITE_MAILS_PER_HOUR; app default 5000).
   inviteMailsPerHour: ""
-  # Images on web addresses fetched for one document while it is indexed (INDEX_MAX_REMOTE_IMAGES; app default 500).
+  # Images on web addresses tried in one go while a document is indexed, failed downloads included (INDEX_MAX_REMOTE_IMAGES; app default 500).
   indexMaxRemoteImages: ""
   # Data of deleted organizations (JANITOR_ORG_PURGE_DRY_RUN): "false" erases it after the waiting period,
   # "true" only logs what would be erased. Unset leaves it to the setting stored in the app, which logs only unless
